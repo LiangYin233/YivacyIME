@@ -1,15 +1,16 @@
 use crate::host_file;
 use std::path::Path;
-use yivacy_dict::{built_in_entries, MemoryDictionary};
+use yivacy_dict::built_in_entries;
 use yivacy_types::ErrorCode;
 
 pub(super) fn verify_pack(path: &Path) -> i32 {
-    match load_pack(path) {
+    match yivacy_dict::pack::load_file(path) {
         Ok(dictionary) => {
             println!("{{\"candidate_count\":{}}}", dictionary.candidate_count());
             0
         }
-        Err(code) => {
+        Err(error) => {
+            let code = error.code();
             eprintln!(
                 "pack verification failed: {} ({})",
                 format_error(code),
@@ -24,40 +25,8 @@ pub(super) fn verify_pack(path: &Path) -> i32 {
     }
 }
 
-pub(super) fn inspect_pack(path: &Path) -> i32 {
-    match load_pack(path) {
-        Ok(dictionary) => {
-            let prefix = hash_prefix(path).unwrap_or_else(|| "unknown".to_owned());
-            println!(
-                "{{\"candidate_count\":{},\"hash_prefix\":\"{}\"}}",
-                dictionary.candidate_count(),
-                prefix
-            );
-            0
-        }
-        Err(code) => {
-            eprintln!(
-                "pack inspection failed: {} ({})",
-                format_error(code),
-                code.as_u32()
-            );
-            if code == ErrorCode::Io {
-                4
-            } else {
-                5
-            }
-        }
-    }
-}
-
 pub(super) fn build_fixture(path: &Path) -> i32 {
-    let bytes = match yivacy_dict::pack::compile(&built_in_entries()) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            eprintln!("pack compilation failed ({})", error.code().as_u32());
-            return 10;
-        }
-    };
+    let bytes = yivacy_dict::pack::encode(&built_in_entries());
     match host_file::write_atomic(path, &bytes) {
         Ok(()) => {
             println!("built verified fixture pack at {}", path.display());
@@ -68,17 +37,6 @@ pub(super) fn build_fixture(path: &Path) -> i32 {
             4
         }
     }
-}
-
-fn load_pack(path: &Path) -> Result<MemoryDictionary, ErrorCode> {
-    yivacy_dict::pack::load_file(path).map_err(|error| error.code())
-}
-
-fn hash_prefix(path: &Path) -> Option<String> {
-    use sha2::Digest;
-    let bytes = std::fs::read(path).ok()?;
-    let digest = sha2::Sha256::digest(bytes);
-    Some(format!("{digest:x}")[..12].to_owned())
 }
 
 fn format_error(code: ErrorCode) -> &'static str {

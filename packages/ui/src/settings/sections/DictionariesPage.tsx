@@ -1,8 +1,6 @@
-import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import type { ChangeEvent } from "react";
 import AddOutlinedIcon from "@mui/icons-material/AddOutlined";
-import ArrowForwardOutlinedIcon from "@mui/icons-material/ArrowForwardOutlined";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
-import MoreHorizOutlinedIcon from "@mui/icons-material/MoreHorizOutlined";
 import type { DictionaryItem } from "../../types";
 import { hasTauri } from "../../ipc";
 import { useSettings } from "../store";
@@ -30,7 +28,6 @@ export function DictionariesPage() {
             id: `import-${Date.now()}`,
             name: fileName.replace(/\.[^.]+$/, ""),
             entries: 0,
-            hash: "待校验",
             license: "待确认",
             enabled: true,
             source: fileName,
@@ -92,7 +89,6 @@ export function DictionariesPage() {
                   const target = draft.dictionaries.find((dictionary) => dictionary.id === item.id);
                   if (target) target.enabled = enabled;
                 }, enabled ? "词库已启用，请重启引擎后生效" : "词库已停用，请重启引擎后生效")}
-                onInfo={() => showToast(`${item.name} · 包文件 ${item.hash}`)}
                 onRemove={() => void removeDictionary(item)}
               />
             ))}
@@ -100,8 +96,7 @@ export function DictionariesPage() {
         </section>
         <section className="callout">
           <span className="callout-icon"><InfoOutlinedIcon fontSize="inherit" /></span>
-          <div><strong>导入前检查</strong><p>支持经过校验的 YVP 词库包。导入后保存文件名与包文件 SHA-256；许可证信息请向词库提供方确认。</p></div>
-          <button className="text-button" onClick={() => showToast("包文件 SHA-256 用于识别导入文件；来源清单与许可证由词库提供方说明")}>了解格式 <ArrowForwardOutlinedIcon fontSize="inherit" /></button>
+          <div><strong>导入前检查</strong><p>应用会检查 YVP 词库包的结构。许可证信息请向词库提供方确认。</p></div>
         </section>
       </div>
       {importing ? (
@@ -119,90 +114,19 @@ export function DictionariesPage() {
 function DictionaryRow({
   item,
   onToggle,
-  onInfo,
   onRemove,
 }: {
   item: DictionaryItem;
   onToggle: (enabled: boolean) => void;
-  onInfo: () => void;
   onRemove: () => void;
 }) {
-  const [menuOpen, setMenuOpen] = useState(false);
-  const actionsRef = useRef<HTMLDivElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const menuButtonRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    if (!menuOpen) return;
-    menuRef.current?.querySelector<HTMLButtonElement>("[role='menuitem']")?.focus();
-    const closeOnOutsidePointer = (event: PointerEvent) => {
-      if (event.target instanceof Node && !actionsRef.current?.contains(event.target)) setMenuOpen(false);
-    };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      setMenuOpen(false);
-      menuButtonRef.current?.focus();
-    };
-    document.addEventListener("pointerdown", closeOnOutsidePointer);
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.removeEventListener("pointerdown", closeOnOutsidePointer);
-      document.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [menuOpen]);
-
-  const showInfo = () => {
-    setMenuOpen(false);
-    menuButtonRef.current?.focus();
-    onInfo();
-  };
-
-  const remove = () => {
-    setMenuOpen(false);
-    menuButtonRef.current?.focus();
-    onRemove();
-  };
-
-  const navigateMenu = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (!(event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Home" || event.key === "End")) return;
-    event.preventDefault();
-    const items = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>("[role='menuitem']") ?? []);
-    if (!items.length) return;
-    const currentIndex = items.indexOf(document.activeElement as HTMLButtonElement);
-    if (event.key === "Home") items[0].focus();
-    else if (event.key === "End") items[items.length - 1].focus();
-    else if (event.key === "ArrowDown") items[(currentIndex + 1 + items.length) % items.length].focus();
-    else items[(currentIndex <= 0 ? items.length : currentIndex) - 1].focus();
-  };
-
   return (
-    <div className={`dictionary-row ${menuOpen ? "dictionary-row-menu-open" : ""}`}>
+    <div className="dictionary-row">
       <div className="dictionary-symbol">{item.name.slice(0, 1)}</div>
-      <div className="dictionary-main"><strong>{item.name}</strong><span>{item.source} · {item.entries.toLocaleString()} 条</span></div>
-      <div className="dictionary-details"><span>{item.hash}</span><span className="license">{item.license}</span></div>
+      <div className="dictionary-main"><strong>{item.name}</strong><span>{item.source} · {item.entries === null ? "词库不可用" : `${item.entries.toLocaleString()} 条`}</span></div>
+      <span className="license">{item.license}</span>
       <Toggle className="compact-toggle" ariaLabel={`${item.name} 启用词库`} checked={item.enabled} onChange={onToggle} />
-      <div className="dictionary-actions" ref={actionsRef}>
-        <button
-          ref={menuButtonRef}
-          className="row-menu"
-          type="button"
-          title="更多操作"
-          aria-label={`${item.name}：更多操作`}
-          aria-haspopup="menu"
-          aria-expanded={menuOpen}
-          aria-controls={menuOpen ? `dictionary-menu-${item.id}` : undefined}
-          onClick={() => setMenuOpen((current) => !current)}
-        >
-          <MoreHorizOutlinedIcon fontSize="inherit" />
-        </button>
-        {menuOpen ? (
-          <div ref={menuRef} id={`dictionary-menu-${item.id}`} className="dictionary-menu" role="menu" onKeyDown={navigateMenu}>
-            <button type="button" role="menuitem" onClick={showInfo}>查看词库信息</button>
-            <button className="dictionary-menu-remove" type="button" role="menuitem" onClick={remove}>移除词库</button>
-          </div>
-        ) : null}
-      </div>
+      <button className="text-danger" type="button" aria-label={`移除词库 ${item.name}`} onClick={onRemove}>移除</button>
     </div>
   );
 }

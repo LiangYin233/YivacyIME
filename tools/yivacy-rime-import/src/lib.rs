@@ -31,30 +31,11 @@ pub struct ImportDiagnostic {
     pub message: String,
 }
 
-/// Stable manifest emitted beside a Rime-derived pack.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct RimeManifest {
-    pub source_files: Vec<ManifestSource>,
-    pub normalization_rules: String,
-    pub dedupe_policy: String,
-    pub entry_count: usize,
-    pub warning_count: usize,
-    pub error_count: usize,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct ManifestSource {
-    pub path: String,
-    pub size: u64,
-    pub sha256: String,
-}
-
 /// Result of importing one or more Rime dictionary files.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RimeImportReport {
     pub dictionary: MemoryDictionary,
     pub diagnostics: Vec<ImportDiagnostic>,
-    pub manifest: RimeManifest,
 }
 
 impl RimeImportReport {
@@ -62,11 +43,6 @@ impl RimeImportReport {
         self.diagnostics
             .iter()
             .any(|diagnostic| strict || diagnostic.severity == DiagnosticSeverity::Error)
-    }
-
-    /// Returns the stable manifest JSON bytes written to the sidecar.
-    pub fn manifest_bytes(&self) -> Result<Vec<u8>, YivacyError> {
-        serde_json::to_vec_pretty(&self.manifest).map_err(|_| YivacyError::new(ErrorCode::Internal))
     }
 }
 
@@ -82,21 +58,11 @@ pub fn import_rime_path(path: &Path) -> Result<RimeImportReport, YivacyError> {
     }
     let mut all_entries = Vec::new();
     let mut diagnostics = Vec::new();
-    let mut sources = Vec::new();
     let mut seen = BTreeSet::new();
     for file in files {
         let bytes = std::fs::read(&file).map_err(|_| YivacyError::new(ErrorCode::Io))?;
         let contents =
             std::str::from_utf8(&bytes).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
-        sources.push(ManifestSource {
-            path: file
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("dictionary.yaml")
-                .to_owned(),
-            size: bytes.len() as u64,
-            sha256: sha256_hex(&bytes),
-        });
         parse_rime_file(
             &file,
             contents,
@@ -105,25 +71,8 @@ pub fn import_rime_path(path: &Path) -> Result<RimeImportReport, YivacyError> {
             &mut seen,
         );
     }
-    let dictionary = MemoryDictionary::new(all_entries);
-    let warning_count = diagnostics
-        .iter()
-        .filter(|item| item.severity == DiagnosticSeverity::Warning)
-        .count();
-    let error_count = diagnostics
-        .iter()
-        .filter(|item| item.severity == DiagnosticSeverity::Error)
-        .count();
     Ok(RimeImportReport {
-        manifest: RimeManifest {
-            source_files: sources,
-            normalization_rules: "trim_fields;nfc_not_applied;lowercase_code;preserve_explicit_syllable_boundaries;preserve_literal_code_kind".to_owned(),
-            dedupe_policy: "max_weight_by_pronunciation_and_text".to_owned(),
-            entry_count: dictionary.candidate_count(),
-            warning_count,
-            error_count,
-        },
-        dictionary,
+        dictionary: MemoryDictionary::new(all_entries),
         diagnostics,
     })
 }
@@ -469,9 +418,5 @@ fn parse_weight(value: &str) -> Option<i32> {
     Some(number.round() as i32)
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(bytes))
-}
 #[cfg(test)]
 mod tests;

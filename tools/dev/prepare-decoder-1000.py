@@ -11,7 +11,6 @@ import argparse
 import hashlib
 import json
 import struct
-import zlib
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
@@ -30,25 +29,26 @@ USER_CASES = [
 
 def read_pack(path: Path) -> tuple[list[dict[str, Any]], str, int]:
     data = path.read_bytes()
-    if len(data) < 128 or data[:4] != b"YVP\0":
+    if len(data) < 8 or data[:4] != b"YVP\0":
         raise ValueError(f"not a supported YVP file: {path}")
     version, header_size = struct.unpack_from("<HH", data, 4)
-    if version != 1 or header_size != 64:
+    if version != 1 or header_size != 8:
         raise ValueError(f"unsupported YVP version/header: {version}/{header_size}")
     image = memoryview(data)[header_size:]
-    if struct.unpack_from("<Q", data, 12)[0] != len(image):
-        raise ValueError("YVP image length does not match its header")
-    if image[:4] != b"YDI1" or struct.unpack_from("<HHH", image, 4) != (1, 64, 14):
+    if (
+        len(image) < 48 + 14 * 16
+        or image[:4] != b"YDI1"
+        or struct.unpack_from("<HHI", image, 4) != (1, 48, 14)
+    ):
         raise ValueError("unsupported compiled dictionary image")
-    payload_start = 64 + 14 * 16
-    if zlib.crc32(image[payload_start:]) != struct.unpack_from("<I", image, 32)[0]:
-        raise ValueError("dictionary image failed CRC validation")
     sections = []
     for index in range(14):
-        kind, flags, offset, size, count = struct.unpack_from("<HHIII", image, 64 + index * 16)
+        kind, flags, offset, size, count = struct.unpack_from("<HHIII", image, 48 + index * 16)
         if kind != index + 1 or flags != 0 or offset + size > len(image):
             raise ValueError("invalid dictionary image section")
         sections.append((image[offset:offset + size], count))
+    if offset + size != len(image):
+        raise ValueError("dictionary image length does not match its sections")
 
     def values(index: int, kind: str) -> tuple[int, ...]:
         payload, count = sections[index]

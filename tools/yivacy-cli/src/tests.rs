@@ -211,17 +211,10 @@ macro_rules! tests {
         let pack = std::fs::read(&output).expect("YVP pack should be written");
         assert_eq!(&pack[..4], b"YVP\0");
         assert_eq!(u16::from_le_bytes(pack[4..6].try_into().unwrap()), 1);
-        assert_eq!(&pack[64..68], b"YDI1");
+        assert_eq!(&pack[8..12], b"YDI1");
 
-        let manifest_path = output.with_extension("manifest.json");
-        let manifest_bytes =
-            std::fs::read(&manifest_path).expect("Rime manifest should be written");
-        let manifest: serde_json::Value =
-            serde_json::from_slice(&manifest_bytes).expect("manifest should be JSON");
-        assert!(manifest.get("format_version").is_none());
-        assert!(manifest.get("importer_version").is_none());
-        let dictionary = yivacy_dict::pack::load_file(&output)
-            .expect("new YVP layout should load without a sidecar comparison");
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+        let dictionary = yivacy_dict::pack::load_file(&output).expect("YVP pack should load");
         assert_eq!(dictionary.candidate_count(), 1);
 
         let _ = std::fs::remove_dir_all(root);
@@ -231,7 +224,7 @@ macro_rules! tests {
         tests!(support);
 
         #[test]
-        fn verify_and_inspect_reject_unsupported_pack_versions() {
+        fn verify_rejects_unsupported_pack_versions() {
             let root = temporary_root("unsupported-pack");
             std::fs::create_dir_all(&root).expect("test root should be created");
             let path = root.join("unsupported-v2.yvp");
@@ -240,7 +233,6 @@ macro_rules! tests {
             std::fs::write(&path, bytes).expect("unsupported-version pack should be written");
 
             assert_eq!(verify_pack(&path), 5);
-            assert_eq!(inspect_pack(&path), 5);
             let _ = std::fs::remove_dir_all(root);
         }
     };

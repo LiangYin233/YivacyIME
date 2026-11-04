@@ -4,7 +4,7 @@
   "source": {
     "kind": "local packaged YVP lexicon, reviewed current news and hotpost terms, the 70 sentence fixture, and five supplied user examples",
     "pack_file": "yivacyime.yvp",
-    "pack_sha256": "d3a5e19bb82d966d6131d2f4ef2001dc96989da2442ad6a1a7f58997d8642a1d",
+    "pack_sha256": "8d96bfbc9e0093c985f75adf7f0aa30ca414c43fd07c35ca4358e86ace15d673",
     "dictionary_rows": 1066734,
     "selection_frame": "per text length, keep the 5000 highest-weight unique (text, pronunciation) rows, then sort by SHA-256 of seed and stratum identity",
     "eligibility": "1-4 Han characters, one non-empty authoritative syllable per character, and one distinct expected text and input code per generated query"

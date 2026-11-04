@@ -36,8 +36,7 @@ pub(crate) async fn run_blocking<T: Send + 'static>(
 pub(crate) struct DictionaryItem {
     id: String,
     name: String,
-    entries: u64,
-    hash: String,
+    entries: Option<usize>,
     license: String,
     enabled: bool,
     source: String,

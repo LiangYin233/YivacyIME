@@ -62,17 +62,14 @@ macro_rules! yivacy_tests {
 
         #[allow(dead_code)]
         pub(super) fn valid_dictionary_pack() -> Vec<u8> {
-            yivacy_dict::pack::compile(&yivacy_dict::MemoryDictionary::new([
+            yivacy_dict::pack::encode(&yivacy_dict::MemoryDictionary::new([
                 yivacy_dict::DictionaryEntry::from_syllables("词", ["ci"], 100),
             ]))
-            .expect("fixture pack should compile")
         }
 
         #[allow(dead_code)]
         pub(super) fn installed_resources(root: &DataRoot) -> yivacy_host::InstalledResources {
-            use sha2::{Digest, Sha256};
             let program = root.path().join("bundled");
-            let mut files = Vec::new();
             for (name, bytes) in [
                 ("assets/dictionaries/import-yivacyime/yivacyime.yvp", valid_dictionary_pack()),
                 ("assets/dictionaries/import-yivacyime/metadata.json", br#"{"name":"Preset dictionary","source":"bundled"}"#.to_vec()),
@@ -80,10 +77,8 @@ macro_rules! yivacy_tests {
             ] {
                 let target = program.join(name);
                 std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-                std::fs::write(target, &bytes).unwrap();
-                files.push(serde_json::json!({ "path": name, "bytes": bytes.len(), "sha256": format!("{:x}", Sha256::digest(&bytes)) }));
+                std::fs::write(target, bytes).unwrap();
             }
-            std::fs::write(program.join("manifest.json"), serde_json::to_vec(&serde_json::json!({ "product": "Yivacy IME", "files": files })).unwrap()).unwrap();
             yivacy_host::InstalledResources::prepare(&program).unwrap()
         }
 
@@ -105,8 +100,6 @@ macro_rules! yivacy_tests {
             import_dictionary_from_path, remove_dictionary, set_dictionary_enabled,
             MAX_DICTIONARY_PACK_BYTES,
         };
-        use sha2::Digest;
-        use sha2::Sha256;
         use yivacy_host::RuntimeConfig as StoredRuntimeConfig;
         use yivacy_host::MAX_DICTIONARY_IDS;
         use yivacy_host::PRESET_DICTIONARY_ID;
@@ -117,9 +110,7 @@ macro_rules! yivacy_tests {
         fn importing_a_dictionary_enables_it_and_persists_its_runtime_id() {
             let temporary = TemporaryDataRoot::new();
             let source = temporary.path.join("sample.yvp");
-            let mut contents = valid_dictionary_pack();
-            let manifest_hash = [0x5a; 32];
-            contents[20..52].copy_from_slice(&manifest_hash);
+            let contents = valid_dictionary_pack();
             std::fs::write(&source, &contents).expect("source pack should be written");
 
             let updated = import_dictionary_from_path(&temporary.root, &source)
@@ -137,14 +128,9 @@ macro_rules! yivacy_tests {
             )
             .expect("imported pack should be readable");
             assert_eq!(installed, contents);
-            assert_eq!(&installed[20..52], &manifest_hash);
             yivacy_dict::pack::decode(&installed)
                 .expect("imported pack should remain readable");
-            let hash = format!("{:x}", Sha256::digest(&installed));
-            assert_eq!(
-                updated.dictionaries.as_ref().unwrap()[0].hash,
-                format!("sha256: {}…", &hash[..12])
-            );
+            assert_eq!(updated.dictionaries.as_ref().unwrap()[0].entries, Some(1));
             let config = temporary
                 .root
                 .read_runtime_config()
@@ -155,7 +141,7 @@ macro_rules! yivacy_tests {
             assert_eq!(rediscovered.len(), 1);
             assert_eq!(rediscovered[0].name, updated.dictionaries.as_ref().unwrap()[0].name);
             assert_eq!(rediscovered[0].source, "sample.yvp");
-            assert_eq!(rediscovered[0].hash, updated.dictionaries.as_ref().unwrap()[0].hash);
+            assert_eq!(rediscovered[0].entries, Some(1));
             assert_eq!(rediscovered[0].license, "待确认");
         }
 
@@ -327,8 +313,7 @@ macro_rules! yivacy_tests {
                 discover_imported_dictionaries(&temporary.root, &["import-1".to_owned()]);
             assert_eq!(dictionaries.len(), 1);
             assert_eq!(dictionaries[0].id, "import-1");
-            assert_eq!(dictionaries[0].entries, 0);
-            assert_eq!(dictionaries[0].hash, "无法验证");
+            assert_eq!(dictionaries[0].entries, None);
             assert!(dictionaries[0].enabled);
         }
 
@@ -418,7 +403,7 @@ macro_rules! yivacy_tests {
             let disabled = set_dictionary_enabled(&settings, "import-1", false).unwrap();
 
             let dictionary = &disabled.dictionaries.as_ref().unwrap()[0];
-            assert_eq!(dictionary.hash, "无法验证");
+            assert_eq!(dictionary.entries, None);
             assert!(!dictionary.enabled);
             assert!(temporary
                 .root

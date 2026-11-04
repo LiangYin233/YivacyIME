@@ -12,7 +12,6 @@ path = "src/main.rs"
 [dependencies]
 yivacy-host.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 yivacy-dict.workspace = true
 yivacy-engine.workspace = true
 yivacy-ipc.workspace = true

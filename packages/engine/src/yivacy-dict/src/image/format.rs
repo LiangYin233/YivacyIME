@@ -1,16 +1,16 @@
-//! On-disk constants, checksums and little-endian field reads.
+//! On-disk constants and little-endian field reads.
 
 use super::*;
 
 pub(crate) const MAGIC: &[u8; 4] = b"YDI1";
 pub(crate) const VERSION: u16 = 1;
-pub(crate) const HEADER_SIZE: usize = 64;
+pub(crate) const HEADER_SIZE: usize = 48;
 pub(crate) const SECTION_ENTRY_SIZE: usize = 16;
 pub(crate) const NODE_SIZE: usize = 16;
 pub(crate) const U24_MAX: usize = 0x00ff_ffff;
 pub(crate) const EMPTY_ID: u32 = 0x00ff_ffff;
 pub(crate) const SECTION_COUNT: usize = 14;
-pub(crate) const PAYLOAD_CRC_OFFSET: usize = 32;
+pub(crate) const DATA_START: usize = HEADER_SIZE + SECTION_COUNT * SECTION_ENTRY_SIZE;
 
 pub(crate) mod section {
     pub const KEY_ROW_OFFSETS: usize = 0;

@@ -14,9 +14,6 @@
     warnings included. -AllowInvalid writes the rows that parsed; entries whose
     rows failed are left out of the pack.
 
-    Both actions write a sidecar beside the pack with the extension replaced,
-    so build\luna.yvp gets build\luna.manifest.json.
-
 .PARAMETER Action
     check or import.
 

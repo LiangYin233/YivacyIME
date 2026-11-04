@@ -22,7 +22,6 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use crc32fast::hash;
 use yivacy_pinyin::{flatten_code, is_erased_spelling, is_pinyin_syllable, PinyinGraph};
 use yivacy_types::{ErrorCode, YivacyError};
 

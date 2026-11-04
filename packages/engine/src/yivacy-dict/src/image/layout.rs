@@ -24,15 +24,13 @@ pub(crate) struct ImageLayout {
 
 impl ImageLayout {
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, YivacyError> {
-        if bytes.len() < HEADER_SIZE + SECTION_COUNT * SECTION_ENTRY_SIZE
-            || bytes.get(..4) != Some(MAGIC.as_slice())
-        {
+        if bytes.len() < DATA_START || bytes.get(..4) != Some(MAGIC.as_slice()) {
             return Err(corrupt());
         }
         if read_u16(bytes, 4)? != VERSION || usize::from(read_u16(bytes, 6)?) != HEADER_SIZE {
             return Err(YivacyError::new(ErrorCode::UnsupportedPack));
         }
-        if usize::from(read_u16(bytes, 8)?) != SECTION_COUNT || read_u16(bytes, 10)? != 0 {
+        if read_u32(bytes, 8)? as usize != SECTION_COUNT {
             return Err(corrupt());
         }
         let candidate_count = read_u32(bytes, 12)? as usize;
@@ -40,16 +38,9 @@ impl ImageLayout {
         let reading_count = read_u32(bytes, 20)? as usize;
         let syllable_count = read_u32(bytes, 24)? as usize;
         let spelling_node_count = read_u32(bytes, 28)? as usize;
-        let payload_crc = read_u32(bytes, PAYLOAD_CRC_OFFSET)?;
-        if read_u32(bytes, 36)? != 0 {
-            return Err(corrupt());
-        }
-        let total_weight = read_u64(bytes, 40)?;
-        let minimum_positive_weight = read_i32(bytes, 48)?;
-        let zero_weight_count = read_u32(bytes, 52)? as usize;
-        if read_u32(bytes, 56)? as usize != bytes.len() || bytes.get(60..64) != Some(&[0u8; 4]) {
-            return Err(corrupt());
-        }
+        let total_weight = read_u64(bytes, 32)?;
+        let minimum_positive_weight = read_i32(bytes, 40)?;
+        let zero_weight_count = read_u32(bytes, 44)? as usize;
         if reading_count > key_count
             || key_count > U24_MAX
             || reading_count > U24_MAX
@@ -58,13 +49,8 @@ impl ImageLayout {
         {
             return Err(corrupt());
         }
-        let directory_end = HEADER_SIZE + SECTION_COUNT * SECTION_ENTRY_SIZE;
-        let payload_start = align_to_eight(directory_end);
-        if crc32fast::hash(bytes.get(payload_start..).ok_or_else(corrupt)?) != payload_crc {
-            return Err(corrupt());
-        }
         let mut sections = [Section::default(); SECTION_COUNT];
-        let mut expected_offset = payload_start;
+        let mut expected_offset = DATA_START;
         for (index, section) in sections.iter_mut().enumerate() {
             let at = HEADER_SIZE + index * SECTION_ENTRY_SIZE;
             if usize::from(read_u16(bytes, at)?) != index + 1 || read_u16(bytes, at + 2)? != 0 {
@@ -73,7 +59,7 @@ impl ImageLayout {
             let offset = read_u32(bytes, at + 4)? as usize;
             let length = read_u32(bytes, at + 8)? as usize;
             let count = read_u32(bytes, at + 12)? as usize;
-            if offset != expected_offset || !offset.is_multiple_of(8) {
+            if offset != expected_offset {
                 return Err(corrupt());
             }
             let end = offset.checked_add(length).ok_or_else(corrupt)?;

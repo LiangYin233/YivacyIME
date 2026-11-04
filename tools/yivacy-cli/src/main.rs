@@ -11,7 +11,7 @@ use benchmark::benchmark;
 use dictionary::run_dictionary;
 use host::{engine_command, tsf_activate, tsf_registration};
 use model::run_model_extended;
-use pack::{build_fixture, inspect_pack, verify_pack};
+use pack::{build_fixture, verify_pack};
 use std::path::Path;
 use user::{export_user_data, import_user_data};
 
@@ -26,9 +26,6 @@ fn run(args: Vec<String>) -> i32 {
     match args.as_slice() {
         [domain, command, file] if domain == "pack" && command == "verify" => {
             verify_pack(Path::new(file))
-        }
-        [domain, command, file] if domain == "pack" && command == "inspect" => {
-            inspect_pack(Path::new(file))
         }
         [domain, command, output] if domain == "pack" && command == "build-fixture" => {
             build_fixture(Path::new(output))
@@ -56,7 +53,7 @@ fn run(args: Vec<String>) -> i32 {
             if args.first().is_some_and(|value| value == "model") {
                 run_model_extended(&args)
             } else {
-                eprintln!("usage: yivacy pack verify|inspect <pack.yvp> | pack build-fixture <pack.yvp> | dict check <entries.jsonl> | dict check <rime.yaml> [--strict] | dict import-rime <path> --out <pack.yvp> [--allow-invalid] | dict import-jsonl <entries.jsonl> <pack.yvp> | model import <source.gram> --data-dir <absolute> [--enable] | user export <db> <json> | user import <db> <json> | benchmark --sizes <list> | tsf register [dll] | tsf unregister | tsf activate | engine status|stop");
+                eprintln!("usage: yivacy pack verify <pack.yvp> | pack build-fixture <pack.yvp> | dict check <entries.jsonl> | dict check <rime.yaml> [--strict] | dict import-rime <path> --out <pack.yvp> [--allow-invalid] | dict import-jsonl <entries.jsonl> <pack.yvp> | model import <source.gram> --data-dir <absolute> [--enable] | user export <db> <json> | user import <db> <json> | benchmark --sizes <list> | tsf register [dll] | tsf unregister | tsf activate | engine status|stop");
                 2
             }
         }

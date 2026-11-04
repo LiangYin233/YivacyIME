@@ -1,5 +1,4 @@
 use crate::host_file;
-use sha2::{Digest, Sha256};
 use std::path::Path;
 use yivacy_dict::MemoryDictionary;
 use yivacy_rime_import::{dictionary_from_jsonl, import_rime_path, RimeImportReport};
@@ -71,10 +70,9 @@ fn check_rime(path: &Path, strict: bool) -> i32 {
     if report.has_errors(strict) {
         return 3;
     }
-    println!(
-        "checked {} candidate rows (warnings={}, errors={})",
-        report.manifest.entry_count, report.manifest.warning_count, report.manifest.error_count
-    );
+    let warnings = report.diagnostics.len();
+    let count = report.dictionary.candidate_count();
+    println!("checked {count} candidate rows (warnings={warnings}, errors=0)");
     0
 }
 
@@ -87,38 +85,7 @@ fn import_rime(input: &Path, output: &Path, allow_invalid: bool) -> i32 {
     if report.has_errors(true) && !allow_invalid {
         return 3;
     }
-    let manifest = match report.manifest_bytes() {
-        Ok(manifest) => manifest,
-        Err(error) => {
-            eprintln!("manifest generation failed ({})", error.code().as_u32());
-            return 10;
-        }
-    };
-    let manifest_hash = Sha256::digest(&manifest).into();
-    let pack = match yivacy_dict::pack::compile_with_manifest(manifest_hash, &report.dictionary) {
-        Ok(pack) => pack,
-        Err(error) => {
-            eprintln!(
-                "dictionary pack compilation failed ({})",
-                error.code().as_u32()
-            );
-            return 10;
-        }
-    };
-    if host_file::write_atomic(output, &pack).is_err() {
-        eprintln!("dictionary pack write failed");
-        return 4;
-    }
-    let manifest_path = output.with_extension("manifest.json");
-    if host_file::write_atomic(&manifest_path, &manifest).is_err() {
-        eprintln!("manifest write failed");
-        return 4;
-    }
-    println!(
-        "imported {} rows into a verified pack",
-        report.manifest.entry_count
-    );
-    0
+    write_dictionary_pack(&report.dictionary, output)
 }
 
 fn load_jsonl(path: &Path) -> Result<MemoryDictionary, i32> {
@@ -147,17 +114,11 @@ fn import_jsonl(input: &Path, output: &Path) -> i32 {
         Ok(dictionary) => dictionary,
         Err(code) => return code,
     };
-    let bytes = match yivacy_dict::pack::compile(&dictionary) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            eprintln!(
-                "dictionary pack compilation failed ({})",
-                error.code().as_u32()
-            );
-            return 10;
-        }
-    };
-    match host_file::write_atomic(output, &bytes) {
+    write_dictionary_pack(&dictionary, output)
+}
+
+fn write_dictionary_pack(dictionary: &MemoryDictionary, output: &Path) -> i32 {
+    match host_file::write_atomic(output, &yivacy_dict::pack::encode(dictionary)) {
         Ok(()) => {
             println!(
                 "imported {} rows into a verified pack",

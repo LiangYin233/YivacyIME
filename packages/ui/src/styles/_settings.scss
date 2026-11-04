@@ -101,9 +101,8 @@ select:focus, input:focus { border-color: #69bb8b; box-shadow: 0 0 0 3px #e4f6eb
 .table-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 15px; padding: 14px 19px; border-bottom: 1px solid #e8f0eb; }
 .table-summary { display: flex; align-items: center; gap: 8px; color: tokens.$text-muted; font-size: tokens.$text-sm; }
 .table-summary strong { color: tokens.$text-primary; font-size: tokens.$text-md; }
-.dictionary-row { position: relative; display: flex; align-items: center; gap: 12px; min-height: 74px; padding: 10px 19px; border-bottom: 1px solid #eef4ef; }
-.dictionary-row-menu-open { z-index: 2; }
 .dictionary-row {
+  display: flex; align-items: center; gap: 12px; min-height: 74px; padding: 10px 19px; border-bottom: 1px solid #eef4ef;
   &:last-child { border-bottom: 0; }
 }
 .dictionary-symbol { display: grid; place-items: center; width: 34px; height: 34px; flex: 0 0 34px; border-radius: 9px; color: #1d7048; background: #e3f5e9; font-size: tokens.$text-lg; font-weight: 700; }
@@ -113,23 +112,10 @@ select:focus, input:focus { border-color: #69bb8b; box-shadow: 0 0 0 3px #e4f6eb
   strong { color: tokens.$text-primary; font-size: tokens.$text-md; }
   span { margin-top: 4px; color: tokens.$text-secondary; font-size: tokens.$text-xs; }
 }
-.dictionary-details { display: flex; align-items: center; gap: 10px; color: tokens.$text-muted; font-family: Consolas, monospace; font-size: tokens.$text-xs; }
-.license { padding: 3px 7px; border-radius: 5px; color: tokens.$text-muted; background: #eef8f1; font-family: inherit; }
+.license { padding: 3px 7px; border-radius: 5px; color: tokens.$text-muted; background: #eef8f1; font-size: tokens.$text-xs; }
 .compact-toggle { margin-left: 10px; }
 .row-menu { display: grid; place-items: center; width: 27px; height: 27px; border: 0; border-radius: 6px; color: tokens.$text-secondary; background: transparent; font-size: 16px; }
 .row-menu:hover { color: tokens.$text-accent; background: #eaf7ef; }
-.dictionary-actions { position: relative; z-index: 1; flex: 0 0 27px; }
-.dictionary-menu {
-  position: absolute; top: calc(100% + 5px); right: 0; z-index: 30; width: 162px; padding: 5px; border: 1px solid tokens.$soft-border; border-radius: 9px; background: #fff; box-shadow: 0 8px 22px rgba(35, 74, 52, .16);
-  button {
-    display: block; width: 100%; padding: 8px 9px; border: 0; border-radius: 6px; color: tokens.$text-secondary; background: transparent; text-align: left; font-size: tokens.$text-sm;
-    &:hover { color: tokens.$text-accent; background: #edf8f1; }
-  }
-  .dictionary-menu-remove {
-    color: tokens.$text-danger;
-    &:hover { color: #803a30; background: #fff3f0; }
-  }
-}
 .dictionary-import-overlay { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 24px; background: rgba(17, 43, 29, .42); backdrop-filter: blur(3px); }
 .dictionary-import-card {
   display: grid; justify-items: center; width: min(100%, 330px); padding: 30px 27px 27px; border: 1px solid tokens.$soft-border; border-radius: 15px; background: tokens.$surface; box-shadow: 0 18px 50px rgba(16, 40, 27, .24); text-align: center;

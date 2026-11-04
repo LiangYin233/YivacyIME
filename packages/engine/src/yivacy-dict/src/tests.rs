@@ -535,19 +535,13 @@ fn write_u24(bytes: &mut [u8], offset: usize, value: u32) {
 }
 
 fn section_range(bytes: &[u8], section_index: usize) -> (usize, usize) {
-    const DIRECTORY_START: usize = 64;
-    const DIRECTORY_ENTRY_SIZE: usize = 16;
-    let entry = DIRECTORY_START + section_index * DIRECTORY_ENTRY_SIZE;
+    use super::image::{HEADER_SIZE, SECTION_ENTRY_SIZE};
+
+    let entry = HEADER_SIZE + section_index * SECTION_ENTRY_SIZE;
     (
         read_u32(bytes, entry + 4) as usize,
         read_u32(bytes, entry + 8) as usize,
     )
-}
-
-fn refresh_payload_crc(bytes: &mut [u8]) {
-    const PAYLOAD_START: usize = 288;
-    let checksum = crc32fast::hash(&bytes[PAYLOAD_START..]);
-    write_u32(bytes, 32, checksum);
 }
 
 fn assert_corrupt_image(bytes: Vec<u8>) {
@@ -568,18 +562,10 @@ fn corruption_fixture() -> MemoryDictionary {
 }
 
 #[test]
-fn image_payload_crc_and_referenced_ranges_reject_corruption() {
+fn image_rejects_corrupt_offsets_and_references() {
     use super::image::section;
 
     let image = corruption_fixture().to_image_bytes().to_vec();
-    for section_index in 0..14 {
-        let (start, length) = section_range(&image, section_index);
-        assert!(length > 0, "every fixture section carries data");
-        let mut corrupted = image.clone();
-        corrupted[start] ^= 0x80;
-        assert_corrupt_image(corrupted);
-    }
-
     for section_index in [
         section::KEY_ROW_OFFSETS,
         section::KEY_SYLLABLE_OFFSETS,
@@ -590,37 +576,32 @@ fn image_payload_crc_and_referenced_ranges_reject_corruption() {
         let mut corrupted = image.clone();
         let (start, _) = section_range(&image, section_index);
         write_u32(&mut corrupted, start, u32::MAX);
-        refresh_payload_crc(&mut corrupted);
         assert_corrupt_image(corrupted);
     }
 
     let mut invalid_key_order = image.clone();
     let (key_ids, _) = section_range(&image, section::KEY_IDS_BY_CODE);
     write_u32(&mut invalid_key_order, key_ids, u32::MAX);
-    refresh_payload_crc(&mut invalid_key_order);
     assert_corrupt_image(invalid_key_order);
 
     let mut invalid_syllable_id = image.clone();
     let (syllable_ids, _) = section_range(&image, section::KEY_SYLLABLE_IDS);
     write_u16(&mut invalid_syllable_id, syllable_ids, u16::MAX);
-    refresh_payload_crc(&mut invalid_syllable_id);
     assert_corrupt_image(invalid_syllable_id);
 
     let mut invalid_child_range = image.clone();
     let (nodes, _) = section_range(&image, section::SPELLING_NODES);
     write_u24(&mut invalid_child_range, nodes, 0x00ff_ffff);
-    refresh_payload_crc(&mut invalid_child_range);
     assert_corrupt_image(invalid_child_range);
 
     let mut invalid_spelling_label = image.clone();
     let (labels, _) = section_range(&image, section::SPELLING_LABELS);
     write_u16(&mut invalid_spelling_label, labels, u16::MAX);
-    refresh_payload_crc(&mut invalid_spelling_label);
     assert_corrupt_image(invalid_spelling_label);
 }
 
 #[test]
-fn image_rejects_valid_crc_reading_and_terminal_cross_reference_mismatches() {
+fn image_rejects_reading_and_terminal_cross_reference_mismatches() {
     use super::image::section;
 
     let dictionary = MemoryDictionary::new([
@@ -632,7 +613,6 @@ fn image_rejects_valid_crc_reading_and_terminal_cross_reference_mismatches() {
     let mut reading_code_mismatch = image.clone();
     let (code_pool, _) = section_range(&reading_code_mismatch, section::CODE_POOL);
     reading_code_mismatch[code_pool] = b'x';
-    refresh_payload_crc(&mut reading_code_mismatch);
     assert_eq!(
         MemoryDictionary::from_bytes(reading_code_mismatch)
             .err()
@@ -644,7 +624,6 @@ fn image_rejects_valid_crc_reading_and_terminal_cross_reference_mismatches() {
     let mut duplicate_terminal = image.clone();
     let (nodes, _) = section_range(&duplicate_terminal, section::SPELLING_NODES);
     write_u24(&mut duplicate_terminal, nodes + 9, 0);
-    refresh_payload_crc(&mut duplicate_terminal);
     assert_eq!(
         MemoryDictionary::from_bytes(duplicate_terminal)
             .err()
@@ -655,7 +634,7 @@ fn image_rejects_valid_crc_reading_and_terminal_cross_reference_mismatches() {
 }
 
 #[test]
-fn image_rejects_valid_crc_trie_weight_and_code_order_mismatches() {
+fn image_rejects_trie_weight_and_code_order_mismatches() {
     use super::image::section;
 
     let dictionary = MemoryDictionary::new([
@@ -667,18 +646,16 @@ fn image_rejects_valid_crc_trie_weight_and_code_order_mismatches() {
     let mut invalid_weight = image.clone();
     let (nodes, _) = section_range(&invalid_weight, section::SPELLING_NODES);
     write_i32(&mut invalid_weight, nodes + 12, 19);
-    refresh_payload_crc(&mut invalid_weight);
     assert_corrupt_image(invalid_weight);
 
     let mut duplicate_key = image;
     let (key_ids, _) = section_range(&duplicate_key, section::KEY_IDS_BY_CODE);
     write_u32(&mut duplicate_key, key_ids + 4, 0);
-    refresh_payload_crc(&mut duplicate_key);
     assert_corrupt_image(duplicate_key);
 }
 
 #[test]
-fn image_rejects_invalid_child_label_offset_with_valid_crc() {
+fn image_rejects_invalid_child_label_offset() {
     use super::image::section;
 
     let dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables("你", ["ni"], 1)]);
@@ -687,13 +664,12 @@ fn image_rejects_invalid_child_label_offset_with_valid_crc() {
     let first_child = (read_u32(&invalid, nodes) & 0x00ff_ffff) as usize;
     let label_offset = nodes + first_child * 16 + 5;
     invalid[label_offset..label_offset + 3].fill(0xff);
-    refresh_payload_crc(&mut invalid);
 
     assert_corrupt_image(invalid);
 }
 
 #[test]
-fn image_rejects_duplicate_canonical_rows_even_with_valid_section_crc() {
+fn image_rejects_duplicate_canonical_rows() {
     use super::image::section;
 
     let dictionary = MemoryDictionary::new([
@@ -704,7 +680,6 @@ fn image_rejects_duplicate_canonical_rows_even_with_valid_section_crc() {
     let (text_pool, text_length) = section_range(&corrupted, section::TEXT_POOL);
     assert_eq!(text_length, 2);
     corrupted[text_pool + 1] = b'a';
-    refresh_payload_crc(&mut corrupted);
 
     assert_corrupt_image(corrupted);
 }
@@ -723,7 +698,6 @@ fn image_validation_rejects_overlong_text_when_import_is_bypassed() {
     let text_end = text_start + text_length;
     // Replace one four-byte character with two two-byte characters.
     invalid[text_end - 4..text_end].copy_from_slice("éé".as_bytes());
-    refresh_payload_crc(&mut invalid);
 
     assert_corrupt_image(invalid);
 }
@@ -751,7 +725,7 @@ fn owned_row_view_preserves_the_explicit_owner_and_row_identity() {
 
     };
     (pack) => {
-use super::{decode, encode, encode_with_manifest, load_file, validate, HEADER_SIZE};
+use super::{decode, encode, load_file, validate, HEADER_SIZE};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use crate::{DictionaryEntry, MemoryDictionary};
@@ -783,8 +757,6 @@ fn encoded_pack_has_a_v1_header_and_compiled_image() {
         u16::from_le_bytes(bytes[6..8].try_into().unwrap()) as usize,
         HEADER_SIZE
     );
-    let image_length = u64::from_le_bytes(bytes[12..20].try_into().unwrap()) as usize;
-    assert_eq!(image_length, dictionary.to_image_bytes().len());
     assert_eq!(&bytes[HEADER_SIZE..HEADER_SIZE + 4], b"YDI1");
 
     let decoded = decode(&bytes).expect("pack should decode");
@@ -794,9 +766,9 @@ fn encoded_pack_has_a_v1_header_and_compiled_image() {
 }
 
 #[test]
-fn image_length_must_match_the_pack_size() {
+fn image_sections_must_cover_the_pack() {
     let mut bytes = encode(&test_dictionary());
-    bytes[12..20].copy_from_slice(&3u64.to_le_bytes());
+    bytes.push(0);
     assert_eq!(
         decode(&bytes).err().map(|error| error.code()),
         Some(ErrorCode::CorruptPack)
@@ -815,7 +787,7 @@ fn encoded_pack_round_trips_and_rejects_corruption() {
     );
 
     let mut corrupt_header = bytes.clone();
-    corrupt_header[52] = 1;
+    corrupt_header[0] = 1;
     assert_eq!(
         decode(&corrupt_header).err().map(|error| error.code()),
         Some(ErrorCode::CorruptPack)
@@ -878,12 +850,10 @@ fn packs_with_unsupported_versions_are_rejected_as_unsupported() {
 }
 
 #[test]
-fn source_manifest_hash_metadata_does_not_gate_pack_loading() {
-    let dictionary = test_dictionary();
-    let mut bytes = encode_with_manifest([7u8; 32], &dictionary);
-    bytes[20..52].copy_from_slice(&[8u8; 32]);
-    let decoded = decode(&bytes).expect("source metadata should not gate pack loading");
-    assert_eq!(decoded.to_image_bytes(), dictionary.to_image_bytes());
+fn packs_with_an_unsupported_header_size_are_rejected() {
+    let mut bytes = encode(&test_dictionary());
+    bytes[6..8].copy_from_slice(&((HEADER_SIZE + 8) as u16).to_le_bytes());
+    assert_eq!(validate(&bytes).unwrap_err().code(), ErrorCode::UnsupportedPack);
 }
 
 #[test]

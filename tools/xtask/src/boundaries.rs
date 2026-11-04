@@ -12,7 +12,7 @@ const HOST_ALLOWED: &[&str] = &[
     "serde",
     "serde_json",
     "serde_path_to_error",
-    "sha2", // Bundled-resource verification and stable database ownership keys.
+    "sha2", // Package file digests and stable database ownership keys.
     "yivacy-ipc",
     "yivacy-rules",
     "windows",

@@ -41,27 +41,19 @@ pub(crate) fn discover_imported_dictionaries(
         let Some(id) = path.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
-        if !id.starts_with("import-") {
+        let Some(name) = id.strip_prefix("import-") else {
             continue;
-        }
+        };
         let Ok(pack) = root.dictionary_pack(id) else {
             continue;
         };
-        let (entries, hash) = match yivacy_host::files::sha256_file(&pack) {
-            Ok(hash) => match yivacy_dict::pack::load_file(&pack) {
-                Ok(dictionary) => (
-                    u64::try_from(dictionary.candidate_count()).unwrap_or(u64::MAX),
-                    format!("sha256: {}…", &hash[..12]),
-                ),
-                Err(_) => (0, "无法验证".to_owned()),
-            },
-            Err(_) => (0, "文件不可用".to_owned()),
-        };
+        let entries = yivacy_dict::pack::load_file(&pack)
+            .ok()
+            .map(|dictionary| dictionary.candidate_count());
         let mut item = DictionaryItem {
             id: id.to_owned(),
-            name: id.trim_start_matches("import-").to_owned(),
+            name: name.to_owned(),
             entries,
-            hash,
             license: if id == PRESET_DICTIONARY_ID {
                 "随应用安装".to_owned()
             } else {

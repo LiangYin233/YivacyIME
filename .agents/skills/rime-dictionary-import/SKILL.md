@@ -1,6 +1,6 @@
 ---
 name: rime-dictionary-import
-description: Use when importing or checking a Rime dictionary for YivacyIME - a .dict.yaml file or a directory of them becoming a .yvp pack, a pre-import check, a failed or partial import, or a warning that blocks packing. Trigger on Rime, dict.yaml, 词库, 词典导入, import-rime.ps1, dict check, dict import-rime, --strict, --allow-invalid, sidecar, manifest.json, "why did rows disappear", or "the pack has fewer entries than the source". Covers check-versus-import strictness, sidecar naming and source metadata, provenance and licensing, and the parser's column, delimiter, weight, deduplication, and literal-code rules.
+description: Use when importing or checking a Rime dictionary for YivacyIME - a .dict.yaml file or a directory of them becoming a .yvp pack, a pre-import check, a failed or partial import, or a warning that blocks packing. Trigger on Rime, dict.yaml, 词库, 词典导入, import-rime.ps1, dict check, dict import-rime, --strict, --allow-invalid, "why did rows disappear", or "the pack has fewer entries than the source". Covers check-versus-import strictness, source handling and licensing, and the parser's column, delimiter, weight, deduplication, and literal-code rules.
 ---
 
 # Rime Dictionary Import
@@ -10,7 +10,7 @@ Turning Rime YAML into a `.yvp` pack is easy to run and easy to misread. This sk
 ## Scope
 
 - Rime YAML is an import-time input. The runtime loads only the compiled pack.
-- The parser and the sidecar generator live in `tools/yivacy-rime-import`; `tools/dev/import-rime.ps1` is the entry point. Keep Rime YAML parsing out of `packages/engine`.
+- The parser lives in `tools/yivacy-rime-import`. Use `tools/dev/import-rime.ps1` as the entry point and keep Rime YAML parsing out of `packages/engine`.
 - Use `build/` for local staging and generated packs. The importer accepts any caller-selected path and does not check that the path is ignored.
 - Do not commit third-party source checkouts or generated dictionary data. Importer code, tests, documentation, and tooling are fine to commit.
 
@@ -42,8 +42,6 @@ A clean check prints `checked <n> candidate rows (warnings=<n>, errors=<n>)` and
 
 `-AllowInvalid` writes the rows that parsed. Errors drop their rows permanently; warnings usually keep theirs. Treat it as an escape hatch for a dictionary you are inspecting, never as a way to get past a warning you have not read.
 
-The sidecar is written beside the pack with the pack's extension replaced, so `build\my-dictionary.yvp` gets `build\my-dictionary.manifest.json`. It is not `.yvp.manifest.json`.
-
 ## Verify
 
 ```powershell
@@ -51,10 +49,6 @@ cargo run --offline --locked --package yivacy-cli -- pack verify build\my-dictio
 ```
 
 `pack verify` decodes the container and prints `{"candidate_count":<n>}`. It fails with `pack verification failed: <name> (<code>)`, exit code 4 for I/O and 5 for a corrupt, unsupported, or invalid pack.
-
-The sidecar records source file names, sizes, and SHA-256 values. The pack header retains a SHA-256 of the generated sidecar as lineage metadata; `pack verify` does not compare that value with a sidecar. Pack verification checks the YVP container and compiled image.
-
-Do not expect the sidecar's `entry_count` to equal the number `pack verify` prints. Erased spellings such as `hm`, `m`, `n`, and `ng` are dropped when the pack is loaded, so the loaded count can be smaller than the parsed count. Compare by a difference you can explain, not with `=`.
 
 ## Parsing behavior
 
@@ -69,7 +63,6 @@ Open [references/parsing-rules.md](references/parsing-rules.md) when a row parse
 - `import-rime.ps1` resolves `-InputPath` and `-OutputPack` before it changes into the repository root, so relative paths are relative to **your current directory**, not to the repository.
 - A directory input scans only the regular files directly inside it, matching `.yaml` and `.yml`. It does not recurse. A single file is read as given, whatever its extension.
 - Diagnostics go to stderr as `<basename>:<line>: <Error|Warning>: <snake_case>`. They never contain dictionary text, so do not expect to see the offending entry in the message.
-- The sidecar records each source file's basename, byte size, and SHA-256, but not the repository, revision, or license. Provenance has to be kept separately.
 
 ## Source handling and cleanup
 

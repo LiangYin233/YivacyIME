@@ -34,9 +34,8 @@ fn rime_import_reports_duplicate_and_invalid_rows_without_text_leaks() {
     std::fs::write(&path, contents).expect("fixture should write");
     let mut report = import_rime_path(&path).expect("rime fixture should parse");
     assert_eq!(lookup_first(&report.dictionary, "ci", 9).weight(), 7);
-    assert_eq!(report.manifest.entry_count, 1);
-    assert_eq!(report.manifest.warning_count, 1);
-    assert_eq!(report.manifest.error_count, 2);
+    assert_eq!(report.dictionary.candidate_count(), 1);
+    assert_eq!(report.diagnostics.len(), 3);
     assert!(report.diagnostics.iter().any(|diagnostic| {
         diagnostic.severity == DiagnosticSeverity::Warning
             && diagnostic.message == "duplicate_merged_max"
@@ -48,6 +47,7 @@ fn rime_import_reports_duplicate_and_invalid_rows_without_text_leaks() {
     report
         .diagnostics
         .retain(|diagnostic| diagnostic.severity == DiagnosticSeverity::Warning);
+    assert_eq!(report.diagnostics.len(), 1);
     assert!(!report.has_errors(false));
     assert!(report.has_errors(true));
     let _ = std::fs::remove_file(path);
@@ -76,7 +76,8 @@ fn rime_import_preserves_pronunciation_boundaries_and_custom_codes() {
     std::fs::write(&path, contents).expect("fixture should write");
     let report = import_rime_path(&path).expect("rime fixture should parse");
     assert_eq!(report.dictionary.candidate_count(), 4);
-    assert_eq!(report.manifest.warning_count, 1);
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].severity, DiagnosticSeverity::Warning);
     assert_eq!(report.dictionary.lookup("xian", 8).count(), 3);
     assert_eq!(
         report
@@ -141,7 +142,7 @@ fn rime_import_honors_custom_column_order_and_lowercases_codes() {
         let contents = format!("---\nname: fixture\ncolumns: {columns}\n...\n词\tci\t7\t100\n");
         std::fs::write(&path, contents).expect("invalid column fixture should write");
         let report = import_rime_path(&path).expect("header should produce diagnostics");
-        assert_eq!(report.manifest.entry_count, 0);
+        assert_eq!(report.dictionary.candidate_count(), 0);
         assert!(report.has_errors(false));
         assert!(report
             .diagnostics
@@ -204,7 +205,8 @@ fn rime_text_length_uses_unicode_characters_and_reports_oversized_rows() {
 
     let report = import_rime_path(&path).expect("oversized rows should produce diagnostics");
     assert_eq!(report.dictionary.candidate_count(), 1);
-    assert_eq!(report.manifest.error_count, 1);
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].severity, DiagnosticSeverity::Error);
     assert_eq!(report.diagnostics[0].message, "text_is_empty_or_too_long");
     let _ = std::fs::remove_file(path);
 }

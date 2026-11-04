@@ -76,7 +76,6 @@ const defaultSettings: SettingsState = {
     id: "import-yivacyime",
     name: "Yivacy 默认词典",
     entries: 0,
-    hash: "随应用安装",
     license: "随应用安装",
     enabled: true,
     source: "随应用安装",

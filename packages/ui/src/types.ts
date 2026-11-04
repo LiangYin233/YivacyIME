@@ -57,8 +57,7 @@ export type CandidateViewport = {
 export type DictionaryItem = {
   id: string;
   name: string;
-  entries: number;
-  hash: string;
+  entries: number | null;
   license: string;
   enabled: boolean;
   source: string;

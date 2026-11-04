@@ -32,6 +32,7 @@ pub(crate) struct CandidateView<T> {
     #[serde(flatten)]
     snapshot: T,
     native_revision: u64,
+    snapshot_revision: u64,
 }
 
 #[derive(serde::Serialize, Clone)]
@@ -63,6 +64,7 @@ pub(crate) fn get_candidate_snapshot(
     Ok(routing.snapshot().cloned().map(|snapshot| CandidateView {
         snapshot,
         native_revision: routing.revision(),
+        snapshot_revision: routing.snapshot_revision(),
     }))
 }
 
@@ -158,8 +160,14 @@ pub(crate) fn candidate_timing_mark(mark: String, native_revision: u64) {
 pub(crate) fn candidate_action(
     state: State<'_, CandidateState>,
     action: CandidateAction,
+    snapshot_revision: u64,
 ) -> Result<(), UiError> {
-    send_candidate_message(&state, CandidateMessage::Action { action })
+    state
+        .routing
+        .lock()
+        .map_err(|_| UiError::new("state_lock"))?
+        .send_candidate_action(action, snapshot_revision)
+        .map_err(routing_error)
 }
 
 /// Reports the page and highlight the window currently shows.
@@ -174,28 +182,22 @@ pub(crate) fn candidate_viewport(
     viewport
         .validate()
         .map_err(|error| UiError::new(format!("{error:?}")))?;
-    send_candidate_message(&state, CandidateMessage::Viewport { viewport })
-}
-
-/// Sends one frame to the bridge, reporting whether the channel is up.
-pub(crate) fn send_candidate_message(
-    state: &CandidateState,
-    message: CandidateMessage,
-) -> Result<(), UiError> {
     state
         .routing
         .lock()
         .map_err(|_| UiError::new("state_lock"))?
-        .send_candidate_message(message)
-        .map_err(|error| {
-            UiError::new(match error {
-                RoutingError::Invalid => "candidate_message_invalid",
-                RoutingError::Unavailable => "candidate_channel_unavailable",
-                RoutingError::Stale => "stale_candidate_action",
-                RoutingError::Full => "candidate_channel_full",
-                RoutingError::Disconnected => "candidate_channel_closed",
-            })
-        })
+        .send_candidate_viewport(viewport)
+        .map_err(routing_error)
+}
+
+fn routing_error(error: RoutingError) -> UiError {
+    UiError::new(match error {
+        RoutingError::Invalid => "candidate_message_invalid",
+        RoutingError::Unavailable => "candidate_channel_unavailable",
+        RoutingError::Stale => "stale_candidate_action",
+        RoutingError::Full => "candidate_channel_full",
+        RoutingError::Disconnected => "candidate_channel_closed",
+    })
 }
 
 #[cfg(windows)]
@@ -258,11 +260,11 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                     .map(|mut routing| {
                         routing
                             .apply_snapshot(&peer, &snapshot)
-                            .then_some(snapshot)
+                            .then(|| routing.snapshot_revision())
                     });
                 match result {
-                    Ok(Some(snapshot)) => {
-                        if let Err(error) = render_candidate_snapshot(&target, &current, &snapshot) {
+                    Ok(Some(revision)) => {
+                        if let Err(error) = render_candidate_snapshot(&target, &current, &snapshot, revision) {
                             ui_debug(&format!("snapshot apply failed {}", error.code));
                         }
                     }
@@ -354,12 +356,12 @@ pub(crate) fn set_candidate_snapshot_inner(
     state: &CandidateState,
     snapshot: CandidateSnapshot,
 ) -> Result<(), UiError> {
-    let snapshot = state
+    let revision = state
         .routing
         .lock()
         .map_err(|_| UiError::new("state_lock"))?
-        .set_local_snapshot(snapshot);
-    render_candidate_snapshot(app, state, &snapshot)
+        .set_local_snapshot(&snapshot);
+    render_candidate_snapshot(app, state, &snapshot, revision)
 }
 
 fn show_candidate_window(state: &CandidateState, window: &WebviewWindow) -> tauri::Result<()> {
@@ -455,6 +457,7 @@ fn render_candidate_snapshot(
     app: &AppHandle,
     state: &CandidateState,
     snapshot: &CandidateSnapshot,
+    revision: u64,
 ) -> Result<(), UiError> {
     let window = app
         .get_webview_window("candidate")
@@ -463,16 +466,12 @@ fn render_candidate_snapshot(
     if snapshot.visible {
         state.visibility_generation.fetch_add(1, Ordering::SeqCst);
     }
-    let revision = state
-        .routing
-        .lock()
-        .map_err(|_| UiError::new("state_lock"))?
-        .revision();
     let emit_result = window.emit(
         "candidate-snapshot",
         CandidateView {
             snapshot,
             native_revision: revision,
+            snapshot_revision: revision,
         },
     );
     // A pending query keeps the current surface. Empty completed results and

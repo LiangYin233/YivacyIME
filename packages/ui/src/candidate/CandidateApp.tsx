@@ -7,7 +7,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   hasTauri,
   getCandidateWindowLimits,
-  sendCandidate,
+  selectCandidate,
   sendCandidateTimingMark,
   sendViewport,
   watchCandidateTiming,
@@ -111,7 +111,7 @@ function CandidateSurface({ presentation, selectable, onPageChange, animateHighl
                 aria-disabled={!selectable}
                 onMouseDown={(event) => {
                   event.preventDefault();
-                  if (selectable) sendCandidate({ type: "select", candidate_id: item.id });
+                  if (selectable) selectCandidate(item.id, snapshot.snapshot_revision);
                 }}
               >
                 <span className="ordinal">{index + 1}.</span>

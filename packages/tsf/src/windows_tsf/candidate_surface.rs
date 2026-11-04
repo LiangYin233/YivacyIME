@@ -122,8 +122,15 @@ impl SharedState {
             }
         };
         if self.custom_candidate_ui() {
-            for action in actions {
-                self.apply_candidate_action(action);
+            for (revision, action) in actions {
+                let current = self
+                    .transport
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|transport| transport.is_current_snapshot(revision));
+                if current {
+                    self.apply_candidate_action(action);
+                }
             }
             for viewport in viewports {
                 self.apply_viewport(viewport);

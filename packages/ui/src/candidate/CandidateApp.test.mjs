@@ -255,7 +255,7 @@ async function candidateHarness({ rowWidth = 70, maxWindowWidth = 300 } = {}) {
       return control.delaySizing ? new Promise(resolve => pending.push(resolve)) : Promise.resolve(true);
     },
     finishCandidateExit: generation => exits.push(generation),
-    sendCandidate: action => selections.push(action),
+    selectCandidate: (candidateId, revision) => selections.push({ candidateId, revision }),
     sendViewport: viewport => viewports.push(viewport),
     subscribeCandidate: fn => { handlers.snapshot = fn; return () => {}; },
     subscribeCandidateAppend: fn => { handlers.append = fn; return () => {}; },
@@ -268,7 +268,7 @@ async function candidateHarness({ rowWidth = 70, maxWindowWidth = 300 } = {}) {
   const fixture = await mountReactModule({
     entryPoints: ['src/candidate/CandidateApp.tsx'],
     plugins: [mockModules([
-      [/^\.\.\/ipc$/, 'export const {hasTauri,invokeSettings,watchCandidateTiming,sendCandidateTimingMark,getCandidateWindowLimits,syncCandidateContentSize,finishCandidateExit,sendCandidate,sendViewport,subscribeCandidate,subscribeCandidateAppend,subscribeCandidateState,subscribeCandidateAnchor,subscribeCandidateDisplayChanged,subscribeCandidateHide,subscribeCandidateIntent}=globalThis.candidateTest;'],
+      [/^\.\.\/ipc$/, 'export const {hasTauri,invokeSettings,watchCandidateTiming,sendCandidateTimingMark,getCandidateWindowLimits,syncCandidateContentSize,finishCandidateExit,selectCandidate,sendViewport,subscribeCandidate,subscribeCandidateAppend,subscribeCandidateState,subscribeCandidateAnchor,subscribeCandidateDisplayChanged,subscribeCandidateHide,subscribeCandidateIntent}=globalThis.candidateTest;'],
       [/^@tauri-apps\/api\/event$/, 'export const listen = globalThis.candidateTest.listen;'],
     ])],
   }, import.meta.url);
@@ -291,6 +291,7 @@ async function candidateHarness({ rowWidth = 70, maxWindowWidth = 300 } = {}) {
 function candidateSnapshot(texts, revision, overrides = {}) {
   return {
     native_revision: revision,
+    snapshot_revision: revision,
     selected_id: 1,
     visible: true,
     selectable: true,
@@ -477,7 +478,7 @@ test('paging reports the shown rows and a click selects its candidate', async ()
     assert.deepEqual(viewports.at(-1).page_starts, [0, 2, 4, 6, 8]);
     assert.deepEqual(viewports.at(-1).visible_ids, [3, 4]);
     await act(async()=>harness.frame().querySelector('li').dispatchEvent(new harness.window.MouseEvent('mousedown', { bubbles: true })));
-    assert.deepEqual(selections, [{ type: 'select', candidate_id: 3 }]);
+    assert.deepEqual(selections, [{ candidateId: 3, revision: 1 }]);
   } finally {
     await harness.close();
   }

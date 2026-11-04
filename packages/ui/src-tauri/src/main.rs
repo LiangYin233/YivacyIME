@@ -80,7 +80,7 @@ fn main() {
                             if let Some(mut snapshot) = routing.snapshot().cloned() {
                                 snapshot.visible = false;
                                 snapshot.selectable = false;
-                                let _ = routing.set_local_snapshot(snapshot);
+                                routing.set_local_snapshot(&snapshot);
                             }
                         }
                         schedule_candidate_window_hide(&candidate_app, &candidate_state);
@@ -113,6 +113,7 @@ fn main() {
                     let main_app = preview_app.clone();
                     let _ = preview_app.run_on_main_thread(move || {
                         let preview = CandidateSnapshot {
+                            revision: 0,
                             selected_id: Some(1),
                             visible: true,
                             selectable: true,

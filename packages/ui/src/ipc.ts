@@ -55,9 +55,10 @@ export async function invokeSettings<K extends SettingsCommand>(
   }
 }
 
-export function sendCandidate(action: unknown) {
-  if (hasTauri) {
-    void invoke("candidate_action", { action }).catch((error) => uiDebug(`candidate action failed: ${String(error)}`));
+export function selectCandidate(candidateId: number, snapshotRevision: number | undefined) {
+  if (hasTauri && snapshotRevision !== undefined) {
+    void invoke("candidate_action", { action: { type: "select", candidate_id: candidateId }, snapshotRevision })
+      .catch((error) => uiDebug(`candidate action failed: ${String(error)}`));
   }
 }
 

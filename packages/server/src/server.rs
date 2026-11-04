@@ -227,6 +227,7 @@ pub fn serve(backend: Backend, options: ServerOptions) -> Result<(), ServerError
     let host_logger = logger.clone();
     let completion_tx = host_tx.clone();
     let host_parameters = options.parameters.clone();
+    let host_refresh_control = Arc::clone(&refresh_control);
     thread::Builder::new()
         .name("yivacy-server-host".to_owned())
         .spawn(move || {
@@ -236,13 +237,13 @@ pub fn serve(backend: Backend, options: ServerOptions) -> Result<(), ServerError
                 host_rx,
                 host_logger,
                 completion_tx,
+                &host_refresh_control,
             );
             let _ = done_tx.send(clean);
         })?;
 
     let accept_tx = host_tx;
     let accept_logger = logger;
-    let accept_refresh_control = Arc::clone(&refresh_control);
     thread::Builder::new()
         .name("yivacy-server-pipe".to_owned())
         .spawn(move || {
@@ -251,7 +252,7 @@ pub fn serve(backend: Backend, options: ServerOptions) -> Result<(), ServerError
                 &pipe_name,
                 accept_tx,
                 accept_logger,
-                accept_refresh_control,
+                refresh_control,
             )
         })?;
 
@@ -451,9 +452,6 @@ fn serve_connection(
             break;
         }
     }
-    if let Some(client_id) = client_id.as_deref() {
-        refresh_control.disconnect(client_id);
-    }
     stream.shutdown();
     let _ = tx.send(HostMessage::Disconnect { connection });
 }
@@ -610,8 +608,10 @@ fn run_backend(
     rx: Receiver<HostMessage>,
     logger: Logger,
     completion_tx: Sender<HostMessage>,
+    refresh_control: &RefreshControl,
 ) -> bool {
     let mut pending_text_replies: Vec<PendingTextReply> = Vec::new();
+    let mut key_query_owner = None;
     let mut maintenance = false;
     loop {
         let Ok(message) = rx.recv() else {
@@ -674,6 +674,9 @@ fn run_backend(
                     let _ = response_tx.send(completed);
                 }
                 if let Some(pending_key) = resume_key {
+                    if key_query_owner == Some(pending_key.connection) {
+                        key_query_owner = None;
+                    }
                     let key_response = match &response {
                         EngineResponse::Update(update)
                             if update.view.candidate_update == CandidateUpdateKind::Replace
@@ -703,7 +706,12 @@ fn run_backend(
                     let _ = reply.send(response);
                 }
             }
-            HostMessage::Disconnect { connection } => backend.disconnect(connection),
+            HostMessage::Disconnect { connection } => {
+                if let Ok(client_id) = backend.refresh_client(connection) {
+                    refresh_control.disconnect(&client_id);
+                }
+                backend.disconnect(connection);
+            }
             HostMessage::Request {
                 connection,
                 request,
@@ -808,7 +816,7 @@ fn run_backend(
                         route,
                         reply: reply.clone(),
                     };
-                    if let Err(response) = start_candidate_query(
+                    match start_candidate_query(
                         &mut backend,
                         &client_id,
                         Arc::new(AtomicBool::new(false)),
@@ -816,7 +824,10 @@ fn run_backend(
                         None,
                         Some(resume_key),
                     ) {
-                        let _ = reply.send(response);
+                        Ok(()) => key_query_owner = Some(connection),
+                        Err(response) => {
+                            let _ = reply.send(response);
+                        }
                     }
                     continue;
                 }
@@ -837,6 +848,17 @@ fn run_backend(
                     };
                     let cancellation =
                         refresh_cancellation.expect("query cancellation registered by pipe");
+                    let key_query_active = key_query_owner
+                        .into_iter()
+                        .chain(pending_text_replies.iter().map(|(_, owner, _, _)| *owner))
+                        .any(|owner| {
+                            backend.refresh_client(owner).as_deref() == Ok(client_id.as_str())
+                        });
+                    if key_query_active || cancellation.load(Ordering::Acquire) {
+                        // Only live background work can replace a query, and keys take priority.
+                        let _ = reply.send(backend.finish_query(&client_id, Ok(None)));
+                        continue;
+                    }
                     if let Err(response) = start_candidate_query(
                         &mut backend,
                         &client_id,

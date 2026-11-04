@@ -194,6 +194,58 @@ test('user dictionary actions refresh counts and pages without loading resource 
   }
 });
 
+test('concurrent settings saves reach the backend in submission order', async () => {
+  const dom = installReactDom();
+  const initial = { data_dir: 'test', max_correction_edits: 1 };
+  const saves = [];
+  globalThis.settingsSaveTest = (command, args) => {
+    if (command === 'settings_get_state') return Promise.resolve(initial);
+    assert.equal(command, 'settings_update');
+    return new Promise((resolve) => saves.push({ value: args.change.max_correction_edits, resolve }));
+  };
+  let fixture;
+  try {
+    fixture = await mountReactModule({
+      stdin: {
+        contents: 'export { SettingsProvider } from "./src/settings/store"; import { useSettings } from "./src/settings/store"; export function SettingsProbe() { globalThis.settingsSaveView = useSettings(); return null; }',
+        resolveDir: process.cwd(),
+      },
+      plugins: [mockModules([
+        [/\/ipc$/, 'export const hasTauri = true; export const invokeSettings = (...args) => globalThis.settingsSaveTest(...args);'],
+      ])],
+    }, import.meta.url);
+    const { root, act, createElement, module: { SettingsProvider, SettingsProbe } } = fixture;
+    await act(async () => root.render(createElement(SettingsProvider, null, createElement(SettingsProbe))));
+    const save = (value) => globalThis.settingsSaveView.update(
+      { type: 'max_correction_edits', max_correction_edits: value },
+      () => assert.fail('desktop saves use the server response'),
+    );
+
+    let first;
+    let second;
+    await act(async () => {
+      first = save(0);
+      second = save(2);
+    });
+    assert.deepEqual(saves.map(({ value }) => value), [0]);
+    await act(async () => {
+      saves[0].resolve({ max_correction_edits: 0 });
+      await first;
+    });
+    assert.deepEqual(saves.map(({ value }) => value), [0, 2]);
+    await act(async () => {
+      saves[1].resolve({ max_correction_edits: 2 });
+      await second;
+    });
+    assert.equal(globalThis.settingsSaveView.settings.max_correction_edits, 2);
+  } finally {
+    if (fixture) await fixture.close();
+    delete globalThis.settingsSaveTest;
+    delete globalThis.settingsSaveView;
+    await dom.restore();
+  }
+});
+
 test('settings and user counts refresh independently and preserve other state', async () => {
   const dom = installReactDom();
   const dictionaries = [{ id: 'import-1' }];

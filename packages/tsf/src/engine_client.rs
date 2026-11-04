@@ -76,6 +76,7 @@ impl std::error::Error for EngineClientError {}
 /// One long-lived Named Pipe connection to the backend.
 struct Connection {
     stream: PipeStream,
+    generation: u64,
 }
 
 struct Shared {
@@ -96,6 +97,19 @@ struct Shared {
     connection_waker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
+impl Shared {
+    fn is_connected_to(&self, generation: u64) -> bool {
+        self.connected.load(Ordering::Acquire)
+            && self.generation.load(Ordering::Acquire) == generation
+    }
+
+    fn cancel_query(&self) {
+        if let Some(stream) = self.query_stream.lock().expect("query stream").take() {
+            stream.shutdown();
+        }
+    }
+}
+
 /// Blocking client for the engine Named Pipe channel.
 pub struct EngineClient {
     shared: Arc<Shared>,
@@ -107,6 +121,7 @@ pub struct EngineClient {
 #[derive(Clone)]
 pub struct EngineRequestHandle {
     shared: Arc<Shared>,
+    generation: u64,
     request_timeout: Duration,
 }
 
@@ -200,24 +215,17 @@ impl EngineClient {
         self.request_until(request, Instant::now() + KEY_ROUTE_TIMEOUT)
     }
 
-    /// Returns a lightweight clone that can issue requests from a worker thread.
+    /// Binds background candidate queries to the current engine connection.
     pub fn request_handle(&self) -> EngineRequestHandle {
         EngineRequestHandle {
             shared: Arc::clone(&self.shared),
+            generation: self.shared.generation.load(Ordering::Acquire),
             request_timeout: self.request_timeout,
         }
     }
 
     pub fn cancel_query(&self) {
-        if let Some(stream) = self
-            .shared
-            .query_stream
-            .lock()
-            .expect("query stream")
-            .take()
-        {
-            stream.shutdown();
-        }
+        self.shared.cancel_query();
     }
 
     /// Performs a request within the caller's absolute deadline.
@@ -234,10 +242,10 @@ impl EngineRequestHandle {
     pub fn query_candidates_with_preview(
         &self,
         refresh_id: u64,
-        preview: impl FnMut(yivacy_ipc::engine::SessionView),
+        mut preview: impl FnMut(yivacy_ipc::engine::SessionView),
     ) -> Result<EngineResponse, EngineClientError> {
-        let generation = self.shared.generation.load(Ordering::Acquire);
-        if !self.shared.connected.load(Ordering::Acquire) {
+        let generation = self.generation;
+        if !self.shared.is_connected_to(generation) {
             return Err(EngineClientError::NotConnected);
         }
         let request = EngineRequest::QueryCandidates {
@@ -246,22 +254,30 @@ impl EngineRequestHandle {
         };
         let deadline = Instant::now() + self.request_timeout;
         let mut slot = lock_until(&self.shared.query_connection, deadline)?;
-        if slot.is_none() {
-            *slot = Some(Connection::open(&self.shared, remaining(deadline)?)?);
+        if !self.shared.is_connected_to(generation) {
+            return Err(EngineClientError::NotConnected);
         }
-        *self.shared.query_stream.lock().expect("query stream") =
-            Some(slot.as_ref().expect("query connection").stream.clone());
-        let result = slot
-            .as_mut()
-            .expect("query connection opened")
-            .round_trip_engine_with_preview(&request, deadline, preview)
+        let connection = Connection::for_generation(&mut slot, &self.shared, generation, deadline)?;
+        {
+            let mut active = self.shared.query_stream.lock().expect("query stream");
+            if !self.shared.is_connected_to(generation) {
+                return Err(EngineClientError::NotConnected);
+            }
+            *active = Some(connection.stream.clone());
+        }
+        let result = connection
+            .round_trip_engine_with_preview(&request, deadline, |view| {
+                if self.shared.is_connected_to(generation) {
+                    preview(view);
+                }
+            })
             .and_then(|response| validate_response(&request, response));
         self.shared
             .query_stream
             .lock()
             .expect("query stream")
             .take();
-        if result.is_err() || generation != self.shared.generation.load(Ordering::Acquire) {
+        if result.is_err() || !self.shared.is_connected_to(generation) {
             if let Some(connection) = slot.take() {
                 connection.stream.shutdown();
             }
@@ -306,9 +322,29 @@ fn request_shared(
 }
 
 impl Connection {
-    fn open(shared: &Shared, timeout: Duration) -> Result<Self, EngineClientError> {
+    fn open(
+        shared: &Shared,
+        timeout: Duration,
+        generation: u64,
+    ) -> Result<Self, EngineClientError> {
         let stream = PipeStream::connect(&shared.pipe_name, timeout).map_err(map_pipe_error)?;
-        Ok(Self { stream })
+        Ok(Self { stream, generation })
+    }
+
+    /// Auxiliary pipes are reusable only while their greeted main connection is current.
+    fn for_generation<'a>(
+        slot: &'a mut Option<Self>,
+        shared: &Shared,
+        generation: u64,
+        deadline: Instant,
+    ) -> Result<&'a mut Self, EngineClientError> {
+        if let Some(previous) = slot.take_if(|connection| connection.generation != generation) {
+            previous.stream.shutdown();
+        }
+        if slot.is_none() {
+            *slot = Some(Self::open(shared, remaining(deadline)?, generation)?);
+        }
+        Ok(slot.as_mut().expect("connection opened"))
     }
 
     fn round_trip_engine(
@@ -526,6 +562,7 @@ fn set_active_stream(shared: &Shared, stream: Option<PipeStream>) {
 
 fn disconnect(shared: &Shared, slot: &mut Option<Connection>) {
     shared.connected.store(false, Ordering::Release);
+    shared.cancel_query();
     if let Some(connection) = slot.take() {
         connection.stream.shutdown();
     }
@@ -598,18 +635,12 @@ fn probe(shared: &Shared) {
     let Some(mut slot) = shared.probe_connection.try_lock() else {
         return;
     };
+    let generation = shared.generation.load(Ordering::Acquire);
     let outcome = (|| {
-        if slot.is_none() {
-            *slot = Some(Connection::open(shared, remaining(deadline)?)?);
-            *shared.probe_stream.lock().expect("probe stream") = Some(
-                slot.as_ref()
-                    .expect("probe connection opened")
-                    .stream
-                    .clone(),
-            );
-        }
+        let connection = Connection::for_generation(&mut slot, shared, generation, deadline)?;
+        *shared.probe_stream.lock().expect("probe stream") = Some(connection.stream.clone());
         engine_transport::exchange(
-            &mut slot.as_mut().expect("probe connection opened").stream,
+            &mut connection.stream,
             &EngineRequest::Probe {
                 client_id: shared.client_id.clone(),
             },
@@ -646,7 +677,8 @@ fn greet(shared: &Shared) {
     if already_connected {
         return;
     }
-    let mut connection = match Connection::open(shared, CONNECT_RETRY) {
+    let generation = shared.generation.load(Ordering::Acquire) + 1;
+    let mut connection = match Connection::open(shared, CONNECT_RETRY, generation) {
         Ok(connection) => connection,
         Err(error) => {
             debug::log("engine", &format!("pipe not connected: {error}"));
@@ -676,7 +708,7 @@ fn greet(shared: &Shared) {
                 return;
             }
             set_active_stream(shared, Some(connection.stream.clone()));
-            let generation = shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
+            shared.generation.store(generation, Ordering::Release);
             *slot = Some(connection);
             shared.connected.store(true, Ordering::Release);
             shared.connection_changed.notify_all();

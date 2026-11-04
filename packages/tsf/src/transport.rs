@@ -157,7 +157,7 @@ pub struct CandidateTransport {
 
 struct Shared {
     snapshot: Mutex<Option<Arc<CandidateSnapshot>>>,
-    actions: Mutex<VecDeque<CandidateAction>>,
+    actions: Mutex<VecDeque<(u64, CandidateAction)>>,
     viewports: Mutex<VecDeque<CandidateViewport>>,
     outbound: OutboundQueue,
     wake: Mutex<Option<ActionWaker>>,
@@ -248,11 +248,12 @@ impl CandidateTransport {
     }
 
     /// Stores the newest state and queues it for asynchronous delivery.
-    pub fn send_snapshot(&self, snapshot: CandidateSnapshot) -> bool {
-        let snapshot = Arc::new(snapshot);
+    pub fn send_snapshot(&self, mut snapshot: CandidateSnapshot) -> bool {
         let Ok(mut latest) = self.shared.snapshot.lock() else {
             return false;
         };
+        snapshot.revision = latest.as_ref().map_or(1, |previous| previous.revision + 1);
+        let snapshot = Arc::new(snapshot);
         *latest = Some(Arc::clone(&snapshot));
         let result = self
             .shared
@@ -335,12 +336,20 @@ impl CandidateTransport {
         }
     }
 
-    pub fn drain_actions(&self) -> Vec<CandidateAction> {
+    pub fn drain_actions(&self) -> Vec<(u64, CandidateAction)> {
         self.shared
             .actions
             .lock()
             .map(|mut queue| queue.drain(..).collect())
             .unwrap_or_default()
+    }
+
+    pub fn is_current_snapshot(&self, revision: u64) -> bool {
+        self.shared.snapshot.lock().is_ok_and(|snapshot| {
+            snapshot
+                .as_ref()
+                .is_some_and(|current| current.revision == revision)
+        })
     }
 
     pub fn is_connected(&self) -> bool {
@@ -432,7 +441,10 @@ fn serve_connection(mut reader: PipeStream, client_id: &str, shared: Arc<Shared>
             break;
         };
         match message {
-            UiMessage::Candidate(CandidateMessage::Action { action }) => {
+            UiMessage::Candidate(CandidateMessage::Action {
+                action,
+                snapshot_revision,
+            }) => {
                 let inserted = shared
                     .actions
                     .lock()
@@ -440,7 +452,7 @@ fn serve_connection(mut reader: PipeStream, client_id: &str, shared: Arc<Shared>
                         if queue.len() == ACTION_QUEUE_CAPACITY {
                             false
                         } else {
-                            queue.push_back(action);
+                            queue.push_back((snapshot_revision, action));
                             true
                         }
                     })

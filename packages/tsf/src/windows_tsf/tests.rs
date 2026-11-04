@@ -328,6 +328,7 @@ macro_rules! yivacy_tests {
         fn model() -> CandidateModel {
             let mut model = CandidateModel::default();
             model.update(CandidateSnapshot {
+                revision: 0,
                 selected_id: None,
                 visible: true,
                 selectable: true,

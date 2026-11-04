@@ -45,6 +45,8 @@ pub struct CandidateItem {
 /// append rows; the window owns display pagination and the highlight.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CandidateSnapshot {
+    /// Candidate list revision within the bridge's transport.
+    pub revision: u64,
     /// Initial highlight requested by the TSF UIElement host.
     #[serde(deserialize_with = "Option::<u32>::deserialize")]
     pub selected_id: Option<u32>,
@@ -153,7 +155,10 @@ pub enum CandidateMessage {
     /// Bridge -> window: the settings surface was asked for.
     SettingsOpen,
     /// Window -> bridge: a commit or cancel verdict.
-    Action { action: CandidateAction },
+    Action {
+        action: CandidateAction,
+        snapshot_revision: u64,
+    },
     /// Window -> bridge: the page and highlight the window shows.
     Viewport { viewport: CandidateViewport },
 }

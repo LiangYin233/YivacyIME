@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use yivacy_ipc::{
     decode_ui_message, encode_ui_message, CandidateAction, CandidateIntent, CandidateMessage,
-    CandidateSnapshot, CandidateStateUpdate, ScreenRect, UiMessage,
+    CandidateSnapshot, CandidateStateUpdate, CandidateViewport, ScreenRect, UiMessage,
 };
 use yivacy_winpipe::{read_frame, read_frame_timeout, write_frame_timeout, PipeStream};
 
@@ -25,9 +25,9 @@ pub struct PeerSender {
 pub struct CandidateRouting {
     revision: u64,
     layout_revision: u64,
+    snapshot_revision: u64,
     snapshot: Option<CandidateSnapshot>,
-    snapshot_owner: Option<u64>,
-    active_peer: Option<PeerSender>,
+    snapshot_owner: Option<PeerSender>,
     current_connections: HashMap<String, u64>,
 }
 
@@ -46,9 +46,7 @@ impl CandidateRouting {
         peer: &PeerSender,
         candidates: &[yivacy_ipc::CandidateItem],
     ) -> Option<u64> {
-        if self.current_connections.get(&peer.client_id) != Some(&peer.connection)
-            || self.snapshot_owner != Some(peer.connection)
-        {
+        if self.owner_connection() != Some(peer.connection) {
             return None;
         }
         self.snapshot
@@ -72,15 +70,35 @@ impl CandidateRouting {
     pub fn layout_revision(&self) -> u64 {
         self.layout_revision
     }
+
+    /// Identifies the current list across caret moves and tail appends.
+    pub fn snapshot_revision(&self) -> u64 {
+        self.snapshot_revision
+    }
+
     pub fn snapshot(&self) -> Option<&CandidateSnapshot> {
         self.snapshot.as_ref()
     }
 
-    pub fn set_local_snapshot(&mut self, snapshot: CandidateSnapshot) -> CandidateSnapshot {
-        self.publish_snapshot(&snapshot);
+    pub fn set_local_snapshot(&mut self, snapshot: &CandidateSnapshot) -> u64 {
+        self.publish_snapshot(snapshot);
         self.snapshot_owner = None;
-        self.active_peer = None;
-        snapshot
+        self.snapshot_revision
+    }
+
+    fn owner_connection(&self) -> Option<u64> {
+        self.snapshot_owner.as_ref().map(|owner| owner.connection)
+    }
+
+    fn visible_owner(&self) -> Option<&PeerSender> {
+        self.snapshot().filter(|snapshot| snapshot.visible)?;
+        self.snapshot_owner.as_ref()
+    }
+
+    fn clear_snapshot(&mut self) {
+        self.publish_layout_change();
+        self.snapshot = None;
+        self.snapshot_owner = None;
     }
 
     /// Advances the revision and opens a new layout generation.
@@ -96,6 +114,7 @@ impl CandidateRouting {
 
     fn publish_snapshot(&mut self, snapshot: &CandidateSnapshot) {
         self.publish_layout_change();
+        self.snapshot_revision = self.revision;
         self.snapshot = Some(snapshot.clone());
     }
 
@@ -106,12 +125,9 @@ impl CandidateRouting {
             .current_connections
             .insert(peer.client_id.clone(), peer.connection);
         if previous.is_some_and(|previous| previous != peer.connection)
-            && previous == self.snapshot_owner
+            && previous == self.owner_connection()
         {
-            self.publish_layout_change();
-            self.snapshot = None;
-            self.snapshot_owner = None;
-            self.active_peer = None;
+            self.clear_snapshot();
             true
         } else {
             false
@@ -126,30 +142,19 @@ impl CandidateRouting {
         if self.current_connections.get(&peer.client_id) != Some(&peer.connection) {
             return false;
         }
-        if snapshot.visible {
-            self.publish_snapshot(snapshot);
-            self.snapshot_owner = Some(peer.connection);
-            self.active_peer = Some(peer.clone());
-            return true;
-        }
-
-        let Some(active) = self.active_peer.as_ref() else {
-            return false;
-        };
-        if active.connection != peer.connection {
+        if !snapshot.visible
+            && self.visible_owner().map(|owner| owner.connection) != Some(peer.connection)
+        {
             return false;
         }
         self.publish_snapshot(snapshot);
-        self.snapshot_owner = Some(peer.connection);
-        self.active_peer = None;
+        self.snapshot_owner = Some(peer.clone());
         true
     }
 
     /// Applies metadata while preserving the current rows and their owner.
     pub fn apply_state(&mut self, peer: &PeerSender, state: CandidateStateUpdate) -> Option<u64> {
-        if self.current_connections.get(&peer.client_id) != Some(&peer.connection)
-            || self.snapshot_owner != Some(peer.connection)
-        {
+        if self.owner_connection() != Some(peer.connection) {
             return None;
         }
         let snapshot = self.snapshot.as_mut()?;
@@ -163,18 +168,11 @@ impl CandidateRouting {
         snapshot.selectable = state.selectable;
         snapshot.anchor = state.anchor;
         self.publish_layout_change();
-        if state.visible {
-            self.active_peer = Some(peer.clone());
-        } else {
-            self.active_peer = None;
-        }
         Some(self.revision)
     }
 
     pub fn apply_anchor(&mut self, peer: &PeerSender, anchor: ScreenRect) -> bool {
-        if self.current_connections.get(&peer.client_id) != Some(&peer.connection)
-            || self.active_peer.as_ref().map(|active| active.connection) != Some(peer.connection)
-        {
+        if self.visible_owner().map(|owner| owner.connection) != Some(peer.connection) {
             return false;
         }
         let Some(snapshot) = self.snapshot.as_mut() else {
@@ -193,59 +191,51 @@ impl CandidateRouting {
         peer: &PeerSender,
         intent: &CandidateIntent,
     ) -> Option<CandidateIntent> {
-        if self.current_connections.get(&peer.client_id) != Some(&peer.connection) {
-            return None;
-        }
-        let active = self.active_peer.as_ref()?;
-        let snapshot = self.snapshot.as_ref()?;
-        if active.connection != peer.connection || !snapshot.visible {
-            return None;
-        }
-        Some(intent.clone())
+        (self.visible_owner()?.connection == peer.connection).then(|| intent.clone())
     }
 
-    /// Sends a candidate action or viewport only to the current snapshot owner.
-    pub fn send_candidate_message(&self, message: CandidateMessage) -> Result<(), RoutingError> {
-        match &message {
-            CandidateMessage::Action { action } => {
-                if let CandidateAction::Select { candidate_id } = action {
-                    let snapshot = self.snapshot.as_ref().ok_or(RoutingError::Unavailable)?;
-                    if !snapshot.selectable {
-                        return Err(RoutingError::Stale);
-                    }
-                    if !snapshot
-                        .candidates
-                        .iter()
-                        .any(|candidate| candidate.id == *candidate_id)
-                    {
-                        return Err(RoutingError::Invalid);
-                    }
-                }
-            }
-            CandidateMessage::Viewport { .. } => {}
-            _ => return Err(RoutingError::Invalid),
-        }
-        message.validate().map_err(|_| RoutingError::Invalid)?;
+    /// Checks the window's list before addressing the bridge's copy of it.
+    pub fn send_candidate_action(
+        &self,
+        action: CandidateAction,
+        revision: u64,
+    ) -> Result<(), RoutingError> {
         let snapshot = self.snapshot.as_ref().ok_or(RoutingError::Unavailable)?;
-        let active = self.active_peer.as_ref().ok_or(RoutingError::Unavailable)?;
-        if !snapshot.visible
-            || self.current_connections.get(&active.client_id) != Some(&active.connection)
-        {
+        if revision != self.snapshot_revision {
             return Err(RoutingError::Stale);
         }
-        if let CandidateMessage::Viewport { viewport } = &message {
-            if viewport.visible_ids.iter().any(|id| {
-                !snapshot
-                    .candidates
-                    .iter()
-                    .any(|candidate| candidate.id == *id)
-            }) || viewport
-                .selected_id
-                .is_some_and(|id| !viewport.visible_ids.contains(&id))
+        if let CandidateAction::Select { candidate_id } = action {
+            if !snapshot.selectable {
+                return Err(RoutingError::Stale);
+            }
+            if !snapshot
+                .candidates
+                .iter()
+                .any(|item| item.id == candidate_id)
             {
                 return Err(RoutingError::Invalid);
             }
         }
+        self.send_candidate_message(CandidateMessage::Action {
+            action,
+            snapshot_revision: snapshot.revision,
+        })
+    }
+
+    pub fn send_candidate_viewport(&self, viewport: CandidateViewport) -> Result<(), RoutingError> {
+        let snapshot = self.snapshot.as_ref().ok_or(RoutingError::Unavailable)?;
+        if viewport
+            .visible_ids
+            .iter()
+            .any(|id| !snapshot.candidates.iter().any(|item| item.id == *id))
+        {
+            return Err(RoutingError::Invalid);
+        }
+        self.send_candidate_message(CandidateMessage::Viewport { viewport })
+    }
+
+    fn send_candidate_message(&self, message: CandidateMessage) -> Result<(), RoutingError> {
+        let active = self.visible_owner().ok_or(RoutingError::Unavailable)?;
         let sender = active
             .sender
             .lock()
@@ -262,20 +252,12 @@ impl CandidateRouting {
 
     /// Clears routing state only when the disconnected connection owns it.
     pub fn disconnected(&mut self, connection: u64, client_id: &str) -> bool {
-        let current_connection = self.current_connections.get(client_id) == Some(&connection);
-        if current_connection {
-            self.current_connections.remove(client_id);
+        if self.current_connections.get(client_id) != Some(&connection) {
+            return false;
         }
-        let owns_snapshot = current_connection && self.snapshot_owner == Some(connection);
-        let owns_route = self
-            .active_peer
-            .as_ref()
-            .is_some_and(|active| current_connection && active.connection == connection);
-        if owns_snapshot || owns_route {
-            self.publish_layout_change();
-            self.snapshot = None;
-            self.snapshot_owner = None;
-            self.active_peer = None;
+        self.current_connections.remove(client_id);
+        if self.owner_connection() == Some(connection) {
+            self.clear_snapshot();
             true
         } else {
             false

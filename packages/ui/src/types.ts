@@ -16,6 +16,7 @@ export type CandidateItem = {
  */
 export type CandidateSnapshot = {
   native_revision?: number;
+  snapshot_revision?: number;
   selected_id: number | null;
   visible: boolean;
   selectable: boolean;

@@ -20,6 +20,7 @@ macro_rules! yivacy_tests {
 
         fn snapshot() -> CandidateSnapshot {
             CandidateSnapshot {
+                revision: 7,
                 selected_id: None,
                 visible: true,
                 selectable: true,
@@ -59,6 +60,7 @@ macro_rules! yivacy_tests {
 
             let action = CandidateMessage::Action {
                 action: CandidateAction::Select { candidate_id: 42 },
+                snapshot_revision: 7,
             };
             let encoded = encode(&action).expect("action should encode");
             assert_eq!(decode(&encoded).unwrap(), action);
@@ -318,6 +320,7 @@ macro_rules! yivacy_tests {
                 CandidateMessage::SettingsOpen,
                 CandidateMessage::Action {
                     action: CandidateAction::Cancel,
+                    snapshot_revision: 7,
                 },
                 CandidateMessage::Viewport {
                     viewport: CandidateViewport {

@@ -369,7 +369,7 @@ mod connection_read_tests {
         let (pipe, _client) = pipe_pair();
         let (host_tx, host_rx) = mpsc::channel();
         let completion = host_tx.clone();
-        let host = thread::spawn(move || run_backend(yivacy_host::ServerParameters::default(), backend, host_rx, Logger::new(None, "error"), completion));
+        let host = thread::spawn(move || run_backend(yivacy_host::ServerParameters::default(), backend, host_rx, Logger::new(None, "error"), completion, &RefreshControl::default()));
         let send = |request| {
             let (sender, receiver) = mpsc::channel();
             host_tx.send(HostMessage::Request { connection: 1, request, refresh_cancellation: None, reply: HostReply { sender, stream: pipe.clone() }, shutdown_written: None }).unwrap();
@@ -691,64 +691,81 @@ mod connection_read_tests {
     }
 
     #[test]
-    fn candidate_dependent_key_replays_before_shutdown() {
-        for trigger in [
-            yivacy_engine::ConfigKeyMappingTrigger::Down,
-            yivacy_engine::ConfigKeyMappingTrigger::Tap,
+    fn foreground_key_queries_survive_late_background_queries() {
+        use yivacy_engine::{ConfigKeyMappingTrigger, ConfigKeyOutput};
+
+        for (trigger, suffix) in [
+            (ConfigKeyMappingTrigger::Down, false),
+            (ConfigKeyMappingTrigger::Tap, false),
+            (ConfigKeyMappingTrigger::Down, true),
         ] {
-            let mut key_mapping = mapping(0x20, yivacy_engine::ConfigKeyOutput::SelectCandidate);
+            let (key, character, output, code, expected) = if suffix {
+                (0xbc, ',', ConfigKeyOutput::CommitTextAfterComposition { text: "，".into() }, "womenni", "我们你，")
+            } else {
+                (0x20, ' ', ConfigKeyOutput::SelectCandidate, "shu", "书")
+            };
+            let mut key_mapping = mapping(key, output);
             key_mapping.trigger = trigger;
             let (mut backend, root, client_id) = backend_with_mapping(
                 "key-replay",
                 key_mapping,
             );
-            edit_code(&mut backend, "shu");
-            let mut route = route(0x20, Some(' '), None);
-            if trigger == yivacy_engine::ConfigKeyMappingTrigger::Tap {
+            edit_code(&mut backend, code);
+            let viewport = if suffix {
+                let initial = query_result(&mut backend, &client_id);
+                let EngineResponse::Update(initial) = backend.finish_query(&client_id, Ok(Some(initial))) else {
+                    panic!("initial candidate query completes");
+                };
+                let prefix = initial.view.candidates.iter().find(|item| item.text == "我们").unwrap().id;
+                Some(yivacy_ipc::engine::KeyCandidateViewport {
+                    visible_ids: vec![prefix],
+                    selected_id: Some(prefix),
+                })
+            } else {
+                None
+            };
+            let mut route = route(key, Some(character), viewport);
+            if trigger == ConfigKeyMappingTrigger::Tap {
                 let response = backend.handle(1, EngineRequest::RouteKeyEvent(route.clone()));
                 assert!(matches!(response, EngineResponse::KeyDecision(_)));
                 route.phase = KeyEventPhase::Up;
             }
-            assert!(backend.key_requires_candidates(1, &route));
-            let result = query_result(&mut backend, &client_id);
+            assert_eq!(backend.key_requires_candidates(1, &route), !suffix);
 
             let (pipe, _client_pipe) = pipe_pair();
-            let (key_tx, key_rx) = mpsc::channel();
-            let (shutdown_tx, shutdown_rx) = mpsc::channel();
             let (host_tx, host_rx) = mpsc::channel();
-            let completion_tx = host_tx.clone();
-            let host_reply = |sender| HostReply {
-                sender,
-                stream: pipe.clone(),
-            };
-            host_tx
-                .send(HostMessage::QueryComplete {
-                    client_id,
-                    result: Ok(Some(result)),
-                    reply: None,
-                    resume_key: Some(PendingKeyRoute {
-                        connection: 1,
-                        route,
-                        reply: host_reply(key_tx),
-                    }),
-                })
-                .unwrap();
-
-            let shutdown_sender = host_tx.clone();
-            let shutdown_reply = host_reply(shutdown_tx);
+            let (completion_tx, completion_rx) = mpsc::channel();
             let driver = thread::spawn(move || {
+                let send = |connection, request, refresh_cancellation| {
+                    let (sender, receiver) = mpsc::channel();
+                    host_tx
+                        .send(HostMessage::Request {
+                            connection,
+                            request,
+                            refresh_cancellation,
+                            reply: HostReply {
+                                sender,
+                                stream: pipe.clone(),
+                            },
+                            shutdown_written: None,
+                        })
+                        .unwrap();
+                    receiver
+                };
+                let key_rx = send(1, EngineRequest::RouteKeyEvent(route), None);
+                // Queue the sideband query ahead of the key's completion.
+                let completion = completion_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                let background_rx = send(
+                    2,
+                    EngineRequest::QueryCandidates { client_id, refresh_id: 1 },
+                    Some(Arc::new(std::sync::atomic::AtomicBool::new(false))),
+                );
+                host_tx.send(completion).unwrap();
                 let key_response = key_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-                shutdown_sender
-                    .send(HostMessage::Request {
-                        connection: 1,
-                        request: EngineRequest::Shutdown,
-                        refresh_cancellation: None,
-                        reply: shutdown_reply,
-                        shutdown_written: None,
-                    })
-                    .unwrap();
+                let background_response = background_rx.try_recv().ok();
+                let shutdown_rx = send(1, EngineRequest::Shutdown, None);
                 let shutdown_response = shutdown_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-                (key_response, shutdown_response)
+                (key_response, background_response, shutdown_response)
             });
 
             assert!(run_backend(
@@ -757,18 +774,60 @@ mod connection_read_tests {
                 host_rx,
                 Logger::new(None, "error"),
                 completion_tx,
+                &RefreshControl::default(),
             ));
-            let (key_response, shutdown_response) = driver.join().unwrap();
+            let (key_response, background_response, shutdown_response) = driver.join().unwrap();
             let EngineResponse::KeyDecision(decision) = key_response else {
                 panic!("the deferred key is replayed");
             };
             assert_eq!(decision.disposition, KeyDisposition::Consume);
             assert_eq!(
-                decision.view.unwrap().commit_utf16,
-                Some("书".encode_utf16().collect())
+                decision.view.and_then(|view| view.commit_utf16),
+                Some(expected.encode_utf16().collect())
             );
+            assert!(matches!(
+                background_response,
+                Some(EngineResponse::Update(update))
+                    if update.view.candidate_update == yivacy_ipc::engine::CandidateUpdateKind::Keep
+                        && !update.view.candidates_selectable
+                        && update.view.commit_utf16.is_none()
+            ));
             assert!(matches!(shutdown_response, EngineResponse::Shutdown));
-            drop(pipe);
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn only_the_active_owner_disconnect_cancels_a_reconnected_clients_refresh() {
+        for connection in [1, 2] {
+            let (mut backend, root, client_id) = backend_with_mapping(
+                "reconnected-refresh",
+                mapping(0x20, yivacy_engine::ConfigKeyOutput::SelectCandidate),
+            );
+            backend.handle(2, EngineRequest::Hello(HelloRequest { client_id: client_id.clone() }));
+            assert!(matches!(backend.handle(2, EngineRequest::Attach(AttachRequest {})), EngineResponse::Update(_)));
+            let refresh_control = RefreshControl::default();
+            let token = refresh_control.register(&client_id, 1);
+            let (pipe, _client) = pipe_pair();
+            let (reply, _response) = mpsc::channel();
+            let (host_tx, host_rx) = mpsc::channel();
+            host_tx.send(HostMessage::Disconnect { connection }).unwrap();
+            host_tx.send(HostMessage::Request {
+                connection: 3 - connection,
+                request: EngineRequest::Shutdown,
+                refresh_cancellation: None,
+                reply: HostReply { sender: reply, stream: pipe },
+                shutdown_written: None,
+            }).unwrap();
+            assert!(run_backend(
+                yivacy_host::ServerParameters::default(),
+                backend,
+                host_rx,
+                Logger::new(None, "error"),
+                host_tx,
+                &refresh_control,
+            ));
+            assert_eq!(token.load(Ordering::Acquire), connection == 2);
             std::fs::remove_dir_all(root).unwrap();
         }
     }

@@ -1063,6 +1063,69 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn reconnect_reopens_query_and_probe_pipes() {
+            let name = pipe_name();
+            let server_name = name.clone();
+            let server = thread::spawn(move || {
+                let accept = |first| {
+                    PipeStream::server_timeout(&server_name, first, Duration::from_secs(3))
+                        .expect("accept test connection")
+                };
+                for refresh_id in 1..=2 {
+                    let mut main = accept(refresh_id == 1);
+                    greet(&mut main);
+                    let mut query = accept(false);
+                    assert!(matches!(
+                        read_request(&mut query),
+                        EngineRequest::QueryCandidates { refresh_id: actual, .. } if actual == refresh_id
+                    ));
+                    write_response(&mut query, &EngineResponse::Update(UpdateResponse {
+                        view: SessionView {
+                            composing: false,
+                            preedit_utf16: Vec::new(),
+                            cursor_utf16: 0,
+                            commit_utf16: None,
+                            end_composition: true,
+                            teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
+                            candidate_update: CandidateUpdateKind::Replace,
+                            candidates_selectable: true,
+                            candidates: Vec::new(),
+                        },
+                    }));
+                    let mut probe = accept(false);
+                    assert!(matches!(read_request(&mut probe), EngineRequest::Probe { .. }));
+                    write_response(&mut probe, &EngineResponse::Ack);
+
+                    assert!(matches!(read_request(&mut main), EngineRequest::Status));
+                    if refresh_id == 2 {
+                        write_response(&mut main, &status());
+                    }
+                }
+            });
+
+            let client = EngineClient::start_on_pipe("reconnect-all-pipes", Duration::from_secs(1), name)
+                .expect("start client");
+            assert!(client.wait_connected(Duration::from_secs(2)));
+            let handle = client.request_handle();
+            handle.query_candidates_with_preview(1, |_| {}).expect("first query");
+            probe(&client.shared);
+            assert!(client.health().connected);
+            assert!(client.request(&EngineRequest::Status).is_err());
+
+            assert!(wait_for_generation(&client, 2));
+            assert!(matches!(
+                handle.query_candidates_with_preview(1, |_| panic!("stale query preview")),
+                Err(EngineClientError::NotConnected)
+            ));
+            client.request_handle().query_candidates_with_preview(2, |_| {}).expect("first query after reconnect");
+            probe(&client.shared);
+            assert!(client.health().connected);
+            assert!(matches!(client.request(&EngineRequest::Status), Ok(EngineResponse::Status(_))));
+            drop(client);
+            server.join().unwrap();
+        }
+
+        #[test]
         fn drop_cancels_a_monitor_probe_waiting_for_the_server() {
             let name = pipe_name();
             let server_name = name.clone();
@@ -1268,6 +1331,7 @@ macro_rules! yivacy_tests {
 
         fn snapshot() -> CandidateSnapshot {
             CandidateSnapshot {
+                revision: 0,
                 selected_id: None,
                 visible: true,
                 selectable: true,
@@ -1377,10 +1441,10 @@ macro_rules! yivacy_tests {
             let client_id = ui.client_id.clone();
 
             assert!(transport.send_snapshot(snapshot()));
-            match ui.receive() {
-                CandidateMessage::Snapshot { snapshot } => assert!(snapshot.visible),
-                other => panic!("unexpected frame {other:?}"),
-            }
+            let CandidateMessage::Snapshot { snapshot } = ui.receive() else {
+                panic!("expected candidate snapshot");
+            };
+            assert!(snapshot.visible);
 
             let intent = CandidateIntent::new(1, CandidateNav::Move { delta: 1 });
             assert!(transport.send_intent(intent.clone()));
@@ -1401,10 +1465,11 @@ macro_rules! yivacy_tests {
             };
             ui.send(CandidateMessage::Action {
                 action: action.clone(),
+                snapshot_revision: snapshot.revision,
             })
             .unwrap();
             wait_until(Duration::from_secs(2), || woken.load(Ordering::SeqCst) == 1);
-            assert_eq!(transport.drain_actions(), vec![action]);
+            assert_eq!(transport.drain_actions(), vec![(snapshot.revision, action)]);
             assert!(transport.drain_actions().is_empty());
 
             let viewport = CandidateViewport {
@@ -1433,6 +1498,36 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn a_queued_click_expires_when_the_same_transport_replaces_its_list() {
+            let name = pipe_name();
+            let listener = UiListener::start(name.clone());
+            let (transport, _) = CandidateTransport::start_at(&name).unwrap();
+            let mut ui = listener.accept();
+            assert!(transport.send_snapshot(snapshot()));
+            let CandidateMessage::Snapshot { snapshot: old } = ui.receive() else {
+                panic!("expected the old snapshot");
+            };
+            ui.send(CandidateMessage::Action {
+                action: CandidateAction::Select { candidate_id: 4 },
+                snapshot_revision: old.revision,
+            }).unwrap();
+            wait_until(Duration::from_secs(2), || {
+                !transport.shared.actions.lock().unwrap().is_empty()
+            });
+
+            let mut replacement = snapshot();
+            replacement.candidates[0].text = "新候选".into();
+            assert!(transport.send_snapshot(replacement));
+            let CandidateMessage::Snapshot { snapshot: new } = ui.receive() else {
+                panic!("expected the replacement snapshot");
+            };
+            let (revision, action) = transport.drain_actions().pop().unwrap();
+            assert_eq!(action, CandidateAction::Select { candidate_id: new.candidates[0].id });
+            assert!(!transport.is_current_snapshot(revision));
+            assert!(transport.is_current_snapshot(new.revision));
+        }
+
+        #[test]
         fn reconnect_replays_latest_snapshot_and_discards_old_inbound_messages() {
             let name = pipe_name();
             let listener = UiListener::start(name.clone());
@@ -1440,10 +1535,10 @@ macro_rules! yivacy_tests {
 
             let mut first = listener.accept();
             assert!(transport.send_snapshot(snapshot()));
-            assert!(matches!(
-                first.receive(),
-                CandidateMessage::Snapshot { snapshot } if snapshot.visible
-            ));
+            let CandidateMessage::Snapshot { snapshot } = first.receive() else {
+                panic!("expected the initial snapshot");
+            };
+            assert!(snapshot.visible);
             let anchor = ScreenRect { left: 50, top: 60, right: 70, bottom: 80 };
             assert!(transport.send_anchor(anchor));
             assert_eq!(first.receive(), CandidateMessage::Anchor { anchor });
@@ -1452,6 +1547,7 @@ macro_rules! yivacy_tests {
             first
                 .send(CandidateMessage::Action {
                     action: stale_action,
+                    snapshot_revision: snapshot.revision,
                 })
                 .unwrap();
             let stale_viewport = CandidateViewport {
@@ -1491,12 +1587,13 @@ macro_rules! yivacy_tests {
             second
                 .send(CandidateMessage::Action {
                     action: fresh_action.clone(),
+                    snapshot_revision: snapshot.revision,
                 })
                 .unwrap();
             wait_until(Duration::from_secs(2), || {
                 transport.shared.actions.lock().unwrap().len() == 1
             });
-            assert_eq!(transport.drain_actions(), vec![fresh_action]);
+            assert_eq!(transport.drain_actions(), vec![(snapshot.revision, fresh_action)]);
 
             let fresh_viewport = CandidateViewport {
                 page_starts: vec![0],
@@ -1522,8 +1619,9 @@ macro_rules! yivacy_tests {
             let listener = UiListener::start(name.clone());
             let (transport, _) = CandidateTransport::start_at(&name).expect("client starts");
             let mut first = listener.accept();
-            let initial = snapshot();
+            let mut initial = snapshot();
             assert!(transport.send_snapshot(initial.clone()));
+            initial.revision = 1;
             assert_eq!(
                 first.receive(),
                 CandidateMessage::Snapshot {
@@ -1614,7 +1712,7 @@ macro_rules! yivacy_tests {
                 let action = CandidateAction::Select {
                     candidate_id,
                 };
-                let _ = ui.send(CandidateMessage::Action { action });
+                let _ = ui.send(CandidateMessage::Action { action, snapshot_revision: 1 });
             }
             wait_until(Duration::from_secs(2), || {
                 woken.load(Ordering::SeqCst) >= 32
@@ -1622,14 +1720,14 @@ macro_rules! yivacy_tests {
             let accepted = transport.drain_actions();
             assert_eq!(accepted.len(), 32);
             assert!(matches!(
-                accepted[0],
+                accepted[0].1,
                 CandidateAction::Select {
                     candidate_id: 0,
                     ..
                 }
             ));
             assert!(matches!(
-                accepted[31],
+                accepted[31].1,
                 CandidateAction::Select {
                     candidate_id: 31,
                     ..

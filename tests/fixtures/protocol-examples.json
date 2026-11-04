@@ -357,6 +357,7 @@
         "payload": {
           "type": "snapshot",
           "snapshot": {
+            "revision": 1,
             "selected_id": 1,
             "visible": true,
             "anchor": {
@@ -407,6 +408,7 @@
         "payload": {
           "type": "snapshot",
           "snapshot": {
+            "revision": 2,
             "visible": false,
             "anchor": {
               "left": 0,
@@ -478,6 +480,7 @@
         "channel": "candidate",
         "payload": {
           "type": "action",
+          "snapshot_revision": 1,
           "action": {
             "type": "select",
             "candidate_id": 1
@@ -493,6 +496,7 @@
         "channel": "candidate",
         "payload": {
           "type": "action",
+          "snapshot_revision": 1,
           "action": {
             "type": "cancel"
           }
@@ -623,6 +627,7 @@
         "payload": {
           "type": "snapshot",
           "snapshot": {
+            "revision": 3,
             "visible": true,
             "selectable": false,
             "anchor": {
@@ -1191,6 +1196,7 @@
       "direction": "WebView invoke -> Rust",
       "arguments": {
         "snapshot": {
+          "revision": 1,
           "visible": true,
           "selectable": true,
           "anchor": {
@@ -1217,6 +1223,7 @@
       "name": "candidate_action",
       "direction": "WebView invoke -> Rust",
       "arguments": {
+        "snapshotRevision": 4,
         "action": {
           "type": "select",
           "candidate_id": 1
@@ -1256,6 +1263,9 @@
       "name": "candidate-snapshot",
       "direction": "Rust event -> WebView",
       "payload": {
+        "revision": 1,
+        "native_revision": 4,
+        "snapshot_revision": 4,
         "visible": true,
         "anchor": {
           "left": 240,

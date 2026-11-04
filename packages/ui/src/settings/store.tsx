@@ -54,6 +54,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const [engineStatus, setEngineStatus] = useState<EngineRuntimeStatus | null | undefined>(hasTauri ? undefined : null);
   const [toast, setToast] = useState<{ message: string; tone: ToastTone } | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
+  const settingsQueue = useRef(Promise.resolve());
   const statusInFlight = useRef(false);
   const restartInFlight = useRef(false);
   const [restartingEngine, setRestartingEngine] = useState(false);
@@ -68,7 +69,13 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     toastTimer.current = window.setTimeout(() => setToast(null), 3200);
   }, []);
 
-  const refresh = useCallback(async () => {
+  const enqueueSettings = useCallback((operation: () => Promise<void>) => {
+    const result = settingsQueue.current.then(operation);
+    settingsQueue.current = result.catch(() => {});
+    return result;
+  }, []);
+
+  const readSettings = useCallback(async () => {
     if (!hasTauri) return;
     let failure = "设置读取失败";
     const remote = await invokeSettings("settings_get_state", undefined, (message) => { failure = message; });
@@ -80,6 +87,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       setLoadState({ kind: "error", message: failure, issues: issues ?? [] });
     }
   }, []);
+
+  const refresh = useCallback(() => enqueueSettings(readSettings), [enqueueSettings, readSettings]);
 
   const refreshUserDictionaryCounts = useCallback(async () => {
     if (!hasTauri) return;
@@ -124,24 +133,26 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     restartInFlight.current = true;
     setRestartingEngine(true);
     try {
-      const status = await invokeSettings(
-        "settings_restart_engine",
-        undefined,
-        (message) => showToast(message, "error"),
-      );
-      if (!status) return;
-      setEngineStatus(status);
-      await refresh();
-      await invalidateUserDictionary();
-      showToast("引擎已重启");
+      await enqueueSettings(async () => {
+        const status = await invokeSettings(
+          "settings_restart_engine",
+          undefined,
+          (message) => showToast(message, "error"),
+        );
+        if (!status) return;
+        setEngineStatus(status);
+        await readSettings();
+        await invalidateUserDictionary();
+        showToast("引擎已重启");
+      });
     } finally {
       restartInFlight.current = false;
       setRestartingEngine(false);
     }
-  }, [refresh, invalidateUserDictionary, showToast]);
+  }, [enqueueSettings, readSettings, invalidateUserDictionary, showToast]);
 
   const update = useCallback<SettingsContextValue["update"]>(
-    async (change, localApply, message) => {
+    (change, localApply, message) => enqueueSettings(async () => {
       const remote = await invokeSettings("settings_update", { change }, (error) => showToast(error, "error"));
       if (hasTauri && !remote) return;
       if (remote) {
@@ -154,8 +165,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         });
       }
       if (message) showToast(message);
-    },
-    [showToast],
+    }),
+    [enqueueSettings, showToast],
   );
 
   const getUserDictionaryPage = useCallback(async (layer: UserDictionaryLayer, offset: number) => {
@@ -206,20 +217,18 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     );
     if (!confirmed) return;
 
-    let reset = false;
-    try {
-      reset = (await invokeSettings(
+    await enqueueSettings(async () => {
+      const reset = await invokeSettings(
         "settings_reset_application_data",
         undefined,
         (message) => showToast(message, "error"),
-      )) === true;
-    } finally {
-      await refresh();
+      );
+      await readSettings();
       await refreshEngineStatus();
       await invalidateUserDictionary();
-    }
-    if (reset) showToast("应用数据已重置，默认设置已恢复");
-  }, [settings?.data_dir, refresh, refreshEngineStatus, invalidateUserDictionary, showToast]);
+      if (reset) showToast("应用数据已重置，默认设置已恢复");
+    });
+  }, [settings?.data_dir, enqueueSettings, readSettings, refreshEngineStatus, invalidateUserDictionary, showToast]);
 
   const exportUserData = useCallback(async () => {
     try {

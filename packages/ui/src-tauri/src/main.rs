@@ -55,7 +55,6 @@ fn main() {
             settings::commands::settings_get_user_dictionary_page,
             settings::commands::settings_delete_user_entry,
             settings::commands::settings_clear_user_dictionary,
-            settings::commands::settings_reset_application_data,
             settings::commands::settings_export_user_data,
         ])
         .setup(move |app| {

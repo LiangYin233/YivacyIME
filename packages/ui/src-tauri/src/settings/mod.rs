@@ -242,9 +242,6 @@ impl SettingsStateStore {
         let _operation = ENGINE_LIFECYCLE_LOCK
             .lock()
             .map_err(|_| UiError::new("state_lock"))?;
-        if lifecycle::reset_marker(&self.root).exists() {
-            return Err(UiError::new("data_reset_incomplete"));
-        }
         persistence::settings_for_root(&self.root)
     }
 

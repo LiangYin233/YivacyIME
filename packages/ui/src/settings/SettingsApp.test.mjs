@@ -108,7 +108,6 @@ test('user dictionary actions refresh counts and pages without loading resource 
         return mutationSucceeds;
       case 'settings_restart_engine': return {};
       case 'settings_get_engine_status': return {};
-      case 'settings_reset_application_data': rows = []; return true;
       default: assert.fail(command);
     }
   };
@@ -177,9 +176,6 @@ test('user dictionary actions refresh counts and pages without loading resource 
     await act(async () => current().restartEngine());
     assert.match(permanentTable().textContent, /好/);
     assert.doesNotMatch(permanentTable().textContent, /你/);
-    await act(async () => current().resetApplicationData());
-    assert.equal(current().settings.user_dictionary_counts.permanent_count, 0);
-    assert.match(permanentTable().textContent, /暂无永久词条/);
 
     await act(async () => current().setActiveSection('overview'));
     commands.length = 0;
@@ -447,7 +443,6 @@ test('configuration recovery stays usable while settings fail and repairs files 
     await act(async () => button('备份并恢复此文件').click());
     assert.match(document.body.textContent, /正常设置/);
     assert.deepEqual(commands.filter(([command]) => command === 'settings_restore_config').map(([, args]) => args.file), ['runtime', 'ui', 'engine']);
-    assert.ok(commands.every(([command]) => command !== 'settings_reset_application_data'));
   } finally {
     if (fixture) await fixture.close();
     delete globalThis.settingsRecoveryTest;

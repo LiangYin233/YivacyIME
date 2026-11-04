@@ -8,9 +8,8 @@ import { useSettings } from "../store";
 import { KeyMappingsView } from "../components/KeyMappingsView";
 
 export function SystemPage() {
-  const { settings, engineStatus, update, resetApplicationData, showToast } = useSettings();
+  const { settings, engineStatus, update, showToast } = useSettings();
   const [resettingKeyMappings, setResettingKeyMappings] = useState(false);
-  const [resettingApplicationData, setResettingApplicationData] = useState(false);
   const openDataDirectory = async () => {
     if (!hasTauri) {
       showToast("请在桌面应用中打开数据目录", "error");
@@ -83,23 +82,6 @@ export function SystemPage() {
           </button>
         </div>
         <KeyMappingsView mappings={settings.key_mappings} />
-      </section>
-      <section className="danger-zone">
-        <div><h2>重置应用数据</h2></div>
-        <button
-          className="danger-button"
-          disabled={resettingApplicationData}
-          onClick={async () => {
-            setResettingApplicationData(true);
-            try {
-              await resetApplicationData();
-            } finally {
-              setResettingApplicationData(false);
-            }
-          }}
-        >
-          {resettingApplicationData ? "正在重置…" : "重置全部数据"}
-        </button>
       </section>
     </div>
   );

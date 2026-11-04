@@ -16,14 +16,6 @@ export function SettingsRecovery({ message, issues, retry }: { message: string; 
       }
     } finally { setBusy(false); }
   };
-  const reset = async () => {
-    if (!window.confirm("将清空全部应用数据，包括用户词条、导入词典和模型，并重新安装默认词典。此操作无法撤销。继续吗？")) return;
-    setBusy(true);
-    try {
-      const result = await invokeSettings("settings_reset_application_data", undefined, setNotice);
-      if (result) await retry();
-    } finally { setBusy(false); }
-  };
   return <main className="settings-recovery">
     <h1>恢复设置</h1>
     <p role="alert">{message}</p>
@@ -36,7 +28,6 @@ export function SettingsRecovery({ message, issues, retry }: { message: string; 
     <div className="recovery-actions">
       <button disabled={busy} onClick={() => void retry()}>重新读取</button>
       <button disabled={busy} onClick={() => void invokeSettings("settings_open_data_directory", undefined, setNotice)}>打开数据目录</button>
-      <button disabled={busy} onClick={() => void reset()}>重新初始化全部应用数据</button>
     </div>
     {notice && <p role="status">{notice}</p>}
   </main>;

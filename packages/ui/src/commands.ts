@@ -37,7 +37,6 @@ export type SettingsCommands = {
   settings_delete_user_entry: Command<{ layer: UserDictionaryLayer; code: string; text: string }, boolean>;
   settings_clear_user_dictionary: Command<{ scope: UserDictionaryLayer | "all" }, boolean>;
   settings_export_user_data: Command<{ path: string }, boolean>;
-  settings_reset_application_data: Command<undefined, boolean>;
   settings_open_data_directory: Command<undefined, string>;
   candidate_get_ui_config: Command<undefined, CandidateUiConfig>;
   settings_update: Command<{ change: SettingsChange }, SettingsUpdate>;

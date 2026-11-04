@@ -152,32 +152,6 @@ macro_rules! tests {
         }
 
         #[test]
-        fn clear_contents_removes_nested_data_and_keeps_the_root() {
-            let path = std::env::temp_dir().join(format!(
-                "yivacy-host-data-clear-test-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            let outside = path.with_extension("outside");
-            let root = DataRoot::from_path(&path).unwrap();
-            std::fs::create_dir_all(root.logs_dir().join("nested")).unwrap();
-            std::fs::write(root.desired_config_path(), b"config").unwrap();
-            std::fs::write(root.logs_dir().join("nested").join("ui.log"), b"log").unwrap();
-            std::fs::write(&outside, b"keep").unwrap();
-
-            root.clear_contents().unwrap();
-
-            assert!(root.path().is_dir());
-            assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
-            assert_eq!(std::fs::read(&outside).unwrap(), b"keep");
-            let _ = std::fs::remove_dir_all(path);
-            let _ = std::fs::remove_file(outside);
-        }
-
-        #[test]
         fn first_runtime_config_creation_writes_struct_defaults_once() {
             let path = std::env::temp_dir().join(format!(
                 "yivacy-host-data-first-config-test-{}-{}",
@@ -516,13 +490,12 @@ macro_rules! tests {
             assert_eq!(owner.is_some(), std::env::var_os("YIVACY_TEST_EXPECT_AVAILABLE").is_some());
         }
         #[test]
-        fn ownership_is_shared_across_processes_aliases_and_data_root_clear() {
+        fn ownership_is_shared_across_processes_and_path_aliases() {
             let root = std::env::temp_dir().join(format!("yivacy-owner-{}", std::process::id()));
             std::fs::create_dir_all(&root).unwrap();
             let database = root.join("user.db");
             let owner = DatabaseOwner::acquire(&database).unwrap().unwrap();
             assert!(DatabaseOwner::acquire(&root.join("./user.db")).unwrap().is_none());
-            crate::DataRoot::from_path(&root).unwrap().clear_contents().unwrap();
             let mut child = std::process::Command::new(std::env::current_exe().unwrap());
             child.args(["--exact", "database_owner::tests::database_lock_child"]).env("YIVACY_TEST_DATABASE_LOCK", &database).env_remove("YIVACY_TEST_EXPECT_AVAILABLE");
             assert!(child.status().unwrap().success());

@@ -5,7 +5,7 @@ use crate::engine_client::{
     optional_engine_result, query_engine_status, query_user_dictionary_counts,
 };
 use crate::error::UiError;
-use crate::settings::lifecycle::{reset_application_data, restart_engine};
+use crate::settings::lifecycle::restart_engine;
 use crate::settings::{SettingsChange, SettingsState, SettingsStateStore, UserDictionaryCounts};
 use crate::ui_preferences::CandidateUiConfig;
 use std::process::Command;
@@ -162,15 +162,6 @@ pub(crate) async fn settings_clear_user_dictionary(
             &EngineRequest::UserDictionaryClear(UserDictionaryClearRequest { scope }),
             "settings-ui-user-dictionary-clear",
         )
-    })
-    .await??;
-    Ok(true)
-}
-
-#[tauri::command]
-pub(crate) async fn settings_reset_application_data(app: AppHandle) -> Result<bool, UiError> {
-    super::run_blocking("application_data_reset_task_failed", move || {
-        reset_application_data(&app)
     })
     .await??;
     Ok(true)

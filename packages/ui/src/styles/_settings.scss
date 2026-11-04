@@ -44,12 +44,12 @@
 .page-stack { display: grid; gap: 15px; }
 /* Cards stay inside their grid track no matter how narrow the column gets. */
 .page-stack > * { min-width: 0; }
-.section-band, .panel, .callout, .danger-zone { border: 1px solid tokens.$soft-border; border-radius: tokens.$panel-radius; background: tokens.$surface; box-shadow: 0 2px 8px rgba(36, 93, 65, .035); }
+.section-band, .panel, .callout { border: 1px solid tokens.$soft-border; border-radius: tokens.$panel-radius; background: tokens.$surface; box-shadow: 0 2px 8px rgba(36, 93, 65, .035); }
 .section-band { display: flex; align-items: center; justify-content: space-between; gap: 30px; padding: 21px 24px; }
 .compact-band { padding: 20px 24px; }
 .user-dictionary-actions { flex: 0 0 auto; white-space: nowrap; }
-.section-copy h2, .panel h2, .danger-zone h2 { margin: 5px 0 6px; color: tokens.$text-primary; font-size: tokens.$text-lg; letter-spacing: 0; }
-.section-copy p, .danger-zone p { margin: 0; color: tokens.$text-secondary; font-size: tokens.$text-sm; line-height: 1.7; }
+.section-copy h2, .panel h2 { margin: 5px 0 6px; color: tokens.$text-primary; font-size: tokens.$text-lg; letter-spacing: 0; }
+.section-copy p { margin: 0; color: tokens.$text-secondary; font-size: tokens.$text-sm; line-height: 1.7; }
 select, input { border: 1px solid #d5e6dc; border-radius: tokens.$control-radius; outline: 0; color: tokens.$text-primary; background: #fff; }
 select:focus, input:focus { border-color: #69bb8b; box-shadow: 0 0 0 3px #e4f6eb; }
 #log-level {
@@ -91,7 +91,7 @@ select:focus, input:focus { border-color: #69bb8b; box-shadow: 0 0 0 3px #e4f6eb
 .callout strong { color: tokens.$text-accent; font-size: tokens.$text-sm; }
 .callout p { margin: 4px 0 0; color: tokens.$text-secondary; font-size: tokens.$text-xs; }
 .callout .text-button { margin-left: auto; white-space: nowrap; }
-.primary-button, .danger-button { min-height: 36px; border-radius: tokens.$control-radius; padding: 0 14px; font-size: tokens.$text-sm; }
+.primary-button { min-height: 36px; border-radius: tokens.$control-radius; padding: 0 14px; font-size: tokens.$text-sm; }
 .primary-button { border: 1px solid #168251; color: #fff; background: tokens.$brand-strong; box-shadow: 0 3px 6px rgba(22, 139, 85, .16); }
 .file-picker-button { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; white-space: nowrap; cursor: pointer; }
 .file-picker-input { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
@@ -126,7 +126,7 @@ select:focus, input:focus { border-color: #69bb8b; box-shadow: 0 0 0 3px #e4f6eb
 @keyframes dictionary-import-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .dictionary-import-spinner { animation-duration: 2.4s; } }
 .text-danger { border: 0; color: tokens.$text-danger; background: transparent; font-size: tokens.$text-xs; }
-.text-danger:hover, .danger-button:hover { color: #803a30; }
+.text-danger:hover { color: #803a30; }
 .text-danger:disabled { cursor: wait; opacity: .6; }
 .octagram-panel { overflow: hidden; }
 .octagram-list { display: grid; }
@@ -203,12 +203,6 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
 .correction-slider-row { display: flex; align-items: center; gap: 9px; }
 .correction-slider { width: 100%; min-width: 0; margin: 0; accent-color: tokens.$brand; cursor: pointer; }
 .correction-scale { display: flex; justify-content: space-between; width: 100%; margin-top: 3px; color: tokens.$text-muted; font-size: tokens.$text-xs; }
-.danger-zone {
-  display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 18px 22px; border-color: #f0dfdc; background: #fffafa;
-  h2 { margin-bottom: 0; color: tokens.$text-danger; font-size: tokens.$text-lg; }
-  p { color: tokens.$text-danger; }
-}
-.danger-button { border: 1px solid #e7c9c4; color: tokens.$text-danger; background: #fff; }
 .engine-restart-button {
   position: fixed; right: 28px; bottom: 26px; z-index: 19; display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 42px; padding: 0 18px; border: 0; border-radius: 999px; color: #fff; background: tokens.$brand-strong; box-shadow: 0 6px 18px rgba(15, 92, 54, .24); font-size: tokens.$text-sm; font-weight: 600; transition: background .15s, box-shadow .15s, transform .15s;
   &:hover:not(:disabled) { transform: translateY(-2px); background: #0e7545; box-shadow: 0 8px 21px rgba(15, 92, 54, .28); }

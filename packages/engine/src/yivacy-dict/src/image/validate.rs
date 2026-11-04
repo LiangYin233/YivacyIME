@@ -243,15 +243,19 @@ impl ImageLayout {
         }
         let label_count = self.sections[section::SPELLING_LABELS].count;
         let mut reading_terminals = vec![false; self.reading_count];
+        // The compiler appends each parent's children in breadth-first order.
+        let mut next_child = 1;
         for node in 0..self.spelling_node_count {
             let child_start = self.node_child_start(bytes, node);
             let child_count = self.node_child_count(bytes, node);
-            if child_start
-                .checked_add(child_count)
-                .is_none_or(|end| end > self.spelling_node_count)
+            let child_end = child_start.checked_add(child_count).ok_or_else(corrupt)?;
+            if node >= next_child
+                || child_start != next_child
+                || child_end > self.spelling_node_count
             {
                 return Err(corrupt());
             }
+            next_child = child_end;
             let label_start = self.node_label_start(bytes, node);
             let label_len = self.node_label_len(bytes, node);
             if label_start
@@ -281,7 +285,7 @@ impl ImageLayout {
                 return Err(corrupt());
             }
         }
-        if reading_terminals.iter().any(|seen| !seen) {
+        if next_child != self.spelling_node_count || reading_terminals.iter().any(|seen| !seen) {
             return Err(corrupt());
         }
         self.validate_trie_children_and_weights(bytes)

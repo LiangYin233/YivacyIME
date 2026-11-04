@@ -9,7 +9,8 @@ use crate::settings::validate_runtime_config;
 use crate::ui_preferences;
 use crate::ui_preferences::{CandidateUiConfig, UiPreferences};
 use std::ffi::OsStr;
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -154,6 +155,61 @@ pub(crate) fn reset_marker(root: &DataRoot) -> std::path::PathBuf {
     root.path().with_file_name(name)
 }
 
+pub(super) fn validate_reset_root(
+    root: &DataRoot,
+    local_data_dir: &Path,
+    program_files: &[&Path],
+) -> Result<DataRoot, UiError> {
+    let unsafe_root = || {
+        UiError::new(format!(
+            "只能重置 Windows 默认应用数据目录。当前目录为 {}",
+            root.path().display()
+        ))
+    };
+    let allowed =
+        resolve_reset_directory(&local_data_dir.join("YivacyIME")).map_err(|_| unsafe_root())?;
+    if resolve_reset_directory(root.path()).ok().as_ref() != Some(&allowed) {
+        return Err(unsafe_root());
+    }
+    for program in program_files {
+        let program = program
+            .canonicalize()
+            .map_err(|_| UiError::new("data_reset_program_path_unavailable"))?;
+        if program.starts_with(&allowed) {
+            return Err(UiError::new(format!(
+                "数据目录包含程序文件，无法重置。程序路径为 {}",
+                program.display()
+            )));
+        }
+    }
+    DataRoot::from_path(allowed).map_err(|_| unsafe_root())
+}
+
+fn resolve_reset_directory(path: &Path) -> io::Result<PathBuf> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if !metadata.is_dir() {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+                if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+            }
+            path.canonicalize()
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+            Ok(parent.canonicalize()?.join(name))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub(crate) fn reset_application_data_root(
     root: &DataRoot,
     resources: &yivacy_host::InstalledResources,
@@ -183,7 +239,15 @@ pub(crate) fn reset_application_data(app: &AppHandle) -> Result<(), UiError> {
     let _operation = ENGINE_LIFECYCLE_LOCK
         .lock()
         .map_err(|_| UiError::new("state_lock"))?;
+    let settings = app.state::<super::SettingsStateStore>();
+    let local_data_dir = app
+        .path()
+        .local_data_dir()
+        .map_err(|_| UiError::new("data_reset_local_directory_unavailable"))?;
     let server_path = engine_server_path()?;
+    let ui_path =
+        std::env::current_exe().map_err(|_| UiError::new("data_reset_program_path_unavailable"))?;
+    let root = validate_reset_root(settings.root(), &local_data_dir, &[&ui_path, &server_path])?;
     let resources = yivacy_host::InstalledResources::prepare(
         server_path
             .parent()
@@ -194,10 +258,8 @@ pub(crate) fn reset_application_data(app: &AppHandle) -> Result<(), UiError> {
         .map_err(|_| UiError::new("data_reset_preflight_failed"))?;
     stop_engine_for_lifecycle()?;
 
-    let root = default_data_root();
     let candidate_ui = reset_application_data_root(&root, &resources)?;
-    app.state::<super::SettingsStateStore>()
-        .publish_candidate_ui(candidate_ui.clone());
+    settings.publish_candidate_ui(candidate_ui.clone());
     if let Err(error) = app.emit("candidate-ui-changed", &candidate_ui) {
         ui_debug(&format!("candidate UI reset event failed: {error}"));
     }

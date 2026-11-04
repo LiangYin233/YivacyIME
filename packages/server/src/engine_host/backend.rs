@@ -112,14 +112,21 @@ pub struct Backend {
 }
 
 impl Backend {
-    pub(crate) fn pending_text_client(&self, connection: ConnectionId) -> Option<String> {
-        self.host.pending_text_client(connection)
+    pub(crate) fn has_pending_text(&self, connection: ConnectionId) -> bool {
+        self.host.has_pending_text(connection)
     }
-    pub(crate) fn refresh_client(
+    pub(crate) fn refresh_owner(
         &self,
         connection: ConnectionId,
-    ) -> Result<String, EngineResponse> {
-        self.host.refresh_client(connection)
+    ) -> Result<ConnectionId, EngineResponse> {
+        self.host.refresh_owner(connection)
+    }
+    pub(crate) fn query_owner(
+        &self,
+        process_id: u32,
+        client_id: &str,
+    ) -> Result<ConnectionId, EngineResponse> {
+        self.host.query_owner(process_id, client_id)
     }
     pub(crate) fn key_requires_candidates(
         &self,
@@ -130,18 +137,18 @@ impl Backend {
     }
     pub(crate) fn prepare_query(
         &mut self,
-        client_id: &str,
+        owner: ConnectionId,
         cancellation: Arc<AtomicBool>,
     ) -> Result<yivacy_engine::CandidateQuery, EngineResponse> {
-        self.host.prepare_query(client_id, cancellation)
+        self.host.prepare_query(owner, cancellation)
     }
 
     pub(crate) fn finish_query(
         &mut self,
-        client_id: &str,
+        owner: ConnectionId,
         result: Result<Option<yivacy_engine::CandidateQueryResult>, YivacyError>,
     ) -> EngineResponse {
-        self.host.finish_query(client_id, result)
+        self.host.finish_query(owner, result)
     }
 
     /// Builds the state from validated options.
@@ -176,20 +183,20 @@ impl Backend {
     /// This is the only way to change the state.
     #[cfg(test)]
     pub fn handle(&mut self, connection: ConnectionId, request: EngineRequest) -> EngineResponse {
-        self.handle_with_refresh_cancellation(connection, request, None)
+        self.handle_request(connection, std::process::id(), request)
     }
 
-    /// Handles a request with the matching candidate refresh cancellation flag.
-    pub fn handle_with_refresh_cancellation(
+    /// Handles requests on a connection with its transport-supplied process ID.
+    pub fn handle_request(
         &mut self,
         connection: ConnectionId,
+        process_id: u32,
         request: EngineRequest,
-        cancellation: Option<Arc<AtomicBool>>,
     ) -> EngineResponse {
         // This is the sole production entry to the private host, so it gates
         // both host requests and the settings requests handled below.
         if let EngineRequest::Probe { client_id } = &request {
-            return if self.host.has_client_id(client_id) {
+            return if self.host.has_client_id(process_id, client_id) {
                 EngineResponse::Ack
             } else {
                 failure(error_code::HELLO_REQUIRED)
@@ -250,7 +257,7 @@ impl Backend {
             EngineRequest::UserDataMerge(_) => failure(error_code::MAINTENANCE_BUSY),
             other => self
                 .host
-                .handle_with_refresh_cancellation(connection, other, cancellation),
+                .handle_with_refresh_cancellation(connection, process_id, other, None),
         }
     }
 

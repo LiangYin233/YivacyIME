@@ -594,6 +594,10 @@ fn image_rejects_corrupt_offsets_and_references() {
     write_u24(&mut invalid_child_range, nodes, 0x00ff_ffff);
     assert_corrupt_image(invalid_child_range);
 
+    let mut disconnected_trie = image.clone();
+    write_u16(&mut disconnected_trie, nodes + 3, 0);
+    assert_corrupt_image(disconnected_trie);
+
     let mut invalid_spelling_label = image.clone();
     let (labels, _) = section_range(&image, section::SPELLING_LABELS);
     write_u16(&mut invalid_spelling_label, labels, u16::MAX);

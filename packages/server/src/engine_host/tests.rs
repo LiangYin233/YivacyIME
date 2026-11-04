@@ -810,6 +810,7 @@ fn cancelled_refresh_returns_the_existing_view_as_nonselectable() {
 
     let cancelled = update(host.handle_with_refresh_cancellation(
         1,
+        std::process::id(),
         EngineRequest::RefreshCandidates { refresh_id: 2 },
         Some(cancellation),
     ));

@@ -34,6 +34,11 @@ struct ActiveSession {
     session: EngineSession,
 }
 
+struct Client {
+    id: String,
+    process_id: u32,
+}
+
 impl Drop for ActiveSession {
     fn drop(&mut self) {
         self.session.cancel_candidate_query();
@@ -47,7 +52,7 @@ pub struct EngineHost {
     engine_commit: String,
     started_ms: u64,
     session: Option<ActiveSession>,
-    clients: HashMap<ConnectionId, String>,
+    clients: HashMap<ConnectionId, Client>,
     key_mappings: Vec<ConfigKeyMapping>,
 }
 
@@ -79,25 +84,28 @@ impl EngineHost {
         self.clients.contains_key(&connection)
     }
 
-    pub(super) fn has_client_id(&self, client_id: &str) -> bool {
-        self.clients.values().any(|client| client == client_id)
+    pub(super) fn has_client_id(&self, process_id: u32, client_id: &str) -> bool {
+        self.clients
+            .values()
+            .any(|client| client.process_id == process_id && client.id == client_id)
     }
 
     /// Applies one validated request and produces exactly one response.
     #[cfg(test)]
     pub fn handle(&mut self, connection: ConnectionId, request: EngineRequest) -> EngineResponse {
-        self.handle_with_refresh_cancellation(connection, request, None)
+        self.handle_with_refresh_cancellation(connection, std::process::id(), request, None)
     }
 
     /// Applies one request with an optional cooperative refresh-cancel token.
     pub fn handle_with_refresh_cancellation(
         &mut self,
         connection: ConnectionId,
+        process_id: u32,
         request: EngineRequest,
         cancellation: Option<Arc<AtomicBool>>,
     ) -> EngineResponse {
         match request {
-            EngineRequest::Hello(hello) => self.hello(connection, hello),
+            EngineRequest::Hello(hello) => self.hello(connection, process_id, hello),
             EngineRequest::Attach(attach) => self.attach(connection, attach),
             EngineRequest::Detach => self.detach(connection),
             EngineRequest::ResetKeyState => self.reset_key_state(connection),
@@ -166,18 +174,29 @@ impl EngineHost {
             clients: self
                 .clients
                 .values()
-                .map(|client_id| ClientStatus {
-                    client_id: client_id.clone(),
+                .map(|client| ClientStatus {
+                    client_id: client.id.clone(),
                 })
                 .collect(),
         }
     }
 
-    fn hello(&mut self, connection: ConnectionId, hello: HelloRequest) -> EngineResponse {
+    fn hello(
+        &mut self,
+        connection: ConnectionId,
+        process_id: u32,
+        hello: HelloRequest,
+    ) -> EngineResponse {
         // A repeated hello means the connection is reusing its identity after
         // a restart. A session never survives re-registration by its owner.
         self.disconnect(connection);
-        self.clients.insert(connection, hello.client_id);
+        self.clients.insert(
+            connection,
+            Client {
+                id: hello.client_id,
+                process_id,
+            },
+        );
         EngineResponse::Hello(HelloResponse {
             started_ms: self.started_ms,
         })
@@ -229,39 +248,48 @@ impl EngineHost {
             .map(|active| &mut active.session)
     }
 
-    fn query_session(&mut self, client_id: &str) -> Option<&mut EngineSession> {
-        let active = self.session.as_mut()?;
-        (self.clients.get(&active.owner).map(String::as_str) == Some(client_id))
-            .then_some(&mut active.session)
+    pub(super) fn query_owner(
+        &self,
+        process_id: u32,
+        client_id: &str,
+    ) -> Result<ConnectionId, EngineResponse> {
+        self.session
+            .as_ref()
+            .filter(|active| {
+                self.clients
+                    .get(&active.owner)
+                    .is_some_and(|client| client.process_id == process_id && client.id == client_id)
+            })
+            .map(|active| active.owner)
+            .ok_or_else(|| error(error_code::NO_ACTIVE_SESSION))
     }
 
-    pub(super) fn refresh_client(
+    pub(super) fn refresh_owner(
         &self,
         connection: ConnectionId,
-    ) -> Result<String, EngineResponse> {
+    ) -> Result<ConnectionId, EngineResponse> {
         if !self.has_client(connection) {
             return Err(error(error_code::HELLO_REQUIRED));
         }
         self.session
             .as_ref()
             .filter(|active| active.owner == connection)
-            .map(|_| self.clients[&connection].clone())
+            .map(|active| active.owner)
             .ok_or_else(|| error(error_code::NO_ACTIVE_SESSION))
     }
 
-    pub(super) fn pending_text_client(&self, connection: ConnectionId) -> Option<String> {
+    pub(super) fn has_pending_text(&self, connection: ConnectionId) -> bool {
         self.session
             .as_ref()
-            .filter(|active| active.owner == connection && active.session.pending_text())
-            .map(|_| self.clients[&connection].clone())
+            .is_some_and(|active| active.owner == connection && active.session.pending_text())
     }
 
     pub(super) fn prepare_query(
         &mut self,
-        client_id: &str,
+        owner: ConnectionId,
         cancellation: Arc<AtomicBool>,
     ) -> Result<CandidateQuery, EngineResponse> {
-        self.query_session(client_id)
+        self.active_session(owner)
             .ok_or_else(|| error(error_code::NO_ACTIVE_SESSION))?
             .prepare_candidate_query(cancellation)
             .map_err(|failure| error(failure.code().as_u32()))
@@ -269,10 +297,10 @@ impl EngineHost {
 
     pub(super) fn finish_query(
         &mut self,
-        client_id: &str,
+        owner: ConnectionId,
         result: Result<Option<CandidateQueryResult>, yivacy_engine::YivacyError>,
     ) -> EngineResponse {
-        let Some(session) = self.query_session(client_id) else {
+        let Some(session) = self.active_session(owner) else {
             return error(error_code::NO_ACTIVE_SESSION);
         };
         let applied = match result {

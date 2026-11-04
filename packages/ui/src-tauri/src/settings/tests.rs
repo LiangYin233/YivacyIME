@@ -875,6 +875,35 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn reset_target_must_be_the_local_application_directory() {
+            use crate::settings::lifecycle::validate_reset_root;
+
+            let temporary = TemporaryDataRoot::new();
+            let expected = temporary.path.join("YivacyIME");
+            let default = DataRoot::from_path(&expected).unwrap();
+            let shared = DataRoot::from_path(&temporary.path).unwrap();
+            let custom = temporary.path.join("other").join("YivacyIME");
+            std::fs::create_dir_all(&custom).unwrap();
+            let sentinel = custom.join("keep.txt");
+            std::fs::write(&sentinel, b"outside data").unwrap();
+            let custom = DataRoot::from_path(custom).unwrap();
+
+            assert!(validate_reset_root(&default, &temporary.path, &[]).is_ok());
+            std::fs::create_dir(&expected).unwrap();
+            assert!(validate_reset_root(&default, &temporary.path, &[&sentinel]).is_ok());
+            assert!(validate_reset_root(&shared, &temporary.path, &[]).is_err());
+            let error = validate_reset_root(&custom, &temporary.path, &[]).unwrap_err();
+            assert!(error.code.contains(custom.path().to_str().unwrap()));
+            assert_eq!(std::fs::read(sentinel).unwrap(), b"outside data");
+
+            let program = expected.join("portable").join("yivacy-ui.exe");
+            std::fs::create_dir(program.parent().unwrap()).unwrap();
+            std::fs::write(&program, b"program").unwrap();
+            assert!(validate_reset_root(&default, &temporary.path, &[&program]).is_err());
+            assert_eq!(std::fs::read(program).unwrap(), b"program");
+        }
+
+        #[test]
         fn application_data_reset_clears_imports_and_restores_defaults() {
             let temporary = TemporaryDataRoot::new();
             let dictionary_dir = temporary.root.dictionaries_dir().join("import-old");

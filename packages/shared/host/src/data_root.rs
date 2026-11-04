@@ -45,10 +45,25 @@ impl DataRoot {
     /// Removes every entry below this data root while keeping the root itself.
     pub fn clear_contents(&self) -> Result<(), DataError> {
         std::fs::create_dir_all(&self.path).map_err(|_| DataError::Io)?;
+        if !std::fs::symlink_metadata(&self.path)
+            .map_err(|_| DataError::Io)?
+            .is_dir()
+        {
+            return Err(DataError::InvalidPath);
+        }
         for entry in std::fs::read_dir(&self.path).map_err(|_| DataError::Io)? {
             let entry = entry.map_err(|_| DataError::Io)?;
             let path = entry.path();
-            if entry.file_type().map_err(|_| DataError::Io)?.is_dir() {
+            let file_type = entry.file_type().map_err(|_| DataError::Io)?;
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::FileTypeExt;
+                if file_type.is_symlink_dir() {
+                    std::fs::remove_dir(path).map_err(|_| DataError::Io)?;
+                    continue;
+                }
+            }
+            if file_type.is_dir() {
                 std::fs::remove_dir_all(path).map_err(|_| DataError::Io)?;
             } else {
                 std::fs::remove_file(path).map_err(|_| DataError::Io)?;

@@ -2,7 +2,6 @@ macro_rules! tests {
     (server) => {
 use super::{encode_response_frames, log_level_value, LogSeverity, Logger};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
 use yivacy_ipc::engine::{
     CandidateUpdateKind, EngineResponse, KeyDecisionResponse, KeyDisposition, SessionView,
     UpdateResponse,
@@ -235,50 +234,11 @@ fn logger_uses_the_configured_level() {
     }
 }
 
-#[test]
-fn refresh_registration_cancels_superseded_work_without_cross_client_cancellation() {
-    let control = crate::server::RefreshControl::default();
-    let client_a_old = control.register("client-a", 41);
-    let client_a_current = control.register("client-a", 42);
-    let client_b = control.register("client-b", 41);
-
-    assert!(client_a_old.load(Ordering::Acquire));
-    assert!(!client_a_current.load(Ordering::Acquire));
-    assert!(!client_b.load(Ordering::Acquire));
-
-    let stale = control.register("client-a", 40);
-    assert!(stale.load(Ordering::Acquire));
-    assert!(!client_a_current.load(Ordering::Acquire));
-    assert!(Arc::ptr_eq(
-        &client_a_current,
-        &control.register("client-a", 42)
-    ));
-}
-
-#[test]
-fn refresh_finish_and_disconnect_cancel_only_the_owned_refresh() {
-    let control = crate::server::RefreshControl::default();
-    let old = control.register("client-a", 41);
-    let current = control.register("client-a", 42);
-    let other_client = control.register("client-b", 42);
-
-    control.finish("client-a", 41);
-    assert!(!current.load(Ordering::Acquire));
-    control.finish("client-a", 42);
-    assert!(!current.load(Ordering::Acquire));
-
-    let after_finish = control.register("client-a", 43);
-    control.disconnect("client-a");
-    assert!(after_finish.load(Ordering::Acquire));
-    assert!(!other_client.load(Ordering::Acquire));
-    assert!(old.load(Ordering::Acquire));
-}
-
 #[cfg(windows)]
 mod connection_read_tests {
     use super::super::{
         disconnect_closed_query_owners, run_backend, serve_connection, Backend, BackendOptions,
-        HostMessage, HostReply, Logger, PendingKeyRoute, PendingTextReply, RefreshControl,
+        HostMessage, HostReply, Logger, PendingKeyRoute, PendingTextReply,
     };
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{mpsc, Arc};
@@ -369,10 +329,10 @@ mod connection_read_tests {
         let (pipe, _client) = pipe_pair();
         let (host_tx, host_rx) = mpsc::channel();
         let completion = host_tx.clone();
-        let host = thread::spawn(move || run_backend(yivacy_host::ServerParameters::default(), backend, host_rx, Logger::new(None, "error"), completion, &RefreshControl::default()));
+        let host = thread::spawn(move || run_backend(yivacy_host::ServerParameters::default(), backend, host_rx, Logger::new(None, "error"), completion));
         let send = |request| {
             let (sender, receiver) = mpsc::channel();
-            host_tx.send(HostMessage::Request { connection: 1, request, refresh_cancellation: None, reply: HostReply { sender, stream: pipe.clone() }, shutdown_written: None }).unwrap();
+            host_tx.send(HostMessage::Request { connection: 1, request, refresh_cancellation: None, reply: HostReply { sender, stream: pipe.clone(), process_id: std::process::id() }, shutdown_written: None }).unwrap();
             receiver
         };
         let merged = send(EngineRequest::UserDataMerge(merge));
@@ -436,10 +396,10 @@ mod connection_read_tests {
         }
     }
 
-    fn query_result(backend: &mut Backend, client_id: &str) -> yivacy_engine::CandidateQueryResult {
+    fn query_result(backend: &mut Backend) -> yivacy_engine::CandidateQueryResult {
         backend
             .prepare_query(
-                client_id,
+                1,
                 Arc::new(std::sync::atomic::AtomicBool::new(false)),
             )
             .unwrap()
@@ -511,7 +471,6 @@ mod connection_read_tests {
                 connection,
                 tx,
                 Logger::new(None, "error"),
-                Arc::new(RefreshControl::default()),
             );
         });
         (worker, rx)
@@ -551,14 +510,14 @@ mod connection_read_tests {
 
     #[test]
     fn pending_route_owner_close_discards_a_prepared_query_before_apply() {
-        let (mut backend, root, client_id) = backend_with_mapping(
+        let (mut backend, root, _) = backend_with_mapping(
             "closed-route",
             mapping(0x20, yivacy_engine::ConfigKeyOutput::SelectCandidate),
         );
         edit_code(&mut backend, "shu");
         let route = route(0x20, Some(' '), None);
         assert!(backend.key_requires_candidates(1, &route));
-        let result = query_result(&mut backend, &client_id);
+        let result = query_result(&mut backend);
 
         let (pipe, client_pipe) = pipe_pair();
         let (reply_tx, _reply_rx) = mpsc::channel();
@@ -568,28 +527,31 @@ mod connection_read_tests {
             reply: HostReply {
                 sender: reply_tx,
                 stream: pipe.clone(),
+                process_id: std::process::id(),
             },
         };
         drop(client_pipe);
         assert!(!pending_key.reply.is_connected());
         let completion = HostMessage::QueryComplete {
-            client_id: client_id.clone(),
+            owner: 1,
             result: Ok(Some(result)),
+            refresh_cancellation: None,
             reply: None,
             resume_key: Some(pending_key),
         };
         let HostMessage::QueryComplete {
-            client_id,
+            owner,
             result,
             reply,
             resume_key,
+            ..
         } = completion
         else {
             unreachable!();
         };
-        disconnect_closed_query_owners(&mut backend, &client_id, &[], resume_key.as_ref());
+        disconnect_closed_query_owners(&mut backend, owner, &[], resume_key.as_ref());
         assert!(matches!(
-            backend.finish_query(&client_id, result),
+            backend.finish_query(owner, result),
             EngineResponse::Error(error)
                 if error.code == yivacy_ipc::engine::error_code::NO_ACTIVE_SESSION
         ));
@@ -602,7 +564,7 @@ mod connection_read_tests {
 
     #[test]
     fn disconnected_pending_text_owner_is_removed_before_suffix_query_finishes() {
-        let (mut backend, root, client_id) = backend_with_mapping(
+        let (mut backend, root, _) = backend_with_mapping(
             "closed-suffix",
             mapping(
                 0xbc,
@@ -612,9 +574,9 @@ mod connection_read_tests {
             ),
         );
         edit_code(&mut backend, "womenni");
-        let initial_result = query_result(&mut backend, &client_id);
+        let initial_result = query_result(&mut backend);
         let EngineResponse::Update(initial) =
-            backend.finish_query(&client_id, Ok(Some(initial_result)))
+            backend.finish_query(1, Ok(Some(initial_result)))
         else {
             panic!("initial candidate query completes");
         };
@@ -638,48 +600,47 @@ mod connection_read_tests {
         else {
             panic!("mapped suffix begins a deferred candidate query");
         };
-        assert_eq!(
-            backend.pending_text_client(1).as_deref(),
-            Some(client_id.as_str())
-        );
-        let result = query_result(&mut backend, &client_id);
+        assert!(backend.has_pending_text(1));
+        let result = query_result(&mut backend);
 
         let (pipe, client_pipe) = pipe_pair();
         let (reply_tx, _reply_rx) = mpsc::channel();
         let pending_text: Vec<PendingTextReply> = vec![(
-            client_id.clone(),
             1,
             decision,
             HostReply {
                 sender: reply_tx,
                 stream: pipe.clone(),
+                process_id: std::process::id(),
             },
         )];
         drop(client_pipe);
-        assert!(!pending_text[0].3.is_connected());
+        assert!(!pending_text[0].2.is_connected());
         let completion = HostMessage::QueryComplete {
-            client_id: client_id.clone(),
+            owner: 1,
             result: Ok(Some(result)),
+            refresh_cancellation: None,
             reply: None,
             resume_key: None,
         };
         let HostMessage::QueryComplete {
-            client_id,
+            owner,
             result,
             reply,
             resume_key,
+            ..
         } = completion
         else {
             unreachable!();
         };
         disconnect_closed_query_owners(
             &mut backend,
-            &client_id,
+            owner,
             &pending_text,
             resume_key.as_ref(),
         );
         assert!(matches!(
-            backend.finish_query(&client_id, result),
+            backend.finish_query(owner, result),
             EngineResponse::Error(error)
                 if error.code == yivacy_ipc::engine::error_code::NO_ACTIVE_SESSION
         ));
@@ -712,8 +673,8 @@ mod connection_read_tests {
             );
             edit_code(&mut backend, code);
             let viewport = if suffix {
-                let initial = query_result(&mut backend, &client_id);
-                let EngineResponse::Update(initial) = backend.finish_query(&client_id, Ok(Some(initial))) else {
+                let initial = query_result(&mut backend);
+                let EngineResponse::Update(initial) = backend.finish_query(1, Ok(Some(initial))) else {
                     panic!("initial candidate query completes");
                 };
                 let prefix = initial.view.candidates.iter().find(|item| item.text == "我们").unwrap().id;
@@ -746,6 +707,7 @@ mod connection_read_tests {
                             reply: HostReply {
                                 sender,
                                 stream: pipe.clone(),
+                                process_id: std::process::id(),
                             },
                             shutdown_written: None,
                         })
@@ -774,7 +736,6 @@ mod connection_read_tests {
                 host_rx,
                 Logger::new(None, "error"),
                 completion_tx,
-                &RefreshControl::default(),
             ));
             let (key_response, background_response, shutdown_response) = driver.join().unwrap();
             let EngineResponse::KeyDecision(decision) = key_response else {
@@ -798,46 +759,96 @@ mod connection_read_tests {
     }
 
     #[test]
-    fn only_the_active_owner_disconnect_cancels_a_reconnected_clients_refresh() {
-        for connection in [1, 2] {
-            let (mut backend, root, client_id) = backend_with_mapping(
-                "reconnected-refresh",
-                mapping(0x20, yivacy_engine::ConfigKeyOutput::SelectCandidate),
-            );
-            backend.handle(2, EngineRequest::Hello(HelloRequest { client_id: client_id.clone() }));
-            assert!(matches!(backend.handle(2, EngineRequest::Attach(AttachRequest {})), EngineResponse::Update(_)));
-            let refresh_control = RefreshControl::default();
-            let token = refresh_control.register(&client_id, 1);
-            let (pipe, _client) = pipe_pair();
-            let (reply, _response) = mpsc::channel();
-            let (host_tx, host_rx) = mpsc::channel();
-            host_tx.send(HostMessage::Disconnect { connection }).unwrap();
-            host_tx.send(HostMessage::Request {
-                connection: 3 - connection,
-                request: EngineRequest::Shutdown,
-                refresh_cancellation: None,
-                reply: HostReply { sender: reply, stream: pipe },
-                shutdown_written: None,
-            }).unwrap();
-            assert!(run_backend(
-                yivacy_host::ServerParameters::default(),
-                backend,
-                host_rx,
-                Logger::new(None, "error"),
-                host_tx,
-                &refresh_control,
+    fn background_queries_respect_session_ownership_and_refresh_order() {
+        let (mut backend, root, client_id) = backend_with_mapping(
+            "foreign-query",
+            mapping(0x20, yivacy_engine::ConfigKeyOutput::SelectCandidate),
+        );
+        edit_code(&mut backend, "shu");
+        let process_id = std::process::id();
+        let (pipe, _client) = pipe_pair();
+        let (host_tx, host_rx) = mpsc::channel();
+        let (completion_tx, completion_rx) = mpsc::channel();
+        let driver = thread::spawn(move || {
+            let send = |connection, process_id, request, refresh_cancellation| {
+                let (sender, receiver) = mpsc::channel();
+                host_tx
+                    .send(HostMessage::Request {
+                        connection,
+                        request,
+                        refresh_cancellation,
+                        reply: HostReply {
+                            sender,
+                            stream: pipe.clone(),
+                            process_id,
+                        },
+                        shutdown_written: None,
+                    })
+                    .unwrap();
+                receiver
+            };
+            let query = |refresh_id| EngineRequest::QueryCandidates {
+                client_id: client_id.clone(),
+                refresh_id,
+            };
+            let receive = |receiver: mpsc::Receiver<EngineResponse>| {
+                receiver.recv_timeout(Duration::from_secs(3)).unwrap()
+            };
+            let token = Arc::default();
+            let authorized = send(2, process_id, query(2), Some(Arc::clone(&token)));
+            let completion = completion_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            let foreign = receive(send(3, process_id ^ 1, query(3), Some(Arc::default())));
+            assert!(matches!(
+                foreign,
+                EngineResponse::Error(error) if error.code == yivacy_ipc::engine::error_code::NO_ACTIVE_SESSION
             ));
-            assert_eq!(token.load(Ordering::Acquire), connection == 2);
-            std::fs::remove_dir_all(root).unwrap();
-        }
+            host_tx.send(HostMessage::Disconnect { connection: 3 }).unwrap();
+            let stale = receive(send(4, process_id, query(1), Some(Arc::default())));
+            assert!(matches!(
+                stale,
+                EngineResponse::Update(update) if update.view.candidate_update == yivacy_ipc::engine::CandidateUpdateKind::Keep
+            ));
+            assert!(!token.load(Ordering::Acquire));
+            host_tx.send(completion).unwrap();
+            assert!(matches!(
+                receive(authorized),
+                EngineResponse::Update(update) if update.view.preedit_utf16 == "shu".encode_utf16().collect::<Vec<_>>()
+            ));
+
+            let token = Arc::default();
+            let authorized = send(2, process_id, query(4), Some(Arc::clone(&token)));
+            let completion = completion_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            let hello = EngineRequest::Hello(HelloRequest { client_id: client_id.clone() });
+            assert!(matches!(receive(send(5, process_id ^ 1, hello, None)), EngineResponse::Hello(_)));
+            let attach = EngineRequest::Attach(AttachRequest {});
+            assert!(matches!(receive(send(5, process_id ^ 1, attach, None)), EngineResponse::Update(_)));
+            assert!(token.load(Ordering::Acquire));
+            host_tx.send(completion).unwrap();
+            assert!(matches!(
+                receive(authorized),
+                EngineResponse::Error(error) if error.code == yivacy_ipc::engine::error_code::NO_ACTIVE_SESSION
+            ));
+
+            assert!(matches!(
+                receive(send(1, process_id, EngineRequest::Shutdown, None)),
+                EngineResponse::Shutdown
+            ));
+        });
+        assert!(run_backend(
+            yivacy_host::ServerParameters::default(),
+            backend,
+            host_rx,
+            Logger::new(None, "error"),
+            completion_tx,
+        ));
+        driver.join().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn query_reply_timeout_cancels_and_finishes_unhelloed_query_registration() {
+    fn query_reply_timeout_cancels_its_request_token() {
         let (server, mut client) = pipe_pair();
         let (tx, rx) = mpsc::channel();
-        let control = Arc::new(RefreshControl::default());
-        let server_control = Arc::clone(&control);
         let worker = thread::spawn(move || {
             serve_connection(
                 yivacy_host::ServerParameters {
@@ -848,7 +859,6 @@ mod connection_read_tests {
                 43,
                 tx,
                 Logger::new(None, "error"),
-                server_control,
             );
         });
         let bytes = encode_engine_request(&EngineRequest::QueryCandidates {
@@ -869,11 +879,6 @@ mod connection_read_tests {
         drop(client);
         worker.join().unwrap();
         assert!(cancellation.load(Ordering::Acquire));
-        assert!(!control
-            .active
-            .lock()
-            .unwrap()
-            .contains_key("unhelloed-query"));
         assert!(matches!(
             rx.recv_timeout(Duration::from_secs(1)),
             Ok(HostMessage::Disconnect { connection: 43 })

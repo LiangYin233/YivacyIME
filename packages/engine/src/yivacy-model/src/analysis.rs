@@ -1,6 +1,6 @@
 //! Pinyin segmentation graph construction and candidate match classification.
 
-use super::beam::has_zero_penalty_full_spelling_path;
+use super::beam::{has_zero_penalty_full_spelling_path, is_zero_penalty_full_spelling_edge};
 use super::weights::entry_score_q16;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
@@ -379,14 +379,12 @@ fn segment_edges_inner_with_graph(
     if is_cancelled(cancellation) {
         return None;
     }
+    edges.retain(|edge| {
+        edge.kind != SegmentKind::Exact
+            || edge.reading.is_some()
+            || lookup_edge_entries(dictionary, edge, 1).next().is_some()
+    });
     let full_spelling_coverage = has_zero_penalty_full_spelling_path(chars.len(), &edges);
-    if !full_spelling_coverage {
-        edges.retain(|edge| {
-            edge.kind != SegmentKind::Exact
-                || edge.reading.is_some()
-                || lookup_edge_entries(dictionary, edge, 1).next().is_some()
-        });
-    }
     edges.sort_by(edge_order);
     let mut raw_edges = Vec::new();
     let mut ranked_edges = Vec::with_capacity(edges.len());
@@ -402,6 +400,8 @@ fn segment_edges_inner_with_graph(
         .decoder
         .max_segment_edges
         .saturating_sub(raw_edges.len());
+    // Raw coverage and an available complete route take priority over the total edge budget.
+    // Keep this minimum set even when no budget remains for alternatives.
     if ranked_edges.len() > non_raw_limit && !full_spelling_coverage {
         ranked_edges = prune_mixed_segment_edges(
             dictionary,
@@ -411,10 +411,10 @@ fn segment_edges_inner_with_graph(
             cancellation,
         )?;
     } else if ranked_edges.len() > non_raw_limit {
-        // Retain a complete exact route before filling the remaining edge budget.
+        // Retain a complete zero-penalty full-spelling route before filling the remaining budget.
         let mut by_start = vec![Vec::new(); chars.len()];
         for (index, edge) in ranked_edges.iter().enumerate() {
-            if edge.kind == SegmentKind::Exact {
+            if is_zero_penalty_full_spelling_edge(edge) {
                 by_start[edge.start].push(index);
             }
         }
@@ -453,12 +453,10 @@ fn segment_edges_inner_with_graph(
                     None
                 }
             })
-            .take(non_raw_limit)
             .collect();
     }
     ranked_edges.extend(raw_edges);
     ranked_edges.sort_by(edge_order);
-    ranked_edges.truncate(dictionary.parameters().decoder.max_segment_edges);
     Some((ranked_edges, pinyin_match_cache))
 }
 
@@ -567,7 +565,6 @@ pub(super) fn prune_mixed_segment_edges(
             .into_iter()
             .enumerate()
             .filter_map(|(index, edge)| selected.contains(&index).then_some(edge))
-            .take(limit)
             .collect(),
     )
 }

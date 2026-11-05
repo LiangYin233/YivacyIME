@@ -834,7 +834,7 @@ macro_rules! yivacy_tests {
     };
 
     (ui_preferences) => {
-        use crate::ui_preferences::{self, CandidateUiConfig};
+        use crate::ui_preferences::CandidateUiConfig;
 
         #[test]
         fn candidate_page_size_accepts_selection_digits() {
@@ -849,19 +849,17 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn every_declared_candidate_theme_id_is_accepted() {
-            // Tripwire for the three lists that move together: this constant,
-            // `packages/ui/src/themes.ts`, and `packages/ui/src/styles/_candidate.scss`.
-            assert_eq!(ui_preferences::CANDIDATE_THEME_IDS.len(), 12);
+            let themes = super::CANDIDATE_THEMES.as_slice();
             let unique: std::collections::HashSet<&str> =
-                ui_preferences::CANDIDATE_THEME_IDS.iter().copied().collect();
-            assert_eq!(unique.len(), ui_preferences::CANDIDATE_THEME_IDS.len());
+                themes.iter().map(|theme| theme.id.as_str()).collect();
+            assert_eq!(unique.len(), themes.len());
 
-            for id in ui_preferences::CANDIDATE_THEME_IDS {
+            for theme in themes {
                 let config = CandidateUiConfig {
-                    theme: (*id).into(),
+                    theme: theme.id.clone(),
                     ..CandidateUiConfig::default()
                 };
-                assert!(config.is_valid(), "declared theme {id} must validate");
+                assert!(config.is_valid(), "declared theme {} must validate", theme.id);
             }
             let unknown = CandidateUiConfig { theme: "neon".into(), ..CandidateUiConfig::default() };
             assert!(!unknown.is_valid());

@@ -412,7 +412,7 @@ pub fn beam_candidates_with_analysis_and_timings(
     Some(candidates)
 }
 
-fn is_zero_penalty_full_spelling_edge(edge: &SegmentEdge) -> bool {
+pub(super) fn is_zero_penalty_full_spelling_edge(edge: &SegmentEdge) -> bool {
     edge.kind == SegmentKind::Exact && edge.correction_edits == 0 && edge.penalty_q16 == 0
 }
 

@@ -106,8 +106,8 @@
  * #92e4b5) sits at ~1.5:1 on the white card and the selected outline would
  * disappear.
  *
- * Ids must match `packages/ui/src/themes.ts` and `ui_preferences.rs` in
- * `packages/ui/src-tauri`.
+ * Ids come from `packages/ui/candidate-themes.json`, which also feeds Rust
+ * validation and the settings palette list.
  */
 [data-candidate-theme="green"] {
   --candidate-bg: #ffffff; --candidate-fg: #263f35; --candidate-border: rgba(177, 215, 193, .8);

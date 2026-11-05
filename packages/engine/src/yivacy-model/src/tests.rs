@@ -1773,6 +1773,98 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn edge_budget_preserves_zero_penalty_path_over_longer_abbreviation_route() {
+            let mut parameters = yivacy_rules::EngineParameters::default();
+            parameters.decoder.max_segment_edges = 6;
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("希", ["xi"], 100),
+                DictionaryEntry::from_syllables("安", ["an"], 100),
+                DictionaryEntry::from_syllables("你", ["ni"], 100),
+                DictionaryEntry::from_literal_code("侠", "xia", 100),
+            ])
+            .with_parameters(Arc::new(parameters));
+            let analysis = SegmentationAnalysis::new(&dictionary, "xian", 0);
+
+            let segments = crate::best_segments_with_analysis_settings(&analysis, 0, None)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                segments
+                    .iter()
+                    .map(|segment| segment.code.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["xi", "an"]
+            );
+            assert!(
+                decode_candidates(&dictionary, "xian", BeamSearchSettings::new(32, 32))
+                    .iter()
+                    .any(|candidate| candidate.text == "希安")
+            );
+        }
+
+        #[test]
+        fn small_edge_budget_keeps_full_spelling_and_raw_coverage() {
+            let mut parameters = yivacy_rules::EngineParameters::default();
+            parameters.decoder.max_segment_edges = 8;
+            let dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables("啊", ["a"], 100)])
+                .with_parameters(Arc::new(parameters));
+            let code = "a".repeat(12);
+            let analysis = SegmentationAnalysis::new(&dictionary, &code, 0);
+
+            let segments = crate::best_segments_with_analysis_settings(&analysis, 0, None)
+                .unwrap()
+                .unwrap();
+            assert_eq!(segments.len(), 12);
+            assert!(
+                decode_candidates(&dictionary, &code, BeamSearchSettings::new(32, 32))
+                    .iter()
+                    .any(|candidate| candidate.text == "啊".repeat(12))
+            );
+        }
+
+        #[test]
+        fn small_edge_budget_keeps_mixed_completion_and_raw_coverage() {
+            let mut parameters = yivacy_rules::EngineParameters::default();
+            parameters.decoder.max_segment_edges = 2;
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("你", ["ni"], 100),
+                DictionaryEntry::from_syllables("好", ["hao"], 100),
+            ])
+            .with_parameters(Arc::new(parameters));
+            let analysis = SegmentationAnalysis::new(&dictionary, "nh", 0);
+
+            assert!(analysis
+                .edges
+                .iter()
+                .any(|edge| edge.kind == SegmentKind::Raw && edge.start == 1));
+            assert!(
+                decode_candidates(&dictionary, "nh", BeamSearchSettings::new(32, 32))
+                    .iter()
+                    .any(|candidate| candidate.text == "你好")
+            );
+        }
+
+        #[test]
+        fn tiny_edge_budget_keeps_raw_input_coverage() {
+            let mut parameters = yivacy_rules::EngineParameters::default();
+            parameters.decoder.max_segment_edges = 1;
+            let dictionary = MemoryDictionary::new(std::iter::empty::<DictionaryEntry>())
+                .with_parameters(Arc::new(parameters));
+            let analysis = SegmentationAnalysis::new(&dictionary, "xyz", 0);
+
+            let segments = crate::best_segments_with_analysis_settings(&analysis, 0, None)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                segments
+                    .iter()
+                    .map(|segment| segment.code.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["x", "y", "z"]
+            );
+        }
+
+        #[test]
         fn exact_edges_survive_a_dead_input_tail() {
             let dictionary = MemoryDictionary::new([
                 DictionaryEntry::from_literal_code("甲", "abc", 10),

@@ -63,7 +63,8 @@ pub const DECODER_RULES: DecoderRules = DecoderRules {
     unknown_context_penalty_q16: -196_608,
 };
 
-/// Hard limit for the segmentation DAG emitted for one input.
+/// Edge budget for one input's segmentation DAG. Raw coverage and one complete
+/// dictionary route are retained even when they exceed this budget.
 pub const MAX_SEGMENT_EDGES: usize = DECODER_RULES.max_segment_edges;
 /// Hard limit for exact entries expanded from one dictionary edge.
 pub const MAX_EDGE_ENTRIES: usize = DECODER_RULES.max_edge_entries;

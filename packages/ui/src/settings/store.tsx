@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { hasTauri, invokeSettings } from "../ipc";
 import type { SettingsChange } from "../commands";
+import { MAX_USER_DICTIONARY_PAGE_SIZE } from "../runtimeContracts";
 import { SettingsRecovery } from "./SettingsRecovery";
 import {
   getPreviewUserDictionaryPage,
@@ -17,7 +18,7 @@ import type {
   UserDictionaryPage,
 } from "../types";
 
-export const USER_DICTIONARY_PAGE_SIZE = 8;
+export const USER_DICTIONARY_PAGE_SIZE = MAX_USER_DICTIONARY_PAGE_SIZE;
 
 type ToastTone = "success" | "error";
 

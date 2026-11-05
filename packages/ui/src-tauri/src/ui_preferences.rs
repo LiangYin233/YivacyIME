@@ -9,12 +9,16 @@ use garde::Validate;
 use serde::{Deserialize, Serialize};
 use yivacy_host::{config_file, ConfigError, DataRoot};
 
-/// Palettes the settings page can offer. Keep in sync with
-/// `packages/ui/src/themes.ts` and `packages/ui/src/styles/_candidate.scss`.
-pub const CANDIDATE_THEME_IDS: &[&str] = &[
-    "green", "blue", "sage", "indigo", "autumn", "lilac", "apricot", "glacier", "coral", "dark",
-    "ocean", "plum",
-];
+#[derive(Deserialize)]
+struct CandidateTheme {
+    id: String,
+}
+
+static CANDIDATE_THEMES: std::sync::LazyLock<Vec<CandidateTheme>> =
+    std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../candidate-themes.json"))
+            .expect("candidate theme catalogue should be valid JSON")
+    });
 
 const UI_PREFERENCES_VERSION: u16 = 1;
 const MAX_ANIMATION_MS: u16 = 2000;
@@ -72,7 +76,7 @@ impl Default for UiPreferences {
 }
 
 fn valid_theme(value: &str, _: &()) -> garde::Result {
-    if CANDIDATE_THEME_IDS.contains(&value) {
+    if CANDIDATE_THEMES.iter().any(|theme| theme.id == value) {
         Ok(())
     } else {
         Err(garde::Error::new("unknown candidate theme"))

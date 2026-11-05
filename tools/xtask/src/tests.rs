@@ -5,11 +5,20 @@ macro_rules! tests {
             let root = std::env::temp_dir().join(format!("yivacy-key-codes-{}", std::process::id()));
             let path = root.join(super::OUTPUT);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(
+                root.join("packages/ui/candidate-themes.json"),
+                r#"[{"id":"green","name":"青绿","en":"Jade"}]"#,
+            )
+            .unwrap();
             super::run(&root, false).unwrap();
             super::run(&root, true).unwrap();
-            std::fs::write(&path, "outdated").unwrap();
-            assert!(super::run(&root, true).unwrap_err().contains("cargo xtask key-codes"));
-            assert_eq!(std::fs::read_to_string(&path).unwrap(), "outdated");
+            for output in [super::OUTPUT, super::THEMES_OUTPUT, super::RUNTIME_CONTRACTS_OUTPUT] {
+                let path = root.join(output);
+                std::fs::write(&path, "outdated").unwrap();
+                assert_eq!(super::run(&root, true).unwrap_err(), format!("{output} is out of date; run cargo xtask key-codes"));
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), "outdated");
+                super::run(&root, false).unwrap();
+            }
             std::fs::remove_dir_all(root).unwrap();
         }
     };

@@ -26,6 +26,37 @@ Keep unit tests in the source directory rather than creating a child directory t
 
 Do not bump the version number of a format, protocol, or similar artifact unless the user explicitly asks for the version change. If the implementation is upgraded but no version change was requested, keep the existing version value and do not add migration or compatibility code for the previous layout.
 
+## Concurrency and locking
+
+### Ownership model
+
+One writer per process. `DataRoot::transaction` returns a process-local write token and `DataRoot` exposes no write methods, so every mutation passes through it. Writers in different processes are not mutually excluded, and the data root has no file lock; do not reintroduce one.
+
+Instance exclusivity uses named kernel mutexes only: `Local\YivacyIME-EngineServer-v4` (one engine per session), `Local\YivacyIME-UI` (one settings window, also probed by TSF), and `Local\YivacyIME-Runtime` (one TSF host launches the engine). The engine pipe always uses `ENGINE_PIPE_NAME` with `FILE_FLAG_FIRST_PIPE_INSTANCE`; there is no configurable endpoint.
+
+Crash consistency comes from atomic single-document replacement and a fixed write order: publish a resource directory before referencing it, remove the reference before deleting the directory. An unreferenced `import-*` directory is acceptable and is never cleaned up.
+
+The settings window is the only command entry. It is single-instance, and lifecycle operations mark the shell `inert` until they settle: engine restart, dictionary removal, and model removal. Recovery renders instead of the settings app and disables its own controls.
+
+### Accepted assumptions
+
+Do not report the following as missing concurrency protection:
+
+- One user per data root. Data directories are per-user, so sessions never share one; kernel mutexes are session-scoped.
+- The CLI does not coordinate. It probes the engine pipe and fails when an engine answers; a probe that races with engine startup is acceptable.
+- The installer needs no lease; it terminates the UI and server processes before writing.
+- Nobody reopens the settings window while the installer runs.
+- Paused settings writes touch configuration and resource directories only, never `user.db`.
+- `settings_update` and `settings_restore_config` cannot overlap; the recovery page replaces the settings app when configuration fails to load.
+- Engine processes read configuration only at startup and keep an in-memory projection afterwards.
+
+### Known exposure
+
+These windows follow from the accepted assumptions and are triaged rather than fixed. Do not file them as regressions when reviewing unrelated changes; report them only if the assumptions change:
+
+- Two installers can run at once; nothing serializes them.
+- TSF starts the engine on demand, so a keystroke during an install or a paused settings write can still start one; engine startup is not gated by a lease.
+
 ## Workspaces and version ownership
 
 ENGINE and APP use independent `x.x.x` semantic versions:

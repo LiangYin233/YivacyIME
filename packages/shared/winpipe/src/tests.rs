@@ -52,6 +52,32 @@ macro_rules! tests {
             assert!(!security.attributes().lpSecurityDescriptor.is_null());
         }
     };
+    (process_mutex) => {
+        use super::ProcessMutex;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_NAME: AtomicU64 = AtomicU64::new(1);
+
+        fn test_name() -> String {
+            format!(
+                "Local\\YivacyImeProcessMutexTest-{}-{}",
+                std::process::id(),
+                NEXT_NAME.fetch_add(1, Ordering::Relaxed)
+            )
+        }
+
+        #[test]
+        fn a_held_name_rejects_acquirers_and_frees_itself_on_drop() {
+            let name = test_name();
+            assert!(!ProcessMutex::exists(&name));
+            let first = ProcessMutex::acquire(&name).unwrap().expect("first acquisition");
+            assert!(ProcessMutex::exists(&name));
+            assert!(ProcessMutex::acquire(&name).unwrap().is_none());
+            drop(first);
+            assert!(!ProcessMutex::exists(&name));
+            assert!(ProcessMutex::acquire(&name).unwrap().is_some());
+        }
+    };
     (session_names) => {
         use super::session_scoped_name;
         use std::ffi::OsString;

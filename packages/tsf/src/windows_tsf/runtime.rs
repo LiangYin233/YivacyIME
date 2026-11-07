@@ -1,5 +1,10 @@
 use super::*;
 use yivacy_host::DataRoot;
+use yivacy_winpipe::ProcessMutex;
+
+/// Session-scoped singleton markers, shared with `yivacy-ui` and `yivacy-server`.
+const UI_MUTEX_NAME: &str = "Local\\YivacyIME-UI";
+const RUNTIME_SUPERVISOR_MUTEX_NAME: &str = "Local\\YivacyIME-Runtime";
 
 pub(super) fn request_settings_window() {
     let sent = PipeStream::connect(UI_PIPE_NAME, Duration::from_millis(120))
@@ -114,64 +119,6 @@ pub(super) fn runtime_log(message: &str) {
     );
 }
 
-fn candidate_ui_running() -> bool {
-    let mutex_name: Vec<u16> = "Local\\YivacyIME-UI\0".encode_utf16().collect();
-    let mutex = unsafe { CreateMutexW(None, false, windows::core::PCWSTR(mutex_name.as_ptr())) };
-    let Ok(mutex) = mutex else {
-        return false;
-    };
-    let exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
-    unsafe {
-        let _ = CloseHandle(mutex);
-    }
-    exists
-}
-
-pub(super) struct RuntimeSupervisorMutex(windows::Win32::Foundation::HANDLE);
-
-impl Drop for RuntimeSupervisorMutex {
-    fn drop(&mut self) {
-        use windows::Win32::System::Threading::ReleaseMutex;
-
-        unsafe {
-            let _ = ReleaseMutex(self.0);
-            let _ = CloseHandle(self.0);
-        }
-    }
-}
-
-pub(super) fn try_acquire_mutex(
-    name: &str,
-) -> windows::core::Result<Option<RuntimeSupervisorMutex>> {
-    use windows::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0};
-    use windows::Win32::System::Threading::WaitForSingleObject;
-
-    let mutex_name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
-    let mutex = unsafe { CreateMutexW(None, false, windows::core::PCWSTR(mutex_name.as_ptr())) };
-    let mutex = mutex?;
-
-    let wait = unsafe { WaitForSingleObject(mutex, 0) };
-    if wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED {
-        return Ok(Some(RuntimeSupervisorMutex(mutex)));
-    }
-
-    let error = if wait == windows::Win32::Foundation::WAIT_TIMEOUT {
-        None
-    } else {
-        let code = unsafe { GetLastError() };
-        Some(windows::core::Error::from_hresult(
-            windows::core::HRESULT::from_win32(code.0),
-        ))
-    };
-    unsafe {
-        let _ = CloseHandle(mutex);
-    }
-    match error {
-        Some(error) => Err(error),
-        None => Ok(None),
-    }
-}
-
 pub(super) fn ensure_runtime_processes() {
     let Some(module_path) = current_module_path() else {
         runtime_log("launch skipped: module path unavailable");
@@ -188,7 +135,7 @@ pub(super) fn ensure_runtime_processes() {
         module_path.display(),
         directory.display()
     ));
-    let _runtime_supervisor = match try_acquire_mutex("Local\\YivacyIME-Runtime") {
+    let _runtime_supervisor = match ProcessMutex::acquire(RUNTIME_SUPERVISOR_MUTEX_NAME) {
         Ok(Some(mutex)) => mutex,
         Ok(None) => {
             runtime_log("launch skipped: another runtime supervisor is active");
@@ -252,7 +199,7 @@ pub(super) fn ensure_runtime_processes() {
         candidate_ready
     ));
     if !candidate_ready {
-        if candidate_ui_running() {
+        if ProcessMutex::exists(UI_MUTEX_NAME) {
             runtime_log("ui endpoint unavailable while UI process is running");
             tsf_debug("runtime UI process exists but its Named Pipe is unavailable");
         } else if window_path.is_file() {

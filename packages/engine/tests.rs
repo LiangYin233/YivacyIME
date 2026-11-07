@@ -187,8 +187,20 @@ fn long_decoded_paths_keep_complete_readings_after_restart() {
 
         let store = LearningStore::open(&db_path).unwrap();
         let shorter_code = "a".repeat(token_count - 1);
-        assert_eq!(store.overlay().frequency(&code, &text), 1);
-        assert_eq!(store.overlay().frequency(&shorter_code, &text), 0);
+        let page = store
+            .dictionary_page(UserDictionaryLayer::Frequency, 0, 16)
+            .unwrap();
+        assert_eq!(
+            page.entries
+                .iter()
+                .find(|entry| entry.code == code && entry.text == text)
+                .map(|entry| entry.frequency),
+            Some(Some(1))
+        );
+        assert!(page
+            .entries
+            .iter()
+            .all(|entry| entry.code != shorter_code || entry.text != text));
         let engine = Engine::with_dictionary(dictionary()).with_learning_sink(Arc::new(store));
         let mut session = engine.new_session();
         session.handle(Action::InsertText(code)).unwrap();

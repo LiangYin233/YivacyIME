@@ -812,8 +812,12 @@ mod process_mutex {
     use std::os::windows::io::{FromRawHandle, OwnedHandle};
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
-    use windows::Win32::System::Threading::CreateMutexW;
+    use windows::Win32::System::Threading::{
+        CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE,
+    };
 
+    /// Marks a session-scoped singleton by the presence of a named kernel mutex.
+    /// Holding the handle keeps the object alive; nothing waits on or owns it.
     pub struct ProcessMutex {
         _handle: OwnedHandle,
     }
@@ -822,7 +826,7 @@ mod process_mutex {
         pub fn acquire(name: &str) -> Result<Option<Self>, PipeError> {
             let wide: Vec<u16> = OsStr::new(name).encode_wide().chain(Some(0)).collect();
             let handle =
-                unsafe { CreateMutexW(None, true, PCWSTR(wide.as_ptr())) }.map_err(|error| {
+                unsafe { CreateMutexW(None, false, PCWSTR(wide.as_ptr())) }.map_err(|error| {
                     PipeError::Io(std::io::Error::from_raw_os_error(
                         (error.code().0 as u32 & 0xffff) as i32,
                     ))
@@ -836,6 +840,29 @@ mod process_mutex {
             }
             Ok(Some(Self { _handle: handle }))
         }
+
+        /// Reports whether the named mutex currently exists, which means some
+        /// other holder created it.
+        ///
+        /// Opens the existing object instead of creating one, so a probe can
+        /// never make a concurrent `acquire` believe the name is taken.
+        pub fn exists(name: &str) -> bool {
+            let wide: Vec<u16> = OsStr::new(name).encode_wide().chain(Some(0)).collect();
+            match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(wide.as_ptr())) } {
+                // SAFETY: OpenMutexW returned a new owned kernel handle.
+                Ok(handle) => {
+                    drop(unsafe { OwnedHandle::from_raw_handle(handle.0) });
+                    true
+                }
+                Err(_) => false,
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        include!("tests.rs");
+        tests!(process_mutex);
     }
 }
 
@@ -849,6 +876,10 @@ pub struct ProcessMutex;
 impl ProcessMutex {
     pub fn acquire(_name: &str) -> Result<Option<Self>, PipeError> {
         Ok(Some(Self))
+    }
+
+    pub fn exists(_name: &str) -> bool {
+        false
     }
 }
 

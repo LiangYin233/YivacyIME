@@ -1151,7 +1151,6 @@ fn precomputed_missing_context_scores_match_the_original_formula_exactly() {
 fn context_snapshot_publication_reuses_and_replaces_after_learning_changes() {
     let path = path("context-cache");
     let store = LearningStore::open(&path).expect("store should open");
-    let overlay = Arc::clone(&store.overlay);
     let adapter = Arc::new(store);
     let first = adapter
         .context_score_snapshot()
@@ -1163,12 +1162,6 @@ fn context_snapshot_publication_reuses_and_replaces_after_learning_changes() {
         .context_score_snapshot()
         .expect("cached context snapshot should be available");
     assert!(Arc::ptr_eq(&first, &repeated));
-    let _overlay_write_guard = overlay.write().expect("test should hold the overlay lock");
-    let while_overlay_locked = adapter
-        .context_score_snapshot()
-        .expect("reader should clone the published Arc without reading the overlay");
-    assert!(Arc::ptr_eq(&first, &while_overlay_locked));
-    drop(_overlay_write_guard);
 
     assert!(adapter.record(event_with_path(&[("jia", "甲"), ("yi", "乙")])));
     adapter.flush().expect("learning event should flush");

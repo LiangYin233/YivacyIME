@@ -25,6 +25,9 @@ pub(super) const MAX_EVENT_PUBLICATION_BATCH: usize = 128;
 pub(super) enum WriterMessage {
     Event(LearningEvent),
     Flush(SyncSender<Result<(), YivacyError>>),
+    Export(SyncSender<Result<Vec<u8>, YivacyError>>),
+    #[cfg(test)]
+    Overlay(SyncSender<UserOverlay>),
     Page {
         layer: UserDictionaryLayer,
         offset: u64,
@@ -56,17 +59,12 @@ pub(super) fn writer_loop(
     path: PathBuf,
     receiver: mpsc::Receiver<WriterMessage>,
     ready_sender: SyncSender<Result<(), YivacyError>>,
-    overlay: Arc<RwLock<UserOverlay>>,
+    mut overlay: UserOverlay,
     context_snapshot: PublishedContextSnapshot,
     stats: Arc<QueueCounters>,
     available: Arc<std::sync::atomic::AtomicBool>,
 ) {
-    let parameters = Arc::clone(
-        &overlay
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .parameters,
-    );
+    let parameters = Arc::clone(&overlay.parameters);
     let mut connection = match open_connection(&parameters, &path) {
         Ok(connection) => {
             available.store(true, Ordering::Release);
@@ -140,14 +138,9 @@ pub(super) fn writer_loop(
                         Err(mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected) => break,
                     }
                 }
-                {
-                    let mut current = overlay
-                        .write()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    for event in events {
-                        current.increment(&event);
-                        pending.push_back((event, current.event_sequence));
-                    }
+                for event in events {
+                    overlay.increment(&event);
+                    pending.push_back((event, overlay.event_sequence));
                 }
                 publish_context_snapshot(&overlay, &context_snapshot);
             }
@@ -158,6 +151,18 @@ pub(super) fn writer_loop(
                     Err(YivacyError::new(ErrorCode::Io))
                 };
                 let _ = ack.send(result);
+            }
+            WriterMessage::Export(ack) => {
+                let result = if pending.is_empty() {
+                    export_overlay(&overlay)
+                } else {
+                    Err(YivacyError::new(ErrorCode::Io))
+                };
+                let _ = ack.send(result);
+            }
+            #[cfg(test)]
+            WriterMessage::Overlay(ack) => {
+                let _ = ack.send(overlay.clone());
             }
             WriterMessage::Page {
                 layer,
@@ -184,11 +189,7 @@ pub(super) fn writer_loop(
                     Err(YivacyError::new(ErrorCode::Io))
                 };
                 if result.is_ok() {
-                    let mut current = overlay
-                        .write()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    current.remove_entry(layer, &code, &text);
-                    drop(current);
+                    overlay.remove_entry(layer, &code, &text);
                     publish_context_snapshot(&overlay, &context_snapshot);
                 }
                 let _ = ack.send(result);
@@ -200,15 +201,11 @@ pub(super) fn writer_loop(
                     Err(YivacyError::new(ErrorCode::Io))
                 };
                 if result.is_ok() {
-                    let mut current = overlay
-                        .write()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     match scope {
-                        UserDictionaryClearScope::Frequency => current.clear_frequency(),
-                        UserDictionaryClearScope::Permanent => current.permanent_entries.clear(),
-                        UserDictionaryClearScope::All => current.clear(),
+                        UserDictionaryClearScope::Frequency => overlay.clear_frequency(),
+                        UserDictionaryClearScope::Permanent => overlay.permanent_entries.clear(),
+                        UserDictionaryClearScope::All => overlay.clear(),
                     }
-                    drop(current);
                     publish_context_snapshot(&overlay, &context_snapshot);
                 }
                 let _ = ack.send(result);
@@ -220,11 +217,7 @@ pub(super) fn writer_loop(
                     Err(YivacyError::new(ErrorCode::Io))
                 };
                 if result.is_ok() {
-                    let mut current = overlay
-                        .write()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    *current = overlay_from_export(&export, Arc::clone(&parameters));
-                    drop(current);
+                    overlay = overlay_from_export(&export, Arc::clone(&parameters));
                     publish_context_snapshot(&overlay, &context_snapshot);
                 }
                 let _ = ack.send(result);
@@ -234,24 +227,13 @@ pub(super) fn writer_loop(
                     if !pending.is_empty() {
                         return Err(YivacyError::new(ErrorCode::Io));
                     }
-                    let local = overlay
-                        .read()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .clone();
+                    let local = overlay.clone();
                     let (merged, report) = super::merge::prepare_merge(&local, export)?;
                     // Allocate both publications before committing SQLite.
                     let snapshot = Arc::new(merged.context_snapshot());
                     merge_data(&mut connection, &local, &merged)?;
-                    let mut current = overlay
-                        .write()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let mut context = context_snapshot
-                        .write()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let previous = std::mem::replace(&mut *current, merged);
-                    let previous_context = std::mem::replace(&mut *context, snapshot);
-                    drop(context);
-                    drop(current);
+                    let previous = std::mem::replace(&mut overlay, merged);
+                    let previous_context = publish_snapshot(&context_snapshot, snapshot);
                     drop(previous);
                     drop(previous_context);
                     Ok(report)
@@ -263,22 +245,31 @@ pub(super) fn writer_loop(
     }
 }
 
-fn publish_context_snapshot(
-    overlay: &RwLock<UserOverlay>,
+fn publish_context_snapshot(overlay: &UserOverlay, published: &RwLock<Arc<UserContextSnapshot>>) {
+    let previous = publish_snapshot(published, Arc::new(overlay.context_snapshot()));
+    drop(previous);
+}
+
+/// Replaces the published snapshot and hands the previous one back so the
+/// caller can drop it after the lock is released.
+fn publish_snapshot(
     published: &RwLock<Arc<UserContextSnapshot>>,
-) {
-    let snapshot = {
-        let current = overlay
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Arc::new(current.context_snapshot())
-    };
+    snapshot: Arc<UserContextSnapshot>,
+) -> Arc<UserContextSnapshot> {
     let mut published = published
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let old_snapshot = std::mem::replace(&mut *published, snapshot);
-    drop(published);
-    drop(old_snapshot);
+    std::mem::replace(&mut *published, snapshot)
+}
+
+fn export_overlay(overlay: &UserOverlay) -> Result<Vec<u8>, YivacyError> {
+    let export = UserDataExport {
+        event_sequence: overlay.event_sequence,
+        entries: overlay.to_entries(),
+        context_unigrams: overlay.to_context_unigrams(),
+        context_bigrams: overlay.to_context_bigrams(),
+    };
+    serde_json::to_vec_pretty(&export).map_err(|_| YivacyError::new(ErrorCode::Internal))
 }
 
 pub(super) fn enqueue_learning_event(

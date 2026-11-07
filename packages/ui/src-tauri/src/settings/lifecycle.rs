@@ -7,7 +7,6 @@ use crate::settings::persistence::default_data_root;
 use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Child;
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use yivacy_host::DataRoot;
 use yivacy_ipc::engine::EngineStatus;
@@ -102,9 +101,6 @@ fn wait_for_engine_start(child: &mut Child, timeout: Duration) -> Result<EngineS
 }
 
 pub(crate) fn restart_engine() -> Result<EngineStatus, UiError> {
-    let _operation = ENGINE_LIFECYCLE_LOCK
-        .lock()
-        .map_err(|_| UiError::new("state_lock"))?;
     let server_path = engine_server_path()?;
     let root = default_data_root();
     root.ensure_layout()
@@ -143,16 +139,11 @@ pub(crate) fn restart_engine() -> Result<EngineStatus, UiError> {
     start_engine_for_lifecycle(&server_path, &root)
 }
 
-pub(crate) static ENGINE_LIFECYCLE_LOCK: Mutex<()> = Mutex::new(());
-
 pub(crate) fn with_engine_paused<T>(
     root: &DataRoot,
     restart_after: bool,
     operation: impl FnOnce(&mut yivacy_host::DataTransaction<'_>) -> Result<T, UiError>,
 ) -> Result<T, UiError> {
-    let _operation = ENGINE_LIFECYCLE_LOCK
-        .lock()
-        .map_err(|_| UiError::new("state_lock"))?;
     let was_running = match query_engine_status() {
         Ok(_) => true,
         Err(error) if is_engine_offline(&error) => false,

@@ -367,7 +367,7 @@ test('engine restart shows the import modal, disables settings, and restores foc
       const modal = document.querySelector('[role="dialog"]');
       assert.ok(modal.classList.contains('dictionary-import-overlay'));
       assert.equal(modal.getAttribute('aria-modal'), 'true');
-      assert.equal(modal.getAttribute('aria-labelledby'), 'engine-restart-title');
+      assert.equal(modal.getAttribute('aria-labelledby'), 'settings-blocking-title');
       assert.match(modal.textContent, /正在重启引擎/);
       assert.equal(document.activeElement, modal);
       assert.equal(shell().hasAttribute('inert'), true);

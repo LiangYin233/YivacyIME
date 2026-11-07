@@ -1660,25 +1660,10 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn ordinary_settings_update_does_not_take_lifecycle_lock_and_failed_ui_write_does_not_publish_memory() {
+        fn failed_ui_write_does_not_publish_memory() {
             let temporary = TemporaryDataRoot::new();
             let store = dictionary_settings(&temporary.root);
-            let lock = crate::settings::lifecycle::ENGINE_LIFECYCLE_LOCK.lock().unwrap();
             assert_eq!(store.candidate_ui(), CandidateUiConfig::default());
-            let worker_store = store.clone();
-            let (sender, receiver) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let result = worker_store.update_runtime_config(|config| {
-                    config.log_level = "info".into();
-                    Ok(())
-                });
-                sender.send(result).unwrap();
-            });
-            receiver
-                .recv_timeout(std::time::Duration::from_secs(2))
-                .expect("ordinary settings updates should not wait for lifecycle lock")
-                .expect("the Root transaction should persist the update");
-            drop(lock);
             std::fs::create_dir(temporary.root.ui_preferences_path()).unwrap();
             let changed = CandidateUiConfig { exit_ms: 543, ..Default::default() };
             assert!(store.update_ui_preferences(changed).is_err());

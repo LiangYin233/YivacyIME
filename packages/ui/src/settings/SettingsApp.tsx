@@ -33,17 +33,23 @@ const SECTIONS: Record<SettingsSection, {
 };
 
 export function SettingsApp() {
-  const { activeSection, setActiveSection, refreshEngineStatus, engineStatus, restartEngine, restartingEngine, toast } = useSettings();
+  const { activeSection, setActiveSection, refreshEngineStatus, engineStatus, restartEngine, blocking, toast } = useSettings();
   const { title, Page } = SECTIONS[activeSection];
   const restartButtonRef = useRef<HTMLButtonElement>(null);
-  const restartOverlayRef = useRef<HTMLDivElement>(null);
-  const wasRestarting = useRef(false);
+  const blockingOverlayRef = useRef<HTMLDivElement>(null);
+  const lastFocused = useRef<HTMLElement | null>(null);
+  const wasBlocking = useRef(false);
+  const busy = blocking !== null;
 
   useEffect(() => {
-    if (restartingEngine) restartOverlayRef.current?.focus();
-    else if (wasRestarting.current) restartButtonRef.current?.focus();
-    wasRestarting.current = restartingEngine;
-  }, [restartingEngine]);
+    if (busy) blockingOverlayRef.current?.focus();
+    else if (wasBlocking.current) {
+      const target = lastFocused.current;
+      if (target && document.contains(target)) target.focus();
+      else restartButtonRef.current?.focus();
+    }
+    wasBlocking.current = busy;
+  }, [busy]);
 
   useEffect(() => {
     document.documentElement.classList.add("settings-document");
@@ -68,7 +74,12 @@ export function SettingsApp() {
 
   return (
     <>
-      <div className="settings-shell" aria-busy={restartingEngine} inert={restartingEngine}>
+      <div
+        className="settings-shell"
+        aria-busy={busy}
+        inert={busy}
+        onFocusCapture={(event) => { lastFocused.current = event.target as HTMLElement; }}
+      >
         <aside className="settings-sidebar">
           <nav className="settings-nav" aria-label="设置导航">
             {(Object.keys(SECTIONS) as SettingsSection[]).map((section) => {
@@ -100,17 +111,17 @@ export function SettingsApp() {
           </div>
         </main>
         {toast ? <Toast message={toast.message} tone={toast.tone} /> : null}
-        <button ref={restartButtonRef} className="engine-restart-button" id="restart-engine" disabled={restartingEngine} aria-busy={restartingEngine} onClick={() => void restartEngine()}>
+        <button ref={restartButtonRef} className="engine-restart-button" id="restart-engine" disabled={busy} aria-busy={busy} onClick={() => void restartEngine()}>
           <RestartAltOutlinedIcon fontSize="small" />
-          <span>{restartingEngine ? "正在重启…" : "重启引擎"}</span>
+          <span>{blocking?.restart ? "正在重启…" : "重启引擎"}</span>
         </button>
       </div>
-      {restartingEngine ? (
+      {blocking ? (
         <ImportOverlay
-          ref={restartOverlayRef}
-          titleId="engine-restart-title"
-          title="正在重启引擎"
-          description="正在重新加载引擎配置和词库，请稍候。"
+          ref={blockingOverlayRef}
+          titleId="settings-blocking-title"
+          title={blocking.title}
+          description={blocking.description}
         />
       ) : null}
     </>

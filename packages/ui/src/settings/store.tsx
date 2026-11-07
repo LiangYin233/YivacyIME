@@ -22,6 +22,13 @@ export const USER_DICTIONARY_PAGE_SIZE = MAX_USER_DICTIONARY_PAGE_SIZE;
 
 type ToastTone = "success" | "error";
 
+/** A settings operation that pauses the engine; the shell stays inert while it runs. */
+type BlockingOperation = { title: string; description: string; restart: boolean };
+
+// These changes stop the engine for the duration of the write, so the shell
+// must not start a second lifecycle operation until they settle.
+const PAUSES_ENGINE: ReadonlySet<SettingsChange["type"]> = new Set(["remove_dictionary", "remove_octagram_model"]);
+
 export type SettingsContextValue = {
   settings: SettingsState;
   activeSection: SettingsSection;
@@ -31,7 +38,7 @@ export type SettingsContextValue = {
   refreshUserDictionaryCounts: () => Promise<void>;
   refreshEngineStatus: () => Promise<void>;
   restartEngine: () => Promise<void>;
-  restartingEngine: boolean;
+  blocking: BlockingOperation | null;
   update: (
     change: SettingsChange,
     localApply: (draft: SettingsState) => void,
@@ -57,7 +64,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const settingsQueue = useRef(Promise.resolve());
   const statusInFlight = useRef(false);
   const restartInFlight = useRef(false);
-  const [restartingEngine, setRestartingEngine] = useState(false);
+  const [blocking, setBlocking] = useState<BlockingOperation | null>(null);
 
   useEffect(() => { if (!hasTauri && settings) persistPreviewSettings(settings); }, [settings]);
 
@@ -131,7 +138,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     }
     if (restartInFlight.current) return;
     restartInFlight.current = true;
-    setRestartingEngine(true);
+    setBlocking({ title: "正在重启引擎", description: "正在重新加载引擎配置和词库，请稍候。", restart: true });
     try {
       await enqueueSettings(async () => {
         const status = await invokeSettings(
@@ -147,25 +154,35 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       });
     } finally {
       restartInFlight.current = false;
-      setRestartingEngine(false);
+      setBlocking(null);
     }
   }, [enqueueSettings, readSettings, invalidateUserDictionary, showToast]);
 
   const update = useCallback<SettingsContextValue["update"]>(
-    (change, localApply, message) => enqueueSettings(async () => {
-      const remote = await invokeSettings("settings_update", { change }, (error) => showToast(error, "error"));
-      if (hasTauri && !remote) return;
-      if (remote) {
-        setSettings((current) => ({ ...current!, ...remote }));
-      } else {
-        setSettings((current) => {
-          const draft = structuredClone(current!);
-          localApply(draft);
-          return draft;
-        });
-      }
-      if (message) showToast(message);
-    }),
+    (change, localApply, message) => {
+      const pauses = PAUSES_ENGINE.has(change.type);
+      return enqueueSettings(async () => {
+        if (pauses) {
+          setBlocking({ title: "正在应用更改", description: "正在暂停引擎并写入更改，请稍候。", restart: false });
+        }
+        try {
+          const remote = await invokeSettings("settings_update", { change }, (error) => showToast(error, "error"));
+          if (hasTauri && !remote) return;
+          if (remote) {
+            setSettings((current) => ({ ...current!, ...remote }));
+          } else {
+            setSettings((current) => {
+              const draft = structuredClone(current!);
+              localApply(draft);
+              return draft;
+            });
+          }
+          if (message) showToast(message);
+        } finally {
+          if (pauses) setBlocking(null);
+        }
+      });
+    },
     [enqueueSettings, showToast],
   );
 
@@ -229,8 +246,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   useEffect(() => { void refresh(); }, [refresh]);
 
   const value = useMemo<SettingsContextValue | null>(
-    () => settings ? ({ settings, activeSection, setActiveSection, engineStatus, refresh, refreshUserDictionaryCounts, refreshEngineStatus, restartEngine, restartingEngine, update, getUserDictionaryPage, deleteUserDictionaryEntry, clearUserDictionary, exportUserData, toast, showToast }) : null,
-    [settings, activeSection, engineStatus, refresh, refreshUserDictionaryCounts, refreshEngineStatus, restartEngine, restartingEngine, update, getUserDictionaryPage, deleteUserDictionaryEntry, clearUserDictionary, exportUserData, toast, showToast],
+    () => settings ? ({ settings, activeSection, setActiveSection, engineStatus, refresh, refreshUserDictionaryCounts, refreshEngineStatus, restartEngine, blocking, update, getUserDictionaryPage, deleteUserDictionaryEntry, clearUserDictionary, exportUserData, toast, showToast }) : null,
+    [settings, activeSection, engineStatus, refresh, refreshUserDictionaryCounts, refreshEngineStatus, restartEngine, blocking, update, getUserDictionaryPage, deleteUserDictionaryEntry, clearUserDictionary, exportUserData, toast, showToast],
   );
 
   if (loadState.kind === "error") return <SettingsRecovery message={loadState.message} issues={loadState.issues} retry={refresh} />;

@@ -64,6 +64,9 @@ pub struct PinyinParameters {
     pub max_correction_edits: u8,
     #[garde(range(min = 1, max = 256))]
     pub max_code_length: usize,
+    /// Effective upper bound for `max_correction_edits`, mirroring
+    /// `PinyinRuleSet::max_correction_edits`. Settings validate against this
+    /// field, so the bound never drifts from the configured document.
     #[garde(skip)]
     pub correction_edit_limit: u8,
     #[garde(dive)]

@@ -166,7 +166,7 @@ impl SettingsStateStore {
             MaxCorrectionEdits {
                 max_correction_edits,
             } => self.update_engine_parameters(|engine| {
-                if max_correction_edits > 2 {
+                if max_correction_edits > engine.pinyin.correction_edit_limit {
                     return Err(UiError::new("invalid_max_correction_edits"));
                 }
                 engine.pinyin.max_correction_edits = max_correction_edits;

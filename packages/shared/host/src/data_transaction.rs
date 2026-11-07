@@ -246,9 +246,8 @@ impl DataTransaction<'_> {
         ));
         if let Err(error) = std::fs::rename(&target, &quarantine) {
             if changed {
-                if let Some(previous) = previous_config.as_ref() {
-                    config_file::write(&self.root.desired_config_path(), previous)?;
-                }
+                let previous = previous_config.as_ref().expect("changed config exists");
+                config_file::write(&self.root.desired_config_path(), previous)?;
             }
             return Err(ConfigError::new(&target, DataError::Io, error));
         }

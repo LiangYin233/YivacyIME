@@ -60,7 +60,6 @@ macro_rules! tests {
                         PlanStep::RequestPermission,
                         PlanStep::CheckResources,
                         PlanStep::StopRuntime,
-                        PlanStep::BackupRuntime,
                         PlanStep::UnregisterTsf,
                         PlanStep::CopyProgramFiles,
                         PlanStep::EnsureDataLayout,
@@ -92,7 +91,6 @@ macro_rules! tests {
                     PlanStep::RequestPermission,
                     PlanStep::CheckResources,
                     PlanStep::StopRuntime,
-                    PlanStep::BackupRuntime,
                     PlanStep::UnregisterTsf,
                     PlanStep::ClearData,
                     PlanStep::EnsureDataLayout,
@@ -185,8 +183,6 @@ macro_rules! tests {
                 if self.fail_step == Some(PlanStep::CheckResources) { return Err(io::Error::new(io::ErrorKind::WouldBlock, "Editor (PID 123)")); }
                 Ok(())
             }
-            fn running_runtime(&mut self, _: &[PathBuf]) -> io::Result<Option<PathBuf>> { Ok(None) }
-            fn restart_runtime(&mut self, _: &Path) -> io::Result<()> { self.calls.borrow_mut().push("restart"); Ok(()) }
             fn stop_runtime(&mut self, _: &[PathBuf]) -> io::Result<()> {
                 self.calls.borrow_mut().push("stop");
                 Ok(())
@@ -219,6 +215,9 @@ macro_rules! tests {
             }
             fn verify(&mut self, _: &Path) -> io::Result<()> {
                 self.calls.borrow_mut().push("verify");
+                if self.fail_step == Some(PlanStep::VerifyInstallation) {
+                    return Err(io::Error::other("verification fixture failure"));
+                }
                 Ok(())
             }
             fn refresh(&mut self) -> io::Result<()> {
@@ -429,7 +428,7 @@ macro_rules! tests {
         }
 
         #[test]
-        fn registration_and_enable_errors_keep_source_and_stop_before_verification() {
+        fn installation_errors_stop_without_retrying_lifecycle_operations() {
             for (step, message, expected_calls) in [
                 (
                     PlanStep::RegisterTsf,
@@ -440,6 +439,11 @@ macro_rules! tests {
                     PlanStep::EnableCurrentUser,
                     "enable fixture failure",
                     &["stop", "unregister", "register", "enable"][..],
+                ),
+                (
+                    PlanStep::VerifyInstallation,
+                    "verification fixture failure",
+                    &["stop", "unregister", "register", "enable", "verify"][..],
                 ),
             ] {
                 let directory = TemporaryDirectory::new();
@@ -460,10 +464,8 @@ macro_rules! tests {
                 .unwrap_err();
                 assert!(error.to_string().contains(step.label()));
                 assert!(error.to_string().contains(message));
-                assert_eq!(&calls.borrow()[..expected_calls.len()], expected_calls);
-                assert_eq!(&calls.borrow()[expected_calls.len()..], ["stop", "unregister", "refresh"]);
-                assert!(!paths.user_program_dir.join("yivacy-ui.exe").exists());
-                assert!(!crate::upgrade::pending(&paths.user_program_dir));
+                assert_eq!(*calls.borrow(), expected_calls);
+                assert!(paths.user_program_dir.join("yivacy-ui.exe").is_file());
                 assert!(paths.package_dir.join("installer.exe").exists());
             }
         }
@@ -500,8 +502,48 @@ macro_rules! tests {
             assert!(error
                 .to_string()
                 .contains(PlanStep::CopyProgramFiles.label()));
-            assert_eq!(*calls.borrow(), ["stop", "unregister", "stop", "unregister", "refresh"]);
+            assert_eq!(*calls.borrow(), ["stop", "unregister"]);
             assert!(paths.data_dir.join("user-sentinel").is_file());
+        }
+    };
+    (operation_lock) => {
+        use super::acquire;
+
+        #[test]
+        fn operation_lock_child() {
+            let Some(path) = std::env::var_os("YIVACY_INSTALLER_LOCK_ROOT") else {
+                return;
+            };
+            let root = yivacy_host::DataRoot::from_path(path).unwrap();
+            assert!(acquire(&root).is_err());
+        }
+
+        #[test]
+        fn operation_lock_is_exclusive_per_data_root_across_processes() {
+            let temporary = std::env::temp_dir().join(format!(
+                "yivacy-installer-lock-test-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let root = yivacy_host::DataRoot::from_path(temporary.join("data")).unwrap();
+            let other_root = yivacy_host::DataRoot::from_path(temporary.join("other-data")).unwrap();
+            let guard = acquire(&root).unwrap();
+            let other_guard = acquire(&other_root).unwrap();
+
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "operation_lock::tests::operation_lock_child"])
+                .env("YIVACY_INSTALLER_LOCK_ROOT", root.path())
+                .status()
+                .unwrap();
+            assert!(child.success());
+
+            drop(other_guard);
+            drop(guard);
+            assert!(acquire(&root).is_ok());
+            let _ = std::fs::remove_dir_all(temporary);
         }
     };
     (package_fixture) => {
@@ -682,7 +724,7 @@ macro_rules! tests {
             let root_path = temporary.path().join("data");
             let root = DataRoot::from_path(&root_path).unwrap();
 
-            yivacy_host::InstalledResources::prepare(package.root()).unwrap().install(&root).unwrap();
+            yivacy_host::InstalledResources::prepare(package.root()).unwrap().install(&mut root.transaction().unwrap()).unwrap();
             let dictionary = root.dictionary_pack(yivacy_host::PRESET_DICTIONARY_ID).unwrap();
             let metadata_path = dictionary.with_file_name("metadata.json");
             assert_eq!(
@@ -706,7 +748,7 @@ macro_rules! tests {
             std::fs::write(root.desired_config_path(), b"user config").unwrap();
             std::fs::write(root.emoji_overrides_path(), b"user emoji").unwrap();
             std::fs::write(&metadata_path, b"user metadata").unwrap();
-            yivacy_host::InstalledResources::prepare(package.root()).unwrap().install(&root).unwrap();
+            yivacy_host::InstalledResources::prepare(package.root()).unwrap().install(&mut root.transaction().unwrap()).unwrap();
 
             assert_eq!(
                 std::fs::read(&dictionary).unwrap(),
@@ -757,7 +799,7 @@ macro_rules! tests {
             std::fs::write(data_path.join("user.db"), b"user data").unwrap();
             let data_root = DataRoot::from_path(&data_path).unwrap();
             validate_data_clear(&data_root, &[package_root.clone(), program_root.clone()]).unwrap();
-            clear_data(&data_root, &[package_root.clone(), program_root.clone()]).unwrap();
+            clear_data(&mut data_root.transaction().unwrap(), &[package_root.clone(), program_root.clone()]).unwrap();
             assert!(data_path.is_dir());
             assert_eq!(std::fs::read_dir(&data_path).unwrap().count(), 0);
 
@@ -777,7 +819,7 @@ macro_rules! tests {
             .is_err());
 
             let missing = DataRoot::from_path(temporary.path().join("missing-data")).unwrap();
-            clear_data(&missing, &[package_root.clone(), program_root.clone()]).unwrap();
+            clear_data(&mut missing.transaction().unwrap(), &[package_root.clone(), program_root.clone()]).unwrap();
             assert!(!missing.path().exists());
         }
 
@@ -823,7 +865,7 @@ macro_rules! tests {
             symlink(&outside, data_path.join("linked-directory")).unwrap();
 
             let data_root = DataRoot::from_path(&data_path).unwrap();
-            clear_data(&data_root, &[package_root.clone(), program_root.clone()]).unwrap();
+            clear_data(&mut data_root.transaction().unwrap(), &[package_root.clone(), program_root.clone()]).unwrap();
 
             assert!(outside.join("keep.txt").is_file());
             assert_eq!(std::fs::read_dir(&data_path).unwrap().count(), 0);
@@ -1055,20 +1097,6 @@ macro_rules! tests {
         }
 
         #[test]
-        fn recovery_launch_selects_the_interrupted_program_directory() {
-            let root = std::env::temp_dir().join(format!("yivacy-recovery-ui-{}", std::process::id()));
-            std::fs::create_dir_all(root.join(".yivacy-upgrade")).unwrap();
-            let mut paths = test_paths();
-            paths.package_dir = root.clone();
-            let mut app = App::new(paths);
-            assert_eq!(app.selection.location, InstallLocation::CurrentDirectory);
-            app.screen = Screen::Plan;
-            assert!(render_80x24(&app).contains("检测到上次安装事务"));
-            std::fs::remove_dir(root.join(".yivacy-upgrade")).unwrap();
-            std::fs::remove_dir(root).unwrap();
-        }
-
-        #[test]
         fn selection_keys_change_values_and_open_then_return_from_plan() {
             let mut app = App::new(test_paths());
             assert_eq!(app.selection.operation, Operation::Install);
@@ -1223,66 +1251,6 @@ macro_rules! tests {
             assert!(rendered.contains("Enter 重试清理"));
             assert!(rendered.contains("源安装包仍被占用"));
             assert!(!rendered.contains("安装完成"));
-        }
-    };
-    (upgrade) => {
-        use super::*;
-        tests!(package_fixture);
-
-        #[test]
-        fn interrupted_upgrade_restores_actual_old_bytes_and_unrelated_files() {
-            let temporary = TemporaryDirectory::new();
-            let program = temporary.path().join("program");
-            let data = DataRoot::from_path(temporary.path().join("data")).unwrap();
-            data.ensure_layout().unwrap();
-            make_package(&program);
-            let old = b"actual locally modified old DLL";
-            std::fs::write(program.join("yivacy_tsf.dll"), old).unwrap();
-            std::fs::write(program.join("unrelated.txt"), b"keep").unwrap();
-            let mut upgrade = Upgrade::begin(&program, &data, true, Some(program.join("yivacy_tsf.dll")), Some(program.clone())).unwrap();
-            upgrade.backup(&data).unwrap();
-            upgrade.phase(Phase::Switching).unwrap();
-            std::fs::write(program.join("yivacy_tsf.dll"), b"partially installed new DLL").unwrap();
-            drop(upgrade);
-            let upgrade = Upgrade::load(&program, &data).unwrap().unwrap();
-            upgrade.restore_files(&data).unwrap();
-            assert_eq!(std::fs::read(program.join("yivacy_tsf.dll")).unwrap(), old);
-            assert_eq!(std::fs::read(program.join("unrelated.txt")).unwrap(), b"keep");
-            assert!(upgrade.runtime_dir().is_some());
-            upgrade.cleanup().unwrap();
-            assert!(!pending(&program));
-        }
-
-        #[test]
-        fn backup_records_files_created_while_runtime_is_stopping() {
-            let temporary = TemporaryDirectory::new();
-            let program = temporary.path().join("program");
-            let data = DataRoot::from_path(temporary.path().join("data")).unwrap();
-            data.ensure_layout().unwrap();
-            let mut upgrade = Upgrade::begin(&program, &data, true, None, None).unwrap();
-            let config = data.desired_config_path();
-            std::fs::write(&config, b"saved before runtime stopped").unwrap();
-            upgrade.backup(&data).unwrap();
-            upgrade.phase(Phase::Switching).unwrap();
-            std::fs::write(&config, b"installation state").unwrap();
-            drop(upgrade);
-            let upgrade = Upgrade::load(&program, &data).unwrap().unwrap();
-            upgrade.restore_files(&data).unwrap();
-            assert_eq!(std::fs::read(config).unwrap(), b"saved before runtime stopped");
-            upgrade.cleanup().unwrap();
-        }
-
-        #[test]
-        fn incomplete_backup_keeps_original_files_and_a_live_transaction_is_exclusive() {
-            let temporary = TemporaryDirectory::new();
-            let program = temporary.path().join("program");
-            let data = DataRoot::from_path(temporary.path().join("data")).unwrap();
-            make_package(&program);
-            let upgrade = Upgrade::begin(&program, &data, false, None, None).unwrap();
-            assert!(Upgrade::load(&program, &data).is_err());
-            upgrade.restore_files(&data).unwrap();
-            assert!(program.join("yivacy_tsf.dll").is_file());
-            upgrade.cleanup().unwrap();
         }
     };
 

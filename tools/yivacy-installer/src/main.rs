@@ -1,9 +1,5 @@
 use std::{ffi::OsString, io, process::ExitCode};
-use yivacy_installer::{
-    execution::{MoveCompletion, RecoveryLaunch},
-    paths::InstallerPaths,
-    platform, ui,
-};
+use yivacy_installer::{execution::MoveCompletion, paths::InstallerPaths, platform, ui};
 
 fn main() -> ExitCode {
     let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
@@ -21,7 +17,6 @@ fn main() -> ExitCode {
         [mode, context] if mode == "--finish-move" => {
             parse_completion(context).and_then(|context| run_normal(&arguments, Some(context)))
         }
-        [mode, context] if mode == "--recover" => run_recovery(&arguments, context),
         _ => {
             eprintln!("错误：不支持参数 {}", format_arguments(&arguments));
             eprintln!("用法：installer [--help | --version]");
@@ -62,34 +57,7 @@ fn run_normal(arguments: &[OsString], completion: Option<MoveCompletion>) -> io:
     if let Some(context) = completion {
         return ui::finish_move(context);
     }
-    let paths = InstallerPaths::discover()?;
-    if yivacy_installer::execution::recovery_required(&paths.package_dir) {
-        let json = serde_json::to_string(&RecoveryLaunch {
-            paths,
-            parent_pid: std::process::id(),
-        })
-        .map_err(io::Error::other)?;
-        return platform::launch_recovery(&json);
-    }
-    run_ui(paths)
-}
-
-fn run_recovery(arguments: &[OsString], context: &OsString) -> io::Result<()> {
-    if platform::ensure_normal_launch(arguments)? {
-        return Ok(());
-    }
-    let context: RecoveryLaunch = serde_json::from_str(
-        context
-            .to_str()
-            .ok_or_else(|| io::Error::other("无效的恢复上下文"))?,
-    )
-    .map_err(io::Error::other)?;
-    platform::wait_for_parent_exit(context.parent_pid)?;
-    run_ui(context.paths)
-}
-
-fn run_ui(paths: InstallerPaths) -> io::Result<()> {
-    match ui::run(paths)? {
+    match ui::run(InstallerPaths::discover()?)? {
         ui::UiExit::Quit => Ok(()),
         ui::UiExit::MoveToTarget(context) => {
             let json = serde_json::to_string(&context).map_err(io::Error::other)?;

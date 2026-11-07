@@ -42,6 +42,20 @@ pub fn database_identity(path: &Path) -> io::Result<PathBuf> {
     Ok(canonical)
 }
 
+pub(crate) fn open_lock_file(directory: &str, name: &str) -> io::Result<File> {
+    let locks = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join(directory);
+    std::fs::create_dir_all(&locks)?;
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(locks.join(name))
+}
+
 #[derive(Debug)]
 pub struct DatabaseOwner {
     _file: File,
@@ -54,17 +68,7 @@ impl DatabaseOwner {
         let identity = database_identity(database)?;
         let digest = Sha256::digest(identity.as_os_str().as_encoded_bytes());
         let name = format!("{digest:x}");
-        let locks = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir)
-            .join("YivacyIME-database-locks");
-        std::fs::create_dir_all(&locks)?;
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(locks.join(name))?;
+        let file = open_lock_file("YivacyIME-database-locks", &name)?;
         match file.try_lock() {
             Ok(()) => Ok(Some(Self {
                 _file: file,

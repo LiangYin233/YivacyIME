@@ -1,7 +1,6 @@
 //! Atomic writes and resource staging within the host data directory.
 
 use crate::DataError;
-use serde::Serialize;
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -25,7 +24,7 @@ pub fn sha256_file(path: &Path) -> io::Result<String> {
 }
 
 /// Finds the first unused `import-*` name, including ids reserved by configuration.
-pub fn next_import_id(
+pub(crate) fn next_import_id(
     directory: &Path,
     reserved: &[String],
     limit: u64,
@@ -40,49 +39,6 @@ pub fn next_import_id(
         .ok_or(DataError::InvalidIdentifier)
 }
 
-/// Atomically writes pretty JSON, for any file in the data directory.
-pub fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), DataError> {
-    let parent = path.parent().ok_or(DataError::InvalidPath)?;
-    std::fs::create_dir_all(parent).map_err(|_| DataError::Io)?;
-    let bytes = serde_json::to_vec_pretty(value).map_err(|_| DataError::Parse)?;
-    write_atomic(path, &bytes).map_err(|_| DataError::Io)
-}
-
-/// Atomically copies a file only when its target does not already exist.
-pub fn atomic_copy_if_absent(source: &Path, target: &Path) -> Result<bool, DataError> {
-    if target.parent().is_none() {
-        return Err(DataError::InvalidPath);
-    }
-    copy_atomic_inner(source, target).map_err(|_| DataError::Io)
-}
-
-fn copy_atomic_inner(source: &Path, target: &Path) -> io::Result<bool> {
-    let parent = target
-        .parent()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing output directory"))?;
-    std::fs::create_dir_all(parent)?;
-    let temporary = temporary_path(target)?;
-    let mut source_file = std::fs::File::open(source)?;
-    if target.is_file() {
-        return Ok(false);
-    }
-    write_temporary_file(&temporary, |temporary_file| {
-        std::io::copy(&mut source_file, temporary_file).map(|_| ())
-    })?;
-    let result = match std::fs::rename(&temporary, target) {
-        Ok(()) => Ok(true),
-        Err(_) if target.is_file() => {
-            let _ = std::fs::remove_file(&temporary);
-            Ok(false)
-        }
-        Err(error) => Err(error),
-    };
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    result
-}
-
 /// Atomically writes host-owned files through a same-directory temporary file.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path
@@ -94,7 +50,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// Publishes prepared bytes only if a regular destination file is absent.
-pub fn atomic_copy_bytes_if_absent(path: &Path, bytes: &[u8]) -> io::Result<bool> {
+pub(crate) fn atomic_copy_bytes_if_absent(path: &Path, bytes: &[u8]) -> io::Result<bool> {
     if path.is_file() {
         return Ok(false);
     }
@@ -128,19 +84,8 @@ fn temporary_path(path: &Path) -> io::Result<PathBuf> {
 }
 
 fn write_to_temporary(path: &Path, temporary: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_temporary_file(temporary, |file| {
-        file.write_all(bytes)?;
-        Ok(())
-    })?;
-    let result = (|| {
-        if std::fs::read(temporary)? != bytes {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "temporary file verification failed",
-            ));
-        }
-        replace_file(temporary, path)
-    })();
+    write_temporary_file(temporary, |file| file.write_all(bytes))?;
+    let result = replace_file(temporary, path);
     if result.is_err() {
         let _ = std::fs::remove_file(temporary);
     }

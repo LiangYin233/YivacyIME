@@ -63,6 +63,15 @@ fn default_engine_key_mappings() -> Vec<ConfigKeyMapping> {
     StoredConfig::default().key_mappings
 }
 
+fn read_or_create_key_mappings(data_dir: &std::path::Path) -> Vec<ConfigKeyMapping> {
+    let root = DataRoot::from_path(data_dir).unwrap();
+    root.transaction()
+        .unwrap()
+        .read_or_create_runtime_config()
+        .unwrap()
+        .key_mappings
+}
+
 fn write_pack(path: &std::path::Path) -> &std::path::Path {
     std::fs::create_dir_all(path.parent().expect("a pack path has a parent"))
         .expect("the pack directory should exist");
@@ -185,7 +194,13 @@ fn configured_dictionary_selection_survives_restart() {
         } else {
             Vec::new()
         };
-        root.write_runtime_config(&config).unwrap();
+        root.transaction()
+            .unwrap()
+            .update_runtime_config(|stored| {
+                *stored = config.clone();
+                Ok::<_, yivacy_host::ConfigError>(())
+            })
+            .unwrap();
         let stored = root.read_runtime_config().unwrap().unwrap();
         let backend = Backend::open(BackendOptions {
             parameters: test_parameters().into(),
@@ -1552,11 +1567,7 @@ fn default_quote_key_mappings_alternate_chinese_single_and_double_quotes() {
     let pack_path = root.join("dictionary.yvp");
     let data_dir = root.join("data");
     write_pack(&pack_path);
-    let key_mappings = DataRoot::from_path(&data_dir)
-        .unwrap()
-        .read_or_create_runtime_config()
-        .unwrap()
-        .key_mappings;
+    let key_mappings = read_or_create_key_mappings(&data_dir);
     let mut backend = Backend::open(BackendOptions {
         parameters: test_parameters().into(),
         pack: Some(pack_path),
@@ -2101,11 +2112,7 @@ fn mapped_shortcuts_obey_the_mapping_in_both_input_modes() {
 #[test]
 fn pending_navigation_still_allows_input_mode_and_candidate_navigation_effects() {
     let data_dir = temp_root("route-pending-effects");
-    let key_mappings = DataRoot::from_path(&data_dir)
-        .unwrap()
-        .read_or_create_runtime_config()
-        .unwrap()
-        .key_mappings;
+    let key_mappings = read_or_create_key_mappings(&data_dir);
     let mut backend = Backend::open(BackendOptions {
         parameters: test_parameters().into(),
         key_mappings,
@@ -2171,11 +2178,7 @@ fn candidate_navigation_stays_an_intent_and_numbered_selection_uses_the_acknowle
     let data_dir = temp_root("route-viewport");
     let pack_path = data_dir.join("fixture.yvp");
     write_pack(&pack_path);
-    let key_mappings = DataRoot::from_path(&data_dir)
-        .unwrap()
-        .read_or_create_runtime_config()
-        .unwrap()
-        .key_mappings;
+    let key_mappings = read_or_create_key_mappings(&data_dir);
     let mut backend = Backend::open(BackendOptions {
         parameters: test_parameters().into(),
         key_mappings,

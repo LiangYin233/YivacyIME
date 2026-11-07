@@ -4,8 +4,9 @@
 //! Algorithm crates receive explicit paths and do not depend on this crate.
 
 mod config;
-pub mod config_file;
+mod config_file;
 mod data_root;
+mod data_transaction;
 mod database_owner;
 pub mod debug_log;
 pub mod files;
@@ -21,8 +22,8 @@ pub use config::{
 };
 pub use config_file::ConfigError;
 pub use data_root::{default_data_dir, DataRoot};
+pub use data_transaction::{DataTransaction, PublishedResource, ResourceKind, StagedResource};
 pub use database_owner::{database_identity, DatabaseOwner};
-pub use files::atomic_write_json;
 pub use installed_resources::InstalledResources;
 pub use yivacy_rules::{AbbreviationConfig, EngineParameters, ServerParameters};
 pub use yivacy_rules::{ExtensionConfig, OpenCcProfile};
@@ -32,6 +33,7 @@ pub enum DataError {
     InvalidPath,
     InvalidIdentifier,
     InvalidConfig,
+    DictionaryLimit,
     Io,
     Parse,
 }

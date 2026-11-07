@@ -3,7 +3,7 @@
 use crate::package::{
     DEFAULT_DICTIONARY_METADATA_PATH, DEFAULT_DICTIONARY_PACK_PATH, DEFAULT_EMOJI_PATH,
 };
-use crate::{files, installed_runtime_config, DataRoot, PRESET_DICTIONARY_ID};
+use crate::{files, DataTransaction, PRESET_DICTIONARY_ID};
 use std::{io, path::Path};
 
 pub struct InstalledResources {
@@ -26,7 +26,23 @@ impl InstalledResources {
         &self.dictionary
     }
 
-    pub fn install(&self, root: &DataRoot) -> io::Result<()> {
+    pub fn install(&self, root: &mut DataTransaction<'_>) -> io::Result<()> {
+        self.install_resources(root)?;
+        if !root.desired_config_path().exists() {
+            root.reset_installed_runtime_config()
+                .map_err(io::Error::other)?;
+        }
+        Ok(())
+    }
+
+    pub fn restore(&self, root: &mut DataTransaction<'_>) -> io::Result<()> {
+        self.install_resources(root)?;
+        root.reset_installed_runtime_config()
+            .map_err(io::Error::other)?;
+        Ok(())
+    }
+
+    fn install_resources(&self, root: &mut DataTransaction<'_>) -> io::Result<()> {
         root.ensure_layout()
             .map_err(|_| io::Error::other("could not create data layout"))?;
         let dictionary = root
@@ -38,10 +54,6 @@ impl InstalledResources {
             &self.metadata,
         )?;
         files::atomic_copy_bytes_if_absent(&root.emoji_overrides_path(), &self.emoji)?;
-        if !root.desired_config_path().exists() {
-            root.write_runtime_config(&installed_runtime_config())
-                .map_err(|error| io::Error::other(format!("{error:?}")))?;
-        }
         Ok(())
     }
 }

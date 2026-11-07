@@ -834,16 +834,17 @@ macro_rules! yivacy_tests {
     };
 
     (ui_preferences) => {
+        use garde::Validate;
         use crate::ui_preferences::CandidateUiConfig;
 
         #[test]
         fn candidate_page_size_accepts_selection_digits() {
             assert_eq!(CandidateUiConfig::default().candidates_per_page, 7);
             for candidates_per_page in [1, 9] {
-                assert!(CandidateUiConfig { candidates_per_page, ..Default::default() }.is_valid());
+                assert!(CandidateUiConfig { candidates_per_page, ..Default::default() }.validate().is_ok());
             }
             for candidates_per_page in [0, 10] {
-                assert!(!CandidateUiConfig { candidates_per_page, ..Default::default() }.is_valid());
+                assert!(CandidateUiConfig { candidates_per_page, ..Default::default() }.validate().is_err());
             }
         }
 
@@ -859,10 +860,10 @@ macro_rules! yivacy_tests {
                     theme: theme.id.clone(),
                     ..CandidateUiConfig::default()
                 };
-                assert!(config.is_valid(), "declared theme {} must validate", theme.id);
+                assert!(config.validate().is_ok(), "declared theme {} must validate", theme.id);
             }
             let unknown = CandidateUiConfig { theme: "neon".into(), ..CandidateUiConfig::default() };
-            assert!(!unknown.is_valid());
+            assert!(unknown.validate().is_err());
         }
 
     };

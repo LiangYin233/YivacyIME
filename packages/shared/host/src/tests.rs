@@ -20,11 +20,13 @@ macro_rules! tests {
             invalid.decoder.beam_width = 0;
             let error = write(&path, &invalid).unwrap_err();
             assert_eq!(error.kind, DataError::InvalidConfig);
+            assert!(!error.is_read_error());
             assert_eq!(error.path, path);
             assert!(error.message.contains("decoder.beam_width"));
             assert_eq!(std::fs::read(&path).unwrap(), original);
             std::fs::write(&path, br#"{"decoder":{"beam_width":0}}"#).unwrap();
-            assert!(read_or_create::<EngineParameters>(&path).is_err());
+            let error = read_or_create::<EngineParameters>(&path).unwrap_err();
+            assert!(error.is_read_error());
             assert_eq!(std::fs::read(&path).unwrap(), br#"{"decoder":{"beam_width":0}}"#);
             std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
         }
@@ -36,13 +38,16 @@ macro_rules! tests {
             std::fs::write(&path, br#"{"decoder":{"beam_width":"wide"}}"#).unwrap();
             let error = read::<EngineParameters>(&path).unwrap_err();
             assert_eq!(error.kind, DataError::Parse);
+            assert!(error.is_read_error());
             assert!(error.to_string().contains(&path.display().to_string()));
             assert!(error.message.contains("decoder.beam_width"));
             std::fs::write(&path, b"{} trailing").unwrap();
             assert_eq!(read::<EngineParameters>(&path).unwrap_err().kind, DataError::Parse);
             std::fs::remove_file(&path).unwrap();
             std::fs::create_dir(&path).unwrap();
-            assert_eq!(read_or_create::<EngineParameters>(&path).unwrap_err().kind, DataError::Io);
+            let error = read_or_create::<EngineParameters>(&path).unwrap_err();
+            assert_eq!(error.kind, DataError::Io);
+            assert!(error.is_read_error());
             std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
         }
     };
@@ -57,12 +62,99 @@ macro_rules! tests {
     };
     (host) => {
         #[test]
+        fn cross_process_transactions_serialize_config_rmw_and_import_ids() {
+            const WORKERS: usize = 6;
+            if let Some(path) = std::env::var_os("YIVACY_TEST_TRANSACTION_ROOT") {
+                let root = crate::DataRoot::from_path(path).unwrap();
+                let control = std::env::var_os("YIVACY_TEST_TRANSACTION_CONTROL").unwrap();
+                let index: usize = std::env::var("YIVACY_TEST_TRANSACTION_INDEX")
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                let staged = root
+                    .stage_resource(
+                        crate::ResourceKind::Octagram,
+                        b"model".as_slice(),
+                        &serde_json::json!({"name": "parallel"}),
+                    )
+                    .unwrap();
+                std::fs::write(
+                    std::path::PathBuf::from(control).join(format!("ready-{index}")),
+                    b"staged",
+                )
+                .unwrap();
+                let mut transaction = root.transaction().unwrap();
+                transaction
+                    .update_runtime_config(|config| {
+                        let next = config.dictionary_ids.len() + 1;
+                        config.dictionary_ids.push(format!("import-{next}"));
+                        Ok::<_, crate::ConfigError>(())
+                    })
+                    .unwrap();
+                transaction.publish_resource(staged, false).unwrap();
+                return;
+            }
+
+            let path = std::env::temp_dir().join(format!(
+                "yivacy-host-transaction-rmw-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let root = crate::DataRoot::from_path(path.join("profile")).unwrap();
+            let control = path.join("control");
+            std::fs::create_dir_all(&control).unwrap();
+            let transaction = root.transaction().unwrap();
+            let executable = std::env::current_exe().unwrap();
+            let mut children = Vec::new();
+            for index in 0..WORKERS {
+                children.push(
+                    std::process::Command::new(&executable)
+                        .args([
+                            "--exact",
+                            "tests::cross_process_transactions_serialize_config_rmw_and_import_ids",
+                        ])
+                        .env("YIVACY_TEST_TRANSACTION_ROOT", root.path())
+                        .env("YIVACY_TEST_TRANSACTION_CONTROL", &control)
+                        .env("YIVACY_TEST_TRANSACTION_INDEX", index.to_string())
+                        .spawn()
+                        .unwrap(),
+                );
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+            while (0..WORKERS).any(|index| !control.join(format!("ready-{index}")).is_file()) {
+                assert!(std::time::Instant::now() < deadline, "workers did not finish staging");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(root.read_runtime_config().unwrap().is_none());
+            assert!(!root.octagram_models_dir().exists());
+            drop(transaction);
+            for mut child in children {
+                assert!(child.wait().unwrap().success());
+            }
+
+            let config = root.read_runtime_config().unwrap().unwrap();
+            assert_eq!(config.dictionary_ids.len(), WORKERS);
+            let ids = std::fs::read_dir(root.octagram_models_dir())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(ids.len(), WORKERS);
+            for serial in 1..=WORKERS {
+                assert!(ids.contains(std::ffi::OsStr::new(&format!("import-{serial}"))));
+            }
+            let _ = std::fs::remove_dir_all(path);
+        }
+
+        #[test]
         fn engine_file_defaults_partial_values_and_invalid_content() {
             let path = std::env::temp_dir().join(format!("yivacy-engine-document-{}", std::process::id()));
             let root = crate::DataRoot::from_path(&path).unwrap();
             let _ = std::fs::remove_dir_all(&path);
             assert_eq!(root.read_engine_parameters().unwrap(), None);
-            let defaults = root.read_or_create_engine_parameters().unwrap();
+            let defaults = root.transaction().unwrap().read_or_create_engine_parameters().unwrap();
             assert_eq!(defaults, root.read_engine_parameters().unwrap().unwrap());
             std::fs::write(root.engine_parameters_path(), br#"{"decoder":{"beam_width":19}}"#).unwrap();
             let custom = root.read_engine_parameters().unwrap().unwrap();
@@ -70,7 +162,7 @@ macro_rules! tests {
             assert_eq!(custom.learning, defaults.learning);
             let invalid = br#"{"decoder":{"beam_width":0}}"#;
             std::fs::write(root.engine_parameters_path(), invalid).unwrap();
-            assert!(root.read_or_create_engine_parameters().unwrap_err().to_string().contains("decoder.beam_width"));
+            assert!(root.transaction().unwrap().read_or_create_engine_parameters().unwrap_err().to_string().contains("decoder.beam_width"));
             assert_eq!(std::fs::read(root.engine_parameters_path()).unwrap(), invalid);
             let _ = std::fs::remove_dir_all(path);
         }
@@ -141,8 +233,10 @@ macro_rules! tests {
             }
             assert_eq!(root.user_db(), path.join("user.db"));
 
-            root.write_runtime_config(&RuntimeConfig::default())
-                .unwrap();
+            root.transaction().unwrap().update_runtime_config(|config| {
+                *config = RuntimeConfig::default();
+                Ok::<_, crate::ConfigError>(())
+            }).unwrap();
             assert!(path.join("config.json").is_file());
             assert_eq!(
                 root.read_runtime_config().unwrap(),
@@ -166,7 +260,7 @@ macro_rules! tests {
 
             assert!(root.read_runtime_config().unwrap().is_none());
             let expected = RuntimeConfig::default();
-            let created = root
+            let created = root.transaction().unwrap()
                 .read_or_create_runtime_config()
                 .expect("the first runtime config should use the struct defaults");
             assert_eq!(created, expected);
@@ -180,8 +274,11 @@ macro_rules! tests {
 
             let mut explicitly_empty = created;
             explicitly_empty.key_mappings.clear();
-            root.write_runtime_config(&explicitly_empty).unwrap();
-            assert!(root
+            root.transaction().unwrap().update_runtime_config(|config| {
+                *config = explicitly_empty;
+                Ok::<_, crate::ConfigError>(())
+            }).unwrap();
+            assert!(root.transaction().unwrap()
                 .read_or_create_runtime_config()
                 .unwrap()
                 .key_mappings
@@ -201,19 +298,22 @@ macro_rules! tests {
                     .as_nanos()
             ));
             let root = DataRoot::from_path(&path).unwrap();
-            let fresh = root.read_or_create_runtime_config().unwrap();
+            let fresh = root.transaction().unwrap().read_or_create_runtime_config().unwrap();
             assert_eq!(fresh.octagram_model_id, None);
             assert!(!root.octagram_models_dir().exists());
 
             let mut selected = fresh;
             selected.octagram_model_id = Some("import-local-model".to_owned());
-            root.write_runtime_config(&selected).unwrap();
-            assert_eq!(root.read_or_create_runtime_config().unwrap(), selected);
+            root.transaction().unwrap().update_runtime_config(|config| {
+                *config = selected.clone();
+                Ok::<_, crate::ConfigError>(())
+            }).unwrap();
+            assert_eq!(root.transaction().unwrap().read_or_create_runtime_config().unwrap(), selected);
             let _ = std::fs::remove_dir_all(path);
         }
 
         #[test]
-        fn model_staging_requires_an_import_id_and_writes_metadata_with_the_model() {
+        fn model_staging_publishes_a_complete_import_directory() {
             let path = std::env::temp_dir().join(format!(
                 "yivacy-host-data-stage-model-test-{}-{}",
                 std::process::id(),
@@ -225,23 +325,86 @@ macro_rules! tests {
             let source = path.join("source.gram");
             std::fs::create_dir_all(&path).unwrap();
             std::fs::write(&source, b"model bytes").unwrap();
+            #[cfg(windows)]
+            let original_permissions = {
+                let original = std::fs::metadata(&source).unwrap().permissions();
+                let mut permissions = original.clone();
+                permissions.set_readonly(true);
+                std::fs::set_permissions(&source, permissions).unwrap();
+                original
+            };
             let root = DataRoot::from_path(path.join("profile")).unwrap();
+            #[derive(serde::Serialize)]
+            struct Metadata<'a> { name: &'a str }
+            let staged = root.stage_resource(
+                crate::ResourceKind::Octagram,
+                std::fs::File::open(&source).unwrap(),
+                &Metadata { name: "Imported model" },
+            ).unwrap();
+            let directory = path.canonicalize().unwrap();
+            let payload = staged.payload_path().canonicalize().unwrap();
+            assert!(payload.starts_with(&directory));
+            assert!(!payload.starts_with(directory.join("profile")));
+            assert_eq!(std::fs::read(staged.payload_path()).unwrap(), b"model bytes");
+            let published = root.transaction().unwrap()
+                .publish_resource(staged, false).unwrap();
+            assert_eq!(published.id, "import-1");
+            assert_eq!(published.config, None);
             assert_eq!(
-                root.stage_octagram_model(&source, "bundled-model", "Model"),
-                Err(DataError::InvalidIdentifier)
-            );
-
-            root.stage_octagram_model(&source, "import-1", "Imported model")
-                .unwrap();
-            assert_eq!(
-                std::fs::read(root.octagram_model("import-1").unwrap()).unwrap(),
+                std::fs::read(root.octagram_model(&published.id).unwrap()).unwrap(),
                 b"model bytes"
             );
             let metadata: serde_json::Value = serde_json::from_slice(
-                &std::fs::read(root.octagram_model_metadata("import-1").unwrap()).unwrap(),
+                &std::fs::read(root.octagram_model_metadata(&published.id).unwrap()).unwrap(),
             )
             .unwrap();
             assert_eq!(metadata, serde_json::json!({"name": "Imported model"}));
+            #[cfg(windows)]
+            std::fs::set_permissions(&source, original_permissions).unwrap();
+            let _ = std::fs::remove_dir_all(path);
+        }
+
+        #[test]
+        fn disabled_import_reserves_ids_referenced_by_config_without_writing_it() {
+            let path = std::env::temp_dir().join(format!(
+                "yivacy-host-disabled-import-test-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let root = DataRoot::from_path(path.join("profile")).unwrap();
+            root.transaction()
+                .unwrap()
+                .update_runtime_config(|stored| {
+                    stored.dictionary_ids.push("import-1".to_owned());
+                    Ok::<_, crate::ConfigError>(())
+                })
+                .unwrap();
+            let before = std::fs::read(root.desired_config_path()).unwrap();
+            assert!(!root.dictionary_pack("import-1").unwrap().exists());
+
+            let staged = root
+                .stage_resource(
+                    crate::ResourceKind::Dictionary,
+                    b"pack bytes".as_slice(),
+                    &serde_json::json!({"name": "disabled"}),
+                )
+                .unwrap();
+            let published = root
+                .transaction()
+                .unwrap()
+                .publish_resource(staged, false)
+                .unwrap();
+
+            assert_eq!(published.id, "import-2");
+            assert_eq!(published.config, None);
+            assert_eq!(std::fs::read(root.desired_config_path()).unwrap(), before);
+            assert_eq!(
+                root.read_runtime_config().unwrap().unwrap().dictionary_ids,
+                ["import-1"]
+            );
             let _ = std::fs::remove_dir_all(path);
         }
 
@@ -361,7 +524,7 @@ macro_rules! tests {
         }
     };
     (files) => {
-        use super::{atomic_copy_if_absent, write_atomic, write_to_temporary};
+        use super::{write_atomic, write_to_temporary};
         use std::path::PathBuf;
         use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -405,38 +568,6 @@ macro_rules! tests {
                 b"second"
             );
             let _ = std::fs::remove_file(path);
-        }
-
-        #[cfg(windows)]
-        #[test]
-        fn atomic_copy_creates_and_preserves_existing_targets() {
-            let directory = temporary_path();
-            std::fs::create_dir_all(&directory).unwrap();
-            let source = directory.join("source.bin");
-            let target = directory.join("target.bin");
-            std::fs::write(&source, b"source").unwrap();
-
-            assert!(atomic_copy_if_absent(&source, &target).unwrap());
-            assert_eq!(std::fs::read(&target).unwrap(), b"source");
-            std::fs::write(&source, b"replacement").unwrap();
-            assert!(!atomic_copy_if_absent(&source, &target).unwrap());
-            assert_eq!(std::fs::read(&target).unwrap(), b"source");
-
-            let _ = std::fs::remove_dir_all(directory);
-        }
-
-        #[test]
-        fn atomic_copy_writes_the_source_to_an_empty_target() {
-            let directory = temporary_path();
-            std::fs::create_dir_all(&directory).unwrap();
-            let source = directory.join("source.bin");
-            let target = directory.join("nested").join("target.bin");
-            std::fs::write(&source, b"model bytes").unwrap();
-
-            assert!(atomic_copy_if_absent(&source, &target).expect("copy should be atomic"));
-            assert_eq!(std::fs::read(&target).unwrap(), b"model bytes");
-
-            let _ = std::fs::remove_dir_all(directory);
         }
 
         #[cfg(windows)]

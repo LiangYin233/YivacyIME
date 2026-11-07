@@ -135,22 +135,6 @@ mod windows_platform {
         Ok(())
     }
 
-    /// The recovery process must not map the installed executable it restores.
-    pub fn launch_recovery(context_json: &str) -> io::Result<()> {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let directory =
-            std::env::temp_dir().join(format!("YivacyIME-recovery-{}-{stamp}", std::process::id()));
-        std::fs::create_dir(&directory)?;
-        let executable = directory.join("installer.exe");
-        std::fs::copy(std::env::current_exe()?, &executable)?;
-        let arguments =
-            quote_arguments(&[OsString::from("--recover"), OsString::from(context_json)]);
-        launch_shell_process(&executable, &arguments, "open").map(|_| ())
-    }
-
     pub fn wait_for_parent_exit(pid: u32) -> io::Result<()> {
         use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
 
@@ -252,17 +236,6 @@ mod windows_platform {
     impl PlatformSession {
         pub fn check_resources(&mut self, files: &[PathBuf], roots: &[PathBuf]) -> io::Result<()> {
             check_resources(files, roots)
-        }
-
-        pub fn running_runtime(&mut self, roots: &[PathBuf]) -> io::Result<Option<PathBuf>> {
-            let processes = runtime_processes(roots)?;
-            Ok(processes
-                .first()
-                .and_then(|process| process.image.parent().map(Path::to_path_buf)))
-        }
-
-        pub fn restart_runtime(&mut self, root: &Path) -> io::Result<()> {
-            start_runtime(root)
         }
 
         /// Requests UAC once and keeps the privileged worker alive until finish.
@@ -1096,8 +1069,8 @@ mod windows_platform {
 
 #[cfg(windows)]
 pub use windows_platform::{
-    ensure_normal_launch, launch_move_completion, launch_recovery, registered_runtime_dir,
-    wait_for_parent_exit, worker_main, PlatformSession,
+    ensure_normal_launch, launch_move_completion, registered_runtime_dir, wait_for_parent_exit,
+    worker_main, PlatformSession,
 };
 
 #[cfg(not(windows))]
@@ -1112,13 +1085,6 @@ impl PlatformSession {
     pub fn check_resources(&mut self, _files: &[PathBuf], _roots: &[PathBuf]) -> io::Result<()> {
         unsupported()
     }
-    pub fn running_runtime(&mut self, _roots: &[PathBuf]) -> io::Result<Option<PathBuf>> {
-        unsupported()
-    }
-    pub fn restart_runtime(&mut self, _root: &Path) -> io::Result<()> {
-        unsupported()
-    }
-
     pub fn stop_runtime(&mut self, _roots: &[PathBuf]) -> io::Result<()> {
         unsupported()
     }
@@ -1165,11 +1131,6 @@ pub fn worker_main(_pipe_name: &str, _parent_pid: u32) -> io::Result<()> {
 
 #[cfg(not(windows))]
 pub fn launch_move_completion(_context_json: &str, _target_exe: &Path) -> io::Result<()> {
-    unsupported()
-}
-
-#[cfg(not(windows))]
-pub fn launch_recovery(_context_json: &str) -> io::Result<()> {
     unsupported()
 }
 

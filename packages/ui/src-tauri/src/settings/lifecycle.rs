@@ -4,7 +4,6 @@ use crate::engine_client::{is_engine_offline, query_engine_status, request_engin
 use crate::error::UiError;
 use crate::settings::catalog::{imported_dictionary_is_valid, validate_octagram_file};
 use crate::settings::persistence::default_data_root;
-use crate::settings::validate_runtime_config;
 use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Child;
@@ -110,11 +109,12 @@ pub(crate) fn restart_engine() -> Result<EngineStatus, UiError> {
     let root = default_data_root();
     root.ensure_layout()
         .map_err(|_| UiError::new("data_dir_unavailable"))?;
-    let config = root
+    let mut transaction = root.transaction().map_err(UiError::new)?;
+    let config = transaction
         .read_or_create_runtime_config()
         .map_err(|_| UiError::new("runtime_config_read_failed"))?;
-    validate_runtime_config(&config)?;
-    root.read_or_create_engine_parameters()
+    transaction
+        .read_or_create_engine_parameters()
         .map_err(UiError::new)?;
     if config
         .dictionary_ids
@@ -130,6 +130,7 @@ pub(crate) fn restart_engine() -> Result<EngineStatus, UiError> {
             .map_err(|_| UiError::new("runtime_octagram_unavailable"))?;
         validate_octagram_file(&model).map_err(|_| UiError::new("runtime_octagram_unavailable"))?;
     }
+    drop(transaction);
     let engine_status = match query_engine_status() {
         Ok(status) => Some(status),
         Err(error) if error.code == "engine_unavailable" => None,
@@ -146,7 +147,8 @@ pub(crate) static ENGINE_LIFECYCLE_LOCK: Mutex<()> = Mutex::new(());
 
 pub(crate) fn with_engine_paused<T>(
     root: &DataRoot,
-    operation: impl FnOnce(&DataRoot) -> Result<T, UiError>,
+    restart_after: bool,
+    operation: impl FnOnce(&mut yivacy_host::DataTransaction<'_>) -> Result<T, UiError>,
 ) -> Result<T, UiError> {
     let _operation = ENGINE_LIFECYCLE_LOCK
         .lock()
@@ -160,13 +162,24 @@ pub(crate) fn with_engine_paused<T>(
         stop_engine_for_lifecycle()?;
     }
 
-    let result = operation(root);
-    let restart_result = if was_running {
-        let server_path = engine_server_path()?;
-        start_engine_for_lifecycle(&server_path, root).map(|_| ())
+    let result = (|| {
+        let _database_owner = yivacy_host::DatabaseOwner::acquire(&root.user_db())
+            .map_err(|_| UiError::new("database_owner_unavailable"))?
+            .ok_or_else(|| UiError::new("database_owned"))?;
+        let mut transaction = root.transaction().map_err(UiError::new)?;
+        operation(&mut transaction)
+    })();
+    let restart_result = if was_running && (restart_after || result.is_err()) {
+        engine_server_path()
+            .and_then(|server_path| start_engine_for_lifecycle(&server_path, root).map(|_| ()))
     } else {
         Ok(())
     };
-    restart_result?;
-    result
+    match result {
+        Err(error) => Err(error),
+        Ok(value) => {
+            restart_result?;
+            Ok(value)
+        }
+    }
 }

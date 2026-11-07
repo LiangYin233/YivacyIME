@@ -211,7 +211,7 @@ fn run(options: Options) -> ExitCode {
             return ExitCode::from(EXIT_SERVER);
         }
     };
-    use server::{Backend, BackendError, BackendOptions};
+    use server::{Backend, BackendOptions};
 
     let mut server_options = server::ServerOptions {
         pipe_name: options.pipe_name,
@@ -226,14 +226,35 @@ fn run(options: Options) -> ExitCode {
         Ok(root) => root,
         Err(error) => return runtime_settings_error(error),
     };
+    let database_owner = match yivacy_host::DatabaseOwner::acquire(&root.user_db()) {
+        Ok(Some(owner)) => owner,
+        Ok(None) | Err(_) => {
+            eprintln!(
+                "{}",
+                log_timestamp::timestamped(
+                    "yivacy-server: the learning database is already owned or cannot be locked"
+                )
+            );
+            return ExitCode::from(EXIT_PACK);
+        }
+    };
+    let mut transaction = match root.transaction() {
+        Ok(transaction) => transaction,
+        Err(error) => return runtime_settings_error(error),
+    };
+    if let Err(error) = transaction.ensure_layout() {
+        return runtime_settings_error(error);
+    }
     let mut backend_options = BackendOptions {
         pack: options.pack,
         dictionary_ids: options.dictionary_ids,
-        ..BackendOptions::new(data_dir)
+        #[cfg(test)]
+        data_dir,
+        ..BackendOptions::default()
     };
     // The server owns persisted runtime settings; launchers only name the data root.
     if backend_options.pack.is_none() && backend_options.dictionary_ids.is_empty() {
-        match root.read_or_create_runtime_config() {
+        match transaction.read_or_create_runtime_config() {
             Ok(config) => {
                 server_options.log_level = config.log_level.clone();
                 backend_options.dictionary_ids = config.dictionary_ids;
@@ -244,29 +265,19 @@ fn run(options: Options) -> ExitCode {
             Err(error) => return runtime_settings_error(error),
         }
     }
-    if let Err(error) = root.ensure_layout() {
-        return runtime_settings_error(error);
-    }
     backend_options.extension_resources =
         match load_extension_resources(BUILTIN_EMOJI_JSON, &root.emoji_overrides_path()) {
             Ok(resources) => resources,
             Err(error) => return runtime_settings_error(error),
         };
-    let parameters = match root.read_or_create_engine_parameters() {
+    let parameters = match transaction.read_or_create_engine_parameters() {
         Ok(parameters) => parameters,
         Err(error) => return runtime_settings_error(error),
     };
     server_options.parameters = parameters.server.clone();
     backend_options.parameters = parameters.into();
-    let backend = match Backend::open(backend_options) {
+    let backend = match Backend::open_with_lease(backend_options, database_owner, &transaction) {
         Ok(backend) => backend,
-        Err(BackendError::DataRoot) => {
-            eprintln!(
-                "{}",
-                log_timestamp::timestamped("yivacy-server: the data directory is not usable")
-            );
-            return ExitCode::from(EXIT_USAGE);
-        }
         Err(failure) => {
             eprintln!(
                 "{}",
@@ -275,6 +286,7 @@ fn run(options: Options) -> ExitCode {
             return ExitCode::from(EXIT_PACK);
         }
     };
+    drop(transaction);
     let status = backend.status();
     println!(
         "{}",

@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 pub(crate) use yivacy_host::package::REQUIRED_FILES;
 use yivacy_host::package::{PackageFile, PackageManifest, MANIFEST_FILE, PRODUCT_NAME};
-use yivacy_host::{files as host_files, DataRoot};
+use yivacy_host::{files as host_files, DataRoot, DataTransaction};
 
 #[derive(Clone, Debug)]
 pub struct Package {
@@ -341,7 +341,7 @@ fn validate_data_clear_path(
 }
 
 /// Clears a validated data root while preserving program files and package sources.
-pub fn clear_data(root: &DataRoot, protected_roots: &[PathBuf]) -> io::Result<()> {
+pub fn clear_data(root: &mut DataTransaction<'_>, protected_roots: &[PathBuf]) -> io::Result<()> {
     if let Some(data_path) = validate_data_clear_path(root, protected_roots)? {
         clear_directory_contents(&data_path, &data_path)?;
     }

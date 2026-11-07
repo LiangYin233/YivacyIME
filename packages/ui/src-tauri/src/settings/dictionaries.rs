@@ -1,15 +1,12 @@
 //! Dictionary import, activation metadata, and removal.
 
 use crate::error::UiError;
-use crate::settings::catalog::{import_file_name, imported_dictionary_is_valid};
-use crate::settings::lifecycle::ENGINE_LIFECYCLE_LOCK;
-use crate::settings::persistence::{
-    remove_resource_directory, settings_from_runtime_config, SettingsResources,
-};
-use crate::settings::{DictionaryMetadata, SettingsState};
+use crate::settings::catalog::import_file_name;
+use crate::settings::persistence::{self, SettingsResources};
+use crate::settings::{DictionaryMetadata, SettingsState, SettingsStateStore};
 use std::io::Read;
 use std::path::Path;
-use yivacy_host::{files as host_file, DataRoot, MAX_DICTIONARY_IDS};
+use yivacy_host::{DataRoot, ResourceKind};
 
 pub(crate) const MAX_DICTIONARY_PACK_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -18,7 +15,6 @@ pub(crate) fn import_dictionary_from_path(
     source_path: &Path,
 ) -> Result<SettingsState, UiError> {
     let source_name = import_file_name(source_path, "yvp", "invalid_dictionary_file")?;
-
     let metadata =
         std::fs::metadata(source_path).map_err(|_| UiError::new("dictionary_file_unavailable"))?;
     if metadata.len() == 0 || metadata.len() > MAX_DICTIONARY_PACK_BYTES {
@@ -34,36 +30,8 @@ pub(crate) fn import_dictionary_from_path(
         return Err(UiError::new("dictionary_file_too_large"));
     }
 
-    yivacy_dict::pack::validate(&contents).map_err(|_| UiError::new("invalid_dictionary_pack"))?;
-    // Pack verification is independent; configuration and store mutations
-    // share the same lock as settings changes and engine restarts.
-    let _operation = ENGINE_LIFECYCLE_LOCK
-        .lock()
-        .map_err(|_| UiError::new("state_lock"))?;
-    root.ensure_layout()
-        .map_err(|_| UiError::new("data_dir_unavailable"))?;
-
-    let mut runtime_config = root
-        .read_or_create_runtime_config()
-        .map_err(|_| UiError::new("dictionary_config_read_failed"))?;
-    if runtime_config.dictionary_ids.len() >= MAX_DICTIONARY_IDS {
-        return Err(UiError::new("dictionary_limit_reached"));
-    }
-    settings_from_runtime_config(root, &runtime_config, SettingsResources::None)?;
-
-    let id = host_file::next_import_id(
-        &root.dictionaries_dir(),
-        &runtime_config.dictionary_ids,
-        1_000_000,
-    )
-    .map_err(|_| UiError::new("dictionary_limit_reached"))?;
-    let target = root
-        .dictionary_pack(&id)
-        .map_err(|_| UiError::new("invalid_dictionary_id"))?;
-
-    host_file::write_atomic(&target, &contents)
-        .map_err(|_| UiError::new("dictionary_write_failed"))?;
-
+    let entries = yivacy_dict::pack::validate(&contents)
+        .map_err(|_| UiError::new("invalid_dictionary_pack"))?;
     let metadata = DictionaryMetadata {
         name: source_path
             .file_stem()
@@ -72,81 +40,122 @@ pub(crate) fn import_dictionary_from_path(
             .to_owned(),
         source: source_name.to_owned(),
     };
-    let metadata_path = target.with_file_name("metadata.json");
-    runtime_config.dictionary_ids.push(id);
-    let persist_result = (|| {
-        yivacy_host::atomic_write_json(&metadata_path, &metadata)
-            .map_err(|_| UiError::new("dictionary_metadata_write_failed"))?;
-        let updated =
-            settings_from_runtime_config(root, &runtime_config, SettingsResources::Dictionaries)?;
-        root.write_runtime_config(&runtime_config)
-            .map_err(|_| UiError::new("dictionary_config_write_failed"))?;
-        Ok(updated)
-    })();
-    match persist_result {
-        Ok(updated) => Ok(updated),
-        Err(error) => {
-            let _ = std::fs::remove_file(&metadata_path);
-            let _ = std::fs::remove_file(&target);
-            if let Some(parent) = target.parent() {
-                let _ = std::fs::remove_dir(parent);
+    let staged = root
+        .stage_resource(ResourceKind::Dictionary, contents.as_slice(), &metadata)
+        .map_err(|_| UiError::new("dictionary_write_failed"))?;
+    let mut transaction = root.transaction().map_err(UiError::new)?;
+    transaction
+        .ensure_layout()
+        .map_err(|_| UiError::new("data_dir_unavailable"))?;
+    let (engine, candidate_ui) = persistence::read_projection_inputs(&transaction)?;
+    let config_path = transaction.desired_config_path();
+    let published = transaction
+        .publish_resource(staged, true)
+        .map_err(|error| {
+            if matches!(
+                error.kind,
+                yivacy_host::DataError::DictionaryLimit | yivacy_host::DataError::InvalidIdentifier
+            ) {
+                UiError::new("dictionary_limit_reached")
+            } else {
+                crate::error::config_or_operation_error(
+                    error,
+                    &config_path,
+                    "dictionary_config",
+                    "dictionary_write_failed",
+                )
             }
-            Err(error)
-        }
-    }
+        })?;
+    let config = published
+        .config
+        .expect("enabled dictionary publication updates runtime config");
+    Ok(persistence::settings_from_parts(
+        root,
+        &config,
+        &engine,
+        candidate_ui,
+        SettingsResources::Dictionaries,
+        Some((&published.id, entries)),
+    ))
 }
 
-pub(crate) fn remove_dictionary(root: &DataRoot, id: &str) -> Result<SettingsState, UiError> {
+pub(crate) fn remove_dictionary(
+    transaction: &mut yivacy_host::DataTransaction<'_>,
+    id: &str,
+) -> Result<SettingsState, UiError> {
     if !id.starts_with("import-") {
         return Err(UiError::new("invalid_dictionary_id"));
     }
-    let target = root
-        .dictionary_pack(id)
-        .map_err(|_| UiError::new("invalid_dictionary_id"))?;
-    let directory = target
-        .parent()
-        .ok_or_else(|| UiError::new("invalid_dictionary_id"))?;
-    if !directory.is_dir() {
-        return Err(UiError::new("dictionary_not_found"));
-    }
-    remove_resource_directory(
-        root,
-        directory,
+    let (engine, candidate_ui) = persistence::read_projection_inputs(transaction)?;
+    let config_path = transaction.desired_config_path();
+    let config = transaction
+        .remove_resource(ResourceKind::Dictionary, id)
+        .map_err(|error| {
+            if error.kind == yivacy_host::DataError::InvalidIdentifier {
+                UiError::new("invalid_dictionary_id")
+            } else {
+                crate::error::config_or_operation_error(
+                    error,
+                    &config_path,
+                    "dictionary_config",
+                    "dictionary_remove_failed",
+                )
+            }
+        })?
+        .unwrap_or_default();
+    Ok(persistence::settings_from_parts(
+        transaction,
+        &config,
+        &engine,
+        candidate_ui,
         SettingsResources::Dictionaries,
-        "dictionary",
-        |config| {
-            settings_from_runtime_config(root, config, SettingsResources::None)?;
-            config.dictionary_ids.retain(|current| current != id);
-            Ok(())
-        },
-    )
+        None,
+    ))
 }
 
 pub(crate) fn set_dictionary_enabled(
-    settings: &super::SettingsStateStore,
+    settings: &SettingsStateStore,
     id: &str,
     enabled: bool,
 ) -> Result<SettingsState, UiError> {
-    settings.update_runtime_with_resources(SettingsResources::Dictionaries, |config, _| {
-        let pack = settings
-            .root()
-            .dictionary_pack(id)
-            .map_err(|_| UiError::new("invalid_dictionary_id"))?;
-        if !pack.parent().is_some_and(|directory| directory.is_dir()) {
+    let root = settings.root();
+    let mut transaction = root.transaction().map_err(UiError::new)?;
+    let pack = root
+        .dictionary_pack(id)
+        .map_err(|_| UiError::new("invalid_dictionary_id"))?;
+    if !pack.parent().is_some_and(|directory| directory.is_dir()) {
+        return Err(UiError::new("dictionary_not_found"));
+    }
+    let (engine, candidate_ui) = persistence::read_projection_inputs(&transaction)?;
+    let entries = if enabled {
+        if !pack.is_file() {
             return Err(UiError::new("dictionary_not_found"));
         }
-        if enabled && !pack.is_file() {
-            return Err(UiError::new("dictionary_not_found"));
-        }
-        if enabled && !imported_dictionary_is_valid(settings.root(), id) {
-            return Err(UiError::new("invalid_dictionary_pack"));
-        }
-        config.dictionary_ids.retain(|current| current != id);
-        if enabled {
-            config.dictionary_ids.push(id.to_owned());
-        }
-        Ok(())
-    })
+        let bytes = std::fs::read(&pack).map_err(|_| UiError::new("invalid_dictionary_pack"))?;
+        Some(
+            yivacy_dict::pack::validate(&bytes)
+                .map_err(|_| UiError::new("invalid_dictionary_pack"))?,
+        )
+    } else {
+        None
+    };
+    let config = transaction
+        .update_runtime_config(|config| {
+            config.dictionary_ids.retain(|current| current != id);
+            if enabled {
+                config.dictionary_ids.push(id.to_owned());
+            }
+            Ok::<(), yivacy_host::ConfigError>(())
+        })
+        .map_err(|error| crate::error::config_access_error(error, "runtime_config"))?;
+    Ok(persistence::settings_from_parts(
+        root,
+        &config,
+        &engine,
+        candidate_ui,
+        SettingsResources::Dictionaries,
+        entries.map(|count| (id, count)),
+    ))
 }
 
 #[cfg(test)]

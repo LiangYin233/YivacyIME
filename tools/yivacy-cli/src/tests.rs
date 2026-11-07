@@ -101,13 +101,38 @@ macro_rules! tests {
         .unwrap();
         assert_eq!(metadata, serde_json::json!({"name": "user-grammar"}));
 
+        std::fs::write(root.desired_config_path(), b"broken config").unwrap();
+        assert_eq!(
+            run_model_extended(&[
+                "model".to_owned(),
+                "import".to_owned(),
+                source.to_string_lossy().into_owned(),
+                "--data-dir".to_owned(),
+                data_dir.to_string_lossy().into_owned(),
+            ]),
+            0
+        );
+        assert!(root.read_runtime_config().is_err());
+
         let mut existing = yivacy_host::RuntimeConfig::default();
         existing.dictionary_ids = vec!["my-dictionary".to_owned()];
         let mut parameters = yivacy_host::EngineParameters::default();
         parameters.learning.enabled = false;
-        root.write_engine_parameters(&parameters).unwrap();
         existing.log_level = "info".to_owned();
-        root.write_runtime_config(&existing).unwrap();
+        std::fs::write(
+            root.desired_config_path(),
+            serde_json::to_vec_pretty(&existing).unwrap(),
+        )
+        .unwrap();
+        {
+            let mut transaction = root.transaction().unwrap();
+            transaction
+                .update_engine_parameters(|stored| {
+                    *stored = parameters.clone();
+                    Ok::<_, yivacy_host::ConfigError>(())
+                })
+                .unwrap();
+        }
 
         assert_eq!(
             run_model_extended(&[
@@ -133,7 +158,7 @@ macro_rules! tests {
             0
         );
         let enabled = root.read_runtime_config().unwrap().unwrap();
-        assert_eq!(enabled.octagram_model_id.as_deref(), Some("import-3"));
+        assert_eq!(enabled.octagram_model_id.as_deref(), Some("import-4"));
         assert_eq!(enabled.dictionary_ids, existing.dictionary_ids);
         assert!(!root.read_engine_parameters().unwrap().unwrap().learning.enabled);
         assert_eq!(enabled.log_level, existing.log_level);
@@ -141,7 +166,7 @@ macro_rules! tests {
     }
 
     #[test]
-    fn invalid_model_import_does_not_create_a_profile() {
+    fn invalid_model_import_does_not_publish_a_resource_or_config() {
         let path = temporary_root("invalid-model-import");
         std::fs::create_dir_all(&path).expect("test root should be created");
         let source = path.join("invalid.gram");
@@ -158,7 +183,9 @@ macro_rules! tests {
             ]),
             3
         );
-        assert!(!data_dir.exists());
+        let root = DataRoot::from_path(&data_dir).unwrap();
+        assert!(!root.octagram_models_dir().exists());
+        assert_eq!(root.read_runtime_config().unwrap(), None);
         let _ = std::fs::remove_dir_all(path);
     }
 

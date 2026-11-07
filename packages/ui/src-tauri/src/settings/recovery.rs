@@ -1,10 +1,11 @@
 //! Configuration recovery does not depend on loading the settings projection.
 
 use super::SettingsStateStore;
-use crate::{error::UiError, ui_preferences};
+use crate::error::UiError;
+use crate::settings::lifecycle::with_engine_paused;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use yivacy_host::{config_file, DataRoot, EngineParameters, RuntimeConfig};
+use yivacy_host::{DataRoot, DataTransaction};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -32,15 +33,20 @@ pub(crate) struct ConfigIssue {
     location: String,
 }
 
-pub(crate) fn issues(root: &DataRoot) -> Vec<ConfigIssue> {
-    [ConfigFile::Runtime, ConfigFile::Engine, ConfigFile::Ui]
+pub(crate) fn issues(root: &DataRoot) -> Result<Vec<ConfigIssue>, UiError> {
+    let transaction = root
+        .transaction()
+        .map_err(|_| UiError::new("config_recovery_read_failed"))?;
+    Ok([ConfigFile::Runtime, ConfigFile::Engine, ConfigFile::Ui]
         .into_iter()
         .filter_map(|file| {
             let path = file.path(root);
             let result = match file {
-                ConfigFile::Runtime => config_file::read::<RuntimeConfig>(&path).map(|_| ()),
-                ConfigFile::Engine => config_file::read::<EngineParameters>(&path).map(|_| ()),
-                ConfigFile::Ui => ui_preferences::read(root).map(|_| ()),
+                ConfigFile::Runtime => transaction.read_runtime_config().map(|_| ()),
+                ConfigFile::Engine => transaction.read_engine_parameters().map(|_| ()),
+                ConfigFile::Ui => transaction
+                    .read_ui_document::<crate::ui_preferences::UiPreferences>()
+                    .map(|_| ()),
             };
             result.err().map(|error| {
                 let location = std::fs::read(&path)
@@ -72,7 +78,7 @@ pub(crate) fn issues(root: &DataRoot) -> Vec<ConfigIssue> {
                 }
             })
         })
-        .collect()
+        .collect())
 }
 
 #[derive(Serialize)]
@@ -85,25 +91,58 @@ pub(crate) fn restore(
     store: &SettingsStateStore,
     file: ConfigFile,
 ) -> Result<RestoreResult, UiError> {
-    let _operation = super::lifecycle::ENGINE_LIFECYCLE_LOCK
-        .lock()
-        .map_err(|_| UiError::new("state_lock"))?;
     let root = store.root();
-    let path = file.path(root);
-    let resources = if matches!(file, ConfigFile::Runtime) {
-        let server = super::lifecycle::engine_server_path()?;
-        let resources = yivacy_host::InstalledResources::prepare(
-            server
-                .parent()
-                .ok_or_else(|| UiError::new("engine_restart_path_unavailable"))?,
-        )
-        .map_err(|_| UiError::new("config_restore_resources_failed"))?;
-        yivacy_dict::pack::decode(resources.dictionary_bytes())
+    let backup_path = match file {
+        ConfigFile::Runtime => {
+            let server = super::lifecycle::engine_server_path()?;
+            let resources = yivacy_host::InstalledResources::prepare(
+                server
+                    .parent()
+                    .ok_or_else(|| UiError::new("engine_restart_path_unavailable"))?,
+            )
             .map_err(|_| UiError::new("config_restore_resources_failed"))?;
-        Some(resources)
-    } else {
-        None
+            yivacy_dict::pack::decode(resources.dictionary_bytes())
+                .map_err(|_| UiError::new("config_restore_resources_failed"))?;
+            let mut backup_path = None;
+            with_engine_paused(root, false, |transaction| {
+                backup_path = backup_config(transaction, file)?;
+                resources
+                    .restore(transaction)
+                    .map_err(|_| UiError::new("config_restore_resources_failed"))?;
+                Ok(())
+            })?;
+            backup_path
+        }
+        ConfigFile::Engine => {
+            let mut transaction = root.transaction().map_err(UiError::new)?;
+            let backup_path = backup_config(&transaction, file)?;
+            transaction
+                .reset_engine_parameters()
+                .map_err(|_| UiError::new("config_restore_write_failed"))?;
+            backup_path
+        }
+        ConfigFile::Ui => {
+            let mut transaction = root.transaction().map_err(UiError::new)?;
+            let backup_path = backup_config(&transaction, file)?;
+            let defaults = crate::ui_preferences::UiPreferences::default();
+            transaction
+                .write_ui_document(&defaults)
+                .map_err(|_| UiError::new("config_restore_write_failed"))?;
+            store.publish_candidate_ui(defaults.candidate_ui);
+            backup_path
+        }
     };
+    Ok(RestoreResult {
+        backup_path,
+        engine_applied: false,
+    })
+}
+
+fn backup_config(
+    transaction: &DataTransaction<'_>,
+    file: ConfigFile,
+) -> Result<Option<String>, UiError> {
+    let path = file.path(transaction);
     let backup_path = match std::fs::read(&path) {
         Ok(bytes) => {
             let stamp = std::time::SystemTime::now()
@@ -121,25 +160,7 @@ pub(crate) fn restore(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(_) => return Err(UiError::new("config_restore_backup_failed")),
     };
-    match file {
-        ConfigFile::Runtime => {
-            resources
-                .unwrap()
-                .install(root)
-                .map_err(|_| UiError::new("config_restore_resources_failed"))?;
-            config_file::write(&path, &yivacy_host::installed_runtime_config())
-        }
-        ConfigFile::Engine => config_file::write(&path, &EngineParameters::default()),
-        ConfigFile::Ui => ui_preferences::write(root, &Default::default()),
-    }
-    .map_err(|_| UiError::new("config_restore_write_failed"))?;
-    if matches!(file, ConfigFile::Ui) {
-        store.publish_candidate_ui(Default::default());
-    }
-    Ok(RestoreResult {
-        backup_path,
-        engine_applied: false,
-    })
+    Ok(backup_path)
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 use std::path::Path;
 use yivacy_engine::validate_octagram_file;
-use yivacy_host::{DataRoot, RuntimeConfig};
+use yivacy_host::{DataRoot, ResourceKind};
 use yivacy_types::ErrorCode;
 
 pub(super) fn run_model_extended(args: &[String]) -> i32 {
@@ -43,7 +43,22 @@ pub(super) fn run_model_extended(args: &[String]) -> i32 {
         eprintln!("model import requires an absolute data directory");
         return 2;
     };
-    if let Err(error) = validate_octagram_file(source) {
+    let name = source
+        .file_stem()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.trim().is_empty() && name.chars().count() <= 256)
+        .unwrap_or_else(|| "Octagram model".to_owned());
+    let metadata = serde_json::json!({ "name": name });
+    let staged = match std::fs::File::open(source)
+        .and_then(|file| root.stage_resource(ResourceKind::Octagram, file, &metadata))
+    {
+        Ok(staged) => staged,
+        Err(_) => {
+            eprintln!("Octagram model could not be staged in the data directory");
+            return 4;
+        }
+    };
+    if let Err(error) = validate_octagram_file(staged.payload_path()) {
         eprintln!(
             "Octagram model validation failed for {} ({})",
             source.display(),
@@ -51,46 +66,21 @@ pub(super) fn run_model_extended(args: &[String]) -> i32 {
         );
         return if error.code() == ErrorCode::Io { 4 } else { 3 };
     }
-    if root.ensure_layout().is_err() {
-        eprintln!("model data directory could not be created");
-        return 4;
-    }
-
-    let mut config = if enable {
-        match root.read_runtime_config() {
-            Ok(Some(config)) => Some(config),
-            Ok(None) => Some(RuntimeConfig::default()),
-            Err(_) => {
-                eprintln!("runtime config could not be read");
-                return 4;
-            }
-        }
-    } else {
-        None
-    };
-    let id = match yivacy_host::files::next_import_id(&root.octagram_models_dir(), &[], u64::MAX) {
-        Ok(id) => id,
+    let mut transaction = match root.transaction() {
+        Ok(transaction) => transaction,
         Err(_) => {
-            eprintln!("no available imported Octagram model id");
+            eprintln!("model data directory could not be locked");
             return 4;
         }
     };
-    let name = source
-        .file_stem()
-        .map(|name| name.to_string_lossy().into_owned())
-        .filter(|name| !name.trim().is_empty() && name.chars().count() <= 256)
-        .unwrap_or_else(|| "Octagram model".to_owned());
-    if root.stage_octagram_model(source, &id, &name).is_err() {
-        eprintln!("Octagram model could not be staged in the data directory");
-        return 4;
-    }
-    if let Some(config) = config.as_mut() {
-        config.octagram_model_id = Some(id.clone());
-        if root.write_runtime_config(config).is_err() {
-            eprintln!("Octagram model was staged, but runtime config could not be written");
+    let published = match transaction.publish_resource(staged, enable) {
+        Ok(published) => published,
+        Err(_) => {
+            eprintln!("Octagram model could not be published");
             return 4;
         }
-    }
+    };
+    let id = published.id;
     println!(
         "imported Octagram model {name:?} as {id}{}",
         if enable { " and enabled it" } else { "" }

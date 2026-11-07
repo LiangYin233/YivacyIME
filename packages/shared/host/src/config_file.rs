@@ -11,6 +11,7 @@ pub struct ConfigError {
     pub path: PathBuf,
     pub kind: DataError,
     pub message: String,
+    read_error: bool,
 }
 
 impl ConfigError {
@@ -19,7 +20,17 @@ impl ConfigError {
             path: path.to_owned(),
             kind,
             message: message.to_string(),
+            read_error: false,
         }
+    }
+
+    pub fn is_read_error(&self) -> bool {
+        self.read_error
+    }
+
+    fn during_read(mut self) -> Self {
+        self.read_error = true;
+        self
     }
 }
 
@@ -37,15 +48,15 @@ pub fn read<T: DeserializeOwned + Validate<Context = ()>>(
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(ConfigError::new(path, DataError::Io, error)),
+        Err(error) => return Err(ConfigError::new(path, DataError::Io, error).during_read()),
     };
     let mut deserializer = serde_json::Deserializer::from_slice(&bytes);
     let value: T = serde_path_to_error::deserialize(&mut deserializer)
-        .map_err(|error| ConfigError::new(path, DataError::Parse, error))?;
+        .map_err(|error| ConfigError::new(path, DataError::Parse, error).during_read())?;
     deserializer
         .end()
-        .map_err(|error| ConfigError::new(path, DataError::Parse, error))?;
-    validate(path, &value)?;
+        .map_err(|error| ConfigError::new(path, DataError::Parse, error).during_read())?;
+    validate(path, &value).map_err(ConfigError::during_read)?;
     Ok(Some(value))
 }
 

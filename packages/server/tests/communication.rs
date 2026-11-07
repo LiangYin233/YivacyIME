@@ -29,7 +29,6 @@ fn independent_queries_keep_the_owner_and_immediate_confirmation_commits_once() 
     let mut config = yivacy_host::RuntimeConfig::default();
     let mut parameters = yivacy_host::EngineParameters::default();
     parameters.learning.enabled = false;
-    root.write_engine_parameters(&parameters).unwrap();
     config.dictionary_ids = vec!["flow".into()];
     config.key_mappings.push(KeyMapping {
         key: KeyPattern {
@@ -56,7 +55,21 @@ fn independent_queries_keep_the_owner_and_immediate_confirmation_commits_once() 
         yivacy_engine::DictionaryEntry::from_syllables("😀".repeat(256), ["hao"], 100),
     ]);
     std::fs::write(pack_path, yivacy_dict::pack::encode(&dictionary)).unwrap();
-    root.write_runtime_config(&config).unwrap();
+    {
+        let mut transaction = root.transaction().unwrap();
+        transaction
+            .update_engine_parameters(|stored| {
+                *stored = parameters.clone();
+                Ok::<_, yivacy_host::ConfigError>(())
+            })
+            .unwrap();
+        transaction
+            .update_runtime_config(|stored| {
+                *stored = config.clone();
+                Ok::<_, yivacy_host::ConfigError>(())
+            })
+            .unwrap();
+    }
     let mut server = Server::start(&name, &path);
     let mut main = connect(&name);
     exchange(&mut main, EngineRequest::Attach(AttachRequest {}));
@@ -288,7 +301,7 @@ fn independent_queries_keep_the_owner_and_immediate_confirmation_commits_once() 
         exchange(&mut main, EngineRequest::Shutdown),
         EngineResponse::Shutdown
     );
-    server.wait_stopped();
+    server.expect_exit(0);
     std::fs::remove_dir_all(path).unwrap();
 }
 
@@ -317,16 +330,16 @@ impl Server {
         )
     }
 
-    fn wait_stopped(&mut self) {
+    fn expect_exit(&mut self, code: i32) {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             if let Some(status) = self.0.try_wait().unwrap() {
-                assert!(status.success());
+                assert_eq!(status.code(), Some(code));
                 return;
             }
             assert!(
                 Instant::now() < deadline,
-                "server must exit after sending shutdown acknowledgement"
+                "server did not exit with the expected status {code}"
             );
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -419,7 +432,12 @@ fn saved_settings_take_effect_after_server_restart() {
     ));
     let root = yivacy_host::DataRoot::from_path(&path).unwrap();
     root.ensure_layout().unwrap();
-    root.write_runtime_config(&yivacy_host::RuntimeConfig::default())
+    root.transaction()
+        .unwrap()
+        .update_runtime_config(|config| {
+            *config = yivacy_host::RuntimeConfig::default();
+            Ok::<_, yivacy_host::ConfigError>(())
+        })
         .unwrap();
     install_correction_pack(&root);
     let mut server = Server::start(&name, &path);
@@ -445,7 +463,21 @@ fn saved_settings_take_effect_after_server_restart() {
     let mut parameters = yivacy_engine::EngineParameters::default();
     parameters.learning.enabled = false;
     parameters.pinyin.max_correction_edits = 2;
-    root.write_runtime_settings(&config, &parameters).unwrap();
+    {
+        let mut transaction = root.transaction().unwrap();
+        transaction
+            .update_runtime_config(|stored| {
+                *stored = config;
+                Ok::<_, yivacy_host::ConfigError>(())
+            })
+            .unwrap();
+        transaction
+            .update_engine_parameters(|stored| {
+                *stored = parameters;
+                Ok::<_, yivacy_host::ConfigError>(())
+            })
+            .unwrap();
+    }
     assert!(matches!(exchange(&mut bridge, EngineRequest::Status),
         EngineResponse::Status(status) if status.status.dictionary_size == 0 && status.status.session_count == 1));
     let mut fresh = connect(&name);
@@ -453,7 +485,7 @@ fn saved_settings_take_effect_after_server_restart() {
         exchange(&mut fresh, EngineRequest::Shutdown),
         EngineResponse::Shutdown
     );
-    server.wait_stopped();
+    server.expect_exit(0);
     drop((bridge, fresh, stranger));
 
     let mut restarted = Server::start(&name, &path);
@@ -499,5 +531,65 @@ fn saved_settings_take_effect_after_server_restart() {
         exchange(&mut fresh, EngineRequest::Shutdown),
         EngineResponse::Shutdown
     );
-    restarted.wait_stopped();
+    restarted.expect_exit(0);
+}
+
+#[test]
+fn startup_waits_for_resource_publication_transaction() {
+    let serial = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let name = format!(
+        r"\\.\pipe\YivacyStartupTransaction-{}-{serial}",
+        std::process::id()
+    );
+    let path = std::env::temp_dir().join(format!(
+        "yivacy-startup-transaction-{}-{serial}",
+        std::process::id()
+    ));
+    let root = yivacy_host::DataRoot::from_path(path.join("profile")).unwrap();
+    let dictionary =
+        yivacy_engine::MemoryDictionary::new([yivacy_engine::DictionaryEntry::from_syllables(
+            "启动",
+            ["qi", "dong"],
+            100,
+        )]);
+    let encoded = yivacy_dict::pack::encode(&dictionary);
+    let staged = root
+        .stage_resource(
+            yivacy_host::ResourceKind::Dictionary,
+            encoded.as_slice(),
+            &serde_json::json!({"name": "Startup transaction fixture"}),
+        )
+        .unwrap();
+    let owner = yivacy_host::DatabaseOwner::acquire(&root.user_db())
+        .unwrap()
+        .unwrap();
+    let mut transaction = root.transaction().unwrap();
+    Server::start(&name, root.path()).expect_exit(4);
+    drop(owner);
+
+    let mut server = Server::start(&name, root.path());
+    assert!(
+        server.0.try_wait().unwrap().is_none(),
+        "server should remain pending while the data transaction is held"
+    );
+
+    let published = transaction.publish_resource(staged, true).unwrap();
+    assert_eq!(published.id, "import-1");
+    drop(transaction);
+
+    let mut pipe = connect(&name);
+    assert!(matches!(
+        exchange(&mut pipe, EngineRequest::Status),
+        EngineResponse::Status(status) if status.status.dictionary_size == 1
+    ));
+    assert_eq!(
+        exchange(&mut pipe, EngineRequest::Shutdown),
+        EngineResponse::Shutdown
+    );
+    server.expect_exit(0);
+    drop(pipe);
+    std::fs::remove_dir_all(path).unwrap();
 }

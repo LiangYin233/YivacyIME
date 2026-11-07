@@ -34,10 +34,14 @@ pub(crate) async fn settings_get_user_dictionary_counts(
 }
 
 #[tauri::command]
-pub(crate) fn settings_get_recovery_state(
+pub(crate) async fn settings_get_recovery_state(
     settings: State<'_, SettingsStateStore>,
-) -> Vec<super::recovery::ConfigIssue> {
-    super::recovery::issues(settings.root())
+) -> Result<Vec<super::recovery::ConfigIssue>, UiError> {
+    let root = settings.root().clone();
+    super::run_blocking("config_recovery_state_task_failed", move || {
+        super::recovery::issues(&root)
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -48,15 +52,31 @@ pub(crate) async fn settings_restore_config(
 ) -> Result<super::recovery::RestoreResult, UiError> {
     let settings = settings.inner().clone();
     super::run_blocking("config_restore_task_failed", move || {
-        let mut result = super::recovery::restore(&settings, file)?;
-        if matches!(file, super::recovery::ConfigFile::Ui) {
-            let _ = app.emit("candidate-ui-changed", settings.candidate_ui());
-        } else if super::recovery::issues(settings.root()).is_empty() {
-            result.engine_applied = restart_engine().is_ok();
-        }
-        Ok(result)
+        restore_config_with_actions(
+            &settings,
+            file,
+            |candidate_ui| {
+                let _ = app.emit("candidate-ui-changed", candidate_ui);
+            },
+            || restart_engine().is_ok(),
+        )
     })
     .await?
+}
+
+fn restore_config_with_actions(
+    settings: &SettingsStateStore,
+    file: super::recovery::ConfigFile,
+    notify_candidate_ui: impl FnOnce(CandidateUiConfig),
+    restart_engine: impl FnOnce() -> bool,
+) -> Result<super::recovery::RestoreResult, UiError> {
+    let mut result = super::recovery::restore(settings, file)?;
+    if matches!(file, super::recovery::ConfigFile::Ui) {
+        notify_candidate_ui(settings.candidate_ui());
+    } else {
+        result.engine_applied = restart_engine();
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -177,4 +197,10 @@ pub(crate) async fn settings_export_user_data(path: String) -> Result<bool, UiEr
     })
     .await??;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(recovery_command);
 }

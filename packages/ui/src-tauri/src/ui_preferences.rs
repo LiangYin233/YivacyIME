@@ -5,9 +5,10 @@
 //! and a palette id must not be able to make the engine reject a config. It is
 //! stored in `ui.json` beside the engine config and read only from here.
 
+use crate::error::UiError;
 use garde::Validate;
 use serde::{Deserialize, Serialize};
-use yivacy_host::{config_file, ConfigError, DataRoot};
+use yivacy_host::DataRoot;
 
 #[derive(Deserialize)]
 struct CandidateTheme {
@@ -51,12 +52,6 @@ impl Default for CandidateUiConfig {
     }
 }
 
-impl CandidateUiConfig {
-    pub fn is_valid(&self) -> bool {
-        self.validate().is_ok()
-    }
-}
-
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Validate)]
 #[serde(default, deny_unknown_fields)]
 pub struct UiPreferences {
@@ -85,17 +80,14 @@ fn valid_theme(value: &str, _: &()) -> garde::Result {
 
 /// Reads `ui.json`. `Ok(None)` means the file does not exist yet, which is not
 /// an error — the caller falls back to defaults.
-pub fn read(root: &DataRoot) -> Result<Option<UiPreferences>, ConfigError> {
-    config_file::read(&root.ui_preferences_path())
+pub fn read(root: &DataRoot) -> Result<Option<UiPreferences>, UiError> {
+    root.read_ui_document()
+        .map_err(|_| UiError::new("ui_preferences_read_failed"))
 }
 
 /// Reads `ui.json`, falling back to defaults when it is missing or unreadable.
 pub fn load(root: &DataRoot) -> UiPreferences {
     read(root).ok().flatten().unwrap_or_default()
-}
-
-pub fn write(root: &DataRoot, preferences: &UiPreferences) -> Result<(), ConfigError> {
-    config_file::write(&root.ui_preferences_path(), preferences)
 }
 
 #[cfg(test)]

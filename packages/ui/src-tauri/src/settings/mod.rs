@@ -2,7 +2,6 @@
 
 use crate::error::UiError;
 use crate::settings::abbreviations::AbbreviationPreset;
-use crate::settings::lifecycle::ENGINE_LIFECYCLE_LOCK;
 use crate::settings::paging_shortcut::PagingShortcut;
 use crate::settings::persistence::SettingsResources;
 use crate::ui_preferences;
@@ -142,12 +141,6 @@ pub(crate) struct SettingsState {
     paging_shortcuts: Vec<PagingShortcut>,
 }
 
-pub(crate) fn validate_runtime_config(config: &StoredRuntimeConfig) -> Result<(), UiError> {
-    config
-        .validate()
-        .map_err(|_| UiError::new("invalid_runtime_config"))
-}
-
 #[derive(Clone)]
 pub(crate) struct SettingsStateStore {
     root: DataRoot,
@@ -164,27 +157,22 @@ impl SettingsStateStore {
     pub(crate) fn apply(&self, change: SettingsChange) -> Result<SettingsState, UiError> {
         use SettingsChange::*;
         match change {
-            CandidateUi { config } => {
-                if !config.is_valid() {
-                    return Err(UiError::new("invalid_candidate_ui"));
-                }
-                self.update_ui_preferences(config)
-            }
-            Learning { enabled } => self.update_runtime(|_, engine| {
+            CandidateUi { config } => self.update_ui_preferences(config),
+            Learning { enabled } => self.update_engine_parameters(|engine| {
                 engine.learning.enabled = enabled;
                 Ok(())
             }),
             Extensions { extensions } => self.set_extensions(extensions),
             MaxCorrectionEdits {
                 max_correction_edits,
-            } => self.update_runtime(|_, engine| {
+            } => self.update_engine_parameters(|engine| {
                 if max_correction_edits > 2 {
                     return Err(UiError::new("invalid_max_correction_edits"));
                 }
                 engine.pinyin.max_correction_edits = max_correction_edits;
                 Ok(())
             }),
-            LogLevel { level } => self.update_runtime(|config, _| {
+            LogLevel { level } => self.update_runtime_config(|config| {
                 if !matches!(level.as_str(), "error" | "warn" | "info" | "debug") {
                     return Err(UiError::new("invalid_log_level"));
                 }
@@ -198,9 +186,11 @@ impl SettingsStateStore {
             ImportDictionary { path } => {
                 dictionaries::import_dictionary_from_path(self.root(), std::path::Path::new(&path))
             }
-            RemoveDictionary { id } => lifecycle::with_engine_paused(self.root(), |root| {
-                dictionaries::remove_dictionary(root, &id)
-            }),
+            RemoveDictionary { id } => {
+                lifecycle::with_engine_paused(self.root(), true, |transaction| {
+                    dictionaries::remove_dictionary(transaction, &id)
+                })
+            }
             DictionaryEnabled { id, enabled } => {
                 dictionaries::set_dictionary_enabled(self, &id, enabled)
             }
@@ -239,74 +229,78 @@ impl SettingsStateStore {
     }
 
     pub(crate) fn get(&self) -> Result<SettingsState, UiError> {
-        let _operation = ENGINE_LIFECYCLE_LOCK
-            .lock()
-            .map_err(|_| UiError::new("state_lock"))?;
-        persistence::settings_for_root(&self.root)
+        let transaction = self.root.transaction().map_err(UiError::new)?;
+        persistence::settings_for_transaction(&transaction)
     }
 
-    pub(crate) fn update_runtime(
+    pub(crate) fn update_engine_parameters(
         &self,
-        update: impl FnOnce(&mut StoredRuntimeConfig, &mut EngineParameters) -> Result<(), UiError>,
+        update: impl FnOnce(&mut EngineParameters) -> Result<(), UiError>,
     ) -> Result<SettingsState, UiError> {
-        self.update_runtime_with_resources(SettingsResources::None, update)
+        let mut transaction = self.root.transaction().map_err(UiError::new)?;
+        persistence::update_engine_parameters(&mut transaction, update)
+    }
+
+    pub(crate) fn update_runtime_config(
+        &self,
+        update: impl FnOnce(&mut StoredRuntimeConfig) -> Result<(), UiError>,
+    ) -> Result<SettingsState, UiError> {
+        let mut transaction = self.root.transaction().map_err(UiError::new)?;
+        persistence::update_runtime_config(&mut transaction, update)
     }
 
     pub(crate) fn set_extensions(
         &self,
         extensions: ExtensionConfig,
     ) -> Result<SettingsState, UiError> {
-        self.update_runtime(|config, _| {
+        self.update_runtime_config(|config| {
             config.extensions = extensions;
             Ok(())
         })
-    }
-
-    pub(crate) fn update_runtime_with_resources(
-        &self,
-        resources: SettingsResources,
-        update: impl FnOnce(&mut StoredRuntimeConfig, &mut EngineParameters) -> Result<(), UiError>,
-    ) -> Result<SettingsState, UiError> {
-        let _operation = ENGINE_LIFECYCLE_LOCK
-            .lock()
-            .map_err(|_| UiError::new("state_lock"))?;
-        persistence::update_runtime(&self.root, update, resources)
     }
 
     pub(crate) fn update_ui_preferences(
         &self,
         candidate_ui: CandidateUiConfig,
     ) -> Result<SettingsState, UiError> {
-        let _operation = ENGINE_LIFECYCLE_LOCK
-            .lock()
-            .map_err(|_| UiError::new("state_lock"))?;
-        let config = self
-            .root
+        let mut transaction = self.root.transaction().map_err(UiError::new)?;
+        transaction
+            .ensure_layout()
+            .map_err(|_| UiError::new("data_dir_unavailable"))?;
+        let config = transaction
             .read_runtime_config()
-            .map_err(|_| UiError::new("runtime_config_read_failed"))?
+            .map_err(|_| UiError::new("runtime_config_read_failed"))?;
+        let config = config.unwrap_or_default();
+        let engine = transaction
+            .read_engine_parameters()
+            .map_err(UiError::new)?
             .unwrap_or_default();
-        let (engine, _) = persistence::read_projection_inputs(&self.root)?;
         let next = persistence::settings_from_parts(
             &self.root,
             &config,
             &engine,
             candidate_ui.clone(),
             SettingsResources::None,
+            None,
         );
-        ui_preferences::write(
-            &self.root,
-            &ui_preferences::UiPreferences {
+        transaction
+            .write_ui_document(&ui_preferences::UiPreferences {
                 candidate_ui: candidate_ui.clone(),
                 ..Default::default()
-            },
-        )
-        .map_err(|_| UiError::new("ui_preferences_write_failed"))?;
+            })
+            .map_err(|error| {
+                if error.kind == yivacy_host::DataError::InvalidConfig {
+                    UiError::new("invalid_candidate_ui")
+                } else {
+                    UiError::new("ui_preferences_write_failed")
+                }
+            })?;
         self.publish_candidate_ui(candidate_ui);
         Ok(next)
     }
 
     pub(crate) fn reset_key_mappings(&self) -> Result<SettingsState, UiError> {
-        self.update_runtime(|config, _| {
+        self.update_runtime_config(|config| {
             config.key_mappings = StoredRuntimeConfig::default().key_mappings;
             Ok(())
         })
@@ -315,7 +309,7 @@ impl SettingsStateStore {
     pub(crate) fn set_toggle_shortcuts(&self, keys: Vec<String>) -> Result<SettingsState, UiError> {
         let presets = toggle_shortcut::toggle_shortcut_mappings(&keys)
             .ok_or_else(|| UiError::new("invalid_toggle_shortcut"))?;
-        self.update_runtime(|config, _| {
+        self.update_runtime_config(|config| {
             let split = toggle_shortcut::split_toggle_mappings(&config.key_mappings);
             config.key_mappings = presets
                 .into_iter()
@@ -331,7 +325,7 @@ impl SettingsStateStore {
         id: PagingShortcut,
         enabled: bool,
     ) -> Result<SettingsState, UiError> {
-        self.update_runtime(|config, _| {
+        self.update_runtime_config(|config| {
             paging_shortcut::apply(&mut config.key_mappings, id, enabled);
             Ok(())
         })
@@ -342,7 +336,7 @@ impl SettingsStateStore {
         id: AbbreviationPreset,
         enabled: bool,
     ) -> Result<SettingsState, UiError> {
-        self.update_runtime(|_, engine| {
+        self.update_engine_parameters(|engine| {
             let (mut first, mut retroflex) = abbreviations::selection(&engine.pinyin.abbreviations);
             match id {
                 AbbreviationPreset::FirstLetter => first = enabled,

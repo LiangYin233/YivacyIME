@@ -1,6 +1,6 @@
 //! One live engine, as the managed state a front end owns.
 //!
-//! [`Backend`] is the engine as a stateful value: [`Backend::open`] builds it,
+//! [`Backend`] is the engine as a stateful value: [`Backend::open_with_lease`] builds it,
 //! [`Backend::handle`] is the only mutating entry, [`Backend::status`] is the
 //! only read, and [`Backend::shutdown`] is the only teardown. There is no
 //! registry and no ambient lookup: exactly one front end owns exactly one value
@@ -25,7 +25,7 @@ use yivacy_ipc::engine::{
 };
 
 use super::host::{ConnectionId, EngineHost};
-use yivacy_host::{DataRoot, ExtensionConfig};
+use yivacy_host::{DataRoot, DataTransaction, ExtensionConfig};
 
 /// Everything a backend needs before it can answer a request.
 #[derive(Clone)]
@@ -33,6 +33,7 @@ pub struct BackendOptions {
     /// Verified pack explicitly selected for this server; replaces all other dictionaries.
     pub pack: Option<PathBuf>,
     /// User data root selected and supplied by the host.
+    #[cfg(test)]
     pub data_dir: PathBuf,
     /// Installed dictionary ids to load.
     pub dictionary_ids: Vec<String>,
@@ -49,12 +50,12 @@ pub struct BackendOptions {
     pub engine_commit: String,
 }
 
-impl BackendOptions {
-    /// Creates options with the host-selected user data directory.
-    pub fn new(data_dir: PathBuf) -> Self {
+impl Default for BackendOptions {
+    fn default() -> Self {
         Self {
             pack: None,
-            data_dir,
+            #[cfg(test)]
+            data_dir: PathBuf::new(),
             dictionary_ids: Vec::new(),
             octagram_model_id: None,
             parameters: Arc::new(yivacy_engine::EngineParameters::default()),
@@ -66,12 +67,24 @@ impl BackendOptions {
     }
 }
 
+#[cfg(test)]
+impl BackendOptions {
+    pub fn new(data_dir: PathBuf) -> Self {
+        Self {
+            data_dir,
+            ..Self::default()
+        }
+    }
+}
+
 /// Why a backend could not be opened.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BackendError {
-    /// The data directory argument could not be resolved.
+    /// The data directory argument could not be resolved in the test entrance.
+    #[cfg(test)]
     DataRoot,
     /// The data directory layout could not be created.
+    #[cfg(test)]
     DataLayout,
     /// A dictionary could not be verified and loaded; carries the stable code.
     Dictionary(u32),
@@ -79,17 +92,21 @@ pub enum BackendError {
     Octagram(u32),
     /// Algorithm settings could not be accepted by the engine.
     EngineConfiguration(u32),
+    #[cfg(test)]
     DatabaseOwner,
 }
 
 impl fmt::Display for BackendError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            #[cfg(test)]
             Self::DataRoot => write!(f, "the data directory is not usable"),
+            #[cfg(test)]
             Self::DataLayout => write!(f, "the data directory layout could not be created"),
             Self::Dictionary(code) => write!(f, "dictionary load failed ({code})"),
             Self::Octagram(code) => write!(f, "Octagram model load failed ({code})"),
             Self::EngineConfiguration(code) => write!(f, "engine configuration failed ({code})"),
+            #[cfg(test)]
             Self::DatabaseOwner => write!(
                 f,
                 "the learning database is already owned or cannot be locked"
@@ -155,16 +172,32 @@ impl Backend {
     ///
     /// The dictionary (a verified `.yvp` pack or the configured dictionary ids)
     /// and the learning store are resolved here and never change afterwards.
+    #[cfg(test)]
     pub fn open(options: BackendOptions) -> Result<Self, BackendError> {
         let root = DataRoot::from_path(&options.data_dir).map_err(|_| BackendError::DataRoot)?;
-        root.ensure_layout().map_err(|_| BackendError::DataLayout)?;
         let database_owner = yivacy_host::DatabaseOwner::acquire(&root.user_db())
             .map_err(|_| BackendError::DatabaseOwner)?
             .ok_or(BackendError::DatabaseOwner)?;
-        let dictionary = load_dictionary(&options, &root)?;
-        let octagram_model = load_octagram_model(&options, &root)?;
+        let transaction = root.transaction().map_err(|_| BackendError::DataLayout)?;
+        transaction
+            .ensure_layout()
+            .map_err(|_| BackendError::DataLayout)?;
+        Self::open_with_lease(options, database_owner, &transaction)
+    }
+
+    /// Opens with the database lease and data transaction already acquired by
+    /// the process startup path. The caller keeps the transaction alive until
+    /// all configured resources have been opened, then releases it before
+    /// serving requests.
+    pub(crate) fn open_with_lease(
+        options: BackendOptions,
+        database_owner: yivacy_host::DatabaseOwner,
+        transaction: &DataTransaction<'_>,
+    ) -> Result<Self, BackendError> {
+        let dictionary = load_dictionary(&options, transaction)?;
+        let octagram_model = load_octagram_model(&options, transaction)?;
         // The state keeps its own handle on the sink, so teardown can drain it.
-        let learning = open_learning(&root, &options.parameters);
+        let learning = open_learning(transaction, &options.parameters);
         let engine = build_engine(&options, dictionary, octagram_model, learning.as_ref())
             .map_err(|failure| BackendError::EngineConfiguration(failure.code().as_u32()))?;
         let pack_id = loaded_pack_id(&options);

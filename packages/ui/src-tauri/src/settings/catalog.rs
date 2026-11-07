@@ -22,9 +22,10 @@ pub(crate) fn import_file_name<'a>(
         .ok_or_else(|| UiError::new(error))
 }
 
-pub(crate) fn discover_imported_dictionaries(
+pub(crate) fn discover_imported_dictionaries_with_count(
     root: &DataRoot,
     enabled_ids: &[String],
+    known_entry_count: Option<(&str, usize)>,
 ) -> Vec<DictionaryItem> {
     let Ok(entries) = std::fs::read_dir(root.dictionaries_dir()) else {
         return Vec::new();
@@ -47,9 +48,12 @@ pub(crate) fn discover_imported_dictionaries(
         let Ok(pack) = root.dictionary_pack(id) else {
             continue;
         };
-        let entries = yivacy_dict::pack::load_file(&pack)
-            .ok()
-            .map(|dictionary| dictionary.candidate_count());
+        let entries = match known_entry_count {
+            Some((known_id, count)) if known_id == id => Some(count),
+            _ => yivacy_dict::pack::load_file(&pack)
+                .ok()
+                .map(|dictionary| dictionary.candidate_count()),
+        };
         let mut item = DictionaryItem {
             id: id.to_owned(),
             name: name.to_owned(),

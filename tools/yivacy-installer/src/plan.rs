@@ -56,9 +56,6 @@ impl Selection {
             steps.push(PlanStep::CheckResources);
         }
         steps.push(PlanStep::StopRuntime);
-        if self.operation == Operation::Install {
-            steps.push(PlanStep::BackupRuntime);
-        }
         steps.push(PlanStep::UnregisterTsf);
         if moving {
             steps.push(PlanStep::CopyProgramFiles);
@@ -94,8 +91,6 @@ impl Selection {
 pub enum PlanStep {
     PrepareTarget,
     CheckResources,
-    BackupRuntime,
-    RecoverRuntime,
     RequestPermission,
     CopyProgramFiles,
     StopRuntime,
@@ -115,8 +110,6 @@ impl PlanStep {
         match self {
             Self::PrepareTarget => "校验程序与数据路径",
             Self::CheckResources => "检查占用程序",
-            Self::BackupRuntime => "备份原安装状态",
-            Self::RecoverRuntime => "恢复原安装状态",
             Self::RequestPermission => "获取管理员授权（UAC）",
             Self::CopyProgramFiles => "复制程序文件",
             Self::StopRuntime => "停止正在运行的组件",

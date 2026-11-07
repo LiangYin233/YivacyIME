@@ -21,6 +21,33 @@ macro_rules! yivacy_tests {
         }
     };
     (fixtures) => {
+        pub(super) trait TestDataRootConfigIo {
+            fn write_runtime_config(&self, config: &yivacy_host::RuntimeConfig) -> Result<(), yivacy_host::ConfigError>;
+            fn write_engine_parameters(&self, parameters: &yivacy_host::EngineParameters) -> Result<(), yivacy_host::ConfigError>;
+            fn read_or_create_runtime_config(&self) -> yivacy_host::RuntimeConfig;
+        }
+
+        impl TestDataRootConfigIo for yivacy_host::DataRoot {
+            fn write_runtime_config(&self, config: &yivacy_host::RuntimeConfig) -> Result<(), yivacy_host::ConfigError> {
+                let mut transaction = self.transaction().unwrap();
+                transaction.update_runtime_config(|stored| {
+                    *stored = config.clone();
+                    Ok::<(), yivacy_host::ConfigError>(())
+                }).map(|_| ())
+            }
+
+            fn write_engine_parameters(&self, parameters: &yivacy_host::EngineParameters) -> Result<(), yivacy_host::ConfigError> {
+                let mut transaction = self.transaction().unwrap();
+                transaction.update_engine_parameters(|stored| {
+                    *stored = parameters.clone();
+                    Ok::<(), yivacy_host::ConfigError>(())
+                }).map(|_| ())
+            }
+
+            fn read_or_create_runtime_config(&self) -> yivacy_host::RuntimeConfig {
+                self.transaction().unwrap().read_or_create_runtime_config().unwrap()
+            }
+        }
         use crate::settings::SettingsStateStore;
         use crate::ui_preferences::CandidateUiConfig;
         use std::path::PathBuf;
@@ -42,7 +69,8 @@ macro_rules! yivacy_tests {
                     std::process::id(),
                     NEXT_DICTIONARY_TEST.fetch_add(1, Ordering::Relaxed)
                 ));
-                let root = DataRoot::from_path(&path).expect("temporary path should be absolute");
+                let root = DataRoot::from_path(path.join("profile"))
+                    .expect("temporary data root should be absolute");
                 root.ensure_layout()
                     .expect("temporary data root should be created");
                 Self { path, root }
@@ -79,9 +107,9 @@ macro_rules! yivacy_tests {
         }
     };
     (dictionary_management) => {
-        use crate::settings::catalog::discover_imported_dictionaries;
+        use crate::settings::catalog::discover_imported_dictionaries_with_count;
         use crate::settings::dictionaries::{
-            import_dictionary_from_path, remove_dictionary, set_dictionary_enabled,
+            import_dictionary_from_path, remove_dictionary as remove_dictionary_in_transaction, set_dictionary_enabled,
             MAX_DICTIONARY_PACK_BYTES,
         };
         use yivacy_host::RuntimeConfig as StoredRuntimeConfig;
@@ -89,7 +117,15 @@ macro_rules! yivacy_tests {
         use yivacy_host::PRESET_DICTIONARY_ID;
         use yivacy_host::RUNTIME_CONFIG_VERSION;
 
-        use crate::settings::tests::{dictionary_settings, valid_dictionary_pack, TemporaryDataRoot};
+        use crate::settings::tests::{dictionary_settings, valid_dictionary_pack, TemporaryDataRoot, TestDataRootConfigIo};
+
+        fn remove_dictionary(
+            root: &yivacy_host::DataRoot,
+            id: &str,
+        ) -> Result<crate::settings::SettingsState, crate::error::UiError> {
+            let mut transaction = root.transaction().unwrap();
+            remove_dictionary_in_transaction(&mut transaction, id)
+        }
         #[test]
         fn importing_a_dictionary_enables_it_and_persists_its_runtime_id() {
             let temporary = TemporaryDataRoot::new();
@@ -121,12 +157,29 @@ macro_rules! yivacy_tests {
                 .expect("runtime config should be readable")
                 .expect("runtime config should be persisted");
             assert_eq!(config.dictionary_ids, vec!["import-1"]);
-            let rediscovered = discover_imported_dictionaries(&temporary.root, &config.dictionary_ids);
+            let rediscovered = discover_imported_dictionaries_with_count(
+                &temporary.root,
+                &config.dictionary_ids,
+                None,
+            );
             assert_eq!(rediscovered.len(), 1);
             assert_eq!(rediscovered[0].name, updated.dictionaries.as_ref().unwrap()[0].name);
             assert_eq!(rediscovered[0].source, "sample.yvp");
             assert_eq!(rediscovered[0].entries, Some(1));
             assert_eq!(rediscovered[0].license, "待确认");
+        }
+
+        #[test]
+        fn importing_with_malformed_runtime_config_reports_a_read_error() {
+            let temporary = TemporaryDataRoot::new();
+            let source = temporary.path.join("sample.yvp");
+            std::fs::write(&source, valid_dictionary_pack()).unwrap();
+            std::fs::write(temporary.root.desired_config_path(), b"{broken").unwrap();
+
+            let error = import_dictionary_from_path(&temporary.root, &source).unwrap_err();
+
+            assert_eq!(error.code, "dictionary_config_read_failed");
+            assert!(!temporary.root.dictionaries_dir().join("import-1").exists());
         }
 
         #[test]
@@ -200,7 +253,7 @@ macro_rules! yivacy_tests {
             let settings = dictionary_settings(&temporary.root);
             let source = temporary.path.join("rollback.yvp");
             std::fs::write(&source, valid_dictionary_pack()).unwrap();
-            let config = temporary.root.read_or_create_runtime_config().unwrap();
+            let config = temporary.root.read_or_create_runtime_config();
             let locked = std::fs::OpenOptions::new()
                 .read(true)
                 .share_mode(1)
@@ -293,8 +346,11 @@ macro_rules! yivacy_tests {
             contents[4..6].copy_from_slice(&2u16.to_le_bytes());
             std::fs::write(&pack, contents).expect("unsupported-version pack should be written");
 
-            let dictionaries =
-                discover_imported_dictionaries(&temporary.root, &["import-1".to_owned()]);
+            let dictionaries = discover_imported_dictionaries_with_count(
+                &temporary.root,
+                &["import-1".to_owned()],
+                None,
+            );
             assert_eq!(dictionaries.len(), 1);
             assert_eq!(dictionaries[0].id, "import-1");
             assert_eq!(dictionaries[0].entries, None);
@@ -466,7 +522,7 @@ macro_rules! yivacy_tests {
         };
         use crate::settings::SettingsState;
 
-        use crate::settings::tests::{dictionary_settings, valid_octagram_gram, TemporaryDataRoot};
+        use crate::settings::tests::{dictionary_settings, valid_octagram_gram, TemporaryDataRoot, TestDataRootConfigIo};
 
         fn import_test_gram(
             temporary: &TemporaryDataRoot,
@@ -682,7 +738,7 @@ macro_rules! yivacy_tests {
             let settings = dictionary_settings(&temporary.root);
             let source = temporary.path.join("rollback.gram");
             std::fs::write(&source, valid_octagram_gram()).expect("source grammar should be written");
-            std::fs::create_dir(temporary.path.join("config.json"))
+            std::fs::create_dir(temporary.root.desired_config_path())
                 .expect("configuration target should block the atomic replacement");
 
             assert!(import_octagram_model_from_path(&temporary.root, &source).is_err());
@@ -743,12 +799,18 @@ macro_rules! yivacy_tests {
             temporary.root.write_engine_parameters(&engine).unwrap();
             let engine_file = serde_json::to_vec(&engine).unwrap();
             std::fs::write(temporary.root.engine_parameters_path(), &engine_file).unwrap();
-            settings.update_runtime(|config, _| { config.log_level = "info".into(); Ok(()) }).unwrap();
+            settings.update_runtime_config(|config| { config.log_level = "info".into(); Ok(()) }).unwrap();
             assert_eq!(temporary.root.read_engine_parameters().unwrap().unwrap(), engine);
             assert_eq!(std::fs::read(temporary.root.engine_parameters_path()).unwrap(), engine_file);
             let invalid = br#"{"learning":{"retry_initial_ms":0}}"#;
             std::fs::write(temporary.root.engine_parameters_path(), invalid).unwrap();
-            assert!(settings.update_runtime(|_, engine| { engine.learning.enabled = false; Ok(()) }).is_err());
+            let error = settings
+                .update_engine_parameters(|engine| {
+                    engine.learning.enabled = false;
+                    Ok(())
+                })
+                .unwrap_err();
+            assert_eq!(error.code, "engine_parameters_read_failed");
             assert_eq!(std::fs::read(temporary.root.engine_parameters_path()).unwrap(), invalid);
         }
 
@@ -792,8 +854,7 @@ macro_rules! yivacy_tests {
                 let engine = std::fs::read(temporary.root.engine_parameters_path()).ok();
                 let settings = dictionary_settings(&temporary.root);
                 std::fs::write(temporary.root.ui_preferences_path(), b"{").unwrap();
-                let error = settings.update_runtime(|config, engine| {
-                    config.log_level = "debug".into();
+                let error = settings.update_engine_parameters(|engine| {
                     engine.learning.enabled = false;
                     Ok(())
                 }).unwrap_err();
@@ -815,17 +876,20 @@ macro_rules! yivacy_tests {
             std::fs::create_dir_all(dictionary.parent().unwrap()).unwrap();
             std::fs::write(dictionary, valid_dictionary_pack()).unwrap();
 
-            let updated = settings
-                .update_runtime(|config, engine| {
+            settings
+                .update_engine_parameters(|engine| {
                     engine.learning.enabled = false;
                     engine.pinyin.max_correction_edits = 2;
                     engine.ranking.user_context_weight_percent = 37;
                     engine.ranking.boundary_penalty_units = 44;
-                    config.log_level = "debug".to_owned();
-                    config.dictionary_ids.push("import-sample".into());
                     Ok(())
                 })
                 .expect("system settings should persist");
+            let updated = settings.update_runtime_config(|config| {
+                config.log_level = "debug".to_owned();
+                config.dictionary_ids.push("import-sample".into());
+                Ok(())
+            }).expect("runtime config should persist");
 
             let current =
                 serde_json::to_value(settings.get().expect("settings should be readable"))
@@ -878,12 +942,15 @@ macro_rules! yivacy_tests {
 
             let settings = dictionary_settings(&temporary.root);
             let updated = settings
-                .update_runtime(|config, engine| {
+                .update_engine_parameters(|engine| {
                     engine.learning.enabled = false;
-                    config.log_level = "info".to_owned();
                     Ok(())
                 })
                 .expect("ordinary settings should persist");
+            settings.update_runtime_config(|config| {
+                config.log_level = "info".to_owned();
+                Ok(())
+            }).expect("runtime config should persist");
 
             let reread = temporary.root.read_runtime_config().unwrap().unwrap();
             assert_eq!(reread.key_mappings, original_mappings);
@@ -960,7 +1027,7 @@ macro_rules! yivacy_tests {
 
             // Engine settings leave the UI-owned file unchanged.
             settings
-                .update_runtime(|_, engine| {
+                .update_engine_parameters(|engine| {
                     engine.learning.enabled = false;
                     Ok(())
                 })
@@ -984,6 +1051,10 @@ macro_rules! yivacy_tests {
             let temporary = TemporaryDataRoot::new();
             let root = &temporary.root;
             assert!(ui_preferences::read(root).unwrap().is_none());
+            let write = |preferences: &UiPreferences| {
+                let mut transaction = root.transaction().unwrap();
+                transaction.write_ui_document(preferences)
+            };
 
             let prefs = |candidate_ui| UiPreferences {
                 candidate_ui,
@@ -993,15 +1064,11 @@ macro_rules! yivacy_tests {
                 theme: theme.into(),
                 ..CandidateUiConfig::default()
             };
-            assert!(ui_preferences::write(root, &prefs(theme("neon"))).is_err());
-            assert!(ui_preferences::write(
-                root,
-                &prefs(CandidateUiConfig {
+            assert!(write(&prefs(theme("neon"))).is_err());
+            assert!(write(&prefs(CandidateUiConfig {
                     exit_ms: 4000,
                     ..CandidateUiConfig::default()
-                })
-            )
-            .is_err());
+                })).is_err());
 
             let valid = prefs(CandidateUiConfig {
                 candidates_per_page: 5,
@@ -1010,7 +1077,7 @@ macro_rules! yivacy_tests {
                 exit_ms: 400,
                 highlight_ms: 90,
             });
-            ui_preferences::write(root, &valid).unwrap();
+            write(&valid).unwrap();
             assert_eq!(ui_preferences::read(root).unwrap(), Some(valid));
 
             // Unknown keys in ui.json are rejected like any other config file.
@@ -1037,7 +1104,7 @@ macro_rules! yivacy_tests {
             let saved_engine = std::fs::read(temporary.root.engine_parameters_path()).unwrap();
 
             let error = settings
-                .update_runtime(|_, engine| {
+                .update_engine_parameters(|engine| {
                     engine.learning.enabled = false;
                     Err(UiError::new("dictionary_not_found"))
                 })
@@ -1049,8 +1116,7 @@ macro_rules! yivacy_tests {
             );
 
             let error = settings
-                .update_runtime(|config, engine| {
-                    engine.learning.enabled = false;
+                .update_runtime_config(|config| {
                     config.log_level = "verbose".to_owned();
                     Ok(())
                 })
@@ -1109,8 +1175,7 @@ macro_rules! yivacy_tests {
             let before = serde_json::to_value(settings.get().unwrap()).unwrap();
             let held = std::fs::OpenOptions::new().read(true).share_mode(1)
                 .open(temporary.root.desired_config_path()).unwrap();
-            let error = settings.update_runtime(|config, engine| {
-                engine.learning.enabled = false;
+            let error = settings.update_runtime_config(|config| {
                 config.log_level = "debug".into();
                 Ok(())
             }).unwrap_err();
@@ -1119,7 +1184,7 @@ macro_rules! yivacy_tests {
             assert_eq!(std::fs::read(temporary.root.desired_config_path()).unwrap(), config_bytes);
             assert_eq!(serde_json::to_value(settings.get().unwrap()).unwrap(), before);
             drop(held);
-            settings.update_runtime(|_, engine| {
+            settings.update_engine_parameters(|engine| {
                 engine.learning.enabled = false;
                 Ok(())
             }).unwrap();
@@ -1136,8 +1201,8 @@ macro_rules! yivacy_tests {
                 .expect("config path should be blocked");
 
             let error = settings
-                .update_runtime(|_, engine| {
-                    engine.learning.enabled = false;
+                .update_runtime_config(|config| {
+                    config.log_level = "debug".into();
                     Ok(())
                 })
                 .expect_err("blocked config path should fail");
@@ -1145,6 +1210,27 @@ macro_rules! yivacy_tests {
             assert!(settings.get().is_err());
             assert_eq!(std::fs::read(temporary.root.engine_parameters_path()).ok(), before);
             assert!(temporary.root.desired_config_path().is_dir());
+        }
+
+        #[test]
+        fn malformed_runtime_config_update_reports_a_read_error() {
+            let temporary = TemporaryDataRoot::new();
+            let settings = dictionary_settings(&temporary.root);
+            let malformed = b"{broken";
+            std::fs::write(temporary.root.desired_config_path(), malformed).unwrap();
+
+            let error = settings
+                .update_runtime_config(|config| {
+                    config.log_level = "info".into();
+                    Ok(())
+                })
+                .expect_err("malformed runtime config should be rejected before update");
+
+            assert_eq!(error.code, "runtime_config_read_failed");
+            assert_eq!(
+                std::fs::read(temporary.root.desired_config_path()).unwrap(),
+                malformed
+            );
         }
     };
     (input_preferences) => {
@@ -1168,7 +1254,7 @@ macro_rules! yivacy_tests {
             let enabled = temporary.root.read_runtime_config().unwrap().unwrap();
             assert_eq!(enabled.key_mappings.len(), original.key_mappings.len());
             assert!(enabled.key_mappings.contains(&custom));
-            assert_eq!(temporary.root.read_engine_parameters().unwrap().unwrap(), yivacy_host::EngineParameters::default());
+            assert!(temporary.root.read_engine_parameters().unwrap().is_none());
 
             settings.set_paging_shortcut(MinusEquals, false).unwrap();
             let restored = temporary.root.read_runtime_config().unwrap().unwrap();
@@ -1210,7 +1296,7 @@ macro_rules! yivacy_tests {
             engine.decoder.beam_width = 19;
             temporary.root.write_engine_parameters(&engine).unwrap();
             let settings = dictionary_settings(&temporary.root);
-            let updated = settings.update_runtime(|_, engine| {
+            let updated = settings.update_engine_parameters(|engine| {
                 super::abbreviations::apply(&mut engine.pinyin.abbreviations, false, false);
                 Ok(())
             }).unwrap();
@@ -1219,12 +1305,12 @@ macro_rules! yivacy_tests {
             let disabled = temporary.root.read_engine_parameters().unwrap().unwrap();
             assert_eq!(disabled.pinyin.abbreviations, vec![InitialPrefixes { prefixes: vec!["z".into(), "n".into()] }]);
             assert_eq!(disabled.decoder.beam_width, 19);
-            settings.update_runtime(|_, engine| {
+            settings.update_engine_parameters(|engine| {
                 super::abbreviations::apply(&mut engine.pinyin.abbreviations, true, true);
                 Ok(())
             }).unwrap();
-            let config = temporary.root.read_runtime_config().unwrap().unwrap();
-            let reloaded = super::persistence::settings_from_runtime_config(&temporary.root, &config, super::persistence::SettingsResources::None).unwrap();
+            let transaction = temporary.root.transaction().unwrap();
+            let reloaded = super::persistence::settings_for_transaction(&transaction).unwrap();
             assert!(reloaded.first_letter_abbreviation);
             assert!(reloaded.retroflex_abbreviation);
             let enabled = temporary.root.read_engine_parameters().unwrap().unwrap();
@@ -1238,7 +1324,7 @@ macro_rules! yivacy_tests {
             let mut engine = yivacy_host::EngineParameters::default();
             engine.pinyin.abbreviations = vec![yivacy_host::AbbreviationConfig::InitialPrefixes { prefixes: vec!["zh".into()] }];
             temporary.root.write_engine_parameters(&engine).unwrap();
-            dictionary_settings(&temporary.root).update_runtime(|config, _| {
+            dictionary_settings(&temporary.root).update_runtime_config(|config| {
                 config.log_level = "info".into();
                 Ok(())
             }).unwrap();
@@ -1551,7 +1637,8 @@ macro_rules! yivacy_tests {
     };
     (config_recovery) => {
         use super::*;
-        yivacy_tests!(fixtures);
+        use crate::settings::tests::{dictionary_settings, TemporaryDataRoot};
+        use crate::ui_preferences::CandidateUiConfig;
 
         #[test]
         fn repair_backs_up_only_selected_config_and_preserves_user_data() {
@@ -1560,29 +1647,87 @@ macro_rules! yivacy_tests {
             std::fs::write(temporary.root.ui_preferences_path(), b"{broken ui").unwrap();
             std::fs::write(temporary.root.user_db(), b"user data").unwrap();
             let store = dictionary_settings(&temporary.root);
-            assert_eq!(issues(&temporary.root).len(), 2);
+            assert_eq!(issues(&temporary.root).unwrap().len(), 2);
             let result = restore(&store, ConfigFile::Engine).unwrap();
             assert_eq!(std::fs::read(result.backup_path.unwrap()).unwrap(), b"{broken");
             assert!(temporary.root.read_engine_parameters().unwrap().is_some());
             assert_eq!(std::fs::read(temporary.root.ui_preferences_path()).unwrap(), b"{broken ui");
             assert_eq!(std::fs::read(temporary.root.user_db()).unwrap(), b"user data");
-            assert_eq!(issues(&temporary.root).len(), 1);
+            assert_eq!(issues(&temporary.root).unwrap().len(), 1);
             restore(&store, ConfigFile::Ui).unwrap();
-            assert!(issues(&temporary.root).is_empty());
+            assert!(issues(&temporary.root).unwrap().is_empty());
             assert_eq!(store.candidate_ui(), CandidateUiConfig::default());
         }
 
         #[test]
-        fn candidate_cache_does_not_take_lifecycle_lock_or_publish_a_failed_write() {
+        fn ordinary_settings_update_does_not_take_lifecycle_lock_and_failed_ui_write_does_not_publish_memory() {
             let temporary = TemporaryDataRoot::new();
             let store = dictionary_settings(&temporary.root);
             let lock = crate::settings::lifecycle::ENGINE_LIFECYCLE_LOCK.lock().unwrap();
             assert_eq!(store.candidate_ui(), CandidateUiConfig::default());
+            let worker_store = store.clone();
+            let (sender, receiver) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let result = worker_store.update_runtime_config(|config| {
+                    config.log_level = "info".into();
+                    Ok(())
+                });
+                sender.send(result).unwrap();
+            });
+            receiver
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("ordinary settings updates should not wait for lifecycle lock")
+                .expect("the Root transaction should persist the update");
             drop(lock);
             std::fs::create_dir(temporary.root.ui_preferences_path()).unwrap();
             let changed = CandidateUiConfig { exit_ms: 543, ..Default::default() };
             assert!(store.update_ui_preferences(changed).is_err());
             assert_eq!(store.candidate_ui(), CandidateUiConfig::default());
+        }
+    };
+    (recovery_command) => {
+        use crate::settings::tests::{dictionary_settings, TemporaryDataRoot};
+        use crate::settings::recovery::ConfigFile;
+
+        #[test]
+        fn engine_recovery_restarts_even_when_ui_config_still_needs_recovery() {
+            let temporary = TemporaryDataRoot::new();
+            std::fs::write(temporary.root.engine_parameters_path(), b"{broken engine").unwrap();
+            std::fs::write(temporary.root.ui_preferences_path(), b"{broken ui").unwrap();
+            let store = dictionary_settings(&temporary.root);
+            assert_eq!(crate::settings::recovery::issues(&temporary.root).unwrap().len(), 2);
+            let mut restart_calls = 0;
+            let mut ui_notifications = 0;
+
+            let engine_result = super::restore_config_with_actions(
+                &store,
+                ConfigFile::Engine,
+                |_| ui_notifications += 1,
+                || {
+                    restart_calls += 1;
+                    true
+                },
+            )
+            .unwrap();
+            assert!(engine_result.engine_applied);
+            assert_eq!(restart_calls, 1);
+            assert_eq!(ui_notifications, 0);
+            assert_eq!(crate::settings::recovery::issues(&temporary.root).unwrap().len(), 1);
+
+            let ui_result = super::restore_config_with_actions(
+                &store,
+                ConfigFile::Ui,
+                |_| ui_notifications += 1,
+                || {
+                    restart_calls += 1;
+                    true
+                },
+            )
+            .unwrap();
+            assert!(!ui_result.engine_applied);
+            assert_eq!(restart_calls, 1);
+            assert_eq!(ui_notifications, 1);
+            assert!(crate::settings::recovery::issues(&temporary.root).unwrap().is_empty());
         }
     };
 

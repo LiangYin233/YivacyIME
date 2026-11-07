@@ -144,10 +144,15 @@ fn open_offline_store(database: &Path) -> Result<LearningStore, yivacy_types::Yi
             .ok_or_else(|| YivacyError::new(ErrorCode::InvalidInput))?,
     )
     .map_err(|_| YivacyError::new(ErrorCode::InvalidInput))?;
-    let parameters = root
-        .read_engine_parameters()
-        .map_err(|_| YivacyError::new(ErrorCode::Parse))?
-        .unwrap_or_default();
+    let parameters = {
+        let transaction = root
+            .transaction()
+            .map_err(|_| YivacyError::new(ErrorCode::Io))?;
+        transaction
+            .read_engine_parameters()
+            .map_err(|_| YivacyError::new(ErrorCode::Parse))?
+            .unwrap_or_default()
+    };
     LearningStore::open_with_parameters(database, parameters.learning)
 }
 

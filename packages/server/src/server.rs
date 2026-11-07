@@ -18,7 +18,7 @@ use yivacy_ipc::engine::ENGINE_PIPE_NAME;
 pub(crate) mod engine_host;
 
 use engine_host::ConnectionId;
-pub use engine_host::{Backend, BackendError, BackendOptions};
+pub use engine_host::{Backend, BackendOptions};
 use yivacy_ipc::engine::{
     decode_engine_request, encode_engine_response, error_code, CandidatePageResponse,
     CandidateUpdateKind, EngineRequest, EngineResponse, KeyDecisionResponse, KeyDisposition,

@@ -1,39 +1,14 @@
-//! Reads and edits the canonical configuration files, then projects settings for the UI.
-use crate::error::UiError;
-use crate::settings::catalog::{discover_imported_dictionaries, discover_octagram_models};
-use crate::settings::{abbreviations, paging_shortcut, toggle_shortcut, SettingsState};
-use crate::ui_preferences;
-use crate::ui_preferences::CandidateUiConfig;
-use std::path::Path;
-use yivacy_host::{DataRoot, EngineParameters, RuntimeConfig as StoredRuntimeConfig};
+//! Reads and edits canonical configuration files under the data-root transaction.
 
-pub(crate) fn remove_resource_directory(
-    root: &DataRoot,
-    directory: &Path,
-    resources: SettingsResources,
-    error_prefix: &str,
-    update: impl FnOnce(&mut StoredRuntimeConfig) -> Result<(), UiError>,
-) -> Result<SettingsState, UiError> {
-    let mut config = root
-        .read_or_create_runtime_config()
-        .map_err(|_| UiError::new(format!("{error_prefix}_config_read_failed")))?;
-    let original = config.clone();
-    update(&mut config)?;
-    let write = |config: &StoredRuntimeConfig| {
-        root.write_runtime_config(config)
-            .map_err(|_| UiError::new(format!("{error_prefix}_config_write_failed")))
-    };
-    if config != original {
-        write(&config)?;
-    }
-    if std::fs::remove_dir_all(directory).is_err() {
-        if config != original {
-            let _ = write(&original);
-        }
-        return Err(UiError::new(format!("{error_prefix}_remove_failed")));
-    }
-    settings_from_runtime_config(root, &config, resources)
-}
+use crate::error::UiError;
+use crate::settings::catalog::{
+    discover_imported_dictionaries_with_count, discover_octagram_models,
+};
+use crate::settings::{abbreviations, paging_shortcut, toggle_shortcut, SettingsState};
+use crate::ui_preferences::{CandidateUiConfig, UiPreferences};
+use yivacy_host::{
+    DataRoot, DataTransaction, EngineParameters, RuntimeConfig as StoredRuntimeConfig,
+};
 
 #[derive(Clone, Copy)]
 pub(crate) enum SettingsResources {
@@ -43,47 +18,45 @@ pub(crate) enum SettingsResources {
     All,
 }
 
-pub(crate) fn settings_for_root(root: &DataRoot) -> Result<SettingsState, UiError> {
+pub(crate) fn settings_for_transaction(
+    transaction: &DataTransaction<'_>,
+) -> Result<SettingsState, UiError> {
+    let root: &DataRoot = transaction;
     root.ensure_layout()
         .map_err(|_| UiError::new("data_dir_unavailable"))?;
-    let config = root
+    let config = transaction
         .read_runtime_config()
         .map_err(|_| UiError::new("runtime_config_read_failed"))?
         .unwrap_or_default();
-    settings_from_runtime_config(root, &config, SettingsResources::All)
-}
-
-pub(crate) fn settings_from_runtime_config(
-    root: &DataRoot,
-    config: &StoredRuntimeConfig,
-    resources: SettingsResources,
-) -> Result<SettingsState, UiError> {
-    let (engine, candidate_ui) = read_projection_inputs(root)?;
+    let (engine, candidate_ui) = read_projection_inputs(transaction)?;
     Ok(settings_from_parts(
         root,
-        config,
+        &config,
         &engine,
         candidate_ui,
-        resources,
+        SettingsResources::All,
+        None,
     ))
 }
 
 pub(crate) fn read_projection_inputs(
-    root: &DataRoot,
+    transaction: &DataTransaction<'_>,
 ) -> Result<(EngineParameters, CandidateUiConfig), UiError> {
-    let engine = root
+    let engine = transaction
         .read_engine_parameters()
         .map_err(UiError::new)?
         .unwrap_or_default();
-    let candidate_ui = read_candidate_ui(root)?;
+    let candidate_ui = read_candidate_ui(transaction)?;
     Ok((engine, candidate_ui))
 }
 
-fn read_candidate_ui(root: &DataRoot) -> Result<CandidateUiConfig, UiError> {
-    Ok(ui_preferences::read(root)
-        .map_err(|_| UiError::new("ui_preferences_read_failed"))?
-        .unwrap_or_default()
-        .candidate_ui)
+pub(crate) fn read_candidate_ui(
+    transaction: &DataTransaction<'_>,
+) -> Result<CandidateUiConfig, UiError> {
+    transaction
+        .read_ui_document::<UiPreferences>()
+        .map_err(|_| UiError::new("ui_preferences_read_failed"))
+        .map(|preferences| preferences.unwrap_or_default().candidate_ui)
 }
 
 pub(crate) fn settings_from_parts(
@@ -92,6 +65,7 @@ pub(crate) fn settings_from_parts(
     engine: &EngineParameters,
     candidate_ui: CandidateUiConfig,
     resources: SettingsResources,
+    imported_dictionary_count: Option<(&str, usize)>,
 ) -> SettingsState {
     let selection = toggle_shortcut::detect_toggle_shortcuts(&config.key_mappings);
     let (first_letter_abbreviation, retroflex_abbreviation) =
@@ -116,7 +90,11 @@ pub(crate) fn settings_from_parts(
         resources,
         SettingsResources::Dictionaries | SettingsResources::All
     ) {
-        settings.dictionaries = Some(discover_imported_dictionaries(root, &config.dictionary_ids));
+        settings.dictionaries = Some(discover_imported_dictionaries_with_count(
+            root,
+            &config.dictionary_ids,
+            imported_dictionary_count,
+        ));
     }
     if matches!(
         resources,
@@ -130,32 +108,74 @@ pub(crate) fn settings_from_parts(
     settings
 }
 
-pub(crate) fn default_data_root() -> DataRoot {
-    DataRoot::from_path(yivacy_host::default_data_dir())
-        .expect("the host data directory should be absolute")
+pub(crate) fn update_runtime_config(
+    transaction: &mut DataTransaction<'_>,
+    update: impl FnOnce(&mut StoredRuntimeConfig) -> Result<(), UiError>,
+) -> Result<SettingsState, UiError> {
+    transaction
+        .ensure_layout()
+        .map_err(|_| UiError::new("data_dir_unavailable"))?;
+    let (engine, candidate_ui) = read_projection_inputs(transaction)?;
+    let config = transaction
+        .update_runtime_config(|config| update(config).map_err(UpdateError::Change))
+        .map_err(|error| match error {
+            UpdateError::Change(error) => error,
+            UpdateError::Config(error) => {
+                crate::error::config_access_error(error, "runtime_config")
+            }
+        })?;
+    Ok(settings_from_parts(
+        transaction,
+        &config,
+        &engine,
+        candidate_ui,
+        SettingsResources::None,
+        None,
+    ))
 }
 
-pub(crate) fn update_runtime(
-    root: &DataRoot,
-    update: impl FnOnce(&mut StoredRuntimeConfig, &mut EngineParameters) -> Result<(), UiError>,
-    resources: SettingsResources,
+pub(crate) fn update_engine_parameters(
+    transaction: &mut DataTransaction<'_>,
+    update: impl FnOnce(&mut EngineParameters) -> Result<(), UiError>,
 ) -> Result<SettingsState, UiError> {
-    root.ensure_layout()
+    transaction
+        .ensure_layout()
         .map_err(|_| UiError::new("data_dir_unavailable"))?;
-    let mut config = root
+    let config = transaction
         .read_runtime_config()
         .map_err(|_| UiError::new("runtime_config_read_failed"))?
         .unwrap_or_default();
-    let (mut engine, candidate_ui) = read_projection_inputs(root)?;
-    update(&mut config, &mut engine)?;
-    let next = settings_from_parts(root, &config, &engine, candidate_ui, resources);
-    root.write_runtime_settings(&config, &engine)
-        .map_err(|error| {
-            if error.path == root.desired_config_path() {
-                UiError::new("runtime_config_write_failed")
-            } else {
-                UiError::new(error)
+    let candidate_ui = read_candidate_ui(transaction)?;
+    let engine = transaction
+        .update_engine_parameters(|engine| update(engine).map_err(UpdateError::Change))
+        .map_err(|error| match error {
+            UpdateError::Change(error) => error,
+            UpdateError::Config(error) => {
+                crate::error::config_access_error(error, "engine_parameters")
             }
         })?;
-    Ok(next)
+    Ok(settings_from_parts(
+        transaction,
+        &config,
+        &engine,
+        candidate_ui,
+        SettingsResources::None,
+        None,
+    ))
+}
+
+enum UpdateError {
+    Change(UiError),
+    Config(yivacy_host::ConfigError),
+}
+
+impl From<yivacy_host::ConfigError> for UpdateError {
+    fn from(error: yivacy_host::ConfigError) -> Self {
+        Self::Config(error)
+    }
+}
+
+pub(crate) fn default_data_root() -> DataRoot {
+    DataRoot::from_path(yivacy_host::default_data_dir())
+        .expect("the host data directory should be absolute")
 }

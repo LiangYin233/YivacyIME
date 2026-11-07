@@ -153,10 +153,10 @@ pub(crate) fn with_engine_paused<T>(
         stop_engine_for_lifecycle()?;
     }
 
-    let result = (|| {
+    let result = {
         let mut transaction = root.transaction();
         operation(&mut transaction)
-    })();
+    };
     let restart_result = if was_running && (restart_after || result.is_err()) {
         engine_server_path()
             .and_then(|server_path| start_engine_for_lifecycle(&server_path, root).map(|_| ()))

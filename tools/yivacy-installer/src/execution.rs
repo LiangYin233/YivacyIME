@@ -134,7 +134,6 @@ fn execute_inner<S: Session>(
             || session.unregister(),
         )?;
         if selection.data_policy == DataPolicy::Clear {
-            let _owner = data_owner(&data)?;
             let mut transaction = data.transaction();
             perform(progress, PlanStep::ClearData, "清空应用数据", || {
                 payload::clear_data(&mut transaction, &runtime_roots)
@@ -172,7 +171,6 @@ fn execute_inner<S: Session>(
         "重新检查待切换文件",
         || session.check_resources(&affected(&program_dir, moving), &runtime_roots),
     )?;
-    let owner = data_owner(&data)?;
     let mut transaction = data.transaction();
     perform(
         progress,
@@ -212,7 +210,6 @@ fn execute_inner<S: Session>(
         },
     )?;
     drop(transaction);
-    drop(owner);
     let dll = program_dir.join("yivacy_tsf.dll");
     perform(progress, PlanStep::RegisterTsf, "注册输入法", || {
         session.register(&dll)
@@ -252,11 +249,6 @@ fn execute_inner<S: Session>(
     } else {
         Ok(ExecutionOutcome::Completed(report))
     }
-}
-
-fn data_owner(data: &DataRoot) -> io::Result<yivacy_host::DatabaseOwner> {
-    yivacy_host::DatabaseOwner::acquire(&data.user_db())?
-        .ok_or_else(|| io::Error::other("用户数据库仍被另一个进程占用"))
 }
 
 /// Runs in the target installer after the source installer exits. Retrying only

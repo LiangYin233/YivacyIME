@@ -3,7 +3,7 @@
 //! Usage:
 //!
 //! ```text
-//! yivacy-server [--pipe <name>] [--pack <path.yvp>] [--data-dir <path>] [--dictionary-id <id>]... [--log <path>]
+//! yivacy-server [--pack <path.yvp>] [--data-dir <path>] [--dictionary-id <id>]... [--log <path>]
 //! yivacy-server --validate-octagram <path.gram> [path.gram...]
 //! ```
 //!
@@ -23,7 +23,6 @@ use std::sync::Arc;
 
 #[cfg(windows)]
 use yivacy_host::DataRoot;
-use yivacy_ipc::engine::ENGINE_PIPE_NAME;
 #[cfg(windows)]
 use yivacy_winpipe::ProcessMutex;
 
@@ -39,7 +38,6 @@ const EXIT_OCTAGRAM: u8 = 6;
 const SERVER_MUTEX_NAME: &str = "Local\\YivacyIME-EngineServer-v4";
 
 struct Options {
-    pipe_name: String,
     pack: Option<PathBuf>,
     log: Option<PathBuf>,
     data_dir: Option<PathBuf>,
@@ -133,7 +131,6 @@ fn validate_octagram_arguments(paths: &[String]) -> ExitCode {
 
 fn parse(args: Vec<String>) -> Result<Options, String> {
     let mut options = Options {
-        pipe_name: ENGINE_PIPE_NAME.to_owned(),
         pack: None,
         log: None,
         data_dir: None,
@@ -147,10 +144,6 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
                 .ok_or_else(|| format!("{} needs a value", args[index]))
         };
         match args[index].as_str() {
-            "--pipe" => {
-                options.pipe_name = value(index)?;
-                index += 2;
-            }
             "--pack" => {
                 options.pack = Some(PathBuf::from(value(index)?));
                 index += 2;
@@ -169,7 +162,7 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
             }
             "--help" | "-h" => {
                 return Err(
-                    "usage: yivacy-server [--pipe <name>] [--pack <path.yvp>] [--data-dir <path>] [--dictionary-id <id>]... [--log <path>]"
+                    "usage: yivacy-server [--pack <path.yvp>] [--data-dir <path>] [--dictionary-id <id>]... [--log <path>]"
                         .to_owned(),
                 );
             }
@@ -181,16 +174,7 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
 
 #[cfg(windows)]
 fn run(options: Options) -> ExitCode {
-    // Custom endpoints used by diagnostics/tests own a separate instance.
-    let mutex_name = if options.pipe_name == ENGINE_PIPE_NAME {
-        SERVER_MUTEX_NAME.to_owned()
-    } else {
-        use std::hash::{Hash, Hasher};
-        let mut hash = std::collections::hash_map::DefaultHasher::new();
-        options.pipe_name.hash(&mut hash);
-        format!("{SERVER_MUTEX_NAME}-{:016x}", hash.finish())
-    };
-    let _server_mutex = match ProcessMutex::acquire(&mutex_name) {
+    let _server_mutex = match ProcessMutex::acquire(SERVER_MUTEX_NAME) {
         Ok(Some(mutex)) => mutex,
         Ok(None) => {
             eprintln!(
@@ -214,7 +198,6 @@ fn run(options: Options) -> ExitCode {
     use server::{Backend, BackendOptions};
 
     let mut server_options = server::ServerOptions {
-        pipe_name: options.pipe_name,
         log_path: options.log,
         log_level: "warn".to_owned(),
         parameters: yivacy_host::EngineParameters::default().server,
@@ -225,18 +208,6 @@ fn run(options: Options) -> ExitCode {
     let root = match DataRoot::from_path(&data_dir) {
         Ok(root) => root,
         Err(error) => return runtime_settings_error(error),
-    };
-    let database_owner = match yivacy_host::DatabaseOwner::acquire(&root.user_db()) {
-        Ok(Some(owner)) => owner,
-        Ok(None) | Err(_) => {
-            eprintln!(
-                "{}",
-                log_timestamp::timestamped(
-                    "yivacy-server: the learning database is already owned or cannot be locked"
-                )
-            );
-            return ExitCode::from(EXIT_PACK);
-        }
     };
     let mut transaction = root.transaction();
     if let Err(error) = transaction.ensure_layout() {
@@ -273,7 +244,7 @@ fn run(options: Options) -> ExitCode {
     };
     server_options.parameters = parameters.server.clone();
     backend_options.parameters = parameters.into();
-    let backend = match Backend::open_with_lease(backend_options, database_owner, &transaction) {
+    let backend = match Backend::open_with_transaction(backend_options, &transaction) {
         Ok(backend) => backend,
         Err(failure) => {
             eprintln!(

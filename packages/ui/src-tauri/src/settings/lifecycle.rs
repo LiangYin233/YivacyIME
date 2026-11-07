@@ -163,9 +163,6 @@ pub(crate) fn with_engine_paused<T>(
     }
 
     let result = (|| {
-        let _database_owner = yivacy_host::DatabaseOwner::acquire(&root.user_db())
-            .map_err(|_| UiError::new("database_owner_unavailable"))?
-            .ok_or_else(|| UiError::new("database_owned"))?;
         let mut transaction = root.transaction();
         operation(&mut transaction)
     })();

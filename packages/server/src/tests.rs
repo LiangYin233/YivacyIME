@@ -356,10 +356,9 @@ mod connection_read_tests {
         drop(learning);
         assert!(matches!(send(EngineRequest::Shutdown).recv_timeout(Duration::from_secs(3)).unwrap(), EngineResponse::Shutdown));
         assert!(host.join().unwrap());
-        let owner = yivacy_host::DatabaseOwner::acquire(&database).unwrap().unwrap();
         let reopened = yivacy_engine::LearningStore::open(&database).unwrap();
         assert!(reopened.export_json().unwrap() == bytes, "restart must preserve the complete exported state");
-        drop(reopened); drop(owner);
+        drop(reopened);
         std::fs::remove_dir_all(root).unwrap();
     }
 

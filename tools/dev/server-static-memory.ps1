@@ -39,13 +39,12 @@ for ($runIndex = 1; $runIndex -le $RunCount; $runIndex++) {
     $dataDirectory = Join-Path $runDirectory "data"
     New-Item -ItemType Directory -Path $dataDirectory -Force | Out-Null
     Initialize-MeasurementData -ServerPath $resolvedServerPath -DataDirectory $dataDirectory
-    $pipeLeaf = "YivacyIme.ServerStaticMemory.$Label.$runIndex.$([Guid]::NewGuid().ToString('N'))"
-    $pipeFullName = "\\.\pipe\$pipeLeaf"
+    $pipeLeaf = "YivacyIme.Engine"
     $clientId = "server-static-memory-$Label-$runIndex"
     $logPath = Join-Path $runDirectory "server.log"
     $stdoutPath = Join-Path $runDirectory "server.stdout.log"
     $stderrPath = Join-Path $runDirectory "server.stderr.log"
-    $serverArguments = @("--pipe", $pipeFullName, "--data-dir", $dataDirectory, "--log", $logPath)
+    $serverArguments = @("--data-dir", $dataDirectory, "--log", $logPath)
     $process = Start-MeasurementServer -ServerPath $resolvedServerPath -Arguments $serverArguments -StdoutPath $stdoutPath -StderrPath $stderrPath
 
     try {

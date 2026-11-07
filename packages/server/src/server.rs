@@ -46,8 +46,6 @@ impl HostReply {
 
 #[derive(Clone, Debug, Default)]
 pub struct ServerOptions {
-    /// Named Pipe name. Empty uses [`ENGINE_PIPE_NAME`].
-    pub pipe_name: String,
     pub log_path: Option<PathBuf>,
     pub log_level: String,
     pub parameters: yivacy_host::ServerParameters,
@@ -161,14 +159,9 @@ enum HostMessage {
 
 pub fn serve(backend: Backend, options: ServerOptions) -> Result<(), ServerError> {
     let logger = Logger::new(options.log_path, &options.log_level);
-    let pipe_name = if options.pipe_name.is_empty() {
-        ENGINE_PIPE_NAME.to_owned()
-    } else {
-        options.pipe_name
-    };
     logger.log(
         LogSeverity::Info,
-        &format!("listening on engine pipe {pipe_name}"),
+        &format!("listening on engine pipe {ENGINE_PIPE_NAME}"),
     );
 
     let (host_tx, host_rx) = mpsc::channel::<HostMessage>();
@@ -193,9 +186,7 @@ pub fn serve(backend: Backend, options: ServerOptions) -> Result<(), ServerError
     let accept_logger = logger;
     thread::Builder::new()
         .name("yivacy-server-pipe".to_owned())
-        .spawn(move || {
-            accept_connections(options.parameters, &pipe_name, accept_tx, accept_logger)
-        })?;
+        .spawn(move || accept_connections(options.parameters, accept_tx, accept_logger))?;
 
     match done_rx.recv() {
         Ok(true) => Ok(()),
@@ -205,14 +196,13 @@ pub fn serve(backend: Backend, options: ServerOptions) -> Result<(), ServerError
 
 fn accept_connections(
     parameters: yivacy_host::ServerParameters,
-    pipe_name: &str,
     tx: Sender<HostMessage>,
     logger: Logger,
 ) {
     let mut first_instance = true;
     let mut next_connection: ConnectionId = 1;
     loop {
-        let stream = match PipeStream::server(pipe_name, first_instance) {
+        let stream = match PipeStream::server(ENGINE_PIPE_NAME, first_instance) {
             Ok(stream) => stream,
             Err(error) => {
                 logger.log(

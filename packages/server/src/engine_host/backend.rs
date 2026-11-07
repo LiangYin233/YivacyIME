@@ -1,6 +1,6 @@
 //! One live engine, as the managed state a front end owns.
 //!
-//! [`Backend`] is the engine as a stateful value: [`Backend::open_with_lease`] builds it,
+//! [`Backend`] is the engine as a stateful value: [`Backend::open_with_transaction`] builds it,
 //! [`Backend::handle`] is the only mutating entry, [`Backend::status`] is the
 //! only read, and [`Backend::shutdown`] is the only teardown. There is no
 //! registry and no ambient lookup: exactly one front end owns exactly one value
@@ -92,8 +92,6 @@ pub enum BackendError {
     Octagram(u32),
     /// Algorithm settings could not be accepted by the engine.
     EngineConfiguration(u32),
-    #[cfg(test)]
-    DatabaseOwner,
 }
 
 impl fmt::Display for BackendError {
@@ -106,11 +104,6 @@ impl fmt::Display for BackendError {
             Self::Dictionary(code) => write!(f, "dictionary load failed ({code})"),
             Self::Octagram(code) => write!(f, "Octagram model load failed ({code})"),
             Self::EngineConfiguration(code) => write!(f, "engine configuration failed ({code})"),
-            #[cfg(test)]
-            Self::DatabaseOwner => write!(
-                f,
-                "the learning database is already owned or cannot be locked"
-            ),
         }
     }
 }
@@ -125,7 +118,7 @@ pub struct Backend {
     host: EngineHost,
     learning: Option<Arc<LearningStore>>,
     learning_enabled: bool,
-    database_owner: yivacy_host::DatabaseOwner,
+    database: PathBuf,
 }
 
 impl Backend {
@@ -175,23 +168,18 @@ impl Backend {
     #[cfg(test)]
     pub fn open(options: BackendOptions) -> Result<Self, BackendError> {
         let root = DataRoot::from_path(&options.data_dir).map_err(|_| BackendError::DataRoot)?;
-        let database_owner = yivacy_host::DatabaseOwner::acquire(&root.user_db())
-            .map_err(|_| BackendError::DatabaseOwner)?
-            .ok_or(BackendError::DatabaseOwner)?;
         let transaction = root.transaction();
         transaction
             .ensure_layout()
             .map_err(|_| BackendError::DataLayout)?;
-        Self::open_with_lease(options, database_owner, &transaction)
+        Self::open_with_transaction(options, &transaction)
     }
 
-    /// Opens with the database lease and data transaction already acquired by
-    /// the process startup path. The caller keeps the transaction alive until
-    /// all configured resources have been opened, then releases it before
-    /// serving requests.
-    pub(crate) fn open_with_lease(
+    /// Opens with the data transaction the process startup path still holds.
+    /// The caller keeps it alive until all configured resources are open, then
+    /// releases it before serving requests.
+    pub(crate) fn open_with_transaction(
         options: BackendOptions,
-        database_owner: yivacy_host::DatabaseOwner,
         transaction: &DataTransaction<'_>,
     ) -> Result<Self, BackendError> {
         let dictionary = load_dictionary(&options, transaction)?;
@@ -207,7 +195,7 @@ impl Backend {
             host,
             learning,
             learning_enabled: options.parameters.learning.enabled,
-            database_owner,
+            database: transaction.user_db(),
         })
     }
 
@@ -350,12 +338,13 @@ impl Backend {
         if !self.host.has_client(connection) {
             return Err(failure(error_code::HELLO_REQUIRED));
         }
+        let requested =
+            yivacy_host::database_identity(std::path::Path::new(&request.database_path)).ok();
+        let expected = yivacy_host::database_identity(&self.database).ok();
         if !std::path::Path::new(&request.database_path).is_absolute()
             || !std::path::Path::new(&request.input_path).is_absolute()
-            || yivacy_host::database_identity(std::path::Path::new(&request.database_path))
-                .ok()
-                .as_deref()
-                != Some(self.database_owner.identity())
+            || requested.is_none()
+            || requested != expected
         {
             return Err(failure(error_code::INVALID_INPUT));
         }

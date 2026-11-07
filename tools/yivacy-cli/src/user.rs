@@ -3,13 +3,10 @@ use yivacy_types::ErrorCode;
 use yivacy_user::LearningStore;
 
 pub(super) fn export_user_data(database: &Path, output: &Path) -> i32 {
-    let _owner = match yivacy_host::DatabaseOwner::acquire(database) {
-        Ok(Some(owner)) => owner,
-        _ => {
-            eprintln!("the database is owned by a running engine or cannot be locked; use settings to export while the engine is running");
-            return 4;
-        }
-    };
+    if engine_running() {
+        eprintln!("an engine is running; use the settings window to export user data");
+        return 4;
+    }
     let store = match open_offline_store(database) {
         Ok(store) => store,
         Err(error) => {
@@ -33,14 +30,10 @@ pub(super) fn export_user_data(database: &Path, output: &Path) -> i32 {
 }
 
 pub(super) fn import_user_data(database: &Path, input: &Path) -> i32 {
-    let _owner = match yivacy_host::DatabaseOwner::acquire(database) {
-        Ok(Some(owner)) => owner,
-        Ok(None) => return merge_online(database, input),
-        Err(_) => {
-            eprintln!("the database ownership lock could not be acquired");
-            return 4;
-        }
-    };
+    if engine_running() {
+        eprintln!("an engine is running; stop it before importing user data");
+        return 4;
+    }
     let bytes = match std::fs::read(input) {
         Ok(bytes) => bytes,
         Err(_) => {
@@ -73,65 +66,17 @@ pub(super) fn import_user_data(database: &Path, input: &Path) -> i32 {
     0
 }
 
-fn merge_online(database: &Path, input: &Path) -> i32 {
-    use yivacy_ipc::engine::{
-        EngineRequest, EngineResponse, UserDataMergeRequest, ENGINE_PIPE_NAME,
-    };
-    use yivacy_winpipe::{engine, PipeStream};
-    let timeout = std::time::Duration::from_secs(5);
-    let result = (|| -> Result<EngineResponse, String> {
-        let mut pipe = PipeStream::connect(ENGINE_PIPE_NAME, timeout)
-            .map_err(|_| "database is owned but its engine is unreachable".to_owned())?;
-        engine::handshake(
-            &mut pipe,
-            &format!("cli-merge-{}", std::process::id()),
-            std::time::Instant::now() + timeout,
-        )
-        .map_err(|error| error.to_string())?;
-        let request = EngineRequest::UserDataMerge(UserDataMergeRequest {
-            database_path: yivacy_host::database_identity(database)
-                .map_err(|_| "invalid database path")?
-                .to_string_lossy()
-                .into_owned(),
-            input_path: input
-                .canonicalize()
-                .map_err(|_| "import file could not be resolved")?
-                .to_string_lossy()
-                .into_owned(),
-        });
-        engine::write_request(&mut pipe, &request, std::time::Instant::now() + timeout)
-            .map_err(|_| "merge request delivery is unconfirmed")?;
-        engine::read_response_after_idle(&mut pipe, timeout).map_err(|error| {
-            format!(
-                "merge result is unconfirmed: {error}; reconnect and export or repeat the import"
-            )
-        })
-    })();
-    match result {
-        Ok(EngineResponse::UserDataMerged(report)) => {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&report).expect("merge report serialization")
-            );
-            0
-        }
-        Ok(EngineResponse::Error(error)) => {
-            eprintln!("online merge failed ({})", error.code);
-            if error.code == ErrorCode::Parse.as_u32() {
-                3
-            } else {
-                4
-            }
-        }
-        Ok(_) => {
-            eprintln!("unexpected merge response");
-            4
-        }
-        Err(error) => {
-            eprintln!("{error}");
-            4
-        }
-    }
+#[cfg(windows)]
+fn engine_running() -> bool {
+    use std::time::Duration;
+    yivacy_tsf::engine_client::EngineClient::start("yivacy-cli")
+        .map(|client| client.wait_connected(Duration::from_millis(500)))
+        .unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+fn engine_running() -> bool {
+    false
 }
 
 fn open_offline_store(database: &Path) -> Result<LearningStore, yivacy_types::YivacyError> {

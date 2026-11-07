@@ -7,7 +7,6 @@ mod config;
 mod config_file;
 mod data_root;
 mod data_transaction;
-mod database_owner;
 pub mod debug_log;
 pub mod files;
 mod installed_resources;
@@ -21,9 +20,8 @@ pub use config::{
     RUNTIME_CONFIG_VERSION,
 };
 pub use config_file::ConfigError;
-pub use data_root::{default_data_dir, DataRoot};
+pub use data_root::{database_identity, default_data_dir, DataRoot};
 pub use data_transaction::{DataTransaction, PublishedResource, ResourceKind, StagedResource};
-pub use database_owner::{database_identity, DatabaseOwner};
 pub use installed_resources::InstalledResources;
 pub use yivacy_rules::{AbbreviationConfig, EngineParameters, ServerParameters};
 pub use yivacy_rules::{ExtensionConfig, OpenCcProfile};

@@ -259,8 +259,8 @@ impl DataTransaction<'_> {
 
 static NEXT_STAGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// Serializes the writers that share this process; instance leases decide who
-/// may run at all, so no cross-process lock is required here.
+/// Serializes the writers that share this process. Cross-process exclusion is
+/// the job of the per-endpoint process mutexes, not of this token.
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 impl DataRoot {

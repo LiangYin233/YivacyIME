@@ -56,7 +56,7 @@ fn independent_queries_keep_the_owner_and_immediate_confirmation_commits_once() 
     ]);
     std::fs::write(pack_path, yivacy_dict::pack::encode(&dictionary)).unwrap();
     {
-        let mut transaction = root.transaction().unwrap();
+        let mut transaction = root.transaction();
         transaction
             .update_engine_parameters(|stored| {
                 *stored = parameters.clone();
@@ -433,7 +433,6 @@ fn saved_settings_take_effect_after_server_restart() {
     let root = yivacy_host::DataRoot::from_path(&path).unwrap();
     root.ensure_layout().unwrap();
     root.transaction()
-        .unwrap()
         .update_runtime_config(|config| {
             *config = yivacy_host::RuntimeConfig::default();
             Ok::<_, yivacy_host::ConfigError>(())
@@ -464,7 +463,7 @@ fn saved_settings_take_effect_after_server_restart() {
     parameters.learning.enabled = false;
     parameters.pinyin.max_correction_edits = 2;
     {
-        let mut transaction = root.transaction().unwrap();
+        let mut transaction = root.transaction();
         transaction
             .update_runtime_config(|stored| {
                 *stored = config;
@@ -566,7 +565,7 @@ fn startup_waits_for_resource_publication_transaction() {
     let owner = yivacy_host::DatabaseOwner::acquire(&root.user_db())
         .unwrap()
         .unwrap();
-    let mut transaction = root.transaction().unwrap();
+    let mut transaction = root.transaction();
     Server::start(&name, root.path()).expect_exit(4);
     drop(owner);
 

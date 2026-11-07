@@ -109,7 +109,7 @@ pub(crate) fn restart_engine() -> Result<EngineStatus, UiError> {
     let root = default_data_root();
     root.ensure_layout()
         .map_err(|_| UiError::new("data_dir_unavailable"))?;
-    let mut transaction = root.transaction().map_err(UiError::new)?;
+    let mut transaction = root.transaction();
     let config = transaction
         .read_or_create_runtime_config()
         .map_err(|_| UiError::new("runtime_config_read_failed"))?;
@@ -166,7 +166,7 @@ pub(crate) fn with_engine_paused<T>(
         let _database_owner = yivacy_host::DatabaseOwner::acquire(&root.user_db())
             .map_err(|_| UiError::new("database_owner_unavailable"))?
             .ok_or_else(|| UiError::new("database_owned"))?;
-        let mut transaction = root.transaction().map_err(UiError::new)?;
+        let mut transaction = root.transaction();
         operation(&mut transaction)
     })();
     let restart_result = if was_running && (restart_after || result.is_err()) {

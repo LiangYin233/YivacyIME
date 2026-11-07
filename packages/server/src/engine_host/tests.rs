@@ -66,7 +66,6 @@ fn default_engine_key_mappings() -> Vec<ConfigKeyMapping> {
 fn read_or_create_key_mappings(data_dir: &std::path::Path) -> Vec<ConfigKeyMapping> {
     let root = DataRoot::from_path(data_dir).unwrap();
     root.transaction()
-        .unwrap()
         .read_or_create_runtime_config()
         .unwrap()
         .key_mappings
@@ -195,7 +194,6 @@ fn configured_dictionary_selection_survives_restart() {
             Vec::new()
         };
         root.transaction()
-            .unwrap()
             .update_runtime_config(|stored| {
                 *stored = config.clone();
                 Ok::<_, yivacy_host::ConfigError>(())

@@ -125,7 +125,7 @@ macro_rules! tests {
         )
         .unwrap();
         {
-            let mut transaction = root.transaction().unwrap();
+            let mut transaction = root.transaction();
             transaction
                 .update_engine_parameters(|stored| {
                     *stored = parameters.clone();

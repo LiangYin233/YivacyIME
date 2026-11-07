@@ -178,7 +178,7 @@ impl Backend {
         let database_owner = yivacy_host::DatabaseOwner::acquire(&root.user_db())
             .map_err(|_| BackendError::DatabaseOwner)?
             .ok_or(BackendError::DatabaseOwner)?;
-        let transaction = root.transaction().map_err(|_| BackendError::DataLayout)?;
+        let transaction = root.transaction();
         transaction
             .ensure_layout()
             .map_err(|_| BackendError::DataLayout)?;

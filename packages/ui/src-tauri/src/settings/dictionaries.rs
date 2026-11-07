@@ -43,7 +43,7 @@ pub(crate) fn import_dictionary_from_path(
     let staged = root
         .stage_resource(ResourceKind::Dictionary, contents.as_slice(), &metadata)
         .map_err(|_| UiError::new("dictionary_write_failed"))?;
-    let mut transaction = root.transaction().map_err(UiError::new)?;
+    let mut transaction = root.transaction();
     transaction
         .ensure_layout()
         .map_err(|_| UiError::new("data_dir_unavailable"))?;
@@ -119,7 +119,7 @@ pub(crate) fn set_dictionary_enabled(
     enabled: bool,
 ) -> Result<SettingsState, UiError> {
     let root = settings.root();
-    let mut transaction = root.transaction().map_err(UiError::new)?;
+    let mut transaction = root.transaction();
     let pack = root
         .dictionary_pack(id)
         .map_err(|_| UiError::new("invalid_dictionary_id"))?;

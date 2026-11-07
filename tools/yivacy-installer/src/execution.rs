@@ -135,7 +135,7 @@ fn execute_inner<S: Session>(
         )?;
         if selection.data_policy == DataPolicy::Clear {
             let _owner = data_owner(&data)?;
-            let mut transaction = data.transaction()?;
+            let mut transaction = data.transaction();
             perform(progress, PlanStep::ClearData, "清空应用数据", || {
                 payload::clear_data(&mut transaction, &runtime_roots)
             })?;
@@ -173,7 +173,7 @@ fn execute_inner<S: Session>(
         || session.check_resources(&affected(&program_dir, moving), &runtime_roots),
     )?;
     let owner = data_owner(&data)?;
-    let mut transaction = data.transaction()?;
+    let mut transaction = data.transaction();
     perform(
         progress,
         PlanStep::UnregisterTsf,

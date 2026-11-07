@@ -29,7 +29,7 @@ macro_rules! yivacy_tests {
 
         impl TestDataRootConfigIo for yivacy_host::DataRoot {
             fn write_runtime_config(&self, config: &yivacy_host::RuntimeConfig) -> Result<(), yivacy_host::ConfigError> {
-                let mut transaction = self.transaction().unwrap();
+                let mut transaction = self.transaction();
                 transaction.update_runtime_config(|stored| {
                     *stored = config.clone();
                     Ok::<(), yivacy_host::ConfigError>(())
@@ -37,7 +37,7 @@ macro_rules! yivacy_tests {
             }
 
             fn write_engine_parameters(&self, parameters: &yivacy_host::EngineParameters) -> Result<(), yivacy_host::ConfigError> {
-                let mut transaction = self.transaction().unwrap();
+                let mut transaction = self.transaction();
                 transaction.update_engine_parameters(|stored| {
                     *stored = parameters.clone();
                     Ok::<(), yivacy_host::ConfigError>(())
@@ -45,7 +45,7 @@ macro_rules! yivacy_tests {
             }
 
             fn read_or_create_runtime_config(&self) -> yivacy_host::RuntimeConfig {
-                self.transaction().unwrap().read_or_create_runtime_config().unwrap()
+                self.transaction().read_or_create_runtime_config().unwrap()
             }
         }
         use crate::settings::SettingsStateStore;
@@ -123,7 +123,7 @@ macro_rules! yivacy_tests {
             root: &yivacy_host::DataRoot,
             id: &str,
         ) -> Result<crate::settings::SettingsState, crate::error::UiError> {
-            let mut transaction = root.transaction().unwrap();
+            let mut transaction = root.transaction();
             remove_dictionary_in_transaction(&mut transaction, id)
         }
         #[test]
@@ -1052,7 +1052,7 @@ macro_rules! yivacy_tests {
             let root = &temporary.root;
             assert!(ui_preferences::read(root).unwrap().is_none());
             let write = |preferences: &UiPreferences| {
-                let mut transaction = root.transaction().unwrap();
+                let mut transaction = root.transaction();
                 transaction.write_ui_document(preferences)
             };
 
@@ -1309,7 +1309,7 @@ macro_rules! yivacy_tests {
                 super::abbreviations::apply(&mut engine.pinyin.abbreviations, true, true);
                 Ok(())
             }).unwrap();
-            let transaction = temporary.root.transaction().unwrap();
+            let transaction = temporary.root.transaction();
             let reloaded = super::persistence::settings_for_transaction(&transaction).unwrap();
             assert!(reloaded.first_letter_abbreviation);
             assert!(reloaded.retroflex_abbreviation);

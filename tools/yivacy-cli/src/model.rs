@@ -66,13 +66,7 @@ pub(super) fn run_model_extended(args: &[String]) -> i32 {
         );
         return if error.code() == ErrorCode::Io { 4 } else { 3 };
     }
-    let mut transaction = match root.transaction() {
-        Ok(transaction) => transaction,
-        Err(_) => {
-            eprintln!("model data directory could not be locked");
-            return 4;
-        }
-    };
+    let mut transaction = root.transaction();
     let published = match transaction.publish_resource(staged, enable) {
         Ok(published) => published,
         Err(_) => {

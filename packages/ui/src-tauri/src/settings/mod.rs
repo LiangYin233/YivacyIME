@@ -229,7 +229,7 @@ impl SettingsStateStore {
     }
 
     pub(crate) fn get(&self) -> Result<SettingsState, UiError> {
-        let transaction = self.root.transaction().map_err(UiError::new)?;
+        let transaction = self.root.transaction();
         persistence::settings_for_transaction(&transaction)
     }
 
@@ -237,7 +237,7 @@ impl SettingsStateStore {
         &self,
         update: impl FnOnce(&mut EngineParameters) -> Result<(), UiError>,
     ) -> Result<SettingsState, UiError> {
-        let mut transaction = self.root.transaction().map_err(UiError::new)?;
+        let mut transaction = self.root.transaction();
         persistence::update_engine_parameters(&mut transaction, update)
     }
 
@@ -245,7 +245,7 @@ impl SettingsStateStore {
         &self,
         update: impl FnOnce(&mut StoredRuntimeConfig) -> Result<(), UiError>,
     ) -> Result<SettingsState, UiError> {
-        let mut transaction = self.root.transaction().map_err(UiError::new)?;
+        let mut transaction = self.root.transaction();
         persistence::update_runtime_config(&mut transaction, update)
     }
 
@@ -263,7 +263,7 @@ impl SettingsStateStore {
         &self,
         candidate_ui: CandidateUiConfig,
     ) -> Result<SettingsState, UiError> {
-        let mut transaction = self.root.transaction().map_err(UiError::new)?;
+        let mut transaction = self.root.transaction();
         transaction
             .ensure_layout()
             .map_err(|_| UiError::new("data_dir_unavailable"))?;

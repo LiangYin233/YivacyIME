@@ -1,4 +1,4 @@
-//! Cross-process transactions for persistent state in a product data root.
+//! Transactions for persistent state in a product data root.
 
 use crate::{
     config_file, database_identity, files, ConfigError, DataError, DataRoot, EngineParameters,
@@ -12,6 +12,7 @@ use std::{
     io::{self, Read, Write},
     ops::Deref,
     path::PathBuf,
+    sync::{Mutex, MutexGuard},
 };
 use yivacy_ipc::validate_identifier;
 
@@ -64,10 +65,10 @@ pub struct PublishedResource {
     pub config: Option<RuntimeConfig>,
 }
 
-/// An exclusive OS lock held for the lifetime of the transaction.
+/// Serializes every writer in this process for the transaction's lifetime.
 pub struct DataTransaction<'a> {
     root: &'a DataRoot,
-    _lock: File,
+    _guard: MutexGuard<'static, ()>,
 }
 
 impl Deref for DataTransaction<'_> {
@@ -258,17 +259,21 @@ impl DataTransaction<'_> {
 
 static NEXT_STAGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+/// Serializes the writers that share this process; instance leases decide who
+/// may run at all, so no cross-process lock is required here.
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
+
 impl DataRoot {
-    pub fn transaction(&self) -> io::Result<DataTransaction<'_>> {
-        let identity = database_identity(self.path())?;
-        let digest = Sha256::digest(identity.as_os_str().as_encoded_bytes());
-        let lock =
-            crate::database_owner::open_lock_file("YivacyIME-data-locks", &format!("{digest:x}"))?;
-        lock.lock()?;
-        Ok(DataTransaction {
+    /// The only way to write this data root: holds the process writer lock for
+    /// as long as the token lives.
+    pub fn transaction(&self) -> DataTransaction<'_> {
+        let guard = WRITE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        DataTransaction {
             root: self,
-            _lock: lock,
-        })
+            _guard: guard,
+        }
     }
 
     pub fn stage_resource(

@@ -506,46 +506,6 @@ macro_rules! tests {
             assert!(paths.data_dir.join("user-sentinel").is_file());
         }
     };
-    (operation_lock) => {
-        use super::acquire;
-
-        #[test]
-        fn operation_lock_child() {
-            let Some(path) = std::env::var_os("YIVACY_INSTALLER_LOCK_ROOT") else {
-                return;
-            };
-            let root = yivacy_host::DataRoot::from_path(path).unwrap();
-            assert!(acquire(&root).is_err());
-        }
-
-        #[test]
-        fn operation_lock_is_exclusive_per_data_root_across_processes() {
-            let temporary = std::env::temp_dir().join(format!(
-                "yivacy-installer-lock-test-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            let root = yivacy_host::DataRoot::from_path(temporary.join("data")).unwrap();
-            let other_root = yivacy_host::DataRoot::from_path(temporary.join("other-data")).unwrap();
-            let guard = acquire(&root).unwrap();
-            let other_guard = acquire(&other_root).unwrap();
-
-            let child = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "operation_lock::tests::operation_lock_child"])
-                .env("YIVACY_INSTALLER_LOCK_ROOT", root.path())
-                .status()
-                .unwrap();
-            assert!(child.success());
-
-            drop(other_guard);
-            drop(guard);
-            assert!(acquire(&root).is_ok());
-            let _ = std::fs::remove_dir_all(temporary);
-        }
-    };
     (package_fixture) => {
         use crate::payload::REQUIRED_FILES;
         use sha2::{Digest, Sha256};
@@ -724,7 +684,7 @@ macro_rules! tests {
             let root_path = temporary.path().join("data");
             let root = DataRoot::from_path(&root_path).unwrap();
 
-            yivacy_host::InstalledResources::prepare(package.root()).unwrap().install(&mut root.transaction().unwrap()).unwrap();
+            yivacy_host::InstalledResources::prepare(package.root()).unwrap().install(&mut root.transaction()).unwrap();
             let dictionary = root.dictionary_pack(yivacy_host::PRESET_DICTIONARY_ID).unwrap();
             let metadata_path = dictionary.with_file_name("metadata.json");
             assert_eq!(
@@ -748,7 +708,7 @@ macro_rules! tests {
             std::fs::write(root.desired_config_path(), b"user config").unwrap();
             std::fs::write(root.emoji_overrides_path(), b"user emoji").unwrap();
             std::fs::write(&metadata_path, b"user metadata").unwrap();
-            yivacy_host::InstalledResources::prepare(package.root()).unwrap().install(&mut root.transaction().unwrap()).unwrap();
+            yivacy_host::InstalledResources::prepare(package.root()).unwrap().install(&mut root.transaction()).unwrap();
 
             assert_eq!(
                 std::fs::read(&dictionary).unwrap(),
@@ -799,7 +759,7 @@ macro_rules! tests {
             std::fs::write(data_path.join("user.db"), b"user data").unwrap();
             let data_root = DataRoot::from_path(&data_path).unwrap();
             validate_data_clear(&data_root, &[package_root.clone(), program_root.clone()]).unwrap();
-            clear_data(&mut data_root.transaction().unwrap(), &[package_root.clone(), program_root.clone()]).unwrap();
+            clear_data(&mut data_root.transaction(), &[package_root.clone(), program_root.clone()]).unwrap();
             assert!(data_path.is_dir());
             assert_eq!(std::fs::read_dir(&data_path).unwrap().count(), 0);
 
@@ -819,7 +779,7 @@ macro_rules! tests {
             .is_err());
 
             let missing = DataRoot::from_path(temporary.path().join("missing-data")).unwrap();
-            clear_data(&mut missing.transaction().unwrap(), &[package_root.clone(), program_root.clone()]).unwrap();
+            clear_data(&mut missing.transaction(), &[package_root.clone(), program_root.clone()]).unwrap();
             assert!(!missing.path().exists());
         }
 
@@ -865,7 +825,7 @@ macro_rules! tests {
             symlink(&outside, data_path.join("linked-directory")).unwrap();
 
             let data_root = DataRoot::from_path(&data_path).unwrap();
-            clear_data(&mut data_root.transaction().unwrap(), &[package_root.clone(), program_root.clone()]).unwrap();
+            clear_data(&mut data_root.transaction(), &[package_root.clone(), program_root.clone()]).unwrap();
 
             assert!(outside.join("keep.txt").is_file());
             assert_eq!(std::fs::read_dir(&data_path).unwrap().count(), 0);

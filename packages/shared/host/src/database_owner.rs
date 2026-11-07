@@ -42,7 +42,7 @@ pub fn database_identity(path: &Path) -> io::Result<PathBuf> {
     Ok(canonical)
 }
 
-pub(crate) fn open_lock_file(directory: &str, name: &str) -> io::Result<File> {
+fn open_lock_file(directory: &str, name: &str) -> io::Result<File> {
     let locks = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)

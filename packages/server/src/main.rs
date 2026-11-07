@@ -238,10 +238,7 @@ fn run(options: Options) -> ExitCode {
             return ExitCode::from(EXIT_PACK);
         }
     };
-    let mut transaction = match root.transaction() {
-        Ok(transaction) => transaction,
-        Err(error) => return runtime_settings_error(error),
-    };
+    let mut transaction = root.transaction();
     if let Err(error) = transaction.ensure_layout() {
         return runtime_settings_error(error);
     }

@@ -34,9 +34,7 @@ pub(crate) struct ConfigIssue {
 }
 
 pub(crate) fn issues(root: &DataRoot) -> Result<Vec<ConfigIssue>, UiError> {
-    let transaction = root
-        .transaction()
-        .map_err(|_| UiError::new("config_recovery_read_failed"))?;
+    let transaction = root.transaction();
     Ok([ConfigFile::Runtime, ConfigFile::Engine, ConfigFile::Ui]
         .into_iter()
         .filter_map(|file| {
@@ -114,7 +112,7 @@ pub(crate) fn restore(
             backup_path
         }
         ConfigFile::Engine => {
-            let mut transaction = root.transaction().map_err(UiError::new)?;
+            let mut transaction = root.transaction();
             let backup_path = backup_config(&transaction, file)?;
             transaction
                 .reset_engine_parameters()
@@ -122,7 +120,7 @@ pub(crate) fn restore(
             backup_path
         }
         ConfigFile::Ui => {
-            let mut transaction = root.transaction().map_err(UiError::new)?;
+            let mut transaction = root.transaction();
             let backup_path = backup_config(&transaction, file)?;
             let defaults = crate::ui_preferences::UiPreferences::default();
             transaction

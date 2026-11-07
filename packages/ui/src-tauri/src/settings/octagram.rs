@@ -14,7 +14,7 @@ pub(crate) fn set_octagram_model_enabled_at(
     enabled: bool,
 ) -> Result<SettingsState, UiError> {
     let root = settings.root();
-    let mut transaction = root.transaction().map_err(UiError::new)?;
+    let mut transaction = root.transaction();
     let model_path = root
         .octagram_model(id)
         .map_err(|_| UiError::new("invalid_octagram_model_id"))?;
@@ -77,7 +77,7 @@ pub(crate) fn import_octagram_model_from_path(
         .map_err(|_| UiError::new("octagram_write_failed"))?;
     validate_octagram_file(&staged.payload_path())?;
 
-    let mut transaction = root.transaction().map_err(UiError::new)?;
+    let mut transaction = root.transaction();
     transaction
         .ensure_layout()
         .map_err(|_| UiError::new("data_dir_unavailable"))?;

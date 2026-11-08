@@ -66,7 +66,7 @@ pub(crate) fn discover_imported_dictionaries_with_count(
             enabled: enabled_ids.iter().any(|enabled_id| enabled_id == id),
             source: "本地导入".to_owned(),
         };
-        if let Some(metadata) = std::fs::read(path.join("metadata.json"))
+        if let Some(metadata) = std::fs::read(path.join(DataRoot::RESOURCE_METADATA))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<DictionaryMetadata>(&bytes).ok())
         {

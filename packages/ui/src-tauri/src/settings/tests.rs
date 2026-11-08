@@ -189,7 +189,7 @@ macro_rules! yivacy_tests {
             std::fs::create_dir_all(pack.parent().unwrap()).unwrap();
             std::fs::write(&pack, valid_dictionary_pack()).unwrap();
             std::fs::write(
-                pack.with_file_name("metadata.json"),
+                pack.with_file_name(yivacy_host::DataRoot::RESOURCE_METADATA),
                 r#"{"name":"Yivacy 默认词典","source":"随应用安装"}"#.as_bytes(),
             )
             .unwrap();

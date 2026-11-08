@@ -1,7 +1,7 @@
 use super::versions::{self, Group};
 use super::{
-    check_workspace, install_frontend_dependencies, package, run_cargo, run_in,
-    run_workspace_cargo, FRONTEND_DIR, FRONTEND_MANIFEST,
+    check_workspace, install_frontend_dependencies, package, run_cargo, run_cargo_for_manifest,
+    run_in, run_workspace_cargo, FRONTEND_DIR, FRONTEND_MANIFEST,
 };
 use std::path::Path;
 use std::process::Command;
@@ -9,19 +9,6 @@ use std::process::Command;
 /// Runs the repository's complete local checks before packaging a release.
 pub(super) fn verify(root: &Path) -> Result<i32, String> {
     let code = check_workspace(root)?;
-    if code != 0 {
-        return Ok(code);
-    }
-    let code = run_workspace_cargo(
-        root,
-        &[
-            "clippy",
-            "--workspace",
-            "--all-targets",
-            "--locked",
-            "--offline",
-        ],
-    )?;
     if code != 0 {
         return Ok(code);
     }
@@ -59,28 +46,23 @@ pub(super) fn verify(root: &Path) -> Result<i32, String> {
         }
     }
     for arguments in [
-        &["fmt", "--manifest-path", FRONTEND_MANIFEST, "--", "--check"][..],
         &[
             "clippy",
-            "--manifest-path",
-            FRONTEND_MANIFEST,
             "--all-targets",
             "--features",
             "custom-protocol",
             "--locked",
             "--offline",
-        ],
+        ][..],
         &[
             "test",
-            "--manifest-path",
-            FRONTEND_MANIFEST,
             "--features",
             "custom-protocol",
             "--locked",
             "--offline",
-        ],
+        ][..],
     ] {
-        let code = run_cargo(root, arguments)?;
+        let code = run_cargo_for_manifest(root, FRONTEND_MANIFEST, arguments)?;
         if code != 0 {
             return Ok(code);
         }

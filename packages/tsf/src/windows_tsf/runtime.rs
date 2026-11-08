@@ -1,9 +1,9 @@
 use super::*;
 use yivacy_host::DataRoot;
-use yivacy_winpipe::ProcessMutex;
+use yivacy_winpipe::{ProcessMutex, UI_MUTEX_NAME};
 
-/// Session-scoped singleton markers, shared with `yivacy-ui` and `yivacy-server`.
-const UI_MUTEX_NAME: &str = "Local\\YivacyIME-UI";
+/// Session-scoped marker for the TSF runtime supervisor. The window mutex is
+/// shared with `yivacy-ui`; the engine server guards itself with its own name.
 const RUNTIME_SUPERVISOR_MUTEX_NAME: &str = "Local\\YivacyIME-Runtime";
 
 pub(super) fn request_settings_window() {

@@ -78,10 +78,11 @@ macro_rules! tests {
             assert!(ProcessMutex::acquire(&name).unwrap().is_some());
         }
     };
-    (session_names) => {
-        use super::session_scoped_name;
+    (windows_pipe) => {
+        use super::{session_scoped_name, wait_milliseconds};
         use std::ffi::OsString;
         use std::os::windows::ffi::OsStringExt;
+        use std::time::Duration;
         use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
         use windows::Win32::System::Threading::GetCurrentProcessId;
 
@@ -108,6 +109,17 @@ macro_rules! tests {
         fn custom_pipe_names_keep_their_existing_endpoint() {
             let name = r"\\.\pipe\YivacyIme.Custom";
             assert_eq!(as_string(name), name);
+        }
+
+        #[test]
+        fn remaining_time_rounds_up_to_whole_milliseconds() {
+            assert_eq!(wait_milliseconds(Duration::ZERO), 0);
+            assert_eq!(wait_milliseconds(Duration::from_nanos(1)), 1);
+            assert_eq!(wait_milliseconds(Duration::from_micros(900)), 1);
+            assert_eq!(wait_milliseconds(Duration::from_millis(1)), 1);
+            assert_eq!(wait_milliseconds(Duration::from_micros(1_001)), 2);
+            assert_eq!(wait_milliseconds(Duration::from_millis(5)), 5);
+            assert_eq!(wait_milliseconds(Duration::MAX), u32::MAX - 1);
         }
     };
     (framing) => {

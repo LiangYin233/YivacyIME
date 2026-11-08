@@ -13,6 +13,13 @@ pub struct DataRoot {
 }
 
 impl DataRoot {
+    /// Payload file inside a dictionary resource directory.
+    pub const DICTIONARY_PAYLOAD: &str = "pack.yvp";
+    /// Payload file inside an octagram model resource directory.
+    pub const OCTAGRAM_PAYLOAD: &str = "model.gram";
+    /// Metadata sidecar inside any resource directory.
+    pub const RESOURCE_METADATA: &str = "metadata.json";
+
     pub fn from_path(path: impl AsRef<Path>) -> Result<Self, DataError> {
         let path = path.as_ref();
         if path.as_os_str().is_empty() || !path.is_absolute() {
@@ -82,17 +89,17 @@ impl DataRoot {
 
     pub fn dictionary_pack(&self, dictionary_id: &str) -> Result<PathBuf, DataError> {
         self.checked_child(&self.dictionaries_dir(), dictionary_id)
-            .map(|path| path.join("pack.yvp"))
+            .map(|path| path.join(Self::DICTIONARY_PAYLOAD))
     }
 
     pub fn octagram_model(&self, model_id: &str) -> Result<PathBuf, DataError> {
         self.checked_child(&self.octagram_models_dir(), model_id)
-            .map(|path| path.join("model.gram"))
+            .map(|path| path.join(Self::OCTAGRAM_PAYLOAD))
     }
 
     pub fn octagram_model_metadata(&self, model_id: &str) -> Result<PathBuf, DataError> {
         self.checked_child(&self.octagram_models_dir(), model_id)
-            .map(|path| path.join("metadata.json"))
+            .map(|path| path.join(Self::RESOURCE_METADATA))
     }
 
     pub fn read_runtime_config(&self) -> Result<Option<RuntimeConfig>, ConfigError> {

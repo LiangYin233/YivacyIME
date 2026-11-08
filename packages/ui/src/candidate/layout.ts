@@ -207,30 +207,40 @@ export function applyCandidateIntent(
   return { pageIndex, selectedId: candidates[candidateIndex].id, navigationId: intent.navigation_id };
 }
 
+/**
+ * Horizontal metrics the paging budget is measured against.
+ *
+ * They mirror `styles/_candidate.scss`; `layout.test.mjs` parses the stylesheet
+ * and fails when these numbers and the rules disagree, so a padding or gap
+ * change cannot silently shift where pages break.
+ */
+export const CANDIDATE_METRICS = {
+  /** `.candidate-frame { padding: 18px 20px 28px }` on both sides. */
+  framePaddingX: 40,
+  /** `.candidate-surface { padding: 5px 8px 6px }` horizontal padding. */
+  surfacePaddingX: 16,
+  /** `.candidate-surface { border: 1px }` on both sides. */
+  surfaceBorderX: 2,
+  /** `.candidate-toolbar { gap: 7px }` between the list and the page controls. */
+  toolbarGap: 7,
+  /** `.candidate-page-controls`: two 20px buttons and a 32px indicator. */
+  pageControlsReserve: 72,
+  /** `.candidate-row + .candidate-row { margin-left: 2px }`. */
+  rowGap: 2,
+} as const;
+/** Narrowest surface the candidate window renders, in CSS pixels. */
+export const MIN_SURFACE_WIDTH = 280;
 /** Default window limit used by the browser preview before native bounds exist. */
 const DEFAULT_SURFACE_MAX_WIDTH = 1024;
-/** `.candidate-frame { padding-left/right: 20px }`. */
-export const CANDIDATE_FRAME_PADDING_X = 40;
-/** `.candidate-surface { padding: 5px 8px 6px }` horizontal padding. */
-const SURFACE_PADDING_X = 16;
-/** `.candidate-surface { border: 1px }` on both sides. */
-const SURFACE_BORDER_X = 2;
-/** `.candidate-toolbar { gap: 7px }` between the list and page controls. */
-const TOOLBAR_GAP = 7;
-/** `.candidate-page-controls`: two 20px buttons and a 32px indicator. */
-const PAGE_CONTROLS_RESERVE = 72;
-/** `.candidate-row + .candidate-row { margin-left: 2px }`. */
-const ROW_GAP = 2;
 /** Widest candidate list that fits the supplied native window width. */
 export function candidateListBudget(maxWindowWidth: number): number {
-  const surfaceWidth = Math.max(0, maxWindowWidth - CANDIDATE_FRAME_PADDING_X);
-  return Math.max(
-    1,
-    surfaceWidth - SURFACE_PADDING_X - SURFACE_BORDER_X - TOOLBAR_GAP - PAGE_CONTROLS_RESERVE,
-  );
+  const { framePaddingX, surfacePaddingX, surfaceBorderX, toolbarGap, pageControlsReserve } =
+    CANDIDATE_METRICS;
+  const surfaceWidth = Math.max(0, maxWindowWidth - framePaddingX);
+  return Math.max(1, surfaceWidth - surfacePaddingX - surfaceBorderX - toolbarGap - pageControlsReserve);
 }
 
-export const DEFAULT_WINDOW_MAX_WIDTH = DEFAULT_SURFACE_MAX_WIDTH + CANDIDATE_FRAME_PADDING_X;
+export const DEFAULT_WINDOW_MAX_WIDTH = DEFAULT_SURFACE_MAX_WIDTH + CANDIDATE_METRICS.framePaddingX;
 const LIST_BUDGET = candidateListBudget(DEFAULT_WINDOW_MAX_WIDTH);
 
 /**
@@ -252,7 +262,7 @@ function breakPages(
   let width = 0;
   for (let index = pageStart; index < rowWidths.length; index += 1) {
     const rowWidth = rowWidths[index];
-    const withGap = width === 0 ? rowWidth : width + ROW_GAP + rowWidth;
+    const withGap = width === 0 ? rowWidth : width + CANDIDATE_METRICS.rowGap + rowWidth;
     if (index - start >= candidatesPerPage || (width > 0 && withGap > budget)) {
       starts.push(index);
       start = index;

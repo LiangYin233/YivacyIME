@@ -8,6 +8,12 @@ pub const FRAME_HEADER_BYTES: usize = 4;
 pub const MAX_FRAME_BYTES: usize = yivacy_ipc::MAX_REQUEST_BYTES;
 const PIPE_BUFFER_BYTES: usize = 64 * 1024;
 
+/// Session-scoped mutex that marks the single settings window.
+///
+/// The window holds it for its lifetime and the bridge probes it to tell
+/// whether that process is already running.
+pub const UI_MUTEX_NAME: &str = "Local\\YivacyIME-UI";
+
 #[derive(Debug)]
 pub enum PipeError {
     Io(io::Error),
@@ -416,10 +422,18 @@ mod windows_pipe {
             let Some(deadline) = self.0 else {
                 return INFINITE;
             };
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            u32::try_from(remaining.as_millis().min(u128::from(u32::MAX - 1)))
-                .unwrap_or(u32::MAX - 1)
+            wait_milliseconds(deadline.saturating_duration_since(Instant::now()))
         }
+    }
+
+    /// Converts a remaining duration into whole milliseconds for the Win32
+    /// wait calls, rounding up so a waiter never gives up before its deadline.
+    ///
+    /// [`expired`](InstantDeadline::expired) compares instants, so truncating
+    /// here would cancel a wait that still has up to one millisecond left.
+    fn wait_milliseconds(remaining: Duration) -> u32 {
+        let millis = remaining.as_nanos().div_ceil(1_000_000);
+        u32::try_from(millis.min(u128::from(u32::MAX - 1))).unwrap_or(u32::MAX - 1)
     }
 
     fn raw_handle(handle: &OwnedHandle) -> HANDLE {
@@ -574,9 +588,9 @@ mod windows_pipe {
                         let remaining = deadline
                             .map(|deadline| deadline.saturating_duration_since(Instant::now()))
                             .unwrap_or(Duration::MAX);
-                        let millis = u32::try_from(remaining.as_millis().min(u128::from(u32::MAX)))
-                            .unwrap_or(u32::MAX);
-                        let waited = unsafe { WaitNamedPipeW(PCWSTR(wide.as_ptr()), millis) };
+                        let waited = unsafe {
+                            WaitNamedPipeW(PCWSTR(wide.as_ptr()), wait_milliseconds(remaining))
+                        };
                         if !waited.as_bool() {
                             if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                                 return Err(PipeError::Io(error));
@@ -798,9 +812,9 @@ mod windows_pipe {
     }
 
     #[cfg(test)]
-    mod session_name_tests {
+    mod tests {
         include!("tests.rs");
-        tests!(session_names);
+        tests!(windows_pipe);
     }
 }
 

@@ -8,6 +8,7 @@ import {
   candidateListBudget,
   candidateLimitsContainAnchor,
   candidatePresentation,
+  CANDIDATE_METRICS,
   computePageStarts,
   extendPageStarts,
   initialCandidateNavigation,
@@ -15,6 +16,22 @@ import {
   sameCandidateWindowGeometry,
   updateCandidateWindowLimits,
 } from "./layout.ts";
+
+const candidateStyles = readFileSync(
+  new URL("../styles/_candidate.scss", import.meta.url),
+  "utf8",
+);
+
+/** Reads one px declaration of a top-level rule in the candidate stylesheet. */
+function stylesheetPixels(selector, property, token = 0) {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const rule = candidateStyles.match(new RegExp(`^${escaped} \\{([^}]*)`, "m"));
+  const value = rule?.[1].match(new RegExp(`(?:^|;)\\s*${property}:\\s*([^;]+)`));
+  assert.ok(value, `missing ${selector} { ${property} } in _candidate.scss`);
+  const pixels = value[1].trim().split(" ")[token];
+  assert.match(pixels, /^-?\d+px$/, `${selector} { ${property} }`);
+  return Number.parseInt(pixels, 10);
+}
 
 const items = Array.from({ length: 20 }, (_, index) => ({ id: index + 1 }));
 const initial = { pageIndex: 0, selectedId: null, navigationId: 0 };
@@ -229,6 +246,17 @@ test("configured page sizes preserve width limits and reach the final candidate"
 
 test("a candidate wider than the budget gets a page of its own", () => {
   assert.deepEqual(computePageStarts([120, 20, 20], 100), [0, 1, 3]);
+});
+
+test("paging metrics stay in sync with the candidate stylesheet", () => {
+  assert.equal(CANDIDATE_METRICS.framePaddingX, 2 * stylesheetPixels(".candidate-frame", "padding", 1));
+  assert.equal(CANDIDATE_METRICS.surfacePaddingX, 2 * stylesheetPixels(".candidate-surface", "padding", 1));
+  assert.equal(CANDIDATE_METRICS.surfaceBorderX, 2 * stylesheetPixels(".candidate-surface", "border", 0));
+  assert.equal(CANDIDATE_METRICS.toolbarGap, stylesheetPixels(".candidate-toolbar", "gap", 0));
+  assert.equal(CANDIDATE_METRICS.pageControlsReserve, stylesheetPixels(".candidate-page-controls", "flex", 2));
+  const margin = candidateStyles.match(/& \+ & \{\s*margin-left:\s*(\d+)px;/);
+  assert.ok(margin, "missing `& + & { margin-left }` in _candidate.scss");
+  assert.equal(CANDIDATE_METRICS.rowGap, Number(margin[1]));
 });
 
 test("the available work-area width reduces the candidate count per page", () => {

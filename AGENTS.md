@@ -30,11 +30,11 @@ Do not bump the version number of a format, protocol, or similar artifact unless
 
 ### Ownership model
 
-One writer per process. `DataRoot::transaction` returns a process-local write token and `DataRoot` exposes no write methods, so every mutation passes through it. Writers in different processes are not mutually excluded, and the data root has no file lock; do not reintroduce one.
+One writer per process. `DataRoot::transaction` returns a process-local write token that holds the writer lock, and every mutation of published state passes through it; `DataRoot::stage_resource` writes only into a private staging directory that no configuration references. Writers in different processes are not mutually excluded, and the data root has no file lock; do not reintroduce one.
 
 Instance exclusivity uses named kernel mutexes only: `Local\YivacyIME-EngineServer-v4` (one engine per session), `Local\YivacyIME-UI` (one settings window, also probed by TSF), and `Local\YivacyIME-Runtime` (one TSF host launches the engine). The engine pipe always uses `ENGINE_PIPE_NAME` with `FILE_FLAG_FIRST_PIPE_INSTANCE`; there is no configurable endpoint.
 
-Crash consistency comes from atomic single-document replacement and a fixed write order: publish a resource directory before referencing it, remove the reference before deleting the directory. An unreferenced `import-*` directory is acceptable and is never cleaned up.
+Crash consistency comes from atomic single-document replacement and a fixed write order: publish a resource directory before referencing it, remove the reference before deleting the directory. An unreferenced `import-*` directory is acceptable and is never cleaned up. Staging directories sit next to the data root and hold only unpublished bytes; the first transaction of a process removes the ones whose owning process is gone.
 
 The settings window is the only command entry. It is single-instance, and lifecycle operations mark the shell `inert` until they settle: engine restart, dictionary removal, and model removal. Recovery renders instead of the settings app and disables its own controls.
 
@@ -45,6 +45,7 @@ Do not report the following as missing concurrency protection:
 - One user per data root. Data directories are per-user, so sessions never share one; kernel mutexes are session-scoped.
 - The CLI does not coordinate. It probes the engine pipe and fails when an engine answers; a probe that races with engine startup is acceptable.
 - The installer needs no lease; it terminates the UI and server processes before writing.
+- Staging directories carry their owner's process id, and a recycled id reads as a live owner. That only delays a sweep; it never removes an active stage.
 - Nobody reopens the settings window while the installer runs.
 - Paused settings writes touch configuration and resource directories only, never `user.db`.
 - `settings_update` and `settings_restore_config` cannot overlap; the recovery page replaces the settings app when configuration fails to load.
@@ -68,13 +69,15 @@ ENGINE and APP use independent `x.x.x` semantic versions:
 
 ENGINE has an independent Cargo workspace in `packages/engine/Cargo.toml`. All nine ENGINE members inherit its version with `version.workspace = true`; `packages/server` explicitly selects that workspace. Root workspace members inherit the APP version; the separate UI Cargo workspace, npm package and lockfile, and Tauri configuration also use APP. Local ENGINE dependencies use paths rather than repeating its semantic version.
 
-Use `--manifest-path packages/engine/Cargo.toml --workspace` for ENGINE-wide Cargo commands. Its build output is under `packages/engine/target/`; APP output remains under `target/`, and UI output under `packages/ui/src-tauri/target/`. Repository-wide xtask checks and tests cover both APP and ENGINE workspaces.
+The UI workspace repeats `[workspace.lints]` from the root manifest: a Cargo workspace cannot inherit another workspace's lint table, so a lint added to one manifest belongs in all three.
+
+Use `--manifest-path packages/engine/Cargo.toml --workspace` for ENGINE-wide Cargo commands. Its build output is under `packages/engine/target/`; APP output remains under `target/`, and UI output under `packages/ui/src-tauri/target/`. Repository-wide xtask checks cover the APP and ENGINE workspaces together and the UI workspace on its own; the UI tests run during `verify`.
 
 ## Validation
 
 ### Local checks
 
-Use `cargo xtask version show` to read current versions and `cargo xtask version check` to check consistency. Both `cargo xtask check` and `cargo xtask package` include the version check. Use `cargo xtask verify` for the complete local checks and tests.
+Use `cargo xtask version show` to read current versions and `cargo xtask version check` to check consistency. Both `cargo xtask check` and `cargo xtask package` include the version check. `cargo xtask check` runs formatting, clippy, and the dependency boundaries for all three workspaces; `cargo xtask verify` adds the tests, the packaged UI build, and the harness fixtures.
 
 ### Decoder evaluation scope
 

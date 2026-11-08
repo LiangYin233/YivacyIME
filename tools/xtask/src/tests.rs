@@ -561,7 +561,7 @@ fn default_package_does_not_require_or_stage_external_grammar_models() {
     .expect("license fixture should be written");
 
     std::fs::write(
-        dictionary.join(super::DEFAULT_DICTIONARY_METADATA_NAME),
+        dictionary.join(yivacy_host::DataRoot::RESOURCE_METADATA),
         br#"{"name":"fixture"}"#,
     )
     .expect("metadata fixture should be written");
@@ -591,7 +591,7 @@ fn default_package_rejects_an_unsupported_dictionary_version() {
     .expect("license fixture should be written");
 
     std::fs::write(
-        dictionary.join(super::DEFAULT_DICTIONARY_METADATA_NAME),
+        dictionary.join(yivacy_host::DataRoot::RESOURCE_METADATA),
         br#"{"name":"fixture"}"#,
     )
     .expect("metadata fixture should be written");

@@ -27,11 +27,12 @@ import {
   CandidateRowWidths,
   candidateRowKey,
   candidatePresentation,
-  CANDIDATE_FRAME_PADDING_X,
+  CANDIDATE_METRICS,
   computePageStarts,
   DEFAULT_WINDOW_MAX_WIDTH,
   extendPageStarts,
   measureRowWidths,
+  MIN_SURFACE_WIDTH,
   pageRange,
   sameCandidateAnchor,
   updateCandidateWindowLimits,
@@ -72,7 +73,7 @@ function CandidateSurface({ presentation, selectable, onPageChange, animateHighl
 }) {
   const { snapshot, starts, navigation, limits } = presentation;
   const page = snapshot.candidates.slice(...pageRange(starts, navigation.pageIndex));
-  const maxWidth = Math.max(1, limits.maxWindowWidth - CANDIDATE_FRAME_PADDING_X);
+  const maxWidth = Math.max(1, limits.maxWindowWidth - CANDIDATE_METRICS.framePaddingX);
   const listRef = useRef<HTMLDivElement>(null);
   const highlightRef = useRef<HTMLSpanElement>(null);
 
@@ -97,7 +98,7 @@ function CandidateSurface({ presentation, selectable, onPageChange, animateHighl
   }, [presentation, navigation.selectedId]);
 
   return (
-    <section className="candidate-surface" aria-label="候选窗口" style={{ minWidth: Math.min(280, maxWidth), maxWidth }}>
+    <section className="candidate-surface" aria-label="候选窗口" style={{ minWidth: Math.min(MIN_SURFACE_WIDTH, maxWidth), maxWidth }}>
       <div className="candidate-toolbar">
         <div ref={listRef} className={`candidate-list-wrap${animateHighlight ? " is-animating-highlight" : ""}`}>
           <span ref={highlightRef} className="candidate-highlight" aria-hidden="true" />

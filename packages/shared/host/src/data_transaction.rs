@@ -11,7 +11,7 @@ use std::{
     fs::File,
     io::{self, Read, Write},
     ops::Deref,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
 };
 use yivacy_ipc::validate_identifier;
@@ -32,8 +32,8 @@ impl ResourceKind {
 
     fn payload_name(self) -> &'static str {
         match self {
-            Self::Dictionary => "pack.yvp",
-            Self::Octagram => "model.gram",
+            Self::Dictionary => DataRoot::DICTIONARY_PAYLOAD,
+            Self::Octagram => DataRoot::OCTAGRAM_PAYLOAD,
         }
     }
 }
@@ -239,18 +239,23 @@ impl DataTransaction<'_> {
             )?;
         }
 
-        let quarantine = staging.join(format!(
-            "remove-{}-{}",
-            std::process::id(),
-            NEXT_STAGE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        if let Err(error) = std::fs::rename(&target, &quarantine) {
-            if changed {
-                let previous = previous_config.as_ref().expect("changed config exists");
-                config_file::write(&self.root.desired_config_path(), previous)?;
+        // A removal that crashed between the rename and the delete leaves a
+        // populated directory behind for a pid that is later reused, and the
+        // rename then fails because the target is not empty. Take the next name.
+        let quarantine = loop {
+            let candidate = next_staging_directory(&staging, "remove");
+            match std::fs::rename(&target, &candidate) {
+                Ok(()) => break candidate,
+                Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => continue,
+                Err(error) => {
+                    if changed {
+                        let previous = previous_config.as_ref().expect("changed config exists");
+                        config_file::write(&self.root.desired_config_path(), previous)?;
+                    }
+                    return Err(ConfigError::new(&target, DataError::Io, error));
+                }
             }
-            return Err(ConfigError::new(&target, DataError::Io, error));
-        }
+        };
         let _ = std::fs::remove_dir_all(&quarantine);
         Ok(config)
     }
@@ -262,10 +267,15 @@ static NEXT_STAGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 /// the job of the per-endpoint process mutexes, not of this token.
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
+/// Guards the one staging sweep a process performs, so the sweep costs a single
+/// directory read per run instead of one per transaction.
+static STAGING_SWEPT: std::sync::Once = std::sync::Once::new();
+
 impl DataRoot {
     /// The only way to write this data root: holds the process writer lock for
     /// as long as the token lives.
     pub fn transaction(&self) -> DataTransaction<'_> {
+        STAGING_SWEPT.call_once(|| self.sweep_stale_staging());
         let guard = WRITE_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -286,7 +296,7 @@ impl DataRoot {
         io::copy(&mut source, &mut payload)?;
         payload.sync_all()?;
         let bytes = serde_json::to_vec_pretty(metadata).map_err(io::Error::other)?;
-        let mut document = File::create_new(staged.directory.join("metadata.json"))?;
+        let mut document = File::create_new(staged.directory.join(DataRoot::RESOURCE_METADATA))?;
         document.write_all(&bytes)?;
         document.sync_all()?;
         Ok(staged)
@@ -296,11 +306,7 @@ impl DataRoot {
         let staging = staging_parent(self)?;
         std::fs::create_dir_all(&staging)?;
         loop {
-            let directory = staging.join(format!(
-                "stage-{}-{}",
-                std::process::id(),
-                NEXT_STAGE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            ));
+            let directory = next_staging_directory(&staging, "stage");
             match std::fs::create_dir(&directory) {
                 Ok(()) => return Ok(StagedResource { directory, kind }),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -308,6 +314,41 @@ impl DataRoot {
             }
         }
     }
+
+    /// Removes staging directories whose owning process is gone.
+    ///
+    /// [`StagedResource::drop`] is the only other cleanup, and a crash, a forced
+    /// termination, or a power loss never reaches it. The sweep runs on the
+    /// first transaction of a process and skips its own owner id, so a stage
+    /// this process created earlier is left alone. A recycled owner id reads as
+    /// live, which delays cleanup but never deletes an active stage.
+    fn sweep_stale_staging(&self) {
+        let Ok(staging) = staging_parent(self) else {
+            return;
+        };
+        let Ok(entries) = std::fs::read_dir(&staging) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(owner) = name.to_str().and_then(staging_owner) else {
+                continue;
+            };
+            if owner != std::process::id() && !process_is_running(owner) {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+}
+
+/// Names the next staging entry for this process. The owner id in the name is
+/// what lets a later process tell whether the directory is still in use.
+fn next_staging_directory(staging: &Path, kind: &str) -> PathBuf {
+    staging.join(format!(
+        "{kind}-{}-{}",
+        std::process::id(),
+        NEXT_STAGE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ))
 }
 
 fn staging_parent(root: &DataRoot) -> io::Result<PathBuf> {
@@ -323,4 +364,48 @@ fn staging_parent(root: &DataRoot) -> io::Result<PathBuf> {
         ".yivacy-staging-{}-{digest:x}",
         leaf.to_string_lossy()
     )))
+}
+
+/// Reads the owning process from a `stage-<pid>-<serial>` or
+/// `remove-<pid>-<serial>` staging entry, and rejects anything else so the
+/// sweep only removes directories this module created.
+fn staging_owner(name: &str) -> Option<u32> {
+    let mut parts = name.split('-');
+    let kind = parts.next()?;
+    if kind != "stage" && kind != "remove" {
+        return None;
+    }
+    let owner = parts.next()?.parse().ok()?;
+    parts.next()?.parse::<u64>().ok()?;
+    Some(owner)
+}
+
+#[cfg(windows)]
+fn process_is_running(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER};
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    // SAFETY: OpenProcess only consults the process table, and the handle it
+    // returns is closed here without ever being dereferenced.
+    match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+        Ok(handle) => {
+            let _ = unsafe { CloseHandle(handle) };
+            true
+        }
+        // A process the sweep may not open still exists; only an unused id is gone.
+        Err(error) => (error.code().0 as u32) & 0xffff != ERROR_INVALID_PARAMETER.0,
+    }
+}
+
+#[cfg(not(windows))]
+fn process_is_running(_pid: u32) -> bool {
+    // Windows is the only place a stage is written, so an unknown owner is
+    // treated as live here rather than risking an in-flight import.
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    tests!(data_transaction);
 }

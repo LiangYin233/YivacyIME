@@ -59,7 +59,7 @@ pub(crate) fn disable_candidate_dwm_transitions(window: &WebviewWindow) {
 
 #[cfg(windows)]
 pub(crate) fn acquire_single_instance() -> Option<yivacy_winpipe::ProcessMutex> {
-    yivacy_winpipe::ProcessMutex::acquire("Local\\YivacyIME-UI")
+    yivacy_winpipe::ProcessMutex::acquire(yivacy_winpipe::UI_MUTEX_NAME)
         .ok()
         .flatten()
 }

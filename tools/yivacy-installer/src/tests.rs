@@ -686,7 +686,7 @@ macro_rules! tests {
 
             yivacy_host::InstalledResources::prepare(package.root()).unwrap().install(&mut root.transaction()).unwrap();
             let dictionary = root.dictionary_pack(yivacy_host::PRESET_DICTIONARY_ID).unwrap();
-            let metadata_path = dictionary.with_file_name("metadata.json");
+            let metadata_path = dictionary.with_file_name(yivacy_host::DataRoot::RESOURCE_METADATA);
             assert_eq!(
                 std::fs::read(&dictionary).unwrap(),
                 contents["assets/dictionaries/import-yivacyime/yivacyime.yvp"]

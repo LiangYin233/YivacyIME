@@ -28,7 +28,6 @@ const DEFAULT_RUNTIME_CONFIG_SOURCE: &str = "target/xtask/config.default.json";
 const DEFAULT_DICTIONARY_SOURCE_DIR: &str = "assets/dictionary";
 const DEFAULT_DICTIONARY_PACK_NAME: &str = "yivacyime.yvp";
 const DEFAULT_DICTIONARY_LICENSES_NAME: &str = "LICENSES";
-const DEFAULT_DICTIONARY_METADATA_NAME: &str = "metadata.json";
 /// One built file copied into [`ARTIFACTS_DIR`].
 struct Artifact {
     part: &'static str,
@@ -295,7 +294,7 @@ fn ensure_default_dictionary_payload(root: &Path) -> Result<(), String> {
     for name in [
         DEFAULT_DICTIONARY_PACK_NAME,
         DEFAULT_DICTIONARY_LICENSES_NAME,
-        DEFAULT_DICTIONARY_METADATA_NAME,
+        yivacy_host::DataRoot::RESOURCE_METADATA,
     ] {
         let path = source_dir.join(name);
         if !path.is_file() {
@@ -351,7 +350,8 @@ fn packaged_artifacts(profile: &str) -> Vec<Artifact> {
                 ),
                 DEFAULT_DICTIONARY_METADATA_PATH => (
                     "dictionary-metadata",
-                    Path::new(DEFAULT_DICTIONARY_SOURCE_DIR).join(DEFAULT_DICTIONARY_METADATA_NAME),
+                    Path::new(DEFAULT_DICTIONARY_SOURCE_DIR)
+                        .join(yivacy_host::DataRoot::RESOURCE_METADATA),
                 ),
                 "yivacy_tsf.dll" => ("tsf", target.join(name)),
                 "yivacy-ui.exe" => (

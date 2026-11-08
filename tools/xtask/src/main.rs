@@ -18,7 +18,8 @@ const ENGINE_TARGET_DIR: &str = "packages/engine/target";
 /// Frontend manifest checked by the dependency boundary guard.
 const FRONTEND_MANIFEST: &str = "packages/ui/src-tauri/Cargo.toml";
 const FRONTEND_DIR: &str = "packages/ui";
-/// Cargo workspaces covered by repository-wide Rust checks.
+/// Workspaces driven together by `run_workspace_cargo`. The window is its own
+/// workspace with its own feature set, so `check_workspace` runs it separately.
 const WORKSPACE_MANIFESTS: &[&str] = &[APP_MANIFEST, ENGINE_MANIFEST];
 
 fn main() -> ExitCode {
@@ -149,15 +150,32 @@ fn check_workspace(root: &Path) -> Result<i32, String> {
     if code != 0 {
         return Ok(code);
     }
-    run_workspace_cargo(
+    let code = run_cargo_for_manifest(root, FRONTEND_MANIFEST, &["fmt", "--", "--check"])?;
+    if code != 0 {
+        return Ok(code);
+    }
+    // Clippy subsumes `cargo check`, so both workspace lint tables apply here
+    // instead of only during `verify`.
+    let code = run_workspace_cargo(
         root,
         &[
-            "check",
+            "clippy",
             "--workspace",
             "--all-targets",
             "--locked",
             "--offline",
         ],
+    )?;
+    if code != 0 {
+        return Ok(code);
+    }
+    // The window is its own workspace; `verify` lints its packaged
+    // `custom-protocol` build, and default features keep this path free of a
+    // frontend `dist/` build.
+    run_cargo_for_manifest(
+        root,
+        FRONTEND_MANIFEST,
+        &["clippy", "--all-targets", "--locked", "--offline"],
     )
 }
 

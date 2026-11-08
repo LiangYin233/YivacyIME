@@ -3,7 +3,7 @@
 use crate::package::{
     DEFAULT_DICTIONARY_METADATA_PATH, DEFAULT_DICTIONARY_PACK_PATH, DEFAULT_EMOJI_PATH,
 };
-use crate::{files, DataTransaction, PRESET_DICTIONARY_ID};
+use crate::{files, DataRoot, DataTransaction, PRESET_DICTIONARY_ID};
 use std::{io, path::Path};
 
 pub struct InstalledResources {
@@ -50,7 +50,7 @@ impl InstalledResources {
             .map_err(|_| io::Error::other("invalid preset path"))?;
         files::write_atomic(&dictionary, &self.dictionary)?;
         files::atomic_copy_bytes_if_absent(
-            &dictionary.with_file_name("metadata.json"),
+            &dictionary.with_file_name(DataRoot::RESOURCE_METADATA),
             &self.metadata,
         )?;
         files::atomic_copy_bytes_if_absent(&root.emoji_overrides_path(), &self.emoji)?;

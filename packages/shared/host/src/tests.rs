@@ -535,5 +535,59 @@ macro_rules! tests {
             let _ = std::fs::remove_file(config);
         }
     };
+    (data_transaction) => {
+        use super::*;
+
+        #[cfg(windows)]
+        #[test]
+        fn liveness_reads_the_process_table() {
+            assert!(process_is_running(std::process::id()));
+            assert!(!process_is_running(u32::MAX));
+        }
+
+        #[test]
+        fn staging_names_round_trip_through_the_owner_parser() {
+            let staging = std::env::temp_dir();
+            let first = next_staging_directory(&staging, "stage");
+            let second = next_staging_directory(&staging, "stage");
+            assert_ne!(first, second);
+            for path in [&first, &second] {
+                let name = path.file_name().unwrap().to_str().unwrap();
+                assert_eq!(staging_owner(name), Some(std::process::id()));
+            }
+            assert_eq!(staging_owner("notes"), None);
+            assert_eq!(staging_owner("stage-12"), None);
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn staging_sweep_removes_dead_owners_and_keeps_live_ones() {
+            let path = std::env::temp_dir().join(format!(
+                "yivacy-host-staging-sweep-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let root = DataRoot::from_path(&path).unwrap();
+            let staging = staging_parent(&root).unwrap();
+            std::fs::create_dir_all(&staging).unwrap();
+            let dead = staging.join(format!("stage-{}-1", u32::MAX));
+            let quarantine = staging.join(format!("remove-{}-2", u32::MAX));
+            let live = staging.join(format!("stage-{}-3", std::process::id()));
+            let unrelated = staging.join("notes");
+            for directory in [&dead, &quarantine, &live, &unrelated] {
+                std::fs::create_dir_all(directory).unwrap();
+            }
+            root.sweep_stale_staging();
+            assert!(!dead.exists());
+            assert!(!quarantine.exists());
+            assert!(live.exists(), "a running process keeps its stage");
+            assert!(unrelated.exists());
+            let _ = std::fs::remove_dir_all(&staging);
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    };
 
 }

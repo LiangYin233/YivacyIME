@@ -18,6 +18,7 @@
 //! Communication endpoints use stable names. Ship producers and consumers as
 //! one coordinated runtime when changing a message shape.
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 pub mod candidate;
@@ -63,4 +64,39 @@ pub fn validate_identifier(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_-".contains(&byte))
+}
+
+/// One validated JSON payload carried inside a length-prefixed frame.
+///
+/// Every channel converts the same way — validate, encode or decode, bound the
+/// payload — so the sequence lives here. A channel supplies only the error it
+/// reports for an unusable payload and the limit it accepts.
+pub(crate) trait WireMessage: Sized + Serialize + DeserializeOwned {
+    /// Reported when the payload cannot be represented or parsed.
+    const INVALID_MESSAGE: ProtocolErrorCode;
+    /// Largest accepted payload on this channel.
+    const FRAME_LIMIT: usize;
+
+    fn validate(&self) -> Result<(), ProtocolErrorCode>;
+}
+
+pub(crate) fn encode_message<M: WireMessage>(message: &M) -> Result<Vec<u8>, ProtocolErrorCode> {
+    message.validate()?;
+    let bytes = serde_json::to_vec(message).map_err(|_| M::INVALID_MESSAGE)?;
+    check_frame_size::<M>(&bytes)?;
+    Ok(bytes)
+}
+
+pub(crate) fn decode_message<M: WireMessage>(bytes: &[u8]) -> Result<M, ProtocolErrorCode> {
+    check_frame_size::<M>(bytes)?;
+    let message: M = serde_json::from_slice(bytes).map_err(|_| M::INVALID_MESSAGE)?;
+    message.validate()?;
+    Ok(message)
+}
+
+fn check_frame_size<M: WireMessage>(bytes: &[u8]) -> Result<(), ProtocolErrorCode> {
+    if bytes.len() > M::FRAME_LIMIT {
+        return Err(ProtocolErrorCode::RequestTooLarge);
+    }
+    Ok(())
 }

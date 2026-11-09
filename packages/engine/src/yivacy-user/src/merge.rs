@@ -2,9 +2,9 @@
 
 use super::data::{UserDataExport, UserDictionaryLayer};
 use super::overlay::{
-    decayed_effective_count_with_parameters, ContextCount, OverlayEntry, PermanentOverlayEntry,
-    UserOverlay,
+    decayed_effective_count_with_parameters, OverlayEntry, PermanentOverlayEntry, UserOverlay,
 };
+use super::policy::Counters;
 use serde::{Deserialize, Serialize};
 use std::collections::{btree_map::Entry, BTreeMap};
 use yivacy_types::{ErrorCode, YivacyError};
@@ -48,8 +48,8 @@ fn merge_reading(local: &mut Vec<String>, backup: Vec<String>, conflicts: &mut u
 }
 
 fn merge_count(
-    local: &mut ContextCount,
-    incoming: ContextCount,
+    local: &mut Counters,
+    incoming: Counters,
     sequence: i64,
     parameters: &yivacy_rules::LearningParameters,
 ) -> bool {
@@ -64,7 +64,7 @@ fn merge_count(
     if frequency == local.frequency && effective == current {
         return false;
     }
-    *local = ContextCount {
+    *local = Counters {
         frequency,
         effective_frequency: effective,
         last_sequence: sequence,
@@ -80,7 +80,7 @@ pub(super) fn prepare_merge(
     let mut report = UserDataMergeReport::default();
     let sequence = local.event_sequence;
     let parameters = &local.parameters;
-    let incoming_count = |frequency, effective, last| ContextCount {
+    let incoming_count = |frequency, effective, last| Counters {
         frequency,
         effective_frequency: decayed_effective_count_with_parameters(
             parameters,
@@ -127,7 +127,7 @@ pub(super) fn prepare_merge(
                     }
                     Entry::Occupied(mut entry) => {
                         let entry = entry.get_mut();
-                        let mut count = ContextCount {
+                        let mut count = Counters {
                             frequency: entry.frequency,
                             effective_frequency: entry.effective_frequency,
                             last_sequence: entry.last_sequence,
@@ -193,8 +193,8 @@ pub(super) fn prepare_merge(
 }
 
 fn merge_context_counts<K: Ord>(
-    counts: &mut BTreeMap<K, ContextCount>,
-    incoming: impl Iterator<Item = (K, ContextCount)>,
+    counts: &mut BTreeMap<K, Counters>,
+    incoming: impl Iterator<Item = (K, Counters)>,
     report: &mut MergeCounts,
     sequence: i64,
     parameters: &yivacy_rules::LearningParameters,

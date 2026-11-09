@@ -665,46 +665,42 @@ pub fn validate_client_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
 }
 
-fn check_frame_size(bytes: &[u8]) -> Result<(), ProtocolErrorCode> {
-    if bytes.len() > MAX_ENGINE_FRAME_BYTES {
-        return Err(ProtocolErrorCode::RequestTooLarge);
+impl crate::WireMessage for EngineRequest {
+    const INVALID_MESSAGE: ProtocolErrorCode = ProtocolErrorCode::InvalidEngineMessage;
+    const FRAME_LIMIT: usize = MAX_ENGINE_FRAME_BYTES;
+
+    fn validate(&self) -> Result<(), ProtocolErrorCode> {
+        EngineRequest::validate(self)
     }
-    Ok(())
+}
+
+impl crate::WireMessage for EngineResponse {
+    const INVALID_MESSAGE: ProtocolErrorCode = ProtocolErrorCode::InvalidEngineMessage;
+    const FRAME_LIMIT: usize = MAX_ENGINE_FRAME_BYTES;
+
+    fn validate(&self) -> Result<(), ProtocolErrorCode> {
+        EngineResponse::validate(self)
+    }
 }
 
 /// Encodes one JSON payload without its length prefix.
 pub fn encode_engine_request(request: &EngineRequest) -> Result<Vec<u8>, ProtocolErrorCode> {
-    request.validate()?;
-    let bytes = serde_json::to_vec(request).map_err(|_| ProtocolErrorCode::InvalidEngineMessage)?;
-    check_frame_size(&bytes)?;
-    Ok(bytes)
+    crate::encode_message(request)
 }
 
 /// Encodes one JSON payload without its length prefix.
 pub fn encode_engine_response(response: &EngineResponse) -> Result<Vec<u8>, ProtocolErrorCode> {
-    response.validate()?;
-    let bytes =
-        serde_json::to_vec(response).map_err(|_| ProtocolErrorCode::InvalidEngineMessage)?;
-    check_frame_size(&bytes)?;
-    Ok(bytes)
+    crate::encode_message(response)
 }
 
 /// Decodes and validates one request frame.
 pub fn decode_engine_request(bytes: &[u8]) -> Result<EngineRequest, ProtocolErrorCode> {
-    check_frame_size(bytes)?;
-    let request: EngineRequest =
-        serde_json::from_slice(bytes).map_err(|_| ProtocolErrorCode::InvalidEngineMessage)?;
-    request.validate()?;
-    Ok(request)
+    crate::decode_message(bytes)
 }
 
 /// Decodes and validates one response frame.
 pub fn decode_engine_response(bytes: &[u8]) -> Result<EngineResponse, ProtocolErrorCode> {
-    check_frame_size(bytes)?;
-    let response: EngineResponse =
-        serde_json::from_slice(bytes).map_err(|_| ProtocolErrorCode::InvalidEngineMessage)?;
-    response.validate()?;
-    Ok(response)
+    crate::decode_message(bytes)
 }
 
 impl EngineResponse {

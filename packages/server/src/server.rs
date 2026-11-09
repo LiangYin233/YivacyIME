@@ -477,7 +477,7 @@ fn defer_pending_text(
     response: &EngineResponse,
     reply: &HostReply,
     completion_tx: &Sender<HostMessage>,
-    pending: &mut Vec<PendingTextReply>,
+    pending: &mut PendingText,
 ) -> bool {
     let EngineResponse::KeyDecision(decision) = response else {
         return false;
@@ -488,7 +488,7 @@ fn defer_pending_text(
     let token = Arc::new(AtomicBool::new(false));
     match start_candidate_query(backend, connection, token, completion_tx, None, None) {
         Ok(()) => {
-            pending.push((connection, decision.clone(), reply.clone()));
+            pending.defer((connection, decision.clone(), reply.clone()));
         }
         Err(response) => {
             let _ = reply.send(response);
@@ -513,6 +513,195 @@ fn disconnect_closed_query_owners(
     }
 }
 
+/// In-flight candidate work and the one key query that owns its connection.
+///
+/// `refreshes` orders background refreshes per connection so a superseded
+/// reply cannot replace a newer one, and its token lets a completing query
+/// remove only its own entry.
+#[derive(Default)]
+struct QueryTracker {
+    refreshes: HashMap<ConnectionId, (u64, Arc<AtomicBool>)>,
+    key_owner: Option<ConnectionId>,
+}
+
+impl QueryTracker {
+    /// True when live work already covers a later refresh than `refresh_id`.
+    fn is_superseded(&self, owner: ConnectionId, refresh_id: u64) -> bool {
+        self.refreshes
+            .get(&owner)
+            .is_some_and(|(current, _)| *current >= refresh_id)
+    }
+
+    fn begin_refresh(
+        &mut self,
+        owner: ConnectionId,
+        refresh_id: u64,
+        cancellation: Arc<AtomicBool>,
+    ) {
+        self.refreshes.insert(owner, (refresh_id, cancellation));
+    }
+
+    /// Drops the entry only when the completing query still owns it.
+    fn finish(&mut self, owner: ConnectionId, cancellation: Option<&Arc<AtomicBool>>) {
+        if let Some(cancellation) = cancellation {
+            if self
+                .refreshes
+                .get(&owner)
+                .is_some_and(|(_, current)| Arc::ptr_eq(current, cancellation))
+            {
+                self.refreshes.remove(&owner);
+            }
+        }
+    }
+
+    fn claim_key(&mut self, owner: ConnectionId) {
+        self.key_owner = Some(owner);
+    }
+
+    fn release_key(&mut self, owner: ConnectionId) {
+        if self.key_owner == Some(owner) {
+            self.key_owner = None;
+        }
+    }
+
+    fn key_active(&self, owner: ConnectionId) -> bool {
+        self.key_owner == Some(owner)
+    }
+
+    /// Forgets in-flight work for a closed connection. Its key query, if any,
+    /// releases itself when its completion arrives.
+    fn drop_connection(&mut self, connection: ConnectionId) {
+        self.refreshes.remove(&connection);
+    }
+}
+
+/// Text replies that wait for the candidate query their connection started.
+#[derive(Default)]
+struct PendingText {
+    replies: Vec<PendingTextReply>,
+}
+
+impl PendingText {
+    fn as_slice(&self) -> &[PendingTextReply] {
+        &self.replies
+    }
+
+    fn holds(&self, connection: ConnectionId) -> bool {
+        self.replies
+            .iter()
+            .any(|(pending, _, _)| *pending == connection)
+    }
+
+    fn defer(&mut self, entry: PendingTextReply) {
+        self.replies.push(entry);
+    }
+
+    /// Hands back the replies owned by `owner` that are ready to answer.
+    ///
+    /// `keep_owner` decides whether a reply owned by `owner` stays queued; other
+    /// connections always keep theirs.
+    fn take_completed(&mut self, owner: ConnectionId, keep_owner: bool) -> Vec<PendingTextReply> {
+        let mut completed = Vec::new();
+        for entry in std::mem::take(&mut self.replies) {
+            if entry.0 != owner || keep_owner {
+                self.replies.push(entry);
+            } else {
+                completed.push(entry);
+            }
+        }
+        completed
+    }
+}
+
+/// One long-running management task owns the backend until it reports back.
+#[derive(Default)]
+struct Maintenance {
+    running: bool,
+}
+
+impl Maintenance {
+    fn is_busy(&self) -> bool {
+        self.running
+    }
+
+    fn begin(&mut self) {
+        self.running = true;
+    }
+
+    fn finish(&mut self) {
+        self.running = false;
+    }
+}
+
+/// Shapes a deferred text reply once its candidate query settled.
+fn deferred_text_reply(
+    response: &EngineResponse,
+    mut decision: KeyDecisionResponse,
+) -> EngineResponse {
+    match response {
+        EngineResponse::Update(update) => {
+            decision.view = Some(update.view.clone());
+            EngineResponse::KeyDecision(decision)
+        }
+        // The partial selection was accepted before the suffix failed.
+        EngineResponse::Error(error) if error.code == error_code::RESOURCE_LIMIT => {
+            EngineResponse::KeyDecision(decision)
+        }
+        response => response.clone(),
+    }
+}
+
+/// Reads and merges one export on a worker thread.
+fn spawn_merge_worker(
+    connection: ConnectionId,
+    merge: &yivacy_ipc::engine::UserDataMergeRequest,
+    backend: &mut Backend,
+    reply: &HostReply,
+    completion_tx: &Sender<HostMessage>,
+) -> Result<(), EngineResponse> {
+    let learning = backend.prepare_merge(connection, merge)?;
+    let input = merge.input_path.clone();
+    let completed = completion_tx.clone();
+    let worker_reply = reply.clone();
+    thread::Builder::new()
+        .name("yivacy-user-merge".into())
+        .spawn(move || {
+            let result = std::fs::read(input)
+                .map_err(|_| yivacy_engine::YivacyError::new(yivacy_engine::ErrorCode::Io))
+                .and_then(|bytes| learning.merge_json(&bytes));
+            let response = match result {
+                Ok(report) => {
+                    let counts =
+                        |value: yivacy_engine::MergeCounts| yivacy_ipc::engine::MergeCounts {
+                            added: value.added,
+                            updated: value.updated,
+                            unchanged: value.unchanged,
+                        };
+                    EngineResponse::UserDataMerged(yivacy_ipc::engine::UserDataMergeReport {
+                        permanent: counts(report.permanent),
+                        frequency: counts(report.frequency),
+                        context_unigrams: counts(report.context_unigrams),
+                        context_bigrams: counts(report.context_bigrams),
+                        reading_conflicts: report.reading_conflicts,
+                    })
+                }
+                Err(error) => EngineResponse::Error(yivacy_ipc::engine::ErrorResponse {
+                    code: error.code().as_u32(),
+                }),
+            };
+            let _ = completed.send(HostMessage::MergeComplete {
+                response,
+                reply: worker_reply,
+            });
+        })
+        .map(|_| ())
+        .map_err(|_| {
+            EngineResponse::Error(yivacy_ipc::engine::ErrorResponse {
+                code: error_code::INTERNAL,
+            })
+        })
+}
+
 fn run_backend(
     parameters: yivacy_host::ServerParameters,
     mut backend: Backend,
@@ -520,11 +709,9 @@ fn run_backend(
     logger: Logger,
     completion_tx: Sender<HostMessage>,
 ) -> bool {
-    // The session cancels superseded work. This table tracks in-flight order.
-    let mut refreshes = HashMap::<ConnectionId, (u64, Arc<AtomicBool>)>::new();
-    let mut pending_text_replies: Vec<PendingTextReply> = Vec::new();
-    let mut key_query_owner = None;
-    let mut maintenance = false;
+    let mut queries = QueryTracker::default();
+    let mut pending_text = PendingText::default();
+    let mut maintenance = Maintenance::default();
     loop {
         let Ok(message) = rx.recv() else {
             let teardown = backend.shutdown();
@@ -539,7 +726,7 @@ fn run_backend(
         };
         match message {
             HostMessage::MergeComplete { response, reply } => {
-                maintenance = false;
+                maintenance.finish();
                 let _ = reply.send(response);
             }
             HostMessage::QueryComplete {
@@ -549,50 +736,21 @@ fn run_backend(
                 reply,
                 resume_key,
             } => {
-                if let Some(cancellation) = refresh_cancellation {
-                    if refreshes
-                        .get(&owner)
-                        .is_some_and(|(_, current)| Arc::ptr_eq(current, &cancellation))
-                    {
-                        refreshes.remove(&owner);
-                    }
-                }
+                queries.finish(owner, refresh_cancellation.as_ref());
                 disconnect_closed_query_owners(
                     &mut backend,
                     owner,
-                    &pending_text_replies,
+                    pending_text.as_slice(),
                     resume_key.as_ref(),
                 );
                 let response = backend.finish_query(owner, result);
-                let failed = matches!(response, EngineResponse::Error(_)).then(|| response.clone());
-                for (connection, mut decision, response_tx) in
-                    std::mem::take(&mut pending_text_replies)
-                {
-                    if connection != owner
-                        || (backend.has_pending_text(connection) && failed.is_none())
-                    {
-                        pending_text_replies.push((connection, decision, response_tx));
-                        continue;
-                    }
-                    let completed = match &response {
-                        EngineResponse::Update(update) => {
-                            decision.view = Some(update.view.clone());
-                            EngineResponse::KeyDecision(decision)
-                        }
-                        EngineResponse::Error(error)
-                            if error.code == error_code::RESOURCE_LIMIT =>
-                        {
-                            // The partial selection was accepted before the suffix failed.
-                            EngineResponse::KeyDecision(decision)
-                        }
-                        response => response.clone(),
-                    };
-                    let _ = response_tx.send(completed);
+                let stalled = backend.has_pending_text(owner)
+                    && !matches!(response, EngineResponse::Error(_));
+                for (_, decision, response_tx) in pending_text.take_completed(owner, stalled) {
+                    let _ = response_tx.send(deferred_text_reply(&response, decision));
                 }
                 if let Some(pending_key) = resume_key {
-                    if key_query_owner == Some(pending_key.connection) {
-                        key_query_owner = None;
-                    }
+                    queries.release_key(pending_key.connection);
                     let key_response = match &response {
                         EngineResponse::Update(update)
                             if update.view.candidate_update == CandidateUpdateKind::Replace
@@ -613,7 +771,7 @@ fn run_backend(
                         &key_response,
                         &pending_key.reply,
                         &completion_tx,
-                        &mut pending_text_replies,
+                        &mut pending_text,
                     ) {
                         let _ = pending_key.reply.send(key_response);
                     }
@@ -623,7 +781,7 @@ fn run_backend(
                 }
             }
             HostMessage::Disconnect { connection } => {
-                refreshes.remove(&connection);
+                queries.drop_connection(connection);
                 backend.disconnect(connection);
             }
             HostMessage::Request {
@@ -642,68 +800,23 @@ fn run_backend(
                         | EngineRequest::UserDictionaryClear(_)
                         | EngineRequest::Shutdown
                 );
-                if maintenance && management {
+                if maintenance.is_busy() && management {
                     let _ = reply.send(EngineResponse::Error(yivacy_ipc::engine::ErrorResponse {
                         code: error_code::MAINTENANCE_BUSY,
                     }));
                     continue;
                 }
                 if let EngineRequest::UserDataMerge(merge) = &request {
-                    let learning = match backend.prepare_merge(connection, merge) {
-                        Ok(learning) => learning,
+                    match spawn_merge_worker(
+                        connection,
+                        merge,
+                        &mut backend,
+                        &reply,
+                        &completion_tx,
+                    ) {
+                        Ok(()) => maintenance.begin(),
                         Err(response) => {
                             let _ = reply.send(response);
-                            continue;
-                        }
-                    };
-                    let input = merge.input_path.clone();
-                    let completed = completion_tx.clone();
-                    let worker_reply = reply.clone();
-                    match thread::Builder::new()
-                        .name("yivacy-user-merge".into())
-                        .spawn(move || {
-                            let result = std::fs::read(input)
-                                .map_err(|_| {
-                                    yivacy_engine::YivacyError::new(yivacy_engine::ErrorCode::Io)
-                                })
-                                .and_then(|bytes| learning.merge_json(&bytes));
-                            let response = match result {
-                                Ok(report) => {
-                                    let counts = |value: yivacy_engine::MergeCounts| {
-                                        yivacy_ipc::engine::MergeCounts {
-                                            added: value.added,
-                                            updated: value.updated,
-                                            unchanged: value.unchanged,
-                                        }
-                                    };
-                                    EngineResponse::UserDataMerged(
-                                        yivacy_ipc::engine::UserDataMergeReport {
-                                            permanent: counts(report.permanent),
-                                            frequency: counts(report.frequency),
-                                            context_unigrams: counts(report.context_unigrams),
-                                            context_bigrams: counts(report.context_bigrams),
-                                            reading_conflicts: report.reading_conflicts,
-                                        },
-                                    )
-                                }
-                                Err(error) => {
-                                    EngineResponse::Error(yivacy_ipc::engine::ErrorResponse {
-                                        code: error.code().as_u32(),
-                                    })
-                                }
-                            };
-                            let _ = completed.send(HostMessage::MergeComplete {
-                                response,
-                                reply: worker_reply,
-                            });
-                        }) {
-                        Ok(_) => maintenance = true,
-                        Err(_) => {
-                            let _ = reply.send(EngineResponse::Error(
-                                yivacy_ipc::engine::ErrorResponse {
-                                    code: error_code::INTERNAL,
-                                },
-                            ));
                         }
                     }
                     continue;
@@ -731,7 +844,7 @@ fn run_backend(
                         None,
                         Some(resume_key),
                     ) {
-                        Ok(()) => key_query_owner = Some(connection),
+                        Ok(()) => queries.claim_key(connection),
                         Err(response) => {
                             let _ = reply.send(response);
                         }
@@ -761,15 +874,10 @@ fn run_backend(
                     };
                     let cancellation =
                         refresh_cancellation.expect("pipe created a query cancellation token");
-                    let key_query_active = key_query_owner == Some(owner)
-                        || pending_text_replies
-                            .iter()
-                            .any(|(connection, _, _)| *connection == owner);
+                    let key_query_active = queries.key_active(owner) || pending_text.holds(owner);
                     if key_query_active
                         || cancellation.load(Ordering::Acquire)
-                        || refreshes
-                            .get(&owner)
-                            .is_some_and(|(current, _)| *current >= refresh_id)
+                        || queries.is_superseded(owner, refresh_id)
                     {
                         // Only live background work can replace a query, and keys take priority.
                         let _ = reply.send(backend.finish_query(owner, Ok(None)));
@@ -783,9 +891,7 @@ fn run_backend(
                         Some(reply.clone()),
                         None,
                     ) {
-                        Ok(()) => {
-                            refreshes.insert(owner, (refresh_id, cancellation));
-                        }
+                        Ok(()) => queries.begin_refresh(owner, refresh_id, cancellation),
                         Err(response) => {
                             let _ = reply.send(response);
                         }
@@ -799,7 +905,7 @@ fn run_backend(
                     &response,
                     &reply,
                     &completion_tx,
-                    &mut pending_text_replies,
+                    &mut pending_text,
                 ) {
                     continue;
                 }

@@ -5,11 +5,12 @@ use super::data::{
     valid_entry, valid_entry_code, valid_reading, UserContextBigram, UserContextUnigram,
     UserDataEntry, UserDictionaryLayer,
 };
+use super::policy::{ContextKey, ContextSlot, Counters, EntryKey, EventPlan, LearningTarget};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use yivacy_types::{
     CandidateSource, ContextScoreSnapshot, LearnedWord, LearnedWordIndex, LearningEvent,
-    LearningToken,
+    LearningToken, YivacyError,
 };
 
 #[cfg(test)]
@@ -23,10 +24,10 @@ pub(super) const LEARNING_HALF_LIFE_EVENTS: i64 = 1_440;
 pub struct UserOverlay {
     pub(super) parameters: Arc<yivacy_rules::LearningParameters>,
     pub(super) event_sequence: i64,
-    pub(super) counts: BTreeMap<(String, String), OverlayEntry>,
-    pub(super) permanent_entries: BTreeMap<(String, String), PermanentOverlayEntry>,
-    pub(super) context_unigrams: BTreeMap<String, ContextCount>,
-    pub(super) context_bigrams: BTreeMap<(String, String), ContextCount>,
+    pub(super) counts: BTreeMap<EntryKey, OverlayEntry>,
+    pub(super) permanent_entries: BTreeMap<EntryKey, PermanentOverlayEntry>,
+    pub(super) context_unigrams: BTreeMap<String, Counters>,
+    pub(super) context_bigrams: BTreeMap<(String, String), Counters>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -41,13 +42,6 @@ pub(super) struct OverlayEntry {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct PermanentOverlayEntry {
     pub(super) reading: Vec<String>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct ContextCount {
-    pub(super) frequency: i64,
-    pub(super) effective_frequency: f64,
-    pub(super) last_sequence: i64,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -82,55 +76,9 @@ impl UserOverlay {
         }
         self.event_sequence = self.event_sequence.saturating_add(1);
         let sequence = self.event_sequence;
-        let observation_weight = event_observation_weight(&self.parameters, event);
-        let tokens = learning_tokens(event);
-        let reading = authoritative_reading(&tokens);
-        let code = learning_phrase_code(&event.code, &reading);
-        let count = self
-            .counts
-            .entry((code.clone(), event.text.clone()))
-            .or_default();
-        count.effective_frequency = updated_effective_count(
-            &self.parameters,
-            count.effective_frequency,
-            count.last_sequence,
-            sequence,
-            observation_weight,
-        );
-        count.frequency = count
-            .frequency
-            .saturating_add(1)
-            .min(self.parameters.count_limit);
-        count.last_sequence = sequence;
-        count.source = event.source;
-        if event.permanent {
-            self.permanent_entries
-                .entry((code, event.text.clone()))
-                .or_insert_with(|| PermanentOverlayEntry {
-                    reading: reading.clone(),
-                });
-        }
-        if !reading.is_empty() {
-            count.reading = reading;
-        }
-        for token in &tokens {
-            increment_context_count(
-                &self.parameters,
-                &mut self.context_unigrams,
-                token.text.clone(),
-                sequence,
-                observation_weight,
-            );
-        }
-        for pair in tokens.windows(2) {
-            increment_context_count(
-                &self.parameters,
-                &mut self.context_bigrams,
-                (pair[0].text.clone(), pair[1].text.clone()),
-                sequence,
-                observation_weight,
-            );
-        }
+        let parameters = Arc::clone(&self.parameters);
+        super::policy::apply_event(&mut OverlayTarget(self), &parameters, event, sequence)
+            .expect("in-memory learning cannot fail");
     }
 
     pub fn frequency(&self, code: &str, text: &str) -> i64 {
@@ -387,29 +335,89 @@ impl UserOverlay {
     }
 }
 
-fn increment_context_count<K: Ord>(
-    parameters: &yivacy_rules::LearningParameters,
-    counts: &mut BTreeMap<K, ContextCount>,
-    key: K,
-    sequence: i64,
-    observation_weight: f64,
-) {
-    if !counts.contains_key(&key) && counts.len() >= parameters.max_context_entries {
-        return;
+/// Applies the shared learning policy to the in-memory overlay.
+struct OverlayTarget<'a>(&'a mut UserOverlay);
+
+impl LearningTarget for OverlayTarget<'_> {
+    fn entry(&self, key: &EntryKey) -> Result<Counters, YivacyError> {
+        Ok(self
+            .0
+            .counts
+            .get(key)
+            .map_or_else(Counters::default, |entry| Counters {
+                frequency: entry.frequency,
+                effective_frequency: entry.effective_frequency,
+                last_sequence: entry.last_sequence,
+            }))
     }
-    let count = counts.entry(key).or_default();
-    count.effective_frequency = updated_effective_count(
-        parameters,
-        count.effective_frequency,
-        count.last_sequence,
-        sequence,
-        observation_weight,
-    );
-    count.frequency = count
-        .frequency
-        .saturating_add(1)
-        .min(parameters.count_limit);
-    count.last_sequence = sequence;
+
+    fn store_entry(
+        &mut self,
+        key: &EntryKey,
+        plan: &EventPlan<'_>,
+        counters: Counters,
+    ) -> Result<(), YivacyError> {
+        let entry = self.0.counts.entry(key.clone()).or_default();
+        entry.frequency = counters.frequency;
+        entry.effective_frequency = counters.effective_frequency;
+        entry.last_sequence = counters.last_sequence;
+        entry.source = plan.source;
+        if !plan.reading.is_empty() {
+            entry.reading.clone_from(&plan.reading);
+        }
+        Ok(())
+    }
+
+    fn store_permanent(&mut self, key: &EntryKey, plan: &EventPlan<'_>) -> Result<(), YivacyError> {
+        self.0
+            .permanent_entries
+            .entry(key.clone())
+            .or_insert_with(|| PermanentOverlayEntry {
+                reading: plan.reading.clone(),
+            });
+        Ok(())
+    }
+
+    fn context_slot(&self, key: ContextKey<'_>) -> Result<ContextSlot, YivacyError> {
+        let overlay = &*self.0;
+        let limit = overlay.parameters.max_context_entries;
+        Ok(match key {
+            ContextKey::Unigram(word) => match overlay.context_unigrams.get(word) {
+                Some(count) => ContextSlot::Writable(*count),
+                None if overlay.context_unigrams.len() >= limit => ContextSlot::Full,
+                None => ContextSlot::Writable(Counters::default()),
+            },
+            ContextKey::Bigram(previous, next) => {
+                match overlay
+                    .context_bigrams
+                    .get(&(previous.to_owned(), next.to_owned()))
+                {
+                    Some(count) => ContextSlot::Writable(*count),
+                    None if overlay.context_bigrams.len() >= limit => ContextSlot::Full,
+                    None => ContextSlot::Writable(Counters::default()),
+                }
+            }
+        })
+    }
+
+    fn store_context(
+        &mut self,
+        key: ContextKey<'_>,
+        counters: Counters,
+    ) -> Result<(), YivacyError> {
+        let count = match key {
+            ContextKey::Unigram(word) => {
+                self.0.context_unigrams.entry(word.to_owned()).or_default()
+            }
+            ContextKey::Bigram(previous, next) => self
+                .0
+                .context_bigrams
+                .entry((previous.to_owned(), next.to_owned()))
+                .or_default(),
+        };
+        *count = counters;
+        Ok(())
+    }
 }
 
 pub(super) fn decayed_effective_count_with_parameters(

@@ -4,10 +4,8 @@ use super::data::{
     valid_entry, UserContextBigram, UserContextUnigram, UserDataEntry, UserDataExport,
     UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryPage, UserDictionaryRow,
 };
-use super::overlay::{
-    authoritative_reading, event_observation_weight, learning_phrase_code, learning_tokens,
-    updated_effective_count, ContextCount, OverlayEntry, PermanentOverlayEntry, UserOverlay,
-};
+use super::overlay::{OverlayEntry, PermanentOverlayEntry, UserOverlay};
+use super::policy::{ContextKey, ContextSlot, Counters, EntryKey, EventPlan, LearningTarget};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::path::Path;
 use std::time::Duration;
@@ -221,7 +219,7 @@ pub(super) fn overlay_from_export(
     {
         overlay.context_unigrams.insert(
             entry.word.clone(),
-            ContextCount {
+            Counters {
                 frequency: entry.frequency.clamp(0, parameters.count_limit),
                 effective_frequency: entry.effective_frequency.min(parameters.count_limit as f64),
                 last_sequence: entry.last_sequence,
@@ -235,7 +233,7 @@ pub(super) fn overlay_from_export(
     {
         overlay.context_bigrams.insert(
             (entry.previous_word.clone(), entry.next_word.clone()),
-            ContextCount {
+            Counters {
                 frequency: entry.frequency.clamp(0, parameters.count_limit),
                 effective_frequency: entry.effective_frequency.min(parameters.count_limit as f64),
                 last_sequence: entry.last_sequence,
@@ -490,85 +488,16 @@ pub(super) fn write_event(
     event: &LearningEvent,
     event_sequence: i64,
 ) -> Result<(), YivacyError> {
-    let source = source_value(event.source);
     let transaction = connection.transaction().map_err(map_io)?;
-    let tokens = learning_tokens(event);
-    let reading = authoritative_reading(&tokens);
-    let code = learning_phrase_code(&event.code, &reading);
-    let reading_json =
-        serde_json::to_string(&reading).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
-    let previous = transaction
-        .query_row(
-            "SELECT frequency, effective_frequency, last_sequence FROM user_entry WHERE code = ?1 AND text = ?2",
-            params![code, event.text],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?, row.get::<_, i64>(2)?)),
-        )
-        .optional()
-        .map_err(map_io)?;
-    let observation_weight = event_observation_weight(parameters, event);
-    let (frequency, effective_frequency) = previous.map_or(
-        (1, observation_weight.min(parameters.count_limit as f64)),
-        |(frequency, effective, last_sequence)| {
-            (
-                frequency.saturating_add(1).min(parameters.count_limit),
-                updated_effective_count(
-                    parameters,
-                    effective,
-                    last_sequence,
-                    event_sequence,
-                    observation_weight,
-                ),
-            )
+    super::policy::apply_event(
+        &mut SqlTarget {
+            transaction: &transaction,
+            context_limit: parameters.max_context_entries as i64,
         },
-    );
-    transaction
-        .execute(
-            "INSERT INTO user_entry(code, text, frequency, effective_frequency, last_sequence, source, reading_json) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
-             ON CONFLICT(code, text) DO UPDATE SET \
-               frequency = excluded.frequency, effective_frequency = excluded.effective_frequency, \
-               last_sequence = excluded.last_sequence, source = excluded.source, \
-               reading_json = CASE WHEN excluded.reading_json != '[]' \
-                                   THEN excluded.reading_json ELSE user_entry.reading_json END",
-            params![
-                code,
-                event.text,
-                frequency,
-                effective_frequency,
-                event_sequence,
-                source,
-                reading_json,
-            ],
-        )
-        .map_err(map_io)?;
-    if event.permanent {
-        transaction
-            .execute(
-                "INSERT INTO user_permanent_entry(code, text, reading_json) \
-                 VALUES (?1, ?2, ?3) ON CONFLICT(code, text) DO NOTHING",
-                params![code, event.text, reading_json],
-            )
-            .map_err(map_io)?;
-    }
-    for token in &tokens {
-        write_context_unigram(
-            parameters,
-            &transaction,
-            &token.text,
-            event_sequence,
-            observation_weight,
-        )?;
-    }
-    for pair in tokens.windows(2) {
-        write_context_bigram(
-            parameters,
-            &transaction,
-            &pair[0].text,
-            &pair[1].text,
-            event_sequence,
-            observation_weight,
-        )?;
-    }
+        parameters,
+        event,
+        event_sequence,
+    )?;
     transaction
         .execute(
             "UPDATE learning_state SET event_sequence = ?1 WHERE singleton = 1",
@@ -578,111 +507,173 @@ pub(super) fn write_event(
     transaction.commit().map_err(map_io)
 }
 
-fn write_context_unigram(
-    parameters: &yivacy_rules::LearningParameters,
-    transaction: &Transaction<'_>,
-    word: &str,
-    event_sequence: i64,
-    observation_weight: f64,
-) -> Result<(), YivacyError> {
-    let previous = transaction
-        .query_row(
-            "SELECT frequency, effective_frequency, last_sequence FROM user_context_unigram WHERE word = ?1",
-            params![word],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?, row.get::<_, i64>(2)?)),
-        )
-        .optional()
-        .map_err(map_io)?;
-    let (frequency, effective) = match previous {
-        Some((frequency, effective, last)) => (
-            frequency.saturating_add(1).min(parameters.count_limit),
-            updated_effective_count(
-                parameters,
-                effective,
-                last,
-                event_sequence,
-                observation_weight,
-            ),
-        ),
-        None => {
-            let count: i64 = transaction
-                .query_row("SELECT COUNT(*) FROM user_context_unigram", [], |row| {
-                    row.get(0)
-                })
-                .map_err(map_io)?;
-            if count >= parameters.max_context_entries as i64 {
-                return Ok(());
-            }
-            (1, observation_weight.min(parameters.count_limit as f64))
-        }
-    };
-    transaction
-        .execute(
-            "INSERT INTO user_context_unigram(word, frequency, effective_frequency, last_sequence) \
-             VALUES (?1, ?2, ?3, ?4) \
-             ON CONFLICT(word) DO UPDATE SET \
-               frequency = excluded.frequency, effective_frequency = excluded.effective_frequency, last_sequence = excluded.last_sequence",
-            params![word, frequency, effective, event_sequence],
-        )
-        .map(|_| ())
-        .map_err(map_io)
+/// Applies the shared learning policy inside one SQLite transaction.
+struct SqlTarget<'a, 'connection> {
+    transaction: &'a Transaction<'connection>,
+    context_limit: i64,
 }
 
-fn write_context_bigram(
-    parameters: &yivacy_rules::LearningParameters,
-    transaction: &Transaction<'_>,
-    previous_word: &str,
-    next_word: &str,
-    event_sequence: i64,
-    observation_weight: f64,
-) -> Result<(), YivacyError> {
-    let previous = transaction
-        .query_row(
-            "SELECT frequency, effective_frequency, last_sequence FROM user_context_bigram WHERE previous_word = ?1 AND next_word = ?2",
-            params![previous_word, next_word],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?, row.get::<_, i64>(2)?)),
-        )
-        .optional()
-        .map_err(map_io)?;
-    let (frequency, effective) = match previous {
-        Some((frequency, effective, last)) => (
-            frequency.saturating_add(1).min(parameters.count_limit),
-            updated_effective_count(
-                parameters,
-                effective,
-                last,
-                event_sequence,
-                observation_weight,
-            ),
-        ),
-        None => {
-            let count: i64 = transaction
-                .query_row("SELECT COUNT(*) FROM user_context_bigram", [], |row| {
-                    row.get(0)
-                })
-                .map_err(map_io)?;
-            if count >= parameters.max_context_entries as i64 {
-                return Ok(());
+impl LearningTarget for SqlTarget<'_, '_> {
+    fn entry(&self, key: &EntryKey) -> Result<Counters, YivacyError> {
+        self.transaction
+            .query_row(
+                "SELECT frequency, effective_frequency, last_sequence FROM user_entry WHERE code = ?1 AND text = ?2",
+                params![key.0, key.1],
+                counters_from_row,
+            )
+            .optional()
+            .map_err(map_io)
+            .map(|previous| previous.unwrap_or_default())
+    }
+
+    fn store_entry(
+        &mut self,
+        key: &EntryKey,
+        plan: &EventPlan<'_>,
+        counters: Counters,
+    ) -> Result<(), YivacyError> {
+        let reading_json = reading_json(plan)?;
+        self.transaction
+            .execute(
+                "INSERT INTO user_entry(code, text, frequency, effective_frequency, last_sequence, source, reading_json) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+                 ON CONFLICT(code, text) DO UPDATE SET \
+                   frequency = excluded.frequency, effective_frequency = excluded.effective_frequency, \
+                   last_sequence = excluded.last_sequence, source = excluded.source, \
+                   reading_json = CASE WHEN excluded.reading_json != '[]' \
+                                       THEN excluded.reading_json ELSE user_entry.reading_json END",
+                params![
+                    key.0,
+                    key.1,
+                    counters.frequency,
+                    counters.effective_frequency,
+                    counters.last_sequence,
+                    source_value(plan.source),
+                    reading_json,
+                ],
+            )
+            .map(|_| ())
+            .map_err(map_io)
+    }
+
+    fn store_permanent(&mut self, key: &EntryKey, plan: &EventPlan<'_>) -> Result<(), YivacyError> {
+        self.transaction
+            .execute(
+                "INSERT INTO user_permanent_entry(code, text, reading_json) \
+                 VALUES (?1, ?2, ?3) ON CONFLICT(code, text) DO NOTHING",
+                params![key.0, key.1, reading_json(plan)?],
+            )
+            .map(|_| ())
+            .map_err(map_io)
+    }
+
+    fn context_slot(&self, key: ContextKey<'_>) -> Result<ContextSlot, YivacyError> {
+        match key {
+            ContextKey::Unigram(word) => {
+                let previous = self
+                    .transaction
+                    .query_row(
+                        "SELECT frequency, effective_frequency, last_sequence FROM user_context_unigram WHERE word = ?1",
+                        params![word],
+                        counters_from_row,
+                    )
+                    .optional()
+                    .map_err(map_io)?;
+                self.slot(previous, "user_context_unigram")
             }
-            (1, observation_weight.min(parameters.count_limit as f64))
+            ContextKey::Bigram(previous_word, next_word) => {
+                let previous = self
+                    .transaction
+                    .query_row(
+                        "SELECT frequency, effective_frequency, last_sequence FROM user_context_bigram WHERE previous_word = ?1 AND next_word = ?2",
+                        params![previous_word, next_word],
+                        counters_from_row,
+                    )
+                    .optional()
+                    .map_err(map_io)?;
+                self.slot(previous, "user_context_bigram")
+            }
         }
-    };
-    transaction
-        .execute(
-            "INSERT INTO user_context_bigram(previous_word, next_word, frequency, effective_frequency, last_sequence) \
-             VALUES (?1, ?2, ?3, ?4, ?5) \
-             ON CONFLICT(previous_word, next_word) DO UPDATE SET \
-               frequency = excluded.frequency, effective_frequency = excluded.effective_frequency, last_sequence = excluded.last_sequence",
-            params![
-                previous_word,
-                next_word,
-                frequency,
-                effective,
-                event_sequence,
-            ],
-        )
-        .map(|_| ())
+    }
+
+    fn store_context(
+        &mut self,
+        key: ContextKey<'_>,
+        counters: Counters,
+    ) -> Result<(), YivacyError> {
+        let transaction = self.transaction;
+        let sql = match key {
+            ContextKey::Unigram(_) => {
+                "INSERT INTO user_context_unigram(word, frequency, effective_frequency, last_sequence) \
+                 VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT(word) DO UPDATE SET \
+                   frequency = excluded.frequency, effective_frequency = excluded.effective_frequency, \
+                   last_sequence = excluded.last_sequence"
+            }
+            ContextKey::Bigram(_, _) => {
+                "INSERT INTO user_context_bigram(previous_word, next_word, frequency, effective_frequency, last_sequence) \
+                 VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(previous_word, next_word) DO UPDATE SET \
+                   frequency = excluded.frequency, effective_frequency = excluded.effective_frequency, \
+                   last_sequence = excluded.last_sequence"
+            }
+        };
+        let mut statement = transaction.prepare_cached(sql).map_err(map_io)?;
+        match key {
+            ContextKey::Unigram(word) => statement
+                .execute(params![
+                    word,
+                    counters.frequency,
+                    counters.effective_frequency,
+                    counters.last_sequence
+                ])
+                .map(|_| ()),
+            ContextKey::Bigram(previous_word, next_word) => statement
+                .execute(params![
+                    previous_word,
+                    next_word,
+                    counters.frequency,
+                    counters.effective_frequency,
+                    counters.last_sequence
+                ])
+                .map(|_| ()),
+        }
         .map_err(map_io)
+    }
+}
+
+impl SqlTarget<'_, '_> {
+    /// A new context key is admitted only while the table has room.
+    fn slot(&self, previous: Option<Counters>, table: &str) -> Result<ContextSlot, YivacyError> {
+        match previous {
+            Some(counters) => Ok(ContextSlot::Writable(counters)),
+            None => {
+                let count: i64 = self
+                    .transaction
+                    .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                        row.get(0)
+                    })
+                    .map_err(map_io)?;
+                if count >= self.context_limit {
+                    Ok(ContextSlot::Full)
+                } else {
+                    Ok(ContextSlot::Writable(Counters::default()))
+                }
+            }
+        }
+    }
+}
+
+fn counters_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Counters> {
+    Ok(Counters {
+        frequency: row.get(0)?,
+        effective_frequency: row.get(1)?,
+        last_sequence: row.get(2)?,
+    })
+}
+
+fn reading_json(plan: &EventPlan<'_>) -> Result<String, YivacyError> {
+    serde_json::to_string(&plan.reading).map_err(|_| YivacyError::new(ErrorCode::Parse))
 }
 
 fn map_io(error: rusqlite::Error) -> YivacyError {

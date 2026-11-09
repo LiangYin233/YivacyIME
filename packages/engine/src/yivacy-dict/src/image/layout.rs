@@ -27,20 +27,22 @@ impl ImageLayout {
         if bytes.len() < DATA_START || bytes.get(..4) != Some(MAGIC.as_slice()) {
             return Err(corrupt());
         }
-        if read_u16(bytes, 4)? != VERSION || usize::from(read_u16(bytes, 6)?) != HEADER_SIZE {
+        if read_u16(bytes, header::VERSION_OFFSET)? != VERSION
+            || usize::from(read_u16(bytes, header::SIZE_OFFSET)?) != HEADER_SIZE
+        {
             return Err(YivacyError::new(ErrorCode::UnsupportedPack));
         }
-        if read_u32(bytes, 8)? as usize != SECTION_COUNT {
+        if read_u32(bytes, header::SECTION_COUNT_OFFSET)? as usize != SECTION_COUNT {
             return Err(corrupt());
         }
-        let candidate_count = read_u32(bytes, 12)? as usize;
-        let key_count = read_u32(bytes, 16)? as usize;
-        let reading_count = read_u32(bytes, 20)? as usize;
-        let syllable_count = read_u32(bytes, 24)? as usize;
-        let spelling_node_count = read_u32(bytes, 28)? as usize;
-        let total_weight = read_u64(bytes, 32)?;
-        let minimum_positive_weight = read_i32(bytes, 40)?;
-        let zero_weight_count = read_u32(bytes, 44)? as usize;
+        let candidate_count = read_u32(bytes, header::CANDIDATE_COUNT_OFFSET)? as usize;
+        let key_count = read_u32(bytes, header::KEY_COUNT_OFFSET)? as usize;
+        let reading_count = read_u32(bytes, header::READING_COUNT_OFFSET)? as usize;
+        let syllable_count = read_u32(bytes, header::SYLLABLE_COUNT_OFFSET)? as usize;
+        let spelling_node_count = read_u32(bytes, header::SPELLING_NODE_COUNT_OFFSET)? as usize;
+        let total_weight = read_u64(bytes, header::TOTAL_WEIGHT_OFFSET)?;
+        let minimum_positive_weight = read_i32(bytes, header::MINIMUM_POSITIVE_WEIGHT_OFFSET)?;
+        let zero_weight_count = read_u32(bytes, header::ZERO_WEIGHT_COUNT_OFFSET)? as usize;
         if reading_count > key_count
             || key_count > U24_MAX
             || reading_count > U24_MAX
@@ -53,12 +55,14 @@ impl ImageLayout {
         let mut expected_offset = DATA_START;
         for (index, section) in sections.iter_mut().enumerate() {
             let at = HEADER_SIZE + index * SECTION_ENTRY_SIZE;
-            if usize::from(read_u16(bytes, at)?) != index + 1 || read_u16(bytes, at + 2)? != 0 {
+            if usize::from(read_u16(bytes, at + section_entry::ID)?) != index + 1
+                || read_u16(bytes, at + section_entry::FLAGS)? != 0
+            {
                 return Err(corrupt());
             }
-            let offset = read_u32(bytes, at + 4)? as usize;
-            let length = read_u32(bytes, at + 8)? as usize;
-            let count = read_u32(bytes, at + 12)? as usize;
+            let offset = read_u32(bytes, at + section_entry::OFFSET)? as usize;
+            let length = read_u32(bytes, at + section_entry::LENGTH)? as usize;
+            let count = read_u32(bytes, at + section_entry::COUNT)? as usize;
             if offset != expected_offset {
                 return Err(corrupt());
             }

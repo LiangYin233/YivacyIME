@@ -42,23 +42,52 @@ impl From<io::Error> for PipeError {
 }
 
 pub fn write_frame<W: Write>(writer: &mut W, payload: &[u8]) -> Result<(), PipeError> {
-    let length = frame_length_for_write(payload)?;
-    let mut frame = Vec::with_capacity(FRAME_HEADER_BYTES + payload.len());
-    frame.extend_from_slice(&length.to_be_bytes());
-    frame.extend_from_slice(payload);
+    let frame = frame_bytes(payload)?;
     writer.write_all(&frame)?;
     writer.flush()?;
     Ok(())
 }
 
 pub fn read_frame<R: Read>(reader: &mut R) -> Result<Option<Vec<u8>>, PipeError> {
+    read_frame_with(|target| reader.read(target), false)
+}
+
+/// Builds one length-prefixed frame. Both writers share it so the prefix and
+/// payload layout has a single definition.
+fn frame_bytes(payload: &[u8]) -> Result<Vec<u8>, PipeError> {
+    let length = frame_length_for_write(payload)?;
+    let mut frame = Vec::with_capacity(FRAME_HEADER_BYTES + payload.len());
+    frame.extend_from_slice(&length.to_be_bytes());
+    frame.extend_from_slice(payload);
+    Ok(frame)
+}
+
+/// Reads one frame through `read`, which supplies both the bytes and the budget.
+///
+/// The blocking caller passes a plain `Read`; the pipe variants bind the same
+/// read to a deadline. Framing, EOF, and half-frame rules live here so both
+/// callers interpret a short read the same way. With `wait_for_first_byte`, an
+/// idle boundary is a clean EOF, while a close after the first byte is a torn
+/// frame.
+fn read_frame_with(
+    mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
+    wait_for_first_byte: bool,
+) -> Result<Option<Vec<u8>>, PipeError> {
     let mut header = [0u8; FRAME_HEADER_BYTES];
-    if !read_exact_or_eof(reader, &mut header)? {
+    if wait_for_first_byte && !read_exact_with(&mut read, &mut header[..1])? {
         return Ok(None);
+    }
+    let header_start = usize::from(wait_for_first_byte);
+    if !read_exact_with(&mut read, &mut header[header_start..])? {
+        return if wait_for_first_byte {
+            Err(PipeError::InvalidFrame)
+        } else {
+            Ok(None)
+        };
     }
     let length = frame_length_from_header(header)?;
     let mut payload = vec![0; length];
-    if !read_exact_or_eof(reader, &mut payload)? {
+    if !read_exact_with(&mut read, &mut payload)? {
         return Err(PipeError::InvalidFrame);
     }
     Ok(Some(payload))
@@ -74,13 +103,10 @@ pub fn write_frame_timeout(
     payload: &[u8],
     timeout: Duration,
 ) -> Result<(), PipeError> {
-    let length = frame_length_for_write(payload)?;
+    let frame = frame_bytes(payload)?;
     #[cfg(windows)]
     {
         let deadline = InstantDeadline::after(timeout);
-        let mut frame = Vec::with_capacity(FRAME_HEADER_BYTES + payload.len());
-        frame.extend_from_slice(&length.to_be_bytes());
-        frame.extend_from_slice(payload);
         let result = writer.write_all_until(&frame, deadline);
         if result.is_err() {
             writer.shutdown();
@@ -89,7 +115,7 @@ pub fn write_frame_timeout(
     }
     #[cfg(not(windows))]
     {
-        let _ = (writer, timeout, length);
+        let _ = (writer, timeout, frame);
         Err(PipeError::Unsupported)
     }
 }
@@ -124,29 +150,21 @@ fn read_frame_timeout_impl(
 ) -> Result<Option<Vec<u8>>, PipeError> {
     #[cfg(windows)]
     {
-        let result = (|| {
-            let mut header = [0u8; FRAME_HEADER_BYTES];
-            if wait_for_first_byte
-                && !read_exact_until(reader, &mut header[..1], InstantDeadline::indefinite())?
-            {
-                return Ok(None);
-            }
-            let deadline = InstantDeadline::after(timeout);
-            let header_start = usize::from(wait_for_first_byte);
-            if !read_exact_until(reader, &mut header[header_start..], deadline)? {
-                return if wait_for_first_byte {
-                    Err(PipeError::InvalidFrame)
-                } else {
-                    Ok(None)
-                };
-            }
-            let length = frame_length_from_header(header)?;
-            let mut payload = vec![0; length];
-            if !read_exact_until(reader, &mut payload, deadline)? {
-                return Err(PipeError::InvalidFrame);
-            }
-            Ok(Some(payload))
-        })();
+        // The budget starts once the first byte arrives, so an idle peer cannot
+        // spend it before sending anything.
+        let mut deadline = None;
+        let mut awaiting_first_byte = wait_for_first_byte;
+        let result = read_frame_with(
+            |target| {
+                if awaiting_first_byte {
+                    awaiting_first_byte = false;
+                    return reader.read_until(target, InstantDeadline::indefinite());
+                }
+                let deadline = *deadline.get_or_insert_with(|| InstantDeadline::after(timeout));
+                reader.read_until(target, deadline)
+            },
+            wait_for_first_byte,
+        );
         if result.is_err() {
             reader.shutdown();
         }
@@ -172,19 +190,6 @@ fn frame_length_from_header(header: [u8; FRAME_HEADER_BYTES]) -> Result<usize, P
         return Err(PipeError::FrameTooLarge);
     }
     Ok(length)
-}
-
-#[cfg(windows)]
-fn read_exact_until(
-    reader: &mut PipeStream,
-    buffer: &mut [u8],
-    deadline: InstantDeadline,
-) -> Result<bool, PipeError> {
-    read_exact_with(|target| reader.read_until(target, deadline), buffer)
-}
-
-fn read_exact_or_eof<R: Read>(reader: &mut R, buffer: &mut [u8]) -> Result<bool, PipeError> {
-    read_exact_with(|target| reader.read(target), buffer)
 }
 
 fn read_exact_with(

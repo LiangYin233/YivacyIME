@@ -25,23 +25,21 @@ impl UiMessage {
     }
 }
 
-pub fn encode_ui_message(message: &UiMessage) -> Result<Vec<u8>, ProtocolErrorCode> {
-    message.validate()?;
-    let bytes = serde_json::to_vec(message).map_err(|_| ProtocolErrorCode::InvalidJson)?;
-    if bytes.len() > crate::MAX_REQUEST_BYTES {
-        return Err(ProtocolErrorCode::RequestTooLarge);
+impl crate::WireMessage for UiMessage {
+    const INVALID_MESSAGE: ProtocolErrorCode = ProtocolErrorCode::InvalidJson;
+    const FRAME_LIMIT: usize = crate::MAX_REQUEST_BYTES;
+
+    fn validate(&self) -> Result<(), ProtocolErrorCode> {
+        UiMessage::validate(self)
     }
-    Ok(bytes)
+}
+
+pub fn encode_ui_message(message: &UiMessage) -> Result<Vec<u8>, ProtocolErrorCode> {
+    crate::encode_message(message)
 }
 
 pub fn decode_ui_message(bytes: &[u8]) -> Result<UiMessage, ProtocolErrorCode> {
-    if bytes.len() > crate::MAX_REQUEST_BYTES {
-        return Err(ProtocolErrorCode::RequestTooLarge);
-    }
-    let message: UiMessage =
-        serde_json::from_slice(bytes).map_err(|_| ProtocolErrorCode::InvalidJson)?;
-    message.validate()?;
-    Ok(message)
+    crate::decode_message(bytes)
 }
 
 #[cfg(test)]

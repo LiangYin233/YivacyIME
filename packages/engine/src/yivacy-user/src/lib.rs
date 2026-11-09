@@ -12,6 +12,7 @@ mod data;
 mod learning_store;
 mod merge;
 mod overlay;
+mod policy;
 mod writer;
 
 mod storage;

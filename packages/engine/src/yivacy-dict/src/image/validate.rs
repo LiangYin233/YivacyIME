@@ -62,9 +62,7 @@ impl ImageLayout {
 
         let text_pool = self.section_bytes(bytes, section::TEXT_POOL);
         let syllable_pool = self.section_bytes(bytes, section::SYLLABLE_POOL);
-        let mut calculated_total = 0u64;
-        let mut calculated_zero = 0usize;
-        let mut calculated_minimum = i32::MAX;
+        let mut weights = WeightStats::new();
         for row in 0..self.candidate_count {
             let start = self.u32_at(bytes, section::ROW_TEXT_OFFSETS, row) as usize;
             let end = self.u32_at(bytes, section::ROW_TEXT_OFFSETS, row + 1) as usize;
@@ -78,12 +76,7 @@ impl ImageLayout {
             if weight < 0 {
                 return Err(corrupt());
             }
-            if weight > 0 {
-                calculated_total = calculated_total.saturating_add(weight as u64);
-                calculated_minimum = calculated_minimum.min(weight);
-            } else {
-                calculated_zero += 1;
-            }
+            weights.add(weight);
         }
         for syllable in 0..self.syllable_count {
             let start = self.u32_at(bytes, section::SYLLABLE_OFFSETS, syllable) as usize;
@@ -101,10 +94,9 @@ impl ImageLayout {
             }
         }
 
-        if calculated_total != self.total_weight
-            || calculated_zero != self.zero_weight_count
-            || (calculated_total > 0 && calculated_minimum != self.minimum_positive_weight)
-            || (calculated_total == 0 && self.minimum_positive_weight != 0)
+        if weights.total() != self.total_weight
+            || weights.zero_count() != self.zero_weight_count
+            || weights.minimum_positive() != self.minimum_positive_weight
         {
             return Err(corrupt());
         }
@@ -115,21 +107,16 @@ impl ImageLayout {
             if start == end {
                 return Err(corrupt());
             }
-            let mut previous_text: Option<&[u8]> = None;
-            let mut previous_weight = i32::MAX;
+            let mut previous: Option<(i32, &[u8])> = None;
             for row in start..end {
                 let text_start = self.u32_at(bytes, section::ROW_TEXT_OFFSETS, row) as usize;
                 let text_end = self.u32_at(bytes, section::ROW_TEXT_OFFSETS, row + 1) as usize;
                 let text = &text_pool[text_start..text_end];
                 let weight = self.i32_at(bytes, section::ROW_WEIGHTS, row);
-                if weight > previous_weight
-                    || (weight == previous_weight
-                        && previous_text.is_some_and(|previous| previous >= text))
-                {
+                if previous.is_some_and(|previous| row_order((weight, text), previous).is_le()) {
                     return Err(corrupt());
                 }
-                previous_text = Some(text);
-                previous_weight = weight;
+                previous = Some((weight, text));
             }
 
             let code_start = self.u32_at(bytes, section::KEY_CODE_OFFSETS, key) as usize;

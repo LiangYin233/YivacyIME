@@ -36,9 +36,7 @@ pub(crate) fn compile_image(
     let mut row_text_offsets = vec![0u32];
     let mut text_pool = Vec::new();
     let mut row_weights = Vec::new();
-    let mut total_weight = 0u64;
-    let mut minimum_positive_weight = i32::MAX;
-    let mut zero_weight_count = 0usize;
+    let mut weights = WeightStats::new();
     let mut row_count = 0usize;
     let mut spelling_builder = SyllableTrieBuilder::new();
     let mut codes_with_ids = Vec::<(String, u32)>::with_capacity(key_count);
@@ -83,12 +81,7 @@ pub(crate) fn compile_image(
                 u32::try_from(text_end).map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?,
             );
             row_weights.push(*weight);
-            if *weight > 0 {
-                total_weight = total_weight.saturating_add(*weight as u64);
-                minimum_positive_weight = minimum_positive_weight.min(*weight);
-            } else {
-                zero_weight_count += 1;
-            }
+            weights.add(*weight);
             row_count += 1;
         }
         key_row_offsets
@@ -155,13 +148,9 @@ pub(crate) fn compile_image(
         reading_count,
         syllable_count: syllables.len(),
         spelling_node_count: spelling_trie.nodes.len(),
-        total_weight,
-        minimum_positive_weight: if total_weight == 0 {
-            0
-        } else {
-            minimum_positive_weight
-        },
-        zero_weight_count,
+        total_weight: weights.total(),
+        minimum_positive_weight: weights.minimum_positive(),
+        zero_weight_count: weights.zero_count(),
         sections: section_records,
     }
     .write_header(&mut output)?;
@@ -257,9 +246,10 @@ fn canonicalize(
 
 fn sort_rows(rows: &mut [(String, i32)]) {
     rows.sort_by(|(left_text, left_weight), (right_text, right_weight)| {
-        right_weight
-            .cmp(left_weight)
-            .then_with(|| left_text.cmp(right_text))
+        row_order(
+            (*left_weight, left_text.as_bytes()),
+            (*right_weight, right_text.as_bytes()),
+        )
     });
 }
 
@@ -508,25 +498,49 @@ fn canonical_header_number(count: usize) -> Result<u32, YivacyError> {
 impl ImageLayout {
     fn write_header(&self, output: &mut [u8]) -> Result<(), YivacyError> {
         output[0..4].copy_from_slice(MAGIC);
-        output[4..6].copy_from_slice(&VERSION.to_le_bytes());
-        output[6..8].copy_from_slice(&(HEADER_SIZE as u16).to_le_bytes());
-        write_u32(output, 8, SECTION_COUNT as u32);
-        write_header_u32(output, 12, self.candidate_count)?;
-        write_header_u32(output, 16, self.key_count)?;
-        write_header_u32(output, 20, self.reading_count)?;
-        write_header_u32(output, 24, self.syllable_count)?;
-        write_header_u32(output, 28, self.spelling_node_count)?;
-        output[32..40].copy_from_slice(&self.total_weight.to_le_bytes());
-        output[40..44].copy_from_slice(&self.minimum_positive_weight.to_le_bytes());
-        write_header_u32(output, 44, self.zero_weight_count)?;
+        write_u16(output, header::VERSION_OFFSET, VERSION);
+        write_u16(output, header::SIZE_OFFSET, HEADER_SIZE as u16);
+        write_u32(output, header::SECTION_COUNT_OFFSET, SECTION_COUNT as u32);
+        write_header_u32(output, header::CANDIDATE_COUNT_OFFSET, self.candidate_count)?;
+        write_header_u32(output, header::KEY_COUNT_OFFSET, self.key_count)?;
+        write_header_u32(output, header::READING_COUNT_OFFSET, self.reading_count)?;
+        write_header_u32(output, header::SYLLABLE_COUNT_OFFSET, self.syllable_count)?;
+        write_header_u32(
+            output,
+            header::SPELLING_NODE_COUNT_OFFSET,
+            self.spelling_node_count,
+        )?;
+        write_u64(output, header::TOTAL_WEIGHT_OFFSET, self.total_weight);
+        write_i32(
+            output,
+            header::MINIMUM_POSITIVE_WEIGHT_OFFSET,
+            self.minimum_positive_weight,
+        );
+        write_header_u32(
+            output,
+            header::ZERO_WEIGHT_COUNT_OFFSET,
+            self.zero_weight_count,
+        )?;
         let directory_offset = HEADER_SIZE;
         for (index, section) in self.sections.iter().enumerate() {
             let at = directory_offset + index * SECTION_ENTRY_SIZE;
-            output[at..at + 2].copy_from_slice(&((index + 1) as u16).to_le_bytes());
-            output[at + 2..at + 4].copy_from_slice(&0u16.to_le_bytes());
-            write_u32(output, at + 4, canonical_header_number(section.offset)?);
-            write_u32(output, at + 8, canonical_header_number(section.length)?);
-            write_u32(output, at + 12, canonical_header_number(section.count)?);
+            write_u16(output, at + section_entry::ID, (index + 1) as u16);
+            write_u16(output, at + section_entry::FLAGS, 0);
+            write_u32(
+                output,
+                at + section_entry::OFFSET,
+                canonical_header_number(section.offset)?,
+            );
+            write_u32(
+                output,
+                at + section_entry::LENGTH,
+                canonical_header_number(section.length)?,
+            );
+            write_u32(
+                output,
+                at + section_entry::COUNT,
+                canonical_header_number(section.count)?,
+            );
         }
         Ok(())
     }
@@ -535,6 +549,18 @@ impl ImageLayout {
 fn write_header_u32(output: &mut [u8], offset: usize, value: usize) -> Result<(), YivacyError> {
     write_u32(output, offset, canonical_header_number(value)?);
     Ok(())
+}
+
+pub(crate) fn write_u16(output: &mut [u8], offset: usize, value: u16) {
+    output[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+}
+
+pub(crate) fn write_u64(output: &mut [u8], offset: usize, value: u64) {
+    output[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+}
+
+pub(crate) fn write_i32(output: &mut [u8], offset: usize, value: i32) {
+    output[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
 }
 
 pub(crate) fn write_u24(output: &mut [u8], offset: usize, value: u32) {

@@ -1,7 +1,8 @@
 use crate::context::UserContextSnapshot;
 use crate::data::{UserDataExport, UserDictionaryClearScope, UserDictionaryLayer};
 use crate::learning_store::LearningStore;
-use crate::overlay::{ContextCount, UserOverlay, MAX_CONTEXT_ENTRIES};
+use crate::overlay::{UserOverlay, MAX_CONTEXT_ENTRIES};
+use crate::policy::Counters;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -1065,7 +1066,7 @@ fn precomputed_missing_context_scores_match_the_original_formula_exactly() {
     overlay.context_bigrams.extend([
         (
             ("甲".to_owned(), "乙".to_owned()),
-            ContextCount {
+            Counters {
                 frequency: 7,
                 effective_frequency: 7.0,
                 last_sequence: 10,
@@ -1073,7 +1074,7 @@ fn precomputed_missing_context_scores_match_the_original_formula_exactly() {
         ),
         (
             ("甲".to_owned(), "丙".to_owned()),
-            ContextCount {
+            Counters {
                 frequency: 3,
                 effective_frequency: 3.0,
                 last_sequence: 5,
@@ -1081,7 +1082,7 @@ fn precomputed_missing_context_scores_match_the_original_formula_exactly() {
         ),
         (
             ("甲".to_owned(), "零".to_owned()),
-            ContextCount {
+            Counters {
                 frequency: 0,
                 effective_frequency: 0.0,
                 last_sequence: 10,
@@ -1089,7 +1090,7 @@ fn precomputed_missing_context_scores_match_the_original_formula_exactly() {
         ),
         (
             ("乙".to_owned(), "甲".to_owned()),
-            ContextCount {
+            Counters {
                 frequency: 4,
                 effective_frequency: 4.0,
                 last_sequence: 8,
@@ -1099,7 +1100,7 @@ fn precomputed_missing_context_scores_match_the_original_formula_exactly() {
     overlay.context_unigrams.extend([
         (
             "甲".to_owned(),
-            ContextCount {
+            Counters {
                 frequency: 6,
                 effective_frequency: 6.0,
                 last_sequence: 10,
@@ -1107,7 +1108,7 @@ fn precomputed_missing_context_scores_match_the_original_formula_exactly() {
         ),
         (
             "已知".to_owned(),
-            ContextCount {
+            Counters {
                 frequency: 3,
                 effective_frequency: 3.0,
                 last_sequence: 7,
@@ -1115,7 +1116,7 @@ fn precomputed_missing_context_scores_match_the_original_formula_exactly() {
         ),
         (
             "零".to_owned(),
-            ContextCount {
+            Counters {
                 frequency: 0,
                 effective_frequency: 0.0,
                 last_sequence: 10,
@@ -1461,6 +1462,20 @@ fn custom_learning_policy_agrees_in_memory_after_reopen_and_import() {
         assert!(store.record(event()));
         store.flush().unwrap();
     }
+    // A path event exercises the context layers, which the plain event skips.
+    for _ in 0..3 {
+        assert!(store.record(event_with_path(&[("shu", "数"), ("ru", "入")])));
+        store.flush().unwrap();
+    }
+    let unigrams = store.overlay().to_context_unigrams();
+    let bigrams = store.overlay().to_context_bigrams();
+    assert_eq!(unigrams.len(), 2, "one row per token");
+    assert_eq!(bigrams.len(), 1, "one row per transition");
+    assert!(
+        unigrams.iter().all(|row| row.frequency == 3),
+        "each token should count once per event: {unigrams:?}"
+    );
+    assert_eq!(bigrams[0].frequency, 3, "the transition counts per event");
     let overlay = store.overlay();
     assert_eq!(overlay.frequency("shu", "数"), 3);
     let effective = overlay.ranked_frequency("shu", "数");
@@ -1469,9 +1484,13 @@ fn custom_learning_policy_agrees_in_memory_after_reopen_and_import() {
     let reopened = LearningStore::open_with_parameters(&path, parameters).unwrap();
     assert_eq!(reopened.overlay().frequency("shu", "数"), 3);
     assert_eq!(reopened.overlay().ranked_frequency("shu", "数"), effective);
+    assert_eq!(reopened.overlay().to_context_unigrams(), unigrams);
+    assert_eq!(reopened.overlay().to_context_bigrams(), bigrams);
     reopened.clear().unwrap();
     reopened.import_json(&exported).unwrap();
     assert_eq!(reopened.overlay().ranked_frequency("shu", "数"), effective);
+    assert_eq!(reopened.overlay().to_context_unigrams(), unigrams);
+    assert_eq!(reopened.overlay().to_context_bigrams(), bigrams);
     drop(reopened);
     remove_database(&path);
 }

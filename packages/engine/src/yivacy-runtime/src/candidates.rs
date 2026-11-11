@@ -8,6 +8,7 @@ use super::selection::{candidate_selection_signal, selected_token_context, Candi
 use super::session::{
     derive_status, is_cancelled, is_single_final_query, PartialSelection, Session,
 };
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -17,6 +18,7 @@ use yivacy_model::ranking::{
     candidate_has_learning_preference, cap_supplemental_score, merge_decoded_beam_results,
     rank_final_candidates, CandidateRankingContext, DecodedPaths, DictionaryContextRanks,
 };
+use yivacy_model::PrefixScoreBounds;
 use yivacy_pinyin::{canonicalize_code, has_multi_syllable_path};
 use yivacy_types::{
     Candidate, CandidateSource, ErrorCode, HandleResult, LearningSelectionSignal, LearningToken,
@@ -615,27 +617,53 @@ impl Engine {
                 .contains(&CandidateAttribute::Abbreviation)
         });
         let Some(prefixes) = yivacy_rules::measure_stage!(&mut timings, prefix_recall_ns, {
+            let rank_prefix = |candidate: &mut Candidate| {
+                #[cfg(feature = "benchmark-timings")]
+                {
+                    timings.prefix_rows_scored += 1;
+                }
+                rank_dictionary_candidate(candidate);
+                let extends_input = apply_prefix_penalties(
+                    candidate,
+                    flattened_code_len,
+                    complete_code_exists,
+                    parameters,
+                );
+                cap_supplemental(
+                    candidate,
+                    None,
+                    best_complete_score.filter(|_| extends_input),
+                );
+            };
+            let bounds = (initial_context.is_empty() && user_context_for_ranking.is_none())
+                .then_some(PrefixScoreBounds {
+                    multi_syllable_query,
+                    flattened_code_len,
+                    complete_code_exists,
+                });
             yivacy_model::prefix_candidates(
                 &self.dictionary,
                 analysis.code(),
                 parameters.decoder.max_prefix_entries,
-                |candidate| {
-                    #[cfg(feature = "benchmark-timings")]
-                    {
-                        timings.prefix_rows_scored += 1;
-                    }
-                    rank_dictionary_candidate(candidate);
-                    let extends_input = apply_prefix_penalties(
-                        candidate,
-                        flattened_code_len,
-                        complete_code_exists,
-                        parameters,
-                    );
-                    cap_supplemental(
-                        candidate,
-                        None,
-                        best_complete_score.filter(|_| extends_input),
-                    );
+                rank_prefix,
+                bounds,
+                |prefix_singles| {
+                    let exact_singles = exact_candidates.iter().filter(|candidate| {
+                        !single_final_query
+                            || !candidate
+                                .attributes
+                                .contains(&CandidateAttribute::Abbreviation)
+                    });
+                    let prefix_singles = prefix_singles.filter(|candidate| {
+                        !single_final_query && !direct_texts.contains(candidate.text.as_str())
+                    });
+                    self.visible_single_score_floor(
+                        code,
+                        input_code_len,
+                        prior_selections,
+                        exact_singles,
+                        prefix_singles,
+                    )
                 },
                 cancellation,
             )
@@ -742,6 +770,74 @@ struct FinalizedCandidates {
 }
 
 impl Engine {
+    fn visible_single_score_floor<'a, 'b>(
+        &self,
+        code: &str,
+        input_code_len: usize,
+        prior_selections: &[PartialSelection],
+        exact_singles: impl Iterator<Item = &'a Candidate>,
+        prefix_singles: impl Iterator<Item = &'b Candidate>,
+    ) -> Option<i32> {
+        const PROTECTED_RANK: usize = 5;
+        let selected_utf16: usize = prior_selections
+            .iter()
+            .map(|selection| selection.rendered_text.encode_utf16().count())
+            .sum();
+        let emojis = if self.extension_config.emoji_enabled {
+            self.extension_resources.emoji_table.lookup(code)
+        } else {
+            &[]
+        };
+        let mut best: Vec<(i32, String)> = Vec::with_capacity(PROTECTED_RANK + 1);
+        let mut observe = |candidate: &Candidate| {
+            if usize::from(candidate.consumed_code_len) != input_code_len
+                || candidate.source != CandidateSource::Dictionary
+                || candidate
+                    .attributes
+                    .contains(&CandidateAttribute::Correction)
+                || candidate.text.chars().count() != 1
+                || (best.len() == PROTECTED_RANK
+                    && best[PROTECTED_RANK - 1].0 >= candidate.score_q16)
+            {
+                return;
+            }
+            let rendered =
+                if self.extension_config.opencc_profile == yivacy_rules::OpenCcProfile::Unchanged {
+                    Cow::Borrowed(candidate.text.as_str())
+                } else {
+                    Cow::Owned(
+                        self.extension_resources
+                            .text_converter
+                            .convert(&candidate.text, self.extension_config.opencc_profile),
+                    )
+                };
+            if selected_utf16 + rendered.encode_utf16().count() > MAX_COMMIT_UTF16
+                || emojis
+                    .iter()
+                    .any(|value| value.emoji.as_str() == rendered.as_ref())
+            {
+                return;
+            }
+            if let Some(index) = best
+                .iter()
+                .position(|(_, text)| text.as_str() == rendered.as_ref())
+            {
+                if best[index].0 >= candidate.score_q16 {
+                    return;
+                }
+                best.remove(index);
+            }
+            let index = best.partition_point(|(score, _)| *score >= candidate.score_q16);
+            best.insert(index, (candidate.score_q16, rendered.into_owned()));
+            best.truncate(PROTECTED_RANK);
+        };
+        exact_singles.for_each(&mut observe);
+        prefix_singles.for_each(observe);
+        // Single characters survive the word budget. Merging a dictionary
+        // identity can only raise its score, and display dedup keeps its best row.
+        best.get(PROTECTED_RANK - 1).map(|(score, _)| *score)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn finalize_candidates(
         &self,

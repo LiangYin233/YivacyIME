@@ -57,14 +57,22 @@ impl<'a> DictionaryEntryIter<'a> {
     pub(crate) fn new_key(dictionary: &'a MemoryDictionary, key_id: u32, limit: usize) -> Self {
         let start = dictionary.key_row_start(key_id);
         let end = dictionary.key_row_end(key_id);
-        let remaining = end.saturating_sub(start).min(limit);
+        Self::new_key_rows(dictionary, key_id, start, start + (end - start).min(limit))
+    }
+
+    pub(crate) fn new_key_rows(
+        dictionary: &'a MemoryDictionary,
+        key_id: u32,
+        start: usize,
+        end: usize,
+    ) -> Self {
         Self {
             dictionary,
             cursor: KeyCursor::Empty,
             key_id,
             next_row: start,
-            row_end: start + remaining,
-            remaining,
+            row_end: end,
+            remaining: end - start,
         }
     }
 

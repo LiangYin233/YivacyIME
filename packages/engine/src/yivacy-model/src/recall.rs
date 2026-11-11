@@ -3,12 +3,15 @@
 use yivacy_types::CandidateAttribute;
 
 use super::analysis::{is_cancelled, lookup_edge_entries, SegmentationAnalysis};
-use super::weights::entry_score_q16;
+use super::ranking::{multi_syllable_length_penalty, subtract_prefix_penalties};
+use super::weights::{entry_score_q16, DictionaryWeightScale};
 use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
+use std::ops::Range;
 use std::sync::atomic::AtomicBool;
-use yivacy_dict::{DictionaryEntryView, MemoryDictionary};
+use yivacy_dict::{DictionaryEntryView, MemoryDictionary, PrefixIndexNode, PrefixIndexSummary};
+use yivacy_rules::EngineParameters;
 
 use yivacy_types::{Candidate, CandidateSource, SegmentKind};
 
@@ -183,12 +186,102 @@ pub fn abbreviation_candidates(
     (!is_cancelled(cancellation)).then_some(candidates)
 }
 
-/// Recalls entries whose code begins with an unfinished query.
+struct PrefixBaseScore<'a> {
+    parameters: &'a EngineParameters,
+    weight_scale: DictionaryWeightScale,
+    input_len: usize,
+    consumed_code_len: u16,
+}
+
+impl<'a> PrefixBaseScore<'a> {
+    fn new(dictionary: &'a MemoryDictionary, input_len: usize) -> Self {
+        Self {
+            parameters: dictionary.parameters(),
+            weight_scale: DictionaryWeightScale::new(dictionary),
+            input_len,
+            consumed_code_len: u16::try_from(input_len).unwrap_or(u16::MAX),
+        }
+    }
+
+    fn row_score(&self, weight: i32, text_len: usize, code_len: usize) -> i32 {
+        self.score(self.weight_scale.score_q16(weight), text_len, code_len)
+    }
+
+    fn score(&self, weight_score: i32, text_len: usize, code_len: usize) -> i32 {
+        let remaining = i32::try_from(code_len.saturating_sub(self.input_len)).unwrap_or(i32::MAX);
+        self.weight_scale
+            .add_length_bonus(
+                weight_score,
+                text_len,
+                self.parameters.ranking.length_bonus_per_character_q16,
+            )
+            .saturating_sub(
+                remaining.saturating_mul(
+                    self.parameters
+                        .ranking
+                        .prefix_completion_penalty_per_letter_q16,
+                ),
+            )
+    }
+
+    fn candidate(&self, entry: DictionaryEntryView<'_>, base_score: i32) -> Candidate {
+        recall_candidate(
+            entry,
+            self.consumed_code_len,
+            entry.code(),
+            base_score,
+            Vec::new(),
+        )
+    }
+}
+
+/// Context-independent runtime adjustments that bound the score of prefix rows.
+pub struct PrefixScoreBounds {
+    pub multi_syllable_query: bool,
+    pub flattened_code_len: usize,
+    pub complete_code_exists: bool,
+}
+
+impl PrefixScoreBounds {
+    fn supports(&self, parameters: &EngineParameters) -> bool {
+        let ranking = &parameters.ranking;
+        ranking.q16_score_unit >= 0
+            && ranking.length_bonus_per_character_q16 >= 0
+            && ranking.prefix_completion_penalty_per_letter_q16 >= 0
+            && (!self.multi_syllable_query || ranking.multi_syllable_length_discount_q16 >= 0)
+            && ranking.complete_code_extension_penalty_q16 >= 0
+    }
+
+    fn apply(
+        &self,
+        mut score: i32,
+        text_len: usize,
+        code_len: usize,
+        parameters: &EngineParameters,
+    ) -> i32 {
+        if self.multi_syllable_query {
+            score = score.saturating_sub(multi_syllable_length_penalty(text_len, parameters));
+        }
+        subtract_prefix_penalties(
+            score,
+            self.complete_code_exists && code_len > self.flattened_code_len,
+            parameters,
+        )
+    }
+}
+
+/// Recalls entries whose code begins with the query.
+///
+/// Passing bounds certifies that ranking adds only the given fixed adjustments
+/// and may lower the resulting score. The floor callback supplies a lower bound
+/// on the fifth visible candidate, independently of the word results.
 pub fn prefix_candidates(
     dictionary: &MemoryDictionary,
     code: &str,
     limit: usize,
-    mut rank: impl FnMut(&mut Candidate),
+    rank: impl FnMut(&mut Candidate),
+    bounds: Option<PrefixScoreBounds>,
+    visible_floor: impl FnOnce(&mut dyn Iterator<Item = &Candidate>) -> Option<i32>,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<Candidate>> {
     let limit = limit.min(dictionary.parameters().decoder.max_prefix_entries);
@@ -198,54 +291,243 @@ pub fn prefix_candidates(
     if is_cancelled(cancellation) {
         return None;
     }
-
-    let mut candidates = RecallSelection::new(limit);
-    let input_len = code.chars().count();
-    let consumed_code_len = u16::try_from(input_len).unwrap_or(u16::MAX);
-    let single_initial = input_len == 1;
-    let full_codes: Box<dyn Iterator<Item = String> + '_> = if single_initial {
-        Box::new(
-            dictionary
-                .single_syllable_codes_for_initial(code.chars().next().expect("single char exists"))
-                .take(dictionary.parameters().decoder.max_prefix_codes),
-        )
-    } else {
-        Box::new(dictionary.codes_with_prefix(code))
+    let Some(root) = dictionary.prefix_index_root() else {
+        return Some(Vec::new());
     };
-    for full_code in full_codes {
-        if is_cancelled(cancellation) {
-            return None;
+    let input_len = code.chars().count();
+    let mut recall = PrefixRecall::new(dictionary, input_len, limit, rank, cancellation);
+    if input_len == 1 {
+        for full_code in dictionary
+            .single_syllable_codes_for_initial(code.chars().next().expect("single char exists"))
+            .take(dictionary.parameters().decoder.max_prefix_codes)
+        {
+            recall.collect(
+                root,
+                &dictionary.exact_code_range(&full_code),
+                PrefixRowClass::Single,
+            )?;
         }
-        for entry in dictionary.lookup(&full_code, usize::MAX) {
-            if is_cancelled(cancellation) {
-                return None;
+    } else {
+        let keys = dictionary.prefix_code_range(code);
+        if let Some(bounds) = bounds.filter(|bounds| bounds.supports(dictionary.parameters())) {
+            recall.collect(root, &keys, PrefixRowClass::Single)?;
+            if let Some(floor) = visible_floor(&mut recall.selection.singles.values()) {
+                recall.search_words(root, &keys, &bounds, floor)?;
+            } else {
+                recall.collect(root, &keys, PrefixRowClass::Word)?;
             }
-            if single_initial && entry.text().chars().count() != 1 {
-                continue;
-            }
-            let mut candidate = recall_candidate(
-                entry,
-                consumed_code_len,
-                entry.code(),
-                entry_score_q16(dictionary, entry.weight(), entry.text()).saturating_sub(
-                    i32::try_from(entry.code().chars().count().saturating_sub(input_len))
-                        .unwrap_or(i32::MAX)
-                        .saturating_mul(
-                            dictionary
-                                .parameters()
-                                .ranking
-                                .prefix_completion_penalty_per_letter_q16,
-                        ),
-                ),
-                Vec::new(),
-            );
-            rank(&mut candidate);
-            candidates.insert(candidate);
+        } else {
+            // Context scoring can raise any row's score. Visit all matching
+            // rows in lexical order when a score bound is unavailable.
+            recall.collect(root, &keys, PrefixRowClass::Any)?;
         }
     }
-    let candidates = candidates.finish();
+    let candidates = recall.selection.finish();
     (!is_cancelled(cancellation)).then_some(candidates)
 }
+
+#[derive(Clone, Copy)]
+enum PrefixRowClass {
+    Any,
+    Single,
+    Word,
+}
+
+impl PrefixRowClass {
+    fn may_match(self, summary: PrefixIndexSummary) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Single => summary.contains_single,
+            Self::Word => summary.words.is_some(),
+        }
+    }
+
+    fn matches(self, text_len: usize) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Single => text_len == 1,
+            Self::Word => text_len > 1,
+        }
+    }
+}
+
+struct PrefixRecall<'a, Rank> {
+    scoring: PrefixBaseScore<'a>,
+    selection: RecallSelection,
+    rank: Rank,
+    cancellation: Option<&'a AtomicBool>,
+    #[cfg(test)]
+    visited_word_rows: usize,
+}
+
+impl<'a, Rank: FnMut(&mut Candidate)> PrefixRecall<'a, Rank> {
+    fn new(
+        dictionary: &'a MemoryDictionary,
+        input_len: usize,
+        limit: usize,
+        rank: Rank,
+        cancellation: Option<&'a AtomicBool>,
+    ) -> Self {
+        Self {
+            scoring: PrefixBaseScore::new(dictionary, input_len),
+            selection: RecallSelection::new(limit),
+            rank,
+            cancellation,
+            #[cfg(test)]
+            visited_word_rows: 0,
+        }
+    }
+
+    fn collect(
+        &mut self,
+        node: PrefixIndexNode<'_>,
+        keys: &Range<usize>,
+        class: PrefixRowClass,
+    ) -> Option<()> {
+        if !overlaps_prefix_keys(node, keys) || !class.may_match(node.summary()) {
+            return Some(());
+        }
+        if is_cancelled(self.cancellation) {
+            return None;
+        }
+        if let Some(children) = node.children() {
+            for child in children {
+                self.collect(child, keys, class)?;
+            }
+        } else {
+            for entry in node.rows(keys.clone()) {
+                if is_cancelled(self.cancellation) {
+                    return None;
+                }
+                let text_len = entry.text().chars().count();
+                if class.matches(text_len) {
+                    let score = self.scoring.row_score(
+                        entry.weight(),
+                        text_len,
+                        entry.code().chars().count(),
+                    );
+                    self.insert(entry, score);
+                }
+            }
+        }
+        Some(())
+    }
+
+    fn insert(&mut self, entry: DictionaryEntryView<'_>, base_score: i32) {
+        let mut candidate = self.scoring.candidate(entry, base_score);
+        (self.rank)(&mut candidate);
+        self.selection.insert(candidate);
+    }
+
+    fn search_words(
+        &mut self,
+        root: PrefixIndexNode<'_>,
+        keys: &Range<usize>,
+        bounds: &PrefixScoreBounds,
+        global_floor: i32,
+    ) -> Option<()> {
+        let cutoff = |selection: &RecallSelection| {
+            selection.word_floor().map(|floor| floor.min(global_floor))
+        };
+        let mut pending = BinaryHeap::new();
+        if let Some(root) = pending_prefix(root, keys, &self.scoring, bounds) {
+            pending.push(root);
+        }
+        while let Some(PendingPrefix { upper_score, node }) = pending.pop() {
+            if is_cancelled(self.cancellation) {
+                return None;
+            }
+            if cutoff(&self.selection).is_some_and(|floor| upper_score < floor) {
+                break;
+            }
+            if let Some(children) = node.children() {
+                let floor = cutoff(&self.selection);
+                pending.extend(children.into_iter().filter_map(|child| {
+                    pending_prefix(child, keys, &self.scoring, bounds)
+                        .filter(|child| floor.is_none_or(|floor| child.upper_score >= floor))
+                }));
+                continue;
+            }
+            for entry in node.rows(keys.clone()) {
+                #[cfg(test)]
+                {
+                    self.visited_word_rows += 1;
+                }
+                if is_cancelled(self.cancellation) {
+                    return None;
+                }
+                let text_len = entry.text().chars().count();
+                if text_len == 1 {
+                    continue;
+                }
+                let code_len = entry.code().chars().count();
+                let score = self.scoring.row_score(entry.weight(), text_len, code_len);
+                let upper_score = bounds.apply(score, text_len, code_len, self.scoring.parameters);
+                if cutoff(&self.selection).is_some_and(|floor| upper_score < floor) {
+                    continue;
+                }
+                self.insert(entry, score);
+            }
+        }
+        Some(())
+    }
+}
+
+fn overlaps_prefix_keys(node: PrefixIndexNode<'_>, keys: &Range<usize>) -> bool {
+    let range = node.key_range();
+    keys.start < keys.end && range.start < keys.end && keys.start < range.end
+}
+
+fn pending_prefix<'a>(
+    node: PrefixIndexNode<'a>,
+    keys: &Range<usize>,
+    scoring: &PrefixBaseScore<'_>,
+    bounds: &PrefixScoreBounds,
+) -> Option<PendingPrefix<'a>> {
+    if !overlaps_prefix_keys(node, keys) {
+        return None;
+    }
+    let words = node.summary().words?;
+    let mut weight_score = scoring.weight_scale.score_q16(words.max_weight);
+    if words.has_zero_weight && words.max_weight > 0 {
+        weight_score = weight_score.max(scoring.weight_scale.score_q16(0));
+    }
+    // The largest length bonus and smallest deductions can come from
+    // different rows. Applying both in scoring order bounds every row.
+    let score = scoring.score(weight_score, words.max_text_len, words.min_code_len);
+    let upper_score = bounds.apply(
+        score,
+        words.min_text_len,
+        words.min_code_len,
+        scoring.parameters,
+    );
+    Some(PendingPrefix { upper_score, node })
+}
+
+struct PendingPrefix<'a> {
+    upper_score: i32,
+    node: PrefixIndexNode<'a>,
+}
+
+impl Ord for PendingPrefix<'_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.upper_score.cmp(&other.upper_score)
+    }
+}
+
+impl PartialOrd for PendingPrefix<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for PendingPrefix<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for PendingPrefix<'_> {}
 
 /// Scores leading choices from the refresh's shared analysis before pruning.
 pub fn prefix_unit_candidates_with_ranking(
@@ -395,6 +677,11 @@ impl RecallSelection {
         self.words.truncate(self.limit);
     }
 
+    fn word_floor(&self) -> Option<i32> {
+        (self.words.len() == self.limit)
+            .then(|| self.words.last().expect("full word selection").score_q16)
+    }
+
     pub(super) fn finish(self) -> Vec<Candidate> {
         let mut result: Vec<_> = self.singles.into_values().chain(self.words).collect();
         result.sort_by(recall_order);
@@ -411,4 +698,10 @@ pub fn candidate_order(left: &Candidate, right: &Candidate) -> Ordering {
         .then_with(|| left.text.cmp(&right.text))
         .then_with(|| left.code.cmp(&right.code))
         .then_with(|| left.attributes.cmp(&right.attributes))
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(recall);
 }

@@ -26,7 +26,7 @@ pub use beam::{
 pub use recall::{
     abbreviation_candidates, candidate_order, exact_candidates_with_analysis,
     exact_texts_with_analysis, prefix_candidates, prefix_unit_candidates_with_ranking,
-    retain_candidate_budget,
+    retain_candidate_budget, PrefixScoreBounds,
 };
 
 #[cfg(test)]

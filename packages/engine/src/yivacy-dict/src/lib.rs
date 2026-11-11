@@ -62,8 +62,8 @@ impl DictionaryEntry {
 
 pub use image::{
     new_entry_owner_id, CodeIter, DictionaryBacking, DictionaryEntryIter, DictionaryEntryView,
-    EntryIdentity, MemoryDictionary, PinyinCodeMatch, PinyinGraphMatchCache, SpellingCodeMatch,
-    SyllableIter,
+    EntryIdentity, MemoryDictionary, PinyinCodeMatch, PinyinGraphMatchCache, PrefixIndexNode,
+    PrefixIndexSummary, PrefixWordBounds, SpellingCodeMatch, SyllableIter,
 };
 
 /// The product ships without default dictionary rows; users load verified YVP

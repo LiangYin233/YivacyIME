@@ -52,6 +52,19 @@ impl DictionaryWeightScale {
         };
         ((mass / self.total_mass).log2() * f64::from(self.score_unit)).round() as i32
     }
+
+    pub(super) fn add_length_bonus(
+        self,
+        score_q16: i32,
+        text_len: usize,
+        bonus_per_character_q16: i32,
+    ) -> i32 {
+        let extra_characters = text_len
+            .saturating_sub(1)
+            .min(self.length_limit)
+            .min(i32::MAX as usize) as i32;
+        score_q16.saturating_add(extra_characters.saturating_mul(bonus_per_character_q16))
+    }
 }
 
 pub(super) fn entry_score_q16(dictionary: &MemoryDictionary, weight: i32, text: &str) -> i32 {
@@ -72,12 +85,9 @@ pub(super) fn entry_score_q16_with_length_bonus(
     bonus_per_character_q16: i32,
     weight_scale: DictionaryWeightScale,
 ) -> i32 {
-    let length_bonus = text
-        .chars()
-        .count()
-        .saturating_sub(1)
-        .min(weight_scale.length_limit)
-        .min(i32::MAX as usize) as i32;
-    let length_bonus = length_bonus.saturating_mul(bonus_per_character_q16);
-    weight_scale.score_q16(weight).saturating_add(length_bonus)
+    weight_scale.add_length_bonus(
+        weight_scale.score_q16(weight),
+        text.chars().count(),
+        bonus_per_character_q16,
+    )
 }

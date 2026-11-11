@@ -21,6 +21,184 @@ macro_rules! yivacy_tests {
             assert_eq!(scores.get(&key(None, "另一段", "尾")), Some(&40));
         }
     };
+    (recall) => {
+        use super::*;
+        use std::sync::Arc;
+        use yivacy_dict::DictionaryEntry;
+
+        fn prefix_bounds() -> PrefixScoreBounds {
+            PrefixScoreBounds {
+                multi_syllable_query: true,
+                flattened_code_len: 2,
+                complete_code_exists: true,
+            }
+        }
+
+        fn exhaustive_prefix_candidates(
+            dictionary: &MemoryDictionary,
+            code: &str,
+            limit: usize,
+            mut rank: impl FnMut(&mut Candidate),
+        ) -> Vec<Candidate> {
+            let input_len = code.chars().count();
+            let single_initial = input_len == 1;
+            let full_codes: Vec<_> = if single_initial {
+                dictionary
+                    .single_syllable_codes_for_initial(code.chars().next().unwrap())
+                    .take(dictionary.parameters().decoder.max_prefix_codes)
+                    .collect()
+            } else {
+                dictionary.codes_with_prefix(code).collect()
+            };
+            let scoring = PrefixBaseScore::new(dictionary, input_len);
+            let mut candidates = Vec::new();
+            for full_code in full_codes {
+                for entry in dictionary.lookup(&full_code, usize::MAX) {
+                    let text_len = entry.text().chars().count();
+                    if !single_initial || text_len == 1 {
+                        let score =
+                            scoring.row_score(entry.weight(), text_len, entry.code().chars().count());
+                        let mut candidate = scoring.candidate(entry, score);
+                        rank(&mut candidate);
+                        candidates.push(candidate);
+                    }
+                }
+            }
+            sort_dedup_and_limit_candidates(&mut candidates, limit);
+            candidates
+        }
+
+        #[test]
+        fn bounded_prefix_prunes_word_nodes_and_scores_every_single() {
+            let mut entries = Vec::new();
+            for index in 0..1_024 {
+                entries.push(DictionaryEntry::from_literal_code(
+                    format!("低频词{index}"),
+                    "zhang",
+                    1,
+                ));
+            }
+            for index in 0..24 {
+                entries.push(DictionaryEntry::from_literal_code(
+                    format!("高频词{index}"),
+                    "zheng",
+                    100_000 - index,
+                ));
+            }
+            for index in 0..80 {
+                let text = char::from_u32(0x4e00 + index).unwrap().to_string();
+                entries.push(DictionaryEntry::from_literal_code(text, "zhang", 200_000));
+            }
+            let dictionary = MemoryDictionary::new(entries);
+            let bounds = prefix_bounds();
+            let rank = |candidate: &mut Candidate| {
+                candidate.score_q16 = bounds.apply(
+                    candidate.score_q16,
+                    candidate.text.chars().count(),
+                    candidate.code.chars().count(),
+                    dictionary.parameters(),
+                );
+            };
+            let exhaustive = exhaustive_prefix_candidates(&dictionary, "zh", 16, rank);
+            let mut scored = 0;
+            let bounded = prefix_candidates(
+                &dictionary,
+                "zh",
+                16,
+                |candidate| {
+                    scored += 1;
+                    rank(candidate);
+                },
+                Some(prefix_bounds()),
+                |singles| singles.map(|candidate| candidate.score_q16).min(),
+                None,
+            )
+            .unwrap();
+            assert_eq!(bounded, exhaustive);
+            assert_eq!(
+                bounded
+                    .iter()
+                    .filter(|item| item.text.chars().count() == 1)
+                    .count(),
+                80
+            );
+            assert!(scored < 160, "scored {scored} rows");
+
+            let global_floor = bounded
+                .iter()
+                .find(|item| item.text.chars().count() == 1)
+                .unwrap()
+                .score_q16;
+            let mut recall = PrefixRecall::new(&dictionary, 2, 16, rank, None);
+            recall
+                .search_words(
+                    dictionary.prefix_index_root().unwrap(),
+                    &dictionary.prefix_code_range("zh"),
+                    &bounds,
+                    global_floor,
+                )
+                .unwrap();
+            let visited_rows = recall.visited_word_rows;
+            assert!(
+                visited_rows < 200,
+                "visited {visited_rows} word search rows"
+            );
+        }
+
+        #[test]
+        fn bounded_prefix_matches_exhaustive_with_ties_zero_weights_and_duplicate_readings() {
+            let mut parameters = EngineParameters::default();
+            parameters.ranking.zero_weight_mass_ratio = 2_000.0;
+            parameters.ranking.prefix_completion_penalty_per_letter_q16 = 0;
+            parameters.ranking.complete_code_extension_penalty_q16 = 0;
+            let dictionary = MemoryDictionary::new(
+                [
+                    DictionaryEntry::from_syllables("同一", ["xi", "an"], 4),
+                    DictionaryEntry::from_syllables("同一", ["xian"], 4),
+                    DictionaryEntry::from_literal_code("同一", "xianda", 4),
+                    DictionaryEntry::from_literal_code("零分胜出", "xian", 0),
+                    DictionaryEntry::from_literal_code("靠前", "xian", 4),
+                    DictionaryEntry::from_literal_code("靠后", "xianda", 4),
+                ]
+                .into_iter()
+                .chain((0..200).map(|index| {
+                    DictionaryEntry::from_literal_code(format!("并列{index}"), "xian", 4)
+                })),
+            )
+            .with_parameters(Arc::new(parameters));
+            let bounds = PrefixScoreBounds {
+                multi_syllable_query: false,
+                ..prefix_bounds()
+            };
+            let rank = |candidate: &mut Candidate| {
+                candidate.score_q16 = bounds
+                    .apply(
+                        candidate.score_q16,
+                        candidate.text.chars().count(),
+                        candidate.code.chars().count(),
+                        dictionary.parameters(),
+                    )
+                    .min(0);
+            };
+            for code in ["xi", "xian", "x", "missing"] {
+                let exhaustive = exhaustive_prefix_candidates(&dictionary, code, 4, rank);
+                let indexed = prefix_candidates(
+                    &dictionary,
+                    code,
+                    4,
+                    rank,
+                    Some(PrefixScoreBounds { ..bounds }),
+                    |_| Some(i32::MAX),
+                    None,
+                )
+                .unwrap();
+                assert_eq!(indexed, exhaustive, "{code}");
+                let unbounded =
+                    prefix_candidates(&dictionary, code, 4, rank, None, |_| None, None).unwrap();
+                assert_eq!(unbounded, exhaustive, "{code}");
+            }
+        }
+    };
     (ranking) => {
         use super::*;
         use yivacy_types::{Candidate, CandidateAttribute, CandidateSource};
@@ -429,7 +607,7 @@ macro_rules! yivacy_tests {
         use crate::analysis::{SegmentationAnalysis, prune_mixed_segment_edges, CandidateMatchKind};
         use crate::recall::{prefix_unit_candidates_with_ranking};
         use crate::beam::{BeamSearchSettings};
-        use crate::beam_path::{HistorySnapshot, SharedPathNode};
+        use crate::beam_path::{HistorySnapshot, PartialPath, SharedLearningToken, SharedPathNode};
         use crate::learned::{BeamEdge};
         use crate::beam_scoring::{BeamModelSettings, BeamScoringContext, EntryScoreParts, PreparedEntryCache, PreparedEntryMetadata, BeamScoreCache};
         use crate::beam_ranking::{BeamRankCache, cached_bucket_prefix_bounds, RelativeScoredBeamEntry, retain_scored_entry, rank_scored_entries, retain_relative_scored_entry, rank_relative_scored_entries, rank_edge_entries, beam_rank_cache_key, relative_rank_is_exact};
@@ -698,7 +876,7 @@ macro_rules! yivacy_tests {
             let cancellation = AtomicBool::new(false);
             assert!(crate::prefix_candidates(&dictionary, "ni", 16, |_| {
                 cancellation.store(true, std::sync::atomic::Ordering::Release);
-            }, Some(&cancellation)).is_none());
+            }, None, |_| None, Some(&cancellation)).is_none());
             cancellation.store(false, std::sync::atomic::Ordering::Release);
             assert!(crate::abbreviation_candidates(&dictionary, "nh", 16, |_| {
                 cancellation.store(true, std::sync::atomic::Ordering::Release);
@@ -1516,7 +1694,9 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_syllables("书", ["shu"], 10),
                 DictionaryEntry::from_syllables("数", ["shua"], 1_000),
             ]);
-            let candidates = crate::prefix_candidates(&dictionary, "sh", 16, |_| {}, None).unwrap();
+            let candidates =
+                crate::prefix_candidates(&dictionary, "sh", 16, |_| {}, None, |_| None, None)
+                    .unwrap();
             assert_eq!(candidates[0].text, "数");
             assert!(crate::SegmentationAnalysis::new(&dictionary, "sh", 0)
                 .edges
@@ -1557,7 +1737,8 @@ macro_rules! yivacy_tests {
                 "中国"
             );
             assert_eq!(
-                crate::prefix_candidates(&dictionary, "zhongg", 16, |_| {}, None).unwrap()[0].text,
+                crate::prefix_candidates(&dictionary, "zhongg", 16, |_| {}, None, |_| None, None)
+                    .unwrap()[0].text,
                 "中国"
             );
         }
@@ -2010,7 +2191,9 @@ macro_rules! yivacy_tests {
                 })
             });
             let dictionary = MemoryDictionary::new(entries);
-            let candidates = crate::prefix_candidates(&dictionary, "w", 16, |_| {}, None).unwrap();
+            let candidates =
+                crate::prefix_candidates(&dictionary, "w", 16, |_| {}, None, |_| None, None)
+                    .unwrap();
             let abbreviated = crate::abbreviation_candidates(&dictionary, "w", 16, |_| {}, None).unwrap();
 
             assert!(candidates.len() > 64);
@@ -2275,6 +2458,141 @@ macro_rules! yivacy_tests {
                 ],
                 "equal text in one context keeps only its highest score"
             );
+        }
+
+        #[test]
+        fn deferred_pruning_matches_eager_batches_below_width_and_across_thresholds() {
+            fn prune_in_batches(
+                paths: &[PartialPath],
+                batch_sizes: &[usize],
+                beam_width: usize,
+                paths_per_context: usize,
+                threshold: usize,
+                flush_each_batch: bool,
+            ) -> Vec<PartialPath> {
+                let mut selected = Vec::new();
+                let mut scratch = crate::beam_path::PruneScratch::default();
+                let mut offset = 0;
+                let mut pending_prune = false;
+
+                for &batch_size in batch_sizes {
+                    if offset == paths.len() {
+                        break;
+                    }
+                    let end = offset.saturating_add(batch_size).min(paths.len());
+                    for path in &paths[offset..end] {
+                        selected.push(path.clone());
+                        pending_prune = selected.len() < threshold;
+                        if !pending_prune {
+                            crate::beam_path::prune_paths(
+                                &mut selected,
+                                beam_width,
+                                paths_per_context,
+                                &mut scratch,
+                            );
+                        }
+                    }
+                    if flush_each_batch && pending_prune && offset < end {
+                        crate::beam_path::prune_paths(
+                            &mut selected,
+                            beam_width,
+                            paths_per_context,
+                            &mut scratch,
+                        );
+                        pending_prune = false;
+                    }
+                    offset = end;
+                }
+
+                if offset < paths.len() {
+                    selected.extend(paths[offset..].iter().cloned());
+                    pending_prune = true;
+                }
+                if pending_prune {
+                    crate::beam_path::prune_paths(
+                        &mut selected,
+                        beam_width,
+                        paths_per_context,
+                        &mut scratch,
+                    );
+                }
+                selected
+            }
+
+            let make_path =
+                |text: String, score: i32, context: (usize, usize, u8), edge_count: u16, tag: String| {
+                    let mut path = PartialPath::root(&[]);
+                    path.shared = SharedPathNode::extend(
+                        &path.shared,
+                        Arc::from(text.as_str()),
+                        Some(SharedLearningToken {
+                            code: Arc::from(tag.as_str()),
+                            reading: Arc::from([tag]),
+                        }),
+                    );
+                    path.score_q16 = score;
+                    path.edge_count = edge_count;
+                    path.previous_word_id = context.0;
+                    path.last_word_id = context.1;
+                    path.correction_edits = context.2;
+                    path.previous_word = Arc::from(format!("前{}", context.0));
+                    path.last_word = Arc::from(format!("尾{}", context.1));
+                    path
+                };
+
+            let beam_width = 2_usize;
+            let paths_per_context = 5_usize;
+            let threshold = beam_width.saturating_mul(2).max(32);
+            for additional_paths in [24, 72] {
+                let mut paths = vec![
+                    make_path("并列".to_owned(), 100_000, (1, 2, 0), 1, "first".to_owned()),
+                    make_path("并列".to_owned(), 100_000, (1, 2, 0), 1, "second".to_owned()),
+                    make_path("首选".to_owned(), 90_000, (1, 2, 0), 1, "third".to_owned()),
+                ];
+                paths.extend((0..additional_paths).map(|index| {
+                    let text = if index % 4 == 0 {
+                        format!("重复{}", index % 3)
+                    } else {
+                        format!("词{}", index % 17)
+                    };
+                    let score = [80_000, 75_000, 60_000, 40_000, 20_000][index % 5];
+                    let context = (index % 3, (index / 2) % 4, (index % 3) as u8);
+                    make_path(
+                        text,
+                        score,
+                        context,
+                        (index % 4 + 1) as u16,
+                        format!("token{index}"),
+                    )
+                }));
+
+                let batches = [3, 40, usize::MAX];
+                let eager = prune_in_batches(
+                    &paths,
+                    &batches,
+                    beam_width,
+                    paths_per_context,
+                    threshold,
+                    true,
+                );
+                let deferred = prune_in_batches(
+                    &paths,
+                    &batches,
+                    beam_width,
+                    paths_per_context,
+                    threshold,
+                    false,
+                );
+
+                assert_eq!(eager.len(), deferred.len());
+                for (index, (expected, actual)) in eager.iter().zip(&deferred).enumerate() {
+                    assert!(
+                        Arc::ptr_eq(&expected.shared, &actual.shared),
+                        "retained path differs at index {index} with {additional_paths} extra rows"
+                    );
+                }
+                assert!(Arc::ptr_eq(&eager[0].shared, &paths[0].shared));
+            }
         }
 
         #[test]

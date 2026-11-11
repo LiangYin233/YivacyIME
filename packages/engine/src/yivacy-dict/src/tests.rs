@@ -23,6 +23,61 @@ fn duplicate_entries_merge_by_max_and_sort_deterministically() {
 }
 
 #[test]
+fn lexical_prefix_blocks_preserve_code_order_and_clip_duplicate_keys() {
+    let dictionary = MemoryDictionary::new(
+        [
+            DictionaryEntry::from_syllables("先", ["xian"], 100),
+            DictionaryEntry::from_syllables("西安", ["xi", "an"], 90),
+            DictionaryEntry::from_literal_code("前界", "xb", 120),
+            DictionaryEntry::from_literal_code("后界", "xo", 130),
+            DictionaryEntry::from_literal_code("零权", "xianx", 0),
+        ]
+        .into_iter()
+        .chain((0..133).map(|index| {
+            DictionaryEntry::from_literal_code(format!("零{index}"), "xian", 10)
+        })),
+    );
+    let root = dictionary.prefix_index_root().unwrap();
+    let mut pending = vec![root];
+    let mut leaves = Vec::new();
+    while let Some(node) = pending.pop() {
+        if let Some([left, right]) = node.children() {
+            pending.extend([right, left]);
+        } else {
+            assert!(node.rows(node.key_range()).count() <= 64);
+            leaves.push(node);
+        }
+    }
+    assert_eq!(leaves.len(), 3);
+    for (prefix, exact) in [("xi", false), ("xian", true), ("xo", true), ("xz", false)] {
+        let range = if exact {
+            dictionary.exact_code_range(prefix)
+        } else {
+            dictionary.prefix_code_range(prefix)
+        };
+        let actual = leaves
+            .iter()
+            .flat_map(|node| node.rows(range.clone()).map(|row| row.identity()))
+            .collect::<Vec<_>>();
+        let expected = if exact {
+            dictionary.lookup(prefix, usize::MAX).map(|row| row.identity()).collect()
+        } else {
+            dictionary
+                .codes_with_prefix(prefix)
+                .flat_map(|code| dictionary.lookup(&code, usize::MAX).map(|row| row.identity()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(actual, expected, "prefix {prefix:?}");
+    }
+    let summary = root.summary();
+    assert!(summary.contains_single);
+    let words = summary.words.unwrap();
+    assert!(words.has_zero_weight);
+    assert_eq!(words.max_weight, 130);
+    assert_eq!(words.min_code_len, 2);
+}
+
+#[test]
 fn dictionary_compilation_counts_unicode_characters_in_each_entry() {
     assert!(MemoryDictionary::try_new([DictionaryEntry::from_literal_code(
         "😀".repeat(256),

@@ -124,15 +124,22 @@ pub fn apply_multi_syllable_length_discount(
     candidate: &mut Candidate,
     parameters: &yivacy_rules::EngineParameters,
 ) {
-    let extra_characters = candidate
-        .text
-        .chars()
-        .count()
+    candidate.score_q16 = candidate
+        .score_q16
+        .saturating_sub(multi_syllable_length_penalty(
+            candidate.text.chars().count(),
+            parameters,
+        ));
+}
+
+pub(super) fn multi_syllable_length_penalty(
+    text_len: usize,
+    parameters: &yivacy_rules::EngineParameters,
+) -> i32 {
+    let extra_characters = text_len
         .saturating_sub(1)
         .min(parameters.ranking.length_bonus_character_limit) as i32;
-    let penalty =
-        extra_characters.saturating_mul(parameters.ranking.multi_syllable_length_discount_q16);
-    candidate.score_q16 = candidate.score_q16.saturating_sub(penalty);
+    extra_characters.saturating_mul(parameters.ranking.multi_syllable_length_discount_q16)
 }
 
 pub fn apply_incomplete_code_penalty(
@@ -215,16 +222,26 @@ pub fn apply_prefix_penalties(
     complete_code_exists: bool,
     parameters: &yivacy_rules::EngineParameters,
 ) -> bool {
-    candidate.score_q16 = candidate
-        .score_q16
-        .saturating_sub(parameters.ranking.partial_prefix_penalty_q16);
     let extends_input = candidate.code.chars().count() > flattened_code_len;
-    if complete_code_exists && extends_input {
-        candidate.score_q16 = candidate
-            .score_q16
-            .saturating_sub(parameters.ranking.complete_code_extension_penalty_q16);
-    }
+    candidate.score_q16 = subtract_prefix_penalties(
+        candidate.score_q16,
+        complete_code_exists && extends_input,
+        parameters,
+    );
     extends_input
+}
+
+pub(super) fn subtract_prefix_penalties(
+    score_q16: i32,
+    penalize_extension: bool,
+    parameters: &yivacy_rules::EngineParameters,
+) -> i32 {
+    let score_q16 = score_q16.saturating_sub(parameters.ranking.partial_prefix_penalty_q16);
+    if penalize_extension {
+        score_q16.saturating_sub(parameters.ranking.complete_code_extension_penalty_q16)
+    } else {
+        score_q16
+    }
 }
 
 /// Learning paths indexed by the candidate's consumed length and text.

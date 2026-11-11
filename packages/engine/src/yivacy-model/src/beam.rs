@@ -323,11 +323,32 @@ fn expand_positions<'cache>(
     let mut rank_cache = BeamRankCache::default();
     let mut prune_scratch = PruneScratch::default();
     let mut beams: Vec<Vec<PartialPath>> = vec![Vec::new(); code_len + 1];
+    let mut pending_prune = vec![false; code_len + 1];
     beams[0].push(prepared_entries.root_path(initial_context));
-    for (position, search_edges) in edges_by_start.iter_mut().enumerate() {
+    for (position, search_edges) in edges_by_start
+        .iter_mut()
+        .map(Some)
+        .chain(std::iter::once(None))
+        .enumerate()
+    {
         if is_cancelled(cancellation) {
             return None;
         }
+        // Forward edges finish appending before a position is read. The
+        // terminal position needs the same prune before results are collected.
+        if pending_prune[position] {
+            yivacy_rules::measure_stage!(timings, expand_prune_ns, {
+                prune_paths(
+                    &mut beams[position],
+                    search.beam_width,
+                    search.paths_per_context,
+                    &mut prune_scratch,
+                );
+            });
+        }
+        let Some(search_edges) = search_edges else {
+            break;
+        };
         rank_cache.begin_position();
         let current = std::mem::take(&mut beams[position]);
         if current.is_empty() {
@@ -407,13 +428,8 @@ fn expand_positions<'cache>(
                             scored.scores,
                         )?;
                     }
-                    if expanded && !last_push_pruned {
-                        prune_paths(
-                            &mut beams[search_edge.edge.end],
-                            search.beam_width,
-                            search.paths_per_context,
-                            &mut prune_scratch,
-                        );
+                    if expanded {
+                        pending_prune[search_edge.edge.end] = !last_push_pruned;
                     }
                 });
             }

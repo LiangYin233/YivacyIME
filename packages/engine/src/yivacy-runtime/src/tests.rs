@@ -4389,6 +4389,58 @@ fn emoji_lookup_requires_an_exact_flattened_code_and_leaves_ordinary_candidates_
 }
 
 #[test]
+fn bounded_prefix_matches_context_search_after_display_deduplication() {
+    let dictionary = MemoryDictionary::new(
+        ["發", "发", "張", "掌", "甲", "乙", "丙", "丁", "戊", "己"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, text)| {
+                DictionaryEntry::from_syllables(text, ["zhang"], 100_000 - index as i32)
+            })
+            .chain((0..192).map(|index| {
+                DictionaryEntry::from_literal_code(
+                    format!("补全{index}"),
+                    if index < 20 { "zhangda" } else { "zhangde" },
+                    if index < 20 { 2_000 } else { 1 },
+                )
+            }))
+            .chain([DictionaryEntry::from_syllables("展", ["zhan"], 200)]),
+    );
+    let config = ExtensionConfig {
+        emoji_enabled: true,
+        opencc_profile: OpenCcProfile::T2s,
+    };
+    let engine =
+        engine_with_emoji_json(dictionary, r#"[{"codes":["zhang"],"emoji":"张"}]"#, config);
+    let reference = engine
+        .clone()
+        .with_learning_sink(Arc::new(SnapshotSink(Arc::new(FixedContextScore))));
+    let mut indexed = engine.new_session();
+    let mut exhaustive = reference.new_session();
+    for letter in "zhang".chars() {
+        let action = Action::InsertText(letter.to_string());
+        indexed.handle(action.clone()).unwrap();
+        exhaustive.handle(action).unwrap();
+        assert_eq!(indexed.snapshot(), exhaustive.snapshot(), "after {letter}");
+    }
+    let candidates = &indexed.snapshot().candidates;
+    assert_eq!(
+        candidates
+            .iter()
+            .filter(|candidate| candidate.text == "发" && candidate.consumed_code_len == 5)
+            .count(),
+        1
+    );
+    assert!(candidates.iter().any(|candidate| {
+        candidate.source == CandidateSource::Generated && candidate.text == "张"
+    }));
+    assert_eq!(
+        indexed.handle(Action::Commit).unwrap(),
+        exhaustive.handle(Action::Commit).unwrap(),
+    );
+}
+
+#[test]
 fn emoji_lookup_is_independent_of_dictionary_opencc_collisions() {
     let table = r#"[{"codes":["kaixin"],"emoji":"😊"}]"#;
     let dictionary = MemoryDictionary::new([

@@ -8,6 +8,7 @@ pub struct MemoryDictionary {
     pub(crate) backing: Arc<dyn DictionaryBacking>,
     pub(crate) layout: ImageLayout,
     pub(crate) owner_id: u64,
+    pub(crate) prefix_index: Arc<LexicalPrefixIndex>,
 }
 
 impl std::fmt::Debug for MemoryDictionary {
@@ -56,12 +57,15 @@ impl MemoryDictionary {
 
     pub fn from_backing(backing: Arc<dyn DictionaryBacking>) -> Result<Self, YivacyError> {
         let layout = ImageLayout::parse(backing.as_bytes())?;
-        Ok(Self {
+        let mut dictionary = Self {
             backing,
             layout,
             owner_id: new_entry_owner_id(),
             rules: yivacy_pinyin::default_spelling_rules(),
-        })
+            prefix_index: Arc::new(LexicalPrefixIndex::default()),
+        };
+        dictionary.prefix_index = Arc::new(LexicalPrefixIndex::build(&dictionary));
+        Ok(dictionary)
     }
 
     pub fn with_parameters(mut self, parameters: Arc<yivacy_pinyin::EngineParameters>) -> Self {
@@ -169,6 +173,38 @@ impl MemoryDictionary {
         }
         let (start, end) = self.code_range(code);
         DictionaryEntryIter::new_by_code(self, start, end, limit, false)
+    }
+
+    /// Returns the key-position range covered by a lexical code prefix.
+    pub fn prefix_code_range(&self, prefix: &str) -> std::ops::Range<usize> {
+        let start = self.lower_bound_code(prefix);
+        let mut low = start;
+        let mut high = self.layout.key_count;
+        while low < high {
+            let middle = low + (high - low) / 2;
+            let key_id = self.key_at_code_position(middle);
+            if self.key_code(key_id).starts_with(prefix) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        start..low
+    }
+
+    /// Returns the key-position range whose flattened code exactly matches `code`.
+    pub fn exact_code_range(&self, code: &str) -> std::ops::Range<usize> {
+        let (start, end) = self.code_range(code);
+        start..end
+    }
+
+    /// Returns the root of the lexical prefix index when the dictionary has rows.
+    pub fn prefix_index_root(&self) -> Option<PrefixIndexNode<'_>> {
+        PrefixIndexNode::root(self)
+    }
+
+    pub(crate) fn key_at_code_position(&self, position: usize) -> u32 {
+        self.layout.key_id_by_code(self.bytes(), position)
     }
 
     pub fn lookup_edge<'a>(

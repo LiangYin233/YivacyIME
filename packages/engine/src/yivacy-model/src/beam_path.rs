@@ -71,7 +71,7 @@ pub(super) struct SharedLearningToken {
 
 #[derive(Debug)]
 pub(super) struct HistorySnapshot {
-    pub(super) tokens: Vec<String>,
+    pub(super) tokens: Arc<[String]>,
     full_hash: u64,
     window_cache: OnceLock<(usize, Option<usize>, u64)>,
 }
@@ -81,32 +81,30 @@ impl HistorySnapshot {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         tokens.hash(&mut hasher);
         Self {
-            tokens,
+            tokens: tokens.into(),
             full_hash: hasher.finish(),
             window_cache: OnceLock::new(),
         }
     }
 
-    fn window_and_hash(&self, model: &dyn ContextScoreSnapshot) -> (Option<usize>, u64) {
+    fn window_and_hash(&self, model: &dyn ContextScoreSnapshot) -> (usize, Option<usize>, u64) {
         let scorer_identity = std::ptr::from_ref(model) as *const () as usize;
         let compute = || {
             let window = model.context_history_window(&self.tokens);
-            let history_hash = if let Some(window) = window {
-                let history = &self.tokens[self.tokens.len().saturating_sub(window)..];
+            let history_hash = if window.is_some() {
                 let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                history.hash(&mut hasher);
+                history_suffix(&self.tokens, window).hash(&mut hasher);
                 hasher.finish()
             } else {
                 self.full_hash
             };
             (scorer_identity, window, history_hash)
         };
-        let (cached_identity, cached_window, cached_hash) = self.window_cache.get_or_init(compute);
-        if *cached_identity == scorer_identity {
-            (*cached_window, *cached_hash)
+        let cached = *self.window_cache.get_or_init(compute);
+        if cached.0 == scorer_identity {
+            cached
         } else {
-            let (_, window, hash) = compute();
-            (window, hash)
+            compute()
         }
     }
 
@@ -114,14 +112,56 @@ impl HistorySnapshot {
         &self,
         model: &dyn ContextScoreSnapshot,
     ) -> (&[String], u64, Option<usize>) {
-        let (window, history_hash) = self.window_and_hash(model);
-        if let Some(window) = window {
-            let history = &self.tokens[self.tokens.len().saturating_sub(window)..];
-            (history, history_hash, Some(window))
-        } else {
-            (&self.tokens, history_hash, None)
+        let (_, window, history_hash) = self.window_and_hash(model);
+        (history_suffix(&self.tokens, window), history_hash, window)
+    }
+
+    pub(super) fn rank_key(&self, model: &dyn ContextScoreSnapshot) -> HistoryRankKey {
+        let (scorer_identity, window, hash) = self.window_and_hash(model);
+        HistoryRankKey {
+            tokens: Arc::clone(&self.tokens),
+            window,
+            hash,
+            scorer_identity,
         }
     }
+}
+
+/// Shares the path history across buckets and compares the scored suffix on a hash match.
+#[derive(Debug)]
+pub(super) struct HistoryRankKey {
+    tokens: Arc<[String]>,
+    pub(super) window: Option<usize>,
+    hash: u64,
+    scorer_identity: usize,
+}
+
+impl HistoryRankKey {
+    fn suffix(&self) -> &[String] {
+        history_suffix(&self.tokens, self.window)
+    }
+}
+
+impl Hash for HistoryRankKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (self.hash, self.window, self.scorer_identity).hash(state);
+    }
+}
+
+impl PartialEq for HistoryRankKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.hash == other.hash
+            && self.window == other.window
+            && self.scorer_identity == other.scorer_identity
+            && (Arc::ptr_eq(&self.tokens, &other.tokens) || self.suffix() == other.suffix())
+    }
+}
+
+impl Eq for HistoryRankKey {}
+
+fn history_suffix(tokens: &[String], window: Option<usize>) -> &[String] {
+    let start = window.map_or(0, |window| tokens.len().saturating_sub(window));
+    &tokens[start..]
 }
 
 #[derive(Default)]
@@ -419,4 +459,10 @@ pub(super) fn prune_paths(
         index += 1;
         keep
     });
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(beam_path);
 }

@@ -227,17 +227,29 @@ pub fn apply_prefix_penalties(
     extends_input
 }
 
-type CandidatePathKey = (u16, String);
+/// Learning paths indexed by the candidate's consumed length and text.
+#[derive(Default)]
+pub struct DecodedPaths(BTreeMap<u16, BTreeMap<String, Vec<LearningToken>>>);
+
+impl DecodedPaths {
+    pub fn insert(&mut self, candidate: &Candidate, path: Vec<LearningToken>) {
+        self.0
+            .entry(candidate.consumed_code_len)
+            .or_default()
+            .insert(candidate.text.clone(), path);
+    }
+
+    pub fn get(&self, consumed_code_len: u16, text: &str) -> Option<&[LearningToken]> {
+        self.0.get(&consumed_code_len)?.get(text).map(Vec::as_slice)
+    }
+}
 
 pub fn merge_decoded_beam_results(
     decoded_sentences: Vec<crate::DecodedCandidate>,
     context: &CandidateRankingContext<'_>,
     exact_candidates: &mut Vec<Candidate>,
-) -> (
-    BTreeMap<CandidatePathKey, Vec<LearningToken>>,
-    Vec<Candidate>,
-) {
-    let mut decoded_paths = BTreeMap::<CandidatePathKey, Vec<LearningToken>>::new();
+) -> (DecodedPaths, Vec<Candidate>) {
+    let mut decoded_paths = DecodedPaths::default();
     let mut supplemental = Vec::with_capacity(decoded_sentences.len());
     for decoded in decoded_sentences {
         if context
@@ -281,33 +293,31 @@ pub fn merge_decoded_beam_results(
                     *target = decoded_candidate.clone();
                 }
                 if decoded_order != Ordering::Greater && !decoded.token_path.is_empty() {
-                    decoded_paths.insert(candidate_path_key(target), decoded.token_path);
+                    decoded_paths.insert(target, decoded.token_path);
                 }
             } else {
-                let key = candidate_path_key(&decoded_candidate);
-                exact_candidates.push(decoded_candidate);
                 if !decoded.token_path.is_empty() {
-                    decoded_paths.insert(key, decoded.token_path);
+                    decoded_paths.insert(&decoded_candidate, decoded.token_path);
                 }
+                exact_candidates.push(decoded_candidate);
             }
         } else {
             let candidate = decoded.candidate;
-            let key = candidate_path_key(&candidate);
             if let Some(index) = supplemental
                 .iter()
                 .position(|existing| same_candidate_path(existing, &candidate))
             {
                 if candidate_order(&candidate, &supplemental[index]) == Ordering::Less {
-                    supplemental[index] = candidate;
                     if !decoded.token_path.is_empty() {
-                        decoded_paths.insert(key, decoded.token_path);
+                        decoded_paths.insert(&candidate, decoded.token_path);
                     }
+                    supplemental[index] = candidate;
                 }
             } else {
-                supplemental.push(candidate);
                 if !decoded.token_path.is_empty() {
-                    decoded_paths.insert(key, decoded.token_path);
+                    decoded_paths.insert(&candidate, decoded.token_path);
                 }
+                supplemental.push(candidate);
             }
         }
     }
@@ -361,25 +371,6 @@ fn merge_candidates(candidates: Vec<Candidate>, input_code: &str, limit: usize) 
     result.sort_by(candidate_order);
     crate::retain_candidate_budget(&mut result, limit);
     result
-}
-
-pub fn candidate_path_key(candidate: &Candidate) -> CandidatePathKey {
-    (candidate.consumed_code_len, candidate.text.clone())
-}
-
-/// Borrowed lookup of a decoded path, so reading a key does not allocate.
-///
-/// Keys are ordered by consumed length first, so this only scans the entries
-/// that share the requested length.
-pub fn decoded_path<'a>(
-    paths: &'a BTreeMap<CandidatePathKey, Vec<LearningToken>>,
-    consumed_code_len: u16,
-    text: &str,
-) -> Option<&'a [LearningToken]> {
-    paths
-        .range((consumed_code_len, String::new())..)
-        .take_while(|((len, _), _)| *len == consumed_code_len)
-        .find_map(|((_, key_text), path)| (key_text.as_str() == text).then_some(path.as_slice()))
 }
 
 fn same_candidate_path(left: &Candidate, right: &Candidate) -> bool {

@@ -6,16 +6,14 @@ use super::engine::{CandidateStageTimings, Engine};
 use super::extensions::{CandidateMetadata, LearningPolicy, ModeMatch};
 use super::selection::{selected_token_context, CandidateReadingCache};
 use super::session::{is_cancelled, is_single_final_query, PartialSelection, Session};
-use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_model::ranking::{
     apply_dictionary_context_rank, apply_incomplete_code_penalty,
     apply_multi_syllable_length_discount, apply_prefix_penalties,
-    candidate_has_learning_preference, candidate_path_key, cap_supplemental_score, decoded_path,
-    merge_decoded_beam_results, rank_final_candidates, CandidateRankingContext,
-    DictionaryContextRanks,
+    candidate_has_learning_preference, cap_supplemental_score, merge_decoded_beam_results,
+    rank_final_candidates, CandidateRankingContext, DecodedPaths, DictionaryContextRanks,
 };
 use yivacy_pinyin::{canonicalize_code, has_multi_syllable_path};
 use yivacy_types::{
@@ -454,7 +452,7 @@ impl Engine {
                 .filter_map(|candidate| {
                     full_spelling_score(
                         candidate,
-                        decoded_path(&decoded_paths, candidate.consumed_code_len, &candidate.text),
+                        decoded_paths.get(candidate.consumed_code_len, &candidate.text),
                     )
                 })
                 .max()
@@ -475,7 +473,7 @@ impl Engine {
         for candidate in &mut supplemental_candidates {
             cap_supplemental(
                 candidate,
-                decoded_path(&decoded_paths, candidate.consumed_code_len, &candidate.text),
+                decoded_paths.get(candidate.consumed_code_len, &candidate.text),
                 None,
             );
         }
@@ -500,12 +498,15 @@ impl Engine {
         let mut reading_cache = CandidateReadingCache::new(&self.dictionary);
         yivacy_rules::measure_stage!(&mut timings, learning_paths_ns, {
             for candidate in &abbreviations {
-                if let Entry::Vacant(entry) = decoded_paths.entry(candidate_path_key(candidate)) {
+                if decoded_paths
+                    .get(candidate.consumed_code_len, &candidate.text)
+                    .is_none()
+                {
                     let Some(token_path) = reading_cache.path(candidate, cancellation) else {
                         return Ok(None);
                     };
                     if !token_path.is_empty() {
-                        entry.insert(token_path);
+                        decoded_paths.insert(candidate, token_path);
                     }
                 }
             }
@@ -556,14 +557,14 @@ impl Engine {
                     .contains(&CandidateAttribute::Abbreviation)
                     || candidate_has_learning_preference(
                         candidate,
-                        decoded_path(&decoded_paths, candidate.consumed_code_len, &candidate.text),
+                        decoded_paths.get(candidate.consumed_code_len, &candidate.text),
                         &ranking_context,
                     )
             });
             supplemental_candidates.retain(|candidate| {
                 candidate_has_learning_preference(
                     candidate,
-                    decoded_path(&decoded_paths, candidate.consumed_code_len, &candidate.text),
+                    decoded_paths.get(candidate.consumed_code_len, &candidate.text),
                     &ranking_context,
                 )
             });
@@ -657,7 +658,7 @@ impl Engine {
         exact_candidates: Vec<Candidate>,
         supplemental_candidates: Vec<Candidate>,
         partial_candidates: Vec<Candidate>,
-        decoded_paths: &BTreeMap<(u16, String), Vec<LearningToken>>,
+        decoded_paths: &DecodedPaths,
         reading_cache: &mut CandidateReadingCache<'_>,
         mut next_candidate_id: u32,
         segments: &mut [Segment],
@@ -689,11 +690,9 @@ impl Engine {
                     .contains(&CandidateAttribute::Correction)
                     && candidate.source == CandidateSource::Dictionary
                 {
-                    token_path = match decoded_path(
-                        decoded_paths,
-                        candidate.consumed_code_len,
-                        &canonical_text,
-                    ) {
+                    token_path = match decoded_paths
+                        .get(candidate.consumed_code_len, &canonical_text)
+                    {
                         Some(path) => path.to_vec(),
                         None => {
                             let Some(path) = reading_cache.path(&candidate, cancellation) else {

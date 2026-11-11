@@ -1,4 +1,26 @@
 macro_rules! yivacy_tests {
+    (beam_path) => {
+        use super::*;
+
+        #[test]
+        fn history_rank_keys_compare_history_after_hash_matches() {
+            let key = |window, prefix: &str, last: &str| HistoryRankKey {
+                tokens: Arc::from([prefix.to_owned(), last.to_owned()]),
+                window,
+                hash: 42,
+                scorer_identity: 0,
+            };
+            let mut scores = HashMap::new();
+            scores.insert(key(Some(1), "前", "尾"), 10);
+            scores.insert(key(Some(1), "前", "末"), 20);
+            scores.insert(key(None, "前", "尾"), 30);
+            scores.insert(key(None, "另一段", "尾"), 40);
+            assert_eq!(scores.get(&key(Some(1), "另一段", "尾")), Some(&10));
+            assert_eq!(scores.get(&key(Some(1), "另一段", "末")), Some(&20));
+            assert_eq!(scores.get(&key(None, "前", "尾")), Some(&30));
+            assert_eq!(scores.get(&key(None, "另一段", "尾")), Some(&40));
+        }
+    };
     (ranking) => {
         use super::*;
         use yivacy_types::{Candidate, CandidateAttribute, CandidateSource};
@@ -374,22 +396,32 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn decoded_path_lookup_matches_exact_length_and_text() {
-            let mut paths = BTreeMap::new();
+            let candidate = |consumed_code_len, text: &str| Candidate {
+                id: 0,
+                text: text.to_owned(),
+                consumed_code_len,
+                code: String::new(),
+                source: CandidateSource::Dictionary,
+                score_q16: 0,
+                attributes: Vec::new(),
+                annotation: None,
+            };
+            let mut paths = DecodedPaths::default();
             paths.insert(
-                (2_u16, "ab".to_owned()),
+                &candidate(2, "ab"),
                 vec![LearningToken {
                     code: "a".to_owned(),
                     text: "甲".to_owned(),
                     reading: Vec::new(),
                 }],
             );
-            paths.insert((2_u16, "abc".to_owned()), Vec::new());
-            paths.insert((3_u16, "ab".to_owned()), Vec::new());
-            assert_eq!(decoded_path(&paths, 2, "ab").map(|path| path.len()), Some(1));
-            assert_eq!(decoded_path(&paths, 2, "abc").map(|path| path.len()), Some(0));
-            assert_eq!(decoded_path(&paths, 3, "ab").map(|path| path.len()), Some(0));
-            assert!(decoded_path(&paths, 2, "a").is_none());
-            assert!(decoded_path(&paths, 1, "ab").is_none());
+            paths.insert(&candidate(2, "abc"), Vec::new());
+            paths.insert(&candidate(3, "ab"), Vec::new());
+            assert_eq!(paths.get(2, "ab").map(|path| path.len()), Some(1));
+            assert_eq!(paths.get(2, "abc"), Some([].as_slice()));
+            assert_eq!(paths.get(3, "ab"), Some([].as_slice()));
+            assert!(paths.get(2, "a").is_none());
+            assert!(paths.get(1, "ab").is_none());
         }
     };
     (model) => {
@@ -3464,12 +3496,8 @@ macro_rules! yivacy_tests {
                 .expect("windowed scorer makes rank cache eligible");
             let other_key = beam_rank_cache_key(&scoring, &other_path, &empty_edge, true, None)
                 .expect("windowed scorer makes rank cache eligible");
-            assert_eq!(short_key.user_history_hash, long_key.user_history_hash);
-            assert_eq!(other_key.user_history_window, short_key.user_history_window);
-            assert_ne!(other_key.user_history_hash, short_key.user_history_hash);
-            assert_eq!(short_key.user_history_window, Some(2));
-            assert_eq!(long_key.user_history_window, Some(1));
             assert!(short_key != long_key);
+            assert!(short_key != other_key);
         }
 
         #[test]

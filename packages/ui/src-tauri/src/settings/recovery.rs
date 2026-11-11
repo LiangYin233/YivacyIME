@@ -101,15 +101,13 @@ pub(crate) fn restore(
             .map_err(|_| UiError::new("config_restore_resources_failed"))?;
             yivacy_dict::pack::decode(resources.dictionary_bytes())
                 .map_err(|_| UiError::new("config_restore_resources_failed"))?;
-            let mut backup_path = None;
             with_engine_paused(root, false, |transaction| {
-                backup_path = backup_config(transaction, file)?;
+                let backup_path = backup_config(transaction, file)?;
                 resources
                     .restore(transaction)
                     .map_err(|_| UiError::new("config_restore_resources_failed"))?;
-                Ok(())
-            })?;
-            backup_path
+                Ok(backup_path)
+            })?
         }
         ConfigFile::Engine => {
             let mut transaction = root.transaction();

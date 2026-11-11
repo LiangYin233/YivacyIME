@@ -496,17 +496,8 @@ impl BeamScoringContext<'_> {
                         .len()
                         .saturating_add(path.shared.token_count),
                 );
-                if path.shared.token_count == 0 && path.edge_count > 0 {
-                    if !path.previous_word.is_empty() {
-                        history.push(path.previous_word.to_string());
-                    }
-                    if !path.last_word.is_empty() {
-                        history.push(path.last_word.to_string());
-                    }
-                } else {
-                    history.extend(self.initial_context.iter().map(|token| token.text.clone()));
-                    history.extend(path.shared.learning_token_texts());
-                }
+                history.extend(self.initial_context.iter().map(|token| token.text.clone()));
+                history.extend(path.shared.learning_token_texts());
                 HistorySnapshot::new(history)
             })
         })

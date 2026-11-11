@@ -168,26 +168,33 @@ impl SharedState {
             tsf_debug(&format!(
                 "candidate refresh worker failed to start: {error}"
             ));
-            refresh_state.complete(refresh_id);
-            self.candidate_refresh.set(refresh_state);
-            self.refresh_cancellation.borrow_mut().take();
+            self.finish_candidate_refresh(refresh_id, false);
             self.degrade_all("candidate_refresh_worker_failed", false);
+        }
+    }
+
+    fn finish_candidate_refresh(&self, id: u64, clear_pending: bool) {
+        let mut state = self.candidate_refresh.get();
+        if state.complete(id) {
+            if clear_pending {
+                state.cancel();
+            }
+            self.candidate_refresh.set(state);
+            self.refresh_cancellation.borrow_mut().take();
         }
     }
 
     pub(super) fn take_refresh_completion(&self) -> Option<RefreshCompletion> {
         loop {
             let completion = self.refresh_mailbox.lock().ok()?.completions.pop_front()?;
-            let mut refresh_state = self.candidate_refresh.get();
-            if refresh_state.matches(completion.refresh.id) {
+            if self.candidate_refresh.get().matches(completion.refresh.id) {
                 return Some(completion);
             }
             // Cancellation can leave an obsolete preview ahead of a newer
             // completion. Drop stale entries and release their worker token
             // when the terminal entry arrives, then continue draining.
-            if completion.finished && refresh_state.complete(completion.refresh.id) {
-                self.candidate_refresh.set(refresh_state);
-                self.refresh_cancellation.borrow_mut().take();
+            if completion.finished {
+                self.finish_candidate_refresh(completion.refresh.id, false);
             }
         }
     }
@@ -195,11 +202,7 @@ impl SharedState {
     pub(super) fn discard_refresh_completions(&self) {
         while let Some(completion) = self.take_refresh_completion() {
             if completion.finished {
-                let mut refresh_state = self.candidate_refresh.get();
-                if refresh_state.complete(completion.refresh.id) {
-                    self.candidate_refresh.set(refresh_state);
-                    self.refresh_cancellation.borrow_mut().take();
-                }
+                self.finish_candidate_refresh(completion.refresh.id, false);
             }
         }
     }
@@ -279,12 +282,7 @@ impl SharedState {
                 }
             }
             if completion.finished {
-                let mut refresh_state = self.candidate_refresh.get();
-                if refresh_state.complete(completion.refresh.id) {
-                    refresh_state.cancel();
-                    self.candidate_refresh.set(refresh_state);
-                    self.refresh_cancellation.borrow_mut().take();
-                }
+                self.finish_candidate_refresh(completion.refresh.id, true);
             }
         }
     }

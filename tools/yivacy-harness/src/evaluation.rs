@@ -164,34 +164,31 @@ struct StageTimingSamples {
 #[cfg(feature = "benchmark-timings")]
 impl StageTimingSamples {
     fn record(&mut self, timings: CandidateStageTimings, elapsed_ns: u128) {
-        let values = [
-            timings.classification_ns,
-            timings.decoded_merge_ns,
-            timings.learning_paths_ns,
-            timings.final_merge_ns,
-            timings.cleanup_ns,
-            timings.snapshot_ns,
-            timings.analysis_ns,
-            timings.segments_ns,
-            timings.exact_candidates_ns,
-            timings.direct_texts_ns,
-            timings.decode_beam_ns,
-            timings.abbreviation_ns,
-            timings.prefix_recall_ns,
-            timings.prefix_unit_candidates_ns,
-        ];
-        let stage_ns = values.into_iter().map(u128::from).sum::<u128>();
         let to_ms = |ns: u128| ns as f64 / 1_000_000.0;
-        self.classification
-            .push(to_ms(u128::from(timings.classification_ns)));
-        self.decoded_merge
-            .push(to_ms(u128::from(timings.decoded_merge_ns)));
-        self.learning_paths
-            .push(to_ms(u128::from(timings.learning_paths_ns)));
-        self.final_merge
-            .push(to_ms(u128::from(timings.final_merge_ns)));
-        self.cleanup.push(to_ms(u128::from(timings.cleanup_ns)));
-        self.snapshot.push(to_ms(u128::from(timings.snapshot_ns)));
+        let mut stage_ns = 0;
+        for (samples, value) in [
+            (&mut self.classification, timings.classification_ns),
+            (&mut self.decoded_merge, timings.decoded_merge_ns),
+            (&mut self.learning_paths, timings.learning_paths_ns),
+            (&mut self.final_merge, timings.final_merge_ns),
+            (&mut self.cleanup, timings.cleanup_ns),
+            (&mut self.snapshot, timings.snapshot_ns),
+            (&mut self.analysis, timings.analysis_ns),
+            (&mut self.segments, timings.segments_ns),
+            (&mut self.exact_candidates, timings.exact_candidates_ns),
+            (&mut self.direct_texts, timings.direct_texts_ns),
+            (&mut self.decode_beam, timings.decode_beam_ns),
+            (&mut self.abbreviation, timings.abbreviation_ns),
+            (&mut self.prefix_recall, timings.prefix_recall_ns),
+            (
+                &mut self.prefix_unit_candidates,
+                timings.prefix_unit_candidates_ns,
+            ),
+        ] {
+            let value = u128::from(value);
+            samples.push(to_ms(value));
+            stage_ns += value;
+        }
         let beam_values = [
             ("graph", timings.beam.graph_ns),
             ("prepare", timings.beam.prepare_ns),
@@ -229,20 +226,6 @@ impl StageTimingSamples {
             count.total += value;
             count.max_per_refresh = count.max_per_refresh.max(value);
         }
-        self.analysis.push(to_ms(u128::from(timings.analysis_ns)));
-        self.segments.push(to_ms(u128::from(timings.segments_ns)));
-        self.exact_candidates
-            .push(to_ms(u128::from(timings.exact_candidates_ns)));
-        self.direct_texts
-            .push(to_ms(u128::from(timings.direct_texts_ns)));
-        self.decode_beam
-            .push(to_ms(u128::from(timings.decode_beam_ns)));
-        self.abbreviation
-            .push(to_ms(u128::from(timings.abbreviation_ns)));
-        self.prefix_recall
-            .push(to_ms(u128::from(timings.prefix_recall_ns)));
-        self.prefix_unit_candidates
-            .push(to_ms(u128::from(timings.prefix_unit_candidates_ns)));
         self.other.push(to_ms(elapsed_ns.saturating_sub(stage_ns)));
     }
 

@@ -44,11 +44,9 @@ export function useCandidateSurface(
   const exitTimer = useRef<number | null>(null);
   const hideGeneration = useRef<number | null>(null);
   const geometrySync = useRef<{
-    version: number;
-    pending: CandidateWindowGeometry | null;
-    pendingPresentation: CandidatePresentation | null;
+    pending: { geometry: CandidateWindowGeometry; presentation: CandidatePresentation } | null;
     applied: CandidateWindowGeometry | null;
-  }>({ version: 0, pending: null, pendingPresentation: null, applied: null });
+  }>({ pending: null, applied: null });
 
   const clearExitTimer = () => {
     if (exitTimer.current !== null) {
@@ -65,9 +63,7 @@ export function useCandidateSurface(
   const invalidateGeometry = (keepApplied: boolean) => {
     const geometry = geometrySync.current;
     geometrySync.current = {
-      version: geometry.version + 1,
       pending: null,
-      pendingPresentation: null,
       applied: keepApplied ? geometry.applied : null,
     };
   };
@@ -122,31 +118,30 @@ export function useCandidateSurface(
         setActivePresentation(presentation);
         return;
       }
-      if (current.pending !== null && sameCandidateWindowGeometry(current.pending, geometry)) {
+      if (current.pending !== null && sameCandidateWindowGeometry(current.pending.geometry, geometry)) {
         // Tail batches can extend pagination while its current page is being sized.
-        geometrySync.current = { ...current, pendingPresentation: presentation };
+        current.pending.presentation = presentation;
         return;
       }
-      const version = current.version + 1;
-      geometrySync.current = { ...current, version, pending: geometry, pendingPresentation: presentation };
+      const request = { geometry, presentation };
+      geometrySync.current = { ...current, pending: request };
       const result = hasTauri
         ? syncCandidateContentSize(geometry.width, geometry.height, snapshot)
         : Promise.resolve(true);
       void result.then((applied) => {
         const latest = geometrySync.current;
-        if (latest.version !== version) return;
-        const nextPresentation = latest.pendingPresentation ?? presentation;
+        if (latest.pending !== request) return;
         geometrySync.current = {
-          version, pending: null, pendingPresentation: null,
+          pending: null,
           applied: applied ? geometry : latest.applied,
         };
         if (applied) {
-          setActivePresentation(nextPresentation);
+          setActivePresentation(request.presentation);
           if (phaseRef.current === "hidden") {
             cancelExit();
             hideGeneration.current = null;
             updatePhase("entering");
-            const revision = nextPresentation.snapshot.native_revision;
+            const revision = request.presentation.snapshot.native_revision;
             window.requestAnimationFrame(() =>
               window.requestAnimationFrame(() => sendCandidateTimingMark("first_frame", revision)));
           }

@@ -1,7 +1,7 @@
 //! Ranked dictionary buckets and bounded beam-entry selection.
 
 use super::analysis::is_cancelled;
-use super::beam_path::PartialPath;
+use super::beam_path::{HistoryRankKey, PartialPath};
 use super::beam_scoring::{
     segment_boundary_penalty_q16, BeamModelSettings, BeamScoreCache, BeamScoringContext,
     EntryScoreParts, PreparedEntryMetadata,
@@ -28,12 +28,7 @@ pub(super) struct BeamRankCacheKey {
     learned_bucket_identity: Option<usize>,
     ends_input: bool,
     octagram_suffix: Option<OctagramScoringContextKey>,
-    pub(super) user_history_window: Option<usize>,
-    /// 64-bit hash of the windowed history. A collision lets two different
-    /// histories share cached scores; the score cache that needs exactness
-    /// compares the full history itself.
-    pub(super) user_history_hash: u64,
-    scorer_identity: usize,
+    user_history: Option<HistoryRankKey>,
 }
 
 pub(super) struct CachedBucketRank<'a> {
@@ -51,9 +46,7 @@ pub(super) const MAX_CACHED_USER_BUCKET_ROWS: usize = 65_536;
 struct UserBucketCacheKey {
     dictionary_bucket_identity: usize,
     learned_bucket_identity: Option<usize>,
-    history_window: Option<usize>,
-    history_hash: u64,
-    scorer_identity: usize,
+    history: HistoryRankKey,
     weight_percent: u8,
 }
 
@@ -85,7 +78,6 @@ impl BeamRankCache<'_> {
             return Some(None);
         };
         let history = scoring.history_snapshot(path)?;
-        let (_, history_hash, history_window) = history.cache_key(model);
         let weight_percent = settings
             .search
             .user_context_weight_percent
@@ -97,9 +89,7 @@ impl BeamRankCache<'_> {
             )
                 as *const ()
                 as usize),
-            history_window,
-            history_hash,
-            scorer_identity: std::ptr::from_ref(model) as *const () as usize,
+            history: history.rank_key(model),
             weight_percent,
         };
         if let Some(scores) = self.user_buckets.get(&key) {
@@ -265,28 +255,20 @@ pub(super) fn beam_rank_cache_key(
     ends_input: bool,
     prepared_context: Option<&PreparedOctagramContext>,
 ) -> Option<BeamRankCacheKey> {
-    let (user_history_window, user_history_hash, scorer_identity) =
-        if let Some(model) = scoring.user_context {
-            let history = scoring.history_snapshot(path)?;
-            let (_, history_hash, window) = history.cache_key(model);
-            let window = window?;
-            (
-                Some(window),
-                history_hash,
-                std::ptr::from_ref(model) as *const () as usize,
-            )
-        } else {
-            (None, 0, 0)
-        };
+    let user_history = if let Some(model) = scoring.user_context {
+        let key = scoring.history_snapshot(path)?.rank_key(model);
+        key.window?;
+        Some(key)
+    } else {
+        None
+    };
     Some(BeamRankCacheKey {
         dictionary_bucket_identity: Arc::as_ptr(&edge.dictionary_entries) as *const () as usize,
         learned_bucket_identity: (!edge.learned_bucket.is_empty())
             .then_some(Arc::as_ptr(&edge.learned_bucket) as *const () as usize),
         ends_input,
         octagram_suffix: prepared_context.map(PreparedOctagramContext::scoring_suffix_key),
-        user_history_window,
-        user_history_hash,
-        scorer_identity,
+        user_history,
     })
 }
 

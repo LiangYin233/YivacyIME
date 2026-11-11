@@ -1004,7 +1004,10 @@ fn recency_decay_uses_learning_event_order_and_reselection_does_not_revive_histo
     );
     let snapshot = overlay.context_snapshot();
     assert!((snapshot.unigram["甲"] - after_half_life_and_strong_reselection).abs() < 1e-12);
-    assert!((snapshot.bigram["甲"]["乙"] - after_half_life_and_strong_reselection).abs() < 1e-12);
+    assert!(
+        (snapshot.outgoing["甲"].transitions["乙"] - after_half_life_and_strong_reselection).abs()
+            < 1e-12
+    );
     assert_eq!(
         overlay.event_sequence,
         1 + 1 + crate::overlay::LEARNING_HALF_LIFE_EVENTS
@@ -1026,27 +1029,36 @@ fn contextual_counts_use_add_one_smoothing() {
 }
 
 fn original_context_score_q16(
+    overlay: &UserOverlay,
     snapshot: &UserContextSnapshot,
     previous_word: &str,
     next_word: &str,
 ) -> i32 {
-    if previous_word.is_empty() || snapshot.bigram.is_empty() {
+    if previous_word.is_empty() {
         return 0;
     }
-    let Some(outgoing) = snapshot
-        .outgoing
-        .get(previous_word)
-        .map(|outgoing| outgoing.count)
-    else {
+    let mut bigrams = overlay
+        .context_bigrams
+        .iter()
+        .filter(|((previous, _), _)| previous == previous_word)
+        .peekable();
+    if bigrams.peek().is_none() {
         return 0;
+    }
+    let decay = |count: &Counters| {
+        crate::overlay::decayed_effective_count_with_parameters(
+            &overlay.parameters,
+            count.effective_frequency,
+            count.last_sequence,
+            overlay.event_sequence,
+        )
     };
+    let outgoing: f64 = bigrams.map(|(_, count)| decay(count)).sum();
     let vocabulary = snapshot.unigram.len().max(1) as f64;
-    let transition = snapshot
-        .bigram
-        .get(previous_word)
-        .and_then(|next_counts| next_counts.get(next_word))
-        .copied()
-        .unwrap_or(0.0);
+    let transition = overlay
+        .context_bigrams
+        .get(&(previous_word.to_owned(), next_word.to_owned()))
+        .map_or(0.0, decay);
     let unigram = snapshot.unigram.get(next_word).copied().unwrap_or(0.0);
     let conditional_probability = (transition + 1.0) / (outgoing + vocabulary);
     let unigram_probability = (unigram + 1.0) / (snapshot.total_unigrams + vocabulary);
@@ -1138,7 +1150,7 @@ fn precomputed_missing_context_scores_match_the_original_formula_exactly() {
     ] {
         assert_eq!(
             snapshot.score_q16(previous, next),
-            original_context_score_q16(&snapshot, previous, next),
+            original_context_score_q16(&overlay, &snapshot, previous, next),
             "score mismatch for ({previous:?}, {next:?})"
         );
     }
@@ -1380,7 +1392,7 @@ fn current_effective_counts_reselection_persists_across_restart() {
     assert!(snapshot.learned_word_index().is_empty());
     assert!(snapshot.is_permanent_phrase("shu", "数"));
     assert!((snapshot.unigram["甲"] - 1.0).abs() < 1e-9);
-    assert!((snapshot.bigram["甲"]["乙"] - 1.0).abs() < 1e-9);
+    assert!((snapshot.outgoing["甲"].transitions["乙"] - 1.0).abs() < 1e-9);
     let decay = 2.0_f64.powf(-1.0 / crate::overlay::LEARNING_HALF_LIFE_EVENTS as f64);
     let expected_after_reselection = decay + 1.0;
     let mut reselection = event_with_path(&[("a", "甲"), ("b", "乙")]);
@@ -1392,7 +1404,10 @@ fn current_effective_counts_reselection_persists_across_restart() {
     assert!((updated.ranked_frequency("shu", "数") - expected_after_reselection).abs() < 1e-12);
     let updated_snapshot = updated.context_snapshot();
     assert!((updated_snapshot.unigram["甲"] - expected_after_reselection).abs() < 1e-12);
-    assert!((updated_snapshot.bigram["甲"]["乙"] - expected_after_reselection).abs() < 1e-12);
+    assert!(
+        (updated_snapshot.outgoing["甲"].transitions["乙"] - expected_after_reselection).abs()
+            < 1e-12
+    );
     let exported: UserDataExport =
         serde_json::from_slice(&store.export_json().expect("updated export should work"))
             .expect("updated export should parse");
@@ -1425,7 +1440,10 @@ fn current_effective_counts_reselection_persists_across_restart() {
     );
     let reopened_snapshot = reopened_overlay.context_snapshot();
     assert!((reopened_snapshot.unigram["甲"] - expected_after_reselection).abs() < 1e-12);
-    assert!((reopened_snapshot.bigram["甲"]["乙"] - expected_after_reselection).abs() < 1e-12);
+    assert!(
+        (reopened_snapshot.outgoing["甲"].transitions["乙"] - expected_after_reselection).abs()
+            < 1e-12
+    );
     drop(reopened);
     remove_database(&database_path);
 }

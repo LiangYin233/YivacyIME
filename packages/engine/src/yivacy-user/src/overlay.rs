@@ -44,8 +44,9 @@ pub(super) struct PermanentOverlayEntry {
     pub(super) reading: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct OutgoingContext {
+    pub(super) transitions: BTreeMap<String, f64>,
     pub(super) count: f64,
     pub(super) missing_transition_and_unigram_score_q16: i32,
 }
@@ -186,7 +187,6 @@ impl UserOverlay {
         let total_unigrams = unigram.values().sum();
         let vocabulary = unigram.len().max(1) as f64;
 
-        let mut bigram = BTreeMap::<String, BTreeMap<String, f64>>::new();
         let mut outgoing = BTreeMap::<String, OutgoingContext>::new();
         for ((previous, next), count) in &self.context_bigrams {
             let decayed = decayed_effective_count_with_parameters(
@@ -195,11 +195,9 @@ impl UserOverlay {
                 count.last_sequence,
                 self.event_sequence,
             );
-            bigram
-                .entry(previous.clone())
-                .or_default()
-                .insert(next.clone(), decayed);
-            outgoing.entry(previous.clone()).or_default().count += decayed;
+            let context = outgoing.entry(previous.clone()).or_default();
+            context.transitions.insert(next.clone(), decayed);
+            context.count += decayed;
         }
         for outgoing_context in outgoing.values_mut() {
             outgoing_context.missing_transition_and_unigram_score_q16 =
@@ -266,7 +264,6 @@ impl UserOverlay {
         UserContextSnapshot {
             parameters: Arc::clone(&self.parameters),
             unigram,
-            bigram,
             outgoing,
             total_unigrams,
             word_preference,

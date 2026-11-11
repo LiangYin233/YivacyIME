@@ -9,7 +9,6 @@ use yivacy_types::{ContextScoreSnapshot, LearnedWordIndex};
 pub(super) struct UserContextSnapshot {
     pub(super) parameters: Arc<yivacy_rules::LearningParameters>,
     pub(super) unigram: BTreeMap<String, f64>,
-    pub(super) bigram: BTreeMap<String, BTreeMap<String, f64>>,
     pub(super) outgoing: BTreeMap<String, OutgoingContext>,
     pub(super) total_unigrams: f64,
     pub(super) word_preference: BTreeMap<String, i32>,
@@ -20,7 +19,6 @@ pub(super) struct UserContextSnapshot {
 impl ContextScoreSnapshot for UserContextSnapshot {
     fn has_ranking_data(&self) -> bool {
         !self.unigram.is_empty()
-            || !self.bigram.is_empty()
             || !self.outgoing.is_empty()
             || self.total_unigrams != 0.0
             || !self.word_preference.is_empty()
@@ -32,10 +30,7 @@ impl ContextScoreSnapshot for UserContextSnapshot {
         let Some(previous_word) = history.last() else {
             return Some(0);
         };
-        if previous_word.is_empty()
-            || self.bigram.is_empty()
-            || !self.outgoing.contains_key(previous_word)
-        {
+        if previous_word.is_empty() || !self.outgoing.contains_key(previous_word) {
             Some(0)
         } else {
             Some(1)
@@ -43,18 +38,14 @@ impl ContextScoreSnapshot for UserContextSnapshot {
     }
 
     fn score_q16(&self, previous_word: &str, next_word: &str) -> i32 {
-        if previous_word.is_empty() || self.bigram.is_empty() {
+        if previous_word.is_empty() {
             return 0;
         }
         let Some(outgoing) = self.outgoing.get(previous_word) else {
             return 0;
         };
         let vocabulary = self.unigram.len().max(1) as f64;
-        let transition = self
-            .bigram
-            .get(previous_word)
-            .and_then(|next_counts| next_counts.get(next_word))
-            .copied();
+        let transition = outgoing.transitions.get(next_word).copied();
         let unigram = self.unigram.get(next_word).copied();
         match (transition, unigram) {
             (None, None) => outgoing.missing_transition_and_unigram_score_q16,

@@ -1,4 +1,5 @@
 use super::*;
+use crate::wide;
 
 /// Adds the registered Yivacy profile to the current user's enabled input methods.
 pub fn enable_current_user() -> windows::core::Result<()> {
@@ -31,14 +32,11 @@ pub fn activate_current_user() -> windows::core::Result<()> {
 }
 
 fn current_user_profile_list() -> Vec<u16> {
-    format!(
+    wide(&format!(
         "0x{LANG_CHINESE_SIMPLIFIED:04X}:{}{}",
         guid_registry_text(&CLSID_YIVACY_IME),
         guid_registry_text(&GUID_YIVACY_PINYIN_PROFILE)
-    )
-    .encode_utf16()
-    .chain(Some(0))
-    .collect()
+    ))
 }
 
 fn set_current_user_profile_enabled(enabled: bool) -> windows::core::Result<()> {
@@ -150,13 +148,10 @@ pub fn registered_dll() -> windows::core::Result<Option<std::path::PathBuf>> {
     use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
     use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
 
-    let subkey: Vec<u16> = format!(
+    let subkey = wide(&format!(
         r"{CTF_CLSID_PATH}\{}\InprocServer32",
         guid_registry_text(&CLSID_YIVACY_IME)
-    )
-    .encode_utf16()
-    .chain(Some(0))
-    .collect();
+    ));
     let mut byte_count = 0;
     let status = unsafe {
         RegGetValueW(
@@ -201,36 +196,10 @@ pub fn registered_dll() -> windows::core::Result<Option<std::path::PathBuf>> {
 fn resolve_dll_path(
     explicit_path: Option<&std::path::Path>,
 ) -> windows::core::Result<std::path::PathBuf> {
-    use std::os::windows::ffi::OsStringExt;
-    use windows::core::PCWSTR;
-    use windows::Win32::System::LibraryLoader::{
-        GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
-        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-    };
-
     if let Some(path) = explicit_path {
         Ok(path.to_path_buf())
     } else {
-        let mut module = windows::Win32::Foundation::HMODULE::default();
-        let address = DllGetClassObject as *const () as *const u16;
-        // SAFETY: the function address belongs to this DLL and identifies its module.
-        unsafe {
-            GetModuleHandleExW(
-                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
-                    | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                PCWSTR(address),
-                &mut module,
-            )?;
-        }
-        let mut path = [0u16; 32768];
-        // SAFETY: `path` is a writable UTF-16 buffer owned by this call.
-        let length = unsafe { GetModuleFileNameW(Some(module), &mut path) } as usize;
-        if length == 0 || length >= path.len() {
-            return Err(windows::core::Error::from_hresult(E_POINTER));
-        }
-        Ok(std::path::PathBuf::from(std::ffi::OsString::from_wide(
-            &path[..length],
-        )))
+        current_module_path().ok_or_else(|| windows::core::Error::from_hresult(E_POINTER))
     }
 }
 
@@ -322,9 +291,9 @@ fn set_registry_string(subkey: &str, value_name: &str, value: &str) -> windows::
         RegCloseKey, RegCreateKeyW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, REG_SZ,
     };
 
-    let subkey: Vec<u16> = subkey.encode_utf16().chain(Some(0)).collect();
-    let value_name: Vec<u16> = value_name.encode_utf16().chain(Some(0)).collect();
-    let value: Vec<u16> = value.encode_utf16().chain(Some(0)).collect();
+    let subkey = wide(subkey);
+    let value_name = wide(value_name);
+    let value = wide(value);
     let value_bytes = unsafe {
         std::slice::from_raw_parts(value.as_ptr().cast::<u8>(), value.len() * size_of::<u16>())
     };
@@ -357,7 +326,7 @@ fn unregister_user_class_inner() -> windows::core::Result<()> {
         format!(r"Software\Microsoft\CTF\TIP\{clsid}"),
         format!(r"{CTF_CLSID_PATH}\{clsid}"),
     ] {
-        let key: Vec<u16> = subkey.encode_utf16().chain(Some(0)).collect();
+        let key = wide(&subkey);
         let status = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr())) };
         if status != ERROR_FILE_NOT_FOUND && status != ERROR_PATH_NOT_FOUND {
             status.ok()?;

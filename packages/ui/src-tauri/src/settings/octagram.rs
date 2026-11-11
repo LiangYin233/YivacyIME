@@ -110,18 +110,8 @@ fn remove_octagram_model_paused(
         transaction,
         ResourceKind::Octagram,
         id,
-        |error, config_path| {
-            if error.kind == yivacy_host::DataError::InvalidIdentifier {
-                UiError::new("invalid_octagram_model_id")
-            } else {
-                crate::error::config_or_operation_error(
-                    error,
-                    config_path,
-                    "octagram_config",
-                    "octagram_remove_failed",
-                )
-            }
-        },
+        "invalid_octagram_model_id",
+        "octagram_remove_failed",
     )
 }
 

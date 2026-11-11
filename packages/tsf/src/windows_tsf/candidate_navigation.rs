@@ -212,24 +212,18 @@ impl CandidateNavigationState {
     }
 
     pub(super) fn set_pages(&mut self, pages: &[u32]) -> windows::core::Result<()> {
-        if pages.is_empty()
-            || pages[0] != 0
-            || pages.windows(2).any(|pair| pair[0] >= pair[1])
-            || pages
-                .last()
-                .is_some_and(|last| *last as usize >= self.count())
-            || pages
-                .iter()
-                .copied()
-                .zip(
-                    pages
-                        .iter()
-                        .copied()
-                        .skip(1)
-                        .chain(std::iter::once(self.count() as u32)),
-                )
-                .any(|(start, end)| end.saturating_sub(start) > yivacy_ipc::MAX_CANDIDATES as u32)
-        {
+        let count = self.count();
+        let starts_at_zero = pages.first() == Some(&0);
+        let strictly_increasing = pages.array_windows::<2>().all(|pair| pair[0] < pair[1]);
+        let last_page_in_bounds = pages.last().is_some_and(|last| (*last as usize) < count);
+        let every_span_within_limit = pages.iter().enumerate().all(|(index, &start)| {
+            let start = start as usize;
+            let end = pages.get(index + 1).map_or(count, |&end| end as usize);
+            end.saturating_sub(start) <= yivacy_ipc::MAX_CANDIDATES
+        });
+        let valid =
+            starts_at_zero && strictly_increasing && last_page_in_bounds && every_span_within_limit;
+        if !valid {
             return Err(E_INVALIDARG.into());
         }
         self.pages = pages.to_vec();

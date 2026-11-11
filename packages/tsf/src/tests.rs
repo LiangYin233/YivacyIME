@@ -161,12 +161,15 @@ macro_rules! yivacy_tests {
         #[test]
         fn candidate_visibility_follows_content_and_document_focus_events() {
             let mut visibility = CandidateVisibility::default();
-            assert!(!visibility.on_document_focus(true));
+            visibility.on_document_focus(true);
+            assert!(!visibility.is_visible());
 
             assert!(visibility.on_view_update(true));
-            assert!(!visibility.on_document_focus(false));
+            visibility.on_document_focus(false);
+            assert!(!visibility.is_visible());
             // Returning to the old document does not restore the ended surface.
-            assert!(!visibility.on_document_focus(true));
+            visibility.on_document_focus(true);
+            assert!(!visibility.is_visible());
             // A later content update starts a fresh visible composition.
             assert!(visibility.on_view_update(true));
             assert!(!visibility.on_view_update(false));
@@ -176,11 +179,15 @@ macro_rules! yivacy_tests {
         fn candidate_visibility_host_termination_matches_composition_state() {
             let mut visibility = CandidateVisibility::default();
             assert!(visibility.on_view_update(true));
-            assert!(visibility.on_composition_terminated(true));
-            assert!(!visibility.on_composition_terminated(false));
+            visibility.on_composition_terminated(true);
+            assert!(visibility.is_visible());
+            visibility.on_composition_terminated(false);
+            assert!(!visibility.is_visible());
 
-            assert!(!visibility.on_document_focus(true));
-            assert!(!visibility.on_service_focus_lost());
+            visibility.on_document_focus(true);
+            assert!(!visibility.is_visible());
+            visibility.on_service_focus_lost();
+            assert!(!visibility.is_visible());
         }
 
         #[test]

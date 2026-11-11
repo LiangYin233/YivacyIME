@@ -158,6 +158,17 @@ mod windows_platform {
         }
     }
 
+    /// Formats a restarted-blocked application as `name (PID n)`.
+    fn describe_app(app: &windows::Win32::System::RestartManager::RM_PROCESS_INFO) -> String {
+        let end = app
+            .strAppName
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(app.strAppName.len());
+        let name = String::from_utf16_lossy(&app.strAppName[..end]);
+        format!("{name} (PID {})", app.Process.dwProcessId)
+    }
+
     fn check_resources(files: &[PathBuf], roots: &[PathBuf]) -> io::Result<()> {
         use windows::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
         use windows::Win32::System::RestartManager::*;
@@ -223,12 +234,26 @@ mod windows_platform {
                 .iter()
                 .any(|root| same_path(path.parent().unwrap_or(path), root))
         })?;
-        let blocked = apps.into_iter().filter(|app| app.Process.dwProcessId != std::process::id() && !managed.iter().any(|process| unsafe { GetProcessId(raw_handle(&process.handle)) } == app.Process.dwProcessId)).map(|app| {
-                let end = app.strAppName.iter().position(|unit| *unit == 0).unwrap_or(app.strAppName.len());
-                format!("{} (PID {})", String::from_utf16_lossy(&app.strAppName[..end]), app.Process.dwProcessId)
-            }).collect::<Vec<_>>();
+        let managed_pids: Vec<u32> = managed
+            .iter()
+            .map(|process| unsafe { GetProcessId(raw_handle(&process.handle)) })
+            .collect();
+        let blocked = apps
+            .iter()
+            .filter(|app| {
+                app.Process.dwProcessId != std::process::id()
+                    && !managed_pids.contains(&app.Process.dwProcessId)
+            })
+            .map(describe_app)
+            .collect::<Vec<_>>();
         if !blocked.is_empty() || reboot != 0 {
-            return Err(io::Error::new(io::ErrorKind::WouldBlock, format!("请保存工作并关闭占用程序后重新检查，或取消本次升级：{}。系统组件无法释放时，请注销或重启后运行安装器。", blocked.join("、"))));
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                format!(
+                    "请保存工作并关闭占用程序后重新检查，或取消本次升级：{}。系统组件无法释放时，请注销或重启后运行安装器。",
+                    blocked.join("、")
+                ),
+            ));
         }
         Ok(())
     }
@@ -317,7 +342,7 @@ mod windows_platform {
         }
 
         pub fn register(&mut self, dll: &Path) -> io::Result<()> {
-            if !dll.is_absolute() || !file_name_eq(dll, TSF_DLL) || !dll.is_file() {
+            if !is_valid_tsf_dll(dll) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     format!("invalid Yivacy TSF DLL path: {}", dll.display()),
@@ -605,14 +630,19 @@ mod windows_platform {
         Ok(session_id)
     }
 
+    /// Reports whether `path` is an absolute, existing `yivacy_tsf.dll`.
+    fn is_valid_tsf_dll(path: &Path) -> bool {
+        path.is_absolute() && file_name_eq(path, TSF_DLL) && path.is_file()
+    }
+
     fn validate_worker_dll(path: &Path) -> io::Result<()> {
-        if !path.is_absolute() || !file_name_eq(path, TSF_DLL) || !path.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "the worker accepts only an existing yivacy_tsf.dll file",
-            ));
+        if is_valid_tsf_dll(path) {
+            return Ok(());
         }
-        Ok(())
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the worker accepts only an existing yivacy_tsf.dll file",
+        ))
     }
 
     fn write_packet(pipe: &mut PipeStream, packet: &WorkerPacket) -> io::Result<()> {

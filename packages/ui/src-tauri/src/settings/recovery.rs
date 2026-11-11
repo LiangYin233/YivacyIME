@@ -5,7 +5,7 @@ use crate::error::UiError;
 use crate::settings::lifecycle::with_engine_paused;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use yivacy_host::{DataRoot, DataTransaction};
+use yivacy_host::{ConfigError, DataRoot, DataTransaction};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -21,6 +21,16 @@ impl ConfigFile {
             Self::Runtime => root.desired_config_path(),
             Self::Engine => root.engine_parameters_path(),
             Self::Ui => root.ui_preferences_path(),
+        }
+    }
+
+    fn check(self, transaction: &DataTransaction<'_>) -> Result<(), ConfigError> {
+        match self {
+            Self::Runtime => transaction.read_runtime_config().map(|_| ()),
+            Self::Engine => transaction.read_engine_parameters().map(|_| ()),
+            Self::Ui => transaction
+                .read_ui_document::<crate::ui_preferences::UiPreferences>()
+                .map(|_| ()),
         }
     }
 }
@@ -39,14 +49,7 @@ pub(crate) fn issues(root: &DataRoot) -> Result<Vec<ConfigIssue>, UiError> {
         .into_iter()
         .filter_map(|file| {
             let path = file.path(root);
-            let result = match file {
-                ConfigFile::Runtime => transaction.read_runtime_config().map(|_| ()),
-                ConfigFile::Engine => transaction.read_engine_parameters().map(|_| ()),
-                ConfigFile::Ui => transaction
-                    .read_ui_document::<crate::ui_preferences::UiPreferences>()
-                    .map(|_| ()),
-            };
-            result.err().map(|error| {
+            file.check(&transaction).err().map(|error| {
                 let location = std::fs::read(&path)
                     .ok()
                     .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).err())

@@ -14,16 +14,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use yivacy_engine::{
     Action, CandidateQuery, CandidateQueryResult, ConfigKeyMapping, Engine, EngineSession,
     KeyCandidateViewport, KeyDisposition as EngineKeyDisposition, KeyEffect as EngineKeyEffect,
-    KeyInputEvent, KeyRoutingContext,
+    KeyInputEvent, KeyRoutingContext, Snapshot,
 };
 use yivacy_ipc::engine::{
     error_code, AttachRequest, ClientStatus, EditRequest, EngineAction, EngineRequest,
-    EngineResponse, EngineStatus, ErrorResponse, HelloRequest, HelloResponse, InputRequest,
-    KeyDecisionResponse, KeyDisposition, KeyEffect, KeyRouteRequest, StatusResponse,
-    UpdateResponse,
+    EngineResponse, EngineStatus, HelloRequest, HelloResponse, InputRequest, KeyDecisionResponse,
+    KeyDisposition, KeyEffect, KeyRouteRequest, SessionView, StatusResponse, UpdateResponse,
 };
 
-use super::view;
+use super::{error_response, view};
 
 /// Connection identifier assigned by the transport; unique per accepted pipe
 /// connection for the lifetime of the process.
@@ -126,7 +125,7 @@ impl EngineHost {
             | EngineRequest::UserDictionaryDelete(_)
             | EngineRequest::UserDictionaryClear(_)
             | EngineRequest::UserDataExport(_)
-            | EngineRequest::UserDataMerge(_) => error(error_code::INVALID_INPUT),
+            | EngineRequest::UserDataMerge(_) => error_response(error_code::INVALID_INPUT),
         }
     }
 
@@ -135,27 +134,17 @@ impl EngineHost {
         connection: ConnectionId,
         route: &KeyRouteRequest,
     ) -> bool {
-        let Some(active) = self
-            .session
-            .as_ref()
-            .filter(|active| active.owner == connection)
-        else {
+        let Some(session) = self.session_owned(connection) else {
             return false;
         };
         let (event, context) = key_routing_input(route);
-        active.session.key_requires_candidates(event, &context)
+        session.key_requires_candidates(event, &context)
     }
 
     /// Releases the active session when its owning pipe connection closes.
     pub fn disconnect(&mut self, connection: ConnectionId) {
         self.clients.remove(&connection);
-        if self
-            .session
-            .as_ref()
-            .is_some_and(|active| active.owner == connection)
-        {
-            self.session = None;
-        }
+        self.release_session(connection);
     }
 
     /// Reports backend identity and health without exposing user text.
@@ -205,40 +194,41 @@ impl EngineHost {
     fn attach(&mut self, connection: ConnectionId, _attach: AttachRequest) -> EngineResponse {
         let session = self.engine.new_session();
         let session = EngineSession::new(session, self.key_mappings.clone());
-        let view = view::session_view(
-            session.snapshot(),
-            session.candidates_current(),
-            session.teardown_policy(),
-        );
+        let response = update(&session, session.snapshot());
         self.session = Some(ActiveSession {
             owner: connection,
             session,
         });
-        EngineResponse::Update(UpdateResponse { view })
+        response
     }
 
     fn detach(&mut self, connection: ConnectionId) -> EngineResponse {
-        if self
-            .session
-            .as_ref()
-            .is_some_and(|active| active.owner == connection)
-        {
-            self.session = None;
-        }
+        self.release_session(connection);
         // Detach is idempotent. A delayed request from an old owner must not
         // clear a session that a different connection has since attached.
         EngineResponse::Ack
     }
 
     fn reset_key_state(&mut self, connection: ConnectionId) -> EngineResponse {
-        if let Some(active) = self
-            .session
-            .as_mut()
-            .filter(|active| active.owner == connection)
-        {
-            active.session.reset_key_state();
+        if let Some(session) = self.active_session(connection) {
+            session.reset_key_state();
         }
         EngineResponse::Ack
+    }
+
+    /// The session, when `connection` owns it.
+    fn session_owned(&self, connection: ConnectionId) -> Option<&EngineSession> {
+        self.session
+            .as_ref()
+            .filter(|active| active.owner == connection)
+            .map(|active| &active.session)
+    }
+
+    /// Drops the session, when `connection` owns it.
+    fn release_session(&mut self, connection: ConnectionId) {
+        if self.session_owned(connection).is_some() {
+            self.session = None;
+        }
     }
 
     fn active_session(&mut self, connection: ConnectionId) -> Option<&mut EngineSession> {
@@ -261,7 +251,7 @@ impl EngineHost {
                     .is_some_and(|client| client.process_id == process_id && client.id == client_id)
             })
             .map(|active| active.owner)
-            .ok_or_else(|| error(error_code::NO_ACTIVE_SESSION))
+            .ok_or_else(|| error_response(error_code::NO_ACTIVE_SESSION))
     }
 
     pub(super) fn refresh_owner(
@@ -269,19 +259,16 @@ impl EngineHost {
         connection: ConnectionId,
     ) -> Result<ConnectionId, EngineResponse> {
         if !self.has_client(connection) {
-            return Err(error(error_code::HELLO_REQUIRED));
+            return Err(error_response(error_code::HELLO_REQUIRED));
         }
-        self.session
-            .as_ref()
-            .filter(|active| active.owner == connection)
-            .map(|active| active.owner)
-            .ok_or_else(|| error(error_code::NO_ACTIVE_SESSION))
+        self.session_owned(connection)
+            .map(|_| connection)
+            .ok_or_else(|| error_response(error_code::NO_ACTIVE_SESSION))
     }
 
     pub(super) fn has_pending_text(&self, connection: ConnectionId) -> bool {
-        self.session
-            .as_ref()
-            .is_some_and(|active| active.owner == connection && active.session.pending_text())
+        self.session_owned(connection)
+            .is_some_and(|session| session.pending_text())
     }
 
     pub(super) fn prepare_query(
@@ -290,9 +277,9 @@ impl EngineHost {
         cancellation: Arc<AtomicBool>,
     ) -> Result<CandidateQuery, EngineResponse> {
         self.active_session(owner)
-            .ok_or_else(|| error(error_code::NO_ACTIVE_SESSION))?
+            .ok_or_else(|| error_response(error_code::NO_ACTIVE_SESSION))?
             .prepare_candidate_query(cancellation)
-            .map_err(|failure| error(failure.code().as_u32()))
+            .map_err(|failure| error_response(failure.code().as_u32()))
     }
 
     pub(super) fn finish_query(
@@ -301,7 +288,7 @@ impl EngineHost {
         result: Result<Option<CandidateQueryResult>, yivacy_engine::YivacyError>,
     ) -> EngineResponse {
         let Some(session) = self.active_session(owner) else {
-            return error(error_code::NO_ACTIVE_SESSION);
+            return error_response(error_code::NO_ACTIVE_SESSION);
         };
         let applied = match result {
             Ok(Some(result)) => session.complete_candidate_query(result),
@@ -309,27 +296,15 @@ impl EngineHost {
             Err(failure) => Err(failure),
         };
         match applied {
-            Ok(Some(result)) => EngineResponse::Update(UpdateResponse {
-                view: view::session_view(
-                    &result.snapshot,
-                    session.candidates_current(),
-                    session.teardown_policy(),
-                ),
-            }),
-            Ok(None) => EngineResponse::Update(UpdateResponse {
-                view: view::retained_session_view(
-                    session.snapshot(),
-                    session.candidates_current(),
-                    session.teardown_policy(),
-                ),
-            }),
-            Err(failure) => error(failure.code().as_u32()),
+            Ok(Some(result)) => update(session, &result.snapshot),
+            Ok(None) => retain_candidates(session, session.snapshot()),
+            Err(failure) => error_response(failure.code().as_u32()),
         }
     }
 
     fn input(&mut self, connection: ConnectionId, input: InputRequest) -> EngineResponse {
         let Some(session) = self.active_session(connection) else {
-            return error(error_code::NO_ACTIVE_SESSION);
+            return error_response(error_code::NO_ACTIVE_SESSION);
         };
         let result = match input.action {
             EngineAction::Key(stroke) => session.handle(Action::Key(view::key_stroke(stroke))),
@@ -342,49 +317,34 @@ impl EngineHost {
             }
         };
         match result {
-            Ok(result) => EngineResponse::Update(UpdateResponse {
-                view: view::session_view(
-                    &result.snapshot,
-                    session.candidates_current(),
-                    session.teardown_policy(),
-                ),
-            }),
-            Err(failure) => error(failure.code().as_u32()),
+            Ok(result) => update(session, &result.snapshot),
+            Err(failure) => error_response(failure.code().as_u32()),
         }
     }
 
     fn edit(&mut self, connection: ConnectionId, edit: EditRequest) -> EngineResponse {
         let Some(session) = self.active_session(connection) else {
-            return error(error_code::NO_ACTIVE_SESSION);
+            return error_response(error_code::NO_ACTIVE_SESSION);
         };
         let was_extension_mode = session.is_extension_mode();
         let action = view::edit_action(edit.action);
         match session.edit(action) {
             Ok(result) => {
-                let extension_mode_changed = was_extension_mode != session.is_extension_mode();
-                EngineResponse::Update(UpdateResponse {
-                    view: if result.snapshot.preedit.is_empty() || extension_mode_changed {
-                        view::session_view(
-                            &result.snapshot,
-                            session.candidates_current(),
-                            session.teardown_policy(),
-                        )
-                    } else {
-                        view::retained_session_view(
-                            &result.snapshot,
-                            session.candidates_current(),
-                            session.teardown_policy(),
-                        )
-                    },
-                })
+                let replace = result.snapshot.preedit.is_empty()
+                    || was_extension_mode != session.is_extension_mode();
+                if replace {
+                    update(session, &result.snapshot)
+                } else {
+                    retain_candidates(session, &result.snapshot)
+                }
             }
-            Err(failure) => error(failure.code().as_u32()),
+            Err(failure) => error_response(failure.code().as_u32()),
         }
     }
 
     fn route_key(&mut self, connection: ConnectionId, route: KeyRouteRequest) -> EngineResponse {
         let Some(session) = self.active_session(connection) else {
-            return error(error_code::NO_ACTIVE_SESSION);
+            return error_response(error_code::NO_ACTIVE_SESSION);
         };
         let (event, context) = key_routing_input(&route);
         match session.route_key_event(event, &context) {
@@ -401,23 +361,16 @@ impl EngineHost {
                     disposition,
                     effect,
                     view: decision.snapshot.as_ref().map(|snapshot| {
-                        if decision.candidates_changed {
-                            view::session_view(
-                                snapshot,
-                                decision.candidates_current,
-                                session.teardown_policy(),
-                            )
-                        } else {
-                            view::retained_session_view(
-                                snapshot,
-                                decision.candidates_current,
-                                session.teardown_policy(),
-                            )
-                        }
+                        projected_view(
+                            session,
+                            snapshot,
+                            decision.candidates_current,
+                            decision.candidates_changed,
+                        )
                     }),
                 })
             }
-            Err(failure) => error(failure.code().as_u32()),
+            Err(failure) => error_response(failure.code().as_u32()),
         }
     }
 
@@ -427,26 +380,21 @@ impl EngineHost {
         cancellation: Option<&AtomicBool>,
     ) -> EngineResponse {
         let Some(session) = self.active_session(connection) else {
-            return error(error_code::NO_ACTIVE_SESSION);
+            return error_response(error_code::NO_ACTIVE_SESSION);
         };
         let refreshed = match cancellation {
             Some(token) => match session.refresh_candidates_cancellable(token) {
                 Ok(result) => result,
-                Err(failure) => return error(failure.code().as_u32()),
+                Err(failure) => return error_response(failure.code().as_u32()),
             },
             None => match session.refresh_candidates() {
                 Ok(result) => Some(result),
-                Err(failure) => return error(failure.code().as_u32()),
+                Err(failure) => return error_response(failure.code().as_u32()),
             },
         };
         match refreshed {
-            Some(result) => EngineResponse::Update(UpdateResponse {
-                view: view::session_view(
-                    &result.snapshot,
-                    session.candidates_current(),
-                    session.teardown_policy(),
-                ),
-            }),
+            Some(result) => update(session, &result.snapshot),
+            // 此处的 candidates_selectable 是 false，与 retain_candidates 不同，不可合并
             None => EngineResponse::Update(UpdateResponse {
                 view: view::retained_session_view(
                     session.snapshot(),
@@ -479,8 +427,32 @@ fn key_routing_input(route: &KeyRouteRequest) -> (KeyInputEvent, KeyRoutingConte
     )
 }
 
-fn error(code: u32) -> EngineResponse {
-    EngineResponse::Error(ErrorResponse { code })
+/// Projects one snapshot onto the wire contract, replacing or retaining candidates.
+fn projected_view(
+    session: &EngineSession,
+    snapshot: &Snapshot,
+    candidates_selectable: bool,
+    replace: bool,
+) -> SessionView {
+    if replace {
+        view::session_view(snapshot, candidates_selectable, session.teardown_policy())
+    } else {
+        view::retained_session_view(snapshot, candidates_selectable, session.teardown_policy())
+    }
+}
+
+/// Publishes `snapshot` and its current candidate rows.
+fn update(session: &EngineSession, snapshot: &Snapshot) -> EngineResponse {
+    EngineResponse::Update(UpdateResponse {
+        view: projected_view(session, snapshot, session.candidates_current(), true),
+    })
+}
+
+/// Publishes `snapshot`, keeping the candidate rows.
+fn retain_candidates(session: &EngineSession, snapshot: &Snapshot) -> EngineResponse {
+    EngineResponse::Update(UpdateResponse {
+        view: projected_view(session, snapshot, session.candidates_current(), false),
+    })
 }
 
 fn now_ms() -> u64 {

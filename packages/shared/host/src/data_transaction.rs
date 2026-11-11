@@ -36,6 +36,41 @@ impl ResourceKind {
             Self::Octagram => DataRoot::OCTAGRAM_PAYLOAD,
         }
     }
+
+    /// The ids this kind's configuration field already references.
+    fn reserved_ids(self, config: &RuntimeConfig) -> &[String] {
+        match self {
+            Self::Dictionary => config.dictionary_ids.as_slice(),
+            Self::Octagram => config.octagram_model_id.as_slice(),
+        }
+    }
+
+    /// Adds `id` to this kind's configuration field.
+    fn select(self, config: &mut RuntimeConfig, id: &str) {
+        match self {
+            Self::Dictionary => config.dictionary_ids.push(id.to_owned()),
+            Self::Octagram => config.octagram_model_id = Some(id.to_owned()),
+        }
+    }
+
+    /// Removes `id` from this kind's configuration field and reports whether
+    /// the configuration changed.
+    fn deselect(self, config: &mut RuntimeConfig, id: &str) -> bool {
+        match self {
+            Self::Dictionary => {
+                let previous = config.dictionary_ids.len();
+                config.dictionary_ids.retain(|current| current != id);
+                previous != config.dictionary_ids.len()
+            }
+            Self::Octagram => {
+                let changed = config.octagram_model_id.as_deref() == Some(id);
+                if changed {
+                    config.octagram_model_id = None;
+                }
+                changed
+            }
+        }
+    }
 }
 
 /// A private resource directory staged on the same volume as its data root.
@@ -156,10 +191,7 @@ impl DataTransaction<'_> {
             };
         let reserved = stored_config
             .as_ref()
-            .map(|config| match staged.kind {
-                ResourceKind::Dictionary => config.dictionary_ids.as_slice(),
-                ResourceKind::Octagram => config.octagram_model_id.as_slice(),
-            })
+            .map(|config| staged.kind.reserved_ids(config))
             .unwrap_or(&[]);
         if enable && staged.kind == ResourceKind::Dictionary && reserved.len() >= MAX_DICTIONARY_IDS
         {
@@ -177,10 +209,7 @@ impl DataTransaction<'_> {
             .map_err(|error| ConfigError::new(&target, DataError::Io, error))?;
 
         if let Some(config) = config.as_mut() {
-            match staged.kind {
-                ResourceKind::Dictionary => config.dictionary_ids.push(id.clone()),
-                ResourceKind::Octagram => config.octagram_model_id = Some(id.clone()),
-            }
+            staged.kind.select(config, &id);
             if let Err(error) = config_file::write(&self.root.desired_config_path(), config) {
                 let _ = std::fs::remove_dir_all(&target);
                 return Err(error);
@@ -217,21 +246,9 @@ impl DataTransaction<'_> {
 
         let mut config = config_file::read::<RuntimeConfig>(&self.root.desired_config_path())?;
         let previous_config = config.clone();
-        let changed = match (kind, config.as_mut()) {
-            (ResourceKind::Dictionary, Some(config)) => {
-                let previous = config.dictionary_ids.len();
-                config.dictionary_ids.retain(|current| current != id);
-                previous != config.dictionary_ids.len()
-            }
-            (ResourceKind::Octagram, Some(config)) => {
-                let changed = config.octagram_model_id.as_deref() == Some(id);
-                if changed {
-                    config.octagram_model_id = None;
-                }
-                changed
-            }
-            (_, None) => false,
-        };
+        let changed = config
+            .as_mut()
+            .is_some_and(|config| kind.deselect(config, id));
         if changed {
             config_file::write(
                 &self.root.desired_config_path(),

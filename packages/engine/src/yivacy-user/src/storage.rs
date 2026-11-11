@@ -23,16 +23,16 @@ pub(super) fn open_connection(
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
     {
-        std::fs::create_dir_all(parent).map_err(|_| YivacyError::new(ErrorCode::Io))?;
+        std::fs::create_dir_all(parent).map_err(map_io)?;
     }
-    let connection = Connection::open(path).map_err(|_| YivacyError::new(ErrorCode::Io))?;
+    let connection = Connection::open(path).map_err(map_io)?;
     connection
         .busy_timeout(Duration::from_millis(parameters.sqlite_busy_timeout_ms))
-        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
+        .map_err(map_io)?;
     create_user_tables(&connection)?;
     connection
         .pragma_update(None, "journal_mode", "WAL")
-        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
+        .map_err(map_io)?;
     Ok(connection)
 }
 
@@ -65,7 +65,7 @@ fn create_user_tables(connection: &Connection) -> Result<(), YivacyError> {
              );\
              INSERT OR IGNORE INTO learning_state(singleton, event_sequence) VALUES (1, 0);",
         )
-        .map_err(|_| YivacyError::new(ErrorCode::Io))
+        .map_err(map_io)
 }
 
 pub(super) fn load_overlay(
@@ -96,7 +96,7 @@ fn read_entries(connection: &Connection) -> Result<Vec<UserDataEntry>, YivacyErr
                SELECT 1 AS layer, code, text, NULL, 0.0, NULL, NULL, reading_json FROM user_permanent_entry \
              ) ORDER BY layer, code, text",
         )
-        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
+        .map_err(map_io)?;
     let rows = statement
         .query_map([], |row| {
             let layer = match row.get::<_, i64>(0)? {
@@ -125,15 +125,14 @@ fn read_entries(connection: &Connection) -> Result<Vec<UserDataEntry>, YivacyErr
                 source,
             })
         })
-        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-    rows.map(|row| row.map_err(|_| YivacyError::new(ErrorCode::Io)))
-        .collect()
+        .map_err(map_io)?;
+    rows.map(|row| row.map_err(map_io)).collect()
 }
 
 fn read_context_unigrams(connection: &Connection) -> Result<Vec<UserContextUnigram>, YivacyError> {
     let mut statement = connection
         .prepare("SELECT word, frequency, effective_frequency, last_sequence FROM user_context_unigram ORDER BY word")
-        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
+        .map_err(map_io)?;
     let rows = statement
         .query_map([], |row| {
             Ok(UserContextUnigram {
@@ -143,15 +142,14 @@ fn read_context_unigrams(connection: &Connection) -> Result<Vec<UserContextUnigr
                 last_sequence: row.get(3)?,
             })
         })
-        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-    rows.map(|row| row.map_err(|_| YivacyError::new(ErrorCode::Io)))
-        .collect()
+        .map_err(map_io)?;
+    rows.map(|row| row.map_err(map_io)).collect()
 }
 
 fn read_context_bigrams(connection: &Connection) -> Result<Vec<UserContextBigram>, YivacyError> {
     let mut statement = connection
         .prepare("SELECT previous_word, next_word, frequency, effective_frequency, last_sequence FROM user_context_bigram ORDER BY previous_word, next_word")
-        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
+        .map_err(map_io)?;
     let rows = statement
         .query_map([], |row| {
             Ok(UserContextBigram {
@@ -162,9 +160,8 @@ fn read_context_bigrams(connection: &Connection) -> Result<Vec<UserContextBigram
                 last_sequence: row.get(4)?,
             })
         })
-        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-    rows.map(|row| row.map_err(|_| YivacyError::new(ErrorCode::Io)))
-        .collect()
+        .map_err(map_io)?;
+    rows.map(|row| row.map_err(map_io)).collect()
 }
 
 fn read_event_sequence(connection: &Connection) -> Result<i64, YivacyError> {
@@ -174,7 +171,7 @@ fn read_event_sequence(connection: &Connection) -> Result<i64, YivacyError> {
             [],
             |row| row.get(0),
         )
-        .map_err(|_| YivacyError::new(ErrorCode::Io))
+        .map_err(map_io)
 }
 
 pub(super) fn overlay_from_export(
@@ -219,11 +216,12 @@ pub(super) fn overlay_from_export(
     {
         overlay.context_unigrams.insert(
             entry.word.clone(),
-            Counters {
-                frequency: entry.frequency.clamp(0, parameters.count_limit),
-                effective_frequency: entry.effective_frequency.min(parameters.count_limit as f64),
-                last_sequence: entry.last_sequence,
-            },
+            counter_from(
+                entry.frequency,
+                entry.effective_frequency,
+                entry.last_sequence,
+                parameters.as_ref(),
+            ),
         );
     }
     for entry in export
@@ -233,14 +231,28 @@ pub(super) fn overlay_from_export(
     {
         overlay.context_bigrams.insert(
             (entry.previous_word.clone(), entry.next_word.clone()),
-            Counters {
-                frequency: entry.frequency.clamp(0, parameters.count_limit),
-                effective_frequency: entry.effective_frequency.min(parameters.count_limit as f64),
-                last_sequence: entry.last_sequence,
-            },
+            counter_from(
+                entry.frequency,
+                entry.effective_frequency,
+                entry.last_sequence,
+                parameters.as_ref(),
+            ),
         );
     }
     overlay
+}
+
+fn counter_from(
+    frequency: i64,
+    effective_frequency: f64,
+    last_sequence: i64,
+    parameters: &yivacy_rules::LearningParameters,
+) -> Counters {
+    Counters {
+        frequency: frequency.clamp(0, parameters.count_limit),
+        effective_frequency: effective_frequency.min(parameters.count_limit as f64),
+        last_sequence,
+    }
 }
 
 pub(super) fn merge_data(
@@ -287,9 +299,7 @@ pub(super) fn replace_data(
     connection: &mut Connection,
     export: &UserDataExport,
 ) -> Result<(), YivacyError> {
-    let transaction = connection
-        .transaction()
-        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
+    let transaction = connection.transaction().map_err(map_io)?;
     transaction
         .execute("DELETE FROM user_entry", [])
         .map_err(map_io)?;
@@ -363,53 +373,36 @@ pub(super) fn replace_data(
     transaction.commit().map_err(map_io)
 }
 
+const FREQUENCY_TABLES: [&str; 3] = ["user_entry", "user_context_unigram", "user_context_bigram"];
+const PERMANENT_TABLES: [&str; 1] = ["user_permanent_entry"];
+const ALL_TABLES: [&str; 4] = [
+    "user_entry",
+    "user_permanent_entry",
+    "user_context_unigram",
+    "user_context_bigram",
+];
+
 pub(super) fn clear_user_rows(
     connection: &mut Connection,
     scope: UserDictionaryClearScope,
 ) -> Result<(), YivacyError> {
-    let transaction = connection
-        .transaction()
-        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-    match scope {
-        UserDictionaryClearScope::Frequency => {
-            transaction
-                .execute("DELETE FROM user_entry", [])
-                .map_err(map_io)?;
-            transaction
-                .execute("DELETE FROM user_context_unigram", [])
-                .map_err(map_io)?;
-            transaction
-                .execute("DELETE FROM user_context_bigram", [])
-                .map_err(map_io)?;
-            transaction
-                .execute(
-                    "UPDATE learning_state SET event_sequence = 0 WHERE singleton = 1",
-                    [],
-                )
-                .map_err(map_io)?;
-        }
-        UserDictionaryClearScope::Permanent => {
-            transaction
-                .execute("DELETE FROM user_permanent_entry", [])
-                .map_err(map_io)?;
-        }
-        UserDictionaryClearScope::All => {
-            for table in [
-                "user_entry",
-                "user_permanent_entry",
-                "user_context_unigram",
-                "user_context_bigram",
-            ] {
-                let statement = format!("DELETE FROM {table}");
-                transaction.execute(&statement, []).map_err(map_io)?;
-            }
-            transaction
-                .execute(
-                    "UPDATE learning_state SET event_sequence = 0 WHERE singleton = 1",
-                    [],
-                )
-                .map_err(map_io)?;
-        }
+    let transaction = connection.transaction().map_err(map_io)?;
+    let (tables, reset_sequence): (&[&str], bool) = match scope {
+        UserDictionaryClearScope::Frequency => (&FREQUENCY_TABLES, true),
+        UserDictionaryClearScope::Permanent => (&PERMANENT_TABLES, false),
+        UserDictionaryClearScope::All => (&ALL_TABLES, true),
+    };
+    for table in tables {
+        let statement = format!("DELETE FROM {table}");
+        transaction.execute(&statement, []).map_err(map_io)?;
+    }
+    if reset_sequence {
+        transaction
+            .execute(
+                "UPDATE learning_state SET event_sequence = 0 WHERE singleton = 1",
+                [],
+            )
+            .map_err(map_io)?;
     }
     transaction.commit().map_err(map_io)
 }
@@ -676,7 +669,7 @@ fn reading_json(plan: &EventPlan<'_>) -> Result<String, YivacyError> {
     serde_json::to_string(&plan.reading).map_err(|_| YivacyError::new(ErrorCode::Parse))
 }
 
-fn map_io(error: rusqlite::Error) -> YivacyError {
+fn map_io(error: impl std::fmt::Display) -> YivacyError {
     #[cfg(test)]
     eprintln!("learning write failed: {error}");
     #[cfg(not(test))]

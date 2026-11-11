@@ -44,45 +44,39 @@ struct Options {
     dictionary_ids: Vec<String>,
 }
 
+/// Writes one timestamped diagnostic line to stderr.
+fn report(message: impl std::fmt::Display) {
+    eprintln!("{}", log_timestamp::timestamped(&message.to_string()));
+}
+
 fn runtime_settings_error(error: impl std::fmt::Debug) -> ExitCode {
-    eprintln!(
-        "{}",
-        log_timestamp::timestamped(&format!(
-            "yivacy-server: runtime settings are not usable ({error:?})"
-        ))
-    );
+    report(format!(
+        "yivacy-server: runtime settings are not usable ({error:?})"
+    ));
     ExitCode::from(EXIT_USAGE)
 }
 
 fn main() -> ExitCode {
     let arguments = std::env::args().skip(1).collect::<Vec<_>>();
-    if arguments
-        .first()
-        .is_some_and(|argument| argument == "--validate-engine-config")
-    {
-        return validate_engine_config_arguments(&arguments[1..]);
-    }
-    if arguments
-        .first()
-        .is_some_and(|argument| argument == "--print-default-engine-config")
-    {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&yivacy_host::EngineParameters::default())
-                .expect("default parameters serialize")
-        );
-        return ExitCode::SUCCESS;
-    }
-    if arguments
-        .first()
-        .is_some_and(|argument| argument == "--validate-octagram")
-    {
-        return validate_octagram_arguments(&arguments[1..]);
+    match arguments.first().map(String::as_str) {
+        Some("--validate-engine-config") => {
+            return validate_engine_config_arguments(&arguments[1..]);
+        }
+        Some("--print-default-engine-config") => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&yivacy_host::EngineParameters::default())
+                    .expect("default parameters serialize")
+            );
+            return ExitCode::SUCCESS;
+        }
+        Some("--validate-octagram") => return validate_octagram_arguments(&arguments[1..]),
+        _ => {}
     }
     let options = match parse(arguments) {
         Ok(options) => options,
         Err(message) => {
-            eprintln!("{}", log_timestamp::timestamped(&message));
+            report(message);
             return ExitCode::from(EXIT_USAGE);
         }
     };
@@ -108,21 +102,15 @@ fn validate_engine_config_arguments(paths: &[String]) -> ExitCode {
 
 fn validate_octagram_arguments(paths: &[String]) -> ExitCode {
     if paths.is_empty() {
-        eprintln!(
-            "{}",
-            log_timestamp::timestamped("--validate-octagram needs at least one .gram path")
-        );
+        report("--validate-octagram needs at least one .gram path");
         return ExitCode::from(EXIT_USAGE);
     }
     for path in paths {
         if let Err(error) = yivacy_engine::validate_octagram_file(path) {
-            eprintln!(
-                "{}",
-                log_timestamp::timestamped(&format!(
-                    "Octagram model validation failed for {path} ({})",
-                    error.code().as_u32()
-                ))
-            );
+            report(format!(
+                "Octagram model validation failed for {path} ({})",
+                error.code().as_u32()
+            ));
             return ExitCode::from(EXIT_OCTAGRAM);
         }
     }
@@ -177,21 +165,13 @@ fn run(options: Options) -> ExitCode {
     let _server_mutex = match ProcessMutex::acquire(SERVER_MUTEX_NAME) {
         Ok(Some(mutex)) => mutex,
         Ok(None) => {
-            eprintln!(
-                "{}",
-                log_timestamp::timestamped(
-                    "yivacy-server: another server instance is already running"
-                )
-            );
+            report("yivacy-server: another server instance is already running");
             return ExitCode::SUCCESS;
         }
         Err(error) => {
-            eprintln!(
-                "{}",
-                log_timestamp::timestamped(&format!(
-                    "yivacy-server: could not acquire process mutex ({error})"
-                ))
-            );
+            report(format!(
+                "yivacy-server: could not acquire process mutex ({error})"
+            ));
             return ExitCode::from(EXIT_SERVER);
         }
     };
@@ -247,10 +227,7 @@ fn run(options: Options) -> ExitCode {
     let backend = match Backend::open_with_transaction(backend_options, &transaction) {
         Ok(backend) => backend,
         Err(failure) => {
-            eprintln!(
-                "{}",
-                log_timestamp::timestamped(&format!("yivacy-server: {failure}"))
-            );
+            report(format!("yivacy-server: {failure}"));
             return ExitCode::from(EXIT_PACK);
         }
     };
@@ -271,10 +248,7 @@ fn run(options: Options) -> ExitCode {
     match server::serve(backend, server_options) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!(
-                "{}",
-                log_timestamp::timestamped(&format!("yivacy-server: listener stopped ({error})"))
-            );
+            report(format!("yivacy-server: listener stopped ({error})"));
             ExitCode::from(EXIT_SERVER)
         }
     }
@@ -301,10 +275,7 @@ fn load_extension_resources(
 
 #[cfg(not(windows))]
 fn run(_options: Options) -> ExitCode {
-    eprintln!(
-        "{}",
-        log_timestamp::timestamped("yivacy-server: the engine listener requires a Windows host")
-    );
+    report("yivacy-server: the engine listener requires a Windows host");
     ExitCode::from(EXIT_USAGE)
 }
 

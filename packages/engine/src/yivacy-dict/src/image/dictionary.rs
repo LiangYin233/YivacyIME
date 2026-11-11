@@ -2,22 +2,12 @@
 
 use super::*;
 
+#[derive(Clone)]
 pub struct MemoryDictionary {
     pub(crate) rules: Arc<yivacy_pinyin::SpellingRules>,
     pub(crate) backing: Arc<dyn DictionaryBacking>,
     pub(crate) layout: ImageLayout,
     pub(crate) owner_id: u64,
-}
-
-impl Clone for MemoryDictionary {
-    fn clone(&self) -> Self {
-        Self {
-            backing: Arc::clone(&self.backing),
-            layout: self.layout,
-            owner_id: self.owner_id,
-            rules: Arc::clone(&self.rules),
-        }
-    }
 }
 
 impl std::fmt::Debug for MemoryDictionary {
@@ -61,7 +51,7 @@ impl MemoryDictionary {
     }
 
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, YivacyError> {
-        Self::from_backing(Arc::new(OwnedBacking::new(bytes)))
+        Self::from_backing(Arc::new(OwnedBacking(bytes)))
     }
 
     pub fn from_backing(backing: Arc<dyn DictionaryBacking>) -> Result<Self, YivacyError> {
@@ -351,15 +341,7 @@ impl MemoryDictionary {
     }
 
     pub(crate) fn node(&self, node_index: usize) -> TrieNodeView {
-        TrieNodeView {
-            child_start: self.layout.node_child_start(self.bytes(), node_index),
-            child_count: self.layout.node_child_count(self.bytes(), node_index),
-            label_start: self.layout.node_label_start(self.bytes(), node_index),
-            label_len: self.layout.node_label_len(self.bytes(), node_index),
-            terminal_id: self.layout.node_terminal(self.bytes(), node_index),
-            max_weight: self.layout.node_max_weight(self.bytes(), node_index),
-            logical_id: self.layout.node_logical_id(self.bytes(), node_index),
-        }
+        self.layout.node(self.bytes(), node_index)
     }
 
     pub(crate) fn trie_symbol(&self, node_index: usize, label_offset: usize) -> u16 {

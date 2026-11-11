@@ -46,6 +46,35 @@ impl RimeImportReport {
     }
 }
 
+/// Appends one diagnostic to a report's list, preserving insertion order.
+trait DiagnosticSink {
+    fn push(&mut self, severity: DiagnosticSeverity, file: &str, line: u32, message: &str);
+    fn error(&mut self, file: &str, line: u32, message: &str);
+    fn warn(&mut self, file: &str, line: u32, message: &str);
+}
+
+impl DiagnosticSink for Vec<ImportDiagnostic> {
+    fn push(&mut self, severity: DiagnosticSeverity, file: &str, line: u32, message: &str) {
+        Vec::push(
+            self,
+            ImportDiagnostic {
+                file: file.to_owned(),
+                line,
+                severity,
+                message: message.to_owned(),
+            },
+        );
+    }
+
+    fn error(&mut self, file: &str, line: u32, message: &str) {
+        DiagnosticSink::push(self, DiagnosticSeverity::Error, file, line, message);
+    }
+
+    fn warn(&mut self, file: &str, line: u32, message: &str) {
+        DiagnosticSink::push(self, DiagnosticSeverity::Warning, file, line, message);
+    }
+}
+
 /// Imports the supported, line-oriented subset of Rime `*.dict.yaml` files.
 ///
 /// Rime stores a YAML metadata document followed by a `...` marker and a
@@ -122,12 +151,7 @@ fn parse_rime_file(
     let parsed_header = match serde_yaml::from_str::<serde_yaml::Value>(&header) {
         Ok(value) => parse_rime_header(&value, &file, diagnostics),
         Err(_) => {
-            diagnostics.push(ImportDiagnostic {
-                file: file.clone(),
-                line: 1,
-                severity: DiagnosticSeverity::Error,
-                message: "invalid_yaml_header".to_owned(),
-            });
+            diagnostics.error(&file, 1, "invalid_yaml_header");
             Some((
                 vec!["text".to_owned(), "code".to_owned(), "weight".to_owned()],
                 false,
@@ -140,15 +164,10 @@ fn parse_rime_file(
     let text_index = columns.iter().position(|column| column == "text");
     let code_index = columns.iter().position(|column| column == "code");
     let weight_index = columns.iter().position(|column| column == "weight");
-    if text_index.is_none() || code_index.is_none() {
-        diagnostics.push(ImportDiagnostic {
-            file,
-            line: 1,
-            severity: DiagnosticSeverity::Error,
-            message: "columns_require_text_and_code".to_owned(),
-        });
+    let (Some(text_index), Some(code_index)) = (text_index, code_index) else {
+        diagnostics.error(&file, 1, "columns_require_text_and_code");
         return;
-    }
+    };
     for (offset, line) in rows.iter().enumerate() {
         let line_number = row_start + offset;
         let trimmed = line.trim();
@@ -158,16 +177,11 @@ fn parse_rime_file(
         let fields = parse_rime_row(trimmed, &columns);
         let required_fields = columns.len();
         if fields.len() < required_fields {
-            diagnostics.push(ImportDiagnostic {
-                file: file.clone(),
-                line: line_number as u32,
-                severity: DiagnosticSeverity::Error,
-                message: "row_has_too_few_columns".to_owned(),
-            });
+            diagnostics.error(&file, line_number as u32, "row_has_too_few_columns");
             continue;
         }
-        let text = fields[text_index.unwrap()].trim();
-        let raw_code = fields[code_index.unwrap()].trim();
+        let text = fields[text_index].trim();
+        let raw_code = fields[code_index].trim();
         let normalized_raw_code: String = raw_code.chars().map(normalize_code_char).collect();
         let has_explicit_boundaries = normalized_raw_code
             .chars()
@@ -179,24 +193,14 @@ fn parse_rime_file(
             .collect();
         let code = raw_syllables.concat();
         if !is_valid_entry_text(text) {
-            diagnostics.push(ImportDiagnostic {
-                file: file.clone(),
-                line: line_number as u32,
-                severity: DiagnosticSeverity::Error,
-                message: "text_is_empty_or_too_long".to_owned(),
-            });
+            diagnostics.error(&file, line_number as u32, "text_is_empty_or_too_long");
             continue;
         }
         if code.is_empty()
             || code.chars().count() > MAX_CODE_LENGTH
             || code.chars().any(|ch| !contains_code_char(ch))
         {
-            diagnostics.push(ImportDiagnostic {
-                file: file.clone(),
-                line: line_number as u32,
-                severity: DiagnosticSeverity::Error,
-                message: "code_is_invalid_for_full_pinyin".to_owned(),
-            });
+            diagnostics.error(&file, line_number as u32, "code_is_invalid_for_full_pinyin");
             continue;
         }
         let weight = match weight_index.and_then(|index| fields.get(index).map(String::as_str)) {
@@ -204,12 +208,7 @@ fn parse_rime_file(
             Some(value) => match parse_weight(value) {
                 Some(weight) => weight,
                 None => {
-                    diagnostics.push(ImportDiagnostic {
-                        file: file.clone(),
-                        line: line_number as u32,
-                        severity: DiagnosticSeverity::Error,
-                        message: "weight_is_invalid".to_owned(),
-                    });
+                    diagnostics.error(&file, line_number as u32, "weight_is_invalid");
                     continue;
                 }
             },
@@ -239,12 +238,7 @@ fn parse_rime_file(
             entry.text.clone(),
         );
         if !seen.insert(key) {
-            diagnostics.push(ImportDiagnostic {
-                file: file.clone(),
-                line: line_number as u32,
-                severity: DiagnosticSeverity::Warning,
-                message: "duplicate_merged_max".to_owned(),
-            });
+            diagnostics.warn(&file, line_number as u32, "duplicate_merged_max");
         }
         entries.push(entry);
     }
@@ -256,12 +250,7 @@ fn parse_rime_header(
     diagnostics: &mut Vec<ImportDiagnostic>,
 ) -> Option<(Vec<String>, bool)> {
     let Some(mapping) = value.as_mapping() else {
-        diagnostics.push(ImportDiagnostic {
-            file: file.to_owned(),
-            line: 1,
-            severity: DiagnosticSeverity::Error,
-            message: "yaml_header_must_be_mapping".to_owned(),
-        });
+        diagnostics.error(file, 1, "yaml_header_must_be_mapping");
         return None;
     };
     let allowed = [
@@ -282,24 +271,20 @@ fn parse_rime_header(
             } else {
                 DiagnosticSeverity::Warning
             };
-            diagnostics.push(ImportDiagnostic {
-                file: file.to_owned(),
-                line: 1,
+            DiagnosticSink::push(
+                diagnostics,
                 severity,
-                message: format!("unsupported_metadata_{key}"),
-            });
+                file,
+                1,
+                &format!("unsupported_metadata_{key}"),
+            );
         }
     }
     let columns = match mapping.get(serde_yaml::Value::String("columns".to_owned())) {
         None => vec!["text".to_owned(), "code".to_owned(), "weight".to_owned()],
         Some(value) => {
             let Some(values) = value.as_sequence() else {
-                diagnostics.push(ImportDiagnostic {
-                    file: file.to_owned(),
-                    line: 1,
-                    severity: DiagnosticSeverity::Error,
-                    message: "columns_must_be_sequence".to_owned(),
-                });
+                diagnostics.error(file, 1, "columns_must_be_sequence");
                 return None;
             };
             let Some(columns) = values
@@ -307,12 +292,7 @@ fn parse_rime_header(
                 .map(|value| value.as_str().map(str::to_owned))
                 .collect::<Option<Vec<_>>>()
             else {
-                diagnostics.push(ImportDiagnostic {
-                    file: file.to_owned(),
-                    line: 1,
-                    severity: DiagnosticSeverity::Error,
-                    message: "columns_must_be_strings".to_owned(),
-                });
+                diagnostics.error(file, 1, "columns_must_be_strings");
                 return None;
             };
             columns
@@ -323,21 +303,11 @@ fn parse_rime_header(
             .iter()
             .any(|column| !matches!(column.as_str(), "text" | "code" | "weight"))
     {
-        diagnostics.push(ImportDiagnostic {
-            file: file.to_owned(),
-            line: 1,
-            severity: DiagnosticSeverity::Error,
-            message: "columns_contain_unknown_field".to_owned(),
-        });
+        diagnostics.error(file, 1, "columns_contain_unknown_field");
         return None;
     }
     if columns.iter().collect::<BTreeSet<_>>().len() != columns.len() {
-        diagnostics.push(ImportDiagnostic {
-            file: file.to_owned(),
-            line: 1,
-            severity: DiagnosticSeverity::Error,
-            message: "columns_contain_duplicate_field".to_owned(),
-        });
+        diagnostics.error(file, 1, "columns_contain_duplicate_field");
         return None;
     }
     let literal_codes = match mapping.get(serde_yaml::Value::String("yivacy_code_kind".to_owned()))
@@ -345,12 +315,7 @@ fn parse_rime_header(
         None => false,
         Some(value) if value.as_str() == Some("literal") => true,
         Some(_) => {
-            diagnostics.push(ImportDiagnostic {
-                file: file.to_owned(),
-                line: 1,
-                severity: DiagnosticSeverity::Error,
-                message: "yivacy_code_kind_must_be_literal".to_owned(),
-            });
+            diagnostics.error(file, 1, "yivacy_code_kind_must_be_literal");
             return None;
         }
     };

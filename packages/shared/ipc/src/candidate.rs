@@ -170,17 +170,26 @@ impl CandidateIntent {
     }
 }
 
+/// Checks the selection rules shared by the viewports that carry visible
+/// candidate ids and one optional highlighted id.
+pub(crate) fn validate_visible_selection(
+    ids: &[u32],
+    selected: Option<u32>,
+) -> Result<(), ProtocolErrorCode> {
+    if ids.len() > MAX_CANDIDATES || selected.is_some_and(|id| !ids.contains(&id)) {
+        return Err(ProtocolErrorCode::InvalidCandidateViewport);
+    }
+    Ok(())
+}
+
 impl CandidateViewport {
     pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
-        if self.visible_ids.len() > MAX_CANDIDATES
-            || self.page_starts.first().is_some_and(|start| *start != 0)
+        validate_visible_selection(&self.visible_ids, self.selected_id)?;
+        if self.page_starts.first().is_some_and(|start| *start != 0)
             || self.page_starts.windows(2).any(|pair| pair[0] >= pair[1])
             || self.page_starts.is_empty() != self.visible_ids.is_empty()
             || (!self.page_starts.is_empty()
                 && usize::from(self.page_index) >= self.page_starts.len())
-            || self
-                .selected_id
-                .is_some_and(|id| !self.visible_ids.contains(&id))
         {
             return Err(ProtocolErrorCode::InvalidCandidateViewport);
         }

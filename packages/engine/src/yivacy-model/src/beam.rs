@@ -2,7 +2,9 @@
 
 use yivacy_types::CandidateAttribute;
 
-use super::analysis::{edge_order, is_cancelled, SegmentEdge, SegmentationAnalysis};
+use super::analysis::{
+    edge_order, is_cancelled, reachable_from_start, SegmentEdge, SegmentationAnalysis,
+};
 use super::beam_path::{
     candidate_attributes, candidate_has_permanent_user_entry, expand_beam_entry, path_order,
     prune_paths, PartialPath, PruneScratch,
@@ -353,7 +355,7 @@ fn expand_positions<'cache>(
             if is_cancelled(cancellation) {
                 return None;
             }
-            let prepared_context = scoring.prepare_octagram_context_cached(&path, &mut score_cache);
+            let prepared_context = scoring.prepared_octagram_context(&path, Some(&mut score_cache));
             for search_edge in search_edges.iter() {
                 if is_cancelled(cancellation) {
                     return None;
@@ -507,14 +509,6 @@ pub(super) fn has_zero_penalty_full_spelling_path(input_len: usize, edges: &[Seg
             ends_by_start[edge.start].push(edge.end);
         }
     }
-    let mut reachable = vec![false; input_len + 1];
-    reachable[0] = true;
-    for start in 0..input_len {
-        if reachable[start] {
-            for end in &ends_by_start[start] {
-                reachable[*end] = true;
-            }
-        }
-    }
+    let reachable = reachable_from_start(input_len, &ends_by_start, |end| end, |_| true);
     reachable[input_len]
 }

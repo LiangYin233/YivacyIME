@@ -74,6 +74,7 @@ impl Owner {
 struct Workspace {
     root: PathBuf,
     manifest: PathBuf,
+    document: Document,
     owner: Owner,
     members: Vec<Member>,
 }
@@ -172,6 +173,7 @@ fn load_workspace(root: &Path, relative_manifest: &str, owner: Owner) -> Result<
     Ok(Workspace {
         root: workspace_root,
         manifest,
+        document,
         owner,
         members,
     })
@@ -282,8 +284,7 @@ fn check_workspace_dependencies(
     local_owners: &BTreeMap<PathBuf, Owner>,
     versions: &Versions,
 ) -> Result<(), String> {
-    let document = read_toml(&workspace.manifest)?;
-    let dependencies = document["workspace"]["dependencies"]
+    let dependencies = workspace.document["workspace"]["dependencies"]
         .as_table_like()
         .ok_or_else(|| {
             format!(
@@ -291,6 +292,7 @@ fn check_workspace_dependencies(
                 workspace.manifest.display()
             )
         })?;
+    let app_version = versions.app.to_string();
     for (name, dependency) in dependencies.iter() {
         let Some(owner) = dependency_owner(workspace, dependency, local_owners)? else {
             continue;
@@ -306,7 +308,7 @@ fn check_workspace_dependencies(
             if let Some(version) = version {
                 expect_version(
                     Some(version),
-                    &versions.app.to_string(),
+                    &app_version,
                     &format!("{} dependency {name}", workspace.manifest.display()),
                 )?;
             }
@@ -407,6 +409,8 @@ fn synchronize(root: &Path, group: Group, versions: Versions) -> Result<Versions
         update_workspace_version(root, super::APP_MANIFEST, &versions.app)?;
     }
 
+    // Reload only after every workspace manifest write above: the reloaded
+    // manifests must already carry the new workspace versions.
     let app = load_workspace(root, super::APP_MANIFEST, Owner::App)?;
     let engine = load_workspace(root, ENGINE_MANIFEST, Owner::Engine)?;
     let local_owners = local_owners(&app, &engine);
@@ -480,7 +484,7 @@ fn update_app_dependency_versions(
     version: &Version,
 ) -> Result<(), String> {
     for workspace in [app, engine] {
-        let mut document = read_toml(&workspace.manifest)?;
+        let mut document = workspace.document.clone();
         let dependencies = document["workspace"]["dependencies"]
             .as_table_like_mut()
             .ok_or_else(|| {

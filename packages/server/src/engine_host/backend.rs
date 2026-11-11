@@ -20,10 +20,11 @@ use yivacy_engine::{
     MemoryDictionary, OctagramModel, UserDictionaryClearScope, UserDictionaryLayer, YivacyError,
 };
 use yivacy_ipc::engine::{
-    error_code, EngineRequest, EngineResponse, EngineStatus, ErrorResponse, KeyRouteRequest,
-    StatusResponse, UserDataExportRequest, UserDictionaryEntry, UserDictionaryPageResponse,
+    error_code, EngineRequest, EngineResponse, EngineStatus, KeyRouteRequest, StatusResponse,
+    UserDataExportRequest, UserDictionaryEntry, UserDictionaryPageResponse,
 };
 
+use super::error_response;
 use super::host::{ConnectionId, EngineHost};
 use yivacy_host::{DataRoot, DataTransaction, ExtensionConfig};
 
@@ -220,11 +221,11 @@ impl Backend {
             return if self.host.has_client_id(process_id, client_id) {
                 EngineResponse::Ack
             } else {
-                failure(error_code::HELLO_REQUIRED)
+                error_response(error_code::HELLO_REQUIRED)
             };
         }
         if !matches!(request, EngineRequest::Hello(_)) && !self.host.has_client(connection) {
-            return failure(error_code::HELLO_REQUIRED);
+            return error_response(error_code::HELLO_REQUIRED);
         }
         match request {
             EngineRequest::Status => EngineResponse::Status(StatusResponse {
@@ -233,52 +234,34 @@ impl Backend {
             EngineRequest::UserDictionaryPage(page) => {
                 self.user_dictionary_page(page.layer, page.offset, page.page_size)
             }
-            EngineRequest::UserDictionaryDelete(delete) => {
-                let layer = match delete.layer {
-                    yivacy_ipc::engine::UserDictionaryLayer::Frequency => {
-                        UserDictionaryLayer::Frequency
-                    }
-                    yivacy_ipc::engine::UserDictionaryLayer::Permanent => {
-                        UserDictionaryLayer::Permanent
-                    }
-                };
-                match self
-                    .learning
-                    .as_ref()
-                    .map(|store| store.delete_dictionary_entry(layer, delete.code, delete.text))
-                {
-                    Some(Ok(())) => EngineResponse::Ack,
-                    Some(Err(error)) => failure(error.code().as_u32()),
-                    None => failure(error_code::INTERNAL),
-                }
-            }
-            EngineRequest::UserDictionaryClear(clear) => {
-                let scope = match clear.scope {
-                    yivacy_ipc::engine::UserDictionaryClearScope::Frequency => {
-                        UserDictionaryClearScope::Frequency
-                    }
-                    yivacy_ipc::engine::UserDictionaryClearScope::Permanent => {
-                        UserDictionaryClearScope::Permanent
-                    }
-                    yivacy_ipc::engine::UserDictionaryClearScope::All => {
-                        UserDictionaryClearScope::All
-                    }
-                };
-                match self
-                    .learning
-                    .as_ref()
-                    .map(|store| store.clear_dictionary(scope))
-                {
-                    Some(Ok(())) => EngineResponse::Ack,
-                    Some(Err(error)) => failure(error.code().as_u32()),
-                    None => failure(error_code::INTERNAL),
-                }
-            }
+            EngineRequest::UserDictionaryDelete(delete) => self
+                .with_learning(|store| {
+                    store.delete_dictionary_entry(
+                        engine_layer(delete.layer),
+                        delete.code,
+                        delete.text,
+                    )
+                })
+                .map_or_else(|response| response, |()| EngineResponse::Ack),
+            EngineRequest::UserDictionaryClear(clear) => self
+                .with_learning(|store| store.clear_dictionary(engine_scope(clear.scope)))
+                .map_or_else(|response| response, |()| EngineResponse::Ack),
             EngineRequest::UserDataExport(export) => self.export_user_data(export),
-            EngineRequest::UserDataMerge(_) => failure(error_code::MAINTENANCE_BUSY),
+            EngineRequest::UserDataMerge(_) => error_response(error_code::MAINTENANCE_BUSY),
             other => self
                 .host
                 .handle_with_refresh_cancellation(connection, process_id, other, None),
+        }
+    }
+
+    /// Runs one learning-store operation, mapping its failure onto the wire code.
+    fn with_learning<T>(
+        &self,
+        operation: impl FnOnce(&LearningStore) -> Result<T, YivacyError>,
+    ) -> Result<T, EngineResponse> {
+        match self.learning.as_ref() {
+            Some(store) => operation(store).map_err(|error| error_response(error.code().as_u32())),
+            None => Err(error_response(error_code::INTERNAL)),
         }
     }
 
@@ -288,16 +271,10 @@ impl Backend {
         offset: u64,
         page_size: u8,
     ) -> EngineResponse {
-        let engine_layer = match layer {
-            yivacy_ipc::engine::UserDictionaryLayer::Frequency => UserDictionaryLayer::Frequency,
-            yivacy_ipc::engine::UserDictionaryLayer::Permanent => UserDictionaryLayer::Permanent,
-        };
         match self
-            .learning
-            .as_ref()
-            .map(|store| store.dictionary_page(engine_layer, offset, page_size))
+            .with_learning(|store| store.dictionary_page(engine_layer(layer), offset, page_size))
         {
-            Some(Ok(page)) => EngineResponse::UserDictionaryPage(UserDictionaryPageResponse {
+            Ok(page) => EngineResponse::UserDictionaryPage(UserDictionaryPageResponse {
                 layer,
                 offset,
                 total_count: page.total_count,
@@ -311,22 +288,21 @@ impl Backend {
                     })
                     .collect(),
             }),
-            Some(Err(error)) => failure(error.code().as_u32()),
-            None => failure(error_code::INTERNAL),
+            Err(response) => response,
         }
     }
 
     fn export_user_data(&self, request: UserDataExportRequest) -> EngineResponse {
         let Some(learning) = self.learning.as_ref() else {
-            return failure(error_code::INTERNAL);
+            return error_response(error_code::INTERNAL);
         };
         let bytes = match learning.export_json() {
             Ok(bytes) => bytes,
-            Err(error) => return failure(error.code().as_u32()),
+            Err(error) => return error_response(error.code().as_u32()),
         };
         match yivacy_host::files::write_atomic(std::path::Path::new(&request.path), &bytes) {
             Ok(()) => EngineResponse::Ack,
-            Err(_) => failure(error_code::INTERNAL),
+            Err(_) => error_response(error_code::INTERNAL),
         }
     }
 
@@ -336,7 +312,7 @@ impl Backend {
         request: &yivacy_ipc::engine::UserDataMergeRequest,
     ) -> Result<Arc<LearningStore>, EngineResponse> {
         if !self.host.has_client(connection) {
-            return Err(failure(error_code::HELLO_REQUIRED));
+            return Err(error_response(error_code::HELLO_REQUIRED));
         }
         let requested =
             yivacy_host::database_identity(std::path::Path::new(&request.database_path)).ok();
@@ -346,11 +322,11 @@ impl Backend {
             || requested.is_none()
             || requested != expected
         {
-            return Err(failure(error_code::INVALID_INPUT));
+            return Err(error_response(error_code::INVALID_INPUT));
         }
         self.learning
             .clone()
-            .ok_or_else(|| failure(error_code::INTERNAL))
+            .ok_or_else(|| error_response(error_code::INTERNAL))
     }
 
     /// Releases sessions owned by a disconnected Named Pipe client.
@@ -418,8 +394,25 @@ fn build_engine(
     Ok(engine)
 }
 
-fn failure(code: u32) -> EngineResponse {
-    EngineResponse::Error(ErrorResponse { code })
+/// Maps a requested dictionary layer onto the engine layer.
+fn engine_layer(layer: yivacy_ipc::engine::UserDictionaryLayer) -> UserDictionaryLayer {
+    match layer {
+        yivacy_ipc::engine::UserDictionaryLayer::Frequency => UserDictionaryLayer::Frequency,
+        yivacy_ipc::engine::UserDictionaryLayer::Permanent => UserDictionaryLayer::Permanent,
+    }
+}
+
+/// Maps a requested clear scope onto the engine scope.
+fn engine_scope(scope: yivacy_ipc::engine::UserDictionaryClearScope) -> UserDictionaryClearScope {
+    match scope {
+        yivacy_ipc::engine::UserDictionaryClearScope::Frequency => {
+            UserDictionaryClearScope::Frequency
+        }
+        yivacy_ipc::engine::UserDictionaryClearScope::Permanent => {
+            UserDictionaryClearScope::Permanent
+        }
+        yivacy_ipc::engine::UserDictionaryClearScope::All => UserDictionaryClearScope::All,
+    }
 }
 
 /// How the learning queue was left by [`Backend::shutdown`].

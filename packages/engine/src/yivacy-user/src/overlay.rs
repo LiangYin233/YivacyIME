@@ -14,10 +14,14 @@ use yivacy_types::{
 };
 
 #[cfg(test)]
-pub(super) const MAX_CONTEXT_ENTRIES: usize = 65_536;
+pub(super) fn max_context_entries() -> usize {
+    yivacy_rules::LearningParameters::default().max_context_entries
+}
 
 #[cfg(test)]
-pub(super) const LEARNING_HALF_LIFE_EVENTS: i64 = 1_440;
+pub(super) fn learning_half_life_events() -> i64 {
+    yivacy_rules::LearningParameters::default().half_life_events as i64
+}
 
 /// Immutable user frequency overlay used by ranking before SQLite catches up.
 #[derive(Clone, Debug, Default, PartialEq)]

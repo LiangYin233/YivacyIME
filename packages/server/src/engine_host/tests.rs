@@ -72,10 +72,7 @@ fn read_or_create_key_mappings(data_dir: &std::path::Path) -> Vec<ConfigKeyMappi
 }
 
 fn write_pack(path: &std::path::Path) -> &std::path::Path {
-    std::fs::create_dir_all(path.parent().expect("a pack path has a parent"))
-        .expect("the pack directory should exist");
-    std::fs::write(path, yivacy_dict::pack::encode(&fixture_dictionary()))
-        .expect("fixture pack should write");
+    write_dictionary_pack(path, &fixture_dictionary());
     path
 }
 
@@ -83,11 +80,14 @@ fn write_pack_with_entries(
     path: &std::path::Path,
     entries: impl IntoIterator<Item = DictionaryEntry>,
 ) {
+    write_dictionary_pack(path, &MemoryDictionary::new(entries));
+}
+
+/// Creates the pack directory and writes one encoded dictionary.
+fn write_dictionary_pack(path: &std::path::Path, dictionary: &MemoryDictionary) {
     std::fs::create_dir_all(path.parent().expect("a pack path has a parent"))
         .expect("the pack directory should exist");
-    let dictionary = MemoryDictionary::new(entries);
-    std::fs::write(path, yivacy_dict::pack::encode(&dictionary))
-        .expect("fixture pack should write");
+    std::fs::write(path, yivacy_dict::pack::encode(dictionary)).expect("fixture pack should write");
 }
 
 struct AcceptanceModeProvider;

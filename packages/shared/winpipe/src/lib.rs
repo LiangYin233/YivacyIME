@@ -5,7 +5,9 @@ pub mod engine;
 use windows_pipe::InstantDeadline;
 
 pub const FRAME_HEADER_BYTES: usize = 4;
-pub const MAX_FRAME_BYTES: usize = yivacy_ipc::MAX_REQUEST_BYTES;
+/// Largest frame accepted on a local pipe. Alias of
+/// [`yivacy_ipc::MAX_REQUEST_BYTES`], the single 1 MiB definition.
+pub use yivacy_ipc::MAX_REQUEST_BYTES as MAX_FRAME_BYTES;
 const PIPE_BUFFER_BYTES: usize = 64 * 1024;
 
 /// Session-scoped mutex that marks the single settings window.
@@ -215,10 +217,48 @@ fn read_exact_with(
     Ok(true)
 }
 
+/// Extracts the Win32 error code carried by a `windows` error.
+#[cfg(windows)]
+fn win32_code(error: &windows::core::Error) -> u32 {
+    error.code().0 as u32 & 0xffff
+}
+
+/// Takes ownership of a handle returned by a Win32 API.
+#[cfg(windows)]
+fn own(handle: windows::Win32::Foundation::HANDLE) -> std::os::windows::io::OwnedHandle {
+    use std::os::windows::io::FromRawHandle;
+
+    // SAFETY: each handle returned by the Windows APIs in this crate has a
+    // single owner, and `OwnedHandle` closes it exactly once on drop.
+    unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle.0) }
+}
+
+/// Maps an error with no cancellation special case, used by the security and
+/// mutex helpers.
+#[cfg(windows)]
+fn os_error(error: windows::core::Error) -> io::Error {
+    io::Error::from_raw_os_error(win32_code(&error) as i32)
+}
+
+/// Maps a pipe I/O error, reporting a cancelled operation as
+/// [`io::ErrorKind::ConnectionAborted`].
+#[cfg(windows)]
+fn pipe_io_error(error: windows::core::Error) -> io::Error {
+    if win32_code(&error) == windows::Win32::Foundation::ERROR_OPERATION_ABORTED.0 {
+        io::Error::new(
+            io::ErrorKind::ConnectionAborted,
+            "named pipe operation was cancelled",
+        )
+    } else {
+        os_error(error)
+    }
+}
+
 #[cfg(windows)]
 mod pipe_security {
+    use super::{os_error, own};
     use std::io;
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::os::windows::io::AsRawHandle;
     use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::Foundation::{LocalFree, HLOCAL};
     use windows::Win32::Security::Authorization::{
@@ -255,9 +295,9 @@ mod pipe_security {
             // SAFETY: GetCurrentProcess returns a pseudo handle valid for this call,
             // and `token` is a writable handle output.
             unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }
-                .map_err(io_error)?;
+                .map_err(os_error)?;
             // SAFETY: OpenProcessToken returned a new owned token handle.
-            let token = unsafe { OwnedHandle::from_raw_handle(token.0) };
+            let token = own(token);
 
             let mut groups_bytes = 0;
             // The first call obtains the variable-size TokenLogonSid buffer length.
@@ -285,7 +325,7 @@ mod pipe_security {
                     &mut groups_bytes,
                 )
             }
-            .map_err(io_error)?;
+            .map_err(os_error)?;
 
             if group_bytes < std::mem::size_of::<TOKEN_GROUPS>() {
                 return Err(io::Error::new(
@@ -307,7 +347,7 @@ mod pipe_security {
             // SAFETY: the successful token query keeps this SID valid while `groups`
             // remains alive, and the output pointer is writable.
             unsafe { ConvertSidToStringSidW(groups.Groups[0].Sid, &mut sid_text) }
-                .map_err(io_error)?;
+                .map_err(os_error)?;
             // SAFETY: ConvertSidToStringSidW returned a NUL-terminated string.
             let sid = String::from_utf16_lossy(unsafe { sid_text.as_wide() });
             // SAFETY: ConvertSidToStringSidW allocates this string with LocalAlloc.
@@ -331,7 +371,7 @@ mod pipe_security {
                     None,
                 )
             }
-            .map_err(io_error)?;
+            .map_err(os_error)?;
             let attributes = SECURITY_ATTRIBUTES {
                 nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
                 lpSecurityDescriptor: descriptor.0,
@@ -355,10 +395,6 @@ mod pipe_security {
         }
     }
 
-    fn io_error(error: windows::core::Error) -> io::Error {
-        io::Error::from_raw_os_error((error.code().0 as u32 & 0xffff) as i32)
-    }
-
     #[cfg(test)]
     mod tests {
         include!("tests.rs");
@@ -369,18 +405,18 @@ mod pipe_security {
 #[cfg(windows)]
 mod windows_pipe {
     use super::pipe_security::PipeSecurity;
-    use super::PipeError;
+    use super::{own, pipe_io_error, win32_code, PipeError};
     use std::ffi::OsStr;
     use std::io;
     use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::os::windows::io::{AsRawHandle, OwnedHandle};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard};
     use std::time::{Duration, Instant};
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{
-        ERROR_IO_PENDING, ERROR_OPERATION_ABORTED, ERROR_PIPE_CONNECTED, HANDLE,
-        INVALID_HANDLE_VALUE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+        ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE, WAIT_FAILED,
+        WAIT_OBJECT_0, WAIT_TIMEOUT,
     };
     use windows::Win32::Storage::FileSystem::{
         CreateFileW, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
@@ -467,31 +503,14 @@ mod windows_pipe {
         Ok(guard)
     }
 
-    fn own_handle(handle: HANDLE) -> OwnedHandle {
-        // SAFETY: each handle returned by the Windows APIs in this module has a
-        // single owner, and `OwnedHandle` closes it exactly once on drop.
-        unsafe { OwnedHandle::from_raw_handle(handle.0) }
-    }
-
-    fn io_error(error: windows::core::Error) -> io::Error {
-        let code = error.code().0 as u32 & 0xffff;
-        if code == ERROR_OPERATION_ABORTED.0 {
-            io::Error::new(
-                io::ErrorKind::ConnectionAborted,
-                "named pipe operation was cancelled",
-            )
-        } else {
-            io::Error::from_raw_os_error(code as i32)
-        }
-    }
-
     fn timeout_error() -> io::Error {
         io::Error::new(io::ErrorKind::TimedOut, "named pipe operation timed out")
     }
 
     fn event_handle() -> io::Result<OwnedHandle> {
-        let event = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.map_err(io_error)?;
-        Ok(own_handle(event))
+        let event =
+            unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.map_err(pipe_io_error)?;
+        Ok(own(event))
     }
 
     fn overlapped(event: &OwnedHandle) -> OVERLAPPED {
@@ -512,7 +531,7 @@ mod windows_pipe {
         if wait == WAIT_OBJECT_0 {
             let mut transferred = 0;
             unsafe { GetOverlappedResult(raw, operation, &mut transferred, false) }
-                .map_err(io_error)?;
+                .map_err(pipe_io_error)?;
             return Ok(transferred);
         }
         let wait_error = if wait == WAIT_TIMEOUT {
@@ -531,6 +550,65 @@ mod windows_pipe {
         Err(wait_error)
     }
 
+    /// Pause between failed connect attempts when the deadline is open-ended
+    /// or the wait call did not consume it.
+    const CONNECT_PAUSE: Duration = Duration::from_millis(10);
+
+    fn deadline_passed(deadline: Option<Instant>) -> bool {
+        deadline.is_some_and(|deadline| Instant::now() >= deadline)
+    }
+
+    /// Opens the client end of `wide`, the session-scoped pipe path.
+    fn try_open(wide: &[u16]) -> Result<PipeStream, windows::core::Error> {
+        // SAFETY: `wide` is NUL-terminated for the duration of the call and the
+        // returned handle is owned by the stream that wraps it.
+        let handle = unsafe {
+            CreateFileW(
+                PCWSTR(wide.as_ptr()),
+                FILE_GENERIC_READ.0 | FILE_GENERIC_WRITE.0,
+                FILE_SHARE_MODE(0),
+                None,
+                OPEN_EXISTING,
+                FILE_FLAG_OVERLAPPED,
+                None,
+            )
+        }?;
+        Ok(PipeStream {
+            handle: pipe_handle(own(handle)),
+        })
+    }
+
+    /// Waits for a pipe instance to appear, or pauses briefly when the wait
+    /// call fails. Returns false once `deadline` has passed, meaning the retry
+    /// budget is exhausted.
+    fn wait_before_retry(wide: &[u16], deadline: Option<Instant>) -> bool {
+        if deadline_passed(deadline) {
+            return false;
+        }
+        let remaining = deadline
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or(Duration::MAX);
+        // SAFETY: `wide` is NUL-terminated for the duration of the call.
+        let waited = unsafe { WaitNamedPipeW(PCWSTR(wide.as_ptr()), wait_milliseconds(remaining)) };
+        if waited.as_bool() {
+            return true;
+        }
+        if deadline_passed(deadline) {
+            return false;
+        }
+        let delay = deadline
+            .map(|deadline| {
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(CONNECT_PAUSE)
+            })
+            .unwrap_or(CONNECT_PAUSE);
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
+        true
+    }
+
     impl PipeStream {
         /// Returns whether the peer still has this pipe connected.
         pub fn is_connected(&self) -> bool {
@@ -547,7 +625,7 @@ mod windows_pipe {
             // SAFETY: the pipe handle is valid while `self` is borrowed and the
             // output pointer refers to a writable local value.
             unsafe { GetNamedPipeClientProcessId(raw_handle(&self.handle.raw), &mut process_id) }
-                .map_err(io_error)?;
+                .map_err(pipe_io_error)?;
             Ok(process_id)
         }
 
@@ -559,7 +637,7 @@ mod windows_pipe {
             // SAFETY: the pipe handle is valid while `self` is borrowed and the
             // output pointer refers to a writable local value.
             unsafe { GetNamedPipeServerProcessId(raw_handle(&self.handle.raw), &mut process_id) }
-                .map_err(io_error)?;
+                .map_err(pipe_io_error)?;
             Ok(process_id)
         }
 
@@ -567,49 +645,11 @@ mod windows_pipe {
             let wide = session_scoped_name(name)?;
             let deadline = Instant::now().checked_add(timeout);
             loop {
-                let handle = unsafe {
-                    CreateFileW(
-                        PCWSTR(wide.as_ptr()),
-                        FILE_GENERIC_READ.0 | FILE_GENERIC_WRITE.0,
-                        FILE_SHARE_MODE(0),
-                        None,
-                        OPEN_EXISTING,
-                        FILE_FLAG_OVERLAPPED,
-                        None,
-                    )
-                };
-                match handle {
-                    Ok(handle) if !handle.is_invalid() => {
-                        return Ok(Self {
-                            handle: pipe_handle(own_handle(handle)),
-                        });
-                    }
-                    Ok(_) => {}
+                match try_open(&wide) {
+                    Ok(stream) => return Ok(stream),
                     Err(error) => {
-                        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                            return Err(PipeError::Io(io_error(error)));
-                        }
-                        let error = io_error(error);
-                        let remaining = deadline
-                            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
-                            .unwrap_or(Duration::MAX);
-                        let waited = unsafe {
-                            WaitNamedPipeW(PCWSTR(wide.as_ptr()), wait_milliseconds(remaining))
-                        };
-                        if !waited.as_bool() {
-                            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                                return Err(PipeError::Io(error));
-                            }
-                            let remaining = deadline
-                                .map(|deadline| {
-                                    deadline
-                                        .saturating_duration_since(Instant::now())
-                                        .min(Duration::from_millis(10))
-                                })
-                                .unwrap_or(Duration::from_millis(10));
-                            if !remaining.is_zero() {
-                                std::thread::sleep(remaining);
-                            }
+                        if !wait_before_retry(&wide, deadline) {
+                            return Err(PipeError::Io(pipe_io_error(error)));
                         }
                     }
                 }
@@ -696,17 +736,17 @@ mod windows_pipe {
             if handle == INVALID_HANDLE_VALUE {
                 return Err(PipeError::Io(io::Error::last_os_error()));
             }
-            let handle = pipe_handle(own_handle(handle));
+            let handle = pipe_handle(own(handle));
             let event = event_handle().map_err(PipeError::Io)?;
             let mut operation = overlapped(&event);
             match unsafe { ConnectNamedPipe(raw_handle(&handle.raw), Some(&mut operation)) } {
                 Ok(()) => {}
-                Err(error) if error.code().0 as u32 & 0xffff == ERROR_PIPE_CONNECTED.0 => {}
-                Err(error) if error.code().0 as u32 & 0xffff == ERROR_IO_PENDING.0 => {
+                Err(error) if win32_code(&error) == ERROR_PIPE_CONNECTED.0 => {}
+                Err(error) if win32_code(&error) == ERROR_IO_PENDING.0 => {
                     wait_for_io(&handle, &event, &mut operation, deadline)
                         .map_err(PipeError::Io)?;
                 }
-                Err(error) => return Err(PipeError::Io(io_error(error))),
+                Err(error) => return Err(PipeError::Io(pipe_io_error(error))),
             }
             Ok(Self { handle })
         }
@@ -751,8 +791,8 @@ mod windows_pipe {
             };
             match result {
                 Ok(()) => {}
-                Err(error) if error.code().0 as u32 & 0xffff == ERROR_IO_PENDING.0 => {}
-                Err(error) => return Err(io_error(error)),
+                Err(error) if win32_code(&error) == ERROR_IO_PENDING.0 => {}
+                Err(error) => return Err(pipe_io_error(error)),
             }
             let transferred = wait_for_io(&self.handle, &event, &mut operation, deadline)?;
             Ok(transferred as usize)
@@ -812,7 +852,7 @@ mod windows_pipe {
         let mut session_id = 0;
         // SAFETY: the current process ID is valid and the output pointer is writable.
         unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session_id) }
-            .map_err(|error| PipeError::Io(io_error(error)))?;
+            .map_err(|error| PipeError::Io(pipe_io_error(error)))?;
         Ok(wide(&format!("{name}.session-{session_id}")))
     }
 
@@ -825,10 +865,10 @@ mod windows_pipe {
 
 #[cfg(windows)]
 mod process_mutex {
-    use super::PipeError;
+    use super::{os_error, own, PipeError};
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use std::os::windows::io::OwnedHandle;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
     use windows::Win32::System::Threading::{
@@ -844,16 +884,12 @@ mod process_mutex {
     impl ProcessMutex {
         pub fn acquire(name: &str) -> Result<Option<Self>, PipeError> {
             let wide: Vec<u16> = OsStr::new(name).encode_wide().chain(Some(0)).collect();
-            let handle =
-                unsafe { CreateMutexW(None, false, PCWSTR(wide.as_ptr())) }.map_err(|error| {
-                    PipeError::Io(std::io::Error::from_raw_os_error(
-                        (error.code().0 as u32 & 0xffff) as i32,
-                    ))
-                })?;
+            let handle = unsafe { CreateMutexW(None, false, PCWSTR(wide.as_ptr())) }
+                .map_err(|error| PipeError::Io(os_error(error)))?;
             let already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
             // SAFETY: CreateMutexW returned a new owned kernel handle. `OwnedHandle`
             // closes it on every path, including the already-exists case below.
-            let handle = unsafe { OwnedHandle::from_raw_handle(handle.0) };
+            let handle = own(handle);
             if already_exists {
                 return Ok(None);
             }
@@ -870,7 +906,7 @@ mod process_mutex {
             match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(wide.as_ptr())) } {
                 // SAFETY: OpenMutexW returned a new owned kernel handle.
                 Ok(handle) => {
-                    drop(unsafe { OwnedHandle::from_raw_handle(handle.0) });
+                    drop(own(handle));
                     true
                 }
                 Err(_) => false,

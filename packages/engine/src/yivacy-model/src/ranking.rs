@@ -83,7 +83,7 @@ pub fn apply_dictionary_context_rank(
         };
         let path = PartialPath::root(initial_context);
         let settings = BeamModelSettings::for_dictionary(search, dictionary);
-        let prepared_context = scoring.prepared_octagram_context(&path);
+        let prepared_context = scoring.prepared_octagram_context(&path, None);
         let mut ranks = BucketRanks::new();
         for entry in dictionary.lookup(&candidate.code, usize::MAX) {
             if is_cancelled(cancellation) {

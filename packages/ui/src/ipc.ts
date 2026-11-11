@@ -2,9 +2,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { CommandArgs, CommandResult, SettingsCommand } from "./commands";
 import type {
+  CandidateAnchorEvent,
+  CandidateAppendEvent,
   CandidateIntent,
   CandidateSnapshot,
-  CandidateStateUpdate,
+  CandidateStateEvent,
   CandidateViewport,
   CandidateWindowLimits,
   ScreenRect,
@@ -199,14 +201,14 @@ export function subscribeCandidateHide(handler: (generation: number, nativeRevis
 
 /** Subscribes to anchor-only updates for the current candidate snapshot. */
 export function subscribeCandidateAnchor(handler: (anchor: ScreenRect, revision: number) => void): () => void {
-  return subscribeEvent<{anchor: ScreenRect; native_revision: number}>("candidate-anchor", (payload) => handler(payload.anchor, payload.native_revision));
+  return subscribeEvent<CandidateAnchorEvent>("candidate-anchor", (payload) => handler(payload.anchor, payload.native_revision));
 }
 
-export function subscribeCandidateAppend(handler: (payload: {candidates: import("./types").CandidateItem[]; native_revision: number}) => void): () => void {
+export function subscribeCandidateAppend(handler: (payload: CandidateAppendEvent) => void): () => void {
   return subscribeEvent("candidate-append", handler);
 }
 
-export function subscribeCandidateState(handler: (payload: {state: CandidateStateUpdate; native_revision: number}) => void): () => void {
+export function subscribeCandidateState(handler: (payload: CandidateStateEvent) => void): () => void {
   return subscribeEvent("candidate-state", handler);
 }
 

@@ -33,6 +33,9 @@ pub use candidate::{
 pub use ui::{decode_ui_message, encode_ui_message, UiMessage};
 
 /// Largest accepted single frame on any Yivacy local channel.
+///
+/// This is the single definition of the cap; [`engine::MAX_ENGINE_FRAME_BYTES`]
+/// and `yivacy_winpipe`'s `MAX_FRAME_BYTES` are aliases of this value.
 pub const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 /// Maximum length of a bounded request identifier.
 pub const MAX_REQUEST_ID_BYTES: usize = 64;

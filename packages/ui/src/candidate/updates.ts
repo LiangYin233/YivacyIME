@@ -1,10 +1,17 @@
-import type { CandidateItem, CandidateSnapshot, CandidateStateUpdate, ScreenRect } from "../types";
+import type {
+  CandidateAppendEvent,
+  CandidateItem,
+  CandidateSnapshot,
+  CandidateStateEvent,
+  CandidateStateUpdate,
+  ScreenRect,
+} from "../types";
 import { sameCandidateAnchor } from "./layout";
 
 /** The ordered native stream, including batches received before its first snapshot. */
 export class CandidateUpdates {
-  private pendingState: { state: CandidateStateUpdate; native_revision: number } | null = null;
-  private pendingAppends: { candidates: CandidateItem[]; native_revision: number }[] = [];
+  private pendingState: CandidateStateEvent | null = null;
+  private pendingAppends: CandidateAppendEvent[] = [];
 
   constructor(public snapshot: CandidateSnapshot) {}
 

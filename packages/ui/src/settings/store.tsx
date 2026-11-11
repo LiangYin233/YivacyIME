@@ -18,8 +18,6 @@ import type {
   UserDictionaryPage,
 } from "../types";
 
-export const USER_DICTIONARY_PAGE_SIZE = MAX_USER_DICTIONARY_PAGE_SIZE;
-
 type ToastTone = "success" | "error";
 
 /** A settings operation that pauses the engine; the shell stays inert while it runs. */
@@ -82,6 +80,11 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     return result;
   }, []);
 
+  /** Applies one settings patch; a provider without loaded settings ignores it. */
+  const mutateSettings = useCallback((apply: (current: SettingsState) => SettingsState) => {
+    setSettings((current) => current === null ? current : apply(current));
+  }, []);
+
   const readSettings = useCallback(async () => {
     if (!hasTauri) return;
     let failure = "设置读取失败";
@@ -104,13 +107,13 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       undefined,
       (message) => showToast(message, "error"),
     );
-    if (counts !== undefined) setSettings((current) => ({ ...current!, user_dictionary_counts: counts }));
-  }, [showToast]);
+    if (counts !== undefined) mutateSettings((current) => ({ ...current, user_dictionary_counts: counts }));
+  }, [mutateSettings, showToast]);
 
   const invalidateUserDictionary = useCallback(async () => {
-    setSettings((current) => ({ ...current!, user_dictionary_counts: null }));
+    mutateSettings((current) => ({ ...current, user_dictionary_counts: null }));
     if (activeSection === "user") await refreshUserDictionaryCounts();
-  }, [activeSection, refreshUserDictionaryCounts]);
+  }, [activeSection, mutateSettings, refreshUserDictionaryCounts]);
 
   const refreshEngineStatus = useCallback(async () => {
     if (!hasTauri) {
@@ -167,15 +170,16 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         }
         try {
           const remote = await invokeSettings("settings_update", { change }, (error) => showToast(error, "error"));
-          if (hasTauri && !remote) return;
           if (remote) {
-            setSettings((current) => ({ ...current!, ...remote }));
-          } else {
-            setSettings((current) => {
-              const draft = structuredClone(current!);
+            mutateSettings((current) => ({ ...current, ...remote }));
+          } else if (!hasTauri) {
+            mutateSettings((current) => {
+              const draft = structuredClone(current);
               localApply(draft);
               return draft;
             });
+          } else {
+            return;
           }
           if (message) showToast(message);
         } finally {
@@ -183,14 +187,14 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         }
       });
     },
-    [enqueueSettings, showToast],
+    [enqueueSettings, mutateSettings, showToast],
   );
 
   const getUserDictionaryPage = useCallback(async (layer: UserDictionaryLayer, offset: number) => {
-    if (!hasTauri) return getPreviewUserDictionaryPage(layer, offset, USER_DICTIONARY_PAGE_SIZE);
+    if (!hasTauri) return getPreviewUserDictionaryPage(layer, offset, MAX_USER_DICTIONARY_PAGE_SIZE);
     const page = await invokeSettings(
       "settings_get_user_dictionary_page",
-      { layer, offset, pageSize: USER_DICTIONARY_PAGE_SIZE },
+      { layer, offset, pageSize: MAX_USER_DICTIONARY_PAGE_SIZE },
       (message) => showToast(message, "error"),
     );
     return page ?? null;

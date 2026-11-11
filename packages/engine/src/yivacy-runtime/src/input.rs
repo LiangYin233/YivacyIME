@@ -54,12 +54,11 @@ impl InputBuffer {
     /// Restores raw code before the current buffer and shifts the cursor with it.
     /// Returns `InputTooLong` without mutation when the restored code exceeds the limit.
     pub fn prepend(&mut self, prefix: &str) -> Result<(), YivacyError> {
-        let chars = prefix.chars().collect::<Vec<_>>();
-        let count = chars.len();
+        let count = prefix.chars().count();
         if self.symbols.len().saturating_add(count) > self.limit {
             return Err(YivacyError::new(ErrorCode::InputTooLong));
         }
-        self.symbols.splice(0..0, chars);
+        self.symbols.splice(0..0, prefix.chars());
         self.cursor = self.cursor.saturating_add(count);
         Ok(())
     }

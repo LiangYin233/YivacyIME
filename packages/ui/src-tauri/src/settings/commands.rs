@@ -1,8 +1,8 @@
 //! Desktop settings and user-dictionary commands.
 
 use crate::engine_client::{
-    connect_engine, exchange_user_dictionary_page, exchange_user_dictionary_request,
-    optional_engine_result, query_engine_status, query_user_dictionary_counts,
+    exchange_user_dictionary_page, exchange_user_dictionary_request, optional_engine_result,
+    query_engine_status, query_user_dictionary_counts,
 };
 use crate::error::UiError;
 use crate::settings::lifecycle::restart_engine;
@@ -24,13 +24,21 @@ pub(crate) async fn settings_get_state(
     super::run_blocking("settings_state_task_failed", move || settings.get()).await?
 }
 
+async fn optional_engine<T: Send + 'static>(
+    task_error: &'static str,
+    query: impl FnOnce() -> Result<T, UiError> + Send + 'static,
+) -> Result<Option<T>, UiError> {
+    super::run_blocking(task_error, move || optional_engine_result(query())).await?
+}
+
 #[tauri::command]
 pub(crate) async fn settings_get_user_dictionary_counts(
 ) -> Result<Option<UserDictionaryCounts>, UiError> {
-    super::run_blocking("user_dictionary_counts_task_failed", || {
-        optional_engine_result(query_user_dictionary_counts())
-    })
-    .await?
+    optional_engine(
+        "user_dictionary_counts_task_failed",
+        query_user_dictionary_counts,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -86,8 +94,7 @@ pub(crate) async fn settings_get_user_dictionary_page(
     page_size: u8,
 ) -> Result<UserDictionaryPageResponse, UiError> {
     super::run_blocking("user_dictionary_page_task_failed", move || {
-        let mut stream = connect_engine("settings-ui-user-dictionary-page")?;
-        exchange_user_dictionary_page(&mut stream, layer, offset, page_size)
+        exchange_user_dictionary_page("settings-ui-user-dictionary-page", layer, offset, page_size)
     })
     .await?
 }
@@ -97,8 +104,7 @@ pub(crate) fn settings_open_data_directory(
     settings: State<'_, SettingsStateStore>,
 ) -> Result<String, UiError> {
     let root = settings.root();
-    root.ensure_layout()
-        .map_err(|_| UiError::new("data_dir_unavailable"))?;
+    super::persistence::ensure_layout(root)?;
 
     #[cfg(windows)]
     {
@@ -117,10 +123,7 @@ pub(crate) fn settings_open_data_directory(
 
 #[tauri::command]
 pub(crate) async fn settings_get_engine_status() -> Result<Option<EngineStatus>, UiError> {
-    super::run_blocking("engine_status_task_failed", || {
-        optional_engine_result(query_engine_status())
-    })
-    .await?
+    optional_engine("engine_status_task_failed", query_engine_status).await
 }
 
 #[tauri::command]
@@ -157,46 +160,52 @@ pub(crate) fn candidate_get_ui_config(
     settings.candidate_ui()
 }
 
+async fn send_user_request(
+    request: EngineRequest,
+    client_id: &'static str,
+    task_error: &'static str,
+) -> Result<bool, UiError> {
+    super::run_blocking(task_error, move || {
+        exchange_user_dictionary_request(&request, client_id)
+    })
+    .await??;
+    Ok(true)
+}
+
 #[tauri::command]
 pub(crate) async fn settings_delete_user_entry(
     layer: UserDictionaryLayer,
     code: String,
     text: String,
 ) -> Result<bool, UiError> {
-    super::run_blocking("user_dictionary_delete_task_failed", move || {
-        exchange_user_dictionary_request(
-            &EngineRequest::UserDictionaryDelete(UserDictionaryDeleteRequest { layer, code, text }),
-            "settings-ui-user-dictionary-delete",
-        )
-    })
-    .await??;
-    Ok(true)
+    send_user_request(
+        EngineRequest::UserDictionaryDelete(UserDictionaryDeleteRequest { layer, code, text }),
+        "settings-ui-user-dictionary-delete",
+        "user_dictionary_delete_task_failed",
+    )
+    .await
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub(crate) async fn settings_clear_user_dictionary(
     scope: UserDictionaryClearScope,
 ) -> Result<bool, UiError> {
-    super::run_blocking("user_dictionary_clear_task_failed", move || {
-        exchange_user_dictionary_request(
-            &EngineRequest::UserDictionaryClear(UserDictionaryClearRequest { scope }),
-            "settings-ui-user-dictionary-clear",
-        )
-    })
-    .await??;
-    Ok(true)
+    send_user_request(
+        EngineRequest::UserDictionaryClear(UserDictionaryClearRequest { scope }),
+        "settings-ui-user-dictionary-clear",
+        "user_dictionary_clear_task_failed",
+    )
+    .await
 }
 
 #[tauri::command]
 pub(crate) async fn settings_export_user_data(path: String) -> Result<bool, UiError> {
-    super::run_blocking("user_data_export_task_failed", move || {
-        exchange_user_dictionary_request(
-            &EngineRequest::UserDataExport(UserDataExportRequest { path }),
-            "settings-ui-user-data-export",
-        )
-    })
-    .await??;
-    Ok(true)
+    send_user_request(
+        EngineRequest::UserDataExport(UserDataExportRequest { path }),
+        "settings-ui-user-data-export",
+        "user_data_export_task_failed",
+    )
+    .await
 }
 
 #[cfg(test)]

@@ -110,11 +110,31 @@ fn tsf_error(stage: &str, error: &windows::core::Error) {
 fn tsf_result<T>(stage: &str, result: windows::core::Result<T>) -> windows::core::Result<T> {
     result.inspect_err(|error| tsf_error(stage, error))
 }
+
+/// Wraps one `VT_I4` value for a TSF compartment or property write.
+fn variant_i4(value: i32) -> windows::Win32::System::Variant::VARIANT {
+    use std::mem::ManuallyDrop;
+    use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_I4};
+
+    VARIANT {
+        Anonymous: VARIANT_0 {
+            Anonymous: ManuallyDrop::new(VARIANT_0_0 {
+                vt: VT_I4,
+                wReserved1: 0,
+                wReserved2: 0,
+                wReserved3: 0,
+                Anonymous: VARIANT_0_0_0 { lVal: value },
+            }),
+        },
+    }
+}
+
 static LIVE_COM_OBJECTS: AtomicU32 = AtomicU32::new(0);
 static SERVER_LOCKS: AtomicU32 = AtomicU32::new(0);
 static CLIENT_SERIAL: AtomicU32 = AtomicU32::new(1);
 #[cfg(test)]
 static COM_TEST_LOCK: Mutex<()> = Mutex::new(());
+/// Keeps the COM DLL loaded while an implementation object is alive.
 struct ObjectLifetime;
 
 impl ObjectLifetime {

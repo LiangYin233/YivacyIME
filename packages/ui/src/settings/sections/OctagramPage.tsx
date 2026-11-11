@@ -1,17 +1,16 @@
 import type { ChangeEvent } from "react";
-import AddOutlinedIcon from "@mui/icons-material/AddOutlined";
 import HubOutlinedIcon from "@mui/icons-material/HubOutlined";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import type { OctagramModelItem } from "../../types";
-import { hasTauri } from "../../ipc";
 import { useSettings } from "../store";
 import { useResourceImport } from "../useResourceImport";
+import { FileImportSection } from "../components/FileImportSection";
 import { ImportOverlay } from "../components/ImportOverlay";
 import { Toggle } from "../components/Toggle";
 
 export function OctagramPage() {
   const { settings, update, showToast } = useSettings();
-  const { busyLabel, importButtonRef, importOverlayRef, withBusyState, chooseFile } = useResourceImport(
+  const { busyLabel, importButtonRef, importOverlayRef, withBusyState, chooseFile, accept, hasAcceptedExtension } = useResourceImport(
     "导入 Octagram 模型", { name: "Octagram 模型", extensions: ["gram"] }, "octagram.gram",
     (message) => showToast(message, "error"),
   );
@@ -39,7 +38,7 @@ export function OctagramPage() {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
-    if (!file.name.toLowerCase().endsWith(".gram")) {
+    if (!hasAcceptedExtension(file.name)) {
       showToast("请选择 .gram Octagram 模型", "error");
       return;
     }
@@ -84,14 +83,15 @@ export function OctagramPage() {
             <h2>Octagram 搭配模型</h2>
             <p>导入词语搭配模型，让输入法参考词语之间的关系调整词组候选顺序。导入后会自动启用。</p>
           </div>
-          {hasTauri ? (
-            <button ref={importButtonRef} className="primary-button file-picker-button" type="button" disabled={busyLabel !== null} onClick={() => void chooseFile(applyImportedModel)}>
-              <span><AddOutlinedIcon fontSize="inherit" /></span> 导入模型
-            </button>
-          ) : (
-            <label className="primary-button file-picker-button" htmlFor="octagram-file-input"><span><AddOutlinedIcon fontSize="inherit" /></span> 导入模型</label>
-          )}
-          {!hasTauri ? <input id="octagram-file-input" className="file-picker-input" type="file" accept=".gram" onChange={onPreviewFileSelected} /> : null}
+          <FileImportSection
+            label="导入模型"
+            inputId="octagram-file-input"
+            accept={accept}
+            disabled={busyLabel !== null}
+            buttonRef={importButtonRef}
+            onChoose={() => void chooseFile(applyImportedModel)}
+            onPreviewFileSelected={onPreviewFileSelected}
+          />
         </section>
 
         <section className="panel table-panel octagram-panel" aria-label="已安装 Octagram 模型">

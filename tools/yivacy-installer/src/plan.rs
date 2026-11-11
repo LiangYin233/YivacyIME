@@ -56,8 +56,14 @@ impl Selection {
             steps.push(PlanStep::CheckResources);
         }
         steps.push(PlanStep::StopRuntime);
+        // Execution re-checks the files it is about to switch after the runtime stops.
+        if self.operation == Operation::Install {
+            steps.push(PlanStep::CheckResources);
+        }
         steps.push(PlanStep::UnregisterTsf);
-        if moving {
+        // Execution always deploys the program files, even when the target is
+        // the running package directory; the plan must show that step too.
+        if self.operation == Operation::Install {
             steps.push(PlanStep::CopyProgramFiles);
         }
         if self.data_policy == DataPolicy::Clear {

@@ -41,12 +41,14 @@ pub(crate) fn next_import_id(
 
 /// Atomically writes host-owned files through a same-directory temporary file.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent)?;
-    write_to_temporary(path, &temporary_path(path)?, bytes)
+    std::fs::create_dir_all(parent_dir(path))?;
+    let temporary = temporary_path(path)?;
+    write_temporary_file(&temporary, |file| file.write_all(bytes))?;
+    let result = replace_file(&temporary, path);
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
 }
 
 /// Publishes prepared bytes only if a regular destination file is absent.
@@ -54,10 +56,7 @@ pub(crate) fn atomic_copy_bytes_if_absent(path: &Path, bytes: &[u8]) -> io::Resu
     if path.is_file() {
         return Ok(false);
     }
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-    std::fs::create_dir_all(parent)?;
+    std::fs::create_dir_all(parent_dir(path))?;
     let temporary = temporary_path(path)?;
     write_temporary_file(&temporary, |file| file.write_all(bytes))?;
     let result = match std::fs::hard_link(&temporary, path) {
@@ -67,6 +66,14 @@ pub(crate) fn atomic_copy_bytes_if_absent(path: &Path, bytes: &[u8]) -> io::Resu
     };
     let _ = std::fs::remove_file(temporary);
     result
+}
+
+/// Returns the directory that holds `path`, falling back to the current
+/// directory for a bare file name.
+fn parent_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
 }
 
 fn temporary_path(path: &Path) -> io::Result<PathBuf> {
@@ -81,15 +88,6 @@ fn temporary_path(path: &Path) -> io::Result<PathBuf> {
         TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
     ));
     Ok(path.with_file_name(temporary_name))
-}
-
-fn write_to_temporary(path: &Path, temporary: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_temporary_file(temporary, |file| file.write_all(bytes))?;
-    let result = replace_file(temporary, path);
-    if result.is_err() {
-        let _ = std::fs::remove_file(temporary);
-    }
-    result
 }
 
 fn write_temporary_file(

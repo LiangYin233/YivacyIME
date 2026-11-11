@@ -4541,8 +4541,7 @@ fn opencc_uses_one_complete_candidate_conversion_and_reuses_embedded_dictionary(
         ("頭髮", OpenCcProfile::T2s, "头发"),
         ("头发", OpenCcProfile::Unchanged, "头发"),
     ] {
-        let mut text = input.to_owned();
-        converter.convert(&mut text, profile);
+        let text = converter.convert(input, profile);
         assert_eq!(text, expected, "{profile:?}");
     }
 }
@@ -5149,9 +5148,7 @@ fn mode_provider_is_registered_in_test_resources_and_owns_generated_commit_seman
     );
     let mode = session
         .engine
-        .extension_resources
-        .mode_registry
-        .resolve(&session.snapshot().preedit)
+        .resolve_mode(&session.snapshot().preedit)
         .unwrap();
     assert_eq!(mode.command, "time");
     assert!(mode.query.is_empty());

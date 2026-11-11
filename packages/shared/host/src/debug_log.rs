@@ -1,5 +1,6 @@
 //! Runtime-config gate for verbose bridge and UI diagnostics.
 
+use crate::config::DEBUG_LOG_LEVEL;
 use serde::Deserialize;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -55,7 +56,7 @@ pub fn enabled(config_path: &Path) -> bool {
     let enabled = std::fs::read(config_path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<RuntimeLogSettings>(&bytes).ok())
-        .is_some_and(|settings| settings.log_level == "debug");
+        .is_some_and(|settings| settings.log_level == DEBUG_LOG_LEVEL);
     cached.path = Some(config_path.to_path_buf());
     cached.checked_at = Some(Instant::now());
     cached.enabled = enabled;

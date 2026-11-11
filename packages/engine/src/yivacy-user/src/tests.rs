@@ -1,7 +1,7 @@
 use crate::context::UserContextSnapshot;
 use crate::data::{UserDataExport, UserDictionaryClearScope, UserDictionaryLayer};
 use crate::learning_store::LearningStore;
-use crate::overlay::{UserOverlay, MAX_CONTEXT_ENTRIES};
+use crate::overlay::{max_context_entries, UserOverlay};
 use crate::policy::Counters;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
@@ -576,7 +576,14 @@ fn commit_conversion_copies_only_committed_text() {
         source: CandidateSource::Dictionary,
         candidate_id: 7,
     };
-    let event = LearningEvent::from_commit("shuru", &commit);
+    let event = LearningEvent {
+        code: "shuru".to_owned(),
+        text: commit.text.clone(),
+        source: commit.source,
+        token_path: Vec::new(),
+        selection_signals: Vec::new(),
+        permanent: false,
+    };
     assert_eq!(event.text, "输入");
     assert_eq!(event.code, "shuru");
 }
@@ -803,7 +810,7 @@ fn permanent_dictionary_deduplicates_reopens_and_has_no_entry_limit() {
                 "INSERT INTO user_permanent_entry(code, text, reading_json) VALUES (?1, ?2, '[]')",
             )
             .expect("permanent insert should prepare");
-        for index in 0..=MAX_CONTEXT_ENTRIES {
+        for index in 0..=max_context_entries() {
             insert
                 .execute(rusqlite::params![
                     format!("code{index}"),
@@ -818,11 +825,11 @@ fn permanent_dictionary_deduplicates_reopens_and_has_no_entry_limit() {
     let page = reopened
         .dictionary_page(
             UserDictionaryLayer::Permanent,
-            MAX_CONTEXT_ENTRIES as u64,
+            max_context_entries() as u64,
             8,
         )
         .expect("last permanent page should be queryable");
-    assert_eq!(page.total_count, (MAX_CONTEXT_ENTRIES + 1) as u64);
+    assert_eq!(page.total_count, (max_context_entries() + 1) as u64);
     assert_eq!(page.entries.len(), 1);
     drop(reopened);
     remove_database(&database_path);
@@ -966,18 +973,18 @@ fn recency_decay_uses_learning_event_order_and_reselection_does_not_revive_histo
     overlay.increment(&event());
     overlay.increment(&event());
     let after_two_consecutive_observations =
-        1.0 + 2.0_f64.powf(-1.0 / crate::overlay::LEARNING_HALF_LIFE_EVENTS as f64);
+        1.0 + 2.0_f64.powf(-1.0 / crate::overlay::learning_half_life_events() as f64);
     assert!(
         (overlay.ranked_frequency("shu", "数") - after_two_consecutive_observations).abs() < 1e-12
     );
-    overlay.event_sequence += crate::overlay::LEARNING_HALF_LIFE_EVENTS;
+    overlay.event_sequence += crate::overlay::learning_half_life_events();
     let decayed = overlay.ranked_frequency("shu", "数");
     assert!((decayed - after_two_consecutive_observations * 0.5).abs() < 1e-12);
     assert!(
         (crate::overlay::decayed_effective_count(
             2.0,
             42,
-            42 + crate::overlay::LEARNING_HALF_LIFE_EVENTS
+            42 + crate::overlay::learning_half_life_events()
         ) - 1.0)
             .abs()
             < 1e-12
@@ -986,7 +993,7 @@ fn recency_decay_uses_learning_event_order_and_reselection_does_not_revive_histo
     let mut overlay = UserOverlay::default();
     overlay.increment(&event_with_path(&[("a", "甲"), ("b", "乙")]));
     overlay.increment(&event_with_path(&[("a", "甲"), ("b", "乙")]));
-    overlay.event_sequence += crate::overlay::LEARNING_HALF_LIFE_EVENTS - 1;
+    overlay.event_sequence += crate::overlay::learning_half_life_events() - 1;
     let mut selected_again = event_with_path(&[("a", "甲"), ("b", "乙")]);
     selected_again
         .selection_signals
@@ -1010,7 +1017,7 @@ fn recency_decay_uses_learning_event_order_and_reselection_does_not_revive_histo
     );
     assert_eq!(
         overlay.event_sequence,
-        1 + 1 + crate::overlay::LEARNING_HALF_LIFE_EVENTS
+        1 + 1 + crate::overlay::learning_half_life_events()
     );
 }
 
@@ -1281,10 +1288,11 @@ fn published_snapshot_uses_loaded_sequence_and_management_ack_publishes_changes(
     drop(LearningStore::open(&database_path).expect("database should be initialized"));
     let connection = rusqlite::Connection::open(&database_path).expect("fixture should open");
     connection
-        .execute_batch(
-            "UPDATE learning_state SET event_sequence = 1439 WHERE singleton = 1;\
+        .execute_batch(&format!(
+            "UPDATE learning_state SET event_sequence = {} WHERE singleton = 1;\
              INSERT INTO user_entry(code, text, frequency, effective_frequency, last_sequence, source, reading_json) VALUES ('shu', '数', 1, 1.0, 0, 1, '[]');",
-        )
+            crate::overlay::learning_half_life_events() - 1
+        ))
         .expect("sequence fixture should be seeded");
     drop(connection);
 
@@ -1293,7 +1301,11 @@ fn published_snapshot_uses_loaded_sequence_and_management_ack_publishes_changes(
     let loaded = adapter
         .context_score_snapshot()
         .expect("loaded snapshot should be present at startup");
-    let first_decay = crate::overlay::decayed_effective_count(1.0, 0, 1439);
+    let first_decay = crate::overlay::decayed_effective_count(
+        1.0,
+        0,
+        crate::overlay::learning_half_life_events() - 1,
+    );
     assert_eq!(
         loaded.phrase_bonus_q16("shu", "数"),
         crate::overlay::preference_q16(first_decay)
@@ -1307,7 +1319,11 @@ fn published_snapshot_uses_loaded_sequence_and_management_ack_publishes_changes(
     let after_event = adapter
         .context_score_snapshot()
         .expect("event snapshot should be published");
-    let after_one_event = crate::overlay::decayed_effective_count(1.0, 0, 1440) + 1.0;
+    let after_one_event = crate::overlay::decayed_effective_count(
+        1.0,
+        0,
+        crate::overlay::learning_half_life_events(),
+    ) + 1.0;
     assert_eq!(
         after_event.phrase_bonus_q16("shu", "数"),
         crate::overlay::preference_q16(after_one_event)
@@ -1393,7 +1409,7 @@ fn current_effective_counts_reselection_persists_across_restart() {
     assert!(snapshot.is_permanent_phrase("shu", "数"));
     assert!((snapshot.unigram["甲"] - 1.0).abs() < 1e-9);
     assert!((snapshot.outgoing["甲"].transitions["乙"] - 1.0).abs() < 1e-9);
-    let decay = 2.0_f64.powf(-1.0 / crate::overlay::LEARNING_HALF_LIFE_EVENTS as f64);
+    let decay = 2.0_f64.powf(-1.0 / crate::overlay::learning_half_life_events() as f64);
     let expected_after_reselection = decay + 1.0;
     let mut reselection = event_with_path(&[("a", "甲"), ("b", "乙")]);
     reselection.code = "shu".to_owned();

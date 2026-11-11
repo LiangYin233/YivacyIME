@@ -367,6 +367,20 @@ macro_rules! yivacy_tests {
     (engine) => {
         use super::*;
         use super::key_codes::*;
+        use crate::WireMessage;
+
+        /// Builds the Chinese input-mode key pattern the mapping tests share.
+        fn key(virtual_key: u16, modifiers: KeyModifiers, when_composing: Option<bool>) -> KeyPattern {
+            KeyPattern {
+                when_composing,
+                virtual_key,
+                scan_code: None,
+                extended: None,
+                unicode: None,
+                modifiers,
+                input_mode: Some(InputMode::Chinese),
+            }
+        }
 
         #[test]
         fn user_dictionary_management_messages_validate_and_round_trip() {
@@ -570,15 +584,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn alternating_text_key_mappings_round_trip_and_validate() {
             let mapping = KeyMapping {
-                key: KeyPattern {
-                    when_composing: None,
-                    virtual_key: VK_OEM_7,
-                    scan_code: None,
-                    extended: None,
-                    unicode: None,
-                    modifiers: KeyModifiers(KeyModifiers::SHIFT),
-                    input_mode: Some(InputMode::Chinese),
-                },
+                key: key(VK_OEM_7, KeyModifiers(KeyModifiers::SHIFT), None),
                 trigger: KeyMappingTrigger::Tap,
                 output: KeyOutput::AlternateTextAfterComposition {
                     first: "“".to_owned(),
@@ -699,15 +705,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn cursor_move_key_mappings_round_trip_and_reject_zero_delta() {
             let mapping = KeyMapping {
-                key: KeyPattern {
-                    when_composing: None,
-                    virtual_key: VK_LEFT,
-                    scan_code: None,
-                    extended: None,
-                    unicode: None,
-                    modifiers: KeyModifiers::default(),
-                    input_mode: Some(InputMode::Chinese),
-                },
+                key: key(VK_LEFT, KeyModifiers::default(), None),
                 trigger: KeyMappingTrigger::Down,
                 output: KeyOutput::MoveCursor { delta: -1 },
             };
@@ -731,10 +729,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn candidate_ordinal_and_consume_mappings_round_trip_and_validate() {
             let mut mapping = KeyMapping {
-                key: KeyPattern {
-                    virtual_key: VK_1, scan_code: None, extended: None, unicode: None,
-                    modifiers: KeyModifiers(0), input_mode: Some(InputMode::Chinese), when_composing: Some(true),
-                },
+                key: key(VK_1, KeyModifiers(0), Some(true)),
                 trigger: KeyMappingTrigger::Down,
                 output: KeyOutput::SelectCandidateAt { ordinal: 1 },
             };

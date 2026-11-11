@@ -79,14 +79,24 @@ pub(super) fn make_snapshot(
     }
 }
 
+pub(super) fn derive_status(
+    input_empty: bool,
+    selected_text_empty: bool,
+    candidates_empty: bool,
+) -> SnapshotStatus {
+    if input_empty && selected_text_empty {
+        SnapshotStatus::Idle
+    } else if input_empty || candidates_empty {
+        SnapshotStatus::Composing
+    } else {
+        SnapshotStatus::CandidateVisible
+    }
+}
+
 impl Session {
     /// Returns whether the raw preedit belongs to a registered extension.
     pub fn is_extension_mode(&self) -> bool {
-        self.engine
-            .extension_resources
-            .mode_registry
-            .resolve(&self.input.as_string())
-            .is_some()
+        self.engine.resolve_mode(&self.input.as_string()).is_some()
     }
 
     /// Returns whether the current ordinary input is an eligible extension trigger.
@@ -123,11 +133,7 @@ impl Session {
         self.analysis_cache = None;
         self.candidates_current = false;
         self.input_changed();
-        self.snapshot = snapshot.clone();
-        Ok(HandleResult {
-            snapshot,
-            committed: None,
-        })
+        Ok(self.publish(snapshot))
     }
 
     pub fn teardown_policy(&self) -> TeardownPolicy {
@@ -163,6 +169,23 @@ impl Session {
     /// Returns whether the candidate list belongs to the current input.
     pub fn candidates_current(&self) -> bool {
         self.candidates_current
+    }
+
+    /// Publishes `snapshot` as the current state and returns it.
+    pub(super) fn publish(&mut self, snapshot: Snapshot) -> HandleResult {
+        self.snapshot = snapshot.clone();
+        HandleResult {
+            snapshot,
+            committed: None,
+        }
+    }
+
+    /// Returns the current snapshot without a commit result.
+    pub(super) fn unchanged(&self) -> HandleResult {
+        HandleResult {
+            snapshot: self.snapshot.clone(),
+            committed: None,
+        }
     }
 
     /// Applies one action to the current session state.
@@ -233,11 +256,7 @@ impl Session {
         self.ensure_owner_thread()?;
         let mut exits_extension_mode = false;
         let raw_input = self.input.as_string();
-        let mode = self
-            .engine
-            .extension_resources
-            .mode_registry
-            .resolve(&raw_input);
+        let mode = self.engine.resolve_mode(&raw_input);
         if let Some(mode) = &mode {
             let query_start = mode.command.chars().count() + 1;
             match &action {
@@ -257,10 +276,7 @@ impl Session {
                     exits_extension_mode = true;
                 }
                 Action::Backspace if self.input.cursor() <= query_start => {
-                    return Ok(HandleResult {
-                        snapshot: self.snapshot.clone(),
-                        committed: None,
-                    });
+                    return Ok(self.unchanged());
                 }
                 Action::Delete if self.input.cursor() < query_start => {
                     action = Action::MoveCursor {
@@ -275,10 +291,7 @@ impl Session {
             && mode.is_some()
             && (!self.candidates_current || self.snapshot.candidates.is_empty())
         {
-            return Ok(HandleResult {
-                snapshot: self.snapshot.clone(),
-                committed: None,
-            });
+            return Ok(self.unchanged());
         }
         if matches!(action, Action::Commit) && !self.candidates_current {
             return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
@@ -390,13 +403,11 @@ impl Session {
         if let Some(result) = computation {
             return Ok(self.apply_candidates(result, None));
         }
-        let status = if !composing {
-            SnapshotStatus::Idle
-        } else if code.is_empty() || candidates.is_empty() {
-            SnapshotStatus::Composing
-        } else {
-            SnapshotStatus::CandidateVisible
-        };
+        let status = derive_status(
+            code.is_empty(),
+            self.selected_text.is_empty(),
+            candidates.is_empty(),
+        );
         let snapshot = make_snapshot(
             &self.selected_text,
             &self.input,
@@ -411,22 +422,11 @@ impl Session {
         }
         if exits_extension_mode
             || (refresh_candidates
-                && (code.is_empty()
-                    || self
-                        .engine
-                        .extension_resources
-                        .mode_registry
-                        .resolve(&code)
-                        .is_some()))
+                && (code.is_empty() || self.engine.resolve_mode(&code).is_some()))
         {
             self.analysis_cache = None;
         }
-        self.snapshot = snapshot.clone();
-
-        Ok(HandleResult {
-            snapshot,
-            committed: None,
-        })
+        Ok(self.publish(snapshot))
     }
 
     pub(super) fn ensure_owner_thread(&self) -> Result<(), YivacyError> {

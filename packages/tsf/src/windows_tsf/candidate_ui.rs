@@ -230,16 +230,7 @@ impl SharedState {
             self.end_candidate_ui();
             return;
         }
-        if self.candidate_ui.registration.borrow().is_none() {
-            let manager = self
-                .thread_manager
-                .borrow()
-                .as_ref()
-                .and_then(|manager| manager.cast::<ITfUIElementMgr>().ok());
-            if let Some(manager) = manager {
-                self.begin_candidate_ui(manager);
-            }
-        }
+        self.ensure_candidate_registered();
         self.update_host_viewport();
         self.notify_candidate_ui(UPDATED);
     }
@@ -263,7 +254,17 @@ impl SharedState {
             }
             return;
         }
-        if !was_active && self.candidate_ui.registration.borrow().is_none() {
+        if !was_active {
+            self.ensure_candidate_registered();
+        }
+        if changed {
+            self.notify_candidate_ui(UPDATED);
+        }
+    }
+
+    /// Registers the candidate UI element unless one is already registered.
+    fn ensure_candidate_registered(&self) {
+        if self.candidate_ui.registration.borrow().is_none() {
             let manager = self
                 .thread_manager
                 .borrow()
@@ -272,9 +273,6 @@ impl SharedState {
             if let Some(manager) = manager {
                 self.begin_candidate_ui(manager);
             }
-        }
-        if changed {
-            self.notify_candidate_ui(UPDATED);
         }
     }
 

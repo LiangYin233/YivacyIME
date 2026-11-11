@@ -3,8 +3,32 @@ import ArrowBackOutlinedIcon from "@mui/icons-material/ArrowBackOutlined";
 import ArrowForwardOutlinedIcon from "@mui/icons-material/ArrowForwardOutlined";
 import CloseOutlinedIcon from "@mui/icons-material/CloseOutlined";
 import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
-import { USER_DICTIONARY_PAGE_SIZE, useSettings } from "../store";
+import { MAX_USER_DICTIONARY_PAGE_SIZE } from "../../runtimeContracts";
+import { useSettings } from "../store";
 import type { UserDictionaryCounts, UserDictionaryLayer, UserDictionaryPage as UserDictionaryPageData } from "../../types";
+
+const LAYER_META: Record<UserDictionaryLayer, {
+  countKey: keyof UserDictionaryCounts;
+  title: string;
+  description: string;
+  frequencyHeader: string;
+  emptyText: string;
+}> = {
+  permanent: {
+    countKey: "permanent_count",
+    title: "永久层",
+    description: "分段合并后最终上屏的词条，不衰减。",
+    frequencyHeader: "频次",
+    emptyText: "暂无永久词条",
+  },
+  frequency: {
+    countKey: "frequency_count",
+    title: "调频层",
+    description: "沿用现有频次、上下文与衰减逻辑。",
+    frequencyHeader: "使用次数",
+    emptyText: "暂无调频记录",
+  },
+};
 
 export function UserPage() {
   const { settings, clearUserDictionary, exportUserData, refreshUserDictionaryCounts } = useSettings();
@@ -43,14 +67,14 @@ export function UserPage() {
 }
 
 function DictionaryLayerTable({ layer, counts }: { layer: UserDictionaryLayer; counts: UserDictionaryCounts }) {
-  const totalCount = layer === "permanent" ? counts.permanent_count : counts.frequency_count;
+  const meta = LAYER_META[layer];
+  const totalCount = counts[meta.countKey];
   const { getUserDictionaryPage, deleteUserDictionaryEntry, showToast } = useSettings();
   const [pageIndex, setPageIndex] = useState(0);
   const [page, setPage] = useState<UserDictionaryPageData | null>(null);
   const [loading, setLoading] = useState(true);
-  const pageCount = Math.ceil(totalCount / USER_DICTIONARY_PAGE_SIZE);
-  const title = layer === "permanent" ? "永久层" : "调频层";
-  const description = layer === "permanent" ? "分段合并后最终上屏的词条，不衰减。" : "沿用现有频次、上下文与衰减逻辑。";
+  const pageCount = Math.ceil(totalCount / MAX_USER_DICTIONARY_PAGE_SIZE);
+  const { title, description } = meta;
 
   useEffect(() => {
     if (pageIndex > Math.max(0, pageCount - 1)) {
@@ -59,7 +83,7 @@ function DictionaryLayerTable({ layer, counts }: { layer: UserDictionaryLayer; c
     }
     let active = true;
     setLoading(true);
-    void getUserDictionaryPage(layer, pageIndex * USER_DICTIONARY_PAGE_SIZE).then((result) => {
+    void getUserDictionaryPage(layer, pageIndex * MAX_USER_DICTIONARY_PAGE_SIZE).then((result) => {
       if (!active) return;
       setPage(result);
       setLoading(false);
@@ -73,6 +97,30 @@ function DictionaryLayerTable({ layer, counts }: { layer: UserDictionaryLayer; c
     showToast("词条已删除");
   };
 
+  const body = loading
+    ? <tr><td colSpan={4} className="empty-state">正在读取词条…</td></tr>
+    : page === null
+      ? <tr><td colSpan={4} className="empty-state">引擎服务不可用，无法读取这一层。</td></tr>
+      : page.entries.length === 0
+        ? <tr><td colSpan={4} className="empty-state">{meta.emptyText}</td></tr>
+        : page.entries.map((entry) => (
+          <tr key={`${entry.code}\0${entry.text}`}>
+            <td><strong>{entry.text}</strong></td>
+            <td><code>{entry.code}</code></td>
+            <td>{entry.frequency ?? "—"}</td>
+            <td>
+              <button
+                className="row-menu"
+                title="删除词条"
+                aria-label={`删除${title}词条 ${entry.text}`}
+                onClick={() => void deleteEntry(entry.code, entry.text)}
+              >
+                <CloseOutlinedIcon fontSize="inherit" />
+              </button>
+            </td>
+          </tr>
+        ));
+
   return (
     <section className="panel table-panel">
       <div className="table-toolbar">
@@ -81,33 +129,9 @@ function DictionaryLayerTable({ layer, counts }: { layer: UserDictionaryLayer; c
       </div>
       <div className="user-table-wrap">
         <table aria-label={`${title}词条`}>
-          <thead><tr><th>词条</th><th>编码</th><th>{layer === "permanent" ? "频次" : "使用次数"}</th><th></th></tr></thead>
+          <thead><tr><th>词条</th><th>编码</th><th>{meta.frequencyHeader}</th><th></th></tr></thead>
           <tbody>
-            {loading ? (
-              <tr><td colSpan={4} className="empty-state">正在读取词条…</td></tr>
-            ) : page === null ? (
-              <tr><td colSpan={4} className="empty-state">引擎服务不可用，无法读取这一层。</td></tr>
-            ) : page.entries.length === 0 ? (
-              <tr><td colSpan={4} className="empty-state">{layer === "permanent" ? "暂无永久词条" : "暂无调频记录"}</td></tr>
-            ) : (
-              page.entries.map((entry) => (
-                <tr key={`${entry.code}\0${entry.text}`}>
-                  <td><strong>{entry.text}</strong></td>
-                  <td><code>{entry.code}</code></td>
-                  <td>{entry.frequency ?? "—"}</td>
-                  <td>
-                    <button
-                      className="row-menu"
-                      title="删除词条"
-                      aria-label={`删除${title}词条 ${entry.text}`}
-                      onClick={() => void deleteEntry(entry.code, entry.text)}
-                    >
-                      <CloseOutlinedIcon fontSize="inherit" />
-                    </button>
-                  </td>
-                </tr>
-              ))
-            )}
+            {body}
           </tbody>
         </table>
       </div>

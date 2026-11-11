@@ -28,6 +28,12 @@ fn learning_database_path(label: &str) -> std::path::PathBuf {
     path
 }
 
+fn remove_learning_db(path: &std::path::Path) {
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(path.with_extension("db-wal"));
+    let _ = std::fs::remove_file(path.with_extension("db-shm"));
+}
+
 #[derive(Default)]
 struct SignalRecordingSink(Mutex<Vec<LearningEvent>>);
 
@@ -86,9 +92,7 @@ fn persisted_user_bigram_ranking_follows_commit_order() {
     drop(session);
     drop(engine);
     drop(learning);
-    let _ = std::fs::remove_file(&db_path);
-    let _ = std::fs::remove_file(db_path.with_extension("db-wal"));
-    let _ = std::fs::remove_file(db_path.with_extension("db-shm"));
+    remove_learning_db(&db_path);
 }
 
 #[test]
@@ -134,9 +138,7 @@ fn permanent_dictionary_rows_are_recalled_by_the_engine() {
     drop(session);
     drop(engine);
     drop(learning);
-    let _ = std::fs::remove_file(&db_path);
-    let _ = std::fs::remove_file(db_path.with_extension("db-wal"));
-    let _ = std::fs::remove_file(db_path.with_extension("db-shm"));
+    remove_learning_db(&db_path);
 }
 
 #[test]
@@ -214,9 +216,7 @@ fn long_decoded_paths_keep_complete_readings_after_restart() {
         }));
         drop(session);
         drop(engine);
-        let _ = std::fs::remove_file(&db_path);
-        let _ = std::fs::remove_file(db_path.with_extension("db-wal"));
-        let _ = std::fs::remove_file(db_path.with_extension("db-shm"));
+        remove_learning_db(&db_path);
     }
 }
 
@@ -449,14 +449,7 @@ fn tap_selection_after_navigation_ack_uses_the_latest_viewport() {
     assert_eq!(down.disposition, KeyDisposition::Consume);
 
     let selected = session.snapshot().candidates[1].id;
-    let acknowledged_context = KeyRoutingContext {
-        viewport: Some(KeyCandidateViewport {
-            visible_ids: vec![selected],
-            selected_id: Some(selected),
-        }),
-        navigation_pending: false,
-        ..routing_context()
-    };
+    let acknowledged_context = viewport_context(vec![selected], Some(selected));
     let up = session
         .route_key_event(
             key_event(KeyEventPhase::Up, VK_F1, None, 0),
@@ -469,21 +462,12 @@ fn tap_selection_after_navigation_ack_uses_the_latest_viewport() {
 
 #[test]
 fn shifted_symbol_mapping_commits_and_does_not_toggle_mode() {
-    let mapping = ConfigKeyMapping {
-        key: ConfigKeyPattern {
-            when_composing: None,
-            virtual_key: VK_OEM_COMMA,
-            scan_code: None,
-            extended: None,
-            unicode: None,
-            modifiers: ConfigKeyModifiers(1),
-            input_mode: Some(ConfigInputMode::Chinese),
-        },
-        trigger: ConfigKeyMappingTrigger::Down,
-        output: ConfigKeyOutput::CommitTextAfterComposition {
+    let mapping = symbol_mapping(
+        ConfigKeyModifiers(1),
+        ConfigKeyOutput::CommitTextAfterComposition {
             text: "《".to_owned(),
         },
-    };
+    );
     let mut session = routed_session(vec![mapping]);
     for character in ['s', 'h', 'i'] {
         session
@@ -521,21 +505,12 @@ fn shifted_symbol_mapping_commits_and_does_not_toggle_mode() {
 fn standalone_symbol_does_not_enter_frequency_learning() {
     let db_path = learning_database_path("symbol");
     let learning = Arc::new(LearningStore::open(&db_path).expect("learning store should open"));
-    let mapping = ConfigKeyMapping {
-        key: ConfigKeyPattern {
-            when_composing: None,
-            virtual_key: VK_OEM_COMMA,
-            scan_code: None,
-            extended: None,
-            unicode: None,
-            modifiers: ConfigKeyModifiers(0),
-            input_mode: Some(ConfigInputMode::Chinese),
-        },
-        trigger: ConfigKeyMappingTrigger::Down,
-        output: ConfigKeyOutput::CommitTextAfterComposition {
+    let mapping = symbol_mapping(
+        ConfigKeyModifiers(0),
+        ConfigKeyOutput::CommitTextAfterComposition {
             text: "，".to_owned(),
         },
-    };
+    );
     let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::from_syllables(
         "是",
         ["shi"],
@@ -577,13 +552,7 @@ fn standalone_symbol_does_not_enter_frequency_learning() {
     drop(session);
     drop(engine);
     drop(learning);
-    for file in [
-        db_path.clone(),
-        db_path.with_extension("db-wal"),
-        db_path.with_extension("db-shm"),
-    ] {
-        let _ = std::fs::remove_file(file);
-    }
+    remove_learning_db(&db_path);
 }
 
 #[test]
@@ -615,13 +584,7 @@ fn mapped_punctuation_obeys_commit_limit_and_only_learns_dictionary_text() {
         .find(|candidate| candidate.text == word)
         .expect("the complete word should be selectable")
         .id;
-    let context = KeyRoutingContext {
-        viewport: Some(KeyCandidateViewport {
-            visible_ids: vec![selected_id],
-            selected_id: Some(selected_id),
-        }),
-        ..routing_context()
-    };
+    let context = viewport_context(vec![selected_id], Some(selected_id));
     let result = session.route_key_event(
         key_event(KeyEventPhase::Down, VK_OEM_COMMA, Some(','), 0),
         &context,
@@ -665,13 +628,7 @@ fn deferred_mapped_commit(
         .iter()
         .find(|candidate| candidate.text == prefix && candidate.consumed_code_len == 2)
         .expect("the first word should be selectable");
-    let context = KeyRoutingContext {
-        viewport: Some(KeyCandidateViewport {
-            visible_ids: vec![partial.id],
-            selected_id: Some(partial.id),
-        }),
-        ..routing_context()
-    };
+    let context = viewport_context(vec![partial.id], Some(partial.id));
     let decision = session
         .route_key_event(
             key_event(KeyEventPhase::Down, VK_OEM_COMMA, Some(','), 0),
@@ -766,21 +723,12 @@ fn stale_candidate_query_does_not_consume_pending_mapped_text() {
 
 #[test]
 fn punctuation_commits_the_remaining_composition_after_partial_selection() {
-    let mapping = ConfigKeyMapping {
-        key: ConfigKeyPattern {
-            when_composing: None,
-            virtual_key: VK_OEM_COMMA,
-            scan_code: None,
-            extended: None,
-            unicode: None,
-            modifiers: ConfigKeyModifiers(0),
-            input_mode: Some(ConfigInputMode::Chinese),
-        },
-        trigger: ConfigKeyMappingTrigger::Down,
-        output: ConfigKeyOutput::CommitTextAfterComposition {
+    let mapping = symbol_mapping(
+        ConfigKeyModifiers(0),
+        ConfigKeyOutput::CommitTextAfterComposition {
             text: "，".to_owned(),
         },
-    };
+    );
     let engine = Engine::with_dictionary(MemoryDictionary::new([
         DictionaryEntry::from_syllables("你", ["ni"], 100),
         DictionaryEntry::from_syllables("好吗", ["hao", "ma"], 90),
@@ -797,14 +745,7 @@ fn punctuation_commits_the_remaining_composition_after_partial_selection() {
         .iter()
         .find(|candidate| candidate.text == "你" && candidate.consumed_code_len == 2)
         .expect("the first word should be selectable");
-    let context = KeyRoutingContext {
-        input_mode: ConfigInputMode::Chinese,
-        viewport: Some(KeyCandidateViewport {
-            visible_ids: vec![partial.id],
-            selected_id: Some(partial.id),
-        }),
-        navigation_pending: false,
-    };
+    let context = viewport_context(vec![partial.id], Some(partial.id));
 
     let decision = session
         .route_key_event(
@@ -916,21 +857,14 @@ fn inactive_candidate_digits_preserve_composition_and_pair_key_up() {
 
 #[test]
 fn candidate_digits_route_normally_outside_composition_and_for_shortcuts() {
-    for (vk, digit) in [
-        (VK_1, '1'),
-        (VK_2, '2'),
-        (VK_3, '3'),
-        (VK_4, '4'),
-        (VK_5, '5'),
-        (VK_6, '6'),
-        (VK_7, '7'),
-        (VK_8, '8'),
-        (VK_9, '9'),
+    let digits = (b'1'..=b'9').map(|digit| (VK_0 + u16::from(digit - b'0'), char::from(digit)));
+    let extra_digits = [
         (VK_0, '0'),
         (VK_NUMPAD8, '8'),
         (VK_NUMPAD9, '9'),
         (VK_NUMPAD0, '0'),
-    ] {
+    ];
+    for (vk, digit) in digits.chain(extra_digits) {
         let mut session = routed_session(test_default_key_mappings());
         let context = routing_context();
         let decision = session
@@ -997,13 +931,7 @@ fn selection_digits_use_the_current_nine_candidate_page() {
             .collect::<Vec<_>>();
         assert_eq!(page.len(), 9);
         let expected = page[usize::from(ordinal - 1)].text.clone();
-        let context = KeyRoutingContext {
-            viewport: Some(KeyCandidateViewport {
-                visible_ids: page.iter().map(|candidate| candidate.id).collect(),
-                selected_id: None,
-            }),
-            ..routing_context()
-        };
+        let context = viewport_context(page.iter().map(|candidate| candidate.id).collect(), None);
         let decision = session
             .route_key_event(
                 key_event(
@@ -1097,6 +1025,12 @@ fn key_mapping(
         trigger,
         output,
     }
+}
+
+fn symbol_mapping(modifiers: ConfigKeyModifiers, output: ConfigKeyOutput) -> ConfigKeyMapping {
+    let mut mapping = key_mapping(VK_OEM_COMMA, ConfigKeyMappingTrigger::Down, output);
+    mapping.key.modifiers = modifiers;
+    mapping
 }
 
 fn test_default_key_mappings() -> Vec<ConfigKeyMapping> {
@@ -1457,13 +1391,7 @@ fn generated_candidate_is_skipped_by_default_but_commits_when_selected() {
         .find(|candidate| candidate.source == CandidateSource::Generated)
         .unwrap()
         .id;
-    let context = KeyRoutingContext {
-        viewport: Some(KeyCandidateViewport {
-            visible_ids: vec![generated_id],
-            selected_id: Some(generated_id),
-        }),
-        ..routing_context()
-    };
+    let context = viewport_context(vec![generated_id], Some(generated_id));
     let selected = explicit_session
         .route_key_event(
             key_event(KeyEventPhase::Down, VK_SPACE, Some(' '), 0),
@@ -1497,13 +1425,7 @@ fn emoji_code_is_independent_of_chinese_dictionary_candidates() {
         .expect("the custom code should produce an emoji without a Chinese dictionary row");
     assert_eq!(generated_text, "😊");
 
-    let context = KeyRoutingContext {
-        viewport: Some(KeyCandidateViewport {
-            visible_ids: vec![generated_id],
-            selected_id: Some(generated_id),
-        }),
-        ..routing_context()
-    };
+    let context = viewport_context(vec![generated_id], Some(generated_id));
     let selected = session
         .route_key_event(
             key_event(KeyEventPhase::Down, VK_SPACE, Some(' '), 0),
@@ -1597,6 +1519,16 @@ fn routing_context() -> KeyRoutingContext {
         input_mode: ConfigInputMode::Chinese,
         viewport: None,
         navigation_pending: false,
+    }
+}
+
+fn viewport_context(visible_ids: Vec<u32>, selected_id: Option<u32>) -> KeyRoutingContext {
+    KeyRoutingContext {
+        viewport: Some(KeyCandidateViewport {
+            visible_ids,
+            selected_id,
+        }),
+        ..routing_context()
     }
 }
 

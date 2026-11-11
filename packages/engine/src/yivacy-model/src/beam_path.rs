@@ -221,7 +221,8 @@ impl SharedPathNode {
         })
     }
 
-    pub(super) fn learning_token_texts(&self) -> Vec<String> {
+    /// Nodes that carry a learning token, ordered from the root to this node.
+    fn token_nodes(&self) -> impl DoubleEndedIterator<Item = &Self> {
         let mut nodes = Vec::with_capacity(self.token_count);
         let mut current = Some(self);
         while let Some(node) = current {
@@ -230,25 +231,17 @@ impl SharedPathNode {
             }
             current = node.parent.as_deref();
         }
-        nodes
-            .into_iter()
-            .rev()
+        nodes.into_iter().rev()
+    }
+
+    pub(super) fn learning_token_texts(&self) -> Vec<String> {
+        self.token_nodes()
             .map(|node| node.word.to_string())
             .collect()
     }
 
     pub(super) fn learning_tokens(&self) -> Vec<LearningToken> {
-        let mut nodes = Vec::with_capacity(self.token_count);
-        let mut current = Some(self);
-        while let Some(node) = current {
-            if node.token.is_some() {
-                nodes.push(node);
-            }
-            current = node.parent.as_deref();
-        }
-        nodes
-            .into_iter()
-            .rev()
+        self.token_nodes()
             .filter_map(|node| {
                 node.token.as_ref().map(|token| LearningToken {
                     code: token.code.to_string(),

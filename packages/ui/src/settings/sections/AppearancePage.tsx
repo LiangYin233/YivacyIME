@@ -4,6 +4,7 @@ import type { CandidateUiConfig } from "../../types";
 import { candidateAppearanceStyle, DEFAULT_CANDIDATE_UI } from "../../candidate/appearance";
 import { CANDIDATE_THEMES } from "../../themes";
 import { useSettings } from "../store";
+import { usePendingAction } from "../usePendingAction";
 import { useSettingsDraft } from "../useSettingsDraft";
 
 const durations = [
@@ -15,16 +16,11 @@ const durations = [
 export function AppearancePage() {
   const { settings, update } = useSettings();
   const { draft, setDraft, changed } = useSettingsDraft<CandidateUiConfig>(settings.candidate_ui);
-  const [saving, setSaving] = useState(false);
+  const [saving, runPending] = usePendingAction();
   const [previewKey, setPreviewKey] = useState(0);
-  const save = async () => {
-    setSaving(true);
-    try {
-      await update({ type: "candidate_ui", config: draft }, (state) => {
-        state.candidate_ui = draft;
-      }, "候选框外观已保存并生效");
-    } finally { setSaving(false); }
-  };
+  const save = () => runPending(() => update({ type: "candidate_ui", config: draft }, (state) => {
+    state.candidate_ui = draft;
+  }, "候选框外观已保存并生效"));
   return <div className="page-stack">
     <section className="panel">
       <div className="panel-heading"><div><h2>候选显示与外观</h2></div>

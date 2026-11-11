@@ -35,6 +35,7 @@ import {
   MIN_SURFACE_WIDTH,
   pageRange,
   sameCandidateAnchor,
+  sameCandidateViewport,
   updateCandidateWindowLimits,
   type CandidateNavigationState,
   type CandidatePageLayout,
@@ -196,7 +197,8 @@ export function CandidateApp() {
   );
   const surface = useCandidateSurface(snapshot, presentation, windowLimits, appearance);
   const { activePresentation, surfaceShown, entering, exiting, stageRef } = surface;
-  const displayedSelectable = surfaceShown && !exiting && activePresentation === presentation && snapshot.selectable;
+  const presented = surfaceShown && !exiting && activePresentation === presentation;
+  const displayedSelectable = presented && snapshot.selectable;
   const showActivePresentation = activePresentation !== null && (snapshot.visible || exiting);
 
   const [updates] = useState(() => new CandidateUpdates(INITIAL_SNAPSHOT));
@@ -375,7 +377,7 @@ export function CandidateApp() {
 
   // Report the viewport so the bridge can resolve numbered and Enter commits.
   useEffect(() => {
-    if (!hasTauri || !snapshot.selectable || !surfaceShown || !presentation || activePresentation !== presentation || pageCount === 0) return;
+    if (!hasTauri || !snapshot.selectable || !presentation || !presented || pageCount === 0) return;
     const visibleIds = snapshot.candidates
       .slice(pageStart, pageEnd)
       .map((item) => item.id);
@@ -387,14 +389,7 @@ export function CandidateApp() {
       selected_id: selectedId,
     };
     const previous = lastViewport.current;
-    if (previous
-        && previous.navigation_id === viewport.navigation_id
-        && previous.page_index === viewport.page_index
-        && previous.selected_id === viewport.selected_id
-        && previous.page_starts.length === viewport.page_starts.length
-        && previous.page_starts.every((start, index) => start === viewport.page_starts[index])
-        && previous.visible_ids.length === viewport.visible_ids.length
-        && previous.visible_ids.every((id, index) => id === viewport.visible_ids[index])) return;
+    if (previous && sameCandidateViewport(previous, viewport)) return;
     lastViewport.current = viewport;
     sendViewport(viewport);
     // `visibleIds` is derived from the listed values, so it is not listed.
@@ -469,9 +464,7 @@ export function CandidateApp() {
             presentation={activePresentation}
             selectable={displayedSelectable}
             onPageChange={changePage}
-            animateHighlight={surfaceShown
-              && !exiting
-              && activePresentation === presentation
+            animateHighlight={presented
               && animatedHighlightNavigationId === activePresentation.navigation.navigationId}
           />
         </div>

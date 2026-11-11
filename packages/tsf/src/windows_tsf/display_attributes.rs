@@ -119,7 +119,6 @@ impl IEnumTfDisplayAttributeInfo_Impl for CompositionAttributeEnumerator_Impl {
     }
 }
 
-/// Keeps the COM DLL loaded while an implementation object is alive.
 impl ITfDisplayAttributeProvider_Impl for TextService_Impl {
     fn EnumDisplayAttributeInfo(&self) -> windows::core::Result<IEnumTfDisplayAttributeInfo> {
         Ok(CompositionAttributeEnumerator {

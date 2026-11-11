@@ -167,27 +167,21 @@ impl OctagramScoreKey {
     }
 }
 
+/// Stable identity key for caches that depend only on Octagram's bounded
+/// scoring context suffix.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-struct PreparedContextKey {
+pub(crate) struct OctagramScoringContextKey {
     model_identity: usize,
     context_suffix: CompactUnicodeKey,
 }
 
-impl PreparedContextKey {
+impl OctagramScoringContextKey {
     fn new(model: &OctagramModel, context_suffix: CompactUnicodeKey) -> Self {
         Self {
             model_identity: std::ptr::from_ref(model) as usize,
             context_suffix,
         }
     }
-}
-
-/// Stable identity key for beam-local caches that depend only on Octagram's
-/// bounded scoring context suffix.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct OctagramScoringContextKey {
-    model_identity: usize,
-    context_suffix: CompactUnicodeKey,
 }
 
 #[derive(Clone, Copy)]
@@ -235,7 +229,7 @@ pub(crate) struct PreparedOctagramWord {
 #[derive(Default)]
 pub(crate) struct OctagramScoreCache {
     scores: HashMap<OctagramScoreKey, f64>,
-    contexts: HashMap<PreparedContextKey, PreparedOctagramContext>,
+    contexts: HashMap<OctagramScoringContextKey, PreparedOctagramContext>,
 }
 
 impl OctagramScoreCache {
@@ -259,7 +253,7 @@ impl OctagramScoreCache {
         last_word: &str,
     ) -> PreparedOctagramContext {
         let context_suffix = CompactUnicodeKey::suffix_parts(previous_word, last_word);
-        let context_key = PreparedContextKey::new(model, context_suffix);
+        let context_key = OctagramScoringContextKey::new(model, context_suffix);
         if let Some(context) = self.contexts.get(&context_key) {
             return *context;
         }
@@ -305,32 +299,8 @@ impl OctagramScoreCache {
         word: &PreparedOctagramWord,
         is_rear: bool,
     ) -> f64 {
-        let context_suffix = CompactUnicodeKey::suffix_parts(previous_word, last_word);
-        let context_key = PreparedContextKey::new(model, context_suffix);
-        let score_key = (self.scores.len() < model.parameters.cache.max_correction_scores)
-            .then(|| OctagramScoreKey::new(model, context_suffix, word, is_rear));
-        if let Some(key) = score_key {
-            if let Some(score) = self.scores.get(&key) {
-                return *score;
-            }
-        }
-
-        let score = if let Some(context) = self.contexts.get(&context_key) {
-            model.score_prepared_word(context, word, is_rear)
-        } else {
-            let context_capacity_reached =
-                self.contexts.len() >= model.parameters.cache.max_correction_scores;
-            let context = model.prepare_context_suffix(context_suffix);
-            let score = model.score_prepared_word(&context, word, is_rear);
-            if !context_capacity_reached {
-                self.contexts.insert(context_key, context);
-            }
-            score
-        };
-        if let Some(key) = score_key {
-            self.scores.insert(key, score);
-        }
-        score
+        let context = self.prepare_parts_cached(model, previous_word, last_word);
+        self.score_prepared_cached(model, &context, word, is_rear)
     }
 }
 

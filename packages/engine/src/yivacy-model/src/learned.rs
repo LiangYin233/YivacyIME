@@ -14,28 +14,24 @@ use yivacy_types::SegmentKind;
 #[cfg(test)]
 pub(super) const LEARNED_MATCHES_PER_START: usize = 1;
 
+/// True for an exact single-syllable edge without correction edits.
+fn is_single_syllable_exact(edge: &SegmentEdge) -> bool {
+    edge.kind == SegmentKind::Exact
+        && edge.correction_edits == 0
+        && edge
+            .reading
+            .as_ref()
+            .is_some_and(|reading| reading.len() == 1)
+}
+
 pub(super) fn suppress_redundant_beam_abbreviations(edges_by_start: &mut [Vec<BeamEdge<'_>>]) {
     for edges in edges_by_start {
-        let has_full_spelling = edges.iter().any(|edge| {
-            edge.edge.kind == SegmentKind::Exact
-                && edge.edge.correction_edits == 0
-                && edge.edge.penalty_q16 == 0
-                && edge
-                    .edge
-                    .reading
-                    .as_ref()
-                    .is_some_and(|reading| reading.len() == 1)
-        });
+        let has_full_spelling = edges
+            .iter()
+            .any(|edge| is_single_syllable_exact(&edge.edge) && edge.edge.penalty_q16 == 0);
         if has_full_spelling {
             edges.retain(|edge| {
-                !(edge.edge.kind == SegmentKind::Exact
-                    && edge.edge.correction_edits == 0
-                    && edge.edge.penalty_q16 > 0
-                    && edge
-                        .edge
-                        .reading
-                        .as_ref()
-                        .is_some_and(|reading| reading.len() == 1))
+                !(is_single_syllable_exact(&edge.edge) && edge.edge.penalty_q16 > 0)
             });
         }
     }
@@ -111,13 +107,15 @@ impl BeamEdge<'_> {
 
 pub(super) type PreparedBeamBucket<'a> = Arc<[PreparedBeamEntry<'a>]>;
 
+type MatchedLearnedWord<'a> = (
+    &'a yivacy_types::LearnedWord,
+    Vec<String>,
+    Vec<yivacy_pinyin::PinyinGraphMatch>,
+);
+
 fn retain_learned_match<'a>(
     parameters: &yivacy_rules::EngineParameters,
-    matched_learned_words: &mut Vec<(
-        &'a yivacy_types::LearnedWord,
-        Vec<String>,
-        Vec<yivacy_pinyin::PinyinGraphMatch>,
-    )>,
+    matched_learned_words: &mut Vec<MatchedLearnedWord<'a>>,
     learned: &'a yivacy_types::LearnedWord,
     reading: Vec<String>,
     matches: &[yivacy_pinyin::PinyinGraphMatch],
@@ -181,6 +179,29 @@ pub(super) fn add_learned_edges(
     if graph.input_len() == 0 || learned_index.is_empty() {
         return Some(());
     }
+    let matched_learned_words = collect_matched_learned_words(
+        dictionary,
+        graph,
+        correction_graph,
+        learned_index,
+        cancellation,
+    )?;
+    emit_learned_edges(
+        dictionary,
+        matched_learned_words,
+        edges_by_start,
+        cancellation,
+    )
+}
+
+/// Collects the learned words whose readings match this input, in preference order.
+fn collect_matched_learned_words<'a>(
+    dictionary: &MemoryDictionary,
+    graph: &PinyinGraph,
+    correction_graph: Option<&PinyinGraph>,
+    learned_index: &'a yivacy_types::LearnedWordIndex,
+    cancellation: Option<&AtomicBool>,
+) -> Option<Vec<MatchedLearnedWord<'a>>> {
     let mut possible_first_syllables = BTreeSet::new();
     for matching_graph in std::iter::once(graph).chain(correction_graph) {
         for position in 0..matching_graph.input_len() {
@@ -194,12 +215,9 @@ pub(super) fn add_learned_edges(
             );
         }
     }
-    let mut matched_learned_words =
-        Vec::<(
-            &yivacy_types::LearnedWord,
-            Vec<String>,
-            Vec<yivacy_pinyin::PinyinGraphMatch>,
-        )>::with_capacity(dictionary.parameters().decoder.max_learned_words_per_search);
+    let mut matched_learned_words = Vec::<MatchedLearnedWord<'a>>::with_capacity(
+        dictionary.parameters().decoder.max_learned_words_per_search,
+    );
     for first_syllable in &possible_first_syllables {
         for group in learned_index.groups_for_first_syllable(first_syllable) {
             if is_cancelled(cancellation) {
@@ -224,6 +242,16 @@ pub(super) fn add_learned_edges(
             }
         }
     }
+    Some(matched_learned_words)
+}
+
+/// Emits one beam edge per matched position and merges duplicate learned rows.
+fn emit_learned_edges(
+    dictionary: &MemoryDictionary,
+    matched_learned_words: Vec<MatchedLearnedWord<'_>>,
+    edges_by_start: &mut [Vec<BeamEdge<'_>>],
+    cancellation: Option<&AtomicBool>,
+) -> Option<()> {
     for (learned, reading, matches) in matched_learned_words {
         for matched in matches {
             if is_cancelled(cancellation) {

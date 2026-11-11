@@ -1,7 +1,9 @@
 use super::{
-    canonicalize_code, for_each_abbreviation_prefix, has_multi_syllable_path, is_pinyin_syllable,
-    is_single_vowel_syllable, split_pinyin, split_pinyin_paths, PinyinGraph, ReadingSearchQueue,
+    canonicalize_code, has_multi_syllable_path, is_pinyin_syllable, is_single_vowel_syllable,
+    split_pinyin, split_pinyin_paths, EngineParameters, PinyinGraph, ReadingSearchQueue,
+    SpellingRules,
 };
+use std::sync::Arc;
 
 fn legacy_matches_reading(
     graph: &PinyinGraph,
@@ -221,9 +223,10 @@ fn matches_reading_reuses_start_state_without_changing_legacy_results() {
 
 #[test]
 fn pinyin_abbreviation_prefixes_include_single_and_retroflex_initials() {
+    let rules = SpellingRules::new(Arc::new(EngineParameters::default()));
     let prefixes = |syllable| {
         let mut lengths = Vec::new();
-        for_each_abbreviation_prefix(syllable, |length| lengths.push(length));
+        rules.for_each_abbreviation_prefix(syllable, |length| lengths.push(length));
         lengths
     };
     assert_eq!(prefixes("cheng"), vec![1, 2]);
@@ -252,8 +255,6 @@ fn pinyin_graph_preserves_full_and_split_syllable_paths() {
 
 #[test]
 fn incremental_pinyin_graph_matches_cold_builds_and_shares_closed_starts() {
-    use std::sync::Arc;
-
     let cases = [
         ("nihaonihaonihao", "nihaonihaonihaoni"),
         ("nihaonihaonihao", "nihaonihaoniha"),

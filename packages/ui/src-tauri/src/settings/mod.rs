@@ -264,9 +264,7 @@ impl SettingsStateStore {
         candidate_ui: CandidateUiConfig,
     ) -> Result<SettingsState, UiError> {
         let mut transaction = self.root.transaction();
-        transaction
-            .ensure_layout()
-            .map_err(|_| UiError::new("data_dir_unavailable"))?;
+        persistence::ensure_layout(&self.root)?;
         let config = transaction
             .read_runtime_config()
             .map_err(|_| UiError::new("runtime_config_read_failed"))?;

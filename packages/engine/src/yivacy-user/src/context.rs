@@ -27,14 +27,9 @@ impl ContextScoreSnapshot for UserContextSnapshot {
     }
 
     fn context_history_window(&self, history: &[String]) -> Option<usize> {
-        let Some(previous_word) = history.last() else {
-            return Some(0);
-        };
-        if previous_word.is_empty() || !self.outgoing.contains_key(previous_word) {
-            Some(0)
-        } else {
-            Some(1)
-        }
+        Some(history.last().is_some_and(|previous_word| {
+            !previous_word.is_empty() && self.outgoing.contains_key(previous_word)
+        }) as usize)
     }
 
     fn score_q16(&self, previous_word: &str, next_word: &str) -> i32 {
@@ -47,17 +42,17 @@ impl ContextScoreSnapshot for UserContextSnapshot {
         let vocabulary = self.unigram.len().max(1) as f64;
         let transition = outgoing.transitions.get(next_word).copied();
         let unigram = self.unigram.get(next_word).copied();
-        match (transition, unigram) {
-            (None, None) => outgoing.missing_transition_and_unigram_score_q16,
-            (transition, unigram) => context_score_q16_from_counts(
-                &self.parameters,
-                transition.unwrap_or(0.0),
-                outgoing.count,
-                unigram.unwrap_or(0.0),
-                vocabulary,
-                self.total_unigrams,
-            ),
+        if transition.is_none() && unigram.is_none() {
+            return outgoing.missing_transition_and_unigram_score_q16;
         }
+        context_score_q16_from_counts(
+            &self.parameters,
+            transition.unwrap_or(0.0),
+            outgoing.count,
+            unigram.unwrap_or(0.0),
+            vocabulary,
+            self.total_unigrams,
+        )
     }
 
     fn word_preference_q16(&self, word: &str) -> i32 {

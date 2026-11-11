@@ -145,19 +145,11 @@ pub(super) fn writer_loop(
                 publish_context_snapshot(&overlay, &context_snapshot);
             }
             WriterMessage::Flush(ack) => {
-                let result = if pending.is_empty() {
-                    Ok(())
-                } else {
-                    Err(YivacyError::new(ErrorCode::Io))
-                };
-                let _ = ack.send(result);
+                let _ = ack.send(require_idle(pending.is_empty()));
             }
             WriterMessage::Export(ack) => {
-                let result = if pending.is_empty() {
-                    export_overlay(&overlay)
-                } else {
-                    Err(YivacyError::new(ErrorCode::Io))
-                };
+                let result =
+                    require_idle(pending.is_empty()).and_then(|()| export_overlay(&overlay));
                 let _ = ack.send(result);
             }
             #[cfg(test)]
@@ -170,11 +162,8 @@ pub(super) fn writer_loop(
                 page_size,
                 ack,
             } => {
-                let result = if pending.is_empty() {
-                    read_dictionary_page(&connection, layer, offset, page_size)
-                } else {
-                    Err(YivacyError::new(ErrorCode::Io))
-                };
+                let result = require_idle(pending.is_empty())
+                    .and_then(|()| read_dictionary_page(&connection, layer, offset, page_size));
                 let _ = ack.send(result);
             }
             WriterMessage::Delete {
@@ -183,11 +172,8 @@ pub(super) fn writer_loop(
                 text,
                 ack,
             } => {
-                let result = if pending.is_empty() {
-                    delete_dictionary_entry(&mut connection, layer, &code, &text)
-                } else {
-                    Err(YivacyError::new(ErrorCode::Io))
-                };
+                let result = require_idle(pending.is_empty())
+                    .and_then(|()| delete_dictionary_entry(&mut connection, layer, &code, &text));
                 if result.is_ok() {
                     overlay.remove_entry(layer, &code, &text);
                     publish_context_snapshot(&overlay, &context_snapshot);
@@ -195,11 +181,8 @@ pub(super) fn writer_loop(
                 let _ = ack.send(result);
             }
             WriterMessage::Clear { scope, ack } => {
-                let result = if pending.is_empty() {
-                    clear_user_rows(&mut connection, scope)
-                } else {
-                    Err(YivacyError::new(ErrorCode::Io))
-                };
+                let result = require_idle(pending.is_empty())
+                    .and_then(|()| clear_user_rows(&mut connection, scope));
                 if result.is_ok() {
                     match scope {
                         UserDictionaryClearScope::Frequency => overlay.clear_frequency(),
@@ -211,11 +194,8 @@ pub(super) fn writer_loop(
                 let _ = ack.send(result);
             }
             WriterMessage::Replace { export, ack } => {
-                let result = if pending.is_empty() {
-                    replace_data(&mut connection, &export)
-                } else {
-                    Err(YivacyError::new(ErrorCode::Io))
-                };
+                let result = require_idle(pending.is_empty())
+                    .and_then(|()| replace_data(&mut connection, &export));
                 if result.is_ok() {
                     overlay = overlay_from_export(&export, Arc::clone(&parameters));
                     publish_context_snapshot(&overlay, &context_snapshot);
@@ -224,9 +204,7 @@ pub(super) fn writer_loop(
             }
             WriterMessage::Merge { export, ack } => {
                 let result = (|| {
-                    if !pending.is_empty() {
-                        return Err(YivacyError::new(ErrorCode::Io));
-                    }
+                    require_idle(pending.is_empty())?;
                     let local = overlay.clone();
                     let (merged, report) = super::merge::prepare_merge(&local, export)?;
                     // Allocate both publications before committing SQLite.
@@ -242,6 +220,14 @@ pub(super) fn writer_loop(
             }
             WriterMessage::Shutdown => break,
         }
+    }
+}
+
+fn require_idle(pending_is_empty: bool) -> Result<(), YivacyError> {
+    if pending_is_empty {
+        Ok(())
+    } else {
+        Err(YivacyError::new(ErrorCode::Io))
     }
 }
 

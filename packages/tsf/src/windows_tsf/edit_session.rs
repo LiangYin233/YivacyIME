@@ -249,6 +249,72 @@ impl ITfEditSession_Impl for EditSession_Impl {
     }
 }
 
+/// Everything one edit session needs beyond the context it runs against.
+struct EditSessionRequest {
+    update: SessionView,
+    composition: Rc<RefCell<CompositionSlot>>,
+    require_existing_composition: bool,
+    anchor: Rc<RefCell<RECT>>,
+    state: Weak<SharedState>,
+    context_key: usize,
+    pending: Option<Rc<PendingEditCompletion>>,
+}
+
+/// Builds and submits one edit session, settling the pending completion when
+/// the request fails. `log_stage` keeps the update path's diagnostic without
+/// adding one to cancellation.
+fn dispatch_edit_session(
+    context: &ITfContext,
+    thread_id: u32,
+    request: EditSessionRequest,
+    flags: windows::Win32::UI::TextServices::TF_CONTEXT_EDIT_CONTEXT_FLAGS,
+    log_stage: Option<&str>,
+) -> windows::core::Result<()> {
+    let EditSessionRequest {
+        update,
+        composition,
+        require_existing_composition,
+        anchor,
+        state,
+        context_key,
+        pending,
+    } = request;
+    let composition_generation = composition.borrow().generation;
+    let session: ITfEditSession = EditSession {
+        context: context.clone(),
+        update,
+        composition,
+        require_existing_composition,
+        anchor,
+        state,
+        context_key,
+        composition_generation,
+        pending: pending.clone(),
+        _lifetime: ObjectLifetime::new(),
+    }
+    .into();
+    let result = match unsafe { context.RequestEditSession(thread_id, &session, flags) } {
+        Ok(result) => result,
+        Err(error) => {
+            if let Some(pending) = &pending {
+                pending.finish();
+            }
+            return Err(error);
+        }
+    };
+    if result.is_err() {
+        let error = windows::core::Error::from_hresult(result);
+        if let Some(stage) = log_stage {
+            tsf_error(stage, &error);
+        }
+        if let Some(pending) = &pending {
+            pending.finish();
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
 pub(super) fn request_update(
     context: &ITfContext,
     thread_id: u32,
@@ -267,47 +333,27 @@ pub(super) fn request_update(
             .upgrade()
             .is_some_and(|state| state.has_pending_edits());
     let pending = asynchronous.then(|| PendingEditCompletion::begin(state.clone()));
-    let composition_generation = composition.borrow().generation;
-    let edit_session: ITfEditSession = EditSession {
-        context: context.clone(),
-        update: update.clone(),
-        composition,
-        require_existing_composition,
-        anchor: Rc::clone(&anchor),
-        state,
-        context_key,
-        composition_generation,
-        pending: pending.clone(),
-        _lifetime: ObjectLifetime::new(),
-    }
-    .into();
     let flags = if asynchronous {
         TF_ES_ASYNC | TF_ES_READWRITE
     } else {
         TF_ES_SYNC | TF_ES_READWRITE
     };
-    let request_result = unsafe { context.RequestEditSession(thread_id, &edit_session, flags) };
-    let session_result = match request_result {
-        Ok(result) => result,
-        Err(error) => {
-            if let Some(pending) = &pending {
-                pending.finish();
-            }
-            return Err(error);
-        }
-    };
-    if session_result.is_err() {
-        tsf_error(
-            "RequestEditSession edit session",
-            &windows::core::Error::from_hresult(session_result),
-        );
-        if let Some(pending) = &pending {
-            pending.finish();
-        }
-        session_result.ok()?;
-    }
-    let rect = *anchor.borrow();
-    Ok(rect)
+    dispatch_edit_session(
+        context,
+        thread_id,
+        EditSessionRequest {
+            update: update.clone(),
+            composition,
+            require_existing_composition,
+            anchor: Rc::clone(&anchor),
+            state,
+            context_key,
+            pending,
+        },
+        flags,
+        Some("RequestEditSession edit session"),
+    )?;
+    Ok(*anchor.borrow())
 }
 
 pub(super) fn context_key(context: &ITfContext) -> usize {
@@ -327,35 +373,27 @@ pub(super) fn request_cancellation(
         .upgrade()
         .is_some_and(|state| state.has_pending_edits());
     let pending = PendingEditCompletion::begin(state.clone());
-    let composition_generation = composition.borrow().generation;
-    let session: ITfEditSession = EditSession {
-        context: context.clone(),
-        update: ended_view(),
-        composition,
-        require_existing_composition: true,
-        anchor: Rc::new(RefCell::new(RECT::default())),
-        state,
-        context_key,
-        composition_generation,
-        pending: Some(Rc::clone(&pending)),
-        _lifetime: ObjectLifetime::new(),
-    }
-    .into();
     let flags = TF_ES_READWRITE
         | if has_pending_edits {
             TF_ES_ASYNC
         } else {
             windows::Win32::UI::TextServices::TF_ES_ASYNCDONTCARE
         };
-    let request = unsafe { context.RequestEditSession(thread_id, &session, flags) };
-    let result = match request {
-        Ok(result) => result.ok(),
-        Err(error) => Err(error),
-    };
-    if result.is_err() {
-        pending.finish();
-    }
-    result
+    dispatch_edit_session(
+        context,
+        thread_id,
+        EditSessionRequest {
+            update: ended_view(),
+            composition,
+            require_existing_composition: true,
+            anchor: Rc::new(RefCell::new(RECT::default())),
+            state,
+            context_key,
+            pending: Some(pending),
+        },
+        flags,
+        None,
+    )
 }
 
 fn apply_display_attribute(
@@ -363,22 +401,9 @@ fn apply_display_attribute(
     ec: u32,
     range: &ITfRange,
 ) -> windows::core::Result<()> {
-    use std::mem::ManuallyDrop;
-    use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_I4};
-
     let atom = register_composition_attribute()?;
     let property: ITfProperty = unsafe { context.GetProperty(&GUID_PROP_ATTRIBUTE)? };
-    let value = VARIANT {
-        Anonymous: VARIANT_0 {
-            Anonymous: ManuallyDrop::new(VARIANT_0_0 {
-                vt: VT_I4,
-                wReserved1: 0,
-                wReserved2: 0,
-                wReserved3: 0,
-                Anonymous: VARIANT_0_0_0 { lVal: atom as i32 },
-            }),
-        },
-    };
+    let value = variant_i4(atom as i32);
     unsafe { property.SetValue(ec, range, &value)? };
     Ok(())
 }

@@ -69,10 +69,24 @@ struct App {
 
 impl App {
     fn new(paths: InstallerPaths) -> Self {
-        let selection = Selection::default();
         Self {
             paths: Some(paths),
-            selection,
+            ..Self::base()
+        }
+    }
+
+    fn for_move_finish(context: MoveCompletion) -> Self {
+        Self {
+            screen: Screen::MoveFinishing,
+            move_context: Some(context),
+            ..Self::base()
+        }
+    }
+
+    fn base() -> Self {
+        Self {
+            paths: None,
+            selection: Selection::default(),
             focused_option: 0,
             screen: Screen::Selection,
             plan_scroll: 0,
@@ -81,22 +95,6 @@ impl App {
             result: None,
             result_scroll: 0,
             move_context: None,
-            exit: None,
-        }
-    }
-
-    fn for_move_finish(context: MoveCompletion) -> Self {
-        Self {
-            paths: None,
-            selection: Selection::default(),
-            focused_option: 0,
-            screen: Screen::MoveFinishing,
-            plan_scroll: 0,
-            receiver: None,
-            progress: VecDeque::new(),
-            result: None,
-            result_scroll: 0,
-            move_context: Some(context),
             exit: None,
         }
     }

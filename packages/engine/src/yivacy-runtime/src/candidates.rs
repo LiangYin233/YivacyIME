@@ -5,7 +5,9 @@ use yivacy_types::CandidateAttribute;
 use super::engine::{CandidateStageTimings, Engine};
 use super::extensions::{LearningPolicy, ModeMatch};
 use super::selection::{candidate_selection_signal, selected_token_context, CandidateReadingCache};
-use super::session::{is_cancelled, is_single_final_query, PartialSelection, Session};
+use super::session::{
+    derive_status, is_cancelled, is_single_final_query, PartialSelection, Session,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -174,13 +176,11 @@ impl Session {
             analysis_cache,
         } = result;
         let status = status.unwrap_or_else(|| {
-            if self.input.is_empty() && self.selected_text.is_empty() {
-                SnapshotStatus::Idle
-            } else if self.input.is_empty() || batch.candidates.is_empty() {
-                SnapshotStatus::Composing
-            } else {
-                SnapshotStatus::CandidateVisible
-            }
+            derive_status(
+                self.input.is_empty(),
+                self.selected_text.is_empty(),
+                batch.candidates.is_empty(),
+            )
         });
         #[cfg(feature = "benchmark-timings")]
         {
@@ -200,15 +200,15 @@ impl Session {
         self.candidate_learning = batch.learning;
         self.analysis_cache = analysis_cache;
         self.candidates_current = true;
-        self.snapshot = snapshot.clone();
-        HandleResult {
-            snapshot,
-            committed: None,
-        }
+        self.publish(snapshot)
     }
 }
 
 impl Engine {
+    pub(super) fn resolve_mode<'a>(&self, raw_input: &'a str) -> Option<ModeMatch<'a>> {
+        self.extension_resources.mode_registry.resolve(raw_input)
+    }
+
     pub(super) fn compute(
         &self,
         input: &CandidateInput,
@@ -322,13 +322,14 @@ impl Engine {
         if is_cancelled(cancellation) {
             return Ok(None);
         }
-        if let Some(mode) = self.extension_resources.mode_registry.resolve(code) {
+        if let Some(mode) = self.resolve_mode(code) {
             return Ok(self
                 .rank_extension_candidates(&mode, code, next_candidate_id, cancellation)?
                 .map(|ranked| (ranked, None)));
         }
         let canonical_code = canonicalize_code(code);
-        let correction_edits = if is_single_final_query(code, &canonical_code) {
+        let single_final_query = is_single_final_query(code, &canonical_code);
+        let correction_edits = if single_final_query {
             0
         } else {
             self.max_correction_edits
@@ -360,6 +361,8 @@ impl Engine {
         };
         let Some(ranked) = self.rank_candidates_inner(
             code,
+            &canonical_code,
+            single_final_query,
             next_candidate_id,
             prior_selections,
             &analysis,
@@ -372,9 +375,12 @@ impl Engine {
         Ok(Some((ranked, Some(analysis))))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn rank_candidates_inner(
         &self,
         code: &str,
+        canonical_code: &str,
+        single_final_query: bool,
         next_candidate_id: u32,
         prior_selections: &[PartialSelection],
         analysis: &yivacy_model::SegmentationAnalysis,
@@ -388,8 +394,7 @@ impl Engine {
         if is_cancelled(cancellation) {
             return Ok(None);
         }
-        let canonical_code = canonicalize_code(code);
-        let single_final_query = is_single_final_query(code, &canonical_code);
+        let parameters = self.dictionary.parameters();
         let Some(mut segments) = yivacy_rules::measure_stage!(&mut timings, segments_ns, {
             yivacy_model::best_segments_with_analysis_settings(
                 analysis,
@@ -413,22 +418,18 @@ impl Engine {
         let input_code_len = code.chars().count();
         let flattened_code_len = code.chars().filter(|character| *character != '\'').count();
         let beam_settings = yivacy_model::BeamSearchSettings::new(
-            self.dictionary.parameters().decoder.beam_width,
+            parameters.decoder.beam_width,
             if single_final_query || self.max_correction_edits == 0 {
-                self.dictionary.parameters().decoder.max_word_candidates
+                parameters.decoder.max_word_candidates
             } else {
-                self.dictionary.parameters().decoder.max_word_candidates
-                    + self
-                        .dictionary
-                        .parameters()
-                        .decoder
-                        .max_correction_candidates
+                parameters.decoder.max_word_candidates
+                    + parameters.decoder.max_correction_candidates
             },
         )
         .with_context_settings(
             self.user_context_weight_percent,
             self.boundary_penalty_units,
-            self.dictionary.parameters().decoder.paths_per_context,
+            parameters.decoder.paths_per_context,
         );
         let mut dictionary_context_ranks = DictionaryContextRanks::default();
         let mut rank_dictionary_candidate = |candidate: &mut Candidate| {
@@ -444,16 +445,16 @@ impl Engine {
                 cancellation,
             );
             if multi_syllable_query {
-                apply_multi_syllable_length_discount(candidate, self.dictionary.parameters());
+                apply_multi_syllable_length_discount(candidate, parameters);
             }
-            apply_incomplete_code_penalty(candidate, input_code_len, self.dictionary.parameters());
+            apply_incomplete_code_penalty(candidate, input_code_len, parameters);
         };
         let Some(mut exact_candidates) =
             yivacy_rules::measure_stage!(&mut timings, exact_candidates_ns, {
                 yivacy_model::exact_candidates_with_analysis(
                     &self.dictionary,
                     analysis,
-                    self.dictionary.parameters().decoder.max_word_candidates,
+                    parameters.decoder.max_word_candidates,
                     &mut rank_dictionary_candidate,
                     cancellation,
                 )
@@ -487,10 +488,7 @@ impl Engine {
         };
         if multi_syllable_query {
             for decoded in &mut decoded_sentences {
-                apply_multi_syllable_length_discount(
-                    &mut decoded.candidate,
-                    self.dictionary.parameters(),
-                );
+                apply_multi_syllable_length_discount(&mut decoded.candidate, parameters);
             }
         }
         let mut dictionary_match_kinds = BTreeMap::new();
@@ -580,7 +578,7 @@ impl Engine {
             yivacy_model::abbreviation_candidates(
                 &self.dictionary,
                 code,
-                self.dictionary.parameters().decoder.max_prefix_entries,
+                parameters.decoder.max_prefix_entries,
                 |candidate| {
                     #[cfg(feature = "benchmark-timings")]
                     {
@@ -620,7 +618,7 @@ impl Engine {
             yivacy_model::prefix_candidates(
                 &self.dictionary,
                 analysis.code(),
-                self.dictionary.parameters().decoder.max_prefix_entries,
+                parameters.decoder.max_prefix_entries,
                 |candidate| {
                     #[cfg(feature = "benchmark-timings")]
                     {
@@ -631,7 +629,7 @@ impl Engine {
                         candidate,
                         flattened_code_len,
                         complete_code_exists,
-                        self.dictionary.parameters(),
+                        parameters,
                     );
                     cap_supplemental(
                         candidate,
@@ -687,7 +685,7 @@ impl Engine {
                     yivacy_model::prefix_unit_candidates_with_ranking(
                         &self.dictionary,
                         analysis,
-                        self.dictionary.parameters().decoder.max_word_candidates,
+                        parameters.decoder.max_word_candidates,
                         &mut rank_dictionary_candidate,
                         cancellation,
                     )
@@ -699,7 +697,7 @@ impl Engine {
         }
         let Some(finalized) = self.finalize_candidates(
             code,
-            &canonical_code,
+            canonical_code,
             prior_selections,
             input_code_len,
             exact_candidates,
@@ -799,9 +797,10 @@ impl Engine {
                     };
                 }
                 if candidate.source == CandidateSource::Dictionary {
-                    self.extension_resources
+                    candidate.text = self
+                        .extension_resources
                         .text_converter
-                        .convert(&mut candidate.text, self.extension_config.opencc_profile);
+                        .convert(&candidate.text, self.extension_config.opencc_profile);
                 }
                 let consumed = usize::from(candidate.consumed_code_len);
                 let display_utf16 = selected_utf16 + candidate.text.encode_utf16().count();

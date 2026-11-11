@@ -457,32 +457,34 @@ impl BeamModelSettings {
             octagram_q16_per_score_point: OCTAGRAM_Q16_PER_SCORE_POINT,
         }
     }
+
+    pub(super) fn user_context_weight_percent(&self) -> u8 {
+        self.search
+            .user_context_weight_percent
+            .min(self.parameters.ranking.max_user_context_weight_percent)
+    }
 }
 
-impl BeamScoringContext<'_> {
+impl<'model> BeamScoringContext<'model> {
+    /// Octagram model for paths that already carry context.
+    fn octagram_for(&self, path: &PartialPath) -> Option<&'model OctagramModel> {
+        self.octagram
+            .filter(|_| path.edge_count > 0 || !self.initial_context.is_empty())
+    }
+
     pub(super) fn prepared_octagram_context(
         &self,
         path: &PartialPath,
+        score_cache: Option<&mut BeamScoreCache>,
     ) -> Option<PreparedOctagramContext> {
-        self.octagram
-            .filter(|_| path.edge_count > 0 || !self.initial_context.is_empty())
-            .map(|model| model.prepare_context_parts(&path.previous_word, &path.last_word))
-    }
-
-    pub(super) fn prepare_octagram_context_cached(
-        &self,
-        path: &PartialPath,
-        score_cache: &mut BeamScoreCache,
-    ) -> Option<PreparedOctagramContext> {
-        self.octagram
-            .filter(|_| path.edge_count > 0 || !self.initial_context.is_empty())
-            .map(|model| {
-                score_cache.octagram_scores.prepare_parts_cached(
-                    model,
-                    &path.previous_word,
-                    &path.last_word,
-                )
-            })
+        self.octagram_for(path).map(|model| match score_cache {
+            Some(cache) => cache.octagram_scores.prepare_parts_cached(
+                model,
+                &path.previous_word,
+                &path.last_word,
+            ),
+            None => model.prepare_context_parts(&path.previous_word, &path.last_word),
+        })
     }
 
     pub(super) fn history_snapshot<'a>(
@@ -515,47 +517,40 @@ impl BeamScoringContext<'_> {
         prepared_entry: &PreparedEntryMetadata,
         prepared_user_score: Option<i32>,
     ) -> EntryScoreParts {
-        let octagram_score = self
-            .octagram
-            .filter(|_| path.edge_count > 0 || !self.initial_context.is_empty())
-            .map_or(0, |model| {
-                let prepared_word;
-                let word = match prepared_entry.octagram_word.as_ref() {
-                    Some(word) => word,
-                    None => {
-                        prepared_word = model.prepare_word(entry.text());
-                        &prepared_word
-                    }
-                };
-                let raw_score = match (score_cache.as_deref_mut(), prepared_context) {
-                    (Some(cache), Some(context)) => cache
-                        .octagram_scores
-                        .score_prepared_cached(model, context, word, ends_input),
-                    (Some(cache), None) => cache.octagram_scores.score_parts(
-                        model,
-                        &path.previous_word,
-                        &path.last_word,
-                        word,
-                        ends_input,
-                    ),
-                    (None, Some(context)) => model.score_prepared_word(context, word, ends_input),
-                    (None, None) => {
-                        let context =
-                            model.prepare_context_parts(&path.previous_word, &path.last_word);
-                        model.score_prepared_word(&context, word, ends_input)
-                    }
-                };
-                octagram_score_q16_with_scale(raw_score, settings.octagram_q16_per_score_point)
-            });
+        let octagram_score = self.octagram_for(path).map_or(0, |model| {
+            let prepared_word;
+            let word = match prepared_entry.octagram_word.as_ref() {
+                Some(word) => word,
+                None => {
+                    prepared_word = model.prepare_word(entry.text());
+                    &prepared_word
+                }
+            };
+            let raw_score = match (score_cache.as_deref_mut(), prepared_context) {
+                (Some(cache), Some(context)) => cache
+                    .octagram_scores
+                    .score_prepared_cached(model, context, word, ends_input),
+                (Some(cache), None) => cache.octagram_scores.score_parts(
+                    model,
+                    &path.previous_word,
+                    &path.last_word,
+                    word,
+                    ends_input,
+                ),
+                (None, Some(context)) => model.score_prepared_word(context, word, ends_input),
+                (None, None) => {
+                    let context = model.prepare_context_parts(&path.previous_word, &path.last_word);
+                    model.score_prepared_word(&context, word, ends_input)
+                }
+            };
+            octagram_score_q16_with_scale(raw_score, settings.octagram_q16_per_score_point)
+        });
         let user_score_q16 = prepared_user_score.unwrap_or_else(|| {
             self.user_context.map_or(0, |model| {
                 let history = self
                     .history_snapshot(path)
                     .expect("user context creates a history snapshot");
-                let weight_percent = settings
-                    .search
-                    .user_context_weight_percent
-                    .min(settings.parameters.ranking.max_user_context_weight_percent);
+                let weight_percent = settings.user_context_weight_percent();
                 if let Some(cache) = score_cache {
                     cache.user_score_q16_prepared(
                         model,

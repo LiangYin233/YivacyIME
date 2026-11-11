@@ -22,6 +22,12 @@ impl SharedState {
         let key = edit_session::context_key(&context);
         Ok(self.apply_engine_key(&context, key, event).into())
     }
+
+    /// Re-reads the context stack after the host pushes or pops a context.
+    fn on_context_stack_changed(&self) {
+        self.reconcile();
+        self.allow_input_context(self.focused_context().as_ref());
+    }
 }
 
 impl ITfTextInputProcessor_Impl for TextService_Impl {
@@ -278,14 +284,12 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
     }
 
     fn OnPushContext(&self, _context: Ref<ITfContext>) -> windows::core::Result<()> {
-        self.reconcile();
-        self.allow_input_context(self.focused_context().as_ref());
+        self.on_context_stack_changed();
         Ok(())
     }
 
     fn OnPopContext(&self, _context: Ref<ITfContext>) -> windows::core::Result<()> {
-        self.reconcile();
-        self.allow_input_context(self.focused_context().as_ref());
+        self.on_context_stack_changed();
         Ok(())
     }
 }

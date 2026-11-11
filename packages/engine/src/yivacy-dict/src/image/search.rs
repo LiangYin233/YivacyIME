@@ -254,26 +254,22 @@ impl MemoryDictionary {
             return None;
         }
 
-        let previous_is_compatible = previous.is_some_and(|cache| {
+        let previous = previous.filter(|cache| {
             cache.dictionary_identity == self.owner_id
                 && cache.graph_correction_edits == graph.max_correction_edits()
                 && cache.max_edits == max_edits
                 && cache.max_states_per_start == max_states_per_start
                 && cache.result_limit >= limit
         });
-        let common_prefix = previous
-            .filter(|_| previous_is_compatible)
-            .map_or(0, |cache| {
-                cache
-                    .input
-                    .chars()
-                    .zip(graph.input().chars())
-                    .take_while(|(left, right)| left == right)
-                    .count()
-            });
-        let same_input = previous
-            .filter(|_| previous_is_compatible)
-            .is_some_and(|cache| cache.input == graph.input());
+        let common_prefix = previous.map_or(0, |cache| {
+            cache
+                .input
+                .chars()
+                .zip(graph.input().chars())
+                .take_while(|(left, right)| left == right)
+                .count()
+        });
+        let same_input = previous.is_some_and(|cache| cache.input == graph.input());
         let reusable_position = if same_input {
             usize::MAX
         } else {
@@ -287,7 +283,6 @@ impl MemoryDictionary {
                 return None;
             }
             let reusable = previous
-                .filter(|_| previous_is_compatible)
                 .and_then(|cache| cache.starts.get(start))
                 .filter(|cached| {
                     same_input

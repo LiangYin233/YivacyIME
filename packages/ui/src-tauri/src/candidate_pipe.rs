@@ -329,6 +329,22 @@ pub fn start_listener(
 }
 
 #[cfg(windows)]
+fn forget_peer(
+    peers: &Mutex<HashMap<String, (u64, PipeStream)>>,
+    client_id: &str,
+    connection: u64,
+) {
+    if let Ok(mut peers) = peers.lock() {
+        if peers
+            .get(client_id)
+            .is_some_and(|(current, _)| *current == connection)
+        {
+            peers.remove(client_id);
+        }
+    }
+}
+
+#[cfg(windows)]
 fn serve_peer(
     connection: u64,
     mut stream: PipeStream,
@@ -386,14 +402,7 @@ fn serve_peer(
             if let Some((_, old_stream)) = replaced {
                 old_stream.shutdown();
             }
-            if let Ok(mut peers) = peers.lock() {
-                if peers
-                    .get(&client_id)
-                    .is_some_and(|(current, _)| *current == connection)
-                {
-                    peers.remove(&client_id);
-                }
-            }
+            forget_peer(&peers, &client_id, connection);
             return;
         }
     };
@@ -426,14 +435,7 @@ fn serve_peer(
         sender.take();
     }
     let _ = writer.join();
-    if let Ok(mut peers) = peers.lock() {
-        if peers
-            .get(&client_id)
-            .is_some_and(|(current, _)| *current == connection)
-        {
-            peers.remove(&client_id);
-        }
-    }
+    forget_peer(&peers, &client_id, connection);
     callback(CandidatePipeEvent::Disconnected {
         connection,
         client_id,

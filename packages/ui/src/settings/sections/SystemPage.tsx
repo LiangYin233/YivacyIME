@@ -2,14 +2,14 @@ import FolderOpenOutlinedIcon from "@mui/icons-material/FolderOpenOutlined";
 import HistoryOutlinedIcon from "@mui/icons-material/HistoryOutlined";
 import MemoryOutlinedIcon from "@mui/icons-material/MemoryOutlined";
 import MenuBookOutlinedIcon from "@mui/icons-material/MenuBookOutlined";
-import { useState } from "react";
 import { hasTauri, invokeSettings } from "../../ipc";
 import { useSettings } from "../store";
+import { usePendingAction } from "../usePendingAction";
 import { KeyMappingsView } from "../components/KeyMappingsView";
 
 export function SystemPage() {
   const { settings, engineStatus, update, showToast } = useSettings();
-  const [resettingKeyMappings, setResettingKeyMappings] = useState(false);
+  const [resettingKeyMappings, runPending] = usePendingAction();
   const openDataDirectory = async () => {
     if (!hasTauri) {
       showToast("请在桌面应用中打开数据目录", "error");
@@ -28,16 +28,11 @@ export function SystemPage() {
       showToast("请在桌面应用中恢复默认键位", "error");
       return;
     }
-    setResettingKeyMappings(true);
-    try {
-      await update(
-        { type: "reset_key_mappings" },
-        () => {},
-        "默认键位已恢复，重启引擎后生效",
-      );
-    } finally {
-      setResettingKeyMappings(false);
-    }
+    await runPending(() => update(
+      { type: "reset_key_mappings" },
+      () => {},
+      "默认键位已恢复，重启引擎后生效",
+    ));
   };
 
   return (

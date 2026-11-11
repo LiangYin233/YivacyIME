@@ -91,31 +91,34 @@ pub(crate) fn candidate_content_size(
     let window = app
         .get_webview_window("candidate")
         .ok_or_else(|| UiError::new("candidate_window_missing"))?;
-    let routing = state
-        .routing
-        .lock()
-        .map_err(|_| UiError::new("state_lock"))?;
-    if !candidate_content_size_is_current(
-        routing.snapshot(),
-        routing.layout_revision(),
-        routing.revision(),
-        revision,
-    ) {
-        return Ok(false);
-    }
-    let anchor = routing.snapshot().expect("current visible snapshot").anchor;
-    drop(routing);
+    let anchor = {
+        let routing = state
+            .routing
+            .lock()
+            .map_err(|_| UiError::new("state_lock"))?;
+        if !candidate_content_size_is_current(
+            routing.snapshot(),
+            routing.layout_revision(),
+            routing.revision(),
+            revision,
+        ) {
+            return Ok(false);
+        }
+        routing.snapshot().expect("current visible snapshot").anchor
+    };
     let display = candidate_display(&window, anchor)?;
     let size = candidate_physical_size(width, height, display);
     apply_candidate_window_geometry(&window, display, size)?;
     let limits = candidate_window_limits_for_display(display);
-    let mut last_limits = state
-        .display_limits
-        .lock()
-        .map_err(|_| UiError::new("state_lock"))?;
-    let changed = last_limits.is_some_and(|previous| previous != limits);
-    *last_limits = Some(limits);
-    drop(last_limits);
+    let changed = {
+        let mut last_limits = state
+            .display_limits
+            .lock()
+            .map_err(|_| UiError::new("state_lock"))?;
+        let changed = last_limits.is_some_and(|previous| previous != limits);
+        *last_limits = Some(limits);
+        changed
+    };
     if changed {
         let _ = window.emit("candidate-display-changed", ());
     }
@@ -479,21 +482,19 @@ fn render_candidate_snapshot(
     if !snapshot.visible || (snapshot.selectable && snapshot.candidates.is_empty()) {
         schedule_candidate_window_hide(app, state);
     }
-    if let Err(error) = &emit_result {
-        ui_debug(&format!(
+    match &emit_result {
+        Err(error) => ui_debug(&format!(
             "candidate snapshot event failed visible={} selectable={} candidates={}: {error}",
             snapshot.visible,
             snapshot.selectable,
             snapshot.candidates.len()
-        ));
-    }
-    if emit_result.is_ok() {
-        ui_debug(&format!(
+        )),
+        Ok(()) => ui_debug(&format!(
             "candidate snapshot queued previous_visible={was_visible:?} visible={} selectable={} candidates={}",
             snapshot.visible,
             snapshot.selectable,
             snapshot.candidates.len()
-        ));
+        )),
     }
     emit_result.map_err(|_| UiError::new("snapshot_emit_failed"))?;
     Ok(())

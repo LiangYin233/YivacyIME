@@ -3,7 +3,7 @@
 use crate::engine_client::{is_engine_offline, query_engine_status, request_engine_shutdown};
 use crate::error::UiError;
 use crate::settings::catalog::{imported_dictionary_is_valid, validate_octagram_file};
-use crate::settings::persistence::default_data_root;
+use crate::settings::persistence::{default_data_root, ensure_layout};
 use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Child;
@@ -100,11 +100,19 @@ fn wait_for_engine_start(child: &mut Child, timeout: Duration) -> Result<EngineS
     }
 }
 
+/// The two call sites pass deliberately different offline predicates; do not merge them.
+fn engine_running(is_offline: impl Fn(&UiError) -> bool) -> Result<bool, UiError> {
+    match query_engine_status() {
+        Ok(_) => Ok(true),
+        Err(error) if is_offline(&error) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 pub(crate) fn restart_engine() -> Result<EngineStatus, UiError> {
     let server_path = engine_server_path()?;
     let root = default_data_root();
-    root.ensure_layout()
-        .map_err(|_| UiError::new("data_dir_unavailable"))?;
+    ensure_layout(&root)?;
     let mut transaction = root.transaction();
     let config = transaction
         .read_or_create_runtime_config()
@@ -127,12 +135,7 @@ pub(crate) fn restart_engine() -> Result<EngineStatus, UiError> {
         validate_octagram_file(&model).map_err(|_| UiError::new("runtime_octagram_unavailable"))?;
     }
     drop(transaction);
-    let engine_status = match query_engine_status() {
-        Ok(status) => Some(status),
-        Err(error) if error.code == "engine_unavailable" => None,
-        Err(error) => return Err(error),
-    };
-    if engine_status.is_some() {
+    if engine_running(|error| error.code == "engine_unavailable")? {
         stop_engine_for_lifecycle()?;
     }
 
@@ -144,11 +147,7 @@ pub(crate) fn with_engine_paused<T>(
     restart_after: bool,
     operation: impl FnOnce(&mut yivacy_host::DataTransaction<'_>) -> Result<T, UiError>,
 ) -> Result<T, UiError> {
-    let was_running = match query_engine_status() {
-        Ok(_) => true,
-        Err(error) if is_engine_offline(&error) => false,
-        Err(error) => return Err(error),
-    };
+    let was_running = engine_running(is_engine_offline)?;
     if was_running {
         stop_engine_for_lifecycle()?;
     }

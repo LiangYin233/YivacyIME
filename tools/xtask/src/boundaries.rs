@@ -70,39 +70,22 @@ const CORE_ALLOWED: &[&str] = &[
 /// Verifies the dependency seams before anything is built.
 pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
     let bridge = dependency_tree(root, APP_MANIFEST, "yivacy-tsf")?;
-    for forbidden in BRIDGE_FORBIDDEN {
-        if bridge
-            .iter()
-            .any(|line| line.starts_with(&format!("{forbidden} v")))
-        {
-            return Err(format!(
-                "the TSF bridge must not depend on {forbidden}; publish the value through yivacy-ipc instead"
-            ));
-        }
-    }
-    if !bridge.iter().any(|line| line.starts_with("yivacy-ipc v")) {
-        return Err("the TSF bridge must depend on yivacy-ipc".to_owned());
-    }
+    require_absent(&bridge, BRIDGE_FORBIDDEN, |forbidden| {
+        format!(
+            "the TSF bridge must not depend on {forbidden}; publish the value through yivacy-ipc instead"
+        )
+    })?;
+    require_present(&bridge, &["yivacy-ipc"], |_| {
+        "the TSF bridge must depend on yivacy-ipc".to_owned()
+    })?;
 
     let server = dependency_tree(root, ENGINE_MANIFEST, "yivacy-server")?;
-    for forbidden in SERVER_FORBIDDEN {
-        if server
-            .iter()
-            .any(|line| line.starts_with(&format!("{forbidden} v")))
-        {
-            return Err(format!("the engine server must not depend on {forbidden}"));
-        }
-    }
-    for dependency in SERVER_ALLOWED {
-        if !server
-            .iter()
-            .any(|line| line.starts_with(&format!("{dependency} v")))
-        {
-            return Err(format!(
-                "the engine server must link {dependency} through its public boundary"
-            ));
-        }
-    }
+    require_absent(&server, SERVER_FORBIDDEN, |forbidden| {
+        format!("the engine server must not depend on {forbidden}")
+    })?;
+    require_present(&server, SERVER_ALLOWED, |dependency| {
+        format!("the engine server must link {dependency} through its public boundary")
+    })?;
 
     // The server is a process, not a library: nothing may link it.
     let server_manifest = read_manifest(root, SERVER_MANIFEST)?;
@@ -373,6 +356,40 @@ fn dependency_tree(root: &Path, manifest: &str, package: &str) -> Result<Vec<Str
         .filter(|line| !line.is_empty())
         .map(str::to_owned)
         .collect())
+}
+
+/// Rejects a dependency tree that contains any of `names`.
+fn require_absent(
+    tree: &[String],
+    names: &[&str],
+    message: impl Fn(&str) -> String,
+) -> Result<(), String> {
+    for name in names {
+        if tree
+            .iter()
+            .any(|line| line.starts_with(&format!("{name} v")))
+        {
+            return Err(message(name));
+        }
+    }
+    Ok(())
+}
+
+/// Rejects a dependency tree that lacks any of `names`.
+fn require_present(
+    tree: &[String],
+    names: &[&str],
+    message: impl Fn(&str) -> String,
+) -> Result<(), String> {
+    for name in names {
+        if !tree
+            .iter()
+            .any(|line| line.starts_with(&format!("{name} v")))
+        {
+            return Err(message(name));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -30,7 +30,7 @@ fn run(args: Vec<String>) -> i32 {
         [domain, command, output] if domain == "pack" && command == "build-fixture" => {
             build_fixture(Path::new(output))
         }
-        [domain, ..] if domain == "dict" => run_dictionary(&args),
+        [domain, ..] if domain == "dict" => run_dictionary(&args[1..]),
         [domain, command, database, output] if domain == "user" && command == "export" => {
             export_user_data(Path::new(database), Path::new(output))
         }

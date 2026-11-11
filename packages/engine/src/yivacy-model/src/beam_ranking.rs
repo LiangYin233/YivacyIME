@@ -78,10 +78,7 @@ impl BeamRankCache<'_> {
             return Some(None);
         };
         let history = scoring.history_snapshot(path)?;
-        let weight_percent = settings
-            .search
-            .user_context_weight_percent
-            .min(settings.parameters.ranking.max_user_context_weight_percent);
+        let weight_percent = settings.user_context_weight_percent();
         let key = UserBucketCacheKey {
             dictionary_bucket_identity: Arc::as_ptr(&edge.dictionary_entries) as *const () as usize,
             learned_bucket_identity: (!edge.learned_bucket.is_empty()).then_some(Arc::as_ptr(

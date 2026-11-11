@@ -284,6 +284,7 @@ impl Session {
             .selection_history
             .iter()
             .any(|step| step.learning_policy == LearningPolicy::Skip);
+        let history_correction = self.selection_history.iter().any(|step| step.is_correction);
         let mut is_correction = false;
         let mut token_path = Vec::new();
         let commit = match selection {
@@ -296,14 +297,14 @@ impl Session {
                     && candidate
                         .attributes
                         .contains(&CandidateAttribute::Correction))
-                    || self.selection_history.iter().any(|step| step.is_correction);
+                    || history_correction;
                 if !is_correction {
                     token_path.extend(
                         self.selection_history
                             .iter()
-                            .flat_map(|step| step.token_path.clone()),
+                            .flat_map(|step| step.token_path.iter().cloned())
+                            .chain(metadata.token_path.iter().cloned()),
                     );
-                    token_path.extend(metadata.token_path.iter().cloned());
                 }
                 CommitResult {
                     text: format!("{}{}", self.selected_text, candidate.text),
@@ -312,12 +313,12 @@ impl Session {
                 }
             }
             CommitSelection::SelectedText => {
-                is_correction = self.selection_history.iter().any(|step| step.is_correction);
+                is_correction = history_correction;
                 if !is_correction {
                     token_path.extend(
                         self.selection_history
                             .iter()
-                            .flat_map(|step| step.token_path.clone()),
+                            .flat_map(|step| step.token_path.iter().cloned()),
                     );
                 }
                 let last = self
@@ -351,11 +352,14 @@ impl Session {
         let learning_event =
             if !skip_learning && !is_correction && self.engine.learning_sink.is_some() {
                 let code = format!("{}{}", self.selected_code, self.input.as_string());
-                let mut event = LearningEvent::from_commit_with_tokens(code, &commit, token_path);
-                event.text = canonical_text;
-                event.selection_signals = selection_signals;
-                event.permanent = !self.selection_history.is_empty();
-                Some(event)
+                Some(LearningEvent {
+                    code,
+                    text: canonical_text,
+                    source: commit.source,
+                    token_path,
+                    selection_signals,
+                    permanent: !self.selection_history.is_empty(),
+                })
             } else {
                 None
             };
@@ -394,6 +398,8 @@ impl Session {
             committed.clone(),
         );
         self.input_changed();
+        // This snapshot carries `committed`, so it is assigned directly rather
+        // than through `publish()`, which always reports no commit.
         self.snapshot = snapshot.clone();
         if let (Some(sink), Some(event)) = (
             self.engine.learning_sink.as_deref(),
@@ -527,10 +533,6 @@ impl Session {
         );
         self.candidate_learning.clear();
         self.candidates_current = false;
-        self.snapshot = snapshot.clone();
-        Ok(HandleResult {
-            snapshot,
-            committed: None,
-        })
+        Ok(self.publish(snapshot))
     }
 }

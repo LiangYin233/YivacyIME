@@ -1,3 +1,19 @@
+/// Temporary path unique to this process and call.
+///
+/// This file is included by every owning module's test suite, and only the
+/// `host` and `data_transaction` arms call it.
+#[allow(dead_code)]
+pub(crate) fn temp_root(prefix: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!(
+        "{prefix}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ))
+}
+
 macro_rules! tests {
     (config_file) => {
         use super::*;
@@ -141,14 +157,7 @@ macro_rules! tests {
 
         #[test]
         fn layout_and_config_are_idempotent() {
-            let path = std::env::temp_dir().join(format!(
-                "yivacy-host-data-test-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
+            let path = temp_root("yivacy-host-data-test");
             let root = DataRoot::from_path(&path).unwrap();
             root.ensure_layout().unwrap();
             assert_eq!(root.desired_config_path(), path.join("config.json"));
@@ -172,14 +181,7 @@ macro_rules! tests {
 
         #[test]
         fn first_runtime_config_creation_writes_struct_defaults_once() {
-            let path = std::env::temp_dir().join(format!(
-                "yivacy-host-data-first-config-test-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
+            let path = temp_root("yivacy-host-data-first-config-test");
             std::fs::create_dir_all(&path).unwrap();
             let root = DataRoot::from_path(&path).unwrap();
 
@@ -214,14 +216,7 @@ macro_rules! tests {
 
         #[test]
         fn fresh_runtime_config_does_not_select_or_stage_an_octagram_model() {
-            let path = std::env::temp_dir().join(format!(
-                "yivacy-host-data-no-default-model-test-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
+            let path = temp_root("yivacy-host-data-no-default-model-test");
             let root = DataRoot::from_path(&path).unwrap();
             let fresh = root.transaction().read_or_create_runtime_config().unwrap();
             assert_eq!(fresh.octagram_model_id, None);
@@ -239,14 +234,7 @@ macro_rules! tests {
 
         #[test]
         fn model_staging_publishes_a_complete_import_directory() {
-            let path = std::env::temp_dir().join(format!(
-                "yivacy-host-data-stage-model-test-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
+            let path = temp_root("yivacy-host-data-stage-model-test");
             let source = path.join("source.gram");
             std::fs::create_dir_all(&path).unwrap();
             std::fs::write(&source, b"model bytes").unwrap();
@@ -291,14 +279,7 @@ macro_rules! tests {
 
         #[test]
         fn disabled_import_reserves_ids_referenced_by_config_without_writing_it() {
-            let path = std::env::temp_dir().join(format!(
-                "yivacy-host-disabled-import-test-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
+            let path = temp_root("yivacy-host-disabled-import-test");
             let root = DataRoot::from_path(path.join("profile")).unwrap();
             root.transaction()
                 .update_runtime_config(|stored| {
@@ -342,14 +323,7 @@ macro_rules! tests {
 
         #[test]
         fn runtime_config_rejects_unknown_fields() {
-            let path = std::env::temp_dir().join(format!(
-                "yivacy-host-data-unknown-config-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
+            let path = temp_root("yivacy-host-data-unknown-config");
             std::fs::create_dir_all(&path).unwrap();
             let root = DataRoot::from_path(&path).unwrap();
             let mut unknown = serde_json::to_value(RuntimeConfig::default()).unwrap();
@@ -447,7 +421,8 @@ macro_rules! tests {
         }
     };
     (files) => {
-        use super::{write_atomic, write_to_temporary};
+        use super::{write_atomic, write_temporary_file};
+        use std::io::Write;
         use std::path::PathBuf;
         use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -466,7 +441,7 @@ macro_rules! tests {
             let temporary = path.join(".config.json.collision.tmp");
             std::fs::write(&temporary, b"keep").unwrap();
 
-            assert!(write_to_temporary(&target, &temporary, b"new").is_err());
+            assert!(write_temporary_file(&temporary, |file| file.write_all(b"new")).is_err());
             assert_eq!(std::fs::read(&temporary).unwrap(), b"keep");
             assert!(!target.exists());
             let _ = std::fs::remove_dir_all(path);
@@ -562,14 +537,7 @@ macro_rules! tests {
         #[cfg(windows)]
         #[test]
         fn staging_sweep_removes_dead_owners_and_keeps_live_ones() {
-            let path = std::env::temp_dir().join(format!(
-                "yivacy-host-staging-sweep-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
+            let path = temp_root("yivacy-host-staging-sweep");
             let root = DataRoot::from_path(&path).unwrap();
             let staging = staging_parent(&root).unwrap();
             std::fs::create_dir_all(&staging).unwrap();

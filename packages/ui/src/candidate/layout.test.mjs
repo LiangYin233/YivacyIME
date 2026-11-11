@@ -13,6 +13,7 @@ import {
   extendPageStarts,
   initialCandidateNavigation,
   pageRange,
+  sameCandidateViewport,
   sameCandidateWindowGeometry,
   updateCandidateWindowLimits,
 } from "./layout.ts";
@@ -302,6 +303,37 @@ test("identical candidate geometry is deduplicated while anchor or limits change
     ...geometry,
     limits: { ...geometry.limits, maxWindowWidth: 900 },
   }), false);
+});
+
+test("an identical viewport is deduplicated before it is reported again", () => {
+  const viewport = {
+    page_starts: [0, 7, 14],
+    navigation_id: 3,
+    page_index: 1,
+    visible_ids: [8, 9, 10, 11, 12, 13, 14],
+    selected_id: 9,
+  };
+
+  assert.equal(sameCandidateViewport(viewport, { ...viewport }), true);
+  assert.equal(sameCandidateViewport(viewport, {
+    ...viewport,
+    page_starts: [...viewport.page_starts],
+    visible_ids: [...viewport.visible_ids],
+  }), true);
+});
+
+test("a changed page break, visible row, or highlight is a new viewport", () => {
+  const viewport = {
+    page_starts: [0, 7, 14],
+    navigation_id: 3,
+    page_index: 1,
+    visible_ids: [8, 9, 10, 11, 12, 13, 14],
+    selected_id: 9,
+  };
+
+  assert.equal(sameCandidateViewport(viewport, { ...viewport, page_starts: [0, 6, 14] }), false);
+  assert.equal(sameCandidateViewport(viewport, { ...viewport, visible_ids: [8, 9, 10] }), false);
+  assert.equal(sameCandidateViewport(viewport, { ...viewport, selected_id: 10 }), false);
 });
 
 test("recent row widths survive the next candidate list and leave by capacity", () => {

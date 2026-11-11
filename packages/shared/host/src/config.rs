@@ -12,6 +12,10 @@ use yivacy_rules::ExtensionConfig;
 pub const RUNTIME_CONFIG_VERSION: u16 = 1;
 pub const MAX_DICTIONARY_IDS: usize = 65;
 pub const PRESET_DICTIONARY_ID: &str = "import-yivacyime";
+/// The saved log level that enables verbose host diagnostics.
+pub(crate) const DEBUG_LOG_LEVEL: &str = "debug";
+/// Accepted values for [`RuntimeConfig::log_level`].
+const LOG_LEVELS: [&str; 4] = ["error", "warn", "info", DEBUG_LOG_LEVEL];
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Validate)]
 #[serde(deny_unknown_fields)]
@@ -62,26 +66,29 @@ pub fn installed_runtime_config() -> RuntimeConfig {
     }
 }
 
-fn valid_identifier(value: &str, _: &()) -> garde::Result {
-    if validate_identifier(value) {
+/// Converts one validation predicate into a garde result with a fixed message.
+fn check(ok: bool, message: &'static str) -> garde::Result {
+    if ok {
         Ok(())
     } else {
-        Err(garde::Error::new("invalid identifier"))
+        Err(garde::Error::new(message))
     }
+}
+
+fn valid_identifier(value: &str, _: &()) -> garde::Result {
+    check(validate_identifier(value), "invalid identifier")
 }
 
 fn valid_log_level(value: &str, _: &()) -> garde::Result {
-    if matches!(value, "error" | "warn" | "info" | "debug") {
-        Ok(())
-    } else {
-        Err(garde::Error::new("must be error, warn, info, or debug"))
-    }
+    check(
+        LOG_LEVELS.contains(&value),
+        "must be error, warn, info, or debug",
+    )
 }
 
 fn valid_key_mappings(value: &[KeyMapping], _: &()) -> garde::Result {
-    if validate_key_mappings(value) {
-        Ok(())
-    } else {
-        Err(garde::Error::new("invalid or overlapping key mappings"))
-    }
+    check(
+        validate_key_mappings(value),
+        "invalid or overlapping key mappings",
+    )
 }

@@ -4,10 +4,11 @@ use yivacy_dict::MemoryDictionary;
 use yivacy_rime_import::{dictionary_from_jsonl, import_rime_path, RimeImportReport};
 use yivacy_types::ErrorCode;
 
+/// Runs the `dict` subcommand; `args` holds the arguments after `dict`.
 pub(super) fn run_dictionary(args: &[String]) -> i32 {
-    match args.get(1).map(String::as_str) {
+    match args.first().map(String::as_str) {
         Some("check") => {
-            let Some(input) = args.get(2) else {
+            let Some(input) = args.get(1) else {
                 return 2;
             };
             if !input.ends_with(".yaml") && !input.ends_with(".yml") && !Path::new(input).is_dir() {
@@ -17,7 +18,7 @@ pub(super) fn run_dictionary(args: &[String]) -> i32 {
             check_rime(Path::new(input), strict)
         }
         Some("import-rime") => {
-            let Some(input) = args.get(2) else {
+            let Some(input) = args.get(1) else {
                 return 2;
             };
             let Some(output) = option_value(args, "--out") else {
@@ -28,7 +29,7 @@ pub(super) fn run_dictionary(args: &[String]) -> i32 {
             import_rime(Path::new(input), Path::new(&output), allow_invalid)
         }
         Some("import-jsonl") => match args {
-            [_, _, input, output] => import_jsonl(Path::new(input), Path::new(output)),
+            [_, input, output] => import_jsonl(Path::new(input), Path::new(output)),
             _ => 2,
         },
         _ => 2,

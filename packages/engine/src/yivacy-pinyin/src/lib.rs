@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use yivacy_rules::AbbreviationConfig;
 pub use yivacy_rules::EngineParameters;
 
-use yivacy_rules::{pinyin::AbbreviationRule, ENGINE_RULES};
+use yivacy_rules::ENGINE_RULES;
 
 pub use yivacy_rules::decoder::SPELLING_ABBREVIATION_PENALTY_Q16;
 
@@ -89,6 +89,27 @@ pub struct PinyinGraphEdge {
     pub is_partial: bool,
 }
 
+impl PinyinGraphEdge {
+    fn new(
+        start: usize,
+        end: usize,
+        syllable: Option<String>,
+        correction_edits: u8,
+        match_penalty: i32,
+        is_partial: bool,
+    ) -> Self {
+        Self {
+            start,
+            end,
+            syllable,
+            correction_edits,
+            correction_syllables: u8::from(correction_edits > 0),
+            match_penalty,
+            is_partial,
+        }
+    }
+}
+
 /// One match of a supplied syllable sequence against a pinyin graph.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PinyinGraphMatch {
@@ -162,7 +183,7 @@ impl PinyinGraph {
             old.max_correction_edits == max_correction_edits
                 && max_correction_edits <= rules.parameters.pinyin.correction_edit_limit
         }) {
-            common_prefix.saturating_sub(ENGINE_RULES.pinyin.max_syllable_length)
+            common_prefix.saturating_sub(MAX_PINYIN_SYLLABLE_LENGTH)
         } else {
             0
         };
@@ -302,12 +323,11 @@ impl PinyinGraph {
                 visited += 1;
 
                 if reading_index == reading.len() {
-                    matches
-                        .entry((start, position, false))
-                        .and_modify(|best| {
-                            *best = (*best).min((penalty, edits, corrected_syllables))
-                        })
-                        .or_insert((penalty, edits, corrected_syllables));
+                    record_best(
+                        &mut matches,
+                        (start, position, false),
+                        (penalty, edits, corrected_syllables),
+                    );
                 }
 
                 for edge in self.matching_edges_from(position) {
@@ -320,16 +340,11 @@ impl PinyinGraph {
                     let next_penalty = penalty.saturating_add(edge.match_penalty);
                     let Some(syllable) = edge.syllable.as_deref() else {
                         if reading_index == reading.len() {
-                            matches
-                                .entry((start, edge.end, false))
-                                .and_modify(|best| {
-                                    *best = (*best).min((
-                                        next_penalty,
-                                        next_edits,
-                                        next_corrected_syllables,
-                                    ))
-                                })
-                                .or_insert((next_penalty, next_edits, next_corrected_syllables));
+                            record_best(
+                                &mut matches,
+                                (start, edge.end, false),
+                                (next_penalty, next_edits, next_corrected_syllables),
+                            );
                         }
                         schedule_reading_state(
                             &mut pending,
@@ -348,16 +363,11 @@ impl PinyinGraph {
                     }
                     if edge.is_partial {
                         if reading_index + 1 == reading.len() && edge.end == self.input_len {
-                            matches
-                                .entry((start, edge.end, true))
-                                .and_modify(|best| {
-                                    *best = (*best).min((
-                                        next_penalty,
-                                        next_edits,
-                                        next_corrected_syllables,
-                                    ))
-                                })
-                                .or_insert((next_penalty, next_edits, next_corrected_syllables));
+                            record_best(
+                                &mut matches,
+                                (start, edge.end, true),
+                                (next_penalty, next_edits, next_corrected_syllables),
+                            );
                         }
                         continue;
                     }
@@ -432,6 +442,17 @@ impl PinyinGraph {
     }
 }
 
+fn record_best(
+    matches: &mut BTreeMap<(usize, usize, bool), (i32, u8, u8)>,
+    key: (usize, usize, bool),
+    value: (i32, u8, u8),
+) {
+    matches
+        .entry(key)
+        .and_modify(|best| *best = (*best).min(value))
+        .or_insert(value);
+}
+
 fn build_graph_edges_for_start(
     chars: &[char],
     start: usize,
@@ -441,15 +462,7 @@ fn build_graph_edges_for_start(
     let mut edges = Vec::new();
     let mut abbreviation_edges = Vec::new();
     if chars[start] == ENGINE_RULES.pinyin.syllable_separator {
-        edges.push(PinyinGraphEdge {
-            start,
-            end: start + 1,
-            syllable: None,
-            correction_edits: 0,
-            correction_syllables: 0,
-            match_penalty: 0,
-            is_partial: false,
-        });
+        edges.push(PinyinGraphEdge::new(start, start + 1, None, 0, 0, false));
         return (edges, abbreviation_edges);
     }
     if !chars[start].is_ascii_lowercase() {
@@ -460,7 +473,7 @@ fn build_graph_edges_for_start(
     let mut typed = String::new();
     while end < chars.len()
         && chars[end].is_ascii_lowercase()
-        && end - start < ENGINE_RULES.pinyin.max_syllable_length
+        && end - start < MAX_PINYIN_SYLLABLE_LENGTH
     {
         typed.push(chars[end]);
         end += 1;
@@ -468,49 +481,46 @@ fn build_graph_edges_for_start(
         for (variant, correction_edits) in variants {
             let variant = canonicalize_code(&variant);
             if PINYIN_SYLLABLES.contains(variant.as_str()) {
-                edges.push(PinyinGraphEdge {
+                edges.push(PinyinGraphEdge::new(
                     start,
                     end,
-                    syllable: Some(variant.clone()),
+                    Some(variant.clone()),
                     correction_edits,
-                    correction_syllables: u8::from(correction_edits > 0),
-                    match_penalty: 0,
-                    is_partial: false,
-                });
+                    0,
+                    false,
+                ));
             }
 
             if let Some(targets) = rules.abbreviations.get(&variant) {
                 for target in targets {
-                    abbreviation_edges.push(PinyinGraphEdge {
+                    abbreviation_edges.push(PinyinGraphEdge::new(
                         start,
                         end,
-                        syllable: Some(target.clone()),
+                        Some(target.clone()),
                         correction_edits,
-                        correction_syllables: u8::from(correction_edits > 0),
-                        match_penalty: rules.parameters.ranking.spelling_abbreviation_penalty_q16,
-                        is_partial: false,
-                    });
+                        rules.parameters.ranking.spelling_abbreviation_penalty_q16,
+                        false,
+                    ));
                 }
             }
 
             if end == chars.len() {
                 if let Some(targets) = PINYIN_STRICT_PREFIXES.get(&variant) {
                     for target in targets {
-                        edges.push(PinyinGraphEdge {
+                        edges.push(PinyinGraphEdge::new(
                             start,
                             end,
-                            syllable: Some(target.clone()),
+                            Some(target.clone()),
                             correction_edits,
-                            correction_syllables: u8::from(correction_edits > 0),
-                            match_penalty: (target.len().saturating_sub(variant.len()) as i32)
+                            (target.len().saturating_sub(variant.len()) as i32)
                                 .saturating_mul(
                                     rules.parameters.ranking.spelling_omission_penalty_q16,
                                 )
                                 .saturating_add(
                                     rules.parameters.ranking.partial_prefix_penalty_q16,
                                 ),
-                            is_partial: true,
-                        });
+                            true,
+                        ));
                     }
                 }
             }
@@ -746,7 +756,7 @@ pub fn split_pinyin_paths(code: &str) -> Vec<Vec<String>> {
             continue;
         }
         let paths = std::mem::take(&mut paths_by_offset[offset]);
-        let max_end = (offset + ENGINE_RULES.pinyin.max_syllable_length).min(code.len());
+        let max_end = (offset + MAX_PINYIN_SYLLABLE_LENGTH).min(code.len());
         for end in (offset + 1..=max_end).rev() {
             let syllable = &code[offset..end];
             if !PINYIN_SYLLABLES.contains(syllable) {
@@ -871,27 +881,6 @@ pub fn has_multi_syllable_path(code: &str) -> bool {
     reachable[graph.input_len()][2]
 }
 
-/// Visits input-prefix lengths accepted by the built-in abbreviation rules for one syllable.
-#[doc(hidden)]
-pub fn for_each_abbreviation_prefix(syllable: &str, mut visit: impl FnMut(usize)) {
-    if !syllable.is_ascii() {
-        return;
-    }
-    for rule in ENGINE_RULES.pinyin.abbreviations {
-        match rule {
-            AbbreviationRule::FirstLetter if syllable.len() > 1 => visit(1),
-            AbbreviationRule::InitialPrefixes(prefixes) => {
-                for prefix in *prefixes {
-                    if syllable.len() > prefix.len() && syllable.starts_with(prefix) {
-                        visit(prefix.len());
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
 static PINYIN_SYLLABLES: LazyLock<HashSet<&'static str>> =
     LazyLock::new(|| ENGINE_RULES.pinyin.syllables.iter().copied().collect());
 
@@ -929,7 +918,7 @@ fn split_from(
         return result.clone();
     }
     let mut best = None;
-    let max_end = (offset + ENGINE_RULES.pinyin.max_syllable_length).min(code.len());
+    let max_end = (offset + MAX_PINYIN_SYLLABLE_LENGTH).min(code.len());
     for end in (offset + 1..=max_end).rev() {
         let syllable = &code[offset..end];
         if !PINYIN_SYLLABLES.contains(syllable) {

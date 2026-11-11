@@ -22,6 +22,48 @@ use crate::settings::SettingsStateStore;
 use tauri::{Emitter, Manager, WindowEvent};
 use yivacy_ipc::{CandidateSnapshot, ScreenRect};
 
+fn preview_snapshot() -> CandidateSnapshot {
+    CandidateSnapshot {
+        revision: 0,
+        selected_id: Some(1),
+        visible: true,
+        selectable: true,
+        anchor: ScreenRect {
+            left: 240,
+            top: 180,
+            right: 280,
+            bottom: 210,
+        },
+        candidates: vec![
+            yivacy_ipc::CandidateItem {
+                id: 1,
+                text: "你好".to_owned(),
+                annotation: Some("preview".to_owned()),
+            },
+            yivacy_ipc::CandidateItem {
+                id: 2,
+                text: "中国".to_owned(),
+                annotation: Some("preview".to_owned()),
+            },
+            yivacy_ipc::CandidateItem {
+                id: 3,
+                text: "中".to_owned(),
+                annotation: Some("preview".to_owned()),
+            },
+        ],
+    }
+}
+
+fn spawn_preview(app: tauri::AppHandle, state: CandidateState) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(750)).await;
+        let main_app = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let _ = set_candidate_snapshot_inner(&main_app, &state, preview_snapshot());
+        });
+    });
+}
+
 fn main() {
     let preview_mode = std::env::args().any(|arg| arg == "--preview");
     let settings_mode = std::env::args().any(|arg| arg == "--settings");
@@ -105,44 +147,7 @@ fn main() {
                 }
             }
             if preview_mode {
-                let preview_app = app.handle().clone();
-                let preview_state = state.clone();
-                tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(750)).await;
-                    let main_app = preview_app.clone();
-                    let _ = preview_app.run_on_main_thread(move || {
-                        let preview = CandidateSnapshot {
-                            revision: 0,
-                            selected_id: Some(1),
-                            visible: true,
-                            selectable: true,
-                            anchor: ScreenRect {
-                                left: 240,
-                                top: 180,
-                                right: 280,
-                                bottom: 210,
-                            },
-                            candidates: vec![
-                                yivacy_ipc::CandidateItem {
-                                    id: 1,
-                                    text: "你好".to_owned(),
-                                    annotation: Some("preview".to_owned()),
-                                },
-                                yivacy_ipc::CandidateItem {
-                                    id: 2,
-                                    text: "中国".to_owned(),
-                                    annotation: Some("preview".to_owned()),
-                                },
-                                yivacy_ipc::CandidateItem {
-                                    id: 3,
-                                    text: "中".to_owned(),
-                                    annotation: Some("preview".to_owned()),
-                                },
-                            ],
-                        };
-                        let _ = set_candidate_snapshot_inner(&main_app, &preview_state, preview);
-                    });
-                });
+                spawn_preview(app.handle().clone(), state.clone());
             } else if let Some(window) = app.get_webview_window("candidate") {
                 set_candidate_window_visible(&window, false)?;
             }

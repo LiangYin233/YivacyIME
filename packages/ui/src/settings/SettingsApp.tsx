@@ -32,6 +32,14 @@ const SECTIONS: Record<SettingsSection, {
   system: { title: "系统设置", Icon: SettingsOutlinedIcon, Page: SystemPage },
 };
 
+type EngineState = "checking" | "online" | "offline";
+
+const ENGINE_STATE: Record<EngineState, { label: string; pill: string; dot: string }> = {
+  checking: { label: "检查中", pill: "engine-checking", dot: "status-checking" },
+  online: { label: "运行中", pill: "", dot: "status-running" },
+  offline: { label: "未连接", pill: "engine-offline", dot: "status-unavailable" },
+};
+
 export function SettingsApp() {
   const { activeSection, setActiveSection, refreshEngineStatus, engineStatus, restartEngine, blocking, toast } = useSettings();
   const { title, Page } = SECTIONS[activeSection];
@@ -66,11 +74,8 @@ export function SettingsApp() {
     return () => window.clearInterval(timer);
   }, [refreshEngineStatus]);
 
-  const engineStateLabel = engineStatus === undefined
-    ? "检查中"
-    : engineStatus
-      ? "运行中"
-      : "未连接";
+  const state: EngineState = engineStatus === undefined ? "checking" : engineStatus ? "online" : "offline";
+  const engineState = ENGINE_STATE[state];
 
   return (
     <>
@@ -101,9 +106,9 @@ export function SettingsApp() {
                 <h1>{title}</h1>
               </div>
               <div className="header-actions">
-                <div className={`engine-pill ${engineStatus === undefined ? "engine-checking" : engineStatus ? "" : "engine-offline"}`}>
-                  <span className={`status-dot ${engineStatus === undefined ? "status-checking" : engineStatus ? "status-running" : "status-unavailable"}`}></span>
-                  <span>引擎状态：{engineStateLabel}</span>
+                <div className={`engine-pill ${engineState.pill}`}>
+                  <span className={`status-dot ${engineState.dot}`}></span>
+                  <span>引擎状态：{engineState.label}</span>
                 </div>
               </div>
             </header>

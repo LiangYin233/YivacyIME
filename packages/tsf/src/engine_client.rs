@@ -215,8 +215,12 @@ impl EngineClient {
         self.request_until(request, Instant::now() + self.request_timeout)
     }
 
-    /// Performs a key decision within the foreground callback budget.
-    pub fn route_key(&self, request: &EngineRequest) -> Result<EngineResponse, EngineClientError> {
+    /// Test helper: performs a key decision within the foreground callback budget.
+    #[cfg(test)]
+    pub(crate) fn route_key(
+        &self,
+        request: &EngineRequest,
+    ) -> Result<EngineResponse, EngineClientError> {
         self.request_until(request, Instant::now() + KEY_ROUTE_TIMEOUT)
     }
 
@@ -565,6 +569,15 @@ fn set_active_stream(shared: &Shared, stream: Option<PipeStream>) {
     }
 }
 
+/// Shuts down the stream currently published in one auxiliary slot.
+fn shutdown_slot(slot: &Mutex<Option<PipeStream>>) {
+    if let Ok(slot) = slot.lock() {
+        if let Some(stream) = slot.as_ref() {
+            stream.shutdown();
+        }
+    }
+}
+
 fn disconnect(shared: &Shared, slot: &mut Option<Connection>) {
     shared.connected.store(false, Ordering::Release);
     shared.cancel_query();
@@ -586,16 +599,8 @@ impl Drop for EngineClient {
         if let Some(worker) = self.worker.as_ref() {
             worker.thread().unpark();
         }
-        if let Ok(probe) = self.shared.probe_stream.lock() {
-            if let Some(stream) = probe.as_ref() {
-                stream.shutdown();
-            }
-        }
-        if let Ok(active) = self.shared.active_stream.lock() {
-            if let Some(stream) = active.as_ref() {
-                stream.shutdown();
-            }
-        }
+        shutdown_slot(&self.shared.probe_stream);
+        shutdown_slot(&self.shared.active_stream);
         if let Some(worker) = self.worker.take() {
             if worker.thread().id() != thread::current().id() {
                 let _ = worker.join();
@@ -659,11 +664,7 @@ fn probe(shared: &Shared) {
         }
         shared.probe_stream.lock().expect("probe stream").take();
         shared.connected.store(false, Ordering::Release);
-        if let Ok(active) = shared.active_stream.lock() {
-            if let Some(stream) = active.as_ref() {
-                stream.shutdown();
-            }
-        }
+        shutdown_slot(&shared.active_stream);
         debug::log("engine", "liveness probe lost the main client");
     }
 }

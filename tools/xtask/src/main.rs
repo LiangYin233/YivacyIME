@@ -218,6 +218,18 @@ fn run_cargo(root: &Path, arguments: &[&str]) -> Result<i32, String> {
     run_in(root, "cargo", arguments)
 }
 
+fn git(root: &Path, arguments: &[&str]) -> Result<String, String> {
+    let output = Command::new("git")
+        .args(arguments)
+        .current_dir(root)
+        .output()
+        .map_err(|error| format!("could not start git: {error}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
 fn install_frontend_dependencies(root: &Path) -> Result<i32, String> {
     let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
     run_in(

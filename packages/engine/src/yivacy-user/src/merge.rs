@@ -36,15 +36,14 @@ pub struct UserDataMergeReport {
 }
 
 fn merge_reading(local: &mut Vec<String>, backup: Vec<String>, conflicts: &mut u64) -> bool {
-    if local.is_empty() && !backup.is_empty() {
-        *local = backup;
-        true
-    } else {
-        if !backup.is_empty() && !local.is_empty() && *local != backup {
+    if !local.is_empty() || backup.is_empty() {
+        if !backup.is_empty() && *local != backup {
             *conflicts += 1;
         }
-        false
+        return false;
     }
+    *local = backup;
+    true
 }
 
 fn merge_count(

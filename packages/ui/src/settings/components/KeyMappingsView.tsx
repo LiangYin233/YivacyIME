@@ -123,8 +123,7 @@ export function KeyMappingsView({ mappings }: { mappings: KeyMapping[] }) {
       </div>
       {mappings.length === 0 ? (
         <div className="key-mappings-empty">当前没有按键映射</div>
-      ) : null}
-      {mappings.length > 0 ? (
+      ) : (
         <div className="key-mapping-list" role="list" aria-label="按键映射配置">
           {mappings.map((mapping, index) => {
             const modifiers = modifierNames(mapping.key);
@@ -153,7 +152,7 @@ export function KeyMappingsView({ mappings }: { mappings: KeyMapping[] }) {
             );
           })}
         </div>
-      ) : null}
+      )}
     </div>
   );
 }

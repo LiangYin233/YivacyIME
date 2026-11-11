@@ -2,6 +2,7 @@
 //!
 //! A pack is a fixed header plus one compiled `yivacy-dict` image.
 
+use crate::image::corrupt;
 use crate::DictionaryBacking;
 use crate::MemoryDictionary;
 use std::sync::Arc;
@@ -43,7 +44,7 @@ pub fn load_file(path: &std::path::Path) -> Result<MemoryDictionary, YivacyError
         .metadata()
         .map_err(|_| YivacyError::new(ErrorCode::Io))?;
     if metadata.len() < HEADER_SIZE as u64 {
-        return Err(YivacyError::new(ErrorCode::CorruptPack));
+        return Err(corrupt());
     }
     // SAFETY: the file handle remains alive while the read-only map is created;
     // the returned Arc-backed dictionary keeps the map alive for every image view.
@@ -58,7 +59,7 @@ pub fn load_file(path: &std::path::Path) -> Result<MemoryDictionary, YivacyError
 
 fn parse_header(bytes: &[u8]) -> Result<&[u8], YivacyError> {
     if bytes.len() < HEADER_SIZE || bytes.get(..4) != Some(MAGIC.as_slice()) {
-        return Err(YivacyError::new(ErrorCode::CorruptPack));
+        return Err(corrupt());
     }
     if bytes[4..6] != FORMAT_VERSION.to_le_bytes()
         || bytes[6..8] != (HEADER_SIZE as u16).to_le_bytes()

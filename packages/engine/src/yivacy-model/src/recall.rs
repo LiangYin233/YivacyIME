@@ -8,7 +8,7 @@ use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
-use yivacy_dict::MemoryDictionary;
+use yivacy_dict::{DictionaryEntryView, MemoryDictionary};
 
 use yivacy_types::{Candidate, CandidateSource, SegmentKind};
 
@@ -40,21 +40,18 @@ pub fn exact_candidates_with_analysis(
             if is_cancelled(cancellation) {
                 return None;
             }
-            let mut candidate = Candidate {
-                id: 0,
-                text: entry.text().to_owned(),
+            let mut candidate = recall_candidate(
+                entry,
                 consumed_code_len,
-                code: entry.code().to_owned(),
-                source: CandidateSource::Dictionary,
-                score_q16: entry_score_q16(dictionary, entry.weight(), entry.text())
+                entry.code(),
+                entry_score_q16(dictionary, entry.weight(), entry.text())
                     .saturating_sub(edge.penalty_q16),
-                attributes: if edge.penalty_q16 > 0 && edge.correction_edits == 0 {
+                if edge.penalty_q16 > 0 && edge.correction_edits == 0 {
                     vec![CandidateAttribute::Abbreviation]
                 } else {
                     Vec::new()
                 },
-                annotation: None,
-            };
+            );
             rank(&mut candidate);
             candidates.push(candidate);
         }
@@ -128,17 +125,14 @@ pub fn abbreviation_candidates(
                     if entry.text().chars().count() != 1 {
                         continue;
                     }
-                    let mut candidate = Candidate {
-                        id: 0,
-                        text: entry.text().to_owned(),
+                    let mut candidate = recall_candidate(
+                        entry,
                         consumed_code_len,
-                        code: code.to_owned(),
-                        source: CandidateSource::Dictionary,
-                        score_q16: entry_score_q16(dictionary, entry.weight(), entry.text())
+                        &code,
+                        entry_score_q16(dictionary, entry.weight(), entry.text())
                             .saturating_sub(spelling_penalty),
-                        attributes: vec![CandidateAttribute::Abbreviation],
-                        annotation: None,
-                    };
+                        vec![CandidateAttribute::Abbreviation],
+                    );
                     rank(&mut candidate);
                     candidates.push(candidate);
                 }
@@ -173,17 +167,14 @@ pub fn abbreviation_candidates(
             if single_initial && entry.text().chars().count() != 1 {
                 continue;
             }
-            let mut candidate = Candidate {
-                id: 0,
-                text: entry.text().to_owned(),
+            let mut candidate = recall_candidate(
+                entry,
                 consumed_code_len,
-                code: spelling_match.code.clone(),
-                source: CandidateSource::Dictionary,
-                score_q16: entry_score_q16(dictionary, entry.weight(), entry.text())
+                &spelling_match.code,
+                entry_score_q16(dictionary, entry.weight(), entry.text())
                     .saturating_sub(spelling_penalty),
-                attributes: vec![CandidateAttribute::Abbreviation],
-                annotation: None,
-            };
+                vec![CandidateAttribute::Abbreviation],
+            );
             rank(&mut candidate);
             candidates.push(candidate);
         }
@@ -232,26 +223,22 @@ pub fn prefix_candidates(
             if single_initial && entry.text().chars().count() != 1 {
                 continue;
             }
-            let mut candidate = Candidate {
-                id: 0,
-                text: entry.text().to_owned(),
+            let mut candidate = recall_candidate(
+                entry,
                 consumed_code_len,
-                code: entry.code().to_owned(),
-                source: CandidateSource::Dictionary,
-                score_q16: entry_score_q16(dictionary, entry.weight(), entry.text())
-                    .saturating_sub(
-                        i32::try_from(entry.code().chars().count().saturating_sub(input_len))
-                            .unwrap_or(i32::MAX)
-                            .saturating_mul(
-                                dictionary
-                                    .parameters()
-                                    .ranking
-                                    .prefix_completion_penalty_per_letter_q16,
-                            ),
-                    ),
-                attributes: Vec::new(),
-                annotation: None,
-            };
+                entry.code(),
+                entry_score_q16(dictionary, entry.weight(), entry.text()).saturating_sub(
+                    i32::try_from(entry.code().chars().count().saturating_sub(input_len))
+                        .unwrap_or(i32::MAX)
+                        .saturating_mul(
+                            dictionary
+                                .parameters()
+                                .ranking
+                                .prefix_completion_penalty_per_letter_q16,
+                        ),
+                ),
+                Vec::new(),
+            );
             rank(&mut candidate);
             candidates.insert(candidate);
         }
@@ -291,17 +278,14 @@ pub fn prefix_unit_candidates_with_ranking(
             if is_cancelled(cancellation) {
                 return None;
             }
-            let mut candidate = Candidate {
-                id: 0,
-                text: entry.text().to_owned(),
+            let mut candidate = recall_candidate(
+                entry,
                 consumed_code_len,
-                code: entry.code().to_owned(),
-                source: CandidateSource::Dictionary,
-                score_q16: entry_score_q16(dictionary, entry.weight(), entry.text())
+                entry.code(),
+                entry_score_q16(dictionary, entry.weight(), entry.text())
                     .saturating_sub(edge.penalty_q16),
-                attributes: Vec::new(),
-                annotation: None,
-            };
+                Vec::new(),
+            );
             rank(&mut candidate);
             candidates.push(candidate);
         }
@@ -324,6 +308,26 @@ pub fn retain_candidate_budget(candidates: &mut Vec<Candidate>, limit: usize) {
             false
         }
     });
+}
+
+/// Builds one dictionary recall candidate; ids are assigned after ranking.
+fn recall_candidate(
+    entry: DictionaryEntryView<'_>,
+    consumed_code_len: u16,
+    code: &str,
+    score_q16: i32,
+    attributes: Vec<CandidateAttribute>,
+) -> Candidate {
+    Candidate {
+        id: 0,
+        text: entry.text().to_owned(),
+        consumed_code_len,
+        code: code.to_owned(),
+        source: CandidateSource::Dictionary,
+        score_q16,
+        attributes,
+        annotation: None,
+    }
 }
 
 fn sort_dedup_and_limit_candidates(candidates: &mut Vec<Candidate>, limit: usize) {

@@ -53,7 +53,8 @@ impl EmojiTable {
         self.codes.get(&code).map(Vec::as_slice).unwrap_or(&[])
     }
 
-    pub fn codes(&self) -> impl Iterator<Item = (&str, &[EmojiValue])> {
+    #[cfg(test)]
+    pub(crate) fn codes(&self) -> impl Iterator<Item = (&str, &[EmojiValue])> {
         self.codes
             .iter()
             .map(|(code, values)| (code.as_str(), values.as_slice()))
@@ -101,15 +102,13 @@ impl CandidateTextConverter {
         Self { converter }
     }
 
-    pub(super) fn convert(&self, text: &mut String, profile: OpenCcProfile) {
+    pub(super) fn convert(&self, text: &str, profile: OpenCcProfile) -> String {
         let profile = match profile {
-            OpenCcProfile::Unchanged => return,
+            OpenCcProfile::Unchanged => return text.to_owned(),
             OpenCcProfile::S2t => OpenccConfig::S2t,
             OpenCcProfile::T2s => OpenccConfig::T2s,
         };
-        *text = self
-            .converter
-            .convert_with_config(text.as_str(), profile, false);
+        self.converter.convert_with_config(text, profile, false)
     }
 }
 

@@ -22,30 +22,37 @@ pub(crate) fn import_file_name<'a>(
         .ok_or_else(|| UiError::new(error))
 }
 
+/// Imported resource directories as `(directory name, path)`.
+fn imported_resource_dirs(dir: std::path::PathBuf) -> Vec<(String, std::path::PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !entry.file_type().ok()?.is_dir() {
+                return None;
+            }
+            let name = path.file_name()?.to_str()?;
+            if !name.starts_with("import-") {
+                return None;
+            }
+            let id = name.to_owned();
+            Some((id, path))
+        })
+        .collect()
+}
+
 pub(crate) fn discover_imported_dictionaries_with_count(
     root: &DataRoot,
     enabled_ids: &[String],
     known_entry_count: Option<(&str, usize)>,
 ) -> Vec<DictionaryItem> {
-    let Ok(entries) = std::fs::read_dir(root.dictionaries_dir()) else {
-        return Vec::new();
-    };
     let mut dictionaries = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        if !file_type.is_dir() {
-            continue;
-        }
-        let Some(id) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        let Some(name) = id.strip_prefix("import-") else {
-            continue;
-        };
-        let Ok(pack) = root.dictionary_pack(id) else {
+    for (id, path) in imported_resource_dirs(root.dictionaries_dir()) {
+        let name = id.strip_prefix("import-").unwrap_or(&id);
+        let Ok(pack) = root.dictionary_pack(&id) else {
             continue;
         };
         let entries = match known_entry_count {
@@ -55,7 +62,7 @@ pub(crate) fn discover_imported_dictionaries_with_count(
                 .map(|dictionary| dictionary.candidate_count()),
         };
         let mut item = DictionaryItem {
-            id: id.to_owned(),
+            id: id.clone(),
             name: name.to_owned(),
             entries,
             license: if id == PRESET_DICTIONARY_ID {
@@ -63,7 +70,7 @@ pub(crate) fn discover_imported_dictionaries_with_count(
             } else {
                 "待确认".to_owned()
             },
-            enabled: enabled_ids.iter().any(|enabled_id| enabled_id == id),
+            enabled: enabled_ids.iter().any(|enabled_id| enabled_id == &id),
             source: "本地导入".to_owned(),
         };
         if let Some(metadata) = std::fs::read(path.join(DataRoot::RESOURCE_METADATA))
@@ -83,41 +90,26 @@ pub(crate) fn discover_octagram_models(
     root: &DataRoot,
     active_id: Option<&str>,
 ) -> Vec<OctagramModelItem> {
-    let Ok(entries) = std::fs::read_dir(root.octagram_models_dir()) else {
-        return Vec::new();
-    };
     let mut models = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        if !file_type.is_dir() {
-            continue;
-        }
-        let Some(id) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        if !id.starts_with("import-") {
-            continue;
-        }
-        let Ok(model_path) = root.octagram_model(id) else {
+    for (id, _) in imported_resource_dirs(root.octagram_models_dir()) {
+        let Ok(model_path) = root.octagram_model(&id) else {
             continue;
         };
         let metadata = std::fs::metadata(&model_path).ok();
         let name = root
-            .octagram_model_metadata(id)
+            .octagram_model_metadata(&id)
             .ok()
             .and_then(|metadata_path| std::fs::read(metadata_path).ok())
             .and_then(|bytes| serde_json::from_slice::<OctagramMetadata>(&bytes).ok())
             .map(|metadata| metadata.name)
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| id.trim_start_matches("import-").to_owned());
+        let enabled = active_id == Some(id.as_str());
         models.push(OctagramModelItem {
-            id: id.to_owned(),
+            id,
             name,
             bytes: metadata.map_or(0, |metadata| metadata.len()),
-            enabled: active_id == Some(id),
+            enabled,
         });
     }
     models.sort_by(|left, right| left.id.cmp(&right.id));

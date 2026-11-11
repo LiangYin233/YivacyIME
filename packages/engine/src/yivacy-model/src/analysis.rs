@@ -5,7 +5,7 @@ use super::weights::entry_score_q16;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
-use yivacy_dict::{DictionaryEntryIter, DictionaryEntryView, MemoryDictionary};
+use yivacy_dict::{DictionaryEntryView, MemoryDictionary};
 use yivacy_pinyin::PinyinGraph;
 
 use yivacy_types::{Candidate, LearningToken, Segment, SegmentKind, YivacyError};
@@ -31,35 +31,87 @@ pub struct SegmentEdge {
     pub correction_syllables: u8,
 }
 
+impl SegmentEdge {
+    /// Literal-code edge without a resolved key, reading, or correction.
+    pub(super) fn literal(
+        start: usize,
+        end: usize,
+        code: String,
+        kind: SegmentKind,
+        penalty_q16: i32,
+    ) -> Self {
+        Self {
+            start,
+            end,
+            key_id: None,
+            code,
+            reading: None,
+            kind,
+            penalty_q16,
+            correction_edits: 0,
+            correction_syllables: 0,
+        }
+    }
+}
+
+/// Marks the positions the input start reaches, walking the edges grouped by
+/// their start position.
+pub(super) fn reachable_from_start(
+    len: usize,
+    by_start: &[Vec<usize>],
+    end_of: impl Fn(usize) -> usize,
+    usable: impl Fn(usize) -> bool,
+) -> Vec<bool> {
+    let mut reachable = vec![false; len + 1];
+    reachable[0] = true;
+    for start in 0..len {
+        if reachable[start] {
+            for &edge in &by_start[start] {
+                if usable(edge) {
+                    reachable[end_of(edge)] = true;
+                }
+            }
+        }
+    }
+    reachable
+}
+
+/// Marks the positions that still reach the input end, walking the edges
+/// grouped by their start position.
+pub(super) fn can_reach_end(
+    len: usize,
+    by_start: &[Vec<usize>],
+    end_of: impl Fn(usize) -> usize,
+    usable: impl Fn(usize) -> bool,
+) -> Vec<bool> {
+    let mut can_complete = vec![false; len + 1];
+    can_complete[len] = true;
+    for start in (0..len).rev() {
+        can_complete[start] = by_start[start]
+            .iter()
+            .any(|&edge| usable(edge) && can_complete[end_of(edge)]);
+    }
+    can_complete
+}
+
 pub(super) fn lookup_edge_entries<'a>(
     dictionary: &'a MemoryDictionary,
     edge: &'a SegmentEdge,
     limit: usize,
-) -> EdgeEntryIter<'a> {
-    match edge.key_id {
-        Some(key_id) => EdgeEntryIter::Key(dictionary.lookup_key(key_id, limit)),
-        None => EdgeEntryIter::Literal(
-            dictionary
-                .lookup_edge(&edge.code, edge.reading.as_deref(), usize::MAX)
-                .take(limit),
-        ),
-    }
-}
-
-pub(super) enum EdgeEntryIter<'a> {
-    Key(DictionaryEntryIter<'a>),
-    Literal(std::iter::Take<DictionaryEntryIter<'a>>),
-}
-
-impl<'a> Iterator for EdgeEntryIter<'a> {
-    type Item = DictionaryEntryView<'a>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        match self {
-            Self::Key(entries) => entries.next(),
-            Self::Literal(entries) => entries.next(),
-        }
-    }
+) -> impl Iterator<Item = DictionaryEntryView<'a>> + 'a {
+    let keyed = edge
+        .key_id
+        .map(|key_id| dictionary.lookup_key(key_id, limit));
+    // `lookup_key` applies the limit itself; literal lookups cap the rows here.
+    let literal = edge.key_id.is_none().then(|| {
+        dictionary
+            .lookup_edge(&edge.code, edge.reading.as_deref(), usize::MAX)
+            .take(limit)
+    });
+    keyed
+        .into_iter()
+        .flatten()
+        .chain(literal.into_iter().flatten())
 }
 
 /// Shared segmentation results for one candidate refresh.
@@ -328,17 +380,13 @@ fn segment_edges_inner_with_graph(
                 continue;
             }
             has_exact_tail |= end == chars.len();
-            edges.push(SegmentEdge {
+            edges.push(SegmentEdge::literal(
                 start,
                 end,
-                key_id: None,
-                code: key.clone(),
-                reading: None,
-                kind: SegmentKind::Exact,
-                penalty_q16: 0,
-                correction_edits: 0,
-                correction_syllables: 0,
-            });
+                key.clone(),
+                SegmentKind::Exact,
+                0,
+            ));
         }
 
         // Only the suffix at the current input end may be partial. A complete
@@ -346,32 +394,24 @@ fn segment_edges_inner_with_graph(
         if !has_exact_tail {
             let suffix: String = chars[start..].iter().collect();
             if dictionary.codes_with_prefix(&suffix).next().is_some() {
-                edges.push(SegmentEdge {
+                edges.push(SegmentEdge::literal(
                     start,
-                    end: chars.len(),
-                    key_id: None,
-                    code: suffix,
-                    reading: None,
-                    kind: SegmentKind::Partial,
-                    penalty_q16: dictionary.parameters().ranking.partial_prefix_penalty_q16,
-                    correction_edits: 0,
-                    correction_syllables: 0,
-                });
+                    chars.len(),
+                    suffix,
+                    SegmentKind::Partial,
+                    dictionary.parameters().ranking.partial_prefix_penalty_q16,
+                ));
             }
         }
 
         // Raw edges preserve coverage and provide the explicit fallback path.
-        edges.push(SegmentEdge {
+        edges.push(SegmentEdge::literal(
             start,
-            end: start + 1,
-            key_id: None,
-            code: chars[start].to_string(),
-            reading: None,
-            kind: SegmentKind::Raw,
-            penalty_q16: dictionary.parameters().ranking.raw_segment_penalty_q16,
-            correction_edits: 0,
-            correction_syllables: 0,
-        });
+            start + 1,
+            chars[start].to_string(),
+            SegmentKind::Raw,
+            dictionary.parameters().ranking.raw_segment_penalty_q16,
+        ));
     }
     let (pinyin_edges, pinyin_match_cache) =
         pinyin_code_edges_with_graph(dictionary, graph, 0, cancellation, previous_match_cache)?;
@@ -418,8 +458,12 @@ fn segment_edges_inner_with_graph(
                 by_start[edge.start].push(index);
             }
         }
-        let mut can_complete = vec![false; chars.len() + 1];
-        can_complete[chars.len()] = true;
+        let can_complete = can_reach_end(
+            chars.len(),
+            &by_start,
+            |index| ranked_edges[index].end,
+            |_| true,
+        );
         let mut next_edge = vec![None; chars.len()];
         for start in (0..chars.len()).rev() {
             if let Some(index) = by_start[start]
@@ -427,7 +471,6 @@ fn segment_edges_inner_with_graph(
                 .copied()
                 .find(|index| can_complete[ranked_edges[*index].end])
             {
-                can_complete[start] = true;
                 next_edge[start] = Some(index);
             }
         }
@@ -490,25 +533,18 @@ pub(super) fn prune_mixed_segment_edges(
                 && edge.reading.is_some()
                 && edge.end == input_len)
     };
-    let mut can_complete = vec![false; input_len + 1];
-    can_complete[input_len] = true;
-    for start in (0..input_len).rev() {
-        can_complete[start] = by_start[start]
-            .iter()
-            .any(|index| usable(&edges[*index]) && can_complete[edges[*index].end]);
-    }
-    let mut reachable = vec![false; input_len + 1];
-    reachable[0] = true;
-    for start in 0..input_len {
-        if reachable[start] {
-            for index in &by_start[start] {
-                let edge = &edges[*index];
-                if usable(edge) {
-                    reachable[edge.end] = true;
-                }
-            }
-        }
-    }
+    let reachable = reachable_from_start(
+        input_len,
+        &by_start,
+        |index| edges[index].end,
+        |index| usable(&edges[index]),
+    );
+    let can_complete = can_reach_end(
+        input_len,
+        &by_start,
+        |index| edges[index].end,
+        |index| usable(&edges[index]),
+    );
     for (start, bucket) in by_start.iter_mut().enumerate() {
         if can_complete[0] {
             bucket.retain(|index| {

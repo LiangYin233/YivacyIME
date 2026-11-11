@@ -183,39 +183,24 @@ impl ImageLayout {
             | (u32::from(bytes[offset + 2]) << 16)
     }
 
-    pub(crate) fn node_child_start(&self, bytes: &[u8], node: usize) -> usize {
+    pub(crate) fn node(&self, bytes: &[u8], node: usize) -> TrieNodeView {
         let at = self.sections[section::SPELLING_NODES].offset + node * NODE_SIZE;
-        read_u24(bytes, at).expect("validated trie node") as usize
-    }
-
-    pub(crate) fn node_child_count(&self, bytes: &[u8], node: usize) -> usize {
-        let at = self.sections[section::SPELLING_NODES].offset + node * NODE_SIZE + 3;
-        usize::from(u16::from_le_bytes(
-            bytes[at..at + 2].try_into().expect("validated trie node"),
-        ))
-    }
-
-    pub(crate) fn node_label_start(&self, bytes: &[u8], node: usize) -> usize {
-        let at = self.sections[section::SPELLING_NODES].offset + node * NODE_SIZE + 5;
-        read_u24(bytes, at).expect("validated trie node") as usize
-    }
-
-    pub(crate) fn node_label_len(&self, bytes: &[u8], node: usize) -> usize {
-        let at = self.sections[section::SPELLING_NODES].offset + node * NODE_SIZE + 8;
-        usize::from(bytes[at])
-    }
-
-    pub(crate) fn node_terminal(&self, bytes: &[u8], node: usize) -> u32 {
-        let at = self.sections[section::SPELLING_NODES].offset + node * NODE_SIZE + 9;
-        read_u24(bytes, at).expect("validated trie node")
-    }
-
-    pub(crate) fn node_max_weight(&self, bytes: &[u8], node: usize) -> i32 {
-        let at = self.sections[section::SPELLING_NODES].offset + node * NODE_SIZE + 12;
-        i32::from_le_bytes(bytes[at..at + 4].try_into().expect("validated trie node"))
-    }
-
-    pub(crate) fn node_logical_id(&self, bytes: &[u8], node: usize) -> u32 {
-        self.u24_at(bytes, section::SPELLING_LOGICAL_IDS, node)
+        TrieNodeView {
+            child_start: read_u24(bytes, at).expect("validated trie node") as usize,
+            child_count: usize::from(u16::from_le_bytes(
+                bytes[at + 3..at + 5]
+                    .try_into()
+                    .expect("validated trie node"),
+            )),
+            label_start: read_u24(bytes, at + 5).expect("validated trie node") as usize,
+            label_len: usize::from(bytes[at + 8]),
+            terminal_id: read_u24(bytes, at + 9).expect("validated trie node"),
+            max_weight: i32::from_le_bytes(
+                bytes[at + 12..at + 16]
+                    .try_into()
+                    .expect("validated trie node"),
+            ),
+            logical_id: self.u24_at(bytes, section::SPELLING_LOGICAL_IDS, node),
+        }
     }
 }

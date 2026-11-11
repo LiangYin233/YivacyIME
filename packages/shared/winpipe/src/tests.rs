@@ -203,11 +203,18 @@ macro_rules! tests {
             }
 
             fn pipe_pair() -> (PipeStream, PipeStream) {
+                pipe_pair_with(|name| PipeStream::server(name, true).unwrap())
+            }
+
+            /// Connects a client to a server created by `start`.
+            fn pipe_pair_with(
+                start: impl FnOnce(&str) -> PipeStream + Send + 'static,
+            ) -> (PipeStream, PipeStream) {
                 let name = pipe_name();
                 let server_name = name.clone();
                 let (accepted_tx, accepted_rx) = mpsc::channel();
                 let accept = thread::spawn(move || {
-                    let accepted = PipeStream::server(&server_name, true).unwrap();
+                    let accepted = start(&server_name);
                     accepted_tx.send(accepted).unwrap();
                 });
                 let client = PipeStream::connect(&name, Duration::from_secs(3)).unwrap();
@@ -218,18 +225,9 @@ macro_rules! tests {
 
             #[test]
             fn admin_worker_pipe_accepts_its_custom_endpoint_and_exposes_peer_pids() {
-                let name = pipe_name();
-                let server_name = name.clone();
-                let (accepted_tx, accepted_rx) = mpsc::channel();
-                let accept = thread::spawn(move || {
-                    let accepted =
-                        PipeStream::server_for_admin_worker(&server_name, true, Duration::from_secs(3))
-                            .unwrap();
-                    accepted_tx.send(accepted).unwrap();
+                let (server, client) = pipe_pair_with(|name| {
+                    PipeStream::server_for_admin_worker(name, true, Duration::from_secs(3)).unwrap()
                 });
-                let client = PipeStream::connect(&name, Duration::from_secs(3)).unwrap();
-                let server = accepted_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-                accept.join().unwrap();
 
                 assert_eq!(server.client_process_id().unwrap(), std::process::id());
                 assert_eq!(client.server_process_id().unwrap(), std::process::id());

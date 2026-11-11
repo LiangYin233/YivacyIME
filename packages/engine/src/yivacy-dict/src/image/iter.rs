@@ -106,15 +106,7 @@ impl<'a> DictionaryEntryIter<'a> {
         key_ids: Vec<u32>,
         limit: usize,
     ) -> Self {
-        let remaining = key_ids
-            .iter()
-            .map(|&key_id| dictionary.key_row_count(key_id))
-            .scan(0usize, |total, count| {
-                *total = total.saturating_add(count).min(limit);
-                Some(*total)
-            })
-            .last()
-            .unwrap_or(0);
+        let remaining = capped_row_sum(dictionary, key_ids.iter().copied(), limit, false);
         Self {
             dictionary,
             cursor: KeyCursor::KeyIds(key_ids.into_iter()),
@@ -245,6 +237,25 @@ impl Iterator for CodeIter<'_> {
     }
 }
 
+fn capped_row_sum(
+    dictionary: &MemoryDictionary,
+    keys: impl IntoIterator<Item = u32>,
+    limit: usize,
+    literal_only: bool,
+) -> usize {
+    let mut total = 0usize;
+    for key_id in keys {
+        if literal_only && dictionary.key_is_authoritative(key_id) {
+            continue;
+        }
+        total = total.saturating_add(dictionary.key_row_count(key_id));
+        if total >= limit {
+            return limit;
+        }
+    }
+    total
+}
+
 impl MemoryDictionary {
     pub(crate) fn sum_key_rows(
         &self,
@@ -253,18 +264,12 @@ impl MemoryDictionary {
         limit: usize,
         literal_only: bool,
     ) -> usize {
-        let mut total = 0usize;
-        for position in start..end {
-            let key_id = self.layout.key_id_by_code(self.bytes(), position);
-            if literal_only && self.key_is_authoritative(key_id) {
-                continue;
-            }
-            total = total.saturating_add(self.key_row_count(key_id));
-            if total >= limit {
-                return limit;
-            }
-        }
-        total
+        capped_row_sum(
+            self,
+            (start..end).map(|position| self.layout.key_id_by_code(self.bytes(), position)),
+            limit,
+            literal_only,
+        )
     }
 }
 

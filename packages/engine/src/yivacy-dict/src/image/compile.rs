@@ -9,7 +9,7 @@ pub(crate) fn compile_image(
     let reading_count = readings.len();
     let key_count = reading_count + literals.len();
     if key_count > U24_MAX {
-        return Err(YivacyError::new(ErrorCode::CorruptPack));
+        return Err(corrupt());
     }
 
     let syllables: Vec<String> = readings
@@ -24,7 +24,7 @@ pub(crate) fn compile_image(
         .map(|(index, syllable)| {
             u16::try_from(index)
                 .map(|id| (syllable.as_str(), id))
-                .map_err(|_| YivacyError::new(ErrorCode::CorruptPack))
+                .map_err(|_| corrupt())
         })
         .collect::<Result<_, _>>()?;
 
@@ -56,36 +56,30 @@ pub(crate) fn compile_image(
             for &id in &ids {
                 key_syllable_ids.push(id);
             }
-            key_syllable_offsets.push(
-                u32::try_from(key_syllable_ids.len())
-                    .map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?,
-            );
+            key_syllable_offsets
+                .push(u32::try_from(key_syllable_ids.len()).map_err(|_| corrupt())?);
             spelling_builder.insert(&ids, key_id, key_max_weight)?;
         }
 
         let code_end = code_pool
             .len()
             .checked_add(key.code.len())
-            .ok_or_else(|| YivacyError::new(ErrorCode::CorruptPack))?;
+            .ok_or_else(corrupt)?;
         code_pool.extend_from_slice(key.code.as_bytes());
-        key_code_offsets
-            .push(u32::try_from(code_end).map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?);
+        key_code_offsets.push(u32::try_from(code_end).map_err(|_| corrupt())?);
 
         for (text, weight) in &key.rows {
             let text_end = text_pool
                 .len()
                 .checked_add(text.len())
-                .ok_or_else(|| YivacyError::new(ErrorCode::CorruptPack))?;
+                .ok_or_else(corrupt)?;
             text_pool.extend_from_slice(text.as_bytes());
-            row_text_offsets.push(
-                u32::try_from(text_end).map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?,
-            );
+            row_text_offsets.push(u32::try_from(text_end).map_err(|_| corrupt())?);
             row_weights.push(*weight);
             weights.add(*weight);
             row_count += 1;
         }
-        key_row_offsets
-            .push(u32::try_from(row_count).map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?);
+        key_row_offsets.push(u32::try_from(row_count).map_err(|_| corrupt())?);
     }
 
     codes_with_ids.sort_by(|(left_code, left_id), (right_code, right_id)| {
@@ -101,27 +95,26 @@ pub(crate) fn compile_image(
         let end = syllable_pool
             .len()
             .checked_add(syllable.len())
-            .ok_or_else(|| YivacyError::new(ErrorCode::CorruptPack))?;
+            .ok_or_else(corrupt)?;
         syllable_pool.extend_from_slice(syllable.as_bytes());
-        syllable_offsets
-            .push(u32::try_from(end).map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?);
+        syllable_offsets.push(u32::try_from(end).map_err(|_| corrupt())?);
     }
 
     let spelling_trie = spelling_builder.finish()?;
     let sections = vec![
-        fixed_u32_section(&key_row_offsets),
-        fixed_u32_section(&key_syllable_offsets),
-        fixed_u16_section(&key_syllable_ids),
-        fixed_u32_section(&syllable_offsets),
+        le_section(&key_row_offsets, u32::to_le_bytes),
+        le_section(&key_syllable_offsets, u32::to_le_bytes),
+        le_section(&key_syllable_ids, u16::to_le_bytes),
+        le_section(&syllable_offsets, u32::to_le_bytes),
         byte_section(syllable_pool),
-        fixed_u32_section(&key_code_offsets),
+        le_section(&key_code_offsets, u32::to_le_bytes),
         byte_section(code_pool),
-        fixed_u32_section(&key_ids_by_code),
-        fixed_u32_section(&row_text_offsets),
+        le_section(&key_ids_by_code, u32::to_le_bytes),
+        le_section(&row_text_offsets, u32::to_le_bytes),
         byte_section(text_pool),
-        fixed_i32_section(&row_weights),
+        le_section(&row_weights, i32::to_le_bytes),
         node_section(&spelling_trie.nodes),
-        fixed_u16_section(&spelling_trie.labels),
+        le_section(&spelling_trie.labels, u16::to_le_bytes),
         u24_section(&spelling_trie.logical_ids)?,
     ];
     let mut output = vec![0u8; DATA_START];
@@ -129,11 +122,9 @@ pub(crate) fn compile_image(
     for (index, (data, count)) in sections.into_iter().enumerate() {
         pad_to_eight(&mut output);
         let offset = output.len();
-        let end = offset
-            .checked_add(data.len())
-            .ok_or_else(|| YivacyError::new(ErrorCode::CorruptPack))?;
+        let end = offset.checked_add(data.len()).ok_or_else(corrupt)?;
         if end > u32::MAX as usize {
-            return Err(YivacyError::new(ErrorCode::CorruptPack));
+            return Err(corrupt());
         }
         output.extend_from_slice(&data);
         section_records[index] = Section {
@@ -189,23 +180,17 @@ fn canonicalize(
             if code.is_empty() || is_erased_spelling(&code) || entry.code != code {
                 continue;
             }
-            readings
-                .entry(entry.syllables)
-                .or_default()
-                .entry(entry.text)
-                .and_modify(|weight| *weight = (*weight).max(entry.weight))
-                .or_insert(entry.weight);
+            record_row_max(
+                readings.entry(entry.syllables).or_default(),
+                entry.text,
+                entry.weight,
+            );
         } else {
             let code = flatten_code(&entry.code);
             if code.is_empty() || is_erased_spelling(&code) {
                 continue;
             }
-            literals
-                .entry(code)
-                .or_default()
-                .entry(entry.text)
-                .and_modify(|weight| *weight = (*weight).max(entry.weight))
-                .or_insert(entry.weight);
+            record_row_max(literals.entry(code).or_default(), entry.text, entry.weight);
         }
     }
 
@@ -242,6 +227,12 @@ fn canonicalize(
         .collect();
     literal_keys.sort_by(|left, right| left.code.cmp(&right.code));
     Ok((reading_keys, literal_keys))
+}
+
+fn record_row_max(rows: &mut BTreeMap<String, i32>, text: String, weight: i32) {
+    rows.entry(text)
+        .and_modify(|current| *current = (*current).max(weight))
+        .or_insert(weight);
 }
 
 fn sort_rows(rows: &mut [(String, i32)]) {
@@ -309,8 +300,7 @@ impl SyllableTrieBuilder {
             {
                 child
             } else {
-                let child = u32::try_from(self.nodes.len())
-                    .map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?;
+                let child = u32::try_from(self.nodes.len()).map_err(|_| corrupt())?;
                 self.nodes[node_id as usize].child_count += 1;
                 self.nodes.push(RawNode {
                     child_count: 0,
@@ -327,7 +317,7 @@ impl SyllableTrieBuilder {
                 self.nodes[node_id as usize].max_weight.max(key_max_weight);
         }
         if self.nodes[node_id as usize].terminal_id.is_some() {
-            return Err(YivacyError::new(ErrorCode::CorruptPack));
+            return Err(corrupt());
         }
         self.nodes[node_id as usize].terminal_id = Some(key_id);
         Ok(())
@@ -351,20 +341,17 @@ fn compress_trie(raw: RawTrie) -> Result<BuiltTrie, YivacyError> {
             .copied()
             .unwrap_or(0)
             .checked_add(node.child_count)
-            .ok_or_else(|| YivacyError::new(ErrorCode::CorruptPack))?;
+            .ok_or_else(corrupt)?;
         child_offsets.push(next);
     }
     if child_offsets.last().copied() != Some(raw_count.saturating_sub(1)) {
-        return Err(YivacyError::new(ErrorCode::CorruptPack));
+        return Err(corrupt());
     }
     let mut child_cursors = child_offsets[..raw_count].to_vec();
     let mut children = vec![(0u16, 0u32); raw_count.saturating_sub(1)];
     for (index, &(parent, symbol)) in raw.parent_symbols.iter().enumerate() {
         let slot = child_cursors[parent as usize];
-        children[slot] = (
-            symbol,
-            u32::try_from(index + 1).map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?,
-        );
+        children[slot] = (symbol, u32::try_from(index + 1).map_err(|_| corrupt())?);
         child_cursors[parent as usize] += 1;
     }
     for parent in 0..raw_count {
@@ -400,8 +387,7 @@ fn compress_trie(raw: RawTrie) -> Result<BuiltTrie, YivacyError> {
             direct.push((endpoint, run));
         }
         for (endpoint, run) in direct {
-            let compact_child =
-                u32::try_from(queue.len()).map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?;
+            let compact_child = u32::try_from(queue.len()).map_err(|_| corrupt())?;
             raw_to_compact[endpoint] = compact_child;
             queue.push(endpoint);
             let mut label = Vec::with_capacity(run.len());
@@ -420,9 +406,7 @@ fn compress_trie(raw: RawTrie) -> Result<BuiltTrie, YivacyError> {
                 label.push(symbol);
             }
             node_labels.push(label);
-            logical_ids.push(
-                u32::try_from(endpoint).map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?,
-            );
+            logical_ids.push(u32::try_from(endpoint).map_err(|_| corrupt())?);
             compact_nodes.push([0u8; NODE_SIZE]);
         }
         let children_count = queue.len() - children_start;
@@ -459,7 +443,7 @@ fn encode_child_range(
     count: usize,
 ) -> Result<(), YivacyError> {
     if start > U24_MAX || count > u16::MAX as usize {
-        return Err(YivacyError::new(ErrorCode::CorruptPack));
+        return Err(corrupt());
     }
     write_u24(node, 0, start as u32);
     node[3..5].copy_from_slice(&(count as u16).to_le_bytes());
@@ -472,7 +456,7 @@ fn set_node_label(
     length: usize,
 ) -> Result<(), YivacyError> {
     if start > U24_MAX || length > u8::MAX as usize {
-        return Err(YivacyError::new(ErrorCode::CorruptPack));
+        return Err(corrupt());
     }
     write_u24(node, 5, start as u32);
     node[8] = length as u8;
@@ -481,7 +465,7 @@ fn set_node_label(
 
 fn set_node_terminal(node: &mut [u8; NODE_SIZE], terminal: u32) -> Result<(), YivacyError> {
     if terminal != EMPTY_ID && terminal as usize > U24_MAX {
-        return Err(YivacyError::new(ErrorCode::CorruptPack));
+        return Err(corrupt());
     }
     write_u24(node, 9, terminal);
     Ok(())
@@ -489,10 +473,6 @@ fn set_node_terminal(node: &mut [u8; NODE_SIZE], terminal: u32) -> Result<(), Yi
 
 fn set_node_weight(node: &mut [u8; NODE_SIZE], weight: i32) {
     node[12..16].copy_from_slice(&weight.to_le_bytes());
-}
-
-fn canonical_header_number(count: usize) -> Result<u32, YivacyError> {
-    u32::try_from(count).map_err(|_| YivacyError::new(ErrorCode::CorruptPack))
 }
 
 impl ImageLayout {
@@ -529,17 +509,17 @@ impl ImageLayout {
             write_u32(
                 output,
                 at + section_entry::OFFSET,
-                canonical_header_number(section.offset)?,
+                u32::try_from(section.offset).map_err(|_| corrupt())?,
             );
             write_u32(
                 output,
                 at + section_entry::LENGTH,
-                canonical_header_number(section.length)?,
+                u32::try_from(section.length).map_err(|_| corrupt())?,
             );
             write_u32(
                 output,
                 at + section_entry::COUNT,
-                canonical_header_number(section.count)?,
+                u32::try_from(section.count).map_err(|_| corrupt())?,
             );
         }
         Ok(())
@@ -547,7 +527,8 @@ impl ImageLayout {
 }
 
 fn write_header_u32(output: &mut [u8], offset: usize, value: usize) -> Result<(), YivacyError> {
-    write_u32(output, offset, canonical_header_number(value)?);
+    let value = u32::try_from(value).map_err(|_| corrupt())?;
+    write_u32(output, offset, value);
     Ok(())
 }
 
@@ -573,26 +554,13 @@ pub(crate) fn write_u32(output: &mut [u8], offset: usize, value: u32) {
     output[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
 }
 
-fn fixed_u32_section(values: &[u32]) -> (Vec<u8>, usize) {
-    let mut output = Vec::with_capacity(values.len() * 4);
-    for value in values {
-        output.extend_from_slice(&value.to_le_bytes());
-    }
-    (output, values.len())
-}
-
-fn fixed_i32_section(values: &[i32]) -> (Vec<u8>, usize) {
-    let mut output = Vec::with_capacity(values.len() * 4);
-    for value in values {
-        output.extend_from_slice(&value.to_le_bytes());
-    }
-    (output, values.len())
-}
-
-fn fixed_u16_section(values: &[u16]) -> (Vec<u8>, usize) {
-    let mut output = Vec::with_capacity(values.len() * 2);
-    for value in values {
-        output.extend_from_slice(&value.to_le_bytes());
+fn le_section<T: Copy, const N: usize>(
+    values: &[T],
+    encode: impl Fn(T) -> [u8; N],
+) -> (Vec<u8>, usize) {
+    let mut output = Vec::with_capacity(values.len() * N);
+    for &value in values {
+        output.extend_from_slice(&encode(value));
     }
     (output, values.len())
 }
@@ -601,11 +569,9 @@ fn u24_section(values: &[u32]) -> Result<(Vec<u8>, usize), YivacyError> {
     let mut output = Vec::with_capacity(values.len() * 3);
     for &value in values {
         if value as usize > U24_MAX {
-            return Err(YivacyError::new(ErrorCode::CorruptPack));
+            return Err(corrupt());
         }
-        output.push(value as u8);
-        output.push((value >> 8) as u8);
-        output.push((value >> 16) as u8);
+        output.extend_from_slice(&value.to_le_bytes()[..3]);
     }
     Ok((output, values.len()))
 }
@@ -625,7 +591,7 @@ fn byte_section(values: Vec<u8>) -> (Vec<u8>, usize) {
 
 fn checked_u24(value: usize) -> Result<u32, YivacyError> {
     if value >= U24_MAX {
-        return Err(YivacyError::new(ErrorCode::CorruptPack));
+        return Err(corrupt());
     }
     Ok(value as u32)
 }

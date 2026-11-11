@@ -3,7 +3,6 @@ use super::{
     FRONTEND_MANIFEST,
 };
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use yivacy_host::log_timestamp::civil_from_days;
 use yivacy_host::package::{
     PackageFile, DEFAULT_DICTIONARY_LICENSES_PATH, DEFAULT_DICTIONARY_METADATA_PATH,
@@ -428,19 +427,13 @@ fn sha256_file(path: &Path) -> Result<String, String> {
 }
 
 fn git_state(root: &Path) -> (Option<String>, bool) {
-    let head = Command::new("git")
-        .args(["rev-parse", "--short", "HEAD"])
-        .current_dir(root)
-        .output()
+    let head = super::git(root, &["rev-parse", "--short", "HEAD"])
         .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
         .filter(|head| !head.is_empty());
-    let dirty = Command::new("git")
-        .args(["status", "--porcelain"])
-        .current_dir(root)
-        .output()
-        .map(|output| !String::from_utf8_lossy(&output.stdout).trim().is_empty())
+    // Without a readable git state the tree is treated as dirty, which is the
+    // conservative outcome for the packaged provenance.
+    let dirty = super::git(root, &["status", "--porcelain"])
+        .map(|status| !status.is_empty())
         .unwrap_or(true);
     (head, dirty)
 }

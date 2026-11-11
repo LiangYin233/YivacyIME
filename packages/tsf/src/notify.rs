@@ -6,6 +6,7 @@
 //! worker posts the window a message, and the host's own message pump dispatches
 //! it back to the owning thread, where the callback runs.
 
+use crate::wide;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
@@ -208,11 +209,6 @@ unsafe extern "system" fn window_proc(
     }
     // SAFETY: the default procedure accepts every message for this window.
     unsafe { DefWindowProcW(window, message, wparam, lparam) }
-}
-
-/// NUL-terminated UTF-16 copy of one class name.
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(Some(0)).collect()
 }
 
 #[cfg(test)]

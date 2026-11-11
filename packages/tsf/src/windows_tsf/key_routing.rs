@@ -33,6 +33,11 @@ macro_rules! check_virtual_keys {
 
 yivacy_ipc::engine::with_virtual_keys!(check_virtual_keys);
 
+/// True while a virtual key is physically down.
+fn key_down(virtual_key: u16) -> bool {
+    unsafe { GetKeyState(virtual_key as i32) < 0 }
+}
+
 pub(super) fn normalize_key(
     wparam: windows::Win32::Foundation::WPARAM,
     lparam: windows::Win32::Foundation::LPARAM,
@@ -46,7 +51,7 @@ pub(super) fn normalize_key(
     } else {
         KeyEventPhase::Up
     };
-    let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+    let shift = key_down(VK_SHIFT.0);
     // The low-order bit of VK_CAPITAL is the toggle state, not the key state.
     let capital = unsafe { GetKeyState(VK_CAPITAL.0 as i32) } & 1 != 0;
     // The event reports the character the key actually types: only a
@@ -59,14 +64,13 @@ pub(super) fn normalize_key(
     if shift {
         modifiers |= KeyModifiers::SHIFT;
     }
-    if unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 {
+    if key_down(VK_CONTROL.0) {
         modifiers |= KeyModifiers::CONTROL;
     }
-    if unsafe { GetKeyState(VK_MENU.0 as i32) } < 0 {
+    if key_down(VK_MENU.0) {
         modifiers |= KeyModifiers::ALT;
     }
-    if unsafe { GetKeyState(VK_LWIN.0 as i32) } < 0 || unsafe { GetKeyState(VK_RWIN.0 as i32) } < 0
-    {
+    if key_down(VK_LWIN.0) || key_down(VK_RWIN.0) {
         modifiers |= KeyModifiers::SUPER;
     }
     TsfKeyEvent {

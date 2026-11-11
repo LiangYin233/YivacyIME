@@ -16,8 +16,9 @@ use crate::ProtocolErrorCode;
 use serde::{Deserialize, Serialize};
 
 pub const ENGINE_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Engine";
-/// Largest accepted JSON frame on the engine Named Pipe.
-pub const MAX_ENGINE_FRAME_BYTES: usize = crate::MAX_REQUEST_BYTES;
+/// Largest accepted JSON frame on the engine Named Pipe. This is an alias for
+/// [`crate::MAX_REQUEST_BYTES`], the single definition of the 1 MiB cap.
+pub use crate::MAX_REQUEST_BYTES as MAX_ENGINE_FRAME_BYTES;
 /// Maximum length of a client identifier.
 pub const MAX_CLIENT_ID_BYTES: usize = 64;
 /// Maximum UTF-16 length of one pre-edit string.
@@ -29,6 +30,8 @@ pub const MAX_KEY_MAPPINGS_JSON_BYTES: usize = 32 * 1024;
 /// Maximum entries returned by one user-dictionary page, keeping responses
 /// comfortably below the engine frame limit.
 pub const MAX_USER_DICTIONARY_PAGE_SIZE: u8 = 8;
+/// Longest accepted caller-selected export or merge path, in bytes.
+const MAX_PATH_BYTES: usize = 32 * 1024;
 
 /// Stable runtime error codes carried by [`EngineResponse::Error`].
 ///
@@ -145,14 +148,7 @@ pub struct KeyCandidateViewport {
 
 impl KeyCandidateViewport {
     pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
-        if self.visible_ids.len() > crate::MAX_CANDIDATES
-            || self
-                .selected_id
-                .is_some_and(|id| !self.visible_ids.contains(&id))
-        {
-            return Err(ProtocolErrorCode::InvalidCandidateViewport);
-        }
-        Ok(())
+        crate::candidate::validate_visible_selection(&self.visible_ids, self.selected_id)
     }
 }
 
@@ -446,9 +442,18 @@ impl SessionView {
     }
 }
 
-impl EngineRequest {
+/// Returns true when a caller-selected export or merge path is bounded and
+/// contains no interior NUL.
+fn valid_transfer_path(path: &str) -> bool {
+    !path.is_empty() && path.len() <= MAX_PATH_BYTES && !path.contains('\0')
+}
+
+impl crate::WireMessage for EngineRequest {
+    const INVALID_MESSAGE: ProtocolErrorCode = ProtocolErrorCode::InvalidEngineMessage;
+    const FRAME_LIMIT: usize = MAX_ENGINE_FRAME_BYTES;
+
     /// Validates field bounds before the backend acts on a decoded request.
-    pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
+    fn validate(&self) -> Result<(), ProtocolErrorCode> {
         match self {
             Self::Probe { client_id } => {
                 if validate_client_id(client_id) {
@@ -524,19 +529,15 @@ impl EngineRequest {
                 }
             }
             Self::UserDataExport(export) => {
-                if export.path.is_empty()
-                    || export.path.len() > 32 * 1024
-                    || export.path.contains('\0')
-                {
+                if !valid_transfer_path(&export.path) {
                     Err(ProtocolErrorCode::InvalidEngineMessage)
                 } else {
                     Ok(())
                 }
             }
             Self::UserDataMerge(merge) => {
-                if [&merge.database_path, &merge.input_path]
-                    .iter()
-                    .any(|path| path.is_empty() || path.len() > 32 * 1024 || path.contains('\0'))
+                if !valid_transfer_path(&merge.database_path)
+                    || !valid_transfer_path(&merge.input_path)
                 {
                     Err(ProtocolErrorCode::InvalidEngineMessage)
                 } else {
@@ -665,19 +666,12 @@ pub fn validate_client_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
 }
 
-impl crate::WireMessage for EngineRequest {
-    const INVALID_MESSAGE: ProtocolErrorCode = ProtocolErrorCode::InvalidEngineMessage;
-    const FRAME_LIMIT: usize = MAX_ENGINE_FRAME_BYTES;
-
-    fn validate(&self) -> Result<(), ProtocolErrorCode> {
-        EngineRequest::validate(self)
-    }
-}
-
 impl crate::WireMessage for EngineResponse {
     const INVALID_MESSAGE: ProtocolErrorCode = ProtocolErrorCode::InvalidEngineMessage;
     const FRAME_LIMIT: usize = MAX_ENGINE_FRAME_BYTES;
 
+    // The inherent `validate` stays for cross-crate callers such as
+    // `yivacy-server`; this trait impl only serves in-crate encode/decode.
     fn validate(&self) -> Result<(), ProtocolErrorCode> {
         EngineResponse::validate(self)
     }

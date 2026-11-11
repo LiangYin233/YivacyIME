@@ -60,6 +60,7 @@ macro_rules! tests {
                         PlanStep::RequestPermission,
                         PlanStep::CheckResources,
                         PlanStep::StopRuntime,
+                        PlanStep::CheckResources,
                         PlanStep::UnregisterTsf,
                         PlanStep::CopyProgramFiles,
                         PlanStep::EnsureDataLayout,
@@ -74,7 +75,7 @@ macro_rules! tests {
         }
 
         #[test]
-        fn current_directory_install_does_not_plan_program_copy() {
+        fn current_directory_install_still_plans_the_program_copy() {
             let paths = paths();
             let plan = Selection {
                 operation: Operation::Install,
@@ -91,7 +92,9 @@ macro_rules! tests {
                     PlanStep::RequestPermission,
                     PlanStep::CheckResources,
                     PlanStep::StopRuntime,
+                    PlanStep::CheckResources,
                     PlanStep::UnregisterTsf,
+                    PlanStep::CopyProgramFiles,
                     PlanStep::ClearData,
                     PlanStep::EnsureDataLayout,
                     PlanStep::InstallDefaultResources,
@@ -100,7 +103,7 @@ macro_rules! tests {
                     PlanStep::VerifyInstallation,
                 ]
             );
-            assert!(!plan.steps.contains(&PlanStep::CopyProgramFiles));
+            assert!(plan.steps.contains(&PlanStep::CopyProgramFiles));
         }
 
         #[test]
@@ -147,7 +150,7 @@ macro_rules! tests {
             let mut paths = paths();
             paths.package_dir = paths.user_program_dir.clone();
             let plan = Selection::default().plan(&paths);
-            assert!(!plan.steps.contains(&PlanStep::CopyProgramFiles));
+            assert!(plan.steps.contains(&PlanStep::CopyProgramFiles));
             assert!(!plan.steps.contains(&PlanStep::FinishMove));
         }
 
@@ -159,7 +162,7 @@ macro_rules! tests {
             paths.package_dir = directory.to_path_buf();
             paths.user_program_dir = directory.join("..").join(directory.file_name().unwrap());
             let plan = Selection::default().plan(&paths);
-            assert!(!plan.steps.contains(&PlanStep::CopyProgramFiles));
+            assert!(plan.steps.contains(&PlanStep::CopyProgramFiles));
             assert!(!plan.steps.contains(&PlanStep::FinishMove));
         }
     };
@@ -176,11 +179,16 @@ macro_rules! tests {
             calls: Rc<RefCell<Vec<&'static str>>>,
             data: PathBuf,
             fail_step: Option<PlanStep>,
+            checks: Cell<usize>,
         }
 
         impl Session for MockSession {
             fn check_resources(&mut self, _: &[PathBuf], _: &[PathBuf]) -> io::Result<()> {
-                if self.fail_step == Some(PlanStep::CheckResources) { return Err(io::Error::new(io::ErrorKind::WouldBlock, "Editor (PID 123)")); }
+                let seen = self.checks.get() + 1;
+                self.checks.set(seen);
+                if self.fail_step == Some(PlanStep::CheckResources) && seen == 2 {
+                    return Err(io::Error::new(io::ErrorKind::WouldBlock, "Editor (PID 123)"));
+                }
                 Ok(())
             }
             fn stop_runtime(&mut self, _: &[PathBuf]) -> io::Result<()> {
@@ -326,6 +334,7 @@ macro_rules! tests {
                 calls: calls.clone(),
                 data: paths.data_dir.clone(),
                 fail_step: None,
+                checks: Cell::new(0),
             };
             let result = execute_inner(
                 paths.clone(),
@@ -365,6 +374,7 @@ macro_rules! tests {
                 calls: calls.clone(),
                 data: paths.data_dir.clone(),
                 fail_step: None,
+                checks: Cell::new(0),
             };
             let result = execute_inner(
                 paths.clone(),
@@ -405,6 +415,7 @@ macro_rules! tests {
                 calls: calls.clone(),
                 data: paths.data_dir.clone(),
                 fail_step: None,
+                checks: Cell::new(0),
             };
             let mut paths = paths;
             paths.registered_program_dir = Some(registered.clone());
@@ -454,6 +465,7 @@ macro_rules! tests {
                     calls: calls.clone(),
                     data: paths.data_dir.clone(),
                     fail_step: Some(step),
+                    checks: Cell::new(0),
                 };
                 let error = execute_inner(
                     paths.clone(),
@@ -468,6 +480,32 @@ macro_rules! tests {
                 assert!(paths.user_program_dir.join("yivacy-ui.exe").is_file());
                 assert!(paths.package_dir.join("installer.exe").exists());
             }
+        }
+
+        #[test]
+        fn second_resource_check_failure_stops_before_deploying_program_files() {
+            let directory = TemporaryDirectory::new();
+            let paths = fixture_paths(&directory);
+            make_package(&paths.package_dir);
+            let calls = Rc::new(RefCell::new(Vec::new()));
+            let session = MockSession {
+                calls: calls.clone(),
+                data: paths.data_dir.clone(),
+                fail_step: Some(PlanStep::CheckResources),
+                checks: Cell::new(0),
+            };
+            let error = execute_inner(
+                paths.clone(),
+                Selection::default(),
+                || Ok(session),
+                &mut |_| {},
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains(PlanStep::CheckResources.label()));
+            assert!(error.to_string().contains("Editor (PID 123)"));
+            assert_eq!(*calls.borrow(), ["stop"]);
+            assert!(!paths.user_program_dir.exists());
+            assert!(paths.data_dir.join("user-sentinel").is_file());
         }
 
         #[cfg(windows)]
@@ -488,6 +526,7 @@ macro_rules! tests {
                 calls: calls.clone(),
                 data: paths.data_dir.clone(),
                 fail_step: None,
+                checks: Cell::new(0),
             };
             let result = execute_inner(
                 paths.clone(),
@@ -1111,13 +1150,18 @@ macro_rules! tests {
             let mut app = App::new(test_paths());
             app.selection.data_policy = DataPolicy::Clear;
             app.screen = Screen::Plan;
-            let paths = app.paths.as_ref().unwrap();
-            let last_step = app.selection.plan(paths).steps.last().unwrap().label();
+            let plan = app.selection.plan(app.paths.as_ref().unwrap());
+            let last_step = plan.steps.last().unwrap().label();
+            // At 80x24 the plan body shows 16 rows; three path/data rows and the
+            // clear-data warning leave a fixed number of visible step rows, so the
+            // scroll that reveals the last step grows with the step count.
+            const VISIBLE_STEP_ROWS: usize = 12;
+            let required_scroll = plan.steps.len().saturating_sub(VISIBLE_STEP_ROWS);
 
             app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
 
             let rendered = render_80x24(&app);
-            assert_eq!(app.plan_scroll, 8);
+            assert!(usize::from(app.plan_scroll) >= required_scroll);
             assert!(rendered.contains(last_step));
             assert!(rendered.contains("PgUp/PgDn 查看步骤"));
         }

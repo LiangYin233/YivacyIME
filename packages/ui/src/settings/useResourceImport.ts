@@ -35,5 +35,9 @@ export function useResourceImport(
     }
   };
 
-  return { busyLabel, importButtonRef, importOverlayRef, withBusyState, chooseFile };
+  const accept = filter.extensions.map((extension) => `.${extension}`).join(",");
+  const hasAcceptedExtension = (fileName: string) =>
+    filter.extensions.some((extension) => fileName.toLowerCase().endsWith(`.${extension}`));
+
+  return { busyLabel, importButtonRef, importOverlayRef, withBusyState, chooseFile, accept, hasAcceptedExtension };
 }

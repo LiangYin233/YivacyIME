@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+const EVALUATE_USAGE: &str = "usage: yivacy-harness --evaluate <cases.json> --pack <dictionary.yvp> [--gram <model.gram>] [--report <report.json>] [--trace <refreshes.jsonl>] [--incremental] [--no-extensions]";
+
 fn main() {
     if let Err((code, message)) = run() {
         eprintln!("{message}");
@@ -34,8 +36,18 @@ fn run() -> Result<(), (i32, String)> {
     Ok(())
 }
 
+fn usage_error() -> (i32, String) {
+    (2, EVALUATE_USAGE.to_owned())
+}
+
+/// Reads the value that follows the flag at `index` and steps past both.
+fn next_value<'a>(args: &'a [String], index: &mut usize) -> Result<&'a str, (i32, String)> {
+    let value = args.get(*index + 1).ok_or_else(usage_error)?;
+    *index += 2;
+    Ok(value)
+}
+
 fn evaluate(args: &[String]) -> Result<(), (i32, String)> {
-    let usage = "usage: yivacy-harness --evaluate <cases.json> --pack <dictionary.yvp> [--gram <model.gram>] [--report <report.json>] [--trace <refreshes.jsonl>] [--incremental] [--no-extensions]";
     let mut pack = None;
     let mut gram = None;
     let mut report_path = None;
@@ -56,18 +68,17 @@ fn evaluate(args: &[String]) -> Result<(), (i32, String)> {
             index += 1;
             continue;
         }
-        let value = args.get(index + 1).ok_or((2, usage.to_owned()))?;
+        let value = next_value(args, &mut index)?;
         match flag {
             "--pack" => pack = Some(PathBuf::from(value)),
             "--gram" => gram = Some(PathBuf::from(value)),
             "--report" => report_path = Some(PathBuf::from(value)),
             "--trace" => trace_path = Some(PathBuf::from(value)),
-            _ => return Err((2, usage.to_owned())),
+            _ => return Err(usage_error()),
         }
-        index += 2;
     }
-    let cases = args.get(1).ok_or((2, usage.to_owned()))?;
-    let pack = pack.ok_or((2, usage.to_owned()))?;
+    let cases = args.get(1).ok_or_else(usage_error)?;
+    let pack = pack.ok_or_else(usage_error)?;
     let report = yivacy_harness::evaluation::evaluate_file_with_trace(
         &pack,
         gram.as_deref(),

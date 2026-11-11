@@ -17,7 +17,7 @@ use yivacy_ipc::engine::ENGINE_PIPE_NAME;
 #[path = "engine_host/mod.rs"]
 pub(crate) mod engine_host;
 
-use engine_host::ConnectionId;
+use engine_host::{error_response, ConnectionId};
 pub use engine_host::{Backend, BackendOptions};
 use yivacy_ipc::engine::{
     decode_engine_request, encode_engine_response, error_code, CandidatePageResponse,
@@ -94,6 +94,14 @@ impl Logger {
         }
         let line = crate::log_timestamp::timestamped(&format!("Yivacy server {message}"));
         self.write_line(&line, &mut std::io::stdout().lock());
+    }
+
+    /// Logs a warning prefixed with the connection that produced it.
+    fn connection_warn(&self, connection: ConnectionId, message: fmt::Arguments<'_>) {
+        self.log(
+            LogSeverity::Warn,
+            &format!("connection {connection} {message}"),
+        );
     }
 
     fn write_line(&self, line: &str, console: &mut impl std::io::Write) {
@@ -243,14 +251,15 @@ fn serve_connection(
     let process_id = match stream.client_process_id() {
         Ok(process_id) => process_id,
         Err(error) => {
-            logger.log(
-                LogSeverity::Warn,
-                &format!("connection {connection} client process unavailable ({error})"),
+            logger.connection_warn(
+                connection,
+                format_args!("client process unavailable ({error})"),
             );
             return;
         }
     };
     let frame_timeout = Duration::from_millis(parameters.frame_timeout_ms);
+    let write_timeout = Duration::from_millis(parameters.write_timeout_ms);
     let mut first_frame = true;
     loop {
         let frame = if first_frame {
@@ -265,22 +274,16 @@ fn serve_connection(
             }
             Ok(None) => break,
             Err(error) => {
-                logger.log(
-                    LogSeverity::Warn,
-                    &format!("connection {connection} frame read failed ({error})"),
-                );
+                logger.connection_warn(connection, format_args!("frame read failed ({error})"));
                 break;
             }
         };
         let request = match decode_engine_request(&frame) {
             Ok(request) => request,
             Err(error) => {
-                logger.log(
-                    LogSeverity::Warn,
-                    &format!(
-                        "connection {connection} rejected frame ({})",
-                        error.as_u32()
-                    ),
+                logger.connection_warn(
+                    connection,
+                    format_args!("rejected frame ({})", error.as_u32()),
                 );
                 break;
             }
@@ -326,10 +329,7 @@ fn serve_connection(
                 if let Some(cancellation) = query_cancellation {
                     cancellation.store(true, Ordering::Release);
                 }
-                logger.log(
-                    LogSeverity::Warn,
-                    &format!("connection {connection} timed out"),
-                );
+                logger.connection_warn(connection, format_args!("timed out"));
                 break;
             }
         };
@@ -340,19 +340,15 @@ fn serve_connection(
                     code: error_code::HELLO_REQUIRED,
                 })
         );
-        if let Err(error) = encode_response_frames(response).try_for_each(|payload| {
-            let payload = payload.map_err(|error| format!("encode {}", error.as_u32()))?;
-            write_frame_timeout(
-                &mut stream,
-                &payload,
-                Duration::from_millis(parameters.write_timeout_ms),
-            )
-            .map_err(|error| error.to_string())
+        let encoded =
+            encode_response_frames(response).map_err(|error| format!("encode {}", error.as_u32()));
+        if let Err(error) = encoded.and_then(|frames| {
+            frames.into_iter().try_for_each(|payload| {
+                write_frame_timeout(&mut stream, &payload, write_timeout)
+                    .map_err(|error| error.to_string())
+            })
         }) {
-            logger.log(
-                LogSeverity::Warn,
-                &format!("connection {connection} frame write failed ({error})"),
-            );
+            logger.connection_warn(connection, format_args!("frame write failed ({error})"));
             break;
         }
         if let Some(written) = written_tx {
@@ -368,54 +364,46 @@ fn serve_connection(
 
 fn encode_response_frames(
     mut response: EngineResponse,
-) -> impl Iterator<Item = Result<Vec<u8>, yivacy_ipc::ProtocolErrorCode>> {
-    let mut rows = Vec::new().into_iter();
+) -> Result<Vec<Vec<u8>>, yivacy_ipc::ProtocolErrorCode> {
+    response.validate()?;
+    let selectable_preview = matches!(
+        &response,
+        EngineResponse::Update(update)
+            if update.view.candidates_selectable && update.view.commit_utf16.is_none()
+    );
     let mut preview = None;
-    let mut error = response.validate().err();
-    if error.is_none() {
-        let selectable_preview = matches!(
-            &response,
-            EngineResponse::Update(update)
-                if update.view.candidates_selectable && update.view.commit_utf16.is_none()
-        );
-        if let Some(view) = response_view_mut(&mut response).filter(|view| {
-            view.candidate_update == CandidateUpdateKind::Replace
-                && view.candidates.len() > CANDIDATES_PER_TRANSFER_PAGE
-        }) {
-            rows = std::mem::take(&mut view.candidates).into_iter();
-            if selectable_preview {
-                let first_page = view.clone();
-                preview = Some(yivacy_ipc::engine::UpdateResponse { view: first_page });
-                view.candidate_update = CandidateUpdateKind::Append;
-            }
+    let mut rows = Vec::new().into_iter();
+    if let Some(view) = response_view_mut(&mut response).filter(|view| {
+        view.candidate_update == CandidateUpdateKind::Replace
+            && view.candidates.len() > CANDIDATES_PER_TRANSFER_PAGE
+    }) {
+        rows = std::mem::take(&mut view.candidates).into_iter();
+        if selectable_preview {
+            preview = Some(yivacy_ipc::engine::UpdateResponse { view: view.clone() });
+            view.candidate_update = CandidateUpdateKind::Append;
         }
     }
-    let mut response = Some(response);
-    std::iter::from_fn(move || {
-        if let Some(error) = error.take() {
-            response = None;
-            return Some(Err(error));
-        }
-        response.as_ref()?;
-        let result = if let Some(mut first_page) = preview.take() {
-            first_page.view.candidates = rows.by_ref().take(CANDIDATES_PER_TRANSFER_PAGE).collect();
-            encode_engine_response(&EngineResponse::CandidatePreview(first_page))
-        } else if rows.len() > CANDIDATES_PER_TRANSFER_PAGE {
-            encode_engine_response(&EngineResponse::CandidatePage(CandidatePageResponse {
+    let mut frames = Vec::new();
+    if let Some(mut first_page) = preview {
+        first_page.view.candidates = rows.by_ref().take(CANDIDATES_PER_TRANSFER_PAGE).collect();
+        frames.push(encode_engine_response(&EngineResponse::CandidatePreview(
+            first_page,
+        ))?);
+    }
+    while rows.len() > CANDIDATES_PER_TRANSFER_PAGE {
+        frames.push(encode_engine_response(&EngineResponse::CandidatePage(
+            CandidatePageResponse {
                 candidates: rows.by_ref().take(CANDIDATES_PER_TRANSFER_PAGE).collect(),
-            }))
-        } else {
-            let mut terminal = response.take().unwrap();
-            if rows.len() > 0 {
-                response_view_mut(&mut terminal).unwrap().candidates = rows.by_ref().collect();
-            }
-            encode_engine_response(&terminal)
-        };
-        if result.is_err() {
-            response = None;
-        }
-        Some(result)
-    })
+            },
+        ))?);
+    }
+    if rows.len() > 0 {
+        response_view_mut(&mut response)
+            .expect("a paged response exposes its view")
+            .candidates = rows.collect();
+    }
+    frames.push(encode_engine_response(&response)?);
+    Ok(frames)
 }
 
 fn response_view_mut(
@@ -464,11 +452,7 @@ fn start_candidate_query(
             });
         })
         .map(|_| ())
-        .map_err(|_| {
-            EngineResponse::Error(yivacy_ipc::engine::ErrorResponse {
-                code: error_code::INTERNAL,
-            })
-        })
+        .map_err(|_| error_response(error_code::INTERNAL))
 }
 
 fn defer_pending_text(
@@ -613,26 +597,6 @@ impl PendingText {
     }
 }
 
-/// One long-running management task owns the backend until it reports back.
-#[derive(Default)]
-struct Maintenance {
-    running: bool,
-}
-
-impl Maintenance {
-    fn is_busy(&self) -> bool {
-        self.running
-    }
-
-    fn begin(&mut self) {
-        self.running = true;
-    }
-
-    fn finish(&mut self) {
-        self.running = false;
-    }
-}
-
 /// Shapes a deferred text reply once its candidate query settled.
 fn deferred_text_reply(
     response: &EngineResponse,
@@ -685,9 +649,7 @@ fn spawn_merge_worker(
                         reading_conflicts: report.reading_conflicts,
                     })
                 }
-                Err(error) => EngineResponse::Error(yivacy_ipc::engine::ErrorResponse {
-                    code: error.code().as_u32(),
-                }),
+                Err(error) => error_response(error.code().as_u32()),
             };
             let _ = completed.send(HostMessage::MergeComplete {
                 response,
@@ -695,11 +657,7 @@ fn spawn_merge_worker(
             });
         })
         .map(|_| ())
-        .map_err(|_| {
-            EngineResponse::Error(yivacy_ipc::engine::ErrorResponse {
-                code: error_code::INTERNAL,
-            })
-        })
+        .map_err(|_| error_response(error_code::INTERNAL))
 }
 
 fn run_backend(
@@ -711,7 +669,8 @@ fn run_backend(
 ) -> bool {
     let mut queries = QueryTracker::default();
     let mut pending_text = PendingText::default();
-    let mut maintenance = Maintenance::default();
+    // One long-running management task owns the backend until it reports back.
+    let mut maintenance_running = false;
     loop {
         let Ok(message) = rx.recv() else {
             let teardown = backend.shutdown();
@@ -726,7 +685,7 @@ fn run_backend(
         };
         match message {
             HostMessage::MergeComplete { response, reply } => {
-                maintenance.finish();
+                maintenance_running = false;
                 let _ = reply.send(response);
             }
             HostMessage::QueryComplete {
@@ -800,10 +759,8 @@ fn run_backend(
                         | EngineRequest::UserDictionaryClear(_)
                         | EngineRequest::Shutdown
                 );
-                if maintenance.is_busy() && management {
-                    let _ = reply.send(EngineResponse::Error(yivacy_ipc::engine::ErrorResponse {
-                        code: error_code::MAINTENANCE_BUSY,
-                    }));
+                if maintenance_running && management {
+                    let _ = reply.send(error_response(error_code::MAINTENANCE_BUSY));
                     continue;
                 }
                 if let EngineRequest::UserDataMerge(merge) = &request {
@@ -814,7 +771,7 @@ fn run_backend(
                         &reply,
                         &completion_tx,
                     ) {
-                        Ok(()) => maintenance.begin(),
+                        Ok(()) => maintenance_running = true,
                         Err(response) => {
                             let _ = reply.send(response);
                         }

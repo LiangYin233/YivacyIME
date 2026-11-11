@@ -78,18 +78,8 @@ pub(crate) fn remove_dictionary(
         transaction,
         ResourceKind::Dictionary,
         id,
-        |error, config_path| {
-            if error.kind == yivacy_host::DataError::InvalidIdentifier {
-                UiError::new("invalid_dictionary_id")
-            } else {
-                crate::error::config_or_operation_error(
-                    error,
-                    config_path,
-                    "dictionary_config",
-                    "dictionary_remove_failed",
-                )
-            }
-        },
+        "invalid_dictionary_id",
+        "dictionary_remove_failed",
     )
 }
 

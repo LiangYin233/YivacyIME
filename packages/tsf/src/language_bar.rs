@@ -1,10 +1,11 @@
-use super::{request_settings_window, tsf_debug, ObjectLifetime, CLSID_YIVACY_IME};
+use super::{request_settings_window, tsf_debug, variant_i4, ObjectLifetime, CLSID_YIVACY_IME};
 use crate::bridge::InputMode;
+use crate::wide;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows::core::{implement, IUnknown, Interface, Ref, BSTR, GUID, PCWSTR};
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOINTERFACE, E_POINTER, RECT};
-use windows::Win32::System::Variant::{VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_I4};
+use windows::Win32::System::Variant::VT_I4;
 use windows::Win32::UI::TextServices::{
     ITfCompartment, ITfLangBarItem, ITfLangBarItemButton, ITfLangBarItemButton_Impl,
     ITfLangBarItemMgr, ITfLangBarItemSink, ITfLangBarItem_Impl, ITfMenu, ITfSource, ITfSource_Impl,
@@ -127,18 +128,7 @@ impl LanguageBarState {
             InputMode::Chinese => TF_CONVERSIONMODE_NATIVE,
             InputMode::English => TF_CONVERSIONMODE_ALPHANUMERIC,
         };
-        let value = VARIANT_0 {
-            Anonymous: std::mem::ManuallyDrop::new(VARIANT_0_0 {
-                vt: VT_I4,
-                wReserved1: 0,
-                wReserved2: 0,
-                wReserved3: 0,
-                Anonymous: VARIANT_0_0_0 {
-                    lVal: conversion as i32,
-                },
-            }),
-        };
-        let value = windows::Win32::System::Variant::VARIANT { Anonymous: value };
+        let value = variant_i4(conversion as i32);
         if let Some(compartment) = self.compartment.borrow().as_ref() {
             unsafe { compartment.SetValue(self.thread_id.get(), &value)? };
         }
@@ -171,11 +161,7 @@ fn load_mode_icon(
         InputMode::Chinese => "yivacy-zh.ico",
         InputMode::English => "yivacy-en.ico",
     });
-    let path: Vec<u16> = file
-        .to_string_lossy()
-        .encode_utf16()
-        .chain(Some(0))
-        .collect();
+    let path = wide(&file.to_string_lossy());
     let handle = unsafe {
         windows::Win32::UI::WindowsAndMessaging::LoadImageW(
             None,

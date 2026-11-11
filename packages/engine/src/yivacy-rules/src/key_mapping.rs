@@ -111,12 +111,30 @@ impl KeyModifiers {
     }
 }
 
+/// Sided modifier keys, each with the generic key and scan code Windows pairs it with.
+const SIDED_MODIFIER_KEYS: [(u16, u16, u16, bool); 6] = [
+    (VK_LSHIFT, VK_SHIFT, SC_LSHIFT, false),
+    (VK_RSHIFT, VK_SHIFT, SC_RSHIFT, false),
+    (VK_LCONTROL, VK_CONTROL, SC_CONTROL, false),
+    (VK_RCONTROL, VK_CONTROL, SC_CONTROL, true),
+    (VK_LMENU, VK_MENU, SC_ALT, false),
+    (VK_RMENU, VK_MENU, SC_ALT, true),
+];
+
 /// Returns true when a configured modifier key can match the event reported by
 /// Windows, which may use a generic virtual key and identify the side by scan
 /// code or the extended-key flag.
 pub fn virtual_key_matches(pattern: u16, event: u16, scan_code: u16, extended: bool) -> bool {
     if pattern == event {
         return true;
+    }
+
+    if let Some((_, generic, side_scan, is_right)) = SIDED_MODIFIER_KEYS
+        .iter()
+        .copied()
+        .find(|(side, ..)| *side == pattern)
+    {
+        return event == generic && scan_code == side_scan && extended == is_right;
     }
 
     match pattern {
@@ -127,16 +145,10 @@ pub fn virtual_key_matches(pattern: u16, event: u16, scan_code: u16, extended: b
                     (VK_LSHIFT, SC_LSHIFT) | (VK_RSHIFT, SC_RSHIFT)
                 )
         }
-        VK_LSHIFT => event == VK_SHIFT && scan_code == SC_LSHIFT && !extended,
-        VK_RSHIFT => event == VK_SHIFT && scan_code == SC_RSHIFT && !extended,
         VK_CONTROL => {
             event == if extended { VK_RCONTROL } else { VK_LCONTROL } && scan_code == SC_CONTROL
         }
-        VK_LCONTROL => event == VK_CONTROL && scan_code == SC_CONTROL && !extended,
-        VK_RCONTROL => event == VK_CONTROL && scan_code == SC_CONTROL && extended,
         VK_MENU => event == if extended { VK_RMENU } else { VK_LMENU } && scan_code == SC_ALT,
-        VK_LMENU => event == VK_MENU && scan_code == SC_ALT && !extended,
-        VK_RMENU => event == VK_MENU && scan_code == SC_ALT && extended,
         _ => false,
     }
 }

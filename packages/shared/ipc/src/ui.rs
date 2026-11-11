@@ -11,8 +11,11 @@ pub enum UiMessage {
     Candidate(CandidateMessage),
 }
 
-impl UiMessage {
-    pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
+impl crate::WireMessage for UiMessage {
+    const INVALID_MESSAGE: ProtocolErrorCode = ProtocolErrorCode::InvalidJson;
+    const FRAME_LIMIT: usize = crate::MAX_REQUEST_BYTES;
+
+    fn validate(&self) -> Result<(), ProtocolErrorCode> {
         match self {
             Self::Hello { client_id } => {
                 if !crate::validate_identifier(client_id) {
@@ -22,15 +25,6 @@ impl UiMessage {
             }
             Self::Candidate(message) => message.validate(),
         }
-    }
-}
-
-impl crate::WireMessage for UiMessage {
-    const INVALID_MESSAGE: ProtocolErrorCode = ProtocolErrorCode::InvalidJson;
-    const FRAME_LIMIT: usize = crate::MAX_REQUEST_BYTES;
-
-    fn validate(&self) -> Result<(), ProtocolErrorCode> {
-        UiMessage::validate(self)
     }
 }
 

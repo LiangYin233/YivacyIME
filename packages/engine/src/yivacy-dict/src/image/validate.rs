@@ -38,6 +38,13 @@ impl ImageLayout {
     }
 
     pub(crate) fn validate_offsets_and_rows(&self, bytes: &[u8]) -> Result<(), YivacyError> {
+        self.validate_offset_tables(bytes)?;
+        self.validate_rows_and_syllables(bytes)?;
+        self.validate_key_rows(bytes)?;
+        self.validate_code_order(bytes)
+    }
+
+    fn validate_offset_tables(&self, bytes: &[u8]) -> Result<(), YivacyError> {
         self.validate_offsets(bytes, section::KEY_ROW_OFFSETS, self.candidate_count)?;
         self.validate_offsets(
             bytes,
@@ -59,7 +66,10 @@ impl ImageLayout {
             section::ROW_TEXT_OFFSETS,
             self.sections[section::TEXT_POOL].length,
         )?;
+        Ok(())
+    }
 
+    fn validate_rows_and_syllables(&self, bytes: &[u8]) -> Result<(), YivacyError> {
         let text_pool = self.section_bytes(bytes, section::TEXT_POOL);
         let syllable_pool = self.section_bytes(bytes, section::SYLLABLE_POOL);
         let mut weights = WeightStats::new();
@@ -100,7 +110,12 @@ impl ImageLayout {
         {
             return Err(corrupt());
         }
+        Ok(())
+    }
 
+    fn validate_key_rows(&self, bytes: &[u8]) -> Result<(), YivacyError> {
+        let text_pool = self.section_bytes(bytes, section::TEXT_POOL);
+        let syllable_pool = self.section_bytes(bytes, section::SYLLABLE_POOL);
         for key in 0..self.key_count {
             let start = self.u32_at(bytes, section::KEY_ROW_OFFSETS, key) as usize;
             let end = self.u32_at(bytes, section::KEY_ROW_OFFSETS, key + 1) as usize;
@@ -166,8 +181,7 @@ impl ImageLayout {
                 }
             }
         }
-
-        self.validate_code_order(bytes)
+        Ok(())
     }
 
     fn validate_code_order(&self, bytes: &[u8]) -> Result<(), YivacyError> {
@@ -232,43 +246,43 @@ impl ImageLayout {
         let mut reading_terminals = vec![false; self.reading_count];
         // The compiler appends each parent's children in breadth-first order.
         let mut next_child = 1;
-        for node in 0..self.spelling_node_count {
-            let child_start = self.node_child_start(bytes, node);
-            let child_count = self.node_child_count(bytes, node);
-            let child_end = child_start.checked_add(child_count).ok_or_else(corrupt)?;
-            if node >= next_child
-                || child_start != next_child
+        for node_index in 0..self.spelling_node_count {
+            let node = self.node(bytes, node_index);
+            let child_end = node
+                .child_start
+                .checked_add(node.child_count)
+                .ok_or_else(corrupt)?;
+            if node_index >= next_child
+                || node.child_start != next_child
                 || child_end > self.spelling_node_count
             {
                 return Err(corrupt());
             }
             next_child = child_end;
-            let label_start = self.node_label_start(bytes, node);
-            let label_len = self.node_label_len(bytes, node);
-            if label_start
-                .checked_add(label_len)
+            if node
+                .label_start
+                .checked_add(node.label_len)
                 .is_none_or(|end| end > label_count)
             {
                 return Err(corrupt());
             }
-            for offset in 0..label_len {
-                if self.u16_at(bytes, section::SPELLING_LABELS, label_start + offset) as usize
+            for offset in 0..node.label_len {
+                if self.u16_at(bytes, section::SPELLING_LABELS, node.label_start + offset) as usize
                     >= self.syllable_count
                 {
                     return Err(corrupt());
                 }
             }
-            let terminal = self.node_terminal(bytes, node);
-            if terminal != EMPTY_ID {
+            if node.terminal_id != EMPTY_ID {
                 let slot = reading_terminals
-                    .get_mut(terminal as usize)
+                    .get_mut(node.terminal_id as usize)
                     .ok_or_else(corrupt)?;
                 if *slot {
                     return Err(corrupt());
                 }
                 *slot = true;
             }
-            if (self.node_logical_id(bytes, node) as usize) < label_len.saturating_sub(1) {
+            if (node.logical_id as usize) < node.label_len.saturating_sub(1) {
                 return Err(corrupt());
             }
         }
@@ -283,25 +297,26 @@ impl ImageLayout {
         for key in 0..self.reading_count {
             maximum = maximum.max(self.key_max_weight(bytes, key));
         }
-        if self.node_max_weight(bytes, 0) != maximum {
+        if self.node(bytes, 0).max_weight != maximum {
             return Err(corrupt());
         }
-        for node in 0..self.spelling_node_count {
-            let weight = self.node_max_weight(bytes, node);
-            let terminal = self.node_terminal(bytes, node);
-            if terminal != EMPTY_ID && weight < self.key_max_weight(bytes, terminal as usize) {
+        for node_index in 0..self.spelling_node_count {
+            let node = self.node(bytes, node_index);
+            let weight = node.max_weight;
+            if node.terminal_id != EMPTY_ID
+                && weight < self.key_max_weight(bytes, node.terminal_id as usize)
+            {
                 return Err(corrupt());
             }
-            let child_start = self.node_child_start(bytes, node);
-            let child_count = self.node_child_count(bytes, node);
+            let child_start = node.child_start;
+            let child_end = child_start + node.child_count;
             let mut previous_symbol = None;
-            for child in child_start..child_start + child_count {
-                if self.node_label_len(bytes, child) == 0
-                    || weight < self.node_max_weight(bytes, child)
-                {
+            for child in child_start..child_end {
+                let child_node = self.node(bytes, child);
+                if child_node.label_len == 0 || weight < child_node.max_weight {
                     return Err(corrupt());
                 }
-                let symbol = self.trie_symbol(bytes, child, 0);
+                let symbol = self.u16_at(bytes, section::SPELLING_LABELS, child_node.label_start);
                 if previous_symbol.is_some_and(|previous| previous >= symbol) {
                     return Err(corrupt());
                 }
@@ -309,10 +324,5 @@ impl ImageLayout {
             }
         }
         Ok(())
-    }
-
-    fn trie_symbol(&self, bytes: &[u8], node: usize, label_offset: usize) -> u16 {
-        let label_start = self.node_label_start(bytes, node);
-        self.u16_at(bytes, section::SPELLING_LABELS, label_start + label_offset)
     }
 }

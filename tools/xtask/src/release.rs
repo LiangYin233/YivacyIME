@@ -1,10 +1,9 @@
 use super::versions::{self, Group};
 use super::{
-    check_workspace, install_frontend_dependencies, package, run_cargo, run_cargo_for_manifest,
-    run_in, run_workspace_cargo, FRONTEND_DIR, FRONTEND_MANIFEST,
+    check_workspace, git, install_frontend_dependencies, package, run_cargo,
+    run_cargo_for_manifest, run_in, run_workspace_cargo, FRONTEND_DIR, FRONTEND_MANIFEST,
 };
 use std::path::Path;
-use std::process::Command;
 
 /// Runs the repository's complete local checks before packaging a release.
 pub(super) fn verify(root: &Path) -> Result<i32, String> {
@@ -103,18 +102,6 @@ fn release_tags(root: &Path, group: Group) -> Result<Vec<String>, String> {
         }
     }
     Ok(tags)
-}
-
-fn git(root: &Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(root)
-        .output()
-        .map_err(|error| format!("could not start git: {error}"))?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
 #[cfg(test)]

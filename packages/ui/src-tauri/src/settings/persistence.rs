@@ -21,12 +21,16 @@ pub(crate) enum SettingsResources {
     All,
 }
 
+pub(crate) fn ensure_layout(root: &DataRoot) -> Result<(), UiError> {
+    root.ensure_layout()
+        .map_err(|_| UiError::new("data_dir_unavailable"))
+}
+
 pub(crate) fn settings_for_transaction(
     transaction: &DataTransaction<'_>,
 ) -> Result<SettingsState, UiError> {
     let root: &DataRoot = transaction;
-    root.ensure_layout()
-        .map_err(|_| UiError::new("data_dir_unavailable"))?;
+    ensure_layout(root)?;
     let config = transaction
         .read_runtime_config()
         .map_err(|_| UiError::new("runtime_config_read_failed"))?
@@ -118,9 +122,7 @@ pub(crate) fn publish_enabled_resource(
     imported_dictionary_entries: Option<usize>,
     map_error: impl FnOnce(ConfigError, &Path) -> UiError,
 ) -> Result<SettingsState, UiError> {
-    transaction
-        .ensure_layout()
-        .map_err(|_| UiError::new("data_dir_unavailable"))?;
+    ensure_layout(transaction)?;
     apply_resource_change(transaction, kind, move |transaction| {
         let config_path = transaction.desired_config_path();
         let published = transaction
@@ -182,13 +184,29 @@ pub(crate) fn remove_resource(
     transaction: &mut DataTransaction<'_>,
     kind: ResourceKind,
     id: &str,
-    map_error: impl FnOnce(ConfigError, &Path) -> UiError,
+    invalid_code: &'static str,
+    operation_code: &'static str,
 ) -> Result<SettingsState, UiError> {
+    let document = match kind {
+        ResourceKind::Dictionary => "dictionary_config",
+        ResourceKind::Octagram => "octagram_config",
+    };
     apply_resource_change(transaction, kind, move |transaction| {
         let config_path = transaction.desired_config_path();
         let config = transaction
             .remove_resource(kind, id)
-            .map_err(|error| map_error(error, &config_path))?
+            .map_err(|error| {
+                if error.kind == yivacy_host::DataError::InvalidIdentifier {
+                    UiError::new(invalid_code)
+                } else {
+                    crate::error::config_or_operation_error(
+                        error,
+                        &config_path,
+                        document,
+                        operation_code,
+                    )
+                }
+            })?
             .unwrap_or_default();
         Ok((config, None))
     })
@@ -198,18 +216,11 @@ pub(crate) fn update_runtime_config(
     transaction: &mut DataTransaction<'_>,
     update: impl FnOnce(&mut StoredRuntimeConfig) -> Result<(), UiError>,
 ) -> Result<SettingsState, UiError> {
-    transaction
-        .ensure_layout()
-        .map_err(|_| UiError::new("data_dir_unavailable"))?;
+    ensure_layout(transaction)?;
     let (engine, candidate_ui) = read_projection_inputs(transaction)?;
     let config = transaction
         .update_runtime_config(|config| update(config).map_err(UpdateError::Change))
-        .map_err(|error| match error {
-            UpdateError::Change(error) => error,
-            UpdateError::Config(error) => {
-                crate::error::config_access_error(error, "runtime_config")
-            }
-        })?;
+        .map_err(|error| map_update_error(error, "runtime_config"))?;
     Ok(settings_from_parts(
         transaction,
         &config,
@@ -224,9 +235,7 @@ pub(crate) fn update_engine_parameters(
     transaction: &mut DataTransaction<'_>,
     update: impl FnOnce(&mut EngineParameters) -> Result<(), UiError>,
 ) -> Result<SettingsState, UiError> {
-    transaction
-        .ensure_layout()
-        .map_err(|_| UiError::new("data_dir_unavailable"))?;
+    ensure_layout(transaction)?;
     let config = transaction
         .read_runtime_config()
         .map_err(|_| UiError::new("runtime_config_read_failed"))?
@@ -234,12 +243,7 @@ pub(crate) fn update_engine_parameters(
     let candidate_ui = read_candidate_ui(transaction)?;
     let engine = transaction
         .update_engine_parameters(|engine| update(engine).map_err(UpdateError::Change))
-        .map_err(|error| match error {
-            UpdateError::Change(error) => error,
-            UpdateError::Config(error) => {
-                crate::error::config_access_error(error, "engine_parameters")
-            }
-        })?;
+        .map_err(|error| map_update_error(error, "engine_parameters"))?;
     Ok(settings_from_parts(
         transaction,
         &config,
@@ -258,6 +262,13 @@ enum UpdateError {
 impl From<yivacy_host::ConfigError> for UpdateError {
     fn from(error: yivacy_host::ConfigError) -> Self {
         Self::Config(error)
+    }
+}
+
+fn map_update_error(error: UpdateError, document: &str) -> UiError {
+    match error {
+        UpdateError::Change(error) => error,
+        UpdateError::Config(error) => crate::error::config_access_error(error, document),
     }
 }
 

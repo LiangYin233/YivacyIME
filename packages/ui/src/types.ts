@@ -54,6 +54,24 @@ export type CandidateViewport = {
   selected_id?: number | null;
 };
 
+/** Anchor-only update for the current candidate snapshot. */
+export type CandidateAnchorEvent = {
+  anchor: ScreenRect;
+  native_revision: number;
+};
+
+/** Candidates appended to the current snapshot by a later revision. */
+export type CandidateAppendEvent = {
+  candidates: CandidateItem[];
+  native_revision: number;
+};
+
+/** Snapshot metadata updates that keep the measured candidate list. */
+export type CandidateStateEvent = {
+  state: CandidateStateUpdate;
+  native_revision: number;
+};
+
 export type DictionaryItem = {
   id: string;
   name: string;

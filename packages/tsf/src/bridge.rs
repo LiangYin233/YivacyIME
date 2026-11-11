@@ -83,29 +83,26 @@ impl CandidateVisibility {
     }
 
     /// Leaving the owning document hides the surface; returning does not restore it.
-    pub(crate) fn on_document_focus(&mut self, matches_candidate_document: bool) -> bool {
+    pub(crate) fn on_document_focus(&mut self, matches_candidate_document: bool) {
         if !matches_candidate_document {
             self.hide();
         }
-        self.visible
     }
 
     /// Losing the text service's foreground focus ends the live surface.
-    pub(crate) fn on_service_focus_lost(&mut self) -> bool {
-        self.hide()
+    pub(crate) fn on_service_focus_lost(&mut self) {
+        self.hide();
     }
 
-    pub(crate) fn hide(&mut self) -> bool {
+    fn hide(&mut self) {
         self.visible = false;
-        self.visible
     }
 
     /// A host termination leaves a still-live backend composition visible.
-    pub(crate) fn on_composition_terminated(&mut self, composing: bool) -> bool {
+    pub(crate) fn on_composition_terminated(&mut self, composing: bool) {
         if !composing {
-            self.visible = false;
+            self.hide();
         }
-        self.visible
     }
 }
 

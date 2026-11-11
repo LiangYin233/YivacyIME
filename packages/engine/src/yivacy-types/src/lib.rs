@@ -377,31 +377,6 @@ impl LearnedWordIndex {
     }
 }
 
-impl LearningEvent {
-    /// Creates an event after the host accepts an explicit commit.
-    pub fn from_commit(code: impl Into<String>, commit: &CommitResult) -> Self {
-        Self {
-            code: code.into(),
-            text: commit.text.clone(),
-            source: commit.source,
-            token_path: Vec::new(),
-            selection_signals: Vec::new(),
-            permanent: false,
-        }
-    }
-
-    /// Creates a commit event with the selected word-level decode path.
-    pub fn from_commit_with_tokens(
-        code: impl Into<String>,
-        commit: &CommitResult,
-        token_path: Vec<LearningToken>,
-    ) -> Self {
-        let mut event = Self::from_commit(code, commit);
-        event.token_path = token_path;
-        event
-    }
-}
-
 /// Immutable user-context scorer acquired once before a beam search.
 pub trait ContextScoreSnapshot: Send + Sync {
     /// Whether this snapshot contains data that can affect ranking or recall.

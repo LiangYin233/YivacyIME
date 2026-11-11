@@ -32,7 +32,6 @@ fn engine_response_frames_keep_each_candidate_frame_below_the_limit() {
             candidates,
         },
     }))
-    .collect::<Result<Vec<_>, _>>()
     .unwrap();
 
     assert!(frames.len() > 1);
@@ -83,9 +82,7 @@ fn engine_response_frames_page_by_item_count_and_reassemble_in_order() {
         candidates: candidates.clone(),
     };
 
-    let frames = encode_response_frames(EngineResponse::Update(UpdateResponse { view }))
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
+    let frames = encode_response_frames(EngineResponse::Update(UpdateResponse { view })).unwrap();
 
     assert_eq!(frames.len(), 3);
     assert!(frames
@@ -141,7 +138,6 @@ fn nonpreview_key_decision_pages_keep_replace_on_the_terminal_view() {
             candidates,
         }),
     }))
-    .collect::<Result<Vec<_>, _>>()
     .unwrap();
 
     assert_eq!(frames.len(), 3);
@@ -175,10 +171,9 @@ fn a_single_response_over_the_frame_limit_is_rejected() {
             }],
         },
     });
-    let frames = encode_response_frames(response).collect::<Vec<_>>();
     assert_eq!(
-        frames,
-        vec![Err(yivacy_ipc::ProtocolErrorCode::RequestTooLarge)]
+        encode_response_frames(response),
+        Err(yivacy_ipc::ProtocolErrorCode::RequestTooLarge)
     );
 }
 
@@ -266,6 +261,32 @@ mod connection_read_tests {
         (server, client)
     }
 
+    /// Queues one host request and returns the receiver its reply arrives on.
+    fn host_request(
+        host_tx: &mpsc::Sender<HostMessage>,
+        stream: &PipeStream,
+        connection: u64,
+        process_id: u32,
+        request: EngineRequest,
+        refresh_cancellation: Option<Arc<std::sync::atomic::AtomicBool>>,
+    ) -> mpsc::Receiver<EngineResponse> {
+        let (sender, receiver) = mpsc::channel();
+        host_tx
+            .send(HostMessage::Request {
+                connection,
+                request,
+                refresh_cancellation,
+                reply: HostReply {
+                    sender,
+                    stream: stream.clone(),
+                    process_id,
+                },
+                shutdown_written: None,
+            })
+            .unwrap();
+        receiver
+    }
+
     fn backend_with_mapping(
         label: &str,
         mapping: yivacy_engine::ConfigKeyMapping,
@@ -330,11 +351,7 @@ mod connection_read_tests {
         let (host_tx, host_rx) = mpsc::channel();
         let completion = host_tx.clone();
         let host = thread::spawn(move || run_backend(yivacy_host::ServerParameters::default(), backend, host_rx, Logger::new(None, "error"), completion));
-        let send = |request| {
-            let (sender, receiver) = mpsc::channel();
-            host_tx.send(HostMessage::Request { connection: 1, request, refresh_cancellation: None, reply: HostReply { sender, stream: pipe.clone(), process_id: std::process::id() }, shutdown_written: None }).unwrap();
-            receiver
-        };
+        let send = |request| host_request(&host_tx, &pipe, 1, std::process::id(), request, None);
         let merged = send(EngineRequest::UserDataMerge(merge));
         let status = send(EngineRequest::Status);
         let management = send(EngineRequest::UserDictionaryClear(yivacy_ipc::engine::UserDictionaryClearRequest { scope: yivacy_ipc::engine::UserDictionaryClearScope::All }));
@@ -697,21 +714,7 @@ mod connection_read_tests {
             let (completion_tx, completion_rx) = mpsc::channel();
             let driver = thread::spawn(move || {
                 let send = |connection, request, refresh_cancellation| {
-                    let (sender, receiver) = mpsc::channel();
-                    host_tx
-                        .send(HostMessage::Request {
-                            connection,
-                            request,
-                            refresh_cancellation,
-                            reply: HostReply {
-                                sender,
-                                stream: pipe.clone(),
-                                process_id: std::process::id(),
-                            },
-                            shutdown_written: None,
-                        })
-                        .unwrap();
-                    receiver
+                    host_request(&host_tx, &pipe, connection, std::process::id(), request, refresh_cancellation)
                 };
                 let key_rx = send(1, EngineRequest::RouteKeyEvent(route), None);
                 // Queue the sideband query ahead of the key's completion.
@@ -770,21 +773,7 @@ mod connection_read_tests {
         let (completion_tx, completion_rx) = mpsc::channel();
         let driver = thread::spawn(move || {
             let send = |connection, process_id, request, refresh_cancellation| {
-                let (sender, receiver) = mpsc::channel();
-                host_tx
-                    .send(HostMessage::Request {
-                        connection,
-                        request,
-                        refresh_cancellation,
-                        reply: HostReply {
-                            sender,
-                            stream: pipe.clone(),
-                            process_id,
-                        },
-                        shutdown_written: None,
-                    })
-                    .unwrap();
-                receiver
+                host_request(&host_tx, &pipe, connection, process_id, request, refresh_cancellation)
             };
             let query = |refresh_id| EngineRequest::QueryCandidates {
                 client_id: client_id.clone(),

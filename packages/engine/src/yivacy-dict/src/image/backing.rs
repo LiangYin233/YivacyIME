@@ -4,13 +4,7 @@ pub trait DictionaryBacking: Send + Sync {
     fn as_bytes(&self) -> &[u8];
 }
 
-pub(crate) struct OwnedBacking(Vec<u8>);
-
-impl OwnedBacking {
-    pub(crate) fn new(bytes: Vec<u8>) -> Self {
-        Self(bytes)
-    }
-}
+pub(crate) struct OwnedBacking(pub(crate) Vec<u8>);
 
 impl DictionaryBacking for OwnedBacking {
     fn as_bytes(&self) -> &[u8] {

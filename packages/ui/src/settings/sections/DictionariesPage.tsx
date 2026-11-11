@@ -1,16 +1,15 @@
 import type { ChangeEvent } from "react";
-import AddOutlinedIcon from "@mui/icons-material/AddOutlined";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import type { DictionaryItem } from "../../types";
-import { hasTauri } from "../../ipc";
 import { useSettings } from "../store";
 import { useResourceImport } from "../useResourceImport";
+import { FileImportSection } from "../components/FileImportSection";
 import { ImportOverlay } from "../components/ImportOverlay";
 import { Toggle } from "../components/Toggle";
 
 export function DictionariesPage() {
   const { settings, update, showToast } = useSettings();
-  const { busyLabel, importButtonRef, importOverlayRef, withBusyState, chooseFile } = useResourceImport(
+  const { busyLabel, importButtonRef, importOverlayRef, withBusyState, chooseFile, accept, hasAcceptedExtension } = useResourceImport(
     "导入词库", { name: "YVP 词库包", extensions: ["yvp"] }, "导入词库.yvp",
     (message) => showToast(message, "error"),
   );
@@ -42,7 +41,7 @@ export function DictionariesPage() {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
-    if (!file.name.toLowerCase().endsWith(".yvp")) {
+    if (!hasAcceptedExtension(file.name)) {
       showToast("请选择 .yvp 词库包", "error");
       return;
     }
@@ -67,14 +66,15 @@ export function DictionariesPage() {
       <div className="page-stack" aria-busy={importing} inert={importing}>
         <section className="section-band compact-band">
           <div className="section-copy"><h2>已安装词库</h2><p>词库启用状态会在重启引擎后生效。</p></div>
-          {hasTauri ? (
-            <button ref={importButtonRef} className="primary-button file-picker-button" type="button" disabled={importing} onClick={() => void chooseFile(applyImportedDictionary)}>
-              <span><AddOutlinedIcon fontSize="inherit" /></span> 导入词库
-            </button>
-          ) : (
-            <label className="primary-button file-picker-button" htmlFor="dictionary-file-input"><span><AddOutlinedIcon fontSize="inherit" /></span> 导入词库</label>
-          )}
-          {!hasTauri ? <input id="dictionary-file-input" className="file-picker-input" type="file" accept=".yvp" onChange={onPreviewFileSelected} /> : null}
+          <FileImportSection
+            label="导入词库"
+            inputId="dictionary-file-input"
+            accept={accept}
+            disabled={importing}
+            buttonRef={importButtonRef}
+            onChoose={() => void chooseFile(applyImportedDictionary)}
+            onPreviewFileSelected={onPreviewFileSelected}
+          />
         </section>
         <section className="panel table-panel">
           <div className="table-toolbar">

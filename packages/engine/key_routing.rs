@@ -144,14 +144,14 @@ impl TapMappingGesture {
 
     fn on_key_up(&mut self, stroke: PhysicalKeyStroke) -> Option<usize> {
         let identity = KeyIdentity::from(stroke);
-        let (candidate, _) = self.tap_candidate?;
-        if candidate != identity {
-            return None;
+        let matched = self.mapping_on_key_up(stroke);
+        if self
+            .tap_candidate
+            .is_some_and(|(candidate, _)| candidate == identity)
+        {
+            self.reset();
         }
-        let mapping_index = self.mapping_on_key_up(stroke);
-        self.tap_candidate = None;
-        self.chorded = false;
-        mapping_index
+        matched
     }
 
     fn reset(&mut self) {
@@ -179,19 +179,20 @@ impl EngineSession {
         event: KeyInputEvent,
         context: &KeyRoutingContext,
     ) -> Result<KeyRoutingDecision, YivacyError> {
-        let result = match event.phase {
-            KeyEventPhase::Down => self.route_key_down(event.stroke, context),
+        match event.phase {
+            KeyEventPhase::Down => {
+                let result = self.route_key_down(event.stroke, context);
+                if result
+                    .as_ref()
+                    .is_err_and(|error| error.code() == ErrorCode::ResourceLimit)
+                {
+                    self.key_dispositions
+                        .insert(KeyIdentity::from(event.stroke), KeyDisposition::Consume);
+                }
+                result
+            }
             KeyEventPhase::Up => self.route_key_up(event.stroke, context),
-        };
-        if event.phase == KeyEventPhase::Down
-            && result
-                .as_ref()
-                .is_err_and(|error| error.code() == ErrorCode::ResourceLimit)
-        {
-            self.key_dispositions
-                .insert(KeyIdentity::from(event.stroke), KeyDisposition::Consume);
         }
-        result
     }
 
     /// Clears incomplete physical-key pairs while preserving the composition.
@@ -271,30 +272,39 @@ impl EngineSession {
             && context.input_mode == ConfigInputMode::Chinese
             && event.stroke.unicode == Some('\\')
             && self.session.can_enter_extension_mode()
+            && self.is_default_separator_mapping(&mapping, event.stroke)
         {
-            let has_default_separator_mapping = match &mapping {
-                Some(KeyIntent::Mapping {
-                    index,
-                    trigger: ConfigKeyMappingTrigger::Down,
-                    output: ConfigKeyOutput::CommitTextAfterComposition { text },
-                }) if text == "、" && event.stroke.modifiers == 0 => {
-                    let key = &self.key_mappings[*index].key;
-                    key.virtual_key == VK_OEM_5
-                        && key.scan_code.is_none()
-                        && key.extended.is_none()
-                        && key.unicode.is_none()
-                        && key.modifiers.0 == 0
-                        && key.input_mode == Some(ConfigInputMode::Chinese)
-                        && key.when_composing.is_none()
-                }
-                _ => false,
-            };
-            if has_default_separator_mapping {
-                return KeyIntent::ExtensionEntry;
-            }
+            return KeyIntent::ExtensionEntry;
         }
 
         mapping.unwrap_or(KeyIntent::Unmapped)
+    }
+
+    /// Returns whether the resolved mapping is the shipped `\` separator that opens extension mode.
+    fn is_default_separator_mapping(
+        &self,
+        mapping: &Option<KeyIntent>,
+        stroke: PhysicalKeyStroke,
+    ) -> bool {
+        let Some(KeyIntent::Mapping {
+            index,
+            trigger: ConfigKeyMappingTrigger::Down,
+            output: ConfigKeyOutput::CommitTextAfterComposition { text },
+        }) = mapping
+        else {
+            return false;
+        };
+        if text != DEFAULT_SEPARATOR_TEXT || stroke.modifiers != 0 {
+            return false;
+        }
+        let key = &self.key_mappings[*index].key;
+        key.virtual_key == VK_OEM_5
+            && key.scan_code.is_none()
+            && key.extended.is_none()
+            && key.unicode.is_none()
+            && key.modifiers.0 == 0
+            && key.input_mode == Some(ConfigInputMode::Chinese)
+            && key.when_composing.is_none()
     }
 
     pub fn pending_text(&self) -> bool {
@@ -442,25 +452,14 @@ impl EngineSession {
                     .insert(mapping_index, !uses_second);
                 Ok(decision)
             }
-            ConfigKeyOutput::Backspace => {
-                if self.is_composing() {
-                    self.apply_edit(Action::Backspace)
-                } else {
-                    Ok(self.pass_through())
+            ConfigKeyOutput::Backspace | ConfigKeyOutput::Delete | ConfigKeyOutput::Cancel => {
+                if !self.is_composing() {
+                    return Ok(self.pass_through());
                 }
-            }
-            ConfigKeyOutput::Delete => {
-                if self.is_composing() {
-                    self.apply_edit(Action::Delete)
-                } else {
-                    Ok(self.pass_through())
-                }
-            }
-            ConfigKeyOutput::Cancel => {
-                if self.is_composing() {
-                    self.apply_action(Action::Cancel)
-                } else {
-                    Ok(self.pass_through())
+                match output {
+                    ConfigKeyOutput::Backspace => self.apply_edit(Action::Backspace),
+                    ConfigKeyOutput::Delete => self.apply_edit(Action::Delete),
+                    _ => self.apply_action(Action::Cancel),
                 }
             }
             ConfigKeyOutput::Commit => self.commit_active_with_suffix(context, ""),
@@ -537,16 +536,24 @@ impl EngineSession {
         }
     }
 
+    /// Rejects a commit or selection when there is no composition or the view is stale.
+    fn commit_guard(&self, context: &KeyRoutingContext) -> Option<KeyRoutingDecision> {
+        if !self.is_composing() {
+            return Some(self.pass_through());
+        }
+        if context.navigation_pending || !self.session.candidates_current() {
+            return Some(self.decision(KeyDisposition::Consume, None, None));
+        }
+        None
+    }
+
     fn commit_active_with_suffix(
         &mut self,
         context: &KeyRoutingContext,
         suffix: &str,
     ) -> Result<KeyRoutingDecision, YivacyError> {
-        if !self.is_composing() {
-            return Ok(self.pass_through());
-        }
-        if context.navigation_pending || !self.session.candidates_current() {
-            return Ok(self.decision(KeyDisposition::Consume, None, None));
+        if let Some(rejected) = self.commit_guard(context) {
+            return Ok(rejected);
         }
         let extension = self.session.is_extension_mode();
         if extension && self.session.snapshot().candidates.is_empty() {
@@ -572,11 +579,8 @@ impl EngineSession {
         &mut self,
         context: &KeyRoutingContext,
     ) -> Result<KeyRoutingDecision, YivacyError> {
-        if !self.is_composing() {
-            return Ok(self.pass_through());
-        }
-        if context.navigation_pending || !self.session.candidates_current() {
-            return Ok(self.decision(KeyDisposition::Consume, None, None));
+        if let Some(rejected) = self.commit_guard(context) {
+            return Ok(rejected);
         }
         let selected = self
             .selected_candidate(context)
@@ -593,11 +597,8 @@ impl EngineSession {
         ordinal: usize,
         stroke: PhysicalKeyStroke,
     ) -> Result<KeyRoutingDecision, YivacyError> {
-        if !self.is_composing() {
-            return Ok(self.pass_through());
-        }
-        if context.navigation_pending || !self.session.candidates_current() {
-            return Ok(self.decision(KeyDisposition::Consume, None, None));
+        if let Some(rejected) = self.commit_guard(context) {
+            return Ok(rejected);
         }
         match self.candidate_at(context, ordinal) {
             Some(id) => self.commit_candidate(id),
@@ -609,7 +610,7 @@ impl EngineSession {
     }
 
     fn candidate_at(&self, context: &KeyRoutingContext, ordinal: usize) -> Option<u32> {
-        if ordinal == 0 || !self.session.candidates_current() {
+        if ordinal == 0 {
             return None;
         }
         let candidate_id = match &context.viewport {
@@ -768,6 +769,9 @@ fn key_matches(
         && key.input_mode.is_none_or(|value| value == mode)
         && key.when_composing.is_none_or(|value| value == composing)
 }
+
+/// Text committed by the shipped separator mapping that opens extension mode.
+const DEFAULT_SEPARATOR_TEXT: &str = "、";
 
 fn is_candidate_action(output: &ConfigKeyOutput) -> bool {
     matches!(

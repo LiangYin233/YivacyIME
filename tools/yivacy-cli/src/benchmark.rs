@@ -1,23 +1,11 @@
 use yivacy_dict::MemoryDictionary;
 
 pub(super) fn benchmark(sizes: &str) -> i32 {
-    let sizes: Vec<&str> = sizes.split(',').collect();
-    if sizes.iter().any(|size| {
-        !matches!(
-            *size,
-            "100k" | "500k" | "1m" | "100000" | "500000" | "1000000"
-        )
-    }) {
+    let Some(sizes) = parse_sizes(sizes) else {
         eprintln!("benchmark sizes must use 100k,500k,1m aliases");
         return 2;
-    }
-    for size in sizes {
-        let count = match size {
-            "100k" | "100000" => 100_000,
-            "500k" | "500000" => 500_000,
-            "1m" | "1000000" => 1_000_000,
-            _ => unreachable!("size was validated above"),
-        };
+    };
+    for (size, count) in sizes {
         let build_start = std::time::Instant::now();
         let dictionary = MemoryDictionary::new((0..count).map(|index| {
             yivacy_dict::DictionaryEntry::from_syllables(
@@ -41,4 +29,16 @@ pub(super) fn benchmark(sizes: &str) -> i32 {
         );
     }
     0
+}
+
+fn parse_sizes(input: &str) -> Option<Vec<(&str, i32)>> {
+    input
+        .split(',')
+        .map(|size| match size {
+            "100k" | "100000" => Some((size, 100_000)),
+            "500k" | "500000" => Some((size, 500_000)),
+            "1m" | "1000000" => Some((size, 1_000_000)),
+            _ => None,
+        })
+        .collect()
 }

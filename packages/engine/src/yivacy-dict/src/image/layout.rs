@@ -192,7 +192,8 @@ impl ImageLayout {
                     .try_into()
                     .expect("validated trie node"),
             )),
-            label_start: read_u24(bytes, at + 5).expect("validated trie node") as usize,
+            label_start: read_u24(bytes, at + NODE_LABEL_OFFSET).expect("validated trie node")
+                as usize,
             label_len: usize::from(bytes[at + 8]),
             terminal_id: read_u24(bytes, at + 9).expect("validated trie node"),
             max_weight: i32::from_le_bytes(

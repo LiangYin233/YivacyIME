@@ -204,15 +204,6 @@ impl MemoryDictionary {
         DictionaryEntryIter::new_all(self)
     }
 
-    pub fn codes(&self) -> CodeIter<'_> {
-        CodeIter {
-            dictionary: self,
-            prefix: None,
-            next_position: 0,
-            previous: None,
-        }
-    }
-
     pub fn codes_with_prefix<'a>(&'a self, prefix: &str) -> CodeIter<'a> {
         CodeIter {
             dictionary: self,

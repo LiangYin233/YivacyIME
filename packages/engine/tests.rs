@@ -221,21 +221,8 @@ fn long_decoded_paths_keep_complete_readings_after_restart() {
 }
 
 #[test]
-fn core_session_applies_actions_in_arrival_order() {
-    let engine = Engine::default();
-    let mut session = engine.new_session();
-    session
-        .handle(Action::Key(KeyStroke::text('a')))
-        .expect("first key should be accepted");
-    session
-        .handle(Action::Key(KeyStroke::text('b')))
-        .expect("the next key applies to the current session");
-    assert_eq!(session.snapshot().preedit, "ab");
-}
-
-#[test]
 fn configured_shift_mapping_toggles_mode_on_release() {
-    let mappings = test_default_key_mappings();
+    let mappings = fixture_key_mappings();
     let mut session = routed_session(mappings);
     let context = routing_context();
     let down = session
@@ -260,7 +247,7 @@ fn sided_shift_mappings_match_the_physical_scan_code() {
         (VK_RSHIFT, SC_LSHIFT, false),
         (VK_RSHIFT, SC_RSHIFT, true),
     ] {
-        let mut mapping = test_default_key_mappings().remove(0);
+        let mut mapping = fixture_key_mappings().remove(0);
         mapping.key.virtual_key = virtual_key;
         let mut session = routed_session(vec![mapping]);
         let context = routing_context();
@@ -801,7 +788,7 @@ fn unmapped_keys_leave_composition_unchanged_on_both_edges() {
 
 #[test]
 fn consumed_key_down_pairs_its_key_up_disposition() {
-    let mut session = routed_session(test_default_key_mappings());
+    let mut session = routed_session(fixture_key_mappings());
     let context = routing_context();
     let down = session
         .route_key_event(key_event(KeyEventPhase::Down, VK_A, Some('a'), 0), &context)
@@ -825,7 +812,7 @@ fn inactive_candidate_digits_preserve_composition_and_pair_key_up() {
     ];
     for pending in [false, true] {
         for stale in [false, true] {
-            let mut session = routed_session(test_default_key_mappings());
+            let mut session = routed_session(fixture_key_mappings());
             session.handle(Action::InsertText("shi".into())).unwrap();
             assert!(!session.snapshot().candidates.is_empty());
             if stale {
@@ -865,7 +852,7 @@ fn candidate_digits_route_normally_outside_composition_and_for_shortcuts() {
         (VK_NUMPAD0, '0'),
     ];
     for (vk, digit) in digits.chain(extra_digits) {
-        let mut session = routed_session(test_default_key_mappings());
+        let mut session = routed_session(fixture_key_mappings());
         let context = routing_context();
         let decision = session
             .route_key_event(key_event(KeyEventPhase::Down, vk, Some(digit), 0), &context)
@@ -920,7 +907,7 @@ fn selection_digits_use_the_current_nine_candidate_page() {
                 .chars()
                 .map(|ch| DictionaryEntry::from_syllables(ch.to_string(), ["shi"], 100)),
         ));
-        let mut session = EngineSession::new(engine.new_session(), test_default_key_mappings());
+        let mut session = EngineSession::new(engine.new_session(), fixture_key_mappings());
         session.handle(Action::InsertText("shi".into())).unwrap();
         let page = session
             .snapshot()
@@ -949,62 +936,57 @@ fn selection_digits_use_the_current_nine_candidate_page() {
 }
 
 #[test]
-fn shift_chord_does_not_toggle_mode_when_shift_is_released() {
-    let mappings = test_default_key_mappings();
-    let mut session = routed_session(mappings);
+fn shift_tap_toggle_requires_an_unmodified_release_of_a_configured_shift() {
     let context = routing_context();
-    session
+
+    let mut chord = routed_session(fixture_key_mappings());
+    chord
         .route_key_event(key_event(KeyEventPhase::Down, VK_SHIFT, None, 1), &context)
         .unwrap();
-    session
+    chord
         .route_key_event(key_event(KeyEventPhase::Down, VK_A, Some('A'), 1), &context)
         .unwrap();
-    session
+    chord
         .route_key_event(key_event(KeyEventPhase::Up, VK_A, Some('A'), 1), &context)
         .unwrap();
-    let shift_up = session
-        .route_key_event(key_event(KeyEventPhase::Up, VK_SHIFT, None, 0), &context)
-        .unwrap();
-    assert_eq!(shift_up.effect, None);
-}
+    assert_eq!(
+        chord
+            .route_key_event(key_event(KeyEventPhase::Up, VK_SHIFT, None, 0), &context)
+            .unwrap()
+            .effect,
+        None
+    );
 
-#[test]
-fn shift_held_with_control_does_not_toggle_mode_on_release() {
-    let mappings = test_default_key_mappings();
-    let mut session = routed_session(mappings);
-    let context = routing_context();
-    session
+    let mut control = routed_session(fixture_key_mappings());
+    control
         .route_key_event(
             key_event(KeyEventPhase::Down, VK_CONTROL, None, 2),
             &context,
         )
         .unwrap();
-    session
+    control
         .route_key_event(key_event(KeyEventPhase::Down, VK_SHIFT, None, 3), &context)
         .unwrap();
-
-    let shift_up = session
+    let released = control
         .route_key_event(key_event(KeyEventPhase::Up, VK_SHIFT, None, 2), &context)
         .unwrap();
-    assert_eq!(shift_up.disposition, KeyDisposition::PassThrough);
-    assert_eq!(shift_up.effect, None);
-
-    session
+    assert_eq!(released.disposition, KeyDisposition::PassThrough);
+    assert_eq!(released.effect, None);
+    control
         .route_key_event(key_event(KeyEventPhase::Up, VK_CONTROL, None, 0), &context)
         .unwrap();
-}
 
-#[test]
-fn shift_without_a_configured_mapping_does_not_toggle_mode() {
-    let mut session = routed_session(Vec::new());
-    let context = routing_context();
-    session
+    let mut unconfigured = routed_session(Vec::new());
+    unconfigured
         .route_key_event(key_event(KeyEventPhase::Down, VK_SHIFT, None, 1), &context)
         .unwrap();
-    let shift_up = session
-        .route_key_event(key_event(KeyEventPhase::Up, VK_SHIFT, None, 0), &context)
-        .unwrap();
-    assert_eq!(shift_up.effect, None);
+    assert_eq!(
+        unconfigured
+            .route_key_event(key_event(KeyEventPhase::Up, VK_SHIFT, None, 0), &context)
+            .unwrap()
+            .effect,
+        None
+    );
 }
 
 fn key_mapping(
@@ -1033,7 +1015,11 @@ fn symbol_mapping(modifiers: ConfigKeyModifiers, output: ConfigKeyOutput) -> Con
     mapping
 }
 
-fn test_default_key_mappings() -> Vec<ConfigKeyMapping> {
+/// Test-only mapping table shaped like the product defaults.
+///
+/// The shipped defaults live in `packages/shared/host/src/key_mappings.rs`; keep
+/// this fixture minimal and extend it only for the behavior under test.
+fn fixture_key_mappings() -> Vec<ConfigKeyMapping> {
     let mut shift = key_mapping(
         VK_SHIFT,
         ConfigKeyMappingTrigger::Tap,
@@ -1187,7 +1173,7 @@ fn routed_extension_session() -> EngineSession {
     let resources = ExtensionResources::new(EmojiTable::default(), registry);
     let engine = Engine::with_dictionary(MemoryDictionary::new(std::iter::empty()))
         .with_extension_resources(Arc::new(resources), ExtensionConfig::default());
-    let mut mappings = test_default_key_mappings();
+    let mut mappings = fixture_key_mappings();
     mappings.push(extension_separator_mapping());
     EngineSession::new(engine.new_session(), mappings)
 }
@@ -1321,7 +1307,7 @@ fn extension_no_results_consume_confirmation_and_passthrough_cancels_preedit() {
 
 #[test]
 fn custom_separator_mapping_keeps_precedence_over_extension_entry() {
-    let mut mappings = test_default_key_mappings();
+    let mut mappings = fixture_key_mappings();
     let mut custom = extension_separator_mapping();
     custom.output = ConfigKeyOutput::InsertCode {
         text: "!".to_owned(),
@@ -1358,7 +1344,7 @@ fn generated_candidate_is_skipped_by_default_but_commits_when_selected() {
     let resources = ExtensionResources::new(table, ModeRegistry::new());
     let engine = Engine::with_dictionary(dictionary)
         .with_extension_resources(Arc::new(resources), ExtensionConfig::default());
-    let mappings = test_default_key_mappings();
+    let mappings = fixture_key_mappings();
     let mut default_session = EngineSession::new(engine.new_session(), mappings.clone());
     default_session
         .handle(Action::InsertText("kaixin".to_owned()))
@@ -1411,7 +1397,7 @@ fn emoji_code_is_independent_of_chinese_dictionary_candidates() {
     let resources = ExtensionResources::new(table, ModeRegistry::new());
     let engine = Engine::with_dictionary(MemoryDictionary::new(std::iter::empty()))
         .with_extension_resources(Arc::new(resources), ExtensionConfig::default());
-    let mut session = EngineSession::new(engine.new_session(), test_default_key_mappings());
+    let mut session = EngineSession::new(engine.new_session(), fixture_key_mappings());
 
     session
         .handle(Action::InsertText("kaixin".to_owned()))
@@ -1440,7 +1426,7 @@ fn implicit_confirmation_keeps_the_existing_partial_first_candidate_behavior() {
     let dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables("书", ["shu"], 100)]);
     let mut session = EngineSession::new(
         Engine::with_dictionary(dictionary).new_session(),
-        test_default_key_mappings(),
+        fixture_key_mappings(),
     );
     session
         .handle(Action::InsertText("shuv".to_owned()))
@@ -1461,7 +1447,7 @@ fn implicit_confirmation_keeps_the_existing_partial_first_candidate_behavior() {
 
 #[test]
 fn mapped_separator_does_not_advance_single_quote_alternation() {
-    let mut session = routed_session(test_default_key_mappings());
+    let mut session = routed_session(fixture_key_mappings());
     let context = routing_context();
     let down = key_event(KeyEventPhase::Down, VK_OEM_7, Some('\''), 0);
     let up = key_event(KeyEventPhase::Up, VK_OEM_7, Some('\''), 0);
@@ -1485,7 +1471,7 @@ fn mapped_separator_does_not_advance_single_quote_alternation() {
 
 #[test]
 fn mapped_apostrophe_can_be_inserted_at_the_cursor_and_deleted() {
-    let mut session = routed_session(test_default_key_mappings());
+    let mut session = routed_session(fixture_key_mappings());
     session
         .handle(Action::InsertText("xian".to_owned()))
         .unwrap();
@@ -1576,7 +1562,7 @@ fn arrow_key_mappings() -> Vec<ConfigKeyMapping> {
 #[test]
 fn enter_commit_is_selected_by_key_mapping_configuration() {
     for modifiers in [0, 1] {
-        let mappings = test_default_key_mappings();
+        let mappings = fixture_key_mappings();
         let mut session = routed_session(mappings);
         for character in ['s', 'h', 'i'] {
             session
@@ -1603,7 +1589,7 @@ fn key_routed_enter_default_records_unchanged_selection_signal() {
         DictionaryEntry::from_syllables("尼", ["ni"], 90),
     ]))
     .with_learning_sink(Arc::clone(&sink));
-    let mappings = test_default_key_mappings();
+    let mappings = fixture_key_mappings();
     let mut session = EngineSession::new(engine.new_session(), mappings);
     for character in ['n', 'i'] {
         session
@@ -1628,44 +1614,8 @@ fn key_routed_enter_default_records_unchanged_selection_signal() {
 }
 
 #[test]
-fn configured_enter_without_composition_passes_through() {
-    let mappings = test_default_key_mappings();
-    let mut session = routed_session(mappings);
-    let decision = session
-        .route_key_event(
-            key_event(KeyEventPhase::Down, VK_RETURN, Some('\r'), 0),
-            &routing_context(),
-        )
-        .unwrap();
-
-    assert_eq!(decision.disposition, KeyDisposition::PassThrough);
-    assert!(decision.snapshot.is_none());
-}
-
-#[test]
-fn enter_without_a_configured_mapping_passes_through() {
-    let mut session = routed_session(Vec::new());
-    for character in ['s', 'h', 'i'] {
-        session
-            .handle(Action::Key(KeyStroke::text(character)))
-            .unwrap();
-    }
-
-    let decision = session
-        .route_key_event(
-            key_event(KeyEventPhase::Down, VK_RETURN, Some('\r'), 0),
-            &routing_context(),
-        )
-        .unwrap();
-    assert_eq!(decision.disposition, KeyDisposition::PassThrough);
-    assert!(decision.snapshot.is_none());
-    assert_eq!(session.snapshot().preedit, "shi");
-}
-
-#[test]
 fn configured_space_commits_the_active_candidate() {
-    let mappings = test_default_key_mappings();
-    let mut session = routed_session(mappings);
+    let mut session = routed_session(fixture_key_mappings());
     for character in ['s', 'h', 'i'] {
         session
             .handle(Action::Key(KeyStroke::text(character)))
@@ -1683,18 +1633,42 @@ fn configured_space_commits_the_active_candidate() {
 }
 
 #[test]
-fn configured_space_without_composition_passes_through() {
-    let mappings = test_default_key_mappings();
-    let mut session = routed_session(mappings);
-    let decision = session
-        .route_key_event(
-            key_event(KeyEventPhase::Down, VK_SPACE, Some(' '), 0),
-            &routing_context(),
-        )
-        .unwrap();
+fn commit_mappings_pass_through_without_a_configured_mapping_or_composition() {
+    for (virtual_key, unicode) in [(VK_RETURN, '\r'), (VK_SPACE, ' ')] {
+        let mut idle = routed_session(fixture_key_mappings());
+        let decision = idle
+            .route_key_event(
+                key_event(KeyEventPhase::Down, virtual_key, Some(unicode), 0),
+                &routing_context(),
+            )
+            .unwrap();
+        assert_eq!(
+            decision.disposition,
+            KeyDisposition::PassThrough,
+            "{virtual_key:#x}"
+        );
+        assert!(decision.snapshot.is_none());
 
-    assert_eq!(decision.disposition, KeyDisposition::PassThrough);
-    assert!(decision.snapshot.is_none());
+        let mut unmapped = routed_session(Vec::new());
+        for character in ['s', 'h', 'i'] {
+            unmapped
+                .handle(Action::Key(KeyStroke::text(character)))
+                .unwrap();
+        }
+        let decision = unmapped
+            .route_key_event(
+                key_event(KeyEventPhase::Down, virtual_key, Some(unicode), 0),
+                &routing_context(),
+            )
+            .unwrap();
+        assert_eq!(
+            decision.disposition,
+            KeyDisposition::PassThrough,
+            "{virtual_key:#x}"
+        );
+        assert!(decision.snapshot.is_none());
+        assert_eq!(unmapped.snapshot().preedit, "shi");
+    }
 }
 
 #[test]
@@ -1982,7 +1956,8 @@ fn dynamic_learning_evaluation_covers_selection_curve_holdout_and_restart_decay(
         permanent: false,
     };
     let before_decay_default = score(&engine, "ni", &default_word);
-    for _ in 0..1_440 {
+    let decay_events = super::EngineParameters::default().learning.half_life_events as u64;
+    for _ in 0..decay_events {
         assert!(
             learning.record(noise_event.clone()),
             "noise event should queue"

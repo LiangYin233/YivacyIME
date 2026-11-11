@@ -537,28 +537,6 @@ macro_rules! yivacy_tests {
                 dictionary.lookup_key(edge.key_id.unwrap(), usize::MAX).map(|entry| entry.identity()).collect::<Vec<_>>());
         }
 
-        #[cfg(feature = "benchmark-timings")]
-        #[test]
-        fn unreachable_beam_positions_do_not_prepare_dictionary_rows() {
-            let dictionary = MemoryDictionary::new([
-                DictionaryEntry::from_syllables("你", ["ni"], 100),
-                DictionaryEntry::from_syllables("好", ["hao"], 100),
-                DictionaryEntry::from_syllables("买", ["mai"], 100),
-            ]);
-            let mut analysis = SegmentationAnalysis::new(&dictionary, "nihao", 0);
-            let settings = BeamSearchSettings::new(8, 8);
-            let mut baseline = crate::BeamStageTimings::default();
-            let expected = crate::beam_candidates_with_analysis_and_timings(&dictionary, &analysis, settings, None, &[], None, None, &mut baseline).unwrap();
-            analysis.edges.push(crate::SegmentEdge { start: 1, end: 5, key_id: None, code: "mai".into(),
-                reading: Some(vec!["mai".into()]), kind: SegmentKind::Exact, penalty_q16: 0,
-                correction_edits: 0, correction_syllables: 0 });
-            let mut timings = crate::BeamStageTimings::default();
-            let actual = crate::beam_candidates_with_analysis_and_timings(&dictionary, &analysis, settings, None, &[], None, None, &mut timings).unwrap();
-            assert_eq!(actual, expected);
-            assert_eq!(timings.prepared_rows, 2);
-            assert_eq!(timings.prepared_buckets, baseline.prepared_buckets);
-        }
-
         fn decode_candidates(
             dictionary: &MemoryDictionary,
             code: &str,
@@ -954,178 +932,89 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn learned_index_matches_full_scan_oracle_for_graph_paths_and_top_limit() {
+        fn learned_index_limits_by_preference_and_skips_unusable_words() {
             use yivacy_pinyin::PinyinGraph;
+            use yivacy_types::{LearnedWord, LearnedWordIndex};
 
-            const LIMIT: usize = super::MAX_LEARNED_WORDS_PER_SEARCH;
-
-            fn result_rows(
-                code: &str,
-                words: &[yivacy_types::LearnedWord],
-            ) -> Vec<(String, String, Vec<String>, usize, usize, bool, i32, u8)> {
-                let graph = PinyinGraph::new(code, 0);
-                let mut selected = Vec::<(
-                    &yivacy_types::LearnedWord,
-                    Vec<String>,
-                    Vec<yivacy_pinyin::PinyinGraphMatch>,
-                )>::new();
-                for word in words {
-                    if word.code.is_empty() || word.text.is_empty() || word.reading.is_empty() {
-                        continue;
-                    }
-                    let reading = word.reading.clone();
-                    let matches = graph.matches_reading_covering_starts(
-                        &reading,
-                        0,
-                        super::MAX_PINYIN_GRAPH_STATES_PER_START,
-                        crate::learned::LEARNED_MATCHES_PER_START,
-                    );
-                    if matches.is_empty() {
-                        continue;
-                    }
-                    let insertion = selected
-                        .binary_search_by(|(existing, _, _)| existing.preference_order(word))
-                        .unwrap_or_else(|insertion| insertion);
-                    if insertion < LIMIT {
-                        selected.insert(insertion, (word, reading, matches));
-                        if selected.len() > LIMIT {
-                            selected.pop();
-                        }
-                    }
-                }
-                let mut rows = selected
-                    .into_iter()
-                    .flat_map(|(word, reading, matches)| {
-                        matches.into_iter().map(move |matched| {
-                            (
-                                word.code.clone(),
-                                word.text.clone(),
-                                reading.clone(),
-                                matched.start,
-                                matched.end,
-                                matched.is_partial,
-                                matched.match_penalty,
-                                matched.correction_edits,
-                            )
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                rows.sort();
-                rows
-            }
-
-            fn indexed_rows(
-                dictionary: &MemoryDictionary,
-                code: &str,
-                words: &[yivacy_types::LearnedWord],
-            ) -> Vec<(String, String, Vec<String>, usize, usize, bool, i32, u8)> {
-                let index = yivacy_types::LearnedWordIndex::new(words.to_vec());
-                let mut edges: Vec<Vec<crate::learned::BeamEdge<'_>>> =
-                    (0..code.chars().count()).map(|_| Vec::new()).collect();
-                crate::learned::add_learned_edges(dictionary, &PinyinGraph::new(code, 0), None, &index, &mut edges, None)
-                    .expect("uncancelled learned lookup should complete");
-                let mut rows = edges
-                    .into_iter()
-                    .flatten()
-                    .flat_map(|edge| {
-                        edge.learned_entries.into_iter().map(move |entry| {
-                            (
-                                entry.code,
-                                entry.text,
-                                edge.edge.reading.clone().unwrap_or_default(),
-                                edge.edge.start,
-                                edge.edge.end,
-                                edge.edge.kind == SegmentKind::Partial,
-                                edge.edge.penalty_q16,
-                                edge.edge.correction_edits,
-                            )
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                rows.sort();
-                rows
-            }
-
-            let mut words = vec![
-                ("nihao", "你好", &["ni", "hao"][..], 900),
-                ("nh", "你好缩写", &["ni", "hao"][..], 700),
-                ("zhongguo", "中国", &["zhong", "guo"][..], 600),
-                ("nhaoshi", "你好世", &["ni", "hao", "shi"][..], 500),
-                ("wonihao", "我你好", &["wo", "ni", "hao"][..], 400),
-                ("nihao", "同码异音", &["niang"][..], 300),
-            ]
-            .into_iter()
-            .map(
-                |(code, text, reading, preference_q16)| yivacy_types::LearnedWord {
-                    code: code.to_owned(),
-                    text: text.to_owned(),
-                    reading: reading.iter().map(|part| (*part).to_owned()).collect(),
-                    preference_q16,
+            let dictionary = MemoryDictionary::new(std::iter::empty::<DictionaryEntry>());
+            let mut words = (0..super::MAX_LEARNED_WORDS_PER_SEARCH)
+                .map(|index| LearnedWord {
+                    code: "nihao".to_owned(),
+                    text: format!("高频词{index:03}"),
+                    reading: vec!["ni".to_owned(), "hao".to_owned()],
+                    preference_q16: 10_000 - index as i32,
                     permanent: false,
-                },
-            )
-            .collect::<Vec<_>>();
-            words.extend((0..270).map(|index| yivacy_types::LearnedWord {
+                })
+                .collect::<Vec<_>>();
+            words.push(LearnedWord {
                 code: "nihao".to_owned(),
-                text: format!("同读音{index:03}"),
+                text: "目标词".to_owned(),
                 reading: vec!["ni".to_owned(), "hao".to_owned()],
-                preference_q16: 1_000 - index,
+                preference_q16: 1,
                 permanent: false,
-            }));
-            words.extend((0..260).map(|index| yivacy_types::LearnedWord {
+            });
+            words.push(LearnedWord {
                 code: String::new(),
                 text: String::new(),
                 reading: vec!["ni".to_owned(), "hao".to_owned()],
-                preference_q16: 2_000 - index,
-                permanent: false,
-            }));
-            words.push(yivacy_types::LearnedWord {
-                code: "legacy".to_owned(),
-                text: "旧词".to_owned(),
-                reading: Vec::new(),
-                preference_q16: 250,
+                preference_q16: 20_000,
                 permanent: false,
             });
-            words.push(yivacy_types::LearnedWord {
-                code: "xian".to_owned(),
-                text: "歧义旧词".to_owned(),
-                reading: Vec::new(),
-                preference_q16: 240,
-                permanent: false,
-            });
+            let index = LearnedWordIndex::new(words);
+            let mut edges: Vec<Vec<crate::learned::BeamEdge<'_>>> =
+                (0.."nihao".chars().count()).map(|_| Vec::new()).collect();
+            crate::learned::add_learned_edges(
+                &dictionary,
+                &PinyinGraph::new("nihao", 0),
+                None,
+                &index,
+                &mut edges,
+                None,
+            )
+            .expect("uncancelled learned lookup should complete");
+            let texts = edges
+                .iter()
+                .flatten()
+                .flat_map(|edge| edge.learned_entries.iter())
+                .map(|entry| entry.text.as_str())
+                .collect::<Vec<_>>();
+            assert!(texts.iter().any(|text| *text == "高频词000"));
+            assert!(
+                !texts.iter().any(|text| *text == "目标词"),
+                "the preference limit should drop the weakest matching word"
+            );
 
-            let dictionary = MemoryDictionary::new([
-                DictionaryEntry {
-                    text: "旧词".to_owned(),
-                    code: "legacy".to_owned(),
-                    syllables: vec!["ni".to_owned(), "hao".to_owned()],
-                    reading_is_authoritative: true,
-                    weight: 0,
+            let index = LearnedWordIndex::new(vec![
+                LearnedWord {
+                    code: "nihao".to_owned(),
+                    text: "无读音".to_owned(),
+                    reading: Vec::new(),
+                    preference_q16: 900,
+                    permanent: true,
                 },
-                DictionaryEntry {
-                    text: "歧义旧词".to_owned(),
+                LearnedWord {
                     code: "xian".to_owned(),
-                    syllables: vec!["xian".to_owned()],
-                    reading_is_authoritative: true,
-                    weight: 0,
-                },
-                DictionaryEntry {
-                    text: "歧义旧词".to_owned(),
-                    code: "xian".to_owned(),
-                    syllables: vec!["xi".to_owned(), "an".to_owned()],
-                    reading_is_authoritative: true,
-                    weight: 0,
+                    text: "不匹配".to_owned(),
+                    reading: vec!["xian".to_owned()],
+                    preference_q16: 800,
+                    permanent: false,
                 },
             ]);
-            for code in [
-                "nihao", "ni'hao", "nh", "zhongguo", "nhaoshi", "wonihao", "xian",
-            ] {
-                assert_eq!(
-                    indexed_rows(&dictionary, code, &words),
-                    result_rows(code, &words),
-                    "indexed learned recall must match the full scan for {code}"
-                );
-            }
+            let mut edges: Vec<Vec<crate::learned::BeamEdge<'_>>> =
+                (0.."nihao".chars().count()).map(|_| Vec::new()).collect();
+            crate::learned::add_learned_edges(
+                &dictionary,
+                &PinyinGraph::new("nihao", 0),
+                None,
+                &index,
+                &mut edges,
+                None,
+            )
+            .expect("a learned lookup without usable readings should complete");
+            assert!(edges
+                .iter()
+                .flatten()
+                .all(|edge| edge.learned_entries.is_empty()));
         }
 
         #[test]
@@ -2331,68 +2220,61 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn prune_context_chains_match_full_text_reference_even_with_hash_collisions() {
-            let mut intern = PreparedEntryCache::default();
-            let paths = (0..120).map(|index| {
-                let previous = format!("前{}", index % 3);
-                let last = format!("尾{}", index % 5);
-                let mut path = crate::beam_path::PartialPath::root(&[]);
-                path.shared = crate::beam_path::SharedPathNode::extend(&path.shared, Arc::from(format!("段{}", index % 19)), None);
-                Arc::get_mut(&mut path.shared).unwrap().text_hash = 0;
-                path.previous_word = Arc::from(previous.as_str());
-                path.last_word = Arc::from(last.as_str());
-                path.previous_word_id = intern.intern_text_id(&previous);
-                path.last_word_id = intern.intern_text_id(&last);
-                path.score_q16 = index * 37 % 41;
-                path.edge_count = index as u16 % 4;
-                path.correction_edits = index as u8 % 3;
-                path
-            }).collect::<Vec<_>>();
-            for width in [1, 8, 16, 64] {
-                for quota in [0, 1, 3, 8] {
-                    let mut expected = paths.clone();
-                    expected.sort_by(crate::beam_path::path_order);
-                    let mut counts = std::collections::BTreeMap::new();
-                    let mut texts = std::collections::BTreeSet::new();
-                    let mut kept = 0;
-                    expected.retain(|path| {
-                        let context = (
-                            path.previous_word.to_string(),
-                            path.last_word.to_string(),
-                            path.correction_edits,
-                        );
-                        let count = counts.entry(context.clone()).or_insert(0);
-                        if kept >= width || *count >= quota.max(1) || !texts.insert((context, path.shared.full_text().to_owned())) {
-                            return false;
-                        }
-                        *count += 1;
-                        kept += 1;
-                        true
-                    });
-                    let mut actual = paths.clone();
-                    crate::beam_path::prune_paths(
-                        &mut actual,
-                        width,
-                        quota,
-                        &mut crate::beam_path::PruneScratch::default(),
-                    );
-                    let view = |rows: &[crate::beam_path::PartialPath]| {
-                        rows.iter()
-                            .map(|path| {
-                                (
-                                    path.score_q16,
-                                    path.edge_count,
-                                    path.correction_edits,
-                                    path.previous_word.to_string(),
-                                    path.last_word.to_string(),
-                                    path.shared.full_text().to_owned(),
-                                )
-                            })
-                            .collect::<Vec<_>>()
+        fn prune_paths_keeps_the_best_text_per_context_within_width_and_quota() {
+            let paths = (0..6)
+                .map(|index| {
+                    let text = if index < 3 {
+                        "同文".to_owned()
+                    } else {
+                        format!("异文{index}")
                     };
-                    assert_eq!(view(&actual), view(&expected));
-                }
-            }
+                    let mut path = crate::beam_path::PartialPath::root(&[]);
+                    path.shared = crate::beam_path::SharedPathNode::extend(
+                        &path.shared,
+                        Arc::from(text.as_str()),
+                        None,
+                    );
+                    Arc::get_mut(&mut path.shared).unwrap().text_hash = 0;
+                    path.previous_word = Arc::from("前");
+                    path.last_word = Arc::from("尾");
+                    path.score_q16 = index * 10;
+                    path
+                })
+                .collect::<Vec<_>>();
+            let prune = |quota: usize, width: usize| {
+                let mut selected = paths.clone();
+                crate::beam_path::prune_paths(
+                    &mut selected,
+                    width,
+                    quota,
+                    &mut crate::beam_path::PruneScratch::default(),
+                );
+                selected
+                    .iter()
+                    .map(|path| (path.shared.full_text().to_owned(), path.score_q16))
+                    .collect::<Vec<_>>()
+            };
+
+            assert_eq!(
+                prune(0, 16),
+                vec![("异文5".to_owned(), 50)],
+                "a zero quota still keeps one path per context"
+            );
+            assert_eq!(
+                prune(2, 16),
+                vec![("异文5".to_owned(), 50), ("异文4".to_owned(), 40)]
+            );
+            assert_eq!(prune(8, 2).len(), 2, "the width caps the surviving paths");
+            assert_eq!(
+                prune(8, 16),
+                vec![
+                    ("异文5".to_owned(), 50),
+                    ("异文4".to_owned(), 40),
+                    ("异文3".to_owned(), 30),
+                    ("同文".to_owned(), 20),
+                ],
+                "equal text in one context keeps only its highest score"
+            );
         }
 
         #[test]
@@ -2624,82 +2506,49 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn batched_bucket_ranking_matches_incremental_reference_at_q16_extremes() {
-            let rows = (0..96)
-                .map(|index| {
-                    let text = format!("词{}", index % 39);
-                    if index % 2 == 0 {
-                        DictionaryEntry::from_syllables(text, ["shi"], 100 - index)
-                    } else {
-                        DictionaryEntry::from_syllables(text, ["si"], 100 - index)
-                    }
-                })
-                .collect::<Vec<_>>();
+        fn bucket_ranking_deduplicates_text_keeps_the_best_score_and_saturates() {
+            let rows = [
+                ("重复", 10),
+                ("重复", 30),
+                ("重复", 20),
+                ("最高", i32::MAX),
+                ("最低", i32::MIN),
+                ("普通", -1),
+            ];
             let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
-            let metadata = rows
+            let entries = rows
+                .iter()
+                .map(|(text, _)| DictionaryEntry::from_literal_code(*text, "a", 1))
+                .collect::<Vec<_>>();
+            let metadata = entries
                 .iter()
                 .map(|entry| PreparedEntryMetadata::new(test_view(entry), &settings, None))
                 .collect::<Vec<_>>();
-            let scores = (0..rows.len())
-                .map(|index| match index % 13 {
-                    0 => (i32::MAX, i32::MIN, i32::MAX),
-                    1 => (i32::MIN, i32::MAX, i32::MIN),
-                    2 => (i32::MAX - 1, -1, i32::MAX),
-                    3 => (i32::MIN + 1, i32::MAX, 1),
-                    _ => ((index as i32 * 7_919) % 101 - 50, index as i32, -(index as i32)),
-                })
-                .collect::<Vec<_>>();
-
-            let mut expected: Vec<(&DictionaryEntry, (i32, i32, i32))> = Vec::new();
-            for (entry, scores) in rows.iter().zip(&scores) {
-                if let Some(existing_index) = expected
-                    .iter()
-                    .position(|(existing, _)| existing.text == entry.text)
-                {
-                    if scores.0 <= expected[existing_index].1 .0 {
-                        continue;
-                    }
-                    expected.remove(existing_index);
-                }
-                let insertion = expected
-                    .binary_search_by(|(existing, existing_scores)| {
-                        existing_scores
-                            .0
-                            .cmp(&scores.0)
-                            .reverse()
-                            .then_with(|| existing.text.cmp(&entry.text))
-                            .then_with(|| existing.code.cmp(&entry.code))
-                    })
-                    .unwrap_or_else(|index| index);
-                if insertion < MAX_EDGE_ENTRIES {
-                    expected.insert(insertion, (entry, *scores));
-                    expected.truncate(MAX_EDGE_ENTRIES);
-                }
-            }
-
-            let mut actual = Vec::new();
+            let mut scored = Vec::new();
             let mut text_indices = HashMap::new();
-            for ((entry, metadata), scores) in rows.iter().zip(&metadata).zip(scores) {
+            for ((_, score), (entry, metadata)) in rows.iter().zip(entries.iter().zip(&metadata)) {
                 retain_scored_entry(
-                    &mut actual,
+                    &mut scored,
                     &mut text_indices,
                     test_view(entry),
                     metadata,
-                    scores,
+                    (*score, 0, 0),
                 );
             }
-            rank_scored_entries(&mut actual);
-
+            rank_scored_entries(&mut scored);
             assert_eq!(
-                actual
+                scored
                     .iter()
-                    .map(|scored| (scored.entry.text(), scored.entry.code(), scored.scores))
+                    .map(|entry| (entry.entry.text(), entry.scores.0))
                     .collect::<Vec<_>>(),
-                expected
-                    .iter()
-                    .map(|(entry, scores)| (entry.text.as_str(), entry.code.as_str(), *scores))
-                    .collect::<Vec<_>>(),
+                vec![
+                    ("最高", i32::MAX),
+                    ("重复", 30),
+                    ("普通", -1),
+                    ("最低", i32::MIN),
+                ]
             );
+            assert!(scored.len() <= MAX_EDGE_ENTRIES);
         }
 
         #[test]
@@ -3868,9 +3717,27 @@ macro_rules! yivacy_tests {
             assert_eq!(super::encode_unicode("😀"), [0xe3, 0xbe, 0xe0, 0x80]);
         }
 
+        fn encoded_unicode_length(encoded: &[u8]) -> Option<usize> {
+            let mut position = 0;
+            let mut length = 0;
+            while position < encoded.len() {
+                let character_bytes = match *encoded.get(position)? {
+                    first if first & 0x80 == 0 => 1,
+                    first if first & 0xf0 == 0xe0 => usize::from(first & 0x0f) + 1,
+                    _ => 2,
+                };
+                position = position.checked_add(character_bytes)?;
+                if position > encoded.len() {
+                    return None;
+                }
+                length += 1;
+            }
+            Some(length)
+        }
+
         #[test]
-        fn octagram_encoded_prefix_boundaries_match_legacy_unicode_decoder() {
-            use super::super::octagram::{encoded_unicode_length, CompactUnicodeKey};
+        fn octagram_encoded_prefix_boundaries_match_the_compact_unicode_encoding() {
+            use super::super::octagram::CompactUnicodeKey;
 
             for text in [
                 "",

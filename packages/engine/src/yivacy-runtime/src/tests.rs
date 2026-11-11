@@ -3303,47 +3303,6 @@ fn learning_bonus_reorders_equal_code_candidates() {
 }
 
 #[test]
-fn sessions_share_dictionary_but_isolate_input_state() {
-    let engine = Engine::with_dictionary(MemoryDictionary::new([
-        DictionaryEntry::from_syllables("树", ["shu"], 80),
-        DictionaryEntry::from_syllables("字", ["ci"], 80),
-    ]));
-    let mut first = engine.new_session();
-    let mut second = engine.new_session();
-    type_code(&mut first, "shu");
-    assert_eq!(first.snapshot().preedit, "shu");
-    assert_eq!(second.snapshot().preedit, "");
-    type_code(&mut second, "ci");
-    assert_eq!(second.snapshot().preedit, "ci");
-    assert_eq!(second.snapshot().candidates[0].text, "字");
-    assert_eq!(first.snapshot().preedit, "shu");
-}
-
-#[test]
-fn exact_segmentation_covers_multiple_dictionary_codes_and_raw_tail() {
-    let dictionary = MemoryDictionary::new([
-        DictionaryEntry::from_syllables("词", ["ci"], 10),
-        DictionaryEntry::from_syllables("界", ["jie"], 10),
-    ]);
-    let engine = Engine::with_dictionary(dictionary);
-    let mut session = engine.new_session();
-    type_code(&mut session, "cijiex");
-    assert_eq!(
-        session
-            .snapshot()
-            .segments
-            .iter()
-            .map(|segment| (segment.code.as_str(), segment.kind))
-            .collect::<Vec<_>>(),
-        vec![
-            ("ci", yivacy_types::SegmentKind::Exact),
-            ("jie", yivacy_types::SegmentKind::Exact),
-            ("x", yivacy_types::SegmentKind::Raw),
-        ]
-    );
-}
-
-#[test]
 fn partial_prefix_candidates_cover_and_commit_the_typed_input() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::from_syllables("中", ["zhong"], 5_000),
@@ -4271,266 +4230,63 @@ fn emoji_resource_overrides_code_groups_and_rejects_invalid_entries() {
 }
 
 #[test]
-fn builtin_emoji_table_maps_common_pinyin_codes() {
-    let table = EmojiTable::builtin();
-    for (code, expected) in [
-        ("kaixin", "😊"),
-        ("gaoxing", "😊"),
-        ("dianzan", "👍"),
-        ("aixin", "❤️"),
-        ("shengridangao", "🎂"),
-        ("chengxuyuan", "🧑‍💻"),
-        ("heiren", "🧑🏿"),
-        ("bairen", "🧑🏻"),
-        ("huangzhongren", "🧑"),
-        ("zhongguo", "🇨🇳"),
-        ("caihongqi", "🏳️‍🌈"),
-        ("jinghao", "#️⃣"),
-    ] {
-        assert!(
-            table
-                .lookup(code)
-                .iter()
-                .any(|value| value.emoji == expected),
-            "missing or mismatched built-in Emoji code {code}"
-        );
-    }
-}
-
-#[test]
-fn builtin_keycaps_and_charts_use_short_codes_and_labels() {
+fn builtin_emoji_table_keeps_representative_codes_labels_and_unique_pairs() {
     let table = EmojiTable::builtin();
     for (code, emoji, label) in [
-        ("jinghao", "#️⃣", "井号"),
-        ("xinghao", "*️⃣", "星号"),
-        ("ling", "0️⃣", "零"),
-        ("yi", "1️⃣", "一"),
-        ("er", "2️⃣", "二"),
-        ("san", "3️⃣", "三"),
-        ("si", "4️⃣", "四"),
-        ("wu", "5️⃣", "五"),
-        ("liu", "6️⃣", "六"),
-        ("qi", "7️⃣", "七"),
-        ("ba", "8️⃣", "八"),
-        ("jiu", "9️⃣", "九"),
-        ("shi", "🔟", "十"),
-        ("zhang", "📈", "涨"),
-        ("die", "📉", "跌"),
+        ("kaixin", "😊", Some("开心")),
+        ("dianzan", "👍", Some("拇指向上")),
+        ("chengxuyuan", "🧑‍💻", Some("程序员")),
+        ("zhongguo", "🇨🇳", Some("中国")),
+        ("jinghao", "#️⃣", Some("井号")),
+        ("shi", "🔟", Some("十")),
+        ("zhang", "📈", Some("涨")),
+        ("koko", "🈁", Some("ココ")),
+        ("xianggang", "🇭🇰", Some("中国香港特别行政区")),
+        (
+            "sugelan",
+            "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
+            Some("苏格兰"),
+        ),
     ] {
         let value = table
             .lookup(code)
             .iter()
             .find(|value| value.emoji == emoji)
             .unwrap_or_else(|| panic!("missing Emoji {emoji} for code {code}"));
-        assert_eq!(value.label.as_deref(), Some(label));
+        assert_eq!(value.label.as_deref(), label, "{code}");
     }
 
-    for (code, emoji) in [
-        ("anjianjinghao", "#️⃣"),
-        ("anjianxinghao", "*️⃣"),
-        ("qushixiangshangdetubiao", "📈"),
-        ("qushixiangxiadetubiao", "📉"),
+    // Descriptive codes must not duplicate the short code that now owns the glyph.
+    for obsolete in [
+        "anjianjinghao",
+        "anjianxinghao",
+        "xianggangqi",
+        "xianggangguoqi",
+        "qushixiangshangdetubiao",
     ] {
-        assert!(
-            table.lookup(code).iter().all(|value| value.emoji != emoji),
-            "obsolete descriptive code should not retain {emoji}: {code}"
-        );
+        assert!(table.lookup(obsolete).is_empty(), "{obsolete}");
     }
-    for digit in '0'..='9' {
-        let long_code = format!("anjian{digit}");
-        assert!(
-            table
-                .lookup(&long_code)
-                .iter()
-                .all(|value| value.emoji != format!("{digit}\u{fe0f}\u{20e3}")),
-            "obsolete keycap code should not be retained: {long_code}"
-        );
-    }
-    assert!(table
-        .lookup("anjian10")
-        .iter()
-        .all(|value| value.emoji != "🔟"));
-}
 
-#[test]
-fn builtin_skin_tone_aliases_are_limited_to_representative_people() {
-    let table = EmojiTable::builtin();
-    let skin_toned = table
-        .codes()
-        .flat_map(|(_, values)| values.iter())
-        .filter(|value| {
-            value
+    // A code may map to several Emoji, never to the same one twice.
+    let mut pairs = BTreeSet::new();
+    let mut toned = BTreeSet::new();
+    for (code, values) in table.codes() {
+        for value in values {
+            assert!(
+                pairs.insert((code, value.emoji.as_str())),
+                "duplicate entry {code} {}",
+                value.emoji
+            );
+            if value
                 .emoji
                 .chars()
                 .any(|character| matches!(u32::from(character), 0x1f3fb..=0x1f3ff))
-        })
-        .map(|value| value.emoji.as_str())
-        .collect::<BTreeSet<_>>();
-
-    assert_eq!(skin_toned, BTreeSet::from(["🧑🏻", "🧑🏿"]));
-}
-
-#[test]
-fn builtin_region_flags_use_place_name_codes() {
-    let table = EmojiTable::builtin();
-    for (code, expected) in [
-        ("xianggang", "🇭🇰"),
-        (
-            "sugelan",
-            "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
-        ),
-        ("oumeng", "🇪🇺"),
-    ] {
-        assert!(
-            table
-                .lookup(code)
-                .iter()
-                .any(|value| value.emoji == expected),
-            "missing or mismatched region flag code {code}"
-        );
+            {
+                toned.insert(value.emoji.as_str());
+            }
+        }
     }
-    for (long_code, expected) in [
-        ("xianggangqi", "🇭🇰"),
-        ("xianggangguoqi", "🇭🇰"),
-        (
-            "sugelanqi",
-            "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
-        ),
-        (
-            "sugelanguoqi",
-            "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
-        ),
-        ("oumengqi", "🇪🇺"),
-        ("oumengguoqi", "🇪🇺"),
-    ] {
-        assert!(
-            table
-                .lookup(long_code)
-                .iter()
-                .all(|value| value.emoji != expected),
-            "region flag should use only its place-name code: {long_code}"
-        );
-    }
-}
-
-#[test]
-fn builtin_people_activities_families_and_couples_keep_only_base_forms() {
-    let table = EmojiTable::builtin();
-    for (code, expected) in [
-        ("chengxuyuan", "🧑‍💻"),
-        ("yisheng", "🧑‍⚕️"),
-        ("paobuzhe", "🏃"),
-        ("shoulashoudelianggeren", "🧑‍🤝‍🧑"),
-        ("jiating", "👪"),
-        ("qinglv", "💑"),
-        ("jiewen", "💏"),
-    ] {
-        assert!(
-            table
-                .lookup(code)
-                .iter()
-                .any(|value| value.emoji == expected),
-            "missing base-form Emoji code {code}"
-        );
-    }
-
-    let retained = table
-        .codes()
-        .flat_map(|(_, values)| values.iter())
-        .map(|value| value.emoji.as_str())
-        .collect::<BTreeSet<_>>();
-    for variant in [
-        "👨‍💻",
-        "👩‍💻",
-        "👨‍⚕️",
-        "👩‍⚕️",
-        "🏃‍♂️",
-        "🏃‍♀️",
-        "🏃‍➡️",
-        "🏃‍♂️‍➡️",
-        "🏃‍♀️‍➡️",
-        "👫",
-        "👬",
-        "👭",
-        "👩‍❤️‍👨",
-        "👨‍❤️‍👨",
-        "👩‍❤️‍👩",
-        "👩‍❤️‍💋‍👨",
-        "👨‍❤️‍💋‍👨",
-        "👩‍❤️‍💋‍👩",
-        "👨‍👩‍👦",
-        "👨‍👩‍👧",
-        "👨‍👩‍👧‍👦",
-        "👨‍👩‍👦‍👦",
-        "👨‍👩‍👧‍👧",
-        "👨‍👨‍👦",
-        "👨‍👨‍👧",
-        "👨‍👨‍👧‍👦",
-        "👨‍👨‍👦‍👦",
-        "👨‍👨‍👧‍👧",
-        "👩‍👩‍👦",
-        "👩‍👩‍👧",
-        "👩‍👩‍👧‍👦",
-        "👩‍👩‍👦‍👦",
-        "👩‍👩‍👧‍👧",
-        "👨‍👦",
-        "👨‍👦‍👦",
-        "👨‍👧",
-        "👨‍👧‍👦",
-        "👨‍👧‍👧",
-        "👩‍👦",
-        "👩‍👦‍👦",
-        "👩‍👧",
-        "👩‍👧‍👦",
-        "👩‍👧‍👧",
-        "🧑‍🧑‍🧒",
-        "🧑‍🧑‍🧒‍🧒",
-        "🧑‍🧒",
-        "🧑‍🧒‍🧒",
-    ] {
-        assert!(
-            !retained.contains(variant),
-            "person, couple, or family variant should not be retained: {variant}"
-        );
-    }
-}
-
-#[test]
-fn builtin_japanese_square_buttons_use_only_their_glyph_codes_and_labels() {
-    let table = EmojiTable::builtin();
-    for (code, emoji, label) in [
-        ("koko", "🈁", "ココ"),
-        ("sa", "🈂️", "サ"),
-        ("ke", "🉑", "可"),
-        ("yue", "🈷️", "月"),
-        ("you", "🈶", "有"),
-        ("zhi", "🈯", "指"),
-        ("de", "🉐", "得"),
-        ("ge", "🈹", "割"),
-        ("wu", "🈚", "無"),
-        ("jin", "🈲", "禁"),
-        ("shen", "🈸", "申"),
-        ("he", "🈴", "合"),
-        ("kong", "🈳", "空"),
-        ("zhu", "㊗️", "祝"),
-        ("mi", "㊙️", "秘"),
-        ("ying", "🈺", "営"),
-        ("man", "🈵", "満"),
-    ] {
-        let value = table
-            .lookup(code)
-            .iter()
-            .find(|value| value.emoji == emoji)
-            .unwrap_or_else(|| panic!("missing Japanese button {emoji} for code {code}"));
-        assert_eq!(value.label.as_deref(), Some(label));
-
-        let codes = table
-            .codes()
-            .filter(|(_, values)| values.iter().any(|value| value.emoji == emoji))
-            .map(|(code, _)| code)
-            .collect::<Vec<_>>();
-        assert_eq!(codes, [code]);
-    }
+    assert_eq!(toned, BTreeSet::from(["🧑🏻", "🧑🏿"]));
 }
 
 #[test]

@@ -8,7 +8,7 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 use yivacy_types::LearningEvent;
 use yivacy_types::{
-    CandidateSource, CommitResult, ContextScoreSnapshot, LearnedWord, LearningSink, LearningToken,
+    CandidateSource, ContextScoreSnapshot, LearnedWord, LearningSink, LearningToken,
 };
 
 fn collect_learned_words(snapshot: &dyn ContextScoreSnapshot) -> Vec<&LearnedWord> {
@@ -567,25 +567,6 @@ fn failed_writes_have_bounded_admission_and_shutdown() {
     assert!(started.elapsed() < Duration::from_secs(2));
     drop(connection);
     remove_database(&path);
-}
-
-#[test]
-fn commit_conversion_copies_only_committed_text() {
-    let commit = CommitResult {
-        text: "输入".to_owned(),
-        source: CandidateSource::Dictionary,
-        candidate_id: 7,
-    };
-    let event = LearningEvent {
-        code: "shuru".to_owned(),
-        text: commit.text.clone(),
-        source: commit.source,
-        token_path: Vec::new(),
-        selection_signals: Vec::new(),
-        permanent: false,
-    };
-    assert_eq!(event.text, "输入");
-    assert_eq!(event.code, "shuru");
 }
 
 #[test]

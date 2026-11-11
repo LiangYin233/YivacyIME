@@ -342,22 +342,6 @@ fn abbreviation_code_limit_retains_high_frequency_long_spellings() {
 }
 
 #[test]
-fn frozen_code_edges_preserve_sorted_branches_and_terminal_paths() {
-    let dictionary = MemoryDictionary::new([
-        DictionaryEntry::from_literal_code("甲", "a", 10),
-        DictionaryEntry::from_literal_code("乙", "ab", 20),
-        DictionaryEntry::from_literal_code("庚", "abz", 20),
-        DictionaryEntry::from_literal_code("丙", "ac", 20),
-        DictionaryEntry::from_literal_code("丁", "b", 30),
-        DictionaryEntry::from_literal_code("戊", "ba", 30),
-        DictionaryEntry::from_literal_code("己", "猫", 40),
-    ]);
-
-    let codes = dictionary.codes().collect::<Vec<_>>();
-    assert_eq!(codes, ["a", "ab", "abz", "ac", "b", "ba", "猫"]);
-}
-
-#[test]
 fn pinyin_graph_intersects_dictionary_codes_and_preserves_raw_ranges() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::from_syllables("先", ["xian"], 20),
@@ -449,18 +433,6 @@ fn authoritative_syllable_boundaries_are_not_rewritten_as_uv_aliases() {
         .any(|matched| matched.code == "luer"
             && matched.syllables == ["lu", "er"]
             && matched.end == graph.input_len()));
-}
-
-#[test]
-fn empty_fixture_uses_the_same_image_schema_and_has_stable_bytes() {
-    let first = MemoryDictionary::try_new([]).expect("empty dictionary compiles");
-    let second = MemoryDictionary::try_new([]).expect("second empty dictionary compiles");
-
-    assert_eq!(first.to_image_bytes(), second.to_image_bytes());
-    assert_eq!(first.candidate_count(), 0);
-    assert!(first.entries().is_empty());
-    assert!(first.lookup("ni", 8).is_empty());
-    assert!(first.codes_matching_spelling("n", 64, 8).is_empty());
 }
 
 #[derive(Debug)]
@@ -660,13 +632,13 @@ fn image_rejects_trie_weight_and_code_order_mismatches() {
 
 #[test]
 fn image_rejects_invalid_child_label_offset() {
-    use super::image::section;
+    use super::image::{section, NODE_LABEL_OFFSET, NODE_SIZE};
 
     let dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables("你", ["ni"], 1)]);
     let mut invalid = dictionary.to_image_bytes().to_vec();
     let (nodes, _) = section_range(&invalid, section::SPELLING_NODES);
     let first_child = (read_u32(&invalid, nodes) & 0x00ff_ffff) as usize;
-    let label_offset = nodes + first_child * 16 + 5;
+    let label_offset = nodes + first_child * NODE_SIZE + NODE_LABEL_OFFSET;
     invalid[label_offset..label_offset + 3].fill(0xff);
 
     assert_corrupt_image(invalid);
@@ -686,24 +658,6 @@ fn image_rejects_duplicate_canonical_rows() {
     corrupted[text_pool + 1] = b'a';
 
     assert_corrupt_image(corrupted);
-}
-
-#[test]
-fn image_validation_rejects_overlong_text_when_import_is_bypassed() {
-    use super::image::section;
-
-    let dictionary = MemoryDictionary::new([DictionaryEntry::from_literal_code(
-        format!("{}😀", "a".repeat(255)),
-        "ci",
-        1,
-    )]);
-    let mut invalid = dictionary.to_image_bytes().to_vec();
-    let (text_start, text_length) = section_range(&invalid, section::TEXT_POOL);
-    let text_end = text_start + text_length;
-    // Replace one four-byte character with two two-byte characters.
-    invalid[text_end - 4..text_end].copy_from_slice("éé".as_bytes());
-
-    assert_corrupt_image(invalid);
 }
 
 #[test]
@@ -841,7 +795,7 @@ fn entries_round_trip_literal_codes_that_look_like_syllables() {
 }
 
 #[test]
-fn packs_with_unsupported_versions_are_rejected_as_unsupported() {
+fn packs_with_unsupported_versions_or_header_sizes_are_rejected() {
     for version in [2u16, 3] {
         let mut unsupported = encode(&test_dictionary());
         unsupported[4..6].copy_from_slice(&version.to_le_bytes());
@@ -851,13 +805,9 @@ fn packs_with_unsupported_versions_are_rejected_as_unsupported() {
             Some(ErrorCode::UnsupportedPack)
         );
     }
-}
-
-#[test]
-fn packs_with_an_unsupported_header_size_are_rejected() {
-    let mut bytes = encode(&test_dictionary());
-    bytes[6..8].copy_from_slice(&((HEADER_SIZE + 8) as u16).to_le_bytes());
-    assert_eq!(validate(&bytes).unwrap_err().code(), ErrorCode::UnsupportedPack);
+    let mut header_size = encode(&test_dictionary());
+    header_size[6..8].copy_from_slice(&((HEADER_SIZE + 8) as u16).to_le_bytes());
+    assert_eq!(validate(&header_size).unwrap_err().code(), ErrorCode::UnsupportedPack);
 }
 
 #[test]

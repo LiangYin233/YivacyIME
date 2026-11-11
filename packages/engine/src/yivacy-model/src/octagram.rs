@@ -721,32 +721,6 @@ fn darts_value(unit: u32) -> u32 {
 }
 
 #[cfg(test)]
-fn encoded_unicode_length(encoded: &[u8]) -> Option<usize> {
-    let mut position = 0;
-    let mut length = 0;
-    while position < encoded.len() {
-        let character_bytes = encoded_character_bytes(*encoded.get(position)?);
-        position = position.checked_add(character_bytes)?;
-        if position > encoded.len() {
-            return None;
-        }
-        length += 1;
-    }
-    Some(length)
-}
-
-#[cfg(test)]
-fn encoded_character_bytes(first: u8) -> usize {
-    if first & 0x80 == 0 {
-        1
-    } else if first & 0xf0 == 0xe0 {
-        usize::from(first & 0x0f) + 1
-    } else {
-        2
-    }
-}
-
-#[cfg(test)]
 pub(super) fn encode_unicode(text: &str) -> Vec<u8> {
     let mut encoded = Vec::with_capacity(text.len().saturating_mul(2));
     for character in text.chars() {

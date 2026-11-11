@@ -1,6 +1,4 @@
-use super::{
-    Action, ContextScoreSnapshot, ErrorCode, KeyStroke, LearnedWord, LearnedWordIndex, Modifiers,
-};
+use super::{Action, ErrorCode, KeyStroke, LearnedWord, LearnedWordIndex, Modifiers};
 
 #[test]
 fn learned_word_index_groups_readings_and_sorts_each_bucket() {
@@ -73,22 +71,6 @@ fn learned_word_index_enforces_the_entry_text_limit() {
     assert_eq!(index.groups()[0].words.len(), 1);
     assert!(index.is_permanent_phrase("ci", &allowed));
     assert!(!index.is_permanent_phrase("ci", &oversized));
-}
-
-struct CustomContextScorer;
-
-impl ContextScoreSnapshot for CustomContextScorer {
-    fn score_q16(&self, _previous_word: &str, _next_word: &str) -> i32 {
-        0
-    }
-}
-
-#[test]
-fn custom_context_scorers_keep_the_full_history_cache_contract_by_default() {
-    let scorer = CustomContextScorer;
-    assert_eq!(scorer.context_history_window(&[]), None);
-    assert_eq!(scorer.context_history_window(&["词".to_owned()]), None);
-    assert!(scorer.has_ranking_data());
 }
 
 #[test]

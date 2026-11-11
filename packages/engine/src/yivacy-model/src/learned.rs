@@ -10,10 +10,6 @@ use yivacy_pinyin::PinyinGraph;
 
 use yivacy_types::SegmentKind;
 
-/// Best match kept for each start position of one learned reading.
-#[cfg(test)]
-pub(super) const LEARNED_MATCHES_PER_START: usize = 1;
-
 /// True for an exact single-syllable edge without correction edits.
 fn is_single_syllable_exact(edge: &SegmentEdge) -> bool {
     edge.kind == SegmentKind::Exact

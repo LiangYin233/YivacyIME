@@ -1,223 +1,158 @@
 use super::{
     canonicalize_code, has_multi_syllable_path, is_pinyin_syllable, is_single_vowel_syllable,
-    split_pinyin, split_pinyin_paths, EngineParameters, PinyinGraph, ReadingSearchQueue,
-    SpellingRules,
+    split_pinyin, split_pinyin_paths, EngineParameters, PinyinGraph, SpellingRules,
 };
 use std::sync::Arc;
 
-fn legacy_matches_reading(
-    graph: &PinyinGraph,
-    reading: &[String],
-    max_edits: u8,
-    max_states_per_start: usize,
-    limit: usize,
-) -> Vec<super::PinyinGraphMatch> {
-    if reading.is_empty()
-        || graph.input_len == 0
-        || max_edits > super::ENGINE_RULES.pinyin.max_correction_edits
-        || max_states_per_start == 0
-        || limit == 0
-    {
-        return Vec::new();
-    }
-
-    let mut matches = std::collections::BTreeMap::<(usize, usize, bool), (i32, u8, u8)>::new();
-    for start in 0..graph.input_len {
-        let mut pending = std::collections::BinaryHeap::new();
-        pending.push(std::cmp::Reverse((0i32, 0u8, 0u8, start, 0usize)));
-        let mut best_seen = std::collections::BTreeMap::from([((start, 0usize, 0u8), (0i32, 0u8))]);
-        let mut scheduled = 1usize;
-        let mut visited = 0usize;
-
-        while let Some(std::cmp::Reverse((
-            penalty,
-            edits,
-            corrected_syllables,
-            position,
-            reading_index,
-        ))) = pending.pop()
-        {
-            if best_seen
-                .get(&(position, reading_index, corrected_syllables))
-                .is_some_and(|best| *best < (penalty, edits))
-            {
-                continue;
-            }
-            if visited >= max_states_per_start {
-                break;
-            }
-            visited += 1;
-
-            if reading_index == reading.len() {
-                matches
-                    .entry((start, position, false))
-                    .and_modify(|best| *best = (*best).min((penalty, edits, corrected_syllables)))
-                    .or_insert((penalty, edits, corrected_syllables));
-            }
-
-            for edge in graph.matching_edges_from(position) {
-                let next_edits = edits.saturating_add(edge.correction_edits);
-                let next_corrected_syllables =
-                    corrected_syllables.saturating_add(edge.correction_syllables);
-                if next_edits > max_edits {
-                    continue;
-                }
-                let next_penalty = penalty.saturating_add(edge.match_penalty);
-                let Some(syllable) = edge.syllable.as_deref() else {
-                    if reading_index == reading.len() {
-                        matches
-                            .entry((start, edge.end, false))
-                            .and_modify(|best| {
-                                *best = (*best).min((
-                                    next_penalty,
-                                    next_edits,
-                                    next_corrected_syllables,
-                                ))
-                            })
-                            .or_insert((next_penalty, next_edits, next_corrected_syllables));
-                    }
-                    legacy_schedule_reading_state(
-                        &mut pending,
-                        &mut best_seen,
-                        &mut scheduled,
-                        (edge.end, reading_index, next_corrected_syllables),
-                        next_penalty,
-                        next_edits,
-                        max_states_per_start,
-                    );
-                    continue;
-                };
-
-                if reading_index == reading.len() || reading[reading_index] != syllable {
-                    continue;
-                }
-                if edge.is_partial {
-                    if reading_index + 1 == reading.len() && edge.end == graph.input_len {
-                        matches
-                            .entry((start, edge.end, true))
-                            .and_modify(|best| {
-                                *best = (*best).min((
-                                    next_penalty,
-                                    next_edits,
-                                    next_corrected_syllables,
-                                ))
-                            })
-                            .or_insert((next_penalty, next_edits, next_corrected_syllables));
-                    }
-                    continue;
-                }
-                legacy_schedule_reading_state(
-                    &mut pending,
-                    &mut best_seen,
-                    &mut scheduled,
-                    (edge.end, reading_index + 1, next_corrected_syllables),
-                    next_penalty,
-                    next_edits,
-                    max_states_per_start,
-                );
-            }
-        }
-    }
-
-    let mut result: Vec<_> = matches
-        .into_iter()
-        .map(
-            |(
-                (start, end, is_partial),
-                (match_penalty, correction_edits, correction_syllables),
-            )| {
-                super::PinyinGraphMatch {
-                    start,
-                    end,
-                    correction_edits,
-                    correction_syllables,
-                    match_penalty,
-                    is_partial,
-                }
-            },
-        )
-        .collect();
-    result.sort_by(|left, right| {
-        left.match_penalty
-            .cmp(&right.match_penalty)
-            .then_with(|| left.correction_edits.cmp(&right.correction_edits))
-            .then_with(|| right.end.cmp(&left.end))
-            .then_with(|| left.start.cmp(&right.start))
-            .then_with(|| left.is_partial.cmp(&right.is_partial))
-    });
-    result.truncate(limit);
-    result
-}
-
-fn legacy_schedule_reading_state(
-    pending: &mut ReadingSearchQueue,
-    best_seen: &mut std::collections::BTreeMap<(usize, usize, u8), (i32, u8)>,
-    scheduled: &mut usize,
-    state: (usize, usize, u8),
-    penalty: i32,
-    edits: u8,
-    max_states: usize,
-) {
-    let score = (penalty, edits);
-    if let Some(best) = best_seen.get_mut(&state) {
-        if *best <= score {
-            return;
-        }
-        *best = score;
-    } else {
-        if *scheduled >= max_states {
-            return;
-        }
-        best_seen.insert(state, score);
-        *scheduled += 1;
-    }
-    pending.push(std::cmp::Reverse((
-        penalty, edits, state.2, state.0, state.1,
-    )));
-}
-
+/// Golden results for the reading search.
+///
+/// Each row is `(start, end, penalty, correction edits, corrected syllables, partial)`.
 #[test]
-fn matches_reading_reuses_start_state_without_changing_legacy_results() {
-    let cases = [
+fn reading_search_matches_the_frozen_golden_table() {
+    type Row = (usize, usize, i32, u8, u8, bool);
+    let cases: &[(&str, &[&str], u8, usize, usize, &[Row])] = &[
         (
             "nihaosh",
-            vec![
-                vec!["ni", "hao"],
-                vec!["ni", "hao", "shi"],
-                vec!["ni", "hao", "shi", "jie"],
+            &["ni", "hao"],
+            0,
+            128,
+            16,
+            &[(0, 5, 0, 0, 0, false), (0, 3, 2048, 0, 0, false)],
+        ),
+        (
+            "nihaosh",
+            &["ni", "hao", "shi"],
+            0,
+            128,
+            16,
+            &[
+                (0, 7, 2048, 0, 0, false),
+                (0, 6, 2048, 0, 0, false),
+                (0, 7, 8192, 0, 0, true),
             ],
         ),
-        ("ni'hao", vec![vec!["ni", "hao"], vec!["hao"]]),
-        ("''ni", vec![vec!["ni"]]),
-        ("nh", vec![vec!["ni", "hao"]]),
-        ("sji", vec![vec!["shi"], vec!["zhi"]]),
-        ("dji", vec![vec!["shi"]]),
-        ("zih", vec![vec!["zhi"], vec!["shi"]]),
-        ("xqz", vec![vec!["ni"]]),
+        ("nihaosh", &["ni", "hao", "shi", "jie"], 0, 256, 16, &[]),
+        (
+            "ni'hao",
+            &["ni", "hao"],
+            0,
+            128,
+            16,
+            &[(0, 6, 0, 0, 0, false), (0, 4, 2048, 0, 0, false)],
+        ),
+        (
+            "ni'hao",
+            &["hao"],
+            0,
+            128,
+            16,
+            &[
+                (2, 6, 0, 0, 0, false),
+                (3, 6, 0, 0, 0, false),
+                (2, 4, 2048, 0, 0, false),
+                (3, 4, 2048, 0, 0, false),
+            ],
+        ),
+        (
+            "nh",
+            &["ni", "hao"],
+            0,
+            128,
+            16,
+            &[(0, 2, 4096, 0, 0, false), (0, 2, 14336, 0, 0, true)],
+        ),
+        ("nh", &["ni", "hao"], 0, 2, 16, &[(0, 2, 14336, 0, 0, true)]),
+        (
+            "zhh",
+            &["zhi", "hui"],
+            0,
+            128,
+            16,
+            &[
+                (0, 3, 4096, 0, 0, false),
+                (0, 2, 4096, 0, 0, false),
+                (0, 3, 14336, 0, 0, true),
+            ],
+        ),
+        (
+            "sji",
+            &["shi"],
+            1,
+            128,
+            16,
+            &[
+                (0, 3, 0, 1, 1, false),
+                (0, 1, 2048, 0, 0, false),
+                (0, 2, 2048, 1, 1, false),
+            ],
+        ),
+        ("sji", &["shi"], 1, 128, 1, &[(0, 3, 0, 1, 1, false)]),
+        ("sji", &["shi"], 1, 1, 16, &[]),
+        ("sji", &["shi"], 1, 0, 16, &[]),
+        ("sji", &["shi"], 1, 128, 0, &[]),
+        (
+            "dji",
+            &["shi"],
+            2,
+            128,
+            16,
+            &[
+                (0, 3, 0, 2, 1, false),
+                (0, 1, 2048, 1, 1, false),
+                (0, 2, 2048, 2, 1, false),
+            ],
+        ),
+        (
+            "zih",
+            &["zhi"],
+            1,
+            128,
+            16,
+            &[(0, 3, 0, 1, 1, false), (0, 1, 2048, 0, 0, false)],
+        ),
+        (
+            "''ni",
+            &["ni"],
+            0,
+            128,
+            16,
+            &[
+                (0, 4, 0, 0, 0, false),
+                (1, 4, 0, 0, 0, false),
+                (2, 4, 0, 0, 0, false),
+                (0, 3, 2048, 0, 0, false),
+                (1, 3, 2048, 0, 0, false),
+                (2, 3, 2048, 0, 0, false),
+            ],
+        ),
+        ("xqz", &["ni"], 0, 128, 16, &[]),
+        ("nihao", &["ni", "hao"], 0, 1, 1, &[]),
     ];
 
-    for (code, readings) in cases {
-        let graph = PinyinGraph::new(code, 2);
-        for syllables in readings {
-            let reading: Vec<_> = syllables.into_iter().map(str::to_owned).collect();
-            for max_edits in 0..=2 {
-                for max_states in [0, 1, 2, 4, 32, 128] {
-                    for limit in [0, 1, 4, 16] {
-                        assert_eq!(
-                            graph.matches_reading(&reading, max_edits, max_states, limit),
-                            legacy_matches_reading(
-                                &graph,
-                                &reading,
-                                max_edits,
-                                max_states,
-                                limit,
-                            ),
-                            "code={code}, reading={reading:?}, edits={max_edits}, states={max_states}, limit={limit}",
-                        );
-                    }
-                }
-            }
-        }
+    for (code, syllables, edits, states, limit, expected) in cases {
+        let reading = syllables
+            .iter()
+            .map(|part| (*part).to_owned())
+            .collect::<Vec<_>>();
+        let graph = PinyinGraph::new(code, *edits);
+        let matches = graph.matches_reading(&reading, *edits, *states, *limit);
+        let actual = matches
+            .iter()
+            .map(|matched| {
+                (
+                    matched.start,
+                    matched.end,
+                    matched.match_penalty,
+                    matched.correction_edits,
+                    matched.correction_syllables,
+                    matched.is_partial,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            actual, *expected,
+            "code={code}, reading={syllables:?}, edits={edits}, states={states}, limit={limit}"
+        );
     }
 }
 

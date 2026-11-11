@@ -182,13 +182,6 @@ pub struct ExtensionResources {
     pub mode_registry: ModeRegistry,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct CandidateMetadata {
-    pub canonical_text: String,
-    pub token_path: Vec<yivacy_types::LearningToken>,
-    pub learning_policy: LearningPolicy,
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum LearningPolicy {
     Learn,

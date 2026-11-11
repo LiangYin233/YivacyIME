@@ -1,4 +1,5 @@
 use yivacy_ipc::UI_PIPE_NAME;
+mod candidate_navigation;
 mod candidate_refresh;
 mod candidate_surface;
 mod candidate_ui;
@@ -26,7 +27,7 @@ use runtime::{current_module_path, request_settings_window};
 
 #[path = "../language_bar.rs"]
 mod language_bar;
-use super::bridge::{ended_view, CandidateNavigation, CandidateRefresh, CandidateVisibility};
+use super::bridge::{ended_view, CandidateRefresh, CandidateVisibility};
 use super::debug;
 use super::engine_client::EngineClient;
 use super::notify::{ThreadNotifier, ThreadWaker};
@@ -214,12 +215,6 @@ struct ContextState {
     attached: bool,
     /// Last view reported by the backend.
     view: Option<SessionView>,
-    /// Last viewport the candidate window reported for the current view.
-    ///
-    /// Supplied by the custom window or the TSF host's candidate model; the
-    /// key path resolves numbered and Enter commits against this copy.
-    viewport: Option<CandidateViewport>,
-    navigation: CandidateNavigation,
     composition: Rc<RefCell<CompositionSlot>>,
     anchor: Rc<RefCell<RECT>>,
     cursor_utf16: Rc<Cell<u32>>,

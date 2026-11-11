@@ -239,13 +239,12 @@ impl SharedState {
                     if !tail.is_empty() {
                         view.candidates.extend(tail.iter().cloned());
                         appended = Some(tail);
-                        state.viewport = None;
+                        self.invalidate_candidate_viewport();
                     }
                     view.candidate_update = CandidateUpdateKind::Replace;
                 }
                 CandidateUpdateKind::Replace => {
-                    state.viewport = None;
-                    state.navigation.reset_view();
+                    self.reset_candidate_navigation();
                 }
             }
             state.view = Some(view);

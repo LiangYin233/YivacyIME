@@ -1,9 +1,9 @@
 //! Immutable engine resources, configuration, and session creation.
 
+use super::candidates::CandidateLearning;
 use super::extensions::ExtensionResources;
 use super::input::InputBuffer;
 use super::session::Session;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::thread;
 use yivacy_dict::{built_in_entries, MemoryDictionary};
@@ -159,9 +159,8 @@ impl Engine {
             selected_text: String::new(),
             selected_code: String::new(),
             selection_history: Vec::new(),
-            candidate_paths: BTreeMap::new(),
+            candidate_learning: CandidateLearning::new(1),
             analysis_cache: None,
-            next_candidate_id: 1,
             candidates_current: true,
             #[cfg(feature = "benchmark-timings")]
             last_candidate_timings: CandidateStageTimings::default(),

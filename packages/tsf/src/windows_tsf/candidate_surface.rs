@@ -65,31 +65,21 @@ impl SharedState {
         if self.navigate_host_candidates(nav) {
             return;
         }
-        let navigation_id = {
+        let has_current_view = {
             let active = self.active_context.borrow();
-            let Some(state) = active.as_ref().filter(|state| state.key == key) else {
-                return;
-            };
-            if state.view.is_none() {
-                return;
-            }
-            let Some(navigation_id) = state.navigation.navigation_id.checked_add(1) else {
-                return;
-            };
-            navigation_id
+            active
+                .as_ref()
+                .is_some_and(|state| state.key == key && state.view.is_some())
         };
-        let viewport = self.project_candidate_navigation(nav, navigation_id);
-        if let Some(state) = self
-            .active_context
-            .borrow_mut()
-            .as_mut()
-            .filter(|state| state.key == key)
-        {
-            state.viewport = Some(viewport.clone());
-            state.navigation.navigation_id = navigation_id;
+        if !has_current_view {
+            return;
         }
+        let Some((navigation_id, selected_id)) = self.project_custom_candidate_navigation(nav)
+        else {
+            return;
+        };
         if let Some(transport) = self.transport.borrow().as_ref() {
-            transport.remember_selection(viewport.selected_id);
+            transport.remember_selection(selected_id);
             if transport.is_connected() {
                 transport.send_intent(CandidateIntent::new(navigation_id, nav));
             }
@@ -144,19 +134,13 @@ impl SharedState {
     /// window reports the page it shows, and only that page can resolve a key.
     pub(super) fn apply_viewport(&self, viewport: CandidateViewport) {
         let selected_id = viewport.selected_id;
-        let mut accepted = false;
-        if let Some(state) = self.active_context.borrow_mut().as_mut() {
-            if state
-                .view
-                .as_ref()
-                .is_some_and(|view| view.candidates_selectable)
-                && state.navigation.navigation_id == viewport.navigation_id
-                && self.accept_custom_viewport(&viewport)
-            {
-                state.viewport = Some(viewport);
-                accepted = true;
-            }
-        }
+        let selectable = self
+            .active_context
+            .borrow()
+            .as_ref()
+            .and_then(|state| state.view.as_ref())
+            .is_some_and(|view| view.candidates_selectable);
+        let accepted = selectable && self.accept_custom_candidate_viewport(viewport);
         if accepted {
             if let Some(transport) = self.transport.borrow().as_ref() {
                 transport.remember_selection(selected_id);

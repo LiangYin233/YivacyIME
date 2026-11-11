@@ -3,8 +3,8 @@
 use yivacy_types::CandidateAttribute;
 
 use super::engine::{CandidateStageTimings, Engine};
-use super::extensions::{CandidateMetadata, LearningPolicy, ModeMatch};
-use super::selection::{selected_token_context, CandidateReadingCache};
+use super::extensions::{LearningPolicy, ModeMatch};
+use super::selection::{candidate_selection_signal, selected_token_context, CandidateReadingCache};
 use super::session::{is_cancelled, is_single_final_query, PartialSelection, Session};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
@@ -17,8 +17,8 @@ use yivacy_model::ranking::{
 };
 use yivacy_pinyin::{canonicalize_code, has_multi_syllable_path};
 use yivacy_types::{
-    Candidate, CandidateSource, ErrorCode, HandleResult, LearningToken, Segment, SnapshotStatus,
-    YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
+    Candidate, CandidateSource, ErrorCode, HandleResult, LearningSelectionSignal, LearningToken,
+    Segment, SnapshotStatus, YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
 };
 
 pub(super) struct CandidateInput {
@@ -29,8 +29,125 @@ pub(super) struct CandidateInput {
 }
 
 pub(super) struct CandidateComputation {
-    pub(super) ranked: RankedCandidates,
+    pub(super) batch: CandidateBatch,
     pub(super) analysis_cache: Option<Arc<yivacy_model::SegmentationAnalysis>>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct CandidateMetadata {
+    pub(super) canonical_text: String,
+    pub(super) token_path: Vec<LearningToken>,
+    pub(super) learning_policy: LearningPolicy,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct CandidateLearning {
+    by_id: BTreeMap<u32, CandidateMetadata>,
+    next_id: u32,
+}
+
+impl CandidateLearning {
+    pub(super) fn new(next_id: u32) -> Self {
+        Self {
+            by_id: BTreeMap::new(),
+            next_id,
+        }
+    }
+
+    pub(super) fn metadata(&self, candidate_id: u32) -> Option<&CandidateMetadata> {
+        self.by_id.get(&candidate_id)
+    }
+
+    pub(super) fn next_id(&self) -> u32 {
+        self.next_id
+    }
+
+    fn assign(&mut self, metadata: CandidateMetadata) -> Result<u32, YivacyError> {
+        let candidate_id = take_candidate_id(&mut self.next_id)?;
+        self.by_id.insert(candidate_id, metadata);
+        Ok(candidate_id)
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.by_id.clear();
+    }
+
+    pub(super) fn view<'a>(&'a self, candidates: &'a [Candidate]) -> CandidateBatchView<'a> {
+        CandidateBatchView {
+            candidates,
+            learning: self,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn entries(&self) -> &BTreeMap<u32, CandidateMetadata> {
+        &self.by_id
+    }
+
+    #[cfg(test)]
+    pub(super) fn metadata_mut_for_test(
+        &mut self,
+        candidate_id: u32,
+    ) -> Option<&mut CandidateMetadata> {
+        self.by_id.get_mut(&candidate_id)
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_next_id_for_test(&mut self, next_id: u32) {
+        self.next_id = next_id;
+    }
+}
+
+pub(super) fn take_candidate_id(next_id: &mut u32) -> Result<u32, YivacyError> {
+    let id = *next_id;
+    *next_id = id
+        .checked_add(1)
+        .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
+    Ok(id)
+}
+
+/// An owned ordered candidate list and the learning data assigned to its IDs.
+pub(super) struct CandidateBatch {
+    #[cfg(feature = "benchmark-timings")]
+    pub(super) timings: CandidateStageTimings,
+    segments: Vec<Segment>,
+    candidates: Vec<Candidate>,
+    learning: CandidateLearning,
+}
+
+pub(super) struct CandidateBatchView<'a> {
+    candidates: &'a [Candidate],
+    learning: &'a CandidateLearning,
+}
+
+impl<'a> CandidateBatchView<'a> {
+    pub(super) fn candidates(&self) -> &'a [Candidate] {
+        self.candidates
+    }
+
+    pub(super) fn selection_learning(
+        &self,
+        candidate_id: u32,
+        input_code_len: usize,
+    ) -> Result<(&'a CandidateMetadata, LearningSelectionSignal), YivacyError> {
+        let metadata = self
+            .learning
+            .metadata(candidate_id)
+            .ok_or_else(|| YivacyError::new(ErrorCode::Internal))?;
+        let signal = candidate_selection_signal(self.candidates, candidate_id, input_code_len)
+            .expect("selected candidate is in the current candidate list");
+        Ok((metadata, signal))
+    }
+
+    pub(super) fn next_id(&self) -> u32 {
+        self.learning.next_id()
+    }
+}
+
+impl CandidateBatch {
+    pub(super) fn view(&self) -> CandidateBatchView<'_> {
+        self.learning.view(&self.candidates)
+    }
 }
 
 impl Session {
@@ -43,7 +160,7 @@ impl Session {
             code,
             selection_history: selection_history.to_vec(),
             analysis_cache: self.analysis_cache.clone(),
-            next_candidate_id: self.next_candidate_id,
+            next_candidate_id: self.candidate_learning.next_id(),
         }
     }
 
@@ -53,13 +170,13 @@ impl Session {
         status: Option<SnapshotStatus>,
     ) -> HandleResult {
         let CandidateComputation {
-            ranked,
+            batch,
             analysis_cache,
         } = result;
         let status = status.unwrap_or_else(|| {
             if self.input.is_empty() && self.selected_text.is_empty() {
                 SnapshotStatus::Idle
-            } else if self.input.is_empty() || ranked.candidates.is_empty() {
+            } else if self.input.is_empty() || batch.candidates.is_empty() {
                 SnapshotStatus::Composing
             } else {
                 SnapshotStatus::CandidateVisible
@@ -67,21 +184,20 @@ impl Session {
         });
         #[cfg(feature = "benchmark-timings")]
         {
-            self.last_candidate_timings = ranked.timings;
+            self.last_candidate_timings = batch.timings;
         }
         let snapshot =
             yivacy_rules::measure_stage!(&mut self.last_candidate_timings, snapshot_ns, {
                 super::session::make_snapshot(
                     &self.selected_text,
                     &self.input,
-                    ranked.segments,
-                    ranked.candidates,
+                    batch.segments,
+                    batch.candidates,
                     status,
                     None,
                 )
             });
-        self.next_candidate_id = ranked.next_candidate_id;
-        self.candidate_paths = ranked.candidate_paths;
+        self.candidate_learning = batch.learning;
         self.analysis_cache = analysis_cache;
         self.candidates_current = true;
         self.snapshot = snapshot.clone();
@@ -103,13 +219,12 @@ impl Engine {
         }
         let (ranked, analysis) = if input.code.is_empty() {
             (
-                RankedCandidates {
+                CandidateBatch {
                     #[cfg(feature = "benchmark-timings")]
                     timings: CandidateStageTimings::default(),
                     segments: Vec::new(),
                     candidates: Vec::new(),
-                    next_candidate_id: input.next_candidate_id,
-                    candidate_paths: BTreeMap::new(),
+                    learning: CandidateLearning::new(input.next_candidate_id),
                 },
                 None,
             )
@@ -130,19 +245,10 @@ impl Engine {
             return Ok(None);
         }
         Ok(Some(CandidateComputation {
-            ranked,
+            batch: ranked,
             analysis_cache: analysis.map(Arc::new),
         }))
     }
-}
-
-pub(super) struct RankedCandidates {
-    #[cfg(feature = "benchmark-timings")]
-    pub(super) timings: CandidateStageTimings,
-    pub(super) segments: Vec<Segment>,
-    pub(super) candidates: Vec<Candidate>,
-    pub(super) next_candidate_id: u32,
-    pub(super) candidate_paths: BTreeMap<u32, CandidateMetadata>,
 }
 
 impl Engine {
@@ -152,7 +258,7 @@ impl Engine {
         code: &str,
         next_candidate_id: u32,
         cancellation: Option<&AtomicBool>,
-    ) -> Result<Option<RankedCandidates>, YivacyError> {
+    ) -> Result<Option<CandidateBatch>, YivacyError> {
         let uncancelled = AtomicBool::new(false);
         let cancellation = cancellation.unwrap_or(&uncancelled);
         let results = self
@@ -166,8 +272,7 @@ impl Engine {
             .map_err(|_| YivacyError::new(ErrorCode::ResourceLimit))?;
         let mut seen = BTreeSet::new();
         let mut candidates = Vec::new();
-        let mut candidate_paths = BTreeMap::new();
-        let mut next_candidate_id = next_candidate_id;
+        let mut learning = CandidateLearning::new(next_candidate_id);
         for result in results {
             if is_cancelled(Some(cancellation)) {
                 return Ok(None);
@@ -178,9 +283,15 @@ impl Engine {
             {
                 continue;
             }
+            let candidate_text = result.text.clone();
+            let candidate_id = learning.assign(CandidateMetadata {
+                canonical_text: result.text,
+                token_path: Vec::new(),
+                learning_policy: LearningPolicy::Skip,
+            })?;
             let candidate = Candidate {
-                id: next_candidate_id,
-                text: result.text.clone(),
+                id: candidate_id,
+                text: candidate_text,
                 consumed_code_len,
                 code: code.to_owned(),
                 source: CandidateSource::Generated,
@@ -188,26 +299,14 @@ impl Engine {
                 attributes: Vec::new(),
                 annotation: result.annotation,
             };
-            candidate_paths.insert(
-                next_candidate_id,
-                CandidateMetadata {
-                    canonical_text: result.text,
-                    token_path: Vec::new(),
-                    learning_policy: LearningPolicy::Skip,
-                },
-            );
             candidates.push(candidate);
-            next_candidate_id = next_candidate_id
-                .checked_add(1)
-                .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
         }
-        Ok(Some(RankedCandidates {
+        Ok(Some(CandidateBatch {
             #[cfg(feature = "benchmark-timings")]
             timings: CandidateStageTimings::default(),
             segments: Vec::new(),
             candidates,
-            next_candidate_id,
-            candidate_paths,
+            learning,
         }))
     }
 
@@ -218,7 +317,7 @@ impl Engine {
         prior_selections: &[PartialSelection],
         previous_analysis: Option<&yivacy_model::SegmentationAnalysis>,
         cancellation: Option<&AtomicBool>,
-    ) -> Result<Option<(RankedCandidates, Option<yivacy_model::SegmentationAnalysis>)>, YivacyError>
+    ) -> Result<Option<(CandidateBatch, Option<yivacy_model::SegmentationAnalysis>)>, YivacyError>
     {
         if is_cancelled(cancellation) {
             return Ok(None);
@@ -285,7 +384,7 @@ impl Engine {
             allow(unused_mut, unused_variables)
         )]
         mut timings: CandidateStageTimings,
-    ) -> Result<Option<RankedCandidates>, YivacyError> {
+    ) -> Result<Option<CandidateBatch>, YivacyError> {
         if is_cancelled(cancellation) {
             return Ok(None);
         }
@@ -617,9 +716,8 @@ impl Engine {
             return Ok(None);
         };
         let FinalizedCandidates {
-            candidate_paths,
+            learning,
             candidates: ranked,
-            next_candidate_id,
         } = finalized;
         yivacy_rules::measure_stage!(&mut timings, cleanup_ns, {
             drop(reading_cache);
@@ -628,13 +726,12 @@ impl Engine {
             drop(direct_texts);
             drop(decoded_paths);
         });
-        Ok(Some(RankedCandidates {
+        Ok(Some(CandidateBatch {
             #[cfg(feature = "benchmark-timings")]
             timings,
             segments,
             candidates: ranked,
-            next_candidate_id,
-            candidate_paths,
+            learning,
         }))
     }
 }
@@ -642,9 +739,8 @@ impl Engine {
 /// Final ranking: merge the recall sources, resolve learning paths, apply
 /// display limits, then assign candidate ids.
 struct FinalizedCandidates {
-    candidate_paths: BTreeMap<u32, CandidateMetadata>,
+    learning: CandidateLearning,
     candidates: Vec<Candidate>,
-    next_candidate_id: u32,
 }
 
 impl Engine {
@@ -660,7 +756,7 @@ impl Engine {
         partial_candidates: Vec<Candidate>,
         decoded_paths: &DecodedPaths,
         reading_cache: &mut CandidateReadingCache<'_>,
-        mut next_candidate_id: u32,
+        next_candidate_id: u32,
         segments: &mut [Segment],
         #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
         timings: &mut CandidateStageTimings,
@@ -672,7 +768,7 @@ impl Engine {
             all_candidates.extend(partial_candidates);
             rank_final_candidates(all_candidates, canonical_code, self.dictionary.parameters())
         });
-        let (candidate_paths, ranked) = yivacy_rules::measure_stage!(timings, learning_paths_ns, {
+        let (learning, ranked) = yivacy_rules::measure_stage!(timings, learning_paths_ns, {
             let selected_utf16: usize = prior_selections
                 .iter()
                 .map(|selection| selection.rendered_text.encode_utf16().count())
@@ -778,17 +874,13 @@ impl Engine {
                     final_candidates.splice(position..position, emoji_candidates);
                 }
             }
-            let mut candidate_paths = BTreeMap::new();
+            let mut learning = CandidateLearning::new(next_candidate_id);
             ranked.reserve(final_candidates.len());
             for (mut candidate, metadata) in final_candidates {
-                candidate.id = next_candidate_id;
-                candidate_paths.insert(candidate.id, metadata);
-                next_candidate_id = next_candidate_id
-                    .checked_add(1)
-                    .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
+                candidate.id = learning.assign(metadata)?;
                 ranked.push(candidate);
             }
-            (candidate_paths, ranked)
+            (learning, ranked)
         });
         let segment_offset = u16::try_from(
             prior_selections
@@ -807,9 +899,8 @@ impl Engine {
             timings.learning_rows_scanned = reading_cache.rows_scanned;
         }
         Ok(Some(FinalizedCandidates {
-            candidate_paths,
+            learning,
             candidates: ranked,
-            next_candidate_id,
         }))
     }
 }

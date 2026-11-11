@@ -2,8 +2,12 @@
 
 use yivacy_types::CandidateAttribute;
 
-use super::candidates::CandidateComputation;
-use super::extensions::{CandidateMetadata, LearningPolicy};
+#[cfg(test)]
+use super::candidates::CandidateMetadata;
+use super::candidates::{
+    take_candidate_id, CandidateBatchView, CandidateComputation, CandidateLearning,
+};
+use super::extensions::LearningPolicy;
 use super::session::{is_cancelled, make_snapshot, PartialSelection, Session};
 use std::collections::BTreeMap;
 #[cfg(test)]
@@ -183,12 +187,6 @@ enum CommitSelection<'a> {
     LiteralText(String),
 }
 
-struct CandidateView<'a> {
-    candidates: &'a [Candidate],
-    paths: &'a BTreeMap<u32, CandidateMetadata>,
-    next_candidate_id: u32,
-}
-
 struct PreparedCommit {
     commit: CommitResult,
     next_candidate_id: u32,
@@ -201,30 +199,26 @@ impl Session {
         extension_mode: bool,
         suffix: &str,
     ) -> Result<HandleResult, YivacyError> {
-        let prepared = self.prepare_default_commit(extension_mode, self.candidate_view())?;
+        let prepared = self.prepare_default_commit(extension_mode, self.candidate_batch_view())?;
         self.finish_commit(prepared, suffix)
     }
 
-    fn candidate_view(&self) -> CandidateView<'_> {
-        CandidateView {
-            candidates: &self.snapshot.candidates,
-            paths: &self.candidate_paths,
-            next_candidate_id: self.next_candidate_id,
-        }
+    fn candidate_batch_view(&self) -> CandidateBatchView<'_> {
+        self.candidate_learning.view(&self.snapshot.candidates)
     }
 
     fn prepare_default_commit(
         &self,
         extension_mode: bool,
-        view: CandidateView<'_>,
+        view: CandidateBatchView<'_>,
     ) -> Result<PreparedCommit, YivacyError> {
         if self.input.is_empty() && self.selected_text.is_empty() {
             return Err(YivacyError::new(ErrorCode::NoComposition));
         }
         let candidate = if extension_mode {
-            view.candidates.first()
+            view.candidates().first()
         } else {
-            default_commit_candidate(view.candidates, self.input.len())
+            default_commit_candidate(view.candidates(), self.input.len())
         };
         let selection = if let Some(candidate) = candidate {
             CommitSelection::Candidate(candidate)
@@ -242,19 +236,15 @@ impl Session {
         suffix: &str,
     ) -> Result<HandleResult, YivacyError> {
         let extension_mode = self.is_extension_mode();
-        if extension_mode && computation.ranked.candidates.is_empty() {
+        let view = computation.batch.view();
+        if extension_mode && view.candidates().is_empty() {
             return Ok(self.apply_candidates(computation, None));
         }
-        let view = CandidateView {
-            candidates: &computation.ranked.candidates,
-            paths: &computation.ranked.candidate_paths,
-            next_candidate_id: computation.ranked.next_candidate_id,
-        };
         let prepared = self.prepare_default_commit(extension_mode, view)?;
         let result = self.finish_commit(prepared, suffix)?;
         #[cfg(feature = "benchmark-timings")]
         {
-            self.last_candidate_timings = computation.ranked.timings;
+            self.last_candidate_timings = computation.batch.timings;
         }
         Ok(result)
     }
@@ -267,17 +257,19 @@ impl Session {
         if text.is_empty() {
             return Err(YivacyError::new(ErrorCode::InvalidInput));
         }
-        let prepared =
-            self.prepare_commit(CommitSelection::LiteralText(text), self.candidate_view())?;
+        let prepared = self.prepare_commit(
+            CommitSelection::LiteralText(text),
+            self.candidate_batch_view(),
+        )?;
         self.finish_commit(prepared, suffix)
     }
 
     fn prepare_commit(
         &self,
         selection: CommitSelection<'_>,
-        view: CandidateView<'_>,
+        view: CandidateBatchView<'_>,
     ) -> Result<PreparedCommit, YivacyError> {
-        let mut next_candidate_id = view.next_candidate_id;
+        let mut next_candidate_id = view.next_id();
         let mut canonical_text: String = self
             .selection_history
             .iter()
@@ -296,14 +288,8 @@ impl Session {
         let mut token_path = Vec::new();
         let commit = match selection {
             CommitSelection::Candidate(candidate) => {
-                let metadata = view
-                    .paths
-                    .get(&candidate.id)
-                    .ok_or_else(|| YivacyError::new(ErrorCode::Internal))?;
-                selection_signals.push(
-                    candidate_selection_signal(view.candidates, candidate.id, self.input.len())
-                        .expect("committed candidate is in the current candidate list"),
-                );
+                let (metadata, signal) = view.selection_learning(candidate.id, self.input.len())?;
+                selection_signals.push(signal);
                 skip_learning |= metadata.learning_policy == LearningPolicy::Skip;
                 canonical_text.push_str(&metadata.canonical_text);
                 is_correction = (candidate.source == CandidateSource::Dictionary
@@ -347,27 +333,19 @@ impl Session {
             CommitSelection::RawInput => {
                 let code = self.input.as_string();
                 canonical_text.push_str(&code);
-                let commit = CommitResult {
+                CommitResult {
                     text: format!("{}{}", self.selected_text, code),
                     source: CandidateSource::Fallback,
-                    candidate_id: next_candidate_id,
-                };
-                next_candidate_id = next_candidate_id
-                    .checked_add(1)
-                    .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
-                commit
+                    candidate_id: take_candidate_id(&mut next_candidate_id)?,
+                }
             }
             CommitSelection::LiteralText(text) => {
                 skip_learning = true;
-                let commit = CommitResult {
+                CommitResult {
                     text,
                     source: CandidateSource::Fallback,
-                    candidate_id: next_candidate_id,
-                };
-                next_candidate_id = next_candidate_id
-                    .checked_add(1)
-                    .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
-                commit
+                    candidate_id: take_candidate_id(&mut next_candidate_id)?,
+                }
             }
         };
         let learning_event =
@@ -403,9 +381,8 @@ impl Session {
         self.selected_text.clear();
         self.selected_code.clear();
         self.selection_history.clear();
-        self.candidate_paths.clear();
+        self.candidate_learning = CandidateLearning::new(prepared.next_candidate_id);
         self.analysis_cache = None;
-        self.next_candidate_id = prepared.next_candidate_id;
         self.candidates_current = true;
         let committed = Some(prepared.commit);
         let snapshot = make_snapshot(
@@ -430,12 +407,13 @@ impl Session {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn candidate_metadata(
         &self,
         candidate_id: u32,
     ) -> Result<&CandidateMetadata, YivacyError> {
-        self.candidate_paths
-            .get(&candidate_id)
+        self.candidate_learning
+            .metadata(candidate_id)
             .ok_or_else(|| YivacyError::new(ErrorCode::Internal))
     }
 
@@ -472,12 +450,11 @@ impl Session {
         if !self.candidates_current {
             return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
         }
-        let candidate = self
-            .snapshot
-            .candidates
+        let view = self.candidate_batch_view();
+        let candidate = view
+            .candidates()
             .iter()
             .find(|candidate| candidate.id == candidate_id)
-            .cloned()
             .ok_or_else(|| YivacyError::new(ErrorCode::CandidateOutOfRange))?;
         let remaining_len = self.input.len();
         let consumed_len = usize::from(candidate.consumed_code_len);
@@ -486,17 +463,12 @@ impl Session {
         }
 
         if consumed_len == remaining_len {
-            let prepared = self.prepare_commit(
-                CommitSelection::Candidate(&candidate),
-                self.candidate_view(),
-            )?;
+            let prepared = self.prepare_commit(CommitSelection::Candidate(candidate), view)?;
             return self.finish_commit(prepared, commit_suffix);
         }
 
-        let candidate_metadata = self.candidate_metadata(candidate.id)?;
-        let selection_signal =
-            candidate_selection_signal(&self.snapshot.candidates, candidate.id, remaining_len)
-                .expect("selected candidate is in the current candidate list");
+        let (candidate_metadata, selection_signal) =
+            view.selection_learning(candidate.id, remaining_len)?;
         let mut draft_input = self.input.clone();
         let consumed_code = draft_input
             .consume_prefix(consumed_len)
@@ -553,7 +525,7 @@ impl Session {
             SnapshotStatus::CandidateVisible,
             None,
         );
-        self.candidate_paths.clear();
+        self.candidate_learning.clear();
         self.candidates_current = false;
         self.snapshot = snapshot.clone();
         Ok(HandleResult {

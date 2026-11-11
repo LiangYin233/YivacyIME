@@ -1,0 +1,289 @@
+//! Candidate paging, selection, and viewport projection for the TSF surfaces.
+
+use windows::Win32::Foundation::E_INVALIDARG;
+use yivacy_ipc::engine::{KeyCandidateViewport, SessionView};
+use yivacy_ipc::{
+    CandidateNav, CandidateSnapshot, CandidateStateUpdate, CandidateViewport, ScreenRect,
+};
+
+#[derive(Default)]
+pub(super) struct CandidateNavigationState {
+    snapshot: CandidateSnapshot,
+    pages: Vec<u32>,
+    page: usize,
+    selection: Option<usize>,
+    navigation_id: u32,
+    viewport: Option<CandidateViewport>,
+}
+
+impl CandidateNavigationState {
+    pub(super) fn update(&mut self, snapshot: CandidateSnapshot) {
+        self.selection = snapshot
+            .selected_id
+            .and_then(|id| snapshot.candidates.iter().position(|item| item.id == id));
+        self.snapshot = snapshot;
+        self.reset_pages();
+    }
+
+    pub(super) fn append(&mut self, candidates: &[yivacy_ipc::CandidateItem]) {
+        self.snapshot.candidates.extend_from_slice(candidates);
+        self.reset_pages();
+    }
+
+    fn reset_pages(&mut self) {
+        self.pages = (0..self.count() as u32).step_by(7).collect();
+        self.page = self.selection.map_or(0, |index| self.page_for(index));
+        self.invalidate_viewport();
+    }
+
+    pub(super) fn count(&self) -> usize {
+        self.snapshot.candidates.len()
+    }
+
+    pub(super) fn visible(&self) -> bool {
+        self.snapshot.visible
+    }
+
+    pub(super) fn selection(&self) -> Option<usize> {
+        self.selection
+    }
+
+    pub(super) fn candidate_text(&self, index: usize) -> Option<&str> {
+        self.snapshot
+            .candidates
+            .get(index)
+            .map(|item| item.text.as_str())
+    }
+
+    pub(super) fn selected_candidate_id(&self) -> Option<u32> {
+        self.selection
+            .and_then(|index| self.snapshot.candidates.get(index))
+            .map(|item| item.id)
+    }
+
+    pub(super) fn selectable(&self) -> bool {
+        self.snapshot.selectable
+    }
+
+    pub(super) fn page_starts(&self) -> &[u32] {
+        &self.pages
+    }
+
+    pub(super) fn page(&self) -> usize {
+        self.page
+    }
+
+    pub(super) fn update_anchor(&mut self, anchor: ScreenRect) -> bool {
+        if self.snapshot.anchor == anchor {
+            return false;
+        }
+        self.snapshot.anchor = anchor;
+        true
+    }
+
+    /// Projects the current model for the selected presentation surface.
+    /// Native COM paging uses the base view id; custom IPC retains its current
+    /// navigation id so a measured-page acknowledgement can be matched.
+    pub(super) fn project_viewport(&mut self, custom_ui: bool) {
+        if !custom_ui {
+            self.navigation_id = 0;
+        }
+        self.viewport = Some(self.page_viewport());
+    }
+
+    pub(super) fn navigate_host(&mut self, nav: CandidateNav) {
+        self.navigate(nav);
+        self.project_viewport(false);
+    }
+
+    /// Projects an IPC navigation before the candidate window acknowledges its
+    /// measured page. The navigation id advances only when the projection does.
+    pub(super) fn project_custom_navigation(
+        &mut self,
+        nav: CandidateNav,
+    ) -> Option<(u32, Option<u32>)> {
+        let navigation_id = self.navigation_id.checked_add(1)?;
+        let old_page = self.page;
+        let old_selection = self.selection;
+        self.navigate(nav);
+        if matches!(nav, CandidateNav::Page { .. }) {
+            self.selection = if self.page == old_page {
+                old_selection
+            } else {
+                Some(self.pages[self.page] as usize)
+            };
+        }
+        self.navigation_id = navigation_id;
+        let viewport = self.page_viewport();
+        let selected_id = viewport.selected_id;
+        self.viewport = Some(viewport);
+        Some((navigation_id, selected_id))
+    }
+
+    /// Accepts only a valid viewport for the latest projected navigation and
+    /// updates the model's measured page and selection as one transition.
+    pub(super) fn accept_custom_viewport(&mut self, viewport: CandidateViewport) -> bool {
+        if viewport.navigation_id != self.navigation_id || viewport.validate().is_err() {
+            return false;
+        }
+        let page = usize::from(viewport.page_index);
+        let Some(&start) = viewport.page_starts.get(page) else {
+            return false;
+        };
+        let end = viewport
+            .page_starts
+            .get(page + 1)
+            .map_or(self.count(), |&end| end as usize);
+        let Some(candidates) = self.snapshot.candidates.get(start as usize..end) else {
+            return false;
+        };
+        let matches_page = candidates
+            .iter()
+            .map(|item| item.id)
+            .eq(viewport.visible_ids.iter().copied());
+        if !matches_page || self.set_pages(&viewport.page_starts).is_err() {
+            return false;
+        }
+        self.page = page;
+        self.selection = self
+            .snapshot
+            .candidates
+            .iter()
+            .position(|item| Some(item.id) == viewport.selected_id);
+        self.viewport = Some(viewport);
+        true
+    }
+
+    pub(super) fn current_key_context(
+        &self,
+        view: Option<&SessionView>,
+    ) -> Option<KeyCandidateViewport> {
+        if !view.is_some_and(|view| view.composing && view.candidates_selectable) {
+            return None;
+        }
+        let viewport = self.current_viewport()?;
+        Some(KeyCandidateViewport {
+            visible_ids: viewport.visible_ids.clone(),
+            selected_id: viewport.selected_id,
+        })
+    }
+
+    pub(super) fn current_viewport(&self) -> Option<&CandidateViewport> {
+        self.viewport.as_ref()
+    }
+
+    pub(super) fn reset_view(&mut self) {
+        self.navigation_id = 0;
+        self.viewport = None;
+    }
+
+    pub(super) fn invalidate_viewport(&mut self) {
+        self.viewport = None;
+    }
+
+    pub(super) fn update_state(&mut self, state: CandidateStateUpdate) -> bool {
+        let changed = self.snapshot.visible != state.visible
+            || self.snapshot.selectable != state.selectable
+            || self.snapshot.anchor != state.anchor;
+        self.snapshot.visible = state.visible;
+        self.snapshot.selectable = state.selectable;
+        self.snapshot.anchor = state.anchor;
+        changed
+    }
+
+    /// The self-drawn window always shows a highlight: the model selection when
+    /// there is one, otherwise the first candidate. The host viewport is built
+    /// from `selection` directly, so this fallback never reaches it.
+    pub(super) fn custom_snapshot(&self, show: bool) -> CandidateSnapshot {
+        let mut snapshot = self.snapshot.clone();
+        snapshot.visible &= show;
+        let selected = match self.selection {
+            Some(index) => Some(snapshot.candidates[index].id),
+            None => snapshot.candidates.first().map(|item| item.id),
+        };
+        snapshot.selected_id = selected;
+        snapshot
+    }
+
+    fn page_for(&self, index: usize) -> usize {
+        self.pages
+            .partition_point(|start| *start as usize <= index)
+            .saturating_sub(1)
+    }
+
+    pub(super) fn set_pages(&mut self, pages: &[u32]) -> windows::core::Result<()> {
+        if pages.is_empty()
+            || pages[0] != 0
+            || pages.windows(2).any(|pair| pair[0] >= pair[1])
+            || pages
+                .last()
+                .is_some_and(|last| *last as usize >= self.count())
+            || pages
+                .iter()
+                .copied()
+                .zip(
+                    pages
+                        .iter()
+                        .copied()
+                        .skip(1)
+                        .chain(std::iter::once(self.count() as u32)),
+                )
+                .any(|(start, end)| end.saturating_sub(start) > yivacy_ipc::MAX_CANDIDATES as u32)
+        {
+            return Err(E_INVALIDARG.into());
+        }
+        self.pages = pages.to_vec();
+        self.page = self.selection.map_or(0, |index| self.page_for(index));
+        Ok(())
+    }
+
+    pub(super) fn select(&mut self, index: usize) -> windows::core::Result<()> {
+        if index >= self.count() {
+            return Err(E_INVALIDARG.into());
+        }
+        self.selection = Some(index);
+        self.page = self.page_for(index);
+        Ok(())
+    }
+
+    fn navigate(&mut self, nav: CandidateNav) {
+        if self.count() == 0 {
+            return;
+        }
+        match nav {
+            CandidateNav::Page { delta } => {
+                self.page = self
+                    .page
+                    .saturating_add_signed(isize::from(delta))
+                    .min(self.pages.len() - 1);
+                self.selection = None;
+            }
+            CandidateNav::Move { delta } => {
+                let start = self.pages[self.page] as usize;
+                let index = self
+                    .selection
+                    .unwrap_or(start)
+                    .saturating_add_signed(isize::from(delta))
+                    .min(self.count() - 1);
+                let _ = self.select(index);
+            }
+        }
+    }
+
+    pub(super) fn page_viewport(&self) -> CandidateViewport {
+        let start = self.pages.get(self.page).copied().unwrap_or(0) as usize;
+        let end = self
+            .pages
+            .get(self.page + 1)
+            .copied()
+            .map_or(self.count(), |end| end as usize);
+        let candidates = &self.snapshot.candidates;
+        CandidateViewport {
+            page_starts: self.pages.clone(),
+            navigation_id: self.navigation_id,
+            page_index: self.page as u16,
+            visible_ids: candidates[start..end].iter().map(|item| item.id).collect(),
+            selected_id: self.selection.map(|index| candidates[index].id),
+        }
+    }
+}

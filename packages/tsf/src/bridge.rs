@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use yivacy_ipc::engine::key_codes::{VK_0, VK_9, VK_A, VK_Z};
 pub use yivacy_ipc::engine::InputMode;
 use yivacy_ipc::engine::{CandidateUpdateKind, KeyEventPhase, KeyModifiers, SessionView};
-use yivacy_ipc::{CandidateSnapshot, CandidateViewport, ScreenRect};
+use yivacy_ipc::{CandidateSnapshot, ScreenRect};
 
 /// Coalesces refresh targets while retaining ownership of a running worker.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -60,25 +60,6 @@ impl CandidateRefresh {
 
     pub(crate) fn matches(&self, id: u64) -> bool {
         self.pending == Some(id)
-    }
-}
-
-/// Identifies the viewport for the latest locally projected navigation.
-#[derive(Default)]
-pub(crate) struct CandidateNavigation {
-    pub(crate) navigation_id: u32,
-}
-
-impl CandidateNavigation {
-    pub(crate) fn current_viewport<'a>(
-        &self,
-        viewport: Option<&'a CandidateViewport>,
-    ) -> Option<&'a CandidateViewport> {
-        viewport.filter(|viewport| viewport.navigation_id == self.navigation_id)
-    }
-
-    pub(crate) fn reset_view(&mut self) {
-        self.navigation_id = 0;
     }
 }
 

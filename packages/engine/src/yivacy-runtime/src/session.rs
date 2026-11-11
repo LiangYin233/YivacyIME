@@ -1,11 +1,11 @@
 //! Thread-owned composition state and foreground input edits.
 
+use super::candidates::CandidateLearning;
 #[cfg(feature = "benchmark-timings")]
 use super::engine::CandidateStageTimings;
 use super::engine::Engine;
-use super::extensions::{CandidateMetadata, LearningPolicy, TeardownPolicy};
+use super::extensions::{LearningPolicy, TeardownPolicy};
 use super::input::InputBuffer;
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::Arc;
 use std::thread;
@@ -39,9 +39,8 @@ pub struct Session {
     pub(super) selected_text: String,
     pub(super) selected_code: String,
     pub(super) selection_history: Vec<PartialSelection>,
-    pub(super) candidate_paths: BTreeMap<u32, CandidateMetadata>,
+    pub(super) candidate_learning: CandidateLearning,
     pub(super) analysis_cache: Option<Arc<yivacy_model::SegmentationAnalysis>>,
-    pub(super) next_candidate_id: u32,
     pub(super) candidates_current: bool,
     #[cfg(feature = "benchmark-timings")]
     pub(super) last_candidate_timings: CandidateStageTimings,
@@ -120,7 +119,7 @@ impl Session {
             None,
         );
         self.input = input;
-        self.candidate_paths.clear();
+        self.candidate_learning.clear();
         self.analysis_cache = None;
         self.candidates_current = false;
         self.input_changed();
@@ -349,39 +348,40 @@ impl Session {
         }
         let composing = !code.is_empty() || !selected_text.is_empty();
         let mut computation = None;
-        let (segments, candidates, candidates_current, candidate_paths) = if exits_extension_mode {
-            (Vec::new(), Vec::new(), false, Some(BTreeMap::new()))
-        } else if !composing {
-            (Vec::new(), Vec::new(), true, Some(BTreeMap::new()))
-        } else if cursor_only {
-            (
-                self.snapshot.segments.clone(),
-                self.snapshot.candidates.clone(),
-                self.candidates_current,
-                None,
-            )
-        } else if !refresh_candidates {
-            // Edits arrive on the foreground key path. Keep that path bounded:
-            // both segmentation and candidate ranking run once the input has
-            // settled in `refresh_candidates`.
-            (Vec::new(), self.snapshot.candidates.clone(), false, None)
-        } else if code.is_empty() {
-            (Vec::new(), Vec::new(), true, Some(BTreeMap::new()))
-        } else if code == raw_input
-            && selected_text == self.selected_text
-            && self.candidates_current
-        {
-            let segments = self.snapshot.segments.clone();
-            (segments, self.snapshot.candidates.clone(), true, None)
-        } else {
-            let input = self.candidate_input(code.clone(), &selection_history);
-            computation = Some(
-                self.engine
-                    .compute(&input, None)?
-                    .ok_or_else(|| YivacyError::new(ErrorCode::Internal))?,
-            );
-            (Vec::new(), Vec::new(), true, None)
-        };
+        let (segments, candidates, candidates_current, clear_candidate_learning) =
+            if exits_extension_mode {
+                (Vec::new(), Vec::new(), false, true)
+            } else if !composing {
+                (Vec::new(), Vec::new(), true, true)
+            } else if cursor_only {
+                (
+                    self.snapshot.segments.clone(),
+                    self.snapshot.candidates.clone(),
+                    self.candidates_current,
+                    false,
+                )
+            } else if !refresh_candidates {
+                // Edits arrive on the foreground key path. Keep that path bounded:
+                // both segmentation and candidate ranking run once the input has
+                // settled in `refresh_candidates`.
+                (Vec::new(), self.snapshot.candidates.clone(), false, false)
+            } else if code.is_empty() {
+                (Vec::new(), Vec::new(), true, true)
+            } else if code == raw_input
+                && selected_text == self.selected_text
+                && self.candidates_current
+            {
+                let segments = self.snapshot.segments.clone();
+                (segments, self.snapshot.candidates.clone(), true, false)
+            } else {
+                let input = self.candidate_input(code.clone(), &selection_history);
+                computation = Some(
+                    self.engine
+                        .compute(&input, None)?
+                        .ok_or_else(|| YivacyError::new(ErrorCode::Internal))?,
+                );
+                (Vec::new(), Vec::new(), true, false)
+            };
         self.input = draft_input;
         self.selected_text = selected_text;
         self.selected_code = selected_code;
@@ -406,8 +406,8 @@ impl Session {
             None,
         );
         self.candidates_current = candidates_current;
-        if let Some(candidate_paths) = candidate_paths {
-            self.candidate_paths = candidate_paths;
+        if clear_candidate_learning {
+            self.candidate_learning.clear();
         }
         if exits_extension_mode
             || (refresh_candidates

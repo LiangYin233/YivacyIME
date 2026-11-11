@@ -3,7 +3,6 @@
 use super::super::bridge::candidate_snapshot;
 use super::super::bridge::connection_changed;
 use super::super::bridge::ended_view;
-use super::super::bridge::CandidateNavigation;
 use super::super::bridge::InputMode;
 use super::edit_session;
 use super::input_context;
@@ -45,6 +44,7 @@ impl SharedState {
     pub(super) fn cancel_disabled_input(&self) {
         // Forget ownership before any COM/IPC call can dispatch a callback.
         let active = self.active_context.borrow_mut().take();
+        self.reset_candidate_navigation();
         self.clear_candidate_refresh();
         if let Some(transport) = self.transport.borrow().as_ref() {
             transport.drain_actions();
@@ -207,6 +207,7 @@ impl SharedState {
                 }
             }
         }
+        let mut reset_navigation = false;
         if let Some(state) = self
             .active_context
             .borrow_mut()
@@ -215,8 +216,10 @@ impl SharedState {
         {
             state.attached = false;
             state.view = None;
-            state.viewport = None;
-            state.navigation.reset_view();
+            reset_navigation = true;
+        }
+        if reset_navigation {
+            self.reset_candidate_navigation();
         }
     }
 
@@ -273,6 +276,7 @@ impl SharedState {
         if self.active_context.borrow().is_some() {
             self.degrade_all("context_identity_changed", true);
         }
+        self.reset_candidate_navigation();
         let composition = Rc::new(RefCell::new(CompositionSlot::default()));
         let anchor = Rc::new(RefCell::new(RECT::default()));
         let cursor_utf16 = Rc::new(Cell::new(0));
@@ -291,8 +295,6 @@ impl SharedState {
             document_manager: unsafe { context.GetDocumentMgr() }.ok(),
             attached: false,
             view: None,
-            viewport: None,
-            navigation: CandidateNavigation::default(),
             composition,
             anchor,
             cursor_utf16,

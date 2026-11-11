@@ -3,7 +3,7 @@
 use crate::error::UiError;
 use crate::settings::catalog::{import_file_name, validate_octagram_file};
 use crate::settings::lifecycle::with_engine_paused;
-use crate::settings::persistence::{self, SettingsResources};
+use crate::settings::persistence;
 use crate::settings::{OctagramMetadata, SettingsState, SettingsStateStore};
 use std::path::Path;
 use yivacy_host::{DataRoot, ResourceKind};
@@ -24,31 +24,26 @@ pub(crate) fn set_octagram_model_enabled_at(
     {
         return Err(UiError::new("octagram_model_not_found"));
     }
-    let (engine, candidate_ui) = persistence::read_projection_inputs(&transaction)?;
-    if enabled {
-        if !model_path.is_file() {
-            return Err(UiError::new("octagram_model_not_found"));
-        }
-        validate_octagram_file(&model_path)?;
-    }
-    let config = transaction
-        .update_runtime_config(|config| {
+    persistence::update_resource_config(
+        &mut transaction,
+        ResourceKind::Octagram,
+        || {
+            if enabled {
+                if !model_path.is_file() {
+                    return Err(UiError::new("octagram_model_not_found"));
+                }
+                validate_octagram_file(&model_path)?;
+            }
+            Ok(None)
+        },
+        |config| {
             if enabled {
                 config.octagram_model_id = Some(id.to_owned());
             } else if config.octagram_model_id.as_deref() == Some(id) {
                 config.octagram_model_id = None;
             }
-            Ok::<(), yivacy_host::ConfigError>(())
-        })
-        .map_err(|error| crate::error::config_access_error(error, "runtime_config"))?;
-    Ok(persistence::settings_from_parts(
-        root,
-        &config,
-        &engine,
-        candidate_ui,
-        SettingsResources::Octagram,
-        None,
-    ))
+        },
+    )
 }
 
 const MAX_OCTAGRAM_GRAM_BYTES: u64 = u32::MAX as u64;
@@ -78,36 +73,24 @@ pub(crate) fn import_octagram_model_from_path(
     validate_octagram_file(&staged.payload_path())?;
 
     let mut transaction = root.transaction();
-    transaction
-        .ensure_layout()
-        .map_err(|_| UiError::new("data_dir_unavailable"))?;
-    let (engine, candidate_ui) = persistence::read_projection_inputs(&transaction)?;
-    let config_path = transaction.desired_config_path();
-    let published = transaction
-        .publish_resource(staged, true)
-        .map_err(|error| {
+    persistence::publish_enabled_resource(
+        &mut transaction,
+        staged,
+        ResourceKind::Octagram,
+        None,
+        |error, config_path| {
             if error.kind == yivacy_host::DataError::InvalidIdentifier {
                 UiError::new("octagram_model_limit_reached")
             } else {
                 crate::error::config_or_operation_error(
                     error,
-                    &config_path,
+                    config_path,
                     "octagram_config",
                     "octagram_write_failed",
                 )
             }
-        })?;
-    let config = published
-        .config
-        .expect("enabled Octagram publication updates runtime config");
-    Ok(persistence::settings_from_parts(
-        root,
-        &config,
-        &engine,
-        candidate_ui,
-        SettingsResources::Octagram,
-        None,
-    ))
+        },
+    )
 }
 
 pub(crate) fn remove_octagram_model(root: &DataRoot, id: &str) -> Result<SettingsState, UiError> {
@@ -123,31 +106,23 @@ fn remove_octagram_model_paused(
     transaction: &mut yivacy_host::DataTransaction<'_>,
     id: &str,
 ) -> Result<SettingsState, UiError> {
-    let (engine, candidate_ui) = persistence::read_projection_inputs(transaction)?;
-    let config_path = transaction.desired_config_path();
-    let config = transaction
-        .remove_resource(ResourceKind::Octagram, id)
-        .map_err(|error| {
+    persistence::remove_resource(
+        transaction,
+        ResourceKind::Octagram,
+        id,
+        |error, config_path| {
             if error.kind == yivacy_host::DataError::InvalidIdentifier {
                 UiError::new("invalid_octagram_model_id")
             } else {
                 crate::error::config_or_operation_error(
                     error,
-                    &config_path,
+                    config_path,
                     "octagram_config",
                     "octagram_remove_failed",
                 )
             }
-        })?
-        .unwrap_or_default();
-    Ok(persistence::settings_from_parts(
-        transaction,
-        &config,
-        &engine,
-        candidate_ui,
-        SettingsResources::Octagram,
-        None,
-    ))
+        },
+    )
 }
 
 #[cfg(test)]

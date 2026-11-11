@@ -42,6 +42,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         self.engine.borrow_mut().take();
         self.thread_manager.borrow_mut().take();
         self.active_context.borrow_mut().take();
+        self.reset_candidate_navigation();
         self.generation.set(0);
         self.thread_id.set(thread_id);
         self.busy.set(false);
@@ -153,6 +154,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         self.set_action_waker(None);
         self.busy.set(false);
         self.detach_all();
+        self.reset_candidate_navigation();
         self.end_candidate_ui();
         self.remove_language_bar();
         self.transport.borrow_mut().take();

@@ -104,24 +104,6 @@ pub(super) fn layout_character(virtual_key: u16, scan_code: u16, extended: bool)
     char::decode_utf16(output[..usize::try_from(count).ok()?].iter().copied()).find_map(Result::ok)
 }
 
-fn key_candidate_context(
-    view: Option<&yivacy_ipc::engine::SessionView>,
-    viewport: Option<&yivacy_ipc::CandidateViewport>,
-    navigation: &super::super::bridge::CandidateNavigation,
-) -> Option<yivacy_ipc::engine::KeyCandidateViewport> {
-    // Retained rows belong to an older input. The engine resolves a candidate-
-    // dependent key after refreshing, so their IDs do not describe that result.
-    if !view.is_some_and(|view| view.composing && view.candidates_selectable) {
-        return None;
-    }
-    navigation
-        .current_viewport(viewport)
-        .map(|viewport| yivacy_ipc::engine::KeyCandidateViewport {
-            visible_ids: viewport.visible_ids.clone(),
-            selected_id: viewport.selected_id,
-        })
-}
-
 impl SharedState {
     pub(super) fn apply_engine_key(
         &self,
@@ -138,13 +120,7 @@ impl SharedState {
             .borrow()
             .as_ref()
             .filter(|state| state.key == key)
-            .and_then(|state| {
-                key_candidate_context(
-                    state.view.as_ref(),
-                    state.viewport.as_ref(),
-                    &state.navigation,
-                )
-            });
+            .and_then(|state| self.candidate_key_context(state.view.as_ref()));
         let input_mode = self.mode.mode();
         let stroke = KeyStrokeView {
             virtual_key: event.virtual_key,

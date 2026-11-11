@@ -94,7 +94,7 @@ fn partial_selection_checks_utf16_and_later_edits_preserve_the_bound() {
         if prefix.encode_utf16().count() == 253 {
             let before = session.snapshot().clone();
             let revision = session.revision;
-            let next_id = session.next_candidate_id;
+            let next_id = session.candidate_learning.next_id();
             assert_eq!(
                 session
                     .edit(Action::Key(KeyStroke::text('a')))
@@ -104,7 +104,7 @@ fn partial_selection_checks_utf16_and_later_edits_preserve_the_bound() {
             );
             assert_eq!(*session.snapshot(), before);
             assert_eq!(session.revision, revision);
-            assert_eq!(session.next_candidate_id, next_id);
+            assert_eq!(session.candidate_learning.next_id(), next_id);
             session.edit(Action::Backspace).unwrap();
             session.edit(Action::Key(KeyStroke::text('o'))).unwrap();
             assert_eq!(session.snapshot().preedit.encode_utf16().count(), 256);
@@ -121,7 +121,7 @@ fn oversized_direct_commit_leaves_the_composition_and_ids_unchanged() {
     type_code(&mut session, "ni");
     let before = session.snapshot().clone();
     let revision = session.revision;
-    let next_id = session.next_candidate_id;
+    let next_id = session.candidate_learning.next_id();
     assert_eq!(
         session
             .handle(Action::CommitText("x".repeat(1025)))
@@ -131,7 +131,7 @@ fn oversized_direct_commit_leaves_the_composition_and_ids_unchanged() {
     );
     assert_eq!(*session.snapshot(), before);
     assert_eq!(session.revision, revision);
-    assert_eq!(session.next_candidate_id, next_id);
+    assert_eq!(session.candidate_learning.next_id(), next_id);
     for text in ["x".repeat(1023), "😀".repeat(512)] {
         let result = session.handle(Action::CommitText(text.clone())).unwrap();
         assert_eq!(result.committed.unwrap().text, text);
@@ -199,9 +199,9 @@ fn a_replaced_query_cannot_publish_or_consume_candidate_ids() {
     let current = session
         .prepare_candidate_query(Arc::new(AtomicBool::new(false)))
         .unwrap();
-    let next_id = session.next_candidate_id;
+    let next_id = session.candidate_learning.next_id();
     assert!(session.apply_candidate_query(result).unwrap().is_none());
-    assert_eq!(session.next_candidate_id, next_id);
+    assert_eq!(session.candidate_learning.next_id(), next_id);
     let result = std::thread::spawn(move || current.run().unwrap().unwrap())
         .join()
         .unwrap();
@@ -210,8 +210,14 @@ fn a_replaced_query_cannot_publish_or_consume_candidate_ids() {
 
 fn assert_candidate_state_matches(direct: &crate::Session, background: &crate::Session) {
     assert_eq!(direct.snapshot(), background.snapshot());
-    assert_eq!(direct.candidate_paths, background.candidate_paths);
-    assert_eq!(direct.next_candidate_id, background.next_candidate_id);
+    assert_eq!(
+        direct.candidate_learning.entries(),
+        background.candidate_learning.entries()
+    );
+    assert_eq!(
+        direct.candidate_learning.next_id(),
+        background.candidate_learning.next_id()
+    );
     assert_eq!(direct.candidates_current(), background.candidates_current());
     assert_eq!(direct.analysis_cache, background.analysis_cache);
     assert_eq!(direct.selected_code, background.selected_code);
@@ -327,9 +333,9 @@ fn cancelled_background_queries_preserve_candidates_cache_and_ids() {
     let mut session = dictionary_engine().new_session();
     type_code(&mut session, "shu");
     let before = session.snapshot().clone();
-    let paths = session.candidate_paths.clone();
+    let paths = session.candidate_learning.entries().clone();
     let cache = session.analysis_cache.clone();
-    let next_id = session.next_candidate_id;
+    let next_id = session.candidate_learning.next_id();
     let token = Arc::new(AtomicBool::new(true));
     let query = session.prepare_candidate_query(Arc::clone(&token)).unwrap();
     assert!(query.run().unwrap().is_none());
@@ -342,9 +348,9 @@ fn cancelled_background_queries_preserve_candidates_cache_and_ids() {
         .unwrap()
         .is_none());
     assert_eq!(session.snapshot(), &before);
-    assert_eq!(session.candidate_paths, paths);
+    assert_eq!(session.candidate_learning.entries(), &paths);
     assert_eq!(session.analysis_cache, cache);
-    assert_eq!(session.next_candidate_id, next_id);
+    assert_eq!(session.candidate_learning.next_id(), next_id);
 }
 
 #[test]
@@ -370,8 +376,8 @@ fn failed_query_suffix_commit_preserves_live_candidates_and_candidate_ids() {
     session.select_candidate_deferred(partial_id).unwrap();
 
     let before_snapshot = session.snapshot().clone();
-    let before_candidate_paths = session.candidate_paths.clone();
-    let before_next_id = session.next_candidate_id;
+    let before_candidate_paths = session.candidate_learning.entries().clone();
+    let before_next_id = session.candidate_learning.next_id();
     let before_revision = session.revision;
     let query = session
         .prepare_candidate_query(Arc::new(AtomicBool::new(false)))
@@ -389,8 +395,11 @@ fn failed_query_suffix_commit_preserves_live_candidates_and_candidate_ids() {
     );
     assert_eq!(*session.snapshot(), before_snapshot);
     assert!(!session.candidates_current());
-    assert_eq!(session.candidate_paths, before_candidate_paths);
-    assert_eq!(session.next_candidate_id, before_next_id);
+    assert_eq!(
+        session.candidate_learning.entries(),
+        &before_candidate_paths
+    );
+    assert_eq!(session.candidate_learning.next_id(), before_next_id);
     assert_eq!(session.revision, before_revision);
     assert!(session.refresh_cancellation.is_none());
     assert!(sink.0.lock().unwrap().is_empty());
@@ -774,7 +783,7 @@ fn cancelled_refresh_leaves_the_previous_candidates_and_ids_untouched() {
     type_code(&mut session, "shu");
     let before_edit_candidates = session.snapshot().candidates.clone();
     let cached_analysis_before_edit = session.analysis_cache.clone();
-    let next_id_before_edit = session.next_candidate_id;
+    let next_id_before_edit = session.candidate_learning.next_id();
     let edited = session
         .edit(Action::Key(KeyStroke::text('a')))
         .expect("edit should preserve the previous candidate snapshot");
@@ -787,7 +796,7 @@ fn cancelled_refresh_leaves_the_previous_candidates_and_ids_untouched() {
     assert!(result.is_none());
     assert_eq!(session.snapshot(), &edited.snapshot);
     assert_eq!(session.snapshot().candidates, before_edit_candidates);
-    assert_eq!(session.next_candidate_id, next_id_before_edit);
+    assert_eq!(session.candidate_learning.next_id(), next_id_before_edit);
     assert_eq!(session.analysis_cache, cached_analysis_before_edit);
     assert!(!session.candidates_current());
 }
@@ -861,9 +870,9 @@ fn cancellation_during_shared_beam_preserves_the_snapshot() {
     context
         .cancel_on_next_nonempty_history
         .store(true, Ordering::Release);
-    let paths = session.candidate_paths.clone();
+    let paths = session.candidate_learning.entries().clone();
     let cache = session.analysis_cache.clone();
-    let next_id = session.next_candidate_id;
+    let next_id = session.candidate_learning.next_id();
     let query = session
         .prepare_candidate_query(Arc::clone(&cancellation))
         .unwrap();
@@ -872,9 +881,9 @@ fn cancellation_during_shared_beam_preserves_the_snapshot() {
         .unwrap()
         .is_none());
     assert_eq!(session.snapshot(), &before);
-    assert_eq!(session.candidate_paths, paths);
+    assert_eq!(session.candidate_learning.entries(), &paths);
     assert_eq!(session.analysis_cache, cache);
-    assert_eq!(session.next_candidate_id, next_id);
+    assert_eq!(session.candidate_learning.next_id(), next_id);
 }
 
 #[test]
@@ -2015,11 +2024,11 @@ fn rejected_actions_preserve_input_snapshot_and_learning() {
     type_code(&mut session, "shu");
     let snapshot = session.snapshot().clone();
     let input = session.input.clone();
-    let next_id = session.next_candidate_id;
+    let next_id = session.candidate_learning.next_id();
     let unchanged = |session: &crate::session::Session| {
         assert_eq!(session.snapshot(), &snapshot);
         assert_eq!(session.input, input);
-        assert_eq!(session.next_candidate_id, next_id);
+        assert_eq!(session.candidate_learning.next_id(), next_id);
         assert!(sink.0.lock().unwrap().is_empty());
     };
 
@@ -2037,13 +2046,15 @@ fn rejected_actions_preserve_input_snapshot_and_learning() {
     );
     unchanged(&session);
 
-    session.next_candidate_id = u32::MAX - 1;
+    session
+        .candidate_learning
+        .set_next_id_for_test(u32::MAX - 1);
     assert_eq!(
         session.handle(Action::Backspace).unwrap_err().code(),
         ErrorCode::ResourceLimit
     );
-    assert_eq!(session.next_candidate_id, u32::MAX - 1);
-    session.next_candidate_id = next_id;
+    assert_eq!(session.candidate_learning.next_id(), u32::MAX - 1);
+    session.candidate_learning.set_next_id_for_test(next_id);
     unchanged(&session);
 
     let committed = session.commit_candidate(snapshot.candidates[0].id).unwrap();
@@ -2801,7 +2812,7 @@ fn default_and_explicit_full_commits_share_cleanup_and_learning() {
                 .prepare_candidate_query(Arc::clone(&cancellation))
                 .unwrap();
             let revision = session.revision;
-            let next_id = session.next_candidate_id;
+            let next_id = session.candidate_learning.next_id();
             let result = if explicit {
                 session
                     .select_candidate_deferred_with_suffix(id, "😀")
@@ -2814,11 +2825,11 @@ fn default_and_explicit_full_commits_share_cleanup_and_learning() {
             assert!(session.selected_text.is_empty());
             assert!(session.selected_code.is_empty());
             assert!(session.selection_history.is_empty());
-            assert!(session.candidate_paths.is_empty());
+            assert!(session.candidate_learning.entries().is_empty());
             assert!(session.analysis_cache.is_none());
             assert!(session.candidates_current());
             assert_eq!(session.revision, revision + 1);
-            assert_eq!(session.next_candidate_id, next_id);
+            assert_eq!(session.candidate_learning.next_id(), next_id);
             assert!(cancellation.load(Ordering::Acquire));
             assert!(session.refresh_cancellation.is_none());
             let recorded = sink.0.lock().unwrap();
@@ -2873,13 +2884,13 @@ fn selected_text_commits_after_the_remaining_code_is_deleted() {
         assert_eq!(session.snapshot().preedit, "你");
         assert!(session.snapshot().candidates.is_empty());
         assert_eq!(session.selection_history.len(), 1);
-        let next_id = session.next_candidate_id;
+        let next_id = session.candidate_learning.next_id();
         let result = session.commit_with_suffix("，").unwrap();
         let commit = result.committed.unwrap();
         assert_eq!(commit.text, "你，");
         assert_eq!(commit.source, selected.source);
         assert_eq!(commit.candidate_id, selected.id);
-        assert_eq!(session.next_candidate_id, next_id);
+        assert_eq!(session.candidate_learning.next_id(), next_id);
         assert_eq!(result.snapshot.status, SnapshotStatus::Idle);
         assert!(session.selection_history.is_empty());
         let events = sink.0.lock().unwrap();
@@ -2909,9 +2920,9 @@ fn full_commit_suffix_overflow_preserves_state_and_pending_query() {
             .unwrap();
         let snapshot = session.snapshot().clone();
         let input = session.input.clone();
-        let paths = session.candidate_paths.clone();
+        let paths = session.candidate_learning.entries().clone();
         let revision = session.revision;
-        let next_id = session.next_candidate_id;
+        let next_id = session.candidate_learning.next_id();
         let suffix = "😀".repeat(512);
         let error = if explicit {
             session
@@ -2923,9 +2934,9 @@ fn full_commit_suffix_overflow_preserves_state_and_pending_query() {
         assert_eq!(error.code(), ErrorCode::ResourceLimit);
         assert_eq!(*session.snapshot(), snapshot);
         assert_eq!(session.input, input);
-        assert_eq!(session.candidate_paths, paths);
+        assert_eq!(session.candidate_learning.entries(), &paths);
         assert_eq!(session.revision, revision);
-        assert_eq!(session.next_candidate_id, next_id);
+        assert_eq!(session.candidate_learning.next_id(), next_id);
         assert!(session.candidates_current());
         assert!(!cancellation.load(Ordering::Acquire));
         assert!(Arc::ptr_eq(
@@ -4614,7 +4625,10 @@ fn emoji_lookup_requires_an_exact_flattened_code_and_leaves_ordinary_candidates_
             assert_eq!(actual_position, ordinary(&normal).len().min(2));
         }
         for candidate in &session.snapshot().candidates {
-            assert!(session.candidate_paths.contains_key(&candidate.id));
+            assert!(session
+                .candidate_learning
+                .entries()
+                .contains_key(&candidate.id));
         }
     }
 }
@@ -4805,7 +4819,10 @@ fn existing_emoji_output_is_replaced_once_by_a_generated_skip_candidate_after_fi
         .collect::<BTreeSet<_>>();
     assert_eq!(unique_ids.len(), session.snapshot().candidates.len());
     for candidate in &session.snapshot().candidates {
-        assert!(session.candidate_paths.contains_key(&candidate.id));
+        assert!(session
+            .candidate_learning
+            .entries()
+            .contains_key(&candidate.id));
     }
     assert_eq!(
         session
@@ -4988,7 +5005,11 @@ fn canonical_text_and_token_paths_survive_opencc_rendering_and_output_collisions
         .iter()
         .find(|candidate| candidate.text == "開心")
         .unwrap();
-    let metadata = session.candidate_paths.get(&candidate.id).unwrap();
+    let metadata = session
+        .candidate_learning
+        .entries()
+        .get(&candidate.id)
+        .unwrap();
     assert_eq!(metadata.canonical_text, "开心");
     assert_eq!(metadata.token_path[0].text, "开心");
     session.commit_candidate(candidate.id).unwrap();
@@ -5015,7 +5036,11 @@ fn canonical_text_and_token_paths_survive_opencc_rendering_and_output_collisions
         .filter(|candidate| candidate.text == "臺")
         .collect::<Vec<_>>();
     assert_eq!(rendered.len(), 1);
-    let metadata = session.candidate_paths.get(&rendered[0].id).unwrap();
+    let metadata = session
+        .candidate_learning
+        .entries()
+        .get(&rendered[0].id)
+        .unwrap();
     assert_eq!(metadata.canonical_text, "台");
     assert_eq!(metadata.token_path[0].text, "台");
 }
@@ -5083,8 +5108,8 @@ fn partial_selection_keeps_confirmed_opencc_glyphs_and_skip_policy_propagates() 
         .unwrap()
         .id;
     session
-        .candidate_paths
-        .get_mut(&head_id)
+        .candidate_learning
+        .metadata_mut_for_test(head_id)
         .unwrap()
         .learning_policy = LearningPolicy::Skip;
     session.commit_candidate(head_id).unwrap();
@@ -5115,7 +5140,7 @@ fn mode_provider_is_registered_in_test_resources_and_owns_generated_commit_seman
     session.enter_extension_mode().unwrap();
     assert_eq!(session.snapshot().preedit, "time\\");
     assert!(session.snapshot().candidates.is_empty());
-    assert!(session.candidate_paths.is_empty());
+    assert!(session.candidate_learning.entries().is_empty());
     assert!(session.analysis_cache.is_none());
     assert!(!session.candidates_current());
     assert_eq!(
@@ -5139,7 +5164,7 @@ fn mode_provider_is_registered_in_test_resources_and_owns_generated_commit_seman
     );
     let candidate_id = session.snapshot().candidates[0].id;
     assert_eq!(
-        session.candidate_paths[&candidate_id].learning_policy,
+        session.candidate_learning.entries()[&candidate_id].learning_policy,
         LearningPolicy::Skip
     );
     let commit = session.handle(Action::Commit).unwrap().committed.unwrap();
@@ -5173,7 +5198,7 @@ fn extension_query_edits_stay_after_the_command_and_backspace_exits_cleanly() {
     session.handle(Action::Backspace).unwrap();
     assert_eq!(session.snapshot().preedit, "time");
     assert!(session.snapshot().candidates.is_empty());
-    assert!(session.candidate_paths.is_empty());
+    assert!(session.candidate_learning.entries().is_empty());
     assert!(session.analysis_cache.is_none());
     assert!(!session.candidates_current());
     assert_eq!(
@@ -5206,7 +5231,10 @@ fn direct_and_background_extension_candidate_builds_match_and_empty_results_keep
         .unwrap()
         .snapshot;
     assert_eq!(async_snapshot, sync_snapshot);
-    assert_eq!(asynchronous.candidate_paths, synchronous.candidate_paths);
+    assert_eq!(
+        asynchronous.candidate_learning.entries(),
+        synchronous.candidate_learning.entries()
+    );
     assert_candidate_state_matches(&synchronous, &asynchronous);
 
     let mut no_results = mode_test_engine().new_session();
@@ -5219,7 +5247,7 @@ fn direct_and_background_extension_candidate_builds_match_and_empty_results_keep
     assert!(result.committed.is_none());
     assert_eq!(result.snapshot.preedit, "time\\none");
     let before = no_results.snapshot().clone();
-    let next_id = no_results.next_candidate_id;
+    let next_id = no_results.candidate_learning.next_id();
     let query = no_results
         .prepare_candidate_query(Arc::new(AtomicBool::new(false)))
         .unwrap();
@@ -5230,7 +5258,7 @@ fn direct_and_background_extension_candidate_builds_match_and_empty_results_keep
         .unwrap();
     assert_eq!(applied.snapshot, before);
     assert!(applied.committed.is_none());
-    assert_eq!(no_results.next_candidate_id, next_id);
+    assert_eq!(no_results.candidate_learning.next_id(), next_id);
 }
 
 #[test]
@@ -5283,7 +5311,7 @@ fn deferred_edit_accepts_cursor_moves_and_keeps_extension_boundaries() {
     session.edit(Action::Backspace).unwrap();
     assert_eq!(session.snapshot().preedit, "time");
     assert!(session.snapshot().candidates.is_empty());
-    assert!(session.candidate_paths.is_empty());
+    assert!(session.candidate_learning.entries().is_empty());
     assert!(session.analysis_cache.is_none());
     assert!(!session.candidates_current());
 }
@@ -5294,7 +5322,7 @@ fn stale_extension_provider_results_cannot_replace_newer_query_metadata_or_ids()
     type_code(&mut session, "time");
     session.enter_extension_mode().unwrap();
     session.edit(Action::Key(KeyStroke::text('a'))).unwrap();
-    let expected_next_id = session.next_candidate_id;
+    let expected_next_id = session.candidate_learning.next_id();
     let query = session
         .prepare_candidate_query(Arc::new(AtomicBool::new(false)))
         .unwrap();

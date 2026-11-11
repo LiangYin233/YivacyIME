@@ -4,10 +4,10 @@ macro_rules! yivacy_tests {
         use super::{
             ascii_from_virtual_key, candidate_snapshot, connection_changed, ended_view,
             letter_from_virtual_key, literal_commit_view, CandidateRefresh,
-            CandidateNavigation, CandidateVisibility,
+            CandidateVisibility,
         };
         use yivacy_ipc::engine::{CandidateUpdateKind, SessionView};
-        use yivacy_ipc::{CandidateItem, CandidateViewport, ScreenRect};
+        use yivacy_ipc::{CandidateItem, ScreenRect};
 
         fn candidate(id: u32, text: &str) -> CandidateItem {
             CandidateItem {
@@ -84,26 +84,6 @@ macro_rules! yivacy_tests {
             assert_eq!(refresh.start(), Some(first + 1));
         }
 
-        #[test]
-        fn navigation_uses_only_the_current_projected_viewport() {
-            let old = CandidateViewport {
-                page_starts: vec![0, 2],
-                navigation_id: 0, page_index: 0,
-                visible_ids: vec![1, 2], selected_id: Some(2),
-            };
-            let mut navigation = CandidateNavigation::default();
-            navigation.navigation_id = 1;
-            assert_eq!(navigation.current_viewport(Some(&old)), None);
-            let new = CandidateViewport {
-                navigation_id: 1, page_index: 1, visible_ids: vec![10, 11],
-                selected_id: Some(11), ..old.clone()
-            };
-            assert_eq!(navigation.current_viewport(Some(&new)), Some(&new));
-            navigation.navigation_id = 2;
-            assert_eq!(navigation.current_viewport(Some(&new)), None);
-            navigation.reset_view();
-            assert_eq!(navigation.current_viewport(Some(&old)), Some(&old));
-        }
         #[test]
         fn a_literal_commit_inserts_the_pending_preedit_verbatim() {
             let preedit: Vec<u16> = "shu".encode_utf16().collect();

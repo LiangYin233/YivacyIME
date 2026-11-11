@@ -238,7 +238,7 @@ macro_rules! yivacy_tests {
             let _guard = COM_TEST_LOCK.lock().unwrap();
             for draw in [true, false] {
                 let owner = state();
-                *owner.candidate_ui.model.borrow_mut() = model();
+                *owner.candidate_ui.navigation.borrow_mut() = navigation();
                 let events = Rc::new(RefCell::new(Vec::new()));
                 let manager: ITfUIElementMgr = Host {
                     draw,
@@ -278,7 +278,13 @@ macro_rules! yivacy_tests {
                     Some((_, CandidateAction::Select { candidate_id: 108 }))
                 ));
                 owner.candidate_ui.actions.borrow_mut().clear();
-                owner.candidate_ui.model.borrow_mut().snapshot.selectable = false;
+                owner.candidate_ui.navigation.borrow_mut().update_state(
+                    yivacy_ipc::CandidateStateUpdate {
+                        visible: true,
+                        selectable: false,
+                        anchor: ScreenRect::default(),
+                    },
+                );
                 assert!(unsafe { behavior.Finalize() }.is_err());
                 unsafe {
                     behavior.Abort().unwrap();
@@ -292,13 +298,13 @@ macro_rules! yivacy_tests {
                 unsafe {
                     assert_eq!(list.GetUpdatedFlags().unwrap() & TF_CLUIE_STRING, 0);
                     assert_eq!(list.GetSelection().unwrap(), 9);
-                    let shown = owner.candidate_ui.model.borrow().custom_snapshot(true);
+                    let shown = owner.candidate_ui.navigation.borrow().custom_snapshot(true);
                     assert_eq!(shown.selected_id, Some(109));
                     assert!(shown.visible);
                     assert!(
                         !owner
                             .candidate_ui
-                            .model
+                            .navigation
                             .borrow()
                             .custom_snapshot(false)
                             .visible
@@ -325,9 +331,9 @@ macro_rules! yivacy_tests {
             }
         }
 
-        fn model() -> CandidateModel {
-            let mut model = CandidateModel::default();
-            model.update(CandidateSnapshot {
+        fn navigation() -> CandidateNavigationState {
+            let mut navigation = CandidateNavigationState::default();
+            navigation.update(CandidateSnapshot {
                 revision: 0,
                 selected_id: None,
                 visible: true,
@@ -341,7 +347,7 @@ macro_rules! yivacy_tests {
                     })
                     .collect(),
             });
-            model
+            navigation
         }
 
         #[test]
@@ -358,89 +364,125 @@ macro_rules! yivacy_tests {
                 steps: Vec<Step>,
             }
             let fixture: Fixture = serde_json::from_str(include_str!("../../../../tests/fixtures/candidate-navigation.json")).unwrap();
-            let owner = state();
-            {
-                let mut model = owner.candidate_ui.model.borrow_mut();
-                model.update(fixture.snapshot);
-                model.set_pages(&fixture.initial.page_starts).unwrap();
-                assert_eq!(model.viewport(), fixture.initial);
-            }
+            let mut navigation = CandidateNavigationState::default();
+            navigation.update(fixture.snapshot);
+            navigation.set_pages(&fixture.initial.page_starts).unwrap();
+            assert_eq!(navigation.page_viewport(), fixture.initial);
             for step in fixture.steps {
-                assert_eq!(owner.project_candidate_navigation(step.intent.nav, step.intent.navigation_id), step.expected);
+                let (navigation_id, _) = navigation
+                    .project_custom_navigation(step.intent.nav)
+                    .unwrap();
+                assert_eq!(navigation_id, step.intent.navigation_id);
+                assert_eq!(navigation.current_viewport(), Some(&step.expected));
             }
         }
 
         #[test]
         fn custom_viewport_requires_complete_pages_before_marking_the_ui_shown() {
             let owner = state();
-            *owner.candidate_ui.model.borrow_mut() = model();
-            let mut viewport = owner.candidate_ui.model.borrow().viewport();
+            *owner.candidate_ui.navigation.borrow_mut() = navigation();
+            let mut viewport = owner.candidate_ui.navigation.borrow().page_viewport();
             viewport.page_starts.clear();
-            assert!(!owner.accept_custom_viewport(&viewport));
+            assert!(!owner.accept_custom_candidate_viewport(viewport.clone()));
             assert!(!owner.candidate_ui.shown.get());
-            assert_eq!(owner.candidate_ui.model.borrow().pages, [0, 7, 14]);
+            assert_eq!(owner.candidate_ui.navigation.borrow().page_starts(), [0, 7, 14]);
             viewport.page_starts = vec![0, 7, 14];
             viewport.visible_ids.reverse();
-            assert!(!owner.accept_custom_viewport(&viewport));
+            assert!(!owner.accept_custom_candidate_viewport(viewport.clone()));
             assert!(!owner.candidate_ui.shown.get());
+            viewport.navigation_id = 1;
+            assert!(!owner.accept_custom_candidate_viewport(viewport.clone()));
+            viewport.navigation_id = 0;
             viewport.page_index = 2;
             viewport.visible_ids = vec![114, 115];
             viewport.selected_id = Some(115);
-            assert!(owner.accept_custom_viewport(&viewport));
+            assert!(owner.accept_custom_candidate_viewport(viewport));
             assert!(owner.candidate_ui.shown.get());
-            let model = owner.candidate_ui.model.borrow();
-            assert_eq!((model.page, model.selection), (2, Some(15)));
+            let navigation = owner.candidate_ui.navigation.borrow();
+            assert_eq!((navigation.page(), navigation.selection()), (2, Some(15)));
+        }
+
+        #[test]
+        fn key_context_uses_only_a_current_selectable_composition_viewport() {
+            let mut navigation = navigation();
+            navigation.project_custom_navigation(CandidateNav::Move { delta: 0 }).unwrap();
+            let mut view = crate::bridge::ended_view();
+            view.composing = true;
+            view.end_composition = false;
+            view.candidates_selectable = false;
+            assert_eq!(navigation.current_key_context(Some(&view)), None);
+
+            view.candidates_selectable = true;
+            assert!(navigation.current_key_context(Some(&view)).is_some());
+            navigation.invalidate_viewport();
+            assert_eq!(navigation.current_key_context(Some(&view)), None);
+            let (id, _) = navigation
+                .project_custom_navigation(CandidateNav::Move { delta: 0 })
+                .unwrap();
+            assert_eq!(navigation.current_viewport().unwrap().navigation_id, id);
+            assert_eq!(
+                navigation
+                    .current_key_context(Some(&view))
+                    .unwrap()
+                    .selected_id,
+                Some(100)
+            );
+            assert_eq!(navigation.current_key_context(None), None);
         }
 
         #[test]
         fn snapshot_selection_restores_its_page() {
-            let mut model = model();
-            let mut snapshot = model.snapshot.clone();
+            let mut navigation = navigation();
+            navigation.project_custom_navigation(CandidateNav::Move { delta: 0 }).unwrap();
+            assert!(navigation.current_viewport().is_some());
+            let mut snapshot = navigation
+                .custom_snapshot(true);
             snapshot.selected_id = Some(115);
-            model.update(snapshot);
-            assert_eq!((model.page, model.selection), (2, Some(15)));
+            navigation.update(snapshot);
+            assert_eq!((navigation.page(), navigation.selection()), (2, Some(15)));
+            assert_eq!(navigation.current_viewport(), None);
         }
 
         #[test]
         fn custom_snapshot_highlights_the_first_candidate_without_changing_host_selection() {
-            let model = model();
-            assert_eq!(model.selection, None);
-            assert_eq!(model.custom_snapshot(true).selected_id, Some(100));
-            assert_eq!(model.viewport().selected_id, None);
+            let navigation = navigation();
+            assert_eq!(navigation.selection(), None);
+            assert_eq!(navigation.custom_snapshot(true).selected_id, Some(100));
+            assert_eq!(navigation.page_viewport().selected_id, None);
             assert_eq!(
-                CandidateModel::default().custom_snapshot(true).selected_id,
+                CandidateNavigationState::default()
+                    .custom_snapshot(true)
+                    .selected_id,
                 None
             );
         }
 
         #[test]
         fn metadata_updates_preserve_candidate_rows_layout_and_selection() {
-            let mut model = model();
-            model.set_pages(&[0, 3, 8]).unwrap();
-            model.select(9).unwrap();
-            let candidates = model.snapshot.candidates.clone();
-            let pages = model.pages.clone();
-            assert!(model.measured);
+            let mut navigation = navigation();
+            navigation.set_pages(&[0, 3, 8]).unwrap();
+            navigation.select(9).unwrap();
+            let pages = navigation.page_starts().to_vec();
 
-            assert!(model.update_state(yivacy_ipc::CandidateStateUpdate {
+            assert!(navigation.update_state(yivacy_ipc::CandidateStateUpdate {
                 visible: false,
                 selectable: false,
                 anchor: ScreenRect { left: 1, top: 2, right: 3, bottom: 4 },
             }));
 
-            assert_eq!(model.snapshot.candidates, candidates);
-            assert_eq!(model.pages, pages);
-            assert_eq!((model.page, model.selection), (2, Some(9)));
-            assert!(model.measured);
+            assert_eq!(navigation.count(), 16);
+            assert!(!navigation.visible());
+            assert_eq!(navigation.page_starts(), pages);
+            assert_eq!((navigation.page(), navigation.selection()), (2, Some(9)));
         }
 
         #[test]
         fn host_pagination_uses_absolute_indices_and_stable_candidate_ids() {
-            let mut model = model();
-            assert_eq!(model.pages, [0, 7, 14]);
-            model.set_pages(&[0, 3, 8]).unwrap();
-            model.select(9).unwrap();
-            let viewport = model.viewport();
+            let mut navigation = navigation();
+            assert_eq!(navigation.page_starts(), [0, 7, 14]);
+            navigation.set_pages(&[0, 3, 8]).unwrap();
+            navigation.select(9).unwrap();
+            let viewport = navigation.page_viewport();
             assert_eq!(viewport.page_index, 2);
             assert_eq!(viewport.selected_id, Some(109));
             assert_eq!(viewport.visible_ids, (108..116).collect::<Vec<_>>());
@@ -449,78 +491,107 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn host_navigation_crosses_pages_and_clamps_at_list_boundaries() {
-            let mut model = model();
-            model.select(6).unwrap();
-            model.navigate(CandidateNav::Move { delta: 1 });
-            assert_eq!((model.page, model.selection), (1, Some(7)));
-            model.navigate(CandidateNav::Page { delta: 1 });
-            assert_eq!((model.page, model.selection), (2, None));
-            model.navigate(CandidateNav::Move { delta: -1 });
-            assert_eq!((model.page, model.selection), (1, Some(13)));
-            model.select(15).unwrap();
-            model.navigate(CandidateNav::Move { delta: 1 });
-            assert_eq!(model.selection, Some(15));
+            let mut navigation = navigation();
+            navigation.select(6).unwrap();
+            navigation.navigate_host(CandidateNav::Move { delta: 1 });
+            assert_eq!((navigation.page(), navigation.selection()), (1, Some(7)));
+            navigation.navigate_host(CandidateNav::Page { delta: 1 });
+            assert_eq!((navigation.page(), navigation.selection()), (2, None));
+            navigation.navigate_host(CandidateNav::Move { delta: -1 });
+            assert_eq!((navigation.page(), navigation.selection()), (1, Some(13)));
+            navigation.select(15).unwrap();
+            navigation.navigate_host(CandidateNav::Move { delta: 1 });
+            assert_eq!(navigation.selection(), Some(15));
         }
 
         #[test]
         fn custom_navigation_uses_default_pages_without_a_ui_connection() {
             let owner = state();
-            *owner.candidate_ui.model.borrow_mut() = model();
+            *owner.candidate_ui.navigation.borrow_mut() = navigation();
             owner.candidate_ui.custom_ui.set(true);
             assert!(owner.transport.borrow().is_none());
-            let viewport = owner.project_candidate_navigation(CandidateNav::Page { delta: 1 }, 1);
-            assert_eq!(viewport.visible_ids, (107..114).collect::<Vec<_>>());
-            assert_eq!(viewport.selected_id, Some(107));
-            let viewport = owner.project_candidate_navigation(CandidateNav::Move { delta: 1 }, 2);
-            assert_eq!(viewport.selected_id, Some(108));
-            owner.candidate_ui.model.borrow_mut().set_pages(&[0, 3, 8]).unwrap();
-            assert_eq!(owner.candidate_ui.model.borrow().viewport().selected_id, Some(108));
-            assert_eq!(owner.candidate_ui.model.borrow().page, 2);
+            let mut navigation = owner.candidate_ui.navigation.borrow_mut();
+            navigation
+                .project_custom_navigation(CandidateNav::Page { delta: 1 })
+                .unwrap();
+            assert_eq!(navigation.current_viewport().unwrap().visible_ids, (107..114).collect::<Vec<_>>());
+            assert_eq!(navigation.current_viewport().unwrap().selected_id, Some(107));
+            navigation
+                .project_custom_navigation(CandidateNav::Move { delta: 1 })
+                .unwrap();
+            assert_eq!(navigation.current_viewport().unwrap().selected_id, Some(108));
+            navigation.set_pages(&[0, 3, 8]).unwrap();
+            assert_eq!(navigation.page_viewport().selected_id, Some(108));
+            assert_eq!(navigation.page(), 2);
         }
 
         #[test]
         fn appended_custom_candidates_preserve_navigation_until_layout_is_measured() {
             let owner = state();
-            *owner.candidate_ui.model.borrow_mut() = model();
+            *owner.candidate_ui.navigation.borrow_mut() = navigation();
             owner.candidate_ui.custom_ui.set(true);
-            owner.candidate_ui.model.borrow_mut().select(9).unwrap();
-            let mut navigation = CandidateNavigation::default();
-            navigation.navigation_id = 7;
+            {
+                let mut navigation = owner.candidate_ui.navigation.borrow_mut();
+                navigation.select(9).unwrap();
+                navigation.set_pages(&[0, 3, 8]).unwrap();
+                for _ in 0..7 {
+                    navigation
+                        .project_custom_navigation(CandidateNav::Move { delta: 0 })
+                        .unwrap();
+                }
+            }
             owner.append_candidate_ui(vec![CandidateItem { id: 116, text: "tail".into(), annotation: None }]);
-            let viewport = owner.candidate_ui.viewport_for_navigation(&mut navigation);
-            assert_eq!(viewport.navigation_id, 7);
-            assert_eq!(viewport.selected_id, Some(109));
-            assert_eq!(navigation.navigation_id, 7);
-            let measured = CandidateViewport { navigation_id: 7, page_starts: vec![0, 3, 8], page_index: 2, visible_ids: (108..117).collect(), selected_id: Some(109) };
-            assert!(owner.accept_custom_viewport(&measured));
-            assert_eq!(owner.candidate_ui.viewport_for_navigation(&mut navigation).page_starts, [0, 3, 8]);
+            {
+                let mut navigation = owner.candidate_ui.navigation.borrow_mut();
+                assert_eq!(navigation.current_viewport(), None);
+                navigation.project_viewport(true);
+                let projected = navigation.current_viewport().unwrap();
+                assert_eq!(projected.navigation_id, 7);
+                assert_eq!(projected.selected_id, Some(109));
+                let measured = CandidateViewport { navigation_id: 7, page_starts: vec![0, 3, 8], page_index: 2, visible_ids: (108..117).collect(), selected_id: Some(109) };
+                assert!(navigation.accept_custom_viewport(measured));
+                assert_eq!(navigation.current_viewport().unwrap().page_starts, [0, 3, 8]);
+            }
         }
 
         #[test]
         fn custom_navigation_projects_the_measured_page_before_the_ui_ack() {
             let owner = state();
-            *owner.candidate_ui.model.borrow_mut() = model();
-            owner.candidate_ui.model.borrow_mut().set_pages(&[0, 2, 5, 12]).unwrap();
-            owner.candidate_ui.model.borrow_mut().select(1).unwrap();
-            let viewport = owner.project_candidate_navigation(CandidateNav::Move { delta: 1 }, 1);
+            *owner.candidate_ui.navigation.borrow_mut() = navigation();
+            owner.candidate_ui.navigation.borrow_mut().set_pages(&[0, 2, 5, 12]).unwrap();
+            owner.candidate_ui.navigation.borrow_mut().select(1).unwrap();
+            owner
+                .project_custom_candidate_navigation(CandidateNav::Move { delta: 1 })
+                .unwrap();
+            let navigation = owner.candidate_ui.navigation.borrow();
+            let viewport = navigation.current_viewport().unwrap();
             assert_eq!(viewport.page_index, 1);
-            assert_eq!(viewport.selected_id, Some(owner.candidate_ui.model.borrow().snapshot.candidates[2].id));
-            let viewport = owner.project_candidate_navigation(CandidateNav::Page { delta: 1 }, 2);
+            assert_eq!(viewport.selected_id, Some(102));
+            drop(navigation);
+            owner
+                .project_custom_candidate_navigation(CandidateNav::Page { delta: 1 })
+                .unwrap();
+            let navigation = owner.candidate_ui.navigation.borrow();
+            let viewport = navigation.current_viewport().unwrap();
             assert_eq!(viewport.page_index, 2);
-            assert_eq!(viewport.selected_id, Some(owner.candidate_ui.model.borrow().snapshot.candidates[5].id));
-            let viewport = owner.project_candidate_navigation(CandidateNav::Move { delta: 1 }, 3);
-            assert_eq!(viewport.selected_id, Some(owner.candidate_ui.model.borrow().snapshot.candidates[6].id));
+            assert_eq!(viewport.selected_id, Some(105));
+            drop(navigation);
+            owner
+                .project_custom_candidate_navigation(CandidateNav::Move { delta: 1 })
+                .unwrap();
+            let navigation = owner.candidate_ui.navigation.borrow();
+            assert_eq!(navigation.current_viewport().unwrap().selected_id, Some(106));
         }
 
         #[test]
         fn host_rejects_invalid_pages_and_selection_without_changing_state() {
-            let mut model = model();
+            let mut navigation = navigation();
             for pages in [&[][..], &[1][..], &[0, 0][..], &[0, 8, 4][..], &[0, 16][..]] {
-                assert!(model.set_pages(pages).is_err());
-                assert_eq!(model.pages, [0, 7, 14]);
+                assert!(navigation.set_pages(pages).is_err());
+                assert_eq!(navigation.page_starts(), [0, 7, 14]);
             }
-            assert!(model.select(16).is_err());
-            assert_eq!(model.selection, None);
+            assert!(navigation.select(16).is_err());
+            assert_eq!(navigation.selection(), None);
         }
     };
     (input_context) => {
@@ -760,35 +831,6 @@ macro_rules! yivacy_tests {
         }
     };
     (key_routing) => {
-        use super::*;
-
-        #[test]
-        fn stale_candidates_do_not_forward_old_ids_or_block_confirmation_on_ui_navigation() {
-            let mut view = crate::bridge::ended_view();
-            view.composing = true;
-            view.end_composition = false;
-            view.preedit_utf16 = vec![110, 105];
-            view.cursor_utf16 = 2;
-            view.candidates_selectable = false;
-            let viewport = yivacy_ipc::CandidateViewport {
-                page_starts: vec![0],
-                navigation_id: 2,
-                page_index: 0,
-                visible_ids: vec![99],
-                selected_id: Some(99),
-            };
-            let mut navigation = crate::bridge::CandidateNavigation::default();
-            navigation.navigation_id = 2;
-            assert_eq!(key_candidate_context(Some(&view), Some(&viewport), &navigation), None);
-            navigation.navigation_id = 3;
-            assert_eq!(key_candidate_context(Some(&view), Some(&viewport), &navigation), None);
-
-            view.candidates_selectable = true;
-            assert_eq!(key_candidate_context(Some(&view), Some(&viewport), &navigation), None);
-            navigation.navigation_id = 2;
-            assert_eq!(key_candidate_context(Some(&view), Some(&viewport), &navigation).unwrap().selected_id, Some(99));
-            assert_eq!(key_candidate_context(Some(&view), None, &navigation), None);
-        }
     };
     (windows_tsf) => {
         use yivacy_ipc::engine::key_codes::{VK_BACK, VK_OEM_COMMA};
@@ -830,8 +872,6 @@ macro_rules! yivacy_tests {
                 document_manager: None,
                 attached: true,
                 view: Some(view),
-                viewport: None,
-                navigation: CandidateNavigation::default(),
                 composition,
                 anchor: Rc::new(RefCell::new(RECT::default())),
                 cursor_utf16: Rc::new(Cell::new(0)),
@@ -1347,8 +1387,17 @@ macro_rules! yivacy_tests {
             view.cursor_utf16 = 2;
             view.candidates_selectable = true;
             view.candidates = vec![row(100)];
-            let mut navigation = CandidateNavigation::default();
-            navigation.navigation_id = 7;
+            state.send_candidate_snapshot(crate::bridge::candidate_snapshot(
+                &view,
+                ScreenRect::default(),
+            ));
+            let mut navigation_id = 0;
+            for _ in 0..7 {
+                navigation_id = state
+                    .project_custom_candidate_navigation(CandidateNav::Move { delta: 0 })
+                    .unwrap()
+                    .0;
+            }
             state.active_context.borrow_mut().replace(ContextState {
                 key,
                 layout_source: context.cast().unwrap(),
@@ -1356,10 +1405,6 @@ macro_rules! yivacy_tests {
                 document_manager: None,
                 attached: true,
                 view: Some(view.clone()),
-                viewport: Some(CandidateViewport {
-                    navigation_id: 7, page_starts: vec![0], page_index: 0, visible_ids: vec![100], selected_id: Some(100),
-                }),
-                navigation,
                 composition: Rc::new(RefCell::new(CompositionSlot::default())),
                 anchor: Rc::new(RefCell::new(RECT::default())),
                 cursor_utf16: Rc::new(Cell::new(2)),
@@ -1372,14 +1417,20 @@ macro_rules! yivacy_tests {
             {
                 let active = state.active_context.borrow();
                 let active = active.as_ref().unwrap();
-                assert_eq!(active.navigation.navigation_id, 7);
-                assert!(active.viewport.is_none());
                 assert_eq!(active.view.as_ref().unwrap().candidates, vec![row(100), row(101)]);
                 assert_eq!(
                     active.view.as_ref().unwrap().teardown_policy,
                     yivacy_ipc::engine::TeardownPolicy::CancelComposition
                 );
+                assert_eq!(state.candidate_key_context(active.view.as_ref()), None);
             }
+            assert_eq!(
+                state
+                    .project_custom_candidate_navigation(CandidateNav::Move { delta: 0 })
+                    .unwrap()
+                    .0,
+                navigation_id + 1
+            );
             let mut retained = state
                 .active_context
                 .borrow()
@@ -1413,16 +1464,42 @@ macro_rules! yivacy_tests {
             replaced.candidate_update = yivacy_ipc::engine::CandidateUpdateKind::Replace;
             replaced.candidates = vec![row(102)];
             replaced.teardown_policy = yivacy_ipc::engine::TeardownPolicy::CancelComposition;
+            let snapshot = crate::bridge::candidate_snapshot(&replaced, ScreenRect::default());
             assert_eq!(state.store_view(key, replaced), None);
+            state.send_candidate_snapshot(snapshot);
+
+            // A delayed report can share the reset navigation ID but still name the old page.
+            let mut viewport = yivacy_ipc::CandidateViewport {
+                navigation_id: 0,
+                page_index: 0,
+                page_starts: vec![0],
+                visible_ids: vec![100],
+                selected_id: Some(100),
+            };
+            state.apply_viewport(viewport.clone());
             let active = state.active_context.borrow();
+            let current_view = active.as_ref().unwrap().view.as_ref();
             assert_eq!(
-                active.as_ref().unwrap().view.as_ref().unwrap().candidates,
+                current_view.unwrap().candidates,
                 vec![row(102)]
             );
             assert_eq!(
-                active.as_ref().unwrap().view.as_ref().unwrap().teardown_policy,
+                current_view.unwrap().teardown_policy,
                 yivacy_ipc::engine::TeardownPolicy::CancelComposition
             );
+            let context = state.candidate_key_context(current_view).unwrap();
+            assert_eq!(context.visible_ids, vec![102]);
+            assert_eq!(context.selected_id, None);
+            drop(active);
+
+            viewport.visible_ids = vec![102];
+            viewport.selected_id = Some(102);
+            state.apply_viewport(viewport);
+            let active = state.active_context.borrow();
+            let context = state
+                .candidate_key_context(active.as_ref().unwrap().view.as_ref())
+                .unwrap();
+            assert_eq!(context.selected_id, Some(102));
         }
 
         #[test]
@@ -1506,8 +1583,6 @@ macro_rules! yivacy_tests {
                     candidate_update: yivacy_ipc::engine::CandidateUpdateKind::Replace,
                     candidates: Vec::new(),
                 }),
-                viewport: None,
-                navigation: CandidateNavigation::default(),
                 composition: Rc::new(RefCell::new(CompositionSlot::default())),
                 anchor: Rc::new(RefCell::new(RECT::default())),
                 cursor_utf16: Rc::new(Cell::new(2)),

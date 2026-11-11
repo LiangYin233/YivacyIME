@@ -166,40 +166,41 @@ impl UserOverlay {
     }
 
     pub(super) fn context_snapshot(&self) -> UserContextSnapshot {
-        let unigram: BTreeMap<_, _> = self
-            .context_unigrams
-            .iter()
-            .map(|(word, count)| {
-                (
-                    word.clone(),
-                    decayed_effective_count_with_parameters(
-                        &self.parameters,
-                        count.effective_frequency,
-                        count.last_sequence,
-                        self.event_sequence,
-                    ),
-                )
-            })
-            .collect();
-        let mut bigram = BTreeMap::<String, BTreeMap<String, f64>>::new();
-        for ((previous, next), count) in &self.context_bigrams {
-            bigram.entry(previous.clone()).or_default().insert(
-                next.clone(),
-                decayed_effective_count_with_parameters(
-                    &self.parameters,
-                    count.effective_frequency,
-                    count.last_sequence,
-                    self.event_sequence,
-                ),
+        // Fold each source map's derived tables into one pass so every decayed
+        // count and preference is computed once instead of once per table.
+        let mut unigram = BTreeMap::<String, f64>::new();
+        let mut word_preference = BTreeMap::<String, i32>::new();
+        for (word, count) in &self.context_unigrams {
+            let decayed = decayed_effective_count_with_parameters(
+                &self.parameters,
+                count.effective_frequency,
+                count.last_sequence,
+                self.event_sequence,
             );
-        }
-        let mut outgoing = BTreeMap::<String, OutgoingContext>::new();
-        for (previous, next_counts) in &bigram {
-            outgoing.entry(previous.clone()).or_default().count +=
-                next_counts.values().sum::<f64>();
+            unigram.insert(word.clone(), decayed);
+            word_preference.insert(
+                word.clone(),
+                preference_q16_with_parameters(&self.parameters, decayed),
+            );
         }
         let total_unigrams = unigram.values().sum();
         let vocabulary = unigram.len().max(1) as f64;
+
+        let mut bigram = BTreeMap::<String, BTreeMap<String, f64>>::new();
+        let mut outgoing = BTreeMap::<String, OutgoingContext>::new();
+        for ((previous, next), count) in &self.context_bigrams {
+            let decayed = decayed_effective_count_with_parameters(
+                &self.parameters,
+                count.effective_frequency,
+                count.last_sequence,
+                self.event_sequence,
+            );
+            bigram
+                .entry(previous.clone())
+                .or_default()
+                .insert(next.clone(), decayed);
+            outgoing.entry(previous.clone()).or_default().count += decayed;
+        }
         for outgoing_context in outgoing.values_mut() {
             outgoing_context.missing_transition_and_unigram_score_q16 =
                 context_score_q16_from_counts(
@@ -211,65 +212,41 @@ impl UserOverlay {
                     total_unigrams,
                 );
         }
-        let word_preference = self
-            .context_unigrams
-            .iter()
-            .map(|(word, count)| {
-                (
-                    word.clone(),
-                    preference_q16_with_parameters(
-                        &self.parameters,
-                        decayed_effective_count_with_parameters(
-                            &self.parameters,
-                            count.effective_frequency,
-                            count.last_sequence,
-                            self.event_sequence,
-                        ),
-                    ),
-                )
-            })
-            .collect();
+
         let mut phrase_preference = BTreeMap::<String, BTreeMap<String, i32>>::new();
-        for ((code, text), entry) in &self.counts {
-            phrase_preference.entry(code.clone()).or_default().insert(
-                text.clone(),
-                preference_q16_with_parameters(
-                    &self.parameters,
-                    decayed_effective_count_with_parameters(
-                        &self.parameters,
-                        entry.effective_frequency,
-                        entry.last_sequence,
-                        self.event_sequence,
-                    ),
-                ),
-            );
-        }
-        for (code, text) in self.permanent_entries.keys() {
-            let preference = phrase_preference
-                .entry(code.clone())
-                .or_default()
-                .entry(text.clone())
-                .or_default();
-            *preference = (*preference).max(self.parameters.permanent_preference_q16);
-        }
         let mut learned = BTreeMap::<(String, String), LearnedWord>::new();
         for ((code, text), entry) in &self.counts {
+            let preference = preference_q16_with_parameters(
+                &self.parameters,
+                decayed_effective_count_with_parameters(
+                    &self.parameters,
+                    entry.effective_frequency,
+                    entry.last_sequence,
+                    self.event_sequence,
+                ),
+            );
+            phrase_preference
+                .entry(code.clone())
+                .or_default()
+                .insert(text.clone(), preference);
             learned.insert(
                 (code.clone(), text.clone()),
                 LearnedWord {
                     code: code.clone(),
                     text: text.clone(),
                     reading: entry.reading.clone(),
-                    preference_q16: phrase_preference
-                        .get(code)
-                        .and_then(|preferences| preferences.get(text))
-                        .copied()
-                        .unwrap_or_default(),
+                    preference_q16: preference,
                     permanent: false,
                 },
             );
         }
         for ((code, text), entry) in &self.permanent_entries {
+            let preference = phrase_preference
+                .entry(code.clone())
+                .or_default()
+                .entry(text.clone())
+                .or_default();
+            *preference = (*preference).max(self.parameters.permanent_preference_q16);
             let phrase = learned
                 .entry((code.clone(), text.clone()))
                 .or_insert_with(|| LearnedWord {
@@ -282,11 +259,7 @@ impl UserOverlay {
             if phrase.reading.is_empty() {
                 phrase.reading = entry.reading.clone();
             }
-            phrase.preference_q16 = phrase_preference
-                .get(code)
-                .and_then(|preferences| preferences.get(text))
-                .copied()
-                .unwrap_or(4_096);
+            phrase.preference_q16 = *preference;
             phrase.permanent = true;
         }
         let learned_word_index = LearnedWordIndex::new(learned.into_values().collect());

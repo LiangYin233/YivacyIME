@@ -460,30 +460,10 @@ impl BeamModelSettings {
 }
 
 impl BeamScoringContext<'_> {
-    fn extension_score_parts_q16(
+    pub(super) fn prepared_octagram_context(
         &self,
         path: &PartialPath,
-        entry: DictionaryEntryView<'_>,
-        ends_input: bool,
-        settings: &BeamModelSettings,
-        edge_penalty_q16: i32,
-    ) -> EntryScoreParts {
-        let prepared_context = self.prepared_octagram_context(path);
-        let prepared_entry = PreparedEntryMetadata::new(entry, settings, self.octagram);
-        self.extension_score_parts_q16_cached(
-            path,
-            entry,
-            ends_input,
-            settings,
-            edge_penalty_q16,
-            None,
-            prepared_context.as_ref(),
-            &prepared_entry,
-            None,
-        )
-    }
-
-    fn prepared_octagram_context(&self, path: &PartialPath) -> Option<PreparedOctagramContext> {
+    ) -> Option<PreparedOctagramContext> {
         self.octagram
             .filter(|_| path.edge_count > 0 || !self.initial_context.is_empty())
             .map(|model| model.prepare_context_parts(&path.previous_word, &path.last_word))
@@ -670,32 +650,36 @@ impl EntryScoreParts {
     }
 }
 
-/// Scores one dictionary row with the same context path used by beam edges.
-/// This is used by exact and leading-word rows before their category cap.
-pub fn score_dictionary_entry_with_context(
-    dictionary: &MemoryDictionary,
+/// Scores one prepared dictionary row with the same context path used by beam
+/// edges. This is used by exact and leading-word rows before their category cap.
+pub(crate) fn score_dictionary_entry_with_context(
     entry: DictionaryEntryView<'_>,
     ends_input: bool,
-    search: BeamSearchSettings,
-    octagram: Option<&OctagramModel>,
-    initial_context: &[LearningToken],
-    user_context: Option<&dyn ContextScoreSnapshot>,
+    scoring: &BeamScoringContext<'_>,
+    path: &PartialPath,
+    settings: &BeamModelSettings,
+    prepared_context: Option<&PreparedOctagramContext>,
+    metadata: &PreparedEntryMetadata,
 ) -> (i32, Vec<CandidateAttribute>) {
-    let scoring = BeamScoringContext {
-        octagram,
-        initial_context,
-        user_context,
-    };
-    let path = PartialPath::root(initial_context);
-    let settings = BeamModelSettings::for_dictionary(search, dictionary);
-    let parts = scoring.extension_score_parts_q16(&path, entry, ends_input, &settings, 0);
-    let (score, octagram_score, _user_score) = parts.scores(&path);
-    let base_score = parts.base;
+    let parts = scoring.extension_score_parts_q16_cached(
+        path,
+        entry,
+        ends_input,
+        settings,
+        0,
+        None,
+        prepared_context,
+        metadata,
+        None,
+    );
+    let (score, octagram_score, _user_score) = parts.scores(path);
     (
-        score.saturating_sub(base_score),
+        score.saturating_sub(parts.base),
         candidate_attributes(
             octagram_score,
-            user_context.is_some_and(|model| model.is_permanent_phrase(entry.code(), entry.text())),
+            scoring
+                .user_context
+                .is_some_and(|model| model.is_permanent_phrase(entry.code(), entry.text())),
             false,
         ),
     )

@@ -23,8 +23,13 @@ use crate::debug;
 pub const CONNECT_RETRY: Duration = Duration::from_millis(250);
 /// Default bounded wait for one engine request.
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
-/// Synchronous budget for engine key decisions on the host input callback.
-pub const KEY_ROUTE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Synchronous budget for one key decision on the host input callback.
+///
+/// A key decision can legitimately wait for a candidate refresh (space,
+/// punctuation, or navigation while composing), so this must cover a whole
+/// candidate query rather than one pipe round trip. It still stays far below
+/// the request budget: a late decision degrades to host passthrough.
+pub const KEY_ROUTE_TIMEOUT: Duration = Duration::from_secs(1);
 /// Budget for the greeting of a fresh connection.
 ///
 /// This runs on the monitor thread, never in the key path, so it can be more

@@ -229,7 +229,11 @@ macro_rules! yivacy_tests {
         #[test]
         fn default_engine_request_timeout_is_five_seconds() {
             assert_eq!(DEFAULT_REQUEST_TIMEOUT, Duration::from_secs(5));
-            assert_eq!(KEY_ROUTE_TIMEOUT, Duration::from_secs(5));
+            assert_eq!(KEY_ROUTE_TIMEOUT, Duration::from_secs(1));
+            assert!(
+                KEY_ROUTE_TIMEOUT * 2 < DEFAULT_REQUEST_TIMEOUT,
+                "a key callback must not share the request budget"
+            );
         }
 
         #[test]

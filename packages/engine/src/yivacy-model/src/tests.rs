@@ -371,6 +371,26 @@ macro_rules! yivacy_tests {
             assert_eq!(small_limit[1].text, "普通0");
             assert_eq!(small_limit[2].text, "纠正1");
         }
+
+        #[test]
+        fn decoded_path_lookup_matches_exact_length_and_text() {
+            let mut paths = BTreeMap::new();
+            paths.insert(
+                (2_u16, "ab".to_owned()),
+                vec![LearningToken {
+                    code: "a".to_owned(),
+                    text: "甲".to_owned(),
+                    reading: Vec::new(),
+                }],
+            );
+            paths.insert((2_u16, "abc".to_owned()), Vec::new());
+            paths.insert((3_u16, "ab".to_owned()), Vec::new());
+            assert_eq!(decoded_path(&paths, 2, "ab").map(|path| path.len()), Some(1));
+            assert_eq!(decoded_path(&paths, 2, "abc").map(|path| path.len()), Some(0));
+            assert_eq!(decoded_path(&paths, 3, "ab").map(|path| path.len()), Some(0));
+            assert!(decoded_path(&paths, 2, "a").is_none());
+            assert!(decoded_path(&paths, 1, "ab").is_none());
+        }
     };
     (model) => {
         use yivacy_types::CandidateAttribute;
@@ -3428,12 +3448,25 @@ macro_rules! yivacy_tests {
                 }),
             );
 
+            let mut other_path = crate::beam_path::PartialPath::root(&[]);
+            other_path.shared = SharedPathNode::extend(
+                &SharedPathNode::root(),
+                Arc::from("末"),
+                Some(crate::beam_path::SharedLearningToken {
+                    code: Arc::from("a"),
+                    reading: Arc::from([]),
+                }),
+            );
+
             let short_key = beam_rank_cache_key(&scoring, &short_path, &empty_edge, true, None)
                 .expect("windowed scorer makes rank cache eligible");
             let long_key = beam_rank_cache_key(&scoring, &long_path, &empty_edge, true, None)
                 .expect("windowed scorer makes rank cache eligible");
-            assert_eq!(short_key.user_history, vec!["尾"]);
-            assert_eq!(long_key.user_history, vec!["尾"]);
+            let other_key = beam_rank_cache_key(&scoring, &other_path, &empty_edge, true, None)
+                .expect("windowed scorer makes rank cache eligible");
+            assert_eq!(short_key.user_history_hash, long_key.user_history_hash);
+            assert_eq!(other_key.user_history_window, short_key.user_history_window);
+            assert_ne!(other_key.user_history_hash, short_key.user_history_hash);
             assert_eq!(short_key.user_history_window, Some(2));
             assert_eq!(long_key.user_history_window, Some(1));
             assert!(short_key != long_key);

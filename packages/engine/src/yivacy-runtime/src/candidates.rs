@@ -13,7 +13,7 @@ use std::sync::Arc;
 use yivacy_model::ranking::{
     apply_dictionary_context_rank, apply_incomplete_code_penalty,
     apply_multi_syllable_length_discount, apply_prefix_penalties,
-    candidate_has_learning_preference, candidate_path_key, cap_supplemental_score,
+    candidate_has_learning_preference, candidate_path_key, cap_supplemental_score, decoded_path,
     merge_decoded_beam_results, rank_final_candidates, CandidateRankingContext,
     DictionaryContextRanks,
 };
@@ -333,7 +333,7 @@ impl Engine {
             self.boundary_penalty_units,
             self.dictionary.parameters().decoder.paths_per_context,
         );
-        let mut dictionary_context_ranks = DictionaryContextRanks::new();
+        let mut dictionary_context_ranks = DictionaryContextRanks::default();
         let mut rank_dictionary_candidate = |candidate: &mut Candidate| {
             apply_dictionary_context_rank(
                 candidate,
@@ -454,9 +454,7 @@ impl Engine {
                 .filter_map(|candidate| {
                     full_spelling_score(
                         candidate,
-                        decoded_paths
-                            .get(&candidate_path_key(candidate))
-                            .map(Vec::as_slice),
+                        decoded_path(&decoded_paths, candidate.consumed_code_len, &candidate.text),
                     )
                 })
                 .max()
@@ -477,9 +475,7 @@ impl Engine {
         for candidate in &mut supplemental_candidates {
             cap_supplemental(
                 candidate,
-                decoded_paths
-                    .get(&candidate_path_key(candidate))
-                    .map(Vec::as_slice),
+                decoded_path(&decoded_paths, candidate.consumed_code_len, &candidate.text),
                 None,
             );
         }
@@ -560,18 +556,14 @@ impl Engine {
                     .contains(&CandidateAttribute::Abbreviation)
                     || candidate_has_learning_preference(
                         candidate,
-                        decoded_paths
-                            .get(&candidate_path_key(candidate))
-                            .map(Vec::as_slice),
+                        decoded_path(&decoded_paths, candidate.consumed_code_len, &candidate.text),
                         &ranking_context,
                     )
             });
             supplemental_candidates.retain(|candidate| {
                 candidate_has_learning_preference(
                     candidate,
-                    decoded_paths
-                        .get(&candidate_path_key(candidate))
-                        .map(Vec::as_slice),
+                    decoded_path(&decoded_paths, candidate.consumed_code_len, &candidate.text),
                     &ranking_context,
                 )
             });
@@ -697,10 +689,12 @@ impl Engine {
                     .contains(&CandidateAttribute::Correction)
                     && candidate.source == CandidateSource::Dictionary
                 {
-                    token_path = match decoded_paths
-                        .get(&(candidate.consumed_code_len, canonical_text.clone()))
-                    {
-                        Some(path) => path.clone(),
+                    token_path = match decoded_path(
+                        decoded_paths,
+                        candidate.consumed_code_len,
+                        &canonical_text,
+                    ) {
+                        Some(path) => path.to_vec(),
                         None => {
                             let Some(path) = reading_cache.path(&candidate, cancellation) else {
                                 return Ok(None);

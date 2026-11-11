@@ -384,7 +384,14 @@ fn apply_display_attribute(
 }
 
 /// Registers the composition attribute through TSF's COM-independent manager.
+///
+/// The GUID is a compile-time constant and the atom is stable for the process,
+/// so the registration runs once instead of on every preedit update.
 fn register_composition_attribute() -> windows::core::Result<u32> {
+    static ATOM: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    if let Some(atom) = ATOM.get() {
+        return Ok(*atom);
+    }
     #[link(name = "msctf", kind = "raw-dylib")]
     unsafe extern "system" {
         #[link_name = "TF_CreateCategoryMgr"]
@@ -393,7 +400,9 @@ fn register_composition_attribute() -> windows::core::Result<u32> {
     let mut raw_category = std::ptr::null_mut();
     unsafe { create_category(&mut raw_category) }.ok()?;
     let category: ITfCategoryMgr = unsafe { Interface::from_raw(raw_category) };
-    unsafe { category.RegisterGUID(&GUID_YIVACY_COMPOSITION_ATTRIBUTE) }
+    let atom = unsafe { category.RegisterGUID(&GUID_YIVACY_COMPOSITION_ATTRIBUTE) }?;
+    let _ = ATOM.set(atom);
+    Ok(atom)
 }
 
 pub(super) fn should_skip_edit_without_composition(

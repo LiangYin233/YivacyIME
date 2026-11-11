@@ -36,7 +36,7 @@ members = [
 exclude = ["../shared/host", "../shared/ipc", "../shared/winpipe"]
 
 [workspace.package]
-version = "0.10.14"
+version = "0.10.15"
 edition = "2021"
 rust-version = "1.96"
 license = "MIT"

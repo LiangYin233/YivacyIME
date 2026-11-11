@@ -1,16 +1,52 @@
 //! Shared scoring policies for dictionary recall, decoded paths and final ranking.
 
 use crate::analysis::is_cancelled;
+use crate::beam_path::PartialPath;
+use crate::beam_scoring::{
+    score_dictionary_entry_with_context, BeamModelSettings, BeamScoringContext,
+    PreparedEntryMetadata,
+};
 use crate::candidate_order;
 use std::cmp::Ordering;
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::AtomicBool;
-use yivacy_dict::MemoryDictionary;
+use yivacy_dict::{EntryIdentity, MemoryDictionary};
 use yivacy_types::{Candidate, CandidateAttribute, LearningToken};
 
-pub type DictionaryContextRanks =
-    BTreeMap<(bool, String), BTreeMap<String, (i32, Vec<CandidateAttribute>)>>;
+type BucketRanks = HashMap<String, (i32, Vec<CandidateAttribute>)>;
+type BucketRanksByCode = HashMap<String, BucketRanks>;
+/// One prepared metadata instance per dictionary row.
+///
+/// Deliberately independent of `PreparedEntryCache`: this cache lives for one
+/// candidate refresh and fills before beam decoding starts, while the beam
+/// cache also interns text ids. `text_id` stays 0 here, which this path never
+/// reads.
+type PreparedRows = HashMap<EntryIdentity, PreparedEntryMetadata>;
+
+/// Dictionary context scores for one refresh, keyed by homophone bucket.
+#[derive(Default)]
+pub struct DictionaryContextRanks {
+    /// Indexed by `ends_input`.
+    buckets: [BucketRanksByCode; 2],
+    prepared: PreparedRows,
+}
+
+impl DictionaryContextRanks {
+    fn bucket(
+        &mut self,
+        ends_input: bool,
+        code: &str,
+        build: impl FnOnce(&mut PreparedRows) -> BucketRanks,
+    ) -> &BucketRanks {
+        let slot = &mut self.buckets[usize::from(ends_input)];
+        if !slot.contains_key(code) {
+            let ranks = build(&mut self.prepared);
+            slot.insert(code.to_owned(), ranks);
+        }
+        &slot[code]
+    }
+}
 
 pub struct CandidateRankingContext<'a> {
     pub dictionary: &'a MemoryDictionary,
@@ -37,22 +73,33 @@ pub fn apply_dictionary_context_rank(
     }
     let ends_input = usize::from(candidate.consumed_code_len) >= input_code_len;
     // The same homophone bucket is visited by exact and prefix recall. Score
-    // it once instead of rescanning every row for every visible text.
-    let cache_key = (ends_input, candidate.code.clone());
-    let ranks = cache.entry(cache_key).or_insert_with(|| {
-        let mut ranks = BTreeMap::<String, (i32, Vec<CandidateAttribute>)>::new();
+    // it once instead of rescanning every row for every visible text, and keep
+    // the prepared metadata so the other bucket reuses it.
+    let ranks = cache.bucket(ends_input, candidate.code.as_str(), |prepared| {
+        let scoring = BeamScoringContext {
+            octagram,
+            initial_context,
+            user_context,
+        };
+        let path = PartialPath::root(initial_context);
+        let settings = BeamModelSettings::for_dictionary(search, dictionary);
+        let prepared_context = scoring.prepared_octagram_context(&path);
+        let mut ranks = BucketRanks::new();
         for entry in dictionary.lookup(&candidate.code, usize::MAX) {
             if is_cancelled(cancellation) {
                 break;
             }
-            let score = crate::score_dictionary_entry_with_context(
-                dictionary,
+            let metadata = prepared
+                .entry(entry.identity())
+                .or_insert_with(|| PreparedEntryMetadata::new(entry, &settings, octagram));
+            let score = score_dictionary_entry_with_context(
                 entry,
                 ends_input,
-                search,
-                octagram,
-                initial_context,
-                user_context,
+                &scoring,
+                &path,
+                &settings,
+                prepared_context.as_ref(),
+                metadata,
             );
             ranks
                 .entry(entry.text().to_owned())
@@ -65,7 +112,7 @@ pub fn apply_dictionary_context_rank(
         }
         ranks
     });
-    if let Some((context_adjustment, attributes)) = ranks.get(&candidate.text) {
+    if let Some((context_adjustment, attributes)) = ranks.get(candidate.text.as_str()) {
         candidate.score_q16 = candidate.score_q16.saturating_add(*context_adjustment);
         for attribute in attributes {
             append_attribute(&mut candidate.attributes, *attribute);
@@ -318,6 +365,21 @@ fn merge_candidates(candidates: Vec<Candidate>, input_code: &str, limit: usize) 
 
 pub fn candidate_path_key(candidate: &Candidate) -> CandidatePathKey {
     (candidate.consumed_code_len, candidate.text.clone())
+}
+
+/// Borrowed lookup of a decoded path, so reading a key does not allocate.
+///
+/// Keys are ordered by consumed length first, so this only scans the entries
+/// that share the requested length.
+pub fn decoded_path<'a>(
+    paths: &'a BTreeMap<CandidatePathKey, Vec<LearningToken>>,
+    consumed_code_len: u16,
+    text: &str,
+) -> Option<&'a [LearningToken]> {
+    paths
+        .range((consumed_code_len, String::new())..)
+        .take_while(|((len, _), _)| *len == consumed_code_len)
+        .find_map(|((_, key_text), path)| (key_text.as_str() == text).then_some(path.as_slice()))
 }
 
 fn same_candidate_path(left: &Candidate, right: &Candidate) -> bool {

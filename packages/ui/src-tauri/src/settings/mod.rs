@@ -78,9 +78,6 @@ pub(crate) enum SettingsChange {
     Extensions {
         extensions: ExtensionConfig,
     },
-    MaxCorrectionEdits {
-        max_correction_edits: u8,
-    },
     LogLevel {
         level: String,
     },
@@ -123,7 +120,6 @@ pub(crate) struct SettingsState {
     pub(crate) candidate_ui: CandidateUiConfig,
     extensions: ExtensionConfig,
     learning_enabled: bool,
-    max_correction_edits: u8,
     first_letter_abbreviation: bool,
     retroflex_abbreviation: bool,
     data_dir: String,
@@ -163,15 +159,6 @@ impl SettingsStateStore {
                 Ok(())
             }),
             Extensions { extensions } => self.set_extensions(extensions),
-            MaxCorrectionEdits {
-                max_correction_edits,
-            } => self.update_engine_parameters(|engine| {
-                if max_correction_edits > engine.pinyin.correction_edit_limit {
-                    return Err(UiError::new("invalid_max_correction_edits"));
-                }
-                engine.pinyin.max_correction_edits = max_correction_edits;
-                Ok(())
-            }),
             LogLevel { level } => self.update_runtime_config(|config| {
                 if !matches!(level.as_str(), "error" | "warn" | "info" | "debug") {
                     return Err(UiError::new("invalid_log_level"));

@@ -13,7 +13,6 @@ export type SettingsChange =
   | { type: "candidate_ui"; config: CandidateUiConfig }
   | { type: "learning"; enabled: boolean }
   | { type: "extensions"; extensions: ExtensionConfig }
-  | { type: "max_correction_edits"; max_correction_edits: number }
   | { type: "log_level"; level: string }
   | { type: "toggle_shortcuts"; keys: ToggleShortcutKeyId[] }
   | { type: "paging_shortcut"; id: PagingShortcutId; enabled: boolean }

@@ -3,6 +3,7 @@ import { useState } from "react";
 import type { CandidateUiConfig } from "../../types";
 import { candidateAppearanceStyle, DEFAULT_CANDIDATE_UI } from "../../candidate/appearance";
 import { CANDIDATE_THEMES } from "../../themes";
+import { SettingsSelect } from "../components/SettingsSelect";
 import { useSettings } from "../store";
 import { usePendingAction } from "../usePendingAction";
 import { useSettingsDraft } from "../useSettingsDraft";
@@ -54,10 +55,10 @@ export function AppearancePage() {
         <div className="setting-list">
           <label className="setting-line" htmlFor="candidates-per-page">
             <span><strong>每页候选上限</strong><small>窗口宽度不足时提前分页；保存后即时生效</small></span>
-            <select id="candidates-per-page" value={draft.candidates_per_page}
+            <SettingsSelect id="candidates-per-page" width="compact" value={draft.candidates_per_page}
               onChange={(event) => setDraft({ ...draft, candidates_per_page: Number(event.currentTarget.value) })}>
               {Array.from({ length: 9 }, (_, index) => index + 1).map((count) => <option key={count} value={count}>{count} 个</option>)}
-            </select>
+            </SettingsSelect>
           </label>
           {durations.map(({ key, label, max }) => <label className="setting-line" key={key}>
             <span><strong>{label}</strong><small>0–{max} 毫秒</small></span>

@@ -67,7 +67,6 @@ const defaultSettings: SettingsState = {
   candidate_ui: DEFAULT_CANDIDATE_UI,
   extensions: { emoji_enabled: true, opencc_profile: "unchanged" },
   learning_enabled: true,
-  max_correction_edits: 1,
   first_letter_abbreviation: true,
   retroflex_abbreviation: true,
   data_dir: previewDataDirectory,

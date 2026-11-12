@@ -2,6 +2,7 @@ import ArrowForwardOutlinedIcon from "@mui/icons-material/ArrowForwardOutlined";
 import RefreshOutlinedIcon from "@mui/icons-material/RefreshOutlined";
 import { useSettings } from "../store";
 import { Toggle } from "../components/Toggle";
+import { SettingsSelect } from "../components/SettingsSelect";
 import { usePendingAction } from "../usePendingAction";
 import type { AbbreviationPresetId, PagingShortcutId, ToggleShortcutKeyId } from "../../types";
 
@@ -147,31 +148,6 @@ export function OverviewPage() {
               checked={settings.learning_enabled}
               onChange={(enabled) => void update({ type: "learning", enabled }, (draft) => { draft.learning_enabled = enabled; }, enabled ? "个性化学习已开启，重启引擎后生效" : "个性化学习已关闭，重启引擎后生效")}
             />
-            <label className="setting-line correction-setting" htmlFor="max-correction-edits">
-              <span><strong>拼音错拼纠正</strong><small>允许的纠错次数，包括邻键、错拼和漏字；重启引擎后生效</small></span>
-              <div className="correction-control">
-                <div className="correction-slider-row">
-                  <input
-                    id="max-correction-edits"
-                    className="correction-slider"
-                    type="range"
-                    min={0}
-                    max={2}
-                    step={1}
-                    value={settings.max_correction_edits}
-                    aria-label="拼音错拼纠正次数"
-                    aria-valuetext={settings.max_correction_edits === 0 ? "关闭" : `最多纠正 ${settings.max_correction_edits} 处`}
-                    onChange={(event) => {
-                      const maxCorrectionEdits = event.currentTarget.valueAsNumber;
-                      void update({ type: "max_correction_edits", max_correction_edits: maxCorrectionEdits }, (draft) => {
-                        draft.max_correction_edits = maxCorrectionEdits;
-                      }, "拼音错拼纠正设置已保存，重启引擎后生效");
-                    }}
-                  />
-                </div>
-                <div className="correction-scale" aria-hidden="true"><span>关闭</span><span>1 处</span><span>2 处</span></div>
-              </div>
-            </label>
             <ToggleLine
               id="first-letter-abbreviation"
               label="首字母简拼"
@@ -201,8 +177,9 @@ export function OverviewPage() {
             />
             <label className="setting-line log-level-setting" htmlFor="opencc-profile">
               <span><strong>输出字形</strong><small>候选显示与上屏使用所选字形；重启引擎后生效</small></span>
-              <select
+              <SettingsSelect
                 id="opencc-profile"
+                width="compact"
                 value={settings.extensions.opencc_profile}
                 disabled={savingInputPreference}
                 onChange={(event) => {
@@ -216,14 +193,13 @@ export function OverviewPage() {
                 <option value="unchanged">保持原文</option>
                 <option value="s2t">繁体</option>
                 <option value="t2s">简体</option>
-              </select>
+              </SettingsSelect>
             </label>
           </div>
         </section>
       </div>
       <aside className="overview-rail">
         <section className="rail-panel"><div className="rail-heading"><strong>隐私边界</strong><span>本机处理</span></div><p className="rail-copy">Yivacy 不联网。输入内容只在当前会话内存中处理，学习数据保存在本机用户目录。</p><button className="text-button" onClick={() => setActiveSection("system")}>管理数据 <ArrowForwardOutlinedIcon fontSize="inherit" /></button></section>
-        <section className="rail-panel"><div className="rail-heading"><strong>输入方案</strong><span>全拼</span></div></section>
         <button className="sync-callout" onClick={() => { void refresh(); void refreshEngineStatus(); }}><span><RefreshOutlinedIcon fontSize="inherit" /></span><div><strong>刷新设置状态</strong><small>从本地设置服务重新读取当前状态</small></div><b><ArrowForwardOutlinedIcon fontSize="inherit" /></b></button>
       </aside>
     </div>

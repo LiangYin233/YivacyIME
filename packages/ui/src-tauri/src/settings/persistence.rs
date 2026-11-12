@@ -83,7 +83,6 @@ pub(crate) fn settings_from_parts(
         candidate_ui,
         extensions: config.extensions,
         learning_enabled: engine.learning.enabled,
-        max_correction_edits: engine.pinyin.max_correction_edits,
         first_letter_abbreviation,
         retroflex_abbreviation,
         data_dir: root.path().to_string_lossy().into_owned(),

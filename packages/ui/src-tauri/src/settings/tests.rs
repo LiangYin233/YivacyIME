@@ -759,7 +759,6 @@ macro_rules! yivacy_tests {
             let appearance = CandidateUiConfig { candidates_per_page: 3, ..Default::default() };
             for change in [
                 serde_json::json!({"type": "learning", "enabled": false}),
-                serde_json::json!({"type": "max_correction_edits", "max_correction_edits": 2}),
                 serde_json::json!({"type": "log_level", "level": "debug"}),
                 serde_json::json!({"type": "candidate_ui", "config": appearance}),
             ] {
@@ -767,13 +766,11 @@ macro_rules! yivacy_tests {
             }
             let saved = serde_json::to_value(settings.get().unwrap()).unwrap();
             assert_eq!(saved["learning_enabled"], false);
-            assert_eq!(saved["max_correction_edits"], 2);
             assert_eq!(saved["log_level"], "debug");
             assert_eq!(settings.candidate_ui(), appearance);
             let paths = [temporary.root.desired_config_path(), temporary.root.engine_parameters_path(), temporary.root.ui_preferences_path()];
             let original = paths.each_ref().map(|path| std::fs::read(path).unwrap());
             for (change, code) in [
-                (serde_json::json!({"type": "max_correction_edits", "max_correction_edits": 3}), "invalid_max_correction_edits"),
                 (serde_json::json!({"type": "log_level", "level": "verbose"}), "invalid_log_level"),
                 (serde_json::json!({"type": "candidate_ui", "config": CandidateUiConfig { candidates_per_page: 0, ..Default::default() }}), "invalid_candidate_ui"),
             ] {
@@ -865,7 +862,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn system_settings_persist_learning_log_correction_and_dictionary_config() {
+        fn system_settings_persist_engine_parameters_and_dictionary_config() {
             let temporary = TemporaryDataRoot::new();
             temporary
                 .root
@@ -1368,9 +1365,9 @@ macro_rules! yivacy_tests {
             let refreshed = settings.get().unwrap();
             assert!(!refreshed.first_letter_abbreviation);
             assert!(!refreshed.retroflex_abbreviation);
-            assert_eq!(refreshed.max_correction_edits, 2);
             assert!(!refreshed.learning_enabled);
             let persisted = temporary.root.read_engine_parameters().unwrap().unwrap();
+            assert_eq!(persisted.pinyin.max_correction_edits, 2);
             assert_eq!(persisted.ranking.user_context_weight_percent, 35);
             assert_eq!(persisted.ranking.boundary_penalty_units, 17);
             assert_eq!(std::fs::read(temporary.root.engine_parameters_path()).unwrap(), before_engine);

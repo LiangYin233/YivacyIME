@@ -6,6 +6,7 @@ import { hasTauri, invokeSettings } from "../../ipc";
 import { useSettings } from "../store";
 import { usePendingAction } from "../usePendingAction";
 import { KeyMappingsView } from "../components/KeyMappingsView";
+import { SettingsSelect } from "../components/SettingsSelect";
 
 export function SystemPage() {
   const { settings, engineStatus, update, showToast } = useSettings();
@@ -45,7 +46,7 @@ export function SystemPage() {
           </div>
           <label className="setting-line log-level-setting">
             <span><strong>日志级别</strong></span>
-            <select id="log-level" value={settings.log_level} onChange={(event) => {
+            <SettingsSelect id="log-level" width="fill" value={settings.log_level} onChange={(event) => {
               const level = event.target.value;
               void update({ type: "log_level", level }, (draft) => { draft.log_level = level; }, "日志级别已保存，重启引擎后生效");
             }}>
@@ -53,7 +54,7 @@ export function SystemPage() {
               <option value="warn">警告</option>
               <option value="info">信息</option>
               <option value="debug">调试</option>
-            </select>
+            </SettingsSelect>
           </label>
         </div>
       </section>

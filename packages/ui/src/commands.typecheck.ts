@@ -7,7 +7,7 @@ export async function checkCommandTypes() {
   await invokeSettings("settings_update", { change: { type: "learning", enabled: true } });
   // @ts-expect-error The command name must exist.
   await invokeSettings("settings_get_engine_stats", undefined);
-  // @ts-expect-error Backend argument names are part of the command contract.
+  // @ts-expect-error Correction edits are configured in engine.json.
   await invokeSettings("settings_update", { change: { type: "max_correction_edits", maxCorrectionEdits: 1 } });
   // @ts-expect-error Import commands require their path.
   await invokeSettings("settings_update", { change: { type: "import_dictionary" } });

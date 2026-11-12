@@ -9,7 +9,6 @@ test('input preference switches serialize saves, preserve failed values, and sur
     settings: {
       extensions: { emoji_enabled: true, opencc_profile: 'unchanged' },
       learning_enabled: true,
-      max_correction_edits: 1,
       first_letter_abbreviation: true,
       retroflex_abbreviation: true,
       toggle_input_shortcuts: ['left_shift', 'right_shift'],
@@ -33,7 +32,7 @@ test('input preference switches serialize saves, preserve failed values, and sur
     const render = () => root.render(createElement(OverviewPage));
     await act(async () => render());
     assert.doesNotMatch(document.body.textContent, /已安装词库|永久层|调频层/);
-    assert.match(document.body.textContent, /输入方案全拼/);
+    assert.doesNotMatch(document.body.textContent, /拼音错拼纠正|输入方案全拼/);
     const toggle = id => document.getElementById(`toggle-shortcut-${id}`);
     assert.equal(toggle('left_shift').checked, true);
     assert.equal(toggle('right_shift').checked, true);

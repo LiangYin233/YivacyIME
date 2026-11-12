@@ -1,4 +1,4 @@
-use super::{Action, ErrorCode, KeyStroke, LearnedWord, LearnedWordIndex, Modifiers};
+use super::{Action, ErrorCode, KeyModifiers, KeyStroke, LearnedWord, LearnedWordIndex};
 
 #[test]
 fn learned_word_index_groups_readings_and_sorts_each_bucket() {
@@ -90,7 +90,7 @@ fn action_json_is_versionable_and_round_trips() {
     let decoded: Action = serde_json::from_str(&json).expect("action JSON should deserialize");
     assert_eq!(decoded, action);
 
-    let modifiers: Modifiers = super::KeyModifiers(Modifiers::SHIFT | Modifiers::CONTROL);
+    let modifiers: KeyModifiers = KeyModifiers(KeyModifiers::SHIFT | KeyModifiers::CONTROL);
     let action = Action::Key(KeyStroke {
         modifiers,
         ..KeyStroke::text('a')
@@ -127,6 +127,6 @@ fn candidate_json_keeps_properties_separate_from_extension_text() {
 
 #[test]
 fn shortcut_modifiers_are_not_consumed_by_default() {
-    assert!(!Modifiers(Modifiers::SHIFT).has_host_shortcut());
-    assert!(Modifiers(Modifiers::CONTROL).has_host_shortcut());
+    assert!(!KeyModifiers(KeyModifiers::SHIFT).has_host_shortcut());
+    assert!(KeyModifiers(KeyModifiers::CONTROL).has_host_shortcut());
 }

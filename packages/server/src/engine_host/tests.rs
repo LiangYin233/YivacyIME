@@ -12,8 +12,8 @@ use yivacy_engine::{
     Action, Candidate, CandidateSource, ConfigInputMode, ConfigKeyMapping, ConfigKeyMappingTrigger,
     ConfigKeyOutput, ConfigKeyPattern, DictionaryEntry, EmojiTable, Engine, ErrorCode,
     ExtensionConfig, ExtensionResources, KeyStroke, LearningEvent, LearningStore, LearningToken,
-    MemoryDictionary, ModeCandidate, ModeProvider, ModeRegistry, Modifiers, OpenCcProfile,
-    Snapshot, SnapshotStatus, YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
+    MemoryDictionary, ModeCandidate, ModeProvider, ModeRegistry, OpenCcProfile, Snapshot,
+    SnapshotStatus, YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
 };
 use yivacy_host::{DataRoot, RuntimeConfig as StoredConfig};
 use yivacy_ipc::engine::key_codes::*;
@@ -2724,7 +2724,7 @@ fn wire_actions_map_onto_internal_actions() {
     match super::view::edit_action(EditAction::Key(stroke)) {
         Action::Key(mapped) => {
             assert_eq!(mapped.unicode, Some('a'));
-            assert_eq!(mapped.modifiers, Modifiers(0));
+            assert_eq!(mapped.modifiers, KeyModifiers(0));
         }
         other => panic!("unexpected action {other:?}"),
     }

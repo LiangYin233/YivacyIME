@@ -33,7 +33,7 @@ use yivacy_host::{DataRoot, DataTransaction, ExtensionConfig};
 pub struct BackendOptions {
     /// Verified pack explicitly selected for this server; replaces all other dictionaries.
     pub pack: Option<PathBuf>,
-    /// User data root selected and supplied by the host.
+    /// Data root the test entrance opens its own transaction on.
     #[cfg(test)]
     pub data_dir: PathBuf,
     /// Installed dictionary ids to load.

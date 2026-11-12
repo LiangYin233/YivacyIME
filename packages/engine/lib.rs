@@ -22,8 +22,8 @@ pub use yivacy_types::{
     KeyMapping as ConfigKeyMapping, KeyMappingTrigger as ConfigKeyMappingTrigger,
     KeyModifiers as ConfigKeyModifiers, KeyOutput as ConfigKeyOutput,
     KeyPattern as ConfigKeyPattern, KeyStroke, LearningEvent, LearningSelectionSignal,
-    LearningSink, LearningToken, Modifiers, Segment, Snapshot, SnapshotStatus, YivacyError,
-    MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
+    LearningSink, LearningToken, Segment, Snapshot, SnapshotStatus, YivacyError, MAX_COMMIT_UTF16,
+    MAX_PREEDIT_UTF16,
 };
 pub use yivacy_user::{LearningStore, MergeCounts, UserDataMergeReport, UserOverlay};
 pub use yivacy_user::{UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryPage};

@@ -86,8 +86,6 @@ impl fmt::Display for YivacyError {
 
 impl std::error::Error for YivacyError {}
 
-pub use yivacy_rules::KeyModifiers as Modifiers;
-
 /// One normalized platform key event.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct KeyStroke {
@@ -99,7 +97,7 @@ pub struct KeyStroke {
     pub unicode: Option<char>,
     /// Platform modifier flags.
     #[serde(default)]
-    pub modifiers: Modifiers,
+    pub modifiers: KeyModifiers,
 }
 
 impl KeyStroke {
@@ -108,7 +106,7 @@ impl KeyStroke {
         Self {
             virtual_key: 0,
             unicode: Some(unicode),
-            modifiers: Modifiers(0),
+            modifiers: KeyModifiers(0),
         }
     }
 }

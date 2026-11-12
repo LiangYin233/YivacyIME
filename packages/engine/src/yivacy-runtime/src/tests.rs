@@ -12,8 +12,8 @@ use yivacy_rules::ENGINE_RULES;
 use yivacy_rules::{ExtensionConfig, OpenCcProfile};
 use yivacy_types::CandidateAttribute;
 use yivacy_types::{
-    Action, Candidate, CandidateSource, ContextScoreSnapshot, ErrorCode, KeyStroke, LearningEvent,
-    LearningSink, LearningToken, Modifiers, SnapshotStatus,
+    Action, Candidate, CandidateSource, ContextScoreSnapshot, ErrorCode, KeyModifiers, KeyStroke,
+    LearningEvent, LearningSink, LearningToken, SnapshotStatus,
 };
 
 #[test]
@@ -4044,7 +4044,7 @@ fn non_printable_and_host_shortcuts_are_not_consumed() {
     let mut input = InputBuffer::new();
     let ctrl_a = KeyStroke {
         unicode: Some('a'),
-        modifiers: Modifiers(Modifiers::CONTROL),
+        modifiers: KeyModifiers(KeyModifiers::CONTROL),
         ..KeyStroke::default()
     };
     assert!(!input

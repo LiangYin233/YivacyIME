@@ -7,8 +7,18 @@ pub(crate) const VERSION: u16 = 1;
 pub(crate) const HEADER_SIZE: usize = 48;
 pub(crate) const SECTION_ENTRY_SIZE: usize = 16;
 pub(crate) const NODE_SIZE: usize = 16;
+
+/// Field offsets inside one fixed-size spelling-trie node.
+///
+/// Compilation writes these fields and parsing reads them back, so a field that
+/// moves on one side only would produce a pack the other side cannot load.
+pub(crate) const NODE_CHILD_START_OFFSET: usize = 0;
+pub(crate) const NODE_CHILD_COUNT_OFFSET: usize = 3;
 /// Byte offset of the label reference inside one spelling-trie node.
 pub(crate) const NODE_LABEL_OFFSET: usize = 5;
+pub(crate) const NODE_LABEL_LENGTH_OFFSET: usize = 8;
+pub(crate) const NODE_TERMINAL_OFFSET: usize = 9;
+pub(crate) const NODE_MAX_WEIGHT_OFFSET: usize = 12;
 pub(crate) const U24_MAX: usize = 0x00ff_ffff;
 pub(crate) const EMPTY_ID: u32 = 0x00ff_ffff;
 pub(crate) const SECTION_COUNT: usize = 14;

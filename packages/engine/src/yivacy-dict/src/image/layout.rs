@@ -189,18 +189,19 @@ impl ImageLayout {
     pub(crate) fn node(&self, bytes: &[u8], node: usize) -> TrieNodeView {
         let at = self.sections[section::SPELLING_NODES].offset + node * NODE_SIZE;
         TrieNodeView {
-            child_start: read_u24(bytes, at).expect("validated trie node") as usize,
+            child_start: read_u24(bytes, at + NODE_CHILD_START_OFFSET).expect("validated trie node")
+                as usize,
             child_count: usize::from(u16::from_le_bytes(
-                bytes[at + 3..at + 5]
+                bytes[at + NODE_CHILD_COUNT_OFFSET..at + NODE_LABEL_OFFSET]
                     .try_into()
                     .expect("validated trie node"),
             )),
             label_start: read_u24(bytes, at + NODE_LABEL_OFFSET).expect("validated trie node")
                 as usize,
-            label_len: usize::from(bytes[at + 8]),
-            terminal_id: read_u24(bytes, at + 9).expect("validated trie node"),
+            label_len: usize::from(bytes[at + NODE_LABEL_LENGTH_OFFSET]),
+            terminal_id: read_u24(bytes, at + NODE_TERMINAL_OFFSET).expect("validated trie node"),
             max_weight: i32::from_le_bytes(
-                bytes[at + 12..at + 16]
+                bytes[at + NODE_MAX_WEIGHT_OFFSET..at + NODE_SIZE]
                     .try_into()
                     .expect("validated trie node"),
             ),

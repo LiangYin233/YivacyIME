@@ -196,8 +196,6 @@ fn run(options: Options) -> ExitCode {
     let mut backend_options = BackendOptions {
         pack: options.pack,
         dictionary_ids: options.dictionary_ids,
-        #[cfg(test)]
-        data_dir,
         ..BackendOptions::default()
     };
     // The server owns persisted runtime settings; launchers only name the data root.

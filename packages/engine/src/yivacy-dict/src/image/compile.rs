@@ -445,8 +445,8 @@ fn encode_child_range(
     if start > U24_MAX || count > u16::MAX as usize {
         return Err(corrupt());
     }
-    write_u24(node, 0, start as u32);
-    node[3..5].copy_from_slice(&(count as u16).to_le_bytes());
+    write_u24(node, NODE_CHILD_START_OFFSET, start as u32);
+    node[NODE_CHILD_COUNT_OFFSET..NODE_LABEL_OFFSET].copy_from_slice(&(count as u16).to_le_bytes());
     Ok(())
 }
 
@@ -458,8 +458,8 @@ fn set_node_label(
     if start > U24_MAX || length > u8::MAX as usize {
         return Err(corrupt());
     }
-    write_u24(node, 5, start as u32);
-    node[8] = length as u8;
+    write_u24(node, NODE_LABEL_OFFSET, start as u32);
+    node[NODE_LABEL_LENGTH_OFFSET] = length as u8;
     Ok(())
 }
 
@@ -467,12 +467,12 @@ fn set_node_terminal(node: &mut [u8; NODE_SIZE], terminal: u32) -> Result<(), Yi
     if terminal != EMPTY_ID && terminal as usize > U24_MAX {
         return Err(corrupt());
     }
-    write_u24(node, 9, terminal);
+    write_u24(node, NODE_TERMINAL_OFFSET, terminal);
     Ok(())
 }
 
 fn set_node_weight(node: &mut [u8; NODE_SIZE], weight: i32) {
-    node[12..16].copy_from_slice(&weight.to_le_bytes());
+    node[NODE_MAX_WEIGHT_OFFSET..NODE_SIZE].copy_from_slice(&weight.to_le_bytes());
 }
 
 impl ImageLayout {

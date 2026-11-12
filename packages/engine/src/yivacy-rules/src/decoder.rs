@@ -1,4 +1,4 @@
-//! Tuneable bounds and weights for the deterministic decoder.
+//! Tuneable bounds and weights for decoding and candidate ranking.
 
 #[derive(Clone, Copy)]
 pub struct DecoderRules {
@@ -22,7 +22,6 @@ pub struct DecoderRules {
     pub max_pinyin_code_matches: usize,
     pub max_learned_words_per_search: usize,
     pub default_paths_per_context: usize,
-    pub max_paths_per_context: usize,
     pub octagram_q16_per_score_point: f64,
     pub segment_boundary_q16_per_unit: i32,
     pub default_length_bonus_per_character_q16: i32,
@@ -53,7 +52,6 @@ pub const DECODER_RULES: DecoderRules = DecoderRules {
     max_pinyin_code_matches: 4_096,
     max_learned_words_per_search: 256,
     default_paths_per_context: 2,
-    max_paths_per_context: 2,
     octagram_q16_per_score_point: 2_048.0,
     segment_boundary_q16_per_unit: 1_024,
     default_length_bonus_per_character_q16: 2_048,
@@ -63,32 +61,10 @@ pub const DECODER_RULES: DecoderRules = DecoderRules {
     unknown_context_penalty_q16: -196_608,
 };
 
-/// Edge budget for one input's segmentation DAG. Raw coverage and one complete
-/// dictionary route are retained even when they exceed this budget.
-pub const MAX_SEGMENT_EDGES: usize = DECODER_RULES.max_segment_edges;
 /// Hard limit for exact entries expanded from one dictionary edge.
 pub const MAX_EDGE_ENTRIES: usize = DECODER_RULES.max_edge_entries;
-/// Maximum word and phrase candidates in one visible snapshot; single characters are extra.
-pub const MAX_WORD_CANDIDATES: usize = DECODER_RULES.max_word_candidates;
-/// Fixed ranking penalty per corrected syllable.
-pub const CORRECTION_EDIT_PENALTY_Q16: i32 = DECODER_RULES.correction_edit_penalty_q16;
-/// Fixed ranking penalty for each syllable matched through a legal abbreviation.
-pub const SPELLING_ABBREVIATION_PENALTY_Q16: i32 = DECODER_RULES.spelling_abbreviation_penalty_q16;
-/// Ranking penalty for each missing letter in a strict terminal syllable prefix.
-pub const SPELLING_OMISSION_PENALTY_Q16: i32 = DECODER_RULES.spelling_omission_penalty_q16;
-/// Ranking penalty for a candidate recalled through an unfinished code prefix.
-pub const PARTIAL_PREFIX_PENALTY_Q16: i32 = DECODER_RULES.partial_prefix_penalty_q16;
 pub const DEFAULT_SEGMENT_BOUNDARY_PENALTY_UNITS: u8 =
     DECODER_RULES.default_segment_boundary_penalty_units;
-pub const MAX_PINYIN_GRAPH_STATES_PER_START: usize =
-    DECODER_RULES.max_pinyin_graph_states_per_start;
-
-/// Maximum learned phrase rows matched against the spelling graph per refresh.
-pub const MAX_LEARNED_WORDS_PER_SEARCH: usize = DECODER_RULES.max_learned_words_per_search;
-/// Fixed conversion from one Octagram score point into the engine's Q16 rank units.
-pub const OCTAGRAM_Q16_PER_SCORE_POINT: f64 = DECODER_RULES.octagram_q16_per_score_point;
-pub const DEFAULT_LENGTH_BONUS_PER_CHARACTER_Q16: i32 =
-    DECODER_RULES.default_length_bonus_per_character_q16;
 /// Default contribution from user-history context, in percent.
 pub const DEFAULT_USER_CONTEXT_WEIGHT_PERCENT: u8 =
     DECODER_RULES.default_user_context_weight_percent;

@@ -5,7 +5,8 @@ use super::{
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use yivacy_pinyin::{PinyinGraph, SPELLING_ABBREVIATION_PENALTY_Q16};
+use yivacy_pinyin::PinyinGraph;
+use yivacy_rules::decoder::DECODER_RULES;
 use yivacy_types::ErrorCode;
 
 #[test]
@@ -206,7 +207,7 @@ fn spelling_index_reports_fixed_abbreviation_costs_matching_graph_paths() {
         .find(|matched| matched.code == "jintianchishenme")
         .expect("mixed full and abbreviated spelling should match");
     assert_eq!(mixed.omitted_letters, 5);
-    assert_eq!(mixed.match_penalty, 2 * SPELLING_ABBREVIATION_PENALTY_Q16);
+    assert_eq!(mixed.match_penalty, 2 * DECODER_RULES.spelling_abbreviation_penalty_q16);
 
     let graph = PinyinGraph::new("jtchishenme", 0);
     let graph_match = dictionary
@@ -224,7 +225,7 @@ fn spelling_index_reports_fixed_abbreviation_costs_matching_graph_paths() {
     assert_eq!(short.len(), 2);
     assert!(short
         .iter()
-        .all(|matched| { matched.match_penalty == SPELLING_ABBREVIATION_PENALTY_Q16 }));
+        .all(|matched| { matched.match_penalty == DECODER_RULES.spelling_abbreviation_penalty_q16 }));
 
     let retroflex = dictionary
         .codes_matching_spelling("zhh", 4_096, 64)
@@ -234,7 +235,7 @@ fn spelling_index_reports_fixed_abbreviation_costs_matching_graph_paths() {
     assert_eq!(retroflex.omitted_letters, 3);
     assert_eq!(
         retroflex.match_penalty,
-        2 * SPELLING_ABBREVIATION_PENALTY_Q16
+        2 * DECODER_RULES.spelling_abbreviation_penalty_q16
     );
 }
 
@@ -276,7 +277,7 @@ fn high_weight_deep_spelling_survives_the_bounded_initial_search() {
         .expect("the highest-weight full spelling path should survive the state budget");
     assert_eq!(spelling_matches[0].code, target.code);
     assert_eq!(target.syllables, ["ji", "na", "ha", "shi"]);
-    assert_eq!(target.match_penalty, 4 * SPELLING_ABBREVIATION_PENALTY_Q16);
+    assert_eq!(target.match_penalty, 4 * DECODER_RULES.spelling_abbreviation_penalty_q16);
 
     let graph = PinyinGraph::new("jnhs", 0);
     let graph_matches = dictionary.codes_matching_pinyin_graph(&graph, 0, 4_096, 10_000);

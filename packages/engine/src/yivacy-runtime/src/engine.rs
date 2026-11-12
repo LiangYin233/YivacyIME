@@ -8,51 +8,10 @@ use std::sync::Arc;
 use std::thread;
 use yivacy_dict::{built_in_entries, MemoryDictionary};
 pub use yivacy_rules::EngineParameters;
-use yivacy_rules::{ExtensionConfig, ENGINE_RULES};
+use yivacy_rules::ExtensionConfig;
 use yivacy_types::{ErrorCode, LearningSink, Snapshot, SnapshotStatus, YivacyError};
 
-/// Per-refresh phase timings, populated only with the `benchmark-timings` feature.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct CandidateStageTimings {
-    #[cfg(feature = "benchmark-timings")]
-    pub analysis_ns: u64,
-    #[cfg(feature = "benchmark-timings")]
-    pub segments_ns: u64,
-    #[cfg(feature = "benchmark-timings")]
-    pub exact_candidates_ns: u64,
-    #[cfg(feature = "benchmark-timings")]
-    pub direct_texts_ns: u64,
-    #[cfg(feature = "benchmark-timings")]
-    pub decode_beam_ns: u64,
-    #[cfg(feature = "benchmark-timings")]
-    pub abbreviation_ns: u64,
-    #[cfg(feature = "benchmark-timings")]
-    pub prefix_recall_ns: u64,
-    #[cfg(feature = "benchmark-timings")]
-    pub prefix_unit_candidates_ns: u64,
-    #[cfg(feature = "benchmark-timings")]
-    pub classification_ns: u64,
-    #[cfg(feature = "benchmark-timings")]
-    pub decoded_merge_ns: u64,
-    #[cfg(feature = "benchmark-timings")]
-    pub learning_paths_ns: u64,
-    #[cfg(feature = "benchmark-timings")]
-    pub final_merge_ns: u64,
-    #[cfg(feature = "benchmark-timings")]
-    pub cleanup_ns: u64,
-    #[cfg(feature = "benchmark-timings")]
-    pub snapshot_ns: u64,
-    #[cfg(feature = "benchmark-timings")]
-    pub learning_bucket_scans: u64,
-    #[cfg(feature = "benchmark-timings")]
-    pub learning_rows_scanned: u64,
-    #[cfg(feature = "benchmark-timings")]
-    pub prefix_rows_scored: u64,
-    #[cfg(feature = "benchmark-timings")]
-    pub abbreviation_rows_scored: u64,
-    #[cfg(feature = "benchmark-timings")]
-    pub beam: yivacy_model::BeamStageTimings,
-}
+pub use yivacy_model::CandidateStageTimings;
 
 /// Process-shared immutable dictionary and full-Pinyin engine settings.
 #[derive(Clone)]
@@ -67,6 +26,12 @@ pub struct Engine {
     pub(super) extension_config: ExtensionConfig,
 }
 
+/// Single rule for the effective correction depth: the requested value clamped
+/// by the limit the configuration declares.
+fn clamp_correction_edits(requested: u8, limit: u8) -> u8 {
+    requested.min(limit)
+}
+
 impl Engine {
     /// Creates the self-contained M0 engine used by tests and first-run harnesses.
     pub fn new() -> Self {
@@ -75,13 +40,17 @@ impl Engine {
 
     /// Creates an engine backed by the supplied immutable dictionary snapshot.
     pub fn with_dictionary(dictionary: MemoryDictionary) -> Self {
+        let parameters = dictionary.parameter_snapshot();
         Self {
             dictionary: Arc::new(dictionary),
             octagram_model: None,
             learning_sink: None,
-            max_correction_edits: ENGINE_RULES.pinyin.default_correction_edits,
-            user_context_weight_percent: ENGINE_RULES.decoder.default_user_context_weight_percent,
-            boundary_penalty_units: ENGINE_RULES.decoder.default_segment_boundary_penalty_units,
+            max_correction_edits: clamp_correction_edits(
+                parameters.pinyin.max_correction_edits,
+                parameters.pinyin.correction_edit_limit,
+            ),
+            user_context_weight_percent: parameters.ranking.user_context_weight_percent,
+            boundary_penalty_units: parameters.ranking.boundary_penalty_units,
             extension_resources: Arc::new(ExtensionResources::default()),
             extension_config: ExtensionConfig::default(),
         }
@@ -94,18 +63,22 @@ impl Engine {
         parameters
             .validate()
             .map_err(|_| YivacyError::new(ErrorCode::InvalidInput))?;
+        let parameters = Arc::new(parameters);
         Ok(Self {
-            max_correction_edits: parameters.pinyin.max_correction_edits,
+            max_correction_edits: clamp_correction_edits(
+                parameters.pinyin.max_correction_edits,
+                parameters.pinyin.correction_edit_limit,
+            ),
             user_context_weight_percent: parameters.ranking.user_context_weight_percent,
             boundary_penalty_units: parameters.ranking.boundary_penalty_units,
-            ..Self::with_dictionary(dictionary.with_parameters(Arc::new(parameters)))
+            ..Self::with_dictionary(dictionary.with_parameters(parameters))
         })
     }
 
     /// Sets the maximum number of adjacent-key substitutions per input.
     pub fn with_max_correction_edits(mut self, max_correction_edits: u8) -> Self {
-        self.max_correction_edits =
-            max_correction_edits.min(self.dictionary.parameters().pinyin.correction_edit_limit);
+        let limit = self.dictionary.parameters().pinyin.correction_edit_limit;
+        self.max_correction_edits = clamp_correction_edits(max_correction_edits, limit);
         self
     }
 

@@ -1,12 +1,14 @@
 //! Shared scoring policies for dictionary recall, decoded paths and final ranking.
 
 use crate::analysis::is_cancelled;
+use crate::analysis::CandidateMatchKind;
+use crate::beam::{BeamSearchSettings, DecodedCandidate};
 use crate::beam_path::PartialPath;
 use crate::beam_scoring::{
     score_dictionary_entry_with_context, BeamModelSettings, BeamScoringContext,
     PreparedEntryMetadata,
 };
-use crate::candidate_order;
+use crate::recall::{candidate_order, retain_candidate_budget};
 use std::cmp::Ordering;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -61,7 +63,7 @@ pub fn apply_dictionary_context_rank(
     candidate: &mut Candidate,
     dictionary: &MemoryDictionary,
     cache: &mut DictionaryContextRanks,
-    search: crate::BeamSearchSettings,
+    search: BeamSearchSettings,
     octagram: Option<&crate::OctagramModel>,
     initial_context: &[LearningToken],
     user_context: Option<&dyn yivacy_types::ContextScoreSnapshot>,
@@ -192,7 +194,7 @@ pub fn cap_supplemental_score(
     complete_score: Option<i32>,
     full_pinyin_score: Option<i32>,
     context: &CandidateRankingContext<'_>,
-    mut match_kind: impl FnMut(&Candidate, Option<&[LearningToken]>) -> crate::CandidateMatchKind,
+    mut match_kind: impl FnMut(&Candidate, Option<&[LearningToken]>) -> CandidateMatchKind,
 ) {
     let complete_score = complete_score.filter(|score| candidate.score_q16 >= *score);
     let full_pinyin_score = full_pinyin_score.filter(|score| candidate.score_q16 >= *score);
@@ -200,14 +202,14 @@ pub fn cap_supplemental_score(
         return;
     }
     let limit = match match_kind(candidate, path) {
-        crate::CandidateMatchKind::PrefixCompletion => full_pinyin_score
+        CandidateMatchKind::PrefixCompletion => full_pinyin_score
             .into_iter()
             .chain(
                 complete_score
                     .filter(|_| !candidate_has_learning_preference(candidate, path, context)),
             )
             .min(),
-        crate::CandidateMatchKind::Abbreviation => full_pinyin_score,
+        CandidateMatchKind::Abbreviation => full_pinyin_score,
         _ => None,
     };
     if let Some(score) = limit {
@@ -262,7 +264,7 @@ impl DecodedPaths {
 }
 
 pub fn merge_decoded_beam_results(
-    decoded_sentences: Vec<crate::DecodedCandidate>,
+    decoded_sentences: Vec<DecodedCandidate>,
     context: &CandidateRankingContext<'_>,
     exact_candidates: &mut Vec<Candidate>,
 ) -> (DecodedPaths, Vec<Candidate>) {
@@ -287,7 +289,7 @@ pub fn merge_decoded_beam_results(
                 context.dictionary,
                 &decoded_candidate,
                 Some(&decoded.token_path),
-            ) == crate::CandidateMatchKind::PrefixCompletion
+            ) == CandidateMatchKind::PrefixCompletion
             {
                 let has_learning_preference = candidate_has_learning_preference(
                     &decoded_candidate,
@@ -386,7 +388,7 @@ fn merge_candidates(candidates: Vec<Candidate>, input_code: &str, limit: usize) 
         })
         .collect();
     result.sort_by(candidate_order);
-    crate::retain_candidate_budget(&mut result, limit);
+    retain_candidate_budget(&mut result, limit);
     result
 }
 
@@ -459,7 +461,7 @@ fn append_correction_candidates(
     }
     ranked.extend(corrected);
     ranked.sort_by(candidate_order);
-    crate::retain_candidate_budget(&mut ranked, limit);
+    retain_candidate_budget(&mut ranked, limit);
     ranked
 }
 

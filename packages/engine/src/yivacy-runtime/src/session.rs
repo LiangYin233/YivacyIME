@@ -10,19 +10,11 @@ use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::Arc;
 use std::thread;
 use std::thread::ThreadId;
-use yivacy_pinyin::{is_single_vowel_syllable, split_pinyin};
 use yivacy_types::{
     Action, Candidate, CandidateSource, CommitResult, ErrorCode, HandleResult,
     LearningSelectionSignal, LearningToken, Snapshot, SnapshotStatus, YivacyError,
     MAX_PREEDIT_UTF16,
 };
-
-pub(super) fn is_single_final_query(code: &str, canonical_code: &str) -> bool {
-    !code.contains('\'')
-        && split_pinyin(canonical_code).is_some_and(|syllables| {
-            syllables.len() == 1 && is_single_vowel_syllable(&syllables[0])
-        })
-}
 
 pub(super) fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
     cancellation.is_some_and(|token| token.load(AtomicOrdering::Acquire))

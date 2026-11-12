@@ -281,7 +281,7 @@ fn pinyin_graph_matches_full_mixed_initials_and_terminal_partial_readings() {
 
 #[test]
 fn legal_abbreviations_have_fixed_per_syllable_cost_and_partials_keep_letter_cost() {
-    use yivacy_rules::decoder::{PARTIAL_PREFIX_PENALTY_Q16, SPELLING_OMISSION_PENALTY_Q16};
+    use yivacy_rules::decoder::DECODER_RULES;
 
     let one_letter = PinyinGraph::new("z", 0);
     let zhi = one_letter.matches_reading(&["zhi".to_owned()], 0, 128, 16);
@@ -289,7 +289,7 @@ fn legal_abbreviations_have_fixed_per_syllable_cost_and_partials_keep_letter_cos
         matched.start == 0
             && matched.end == 1
             && !matched.is_partial
-            && matched.match_penalty == super::SPELLING_ABBREVIATION_PENALTY_Q16
+            && matched.match_penalty == DECODER_RULES.spelling_abbreviation_penalty_q16
     }));
 
     let two_letter = PinyinGraph::new("zh", 0);
@@ -298,7 +298,7 @@ fn legal_abbreviations_have_fixed_per_syllable_cost_and_partials_keep_letter_cos
         matched.start == 0
             && matched.end == 2
             && !matched.is_partial
-            && matched.match_penalty == super::SPELLING_ABBREVIATION_PENALTY_Q16
+            && matched.match_penalty == DECODER_RULES.spelling_abbreviation_penalty_q16
     }));
 
     let retroflexes = PinyinGraph::new("chsh", 0);
@@ -308,7 +308,7 @@ fn legal_abbreviations_have_fixed_per_syllable_cost_and_partials_keep_letter_cos
         matched.start == 0
             && matched.end == 4
             && !matched.is_partial
-            && matched.match_penalty == 2 * super::SPELLING_ABBREVIATION_PENALTY_Q16
+            && matched.match_penalty == 2 * DECODER_RULES.spelling_abbreviation_penalty_q16
     }));
 
     let strict_prefix = PinyinGraph::new("ni", 0);
@@ -318,7 +318,8 @@ fn legal_abbreviations_have_fixed_per_syllable_cost_and_partials_keep_letter_cos
             && matched.end == 2
             && matched.is_partial
             && matched.match_penalty
-                == 3 * SPELLING_OMISSION_PENALTY_Q16 + PARTIAL_PREFIX_PENALTY_Q16
+                == 3 * DECODER_RULES.spelling_omission_penalty_q16
+                    + DECODER_RULES.partial_prefix_penalty_q16
     }));
 }
 

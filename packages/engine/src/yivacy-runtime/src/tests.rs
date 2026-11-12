@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 use yivacy_model::candidate_order;
-use yivacy_model::ranking::rank_final_candidates;
+use yivacy_model::rank_final_candidates;
 use yivacy_rules::ENGINE_RULES;
 use yivacy_rules::{ExtensionConfig, OpenCcProfile};
 use yivacy_types::CandidateAttribute;
@@ -424,87 +424,6 @@ fn failed_query_suffix_commit_preserves_live_candidates_and_candidate_ids() {
     assert_eq!(sink.0.lock().unwrap().len(), 1);
 }
 
-#[test]
-fn refresh_reading_cache_matches_single_candidate_resolution_across_readings() {
-    let dictionary = MemoryDictionary::new([
-        DictionaryEntry::from_syllables("先", ["xian"], 100),
-        DictionaryEntry::from_syllables("先", ["xi", "an"], 90),
-        DictionaryEntry::from_syllables("西安", ["xi", "an"], 80),
-        DictionaryEntry::from_syllables("线", ["xian"], 70),
-        DictionaryEntry::from_literal_code("先", "xian", 60),
-        DictionaryEntry::from_literal_code("快捷", "xian", 50),
-        DictionaryEntry::from_syllables("好", ["hao"], 100),
-    ]);
-    let mut cache = crate::selection::CandidateReadingCache::new(&dictionary);
-    for _ in 0..3 {
-        for (code, text) in [
-            ("xian", "先"),
-            ("xian", "西安"),
-            ("xian", "线"),
-            ("xian", "快捷"),
-            ("hao", "好"),
-            ("missing", "缺"),
-        ] {
-            for consumed_code_len in [1, 4] {
-                let candidate = Candidate {
-                    id: 1,
-                    text: text.into(),
-                    code: code.into(),
-                    consumed_code_len,
-                    source: CandidateSource::Dictionary,
-                    score_q16: 0,
-                    attributes: Vec::new(),
-                    annotation: None,
-                };
-                assert_eq!(
-                    cache.path(&candidate, None).unwrap(),
-                    crate::selection::candidate_learning_path(&candidate, &dictionary)
-                );
-                let corrected = Candidate {
-                    attributes: vec![CandidateAttribute::Correction],
-
-                    annotation: None,
-                    ..candidate.clone()
-                };
-                assert!(cache.path(&corrected, None).unwrap().is_empty());
-                let fallback = Candidate {
-                    source: CandidateSource::Fallback,
-                    ..candidate
-                };
-                assert!(cache.path(&fallback, None).unwrap().is_empty());
-            }
-        }
-    }
-    #[cfg(feature = "benchmark-timings")]
-    {
-        assert_eq!(cache.bucket_scans, 3);
-        assert_eq!(cache.rows_scanned, dictionary.candidate_count() as u64);
-    }
-}
-
-#[test]
-fn cancelled_reading_bucket_can_be_resolved_by_the_next_live_query() {
-    let dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables("你", ["ni"], 100)]);
-    let candidate = Candidate {
-        id: 1,
-        text: "你".into(),
-        code: "ni".into(),
-        consumed_code_len: 2,
-        source: CandidateSource::Dictionary,
-        score_q16: 0,
-        attributes: Vec::new(),
-        annotation: None,
-    };
-    let mut cache = crate::selection::CandidateReadingCache::new(&dictionary);
-    assert!(cache
-        .path(&candidate, Some(&AtomicBool::new(true)))
-        .is_none());
-    assert_eq!(
-        cache.path(&candidate, None).unwrap(),
-        crate::selection::candidate_learning_path(&candidate, &dictionary)
-    );
-}
-
 #[derive(Default)]
 struct RecordingSink(Mutex<Vec<LearningEvent>>);
 
@@ -654,7 +573,7 @@ fn assert_word_candidate_budget(candidates: &[Candidate]) {
             .iter()
             .filter(|candidate| candidate.text.chars().count() > 1)
             .count()
-            <= yivacy_model::MAX_WORD_CANDIDATES
+            <= yivacy_rules::decoder::DECODER_RULES.max_word_candidates
     );
 }
 
@@ -704,7 +623,7 @@ fn candidate_pool_keeps_all_single_characters_and_caps_words_at_32() {
             .iter()
             .filter(|candidate| candidate.text.chars().count() > 1)
             .count(),
-        yivacy_model::MAX_WORD_CANDIDATES
+        yivacy_rules::decoder::DECODER_RULES.max_word_candidates
     );
     assert!(candidates
         .windows(2)
@@ -2242,7 +2161,10 @@ fn exact_full_code_matches_fill_the_word_candidate_budget() {
                     && candidate.text != "书服"
             })
             .collect();
-        assert_eq!(direct_matches.len(), yivacy_model::MAX_WORD_CANDIDATES);
+        assert_eq!(
+            direct_matches.len(),
+            yivacy_rules::decoder::DECODER_RULES.max_word_candidates
+        );
         assert_word_candidate_budget(candidates);
         if full_code_only {
             assert!(candidates
@@ -3602,7 +3524,7 @@ fn single_token_completion_competes_for_the_word_candidate_budget() {
             .iter()
             .filter(|candidate| candidate.text.chars().count() > 1)
             .count(),
-        yivacy_model::MAX_WORD_CANDIDATES
+        yivacy_rules::decoder::DECODER_RULES.max_word_candidates
     );
     let best_direct_score = candidates
         .iter()
@@ -3645,7 +3567,7 @@ fn low_ranked_leading_character_on_later_page_keeps_partial_selection_flow() {
         .iter()
         .position(|candidate| candidate.id == leading_character_id)
         .unwrap();
-    assert!(position >= yivacy_model::MAX_WORD_CANDIDATES);
+    assert!(position >= yivacy_rules::decoder::DECODER_RULES.max_word_candidates);
 
     let selected = session
         .commit_candidate(leading_character_id)

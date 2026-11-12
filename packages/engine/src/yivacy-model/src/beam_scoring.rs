@@ -17,7 +17,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 use yivacy_dict::{DictionaryEntryView, EntryIdentity, MemoryDictionary};
 #[cfg(test)]
-use yivacy_rules::decoder::{DEFAULT_LENGTH_BONUS_PER_CHARACTER_Q16, OCTAGRAM_Q16_PER_SCORE_POINT};
+use yivacy_rules::decoder::DECODER_RULES;
 use yivacy_types::{ContextScoreSnapshot, LearningToken};
 
 #[derive(Clone, Copy, Default)]
@@ -453,8 +453,8 @@ impl BeamModelSettings {
             parameters: Arc::new(yivacy_rules::EngineParameters::default()),
             search,
             weight_scale: DictionaryWeightScale::default(),
-            length_bonus_per_character_q16: DEFAULT_LENGTH_BONUS_PER_CHARACTER_Q16,
-            octagram_q16_per_score_point: OCTAGRAM_Q16_PER_SCORE_POINT,
+            length_bonus_per_character_q16: DECODER_RULES.default_length_bonus_per_character_q16,
+            octagram_q16_per_score_point: DECODER_RULES.octagram_q16_per_score_point,
         }
     }
 

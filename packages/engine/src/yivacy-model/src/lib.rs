@@ -1,4 +1,5 @@
-//! Deterministic bounded segmentation, recall, and beam ranking for the portable runtime.
+//! Candidate refresh for the portable engine: segmentation, recall, decoding,
+//! scoring and final ranking behind one entry point.
 
 mod analysis;
 mod beam;
@@ -6,28 +7,22 @@ mod beam_path;
 mod beam_ranking;
 mod beam_scoring;
 mod learned;
-pub mod ranking;
+mod octagram;
+mod ranking;
 mod recall;
+mod refresh;
+mod timings;
 mod weights;
 
-mod octagram;
+pub use analysis::SegmentationAnalysis;
+pub use beam::BeamStageTimings;
 pub use octagram::{validate_octagram_file, OctagramModel};
-pub use yivacy_rules::decoder::*;
-
-pub use analysis::{
-    best_segments_with_analysis_settings, CandidateMatchKind, SegmentEdge, SegmentationAnalysis,
+pub use ranking::rank_final_candidates;
+pub use recall::{candidate_order, exact_candidates_with_analysis};
+pub use refresh::{
+    refresh, CandidateInput, CandidateOutput, CandidateTextProjection, RefreshedCandidate,
 };
-#[cfg(test)]
-use beam::beam_candidates_with_analysis;
-pub use beam::{
-    beam_candidates_with_analysis_and_timings, BeamSearchSettings, BeamStageTimings,
-    DecodedCandidate,
-};
-pub use recall::{
-    abbreviation_candidates, candidate_order, exact_candidates_with_analysis,
-    exact_texts_with_analysis, prefix_candidates, prefix_unit_candidates_with_ranking,
-    retain_candidate_budget, PrefixScoreBounds,
-};
+pub use timings::CandidateStageTimings;
 
 #[cfg(test)]
 mod tests {

@@ -8,8 +8,6 @@ pub use yivacy_rules::EngineParameters;
 
 use yivacy_rules::ENGINE_RULES;
 
-pub use yivacy_rules::decoder::SPELLING_ABBREVIATION_PENALTY_Q16;
-
 /// Maximum number of letters in one built-in pinyin syllable.
 pub const MAX_PINYIN_SYLLABLE_LENGTH: usize = ENGINE_RULES.pinyin.max_syllable_length;
 

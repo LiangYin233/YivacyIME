@@ -8,125 +8,12 @@ use super::candidates::{
     take_candidate_id, CandidateBatchView, CandidateComputation, CandidateLearning,
 };
 use super::extensions::LearningPolicy;
-use super::session::{is_cancelled, make_snapshot, PartialSelection, Session};
-use std::collections::BTreeMap;
-#[cfg(test)]
-use std::collections::BTreeSet;
-use std::sync::atomic::AtomicBool;
-use yivacy_dict::{DictionaryEntryView, MemoryDictionary};
+use super::session::{make_snapshot, PartialSelection, Session};
 use yivacy_types::{
     Candidate, CandidateSource, CommitResult, ErrorCode, HandleResult, LearningEvent,
     LearningSelectionSignal, LearningToken, SnapshotStatus, YivacyError, MAX_COMMIT_UTF16,
     MAX_PREEDIT_UTF16,
 };
-
-/// Resolves authoritative readings once per homophone bucket during a refresh.
-pub(super) struct CandidateReadingCache<'a> {
-    dictionary: &'a MemoryDictionary,
-    buckets: BTreeMap<String, BTreeMap<&'a str, Option<DictionaryEntryView<'a>>>>,
-    #[cfg(feature = "benchmark-timings")]
-    pub(super) bucket_scans: u64,
-    #[cfg(feature = "benchmark-timings")]
-    pub(super) rows_scanned: u64,
-}
-
-impl<'a> CandidateReadingCache<'a> {
-    pub(super) fn new(dictionary: &'a MemoryDictionary) -> Self {
-        Self {
-            dictionary,
-            buckets: BTreeMap::new(),
-            #[cfg(feature = "benchmark-timings")]
-            bucket_scans: 0,
-            #[cfg(feature = "benchmark-timings")]
-            rows_scanned: 0,
-        }
-    }
-
-    pub(super) fn path(
-        &mut self,
-        candidate: &Candidate,
-        cancellation: Option<&AtomicBool>,
-    ) -> Option<Vec<LearningToken>> {
-        if candidate.source != CandidateSource::Dictionary
-            || candidate
-                .attributes
-                .contains(&CandidateAttribute::Correction)
-        {
-            return Some(Vec::new());
-        }
-        if !self.buckets.contains_key(&candidate.code) {
-            let mut readings = BTreeMap::<&str, Option<DictionaryEntryView<'a>>>::new();
-            #[cfg(feature = "benchmark-timings")]
-            {
-                self.bucket_scans += 1;
-            }
-            for entry in self.dictionary.lookup(&candidate.code, usize::MAX) {
-                if is_cancelled(cancellation) {
-                    return None;
-                }
-                #[cfg(feature = "benchmark-timings")]
-                {
-                    self.rows_scanned += 1;
-                }
-                if !entry.reading_is_authoritative() {
-                    continue;
-                }
-                readings
-                    .entry(entry.text())
-                    .and_modify(|current| {
-                        if current
-                            .as_ref()
-                            .is_some_and(|existing| !existing.syllables().eq(entry.syllables()))
-                        {
-                            *current = None;
-                        }
-                    })
-                    .or_insert(Some(entry));
-            }
-            self.buckets.insert(candidate.code.clone(), readings);
-        }
-        let reading = self.buckets[&candidate.code]
-            .get(candidate.text.as_str())
-            .and_then(Option::as_ref)
-            .map(|entry| entry.syllables().map(str::to_owned).collect())
-            .unwrap_or_default();
-        Some(vec![LearningToken {
-            code: candidate.code.clone(),
-            text: candidate.text.clone(),
-            reading,
-        }])
-    }
-}
-
-#[cfg(test)]
-pub(super) fn candidate_learning_path(
-    candidate: &Candidate,
-    dictionary: &MemoryDictionary,
-) -> Vec<LearningToken> {
-    if candidate.source == CandidateSource::Dictionary
-        && !candidate
-            .attributes
-            .contains(&CandidateAttribute::Correction)
-    {
-        let mut readings = dictionary
-            .lookup(&candidate.code, usize::MAX)
-            .filter(|entry| entry.text() == candidate.text && entry.reading_is_authoritative())
-            .map(|entry| entry.syllables().map(str::to_owned).collect::<Vec<_>>())
-            .collect::<BTreeSet<_>>();
-        let reading = if readings.len() == 1 {
-            readings.pop_first().unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        vec![LearningToken {
-            code: candidate.code.clone(),
-            text: candidate.text.clone(),
-            reading,
-        }]
-    } else {
-        Vec::new()
-    }
-}
 
 pub(super) fn selected_token_context(selections: &[PartialSelection]) -> Vec<LearningToken> {
     let mut context = Vec::with_capacity(2);

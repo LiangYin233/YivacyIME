@@ -8,7 +8,6 @@ use super::selection::{candidate_selection_signal, selected_token_context, Candi
 use super::session::{
     derive_status, is_cancelled, is_single_final_query, PartialSelection, Session,
 };
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -635,36 +634,38 @@ impl Engine {
                     best_complete_score.filter(|_| extends_input),
                 );
             };
-            let bounds = (initial_context.is_empty() && user_context_for_ranking.is_none())
-                .then_some(PrefixScoreBounds {
-                    multi_syllable_query,
-                    flattened_code_len,
-                    complete_code_exists,
-                });
+            let context_adjustment_upper = if input_code_len <= 1
+                || (!initial_context.is_empty() && self.octagram_model.is_some())
+            {
+                None
+            } else if let Some(snapshot) = user_context_for_ranking {
+                let history: Vec<_> = initial_context
+                    .iter()
+                    .map(|token| token.text.clone())
+                    .collect();
+                snapshot.prefix_user_score_upper_bound_q16(
+                    &history,
+                    analysis.code(),
+                    self.user_context_weight_percent
+                        .min(parameters.ranking.max_user_context_weight_percent),
+                )
+            } else {
+                Some(0)
+            };
+            let bounds = context_adjustment_upper.map(|upper| PrefixScoreBounds {
+                // Clipping the dictionary base plus the user score can
+                // make a negative adjustment closer to zero.
+                context_adjustment_upper_q16: upper.max(0),
+                multi_syllable_query,
+                flattened_code_len,
+                complete_code_exists,
+            });
             yivacy_model::prefix_candidates(
                 &self.dictionary,
                 analysis.code(),
                 parameters.decoder.max_prefix_entries,
                 rank_prefix,
                 bounds,
-                |prefix_singles| {
-                    let exact_singles = exact_candidates.iter().filter(|candidate| {
-                        !single_final_query
-                            || !candidate
-                                .attributes
-                                .contains(&CandidateAttribute::Abbreviation)
-                    });
-                    let prefix_singles = prefix_singles.filter(|candidate| {
-                        !single_final_query && !direct_texts.contains(candidate.text.as_str())
-                    });
-                    self.visible_single_score_floor(
-                        code,
-                        input_code_len,
-                        prior_selections,
-                        exact_singles,
-                        prefix_singles,
-                    )
-                },
                 cancellation,
             )
         }) else {
@@ -770,74 +771,6 @@ struct FinalizedCandidates {
 }
 
 impl Engine {
-    fn visible_single_score_floor<'a, 'b>(
-        &self,
-        code: &str,
-        input_code_len: usize,
-        prior_selections: &[PartialSelection],
-        exact_singles: impl Iterator<Item = &'a Candidate>,
-        prefix_singles: impl Iterator<Item = &'b Candidate>,
-    ) -> Option<i32> {
-        const PROTECTED_RANK: usize = 5;
-        let selected_utf16: usize = prior_selections
-            .iter()
-            .map(|selection| selection.rendered_text.encode_utf16().count())
-            .sum();
-        let emojis = if self.extension_config.emoji_enabled {
-            self.extension_resources.emoji_table.lookup(code)
-        } else {
-            &[]
-        };
-        let mut best: Vec<(i32, String)> = Vec::with_capacity(PROTECTED_RANK + 1);
-        let mut observe = |candidate: &Candidate| {
-            if usize::from(candidate.consumed_code_len) != input_code_len
-                || candidate.source != CandidateSource::Dictionary
-                || candidate
-                    .attributes
-                    .contains(&CandidateAttribute::Correction)
-                || candidate.text.chars().count() != 1
-                || (best.len() == PROTECTED_RANK
-                    && best[PROTECTED_RANK - 1].0 >= candidate.score_q16)
-            {
-                return;
-            }
-            let rendered =
-                if self.extension_config.opencc_profile == yivacy_rules::OpenCcProfile::Unchanged {
-                    Cow::Borrowed(candidate.text.as_str())
-                } else {
-                    Cow::Owned(
-                        self.extension_resources
-                            .text_converter
-                            .convert(&candidate.text, self.extension_config.opencc_profile),
-                    )
-                };
-            if selected_utf16 + rendered.encode_utf16().count() > MAX_COMMIT_UTF16
-                || emojis
-                    .iter()
-                    .any(|value| value.emoji.as_str() == rendered.as_ref())
-            {
-                return;
-            }
-            if let Some(index) = best
-                .iter()
-                .position(|(_, text)| text.as_str() == rendered.as_ref())
-            {
-                if best[index].0 >= candidate.score_q16 {
-                    return;
-                }
-                best.remove(index);
-            }
-            let index = best.partition_point(|(score, _)| *score >= candidate.score_q16);
-            best.insert(index, (candidate.score_q16, rendered.into_owned()));
-            best.truncate(PROTECTED_RANK);
-        };
-        exact_singles.for_each(&mut observe);
-        prefix_singles.for_each(observe);
-        // Single characters survive the word budget. Merging a dictionary
-        // identity can only raise its score, and display dedup keeps its best row.
-        best.get(PROTECTED_RANK - 1).map(|(score, _)| *score)
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn finalize_candidates(
         &self,

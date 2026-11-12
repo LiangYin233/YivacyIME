@@ -56,7 +56,8 @@ impl MemoryDictionary {
     }
 
     pub fn from_backing(backing: Arc<dyn DictionaryBacking>) -> Result<Self, YivacyError> {
-        let layout = ImageLayout::parse(backing.as_bytes())?;
+        let mut row_lengths = Vec::new();
+        let layout = ImageLayout::parse(backing.as_bytes(), Some(&mut row_lengths))?;
         let mut dictionary = Self {
             backing,
             layout,
@@ -64,7 +65,7 @@ impl MemoryDictionary {
             rules: yivacy_pinyin::default_spelling_rules(),
             prefix_index: Arc::new(LexicalPrefixIndex::default()),
         };
-        dictionary.prefix_index = Arc::new(LexicalPrefixIndex::build(&dictionary));
+        dictionary.prefix_index = Arc::new(LexicalPrefixIndex::build(&dictionary, &row_lengths));
         Ok(dictionary)
     }
 

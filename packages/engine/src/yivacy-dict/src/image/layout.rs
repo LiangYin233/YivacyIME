@@ -23,7 +23,10 @@ pub(crate) struct ImageLayout {
 }
 
 impl ImageLayout {
-    pub(crate) fn parse(bytes: &[u8]) -> Result<Self, YivacyError> {
+    pub(crate) fn parse(
+        bytes: &[u8],
+        row_lengths: Option<&mut Vec<u16>>,
+    ) -> Result<Self, YivacyError> {
         if bytes.len() < DATA_START || bytes.get(..4) != Some(MAGIC.as_slice()) {
             return Err(corrupt());
         }
@@ -100,7 +103,7 @@ impl ImageLayout {
             sections,
         };
         layout.validate_section_shapes()?;
-        layout.validate_offsets_and_rows(bytes)?;
+        layout.validate_offsets_and_rows(bytes, row_lengths)?;
         layout.validate_trie(bytes)?;
         Ok(layout)
     }

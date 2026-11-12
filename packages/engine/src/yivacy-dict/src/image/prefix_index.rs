@@ -104,7 +104,7 @@ pub(crate) struct LexicalPrefixIndex {
 }
 
 impl LexicalPrefixIndex {
-    pub(crate) fn build(dictionary: &MemoryDictionary) -> Self {
+    pub(crate) fn build(dictionary: &MemoryDictionary, row_lengths: &[u16]) -> Self {
         let leaf_count = dictionary.candidate_count().div_ceil(PREFIX_BLOCK_ROWS);
         let mut nodes = Vec::with_capacity(leaf_count.saturating_mul(2).saturating_sub(1));
         let mut block = None;
@@ -112,7 +112,10 @@ impl LexicalPrefixIndex {
         for key_position in 0..dictionary.key_count() {
             let key_id = dictionary.key_at_code_position(key_position);
             let code_len = dictionary.key_code(key_id).chars().count();
-            for row_id in dictionary.key_row_start(key_id)..dictionary.key_row_end(key_id) {
+            let row_start = dictionary.key_row_start(key_id);
+            let row_end = dictionary.key_row_end(key_id);
+            for (offset, &text_len) in row_lengths[row_start..row_end].iter().enumerate() {
+                let row_id = row_start + offset;
                 let current = block.get_or_insert_with(|| RowBlock {
                     first_key: key_position,
                     first_row: row_id,
@@ -123,7 +126,7 @@ impl LexicalPrefixIndex {
                 current.end_key = key_position + 1;
                 current.last_row_end = row_id + 1;
                 current.summary.include_row(
-                    dictionary.row_text(row_id).chars().count(),
+                    usize::from(text_len),
                     code_len,
                     dictionary.row_weight(row_id),
                 );

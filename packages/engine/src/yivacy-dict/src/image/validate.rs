@@ -37,9 +37,13 @@ impl ImageLayout {
         Ok(())
     }
 
-    pub(crate) fn validate_offsets_and_rows(&self, bytes: &[u8]) -> Result<(), YivacyError> {
+    pub(crate) fn validate_offsets_and_rows(
+        &self,
+        bytes: &[u8],
+        row_lengths: Option<&mut Vec<u16>>,
+    ) -> Result<(), YivacyError> {
         self.validate_offset_tables(bytes)?;
-        self.validate_rows_and_syllables(bytes)?;
+        self.validate_rows_and_syllables(bytes, row_lengths)?;
         self.validate_key_rows(bytes)?;
         self.validate_code_order(bytes)
     }
@@ -69,18 +73,29 @@ impl ImageLayout {
         Ok(())
     }
 
-    fn validate_rows_and_syllables(&self, bytes: &[u8]) -> Result<(), YivacyError> {
+    fn validate_rows_and_syllables(
+        &self,
+        bytes: &[u8],
+        mut row_lengths: Option<&mut Vec<u16>>,
+    ) -> Result<(), YivacyError> {
         let text_pool = self.section_bytes(bytes, section::TEXT_POOL);
         let syllable_pool = self.section_bytes(bytes, section::SYLLABLE_POOL);
         let mut weights = WeightStats::new();
+        if let Some(lengths) = row_lengths.as_mut() {
+            lengths.reserve_exact(self.candidate_count);
+        }
         for row in 0..self.candidate_count {
             let start = self.u32_at(bytes, section::ROW_TEXT_OFFSETS, row) as usize;
             let end = self.u32_at(bytes, section::ROW_TEXT_OFFSETS, row + 1) as usize;
             let Ok(text) = std::str::from_utf8(&text_pool[start..end]) else {
                 return Err(corrupt());
             };
-            if !yivacy_types::is_valid_entry_text(text) {
+            let text_len = text.chars().count();
+            if !(1..=yivacy_types::MAX_ENTRY_CHARS).contains(&text_len) {
                 return Err(corrupt());
+            }
+            if let Some(lengths) = row_lengths.as_mut() {
+                lengths.push(u16::try_from(text_len).map_err(|_| corrupt())?);
             }
             let weight = self.i32_at(bytes, section::ROW_WEIGHTS, row);
             if weight < 0 {

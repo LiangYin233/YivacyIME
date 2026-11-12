@@ -420,6 +420,22 @@ pub trait ContextScoreSnapshot: Send + Sync {
         0
     }
 
+    /// Bounds the combined user score of every candidate whose full code starts
+    /// with `code_prefix`, for the supplied history in this snapshot.
+    ///
+    /// The combined score scales the context score with a saturating multiply
+    /// by `weight_percent` followed by division by 100, then saturating-adds
+    /// the greater of the word and phrase preferences. Return `None` when no
+    /// bound is available.
+    fn prefix_user_score_upper_bound_q16(
+        &self,
+        _history: &[String],
+        _code_prefix: &str,
+        _weight_percent: u8,
+    ) -> Option<i32> {
+        None
+    }
+
     /// Learned phrases included in this immutable refresh snapshot.
     fn learned_word_index(&self) -> &LearnedWordIndex {
         static EMPTY: OnceLock<LearnedWordIndex> = OnceLock::new();

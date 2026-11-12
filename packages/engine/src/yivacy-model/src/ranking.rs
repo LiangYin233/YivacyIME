@@ -68,7 +68,7 @@ pub fn apply_dictionary_context_rank(
     input_code_len: usize,
     cancellation: Option<&AtomicBool>,
 ) {
-    if initial_context.is_empty() && user_context.is_none() {
+    if user_context.is_none() && (initial_context.is_empty() || octagram.is_none()) {
         return;
     }
     let ends_input = usize::from(candidate.consumed_code_len) >= input_code_len;

@@ -324,6 +324,7 @@ fn expand_positions<'cache>(
     let mut prune_scratch = PruneScratch::default();
     let mut beams: Vec<Vec<PartialPath>> = vec![Vec::new(); code_len + 1];
     let mut pending_prune = vec![false; code_len + 1];
+    let mut retained_score_floors = vec![None; code_len + 1];
     beams[0].push(prepared_entries.root_path(initial_context));
     for (position, search_edges) in edges_by_start
         .iter_mut()
@@ -408,15 +409,22 @@ fn expand_positions<'cache>(
                 {
                     timings.ranked_rows += rank_status.scanned_rows as u64;
                     timings.rank_cache_hits += u64::from(rank_status.cache_hit);
-                    timings.expanded_paths += rank_scratch.ranked_entries.len() as u64;
                 }
                 #[cfg(not(feature = "benchmark-timings"))]
                 let _ = rank_status;
                 yivacy_rules::measure_stage!(timings, expand_prune_ns, {
-                    let expanded = !rank_scratch.ranked_entries.is_empty();
-                    let mut last_push_pruned = false;
+                    let end = search_edge.edge.end;
                     for scored in rank_scratch.ranked_entries.drain(..) {
-                        last_push_pruned = expand_beam_entry(
+                        // A full destination beam already has enough eligible
+                        // paths ahead of this entry and the rest of this edge.
+                        if retained_score_floors[end].is_some_and(|floor| scored.scores.0 < floor) {
+                            break;
+                        }
+                        #[cfg(feature = "benchmark-timings")]
+                        {
+                            timings.expanded_paths += 1;
+                        }
+                        let pruned = expand_beam_entry(
                             &mut beams,
                             &path,
                             &search_edge.edge,
@@ -427,9 +435,11 @@ fn expand_positions<'cache>(
                             cancellation,
                             scored.scores,
                         )?;
-                    }
-                    if expanded {
-                        pending_prune[search_edge.edge.end] = !last_push_pruned;
+                        pending_prune[end] = !pruned;
+                        if pruned && beams[end].len() == search.beam_width {
+                            retained_score_floors[end] =
+                                beams[end].last().map(|path| path.score_q16);
+                        }
                     }
                 });
             }

@@ -175,6 +175,7 @@ impl UserOverlay {
         // count and preference is computed once instead of once per table.
         let mut unigram = BTreeMap::<String, f64>::new();
         let mut word_preference = BTreeMap::<String, i32>::new();
+        let mut max_word_preference_q16 = 0;
         for (word, count) in &self.context_unigrams {
             let decayed = decayed_effective_count_with_parameters(
                 &self.parameters,
@@ -183,10 +184,9 @@ impl UserOverlay {
                 self.event_sequence,
             );
             unigram.insert(word.clone(), decayed);
-            word_preference.insert(
-                word.clone(),
-                preference_q16_with_parameters(&self.parameters, decayed),
-            );
+            let preference = preference_q16_with_parameters(&self.parameters, decayed);
+            max_word_preference_q16 = max_word_preference_q16.max(preference);
+            word_preference.insert(word.clone(), preference);
         }
         let total_unigrams = unigram.values().sum();
         let vocabulary = unigram.len().max(1) as f64;
@@ -271,6 +271,7 @@ impl UserOverlay {
             outgoing,
             total_unigrams,
             word_preference,
+            max_word_preference_q16,
             phrase_preference,
             learned_word_index,
         }

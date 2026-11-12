@@ -1149,6 +1149,47 @@ fn precomputed_missing_context_scores_match_the_original_formula_exactly() {
 }
 
 #[test]
+fn prefix_user_bound_covers_context_and_both_preference_sources() {
+    let mut overlay = UserOverlay::default();
+    let mut phrase = event_with_path(&[("zhong", "中"), ("guo", "国")]);
+    phrase.code = "zhongguo".into();
+    phrase.text = "中国".into();
+    for _ in 0..24 {
+        overlay.increment(&phrase);
+    }
+    overlay.increment(&event_with_path(&[("shu", "数"), ("zi", "字")]));
+    let snapshot = overlay.context_snapshot();
+
+    for history in [vec![], vec!["中".into()], vec!["陌生".into()]] {
+        for prefix in ["zh", "gu", "sh", "x"] {
+            for weight in [0, 20, 50] {
+                let bound = snapshot
+                    .prefix_user_score_upper_bound_q16(&history, prefix, weight)
+                    .unwrap();
+                for (code, text) in [
+                    ("zhongguo", "中国"),
+                    ("zhong", "中"),
+                    ("guo", "国"),
+                    ("shu", "数"),
+                    ("x", "未见"),
+                ] {
+                    if code.starts_with(prefix) {
+                        let context = snapshot
+                            .score_context_q16(&history, text)
+                            .saturating_mul(i32::from(weight))
+                            / 100;
+                        let preference = snapshot
+                            .word_preference_q16(text)
+                            .max(snapshot.phrase_bonus_q16(code, text));
+                        assert!(context.saturating_add(preference) <= bound);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn context_snapshot_publication_reuses_and_replaces_after_learning_changes() {
     let path = path("context-cache");
     let store = LearningStore::open(&path).expect("store should open");

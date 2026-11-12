@@ -235,8 +235,9 @@ impl<'a> PrefixBaseScore<'a> {
     }
 }
 
-/// Context-independent runtime adjustments that bound the score of prefix rows.
+/// Runtime adjustments that bound the score of prefix rows.
 pub struct PrefixScoreBounds {
+    pub context_adjustment_upper_q16: i32,
     pub multi_syllable_query: bool,
     pub flattened_code_len: usize,
     pub complete_code_exists: bool,
@@ -259,6 +260,7 @@ impl PrefixScoreBounds {
         code_len: usize,
         parameters: &EngineParameters,
     ) -> i32 {
+        score = score.saturating_add(self.context_adjustment_upper_q16);
         if self.multi_syllable_query {
             score = score.saturating_sub(multi_syllable_length_penalty(text_len, parameters));
         }
@@ -272,16 +274,13 @@ impl PrefixScoreBounds {
 
 /// Recalls entries whose code begins with the query.
 ///
-/// Passing bounds certifies that ranking adds only the given fixed adjustments
-/// and may lower the resulting score. The floor callback supplies a lower bound
-/// on the fifth visible candidate, independently of the word results.
+/// Passing bounds certifies that ranking stays at or below the upper score.
 pub fn prefix_candidates(
     dictionary: &MemoryDictionary,
     code: &str,
     limit: usize,
     rank: impl FnMut(&mut Candidate),
     bounds: Option<PrefixScoreBounds>,
-    visible_floor: impl FnOnce(&mut dyn Iterator<Item = &Candidate>) -> Option<i32>,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<Candidate>> {
     let limit = limit.min(dictionary.parameters().decoder.max_prefix_entries);
@@ -311,11 +310,7 @@ pub fn prefix_candidates(
         let keys = dictionary.prefix_code_range(code);
         if let Some(bounds) = bounds.filter(|bounds| bounds.supports(dictionary.parameters())) {
             recall.collect(root, &keys, PrefixRowClass::Single)?;
-            if let Some(floor) = visible_floor(&mut recall.selection.singles.values()) {
-                recall.search_words(root, &keys, &bounds, floor)?;
-            } else {
-                recall.collect(root, &keys, PrefixRowClass::Word)?;
-            }
+            recall.search_words(root, &keys, &bounds)?;
         } else {
             // Context scoring can raise any row's score. Visit all matching
             // rows in lexical order when a score bound is unavailable.
@@ -330,7 +325,6 @@ pub fn prefix_candidates(
 enum PrefixRowClass {
     Any,
     Single,
-    Word,
 }
 
 impl PrefixRowClass {
@@ -338,7 +332,6 @@ impl PrefixRowClass {
         match self {
             Self::Any => true,
             Self::Single => summary.contains_single,
-            Self::Word => summary.words.is_some(),
         }
     }
 
@@ -346,7 +339,6 @@ impl PrefixRowClass {
         match self {
             Self::Any => true,
             Self::Single => text_len == 1,
-            Self::Word => text_len > 1,
         }
     }
 }
@@ -424,11 +416,7 @@ impl<'a, Rank: FnMut(&mut Candidate)> PrefixRecall<'a, Rank> {
         root: PrefixIndexNode<'_>,
         keys: &Range<usize>,
         bounds: &PrefixScoreBounds,
-        global_floor: i32,
     ) -> Option<()> {
-        let cutoff = |selection: &RecallSelection| {
-            selection.word_floor().map(|floor| floor.min(global_floor))
-        };
         let mut pending = BinaryHeap::new();
         if let Some(root) = pending_prefix(root, keys, &self.scoring, bounds) {
             pending.push(root);
@@ -437,11 +425,15 @@ impl<'a, Rank: FnMut(&mut Candidate)> PrefixRecall<'a, Rank> {
             if is_cancelled(self.cancellation) {
                 return None;
             }
-            if cutoff(&self.selection).is_some_and(|floor| upper_score < floor) {
+            if self
+                .selection
+                .word_floor()
+                .is_some_and(|floor| upper_score < floor)
+            {
                 break;
             }
             if let Some(children) = node.children() {
-                let floor = cutoff(&self.selection);
+                let floor = self.selection.word_floor();
                 pending.extend(children.into_iter().filter_map(|child| {
                     pending_prefix(child, keys, &self.scoring, bounds)
                         .filter(|child| floor.is_none_or(|floor| child.upper_score >= floor))
@@ -463,7 +455,11 @@ impl<'a, Rank: FnMut(&mut Candidate)> PrefixRecall<'a, Rank> {
                 let code_len = entry.code().chars().count();
                 let score = self.scoring.row_score(entry.weight(), text_len, code_len);
                 let upper_score = bounds.apply(score, text_len, code_len, self.scoring.parameters);
-                if cutoff(&self.selection).is_some_and(|floor| upper_score < floor) {
+                if self
+                    .selection
+                    .word_floor()
+                    .is_some_and(|floor| upper_score < floor)
+                {
                     continue;
                 }
                 self.insert(entry, score);

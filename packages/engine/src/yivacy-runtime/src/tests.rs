@@ -4389,6 +4389,72 @@ fn emoji_lookup_requires_an_exact_flattened_code_and_leaves_ordinary_candidates_
 }
 
 #[test]
+fn learned_prefix_bound_matches_unbounded_custom_snapshot() {
+    struct PreferredCompletion(bool);
+
+    impl ContextScoreSnapshot for PreferredCompletion {
+        fn score_q16(&self, _previous_word: &str, _next_word: &str) -> i32 {
+            0
+        }
+
+        fn phrase_bonus_q16(&self, code: &str, text: &str) -> i32 {
+            if code == "zhangza" && text == "学习词" {
+                500_000
+            } else {
+                0
+            }
+        }
+
+        fn prefix_user_score_upper_bound_q16(
+            &self,
+            _history: &[String],
+            prefix: &str,
+            _weight_percent: u8,
+        ) -> Option<i32> {
+            self.0.then(|| {
+                if "zhangza".starts_with(prefix) {
+                    500_000
+                } else {
+                    0
+                }
+            })
+        }
+    }
+
+    let entries =
+        ["张", "章", "掌", "长", "丈", "障", "涨", "仗"]
+            .into_iter()
+            .map(|text| DictionaryEntry::from_syllables(text, ["zhang"], 100_000))
+            .chain((0..256).map(|index| {
+                DictionaryEntry::from_literal_code(format!("低频{index}"), "zhangra", 1)
+            }))
+            .chain((0..24).map(|index| {
+                DictionaryEntry::from_literal_code(format!("高频{index}"), "zhangda", 100_000)
+            }))
+            .chain([DictionaryEntry::from_literal_code(
+                "学习词",
+                "zhangza",
+                2_000,
+            )]);
+    let engine = Engine::with_dictionary(MemoryDictionary::new(entries));
+    let mut bounded = engine
+        .clone()
+        .with_learning_sink(Arc::new(SnapshotSink(Arc::new(PreferredCompletion(true)))))
+        .new_session();
+    let mut exhaustive = engine
+        .with_learning_sink(Arc::new(SnapshotSink(Arc::new(PreferredCompletion(false)))))
+        .new_session();
+    type_code(&mut bounded, "zhang");
+    type_code(&mut exhaustive, "zhang");
+    assert_eq!(bounded.snapshot(), exhaustive.snapshot());
+    assert!(bounded
+        .snapshot()
+        .candidates
+        .iter()
+        .any(|row| row.text == "学习词"));
+}
+
+#[test]
 fn bounded_prefix_matches_context_search_after_display_deduplication() {
     let dictionary = MemoryDictionary::new(
         ["發", "发", "張", "掌", "甲", "乙", "丙", "丁", "戊", "己"]

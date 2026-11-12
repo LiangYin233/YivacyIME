@@ -1,7 +1,12 @@
 import CheckCircleRoundedIcon from "@mui/icons-material/CheckCircleRounded";
 import { useState } from "react";
 import type { CandidateUiConfig } from "../../types";
-import { candidateAppearanceStyle, DEFAULT_CANDIDATE_UI } from "../../candidate/appearance";
+import {
+  candidateAppearanceStyle,
+  candidateThemeForColors,
+  candidateThemeStyle,
+  DEFAULT_CANDIDATE_UI,
+} from "../../candidate/appearance";
 import { CANDIDATE_THEMES } from "../../themes";
 import { SettingsSelect } from "../components/SettingsSelect";
 import { useSettings } from "../store";
@@ -19,13 +24,18 @@ export function AppearancePage() {
   const { draft, setDraft, changed } = useSettingsDraft<CandidateUiConfig>(settings.candidate_ui);
   const [saving, runPending] = usePendingAction();
   const [previewKey, setPreviewKey] = useState(0);
+  const selectedTheme = candidateThemeForColors(draft.colors);
+  const customColors = selectedTheme === undefined;
   const save = () => runPending(() => update({ type: "candidate_ui", config: draft }, (state) => {
     state.candidate_ui = draft;
   }, "候选框外观已保存并生效"));
   return <div className="page-stack">
     <section className="panel">
       <div className="panel-heading"><div><h2>候选显示与外观</h2></div>
-        <button className="text-button" disabled={saving} onClick={() => setDraft({ ...DEFAULT_CANDIDATE_UI })}>恢复默认值</button>
+        <button className="text-button" disabled={saving} onClick={() => setDraft({
+          ...DEFAULT_CANDIDATE_UI,
+          colors: customColors ? draft.colors : DEFAULT_CANDIDATE_UI.colors,
+        })}>{customColors ? "恢复其他默认项" : "恢复默认值"}</button>
       </div>
       <fieldset className="appearance-fields" disabled={saving}>
         <legend className="sr-only">候选框外观配置</legend>
@@ -34,22 +44,29 @@ export function AppearancePage() {
             <strong id="candidate-theme-heading">配色方案</strong>
             <small>候选窗口背景、文字与高亮颜色</small>
           </div>
-          <div className="theme-grid" role="radiogroup" aria-labelledby="candidate-theme-heading">
-            {CANDIDATE_THEMES.map((theme) => {
-              const selected = draft.theme === theme.id;
-              return <label className={`theme-card${selected ? " selected" : ""}`} key={theme.id} data-candidate-theme={theme.id}>
-                <input type="radio" name="candidate-theme" value={theme.id} checked={selected}
-                  onChange={() => setDraft({ ...draft, theme: theme.id })} />
-                <span className="theme-band" aria-hidden="true"><span /><span /><span /></span>
-                <span className="theme-card-footer">
-                  <span className="theme-card-label">
-                    <span className="theme-card-name">{theme.name}</span>
-                    <span className="theme-card-en">{theme.en}</span>
+          <div className={`theme-picker${customColors ? " is-locked" : ""}`}>
+            <div className="theme-grid" role="radiogroup" aria-labelledby="candidate-theme-heading" aria-disabled={customColors}>
+              {CANDIDATE_THEMES.map((theme) => {
+                const selected = selectedTheme?.id === theme.id;
+                return <label className={`theme-card${selected ? " selected" : ""}`} key={theme.id}
+                  style={candidateThemeStyle(theme)}>
+                  <input type="radio" name="candidate-theme" value={theme.id} checked={selected} disabled={customColors}
+                    onChange={() => setDraft({ ...draft, colors: theme.colors })} />
+                  <span className="theme-band" aria-hidden="true"><span /><span /><span /></span>
+                  <span className="theme-card-footer">
+                    <span className="theme-card-label">
+                      <span className="theme-card-name">{theme.name}</span>
+                      <span className="theme-card-en">{theme.en}</span>
+                    </span>
+                    {selected ? <CheckCircleRoundedIcon className="theme-card-check" fontSize="inherit" aria-hidden="true" /> : null}
                   </span>
-                  {selected ? <CheckCircleRoundedIcon className="theme-card-check" fontSize="inherit" aria-hidden="true" /> : null}
-                </span>
-              </label>;
-            })}
+                </label>;
+              })}
+            </div>
+            {customColors ? <div className="theme-picker-overlay" role="note">
+              <strong>当前使用自定义配色</strong>
+              <span>主题切换已锁定。编辑数据目录 ui.json 中的 candidate_ui.colors 并重启 YivacyIME 后生效。</span>
+            </div> : null}
           </div>
         </div>
         <div className="setting-list">
@@ -75,7 +92,7 @@ export function AppearancePage() {
     </section>
     <section className="panel">
       <div className="panel-heading"><div><h2>候选框预览</h2></div><button className="text-button" onClick={() => setPreviewKey((key) => key + 1)}>重播入场动画</button></div>
-      <div className="appearance-preview" style={candidateAppearanceStyle(draft)} data-candidate-theme={draft.theme}>
+      <div className="appearance-preview" style={candidateAppearanceStyle(draft)}>
         <div className="candidate-frame candidate-entering" key={previewKey}>
           <section className="candidate-surface" aria-label="候选框外观预览"><div className="candidate-toolbar">
             <ol className="candidate-list">{["你好", "您好", "你"].slice(0, draft.candidates_per_page).map((text, index) => <li className={`candidate-row${index === 0 ? " selected" : ""}`} key={text}>

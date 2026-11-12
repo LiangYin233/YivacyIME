@@ -849,7 +849,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn every_declared_candidate_theme_id_is_accepted() {
+        fn every_declared_candidate_palette_is_valid() {
             let themes = super::CANDIDATE_THEMES.as_slice();
             let unique: std::collections::HashSet<&str> =
                 themes.iter().map(|theme| theme.id.as_str()).collect();
@@ -857,13 +857,20 @@ macro_rules! yivacy_tests {
 
             for theme in themes {
                 let config = CandidateUiConfig {
-                    theme: theme.id.clone(),
+                    colors: theme.colors.clone(),
                     ..CandidateUiConfig::default()
                 };
-                assert!(config.validate().is_ok(), "declared theme {} must validate", theme.id);
+                assert!(config.validate().is_ok(), "palette {} must validate", theme.id);
             }
-            let unknown = CandidateUiConfig { theme: "neon".into(), ..CandidateUiConfig::default() };
-            assert!(unknown.validate().is_err());
+
+            let invalid = CandidateUiConfig {
+                colors: super::CandidateColors {
+                    background: "#GGGGGG".into(),
+                    ..CandidateUiConfig::default().colors
+                },
+                ..CandidateUiConfig::default()
+            };
+            assert!(invalid.validate().is_err());
         }
 
     };

@@ -1012,7 +1012,14 @@ macro_rules! yivacy_tests {
             let settings = dictionary_settings(&temporary.root);
             let appearance = CandidateUiConfig {
                 candidates_per_page: 9,
-                theme: "ocean".into(),
+                colors: crate::ui_preferences::CandidateColors {
+                    background: "#202E39".into(),
+                    foreground: "#EAF5F8".into(),
+                    border: "#4B6675".into(),
+                    accent: "#8FD9E6".into(),
+                    selection: "#31566A".into(),
+                    muted: "#A6BCC6".into(),
+                },
                 enter_ms: 0,
                 exit_ms: 1200,
                 highlight_ms: 250,
@@ -1057,11 +1064,14 @@ macro_rules! yivacy_tests {
                 candidate_ui,
                 ..UiPreferences::default()
             };
-            let theme = |theme: &str| CandidateUiConfig {
-                theme: theme.into(),
-                ..CandidateUiConfig::default()
+            let colors = |background: &str| crate::ui_preferences::CandidateColors {
+                background: background.into(),
+                ..CandidateUiConfig::default().colors
             };
-            assert!(write(&prefs(theme("neon"))).is_err());
+            assert!(write(&prefs(CandidateUiConfig {
+                colors: colors("not-a-color"),
+                ..CandidateUiConfig::default()
+            })).is_err());
             assert!(write(&prefs(CandidateUiConfig {
                     exit_ms: 4000,
                     ..CandidateUiConfig::default()
@@ -1069,7 +1079,14 @@ macro_rules! yivacy_tests {
 
             let valid = prefs(CandidateUiConfig {
                 candidates_per_page: 5,
-                theme: "plum".into(),
+                colors: crate::ui_preferences::CandidateColors {
+                    background: "#292633".into(),
+                    foreground: "#F0EAF5".into(),
+                    border: "#574C66".into(),
+                    accent: "#CFA9EA".into(),
+                    selection: "#514361".into(),
+                    muted: "#B3A8BD".into(),
+                },
                 enter_ms: 90,
                 exit_ms: 400,
                 highlight_ms: 90,

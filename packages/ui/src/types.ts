@@ -1,5 +1,3 @@
-import type { CandidateThemeId } from "./themes";
-
 export type ConfigIssue = { file: "runtime" | "engine" | "ui"; name: string; kind: string; location: string };
 
 export type ScreenRect = { left: number; top: number; right: number; bottom: number };
@@ -119,9 +117,18 @@ export type EngineRuntimeStatus = {
   learning_pending: number;
 };
 
+export type CandidateColors = {
+  background: string;
+  foreground: string;
+  border: string;
+  accent: string;
+  selection: string;
+  muted: string;
+};
+
 export type CandidateUiConfig = {
   candidates_per_page: number;
-  theme: CandidateThemeId;
+  colors: CandidateColors;
   enter_ms: number;
   exit_ms: number;
   highlight_ms: number;

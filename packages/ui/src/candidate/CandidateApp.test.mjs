@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { installReactDom, mountReactModule, loadTestModule, mockModules } from '../test-support.mjs';
 
+const GREEN_COLORS = {
+  background: '#FFFFFF', foreground: '#263F35', border: '#B1D7C1CC',
+  accent: '#087744', selection: '#DCF4E5', muted: '#89968F',
+};
+
 test('candidate event subscriptions release listeners before or after setup completes', async () => {
   const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
   Object.defineProperty(globalThis, 'window', { configurable: true, value: { __TAURI_INTERNALS__: {} } });
@@ -204,11 +209,11 @@ test('new candidates interrupt exit while delayed sizing retains the displayed p
     await act(async()=>handlers['candidate-display-changed']());
     await act(async()=>handlers.snapshot({...snapshot('分页配置'),selected_id:9,candidates:Array.from({length:10},(_,index)=>({id:index+1,text:`候选${index+1}`,annotation:null}))}));
     assert.deepEqual(viewports.at(-1).visible_ids,[8,9,10]);
-    await act(async()=>handlers['candidate-ui-changed']({payload:{candidates_per_page:9,theme:'green',enter_ms:280,exit_ms:280,highlight_ms:140}}));
+    await act(async()=>handlers['candidate-ui-changed']({payload:{candidates_per_page:9,colors:GREEN_COLORS,enter_ms:280,exit_ms:280,highlight_ms:140}}));
     assert.deepEqual(viewports.at(-1).visible_ids,[1,2,3,4,5,6,7,8,9]);
     assert.equal(viewports.at(-1).selected_id,9,'changing page size keeps the highlighted candidate');
     assert.equal(frame().querySelectorAll('li').length,9);
-    await act(async()=>handlers['candidate-ui-changed']({payload:{candidates_per_page:1,theme:'green',enter_ms:280,exit_ms:280,highlight_ms:140}}));
+    await act(async()=>handlers['candidate-ui-changed']({payload:{candidates_per_page:1,colors:GREEN_COLORS,enter_ms:280,exit_ms:280,highlight_ms:140}}));
     assert.deepEqual(viewports.at(-1).visible_ids,[9]);
     assert.equal(viewports.at(-1).page_starts.length,10);
   } finally {
@@ -243,7 +248,7 @@ async function candidateHarness({ rowWidth = 70, maxWindowWidth = 300 } = {}) {
   globalThis.candidateTest = {
     hasTauri: true,
     listen: async (name, handler) => { handlers[name] = handler; return () => {}; },
-    invokeSettings: async () => ({candidates_per_page:7, theme:'green', enter_ms:280, exit_ms:280, highlight_ms:140}),
+    invokeSettings: async () => ({candidates_per_page:7, colors:GREEN_COLORS, enter_ms:280, exit_ms:280, highlight_ms:140}),
     watchCandidateTiming: () => {},
     sendCandidateTimingMark: () => {},
     getCandidateWindowLimits: async () => {

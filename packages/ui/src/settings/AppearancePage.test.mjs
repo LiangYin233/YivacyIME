@@ -5,8 +5,12 @@ import { installReactDom, mountReactModule, mockModules } from '../test-support.
 test('candidate page limit previews, saves with appearance, and restores the default', async () => {
   const { window, restore } = installReactDom();
   const pending = [];
+  const blueColors = {
+    background: '#FFFFFF', foreground: '#25384F', border: '#B6CCE6',
+    accent: '#185AA5', selection: '#E1EEFF', muted: '#61748B',
+  };
   globalThis.appearanceTest = {
-    settings: { candidate_ui: { candidates_per_page: 7, theme: 'blue', enter_ms: 0, exit_ms: 200, highlight_ms: 100 } },
+    settings: { candidate_ui: { candidates_per_page: 7, colors: blueColors, enter_ms: 0, exit_ms: 200, highlight_ms: 100 } },
     update: (change) => new Promise(resolve => pending.push({ change, resolve })),
   };
   let fixture;
@@ -35,7 +39,7 @@ test('candidate page limit previews, saves with appearance, and restores the def
     assert.equal(pending.length, 0);
     await act(async () => save().click());
     assert.equal(pending[0].change.type, 'candidate_ui');
-    assert.deepEqual(pending[0].change.config, { candidates_per_page: 1, theme: 'blue', enter_ms: 0, exit_ms: 200, highlight_ms: 100 });
+    assert.deepEqual(pending[0].change.config, { candidates_per_page: 1, colors: blueColors, enter_ms: 0, exit_ms: 200, highlight_ms: 100 });
     assert.equal(document.querySelector('fieldset').disabled, true);
     // A failed save retains the edited limit for retry.
     await act(async () => pending.shift().resolve());

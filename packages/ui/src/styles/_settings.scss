@@ -276,12 +276,7 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
 .appearance-actions { display: flex; align-items: center; gap: 14px; margin-top: 20px; }
 .appearance-preview { margin-top: 12px; overflow-x: auto; border-radius: 12px; background: rgba(128, 148, 138, .08); }
 
-/*
- * Palette picker: a card per scheme with a three-segment band on top and the
- * name underneath. Each card carries `data-candidate-theme`, so the band and
- * the selected outline reuse the candidate window's variables instead of
- * duplicating colours in TypeScript.
- */
+/* Palette picker uses the shared catalogue's inline swatch properties. */
 .theme-field { padding-bottom: 16px; border-bottom: 1px solid #eaf2ed; }
 .theme-heading {
   strong, small { display: block; }
@@ -289,6 +284,15 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
   small { margin-top: 5px; color: tokens.$text-secondary; font-size: tokens.$text-xs; }
 }
 .theme-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+.theme-picker { position: relative; display: flow-root; }
+.theme-picker.is-locked .theme-grid { opacity: .28; filter: grayscale(.7); }
+.theme-picker-overlay {
+  position: absolute; z-index: 2; inset: 0; display: grid; align-content: center; justify-items: center; gap: 6px;
+  padding: 18px; border: 1px solid tokens.$soft-border; border-radius: 10px; color: tokens.$text-primary;
+  background: rgba(255, 255, 255, .88); text-align: center; pointer-events: auto;
+  strong { font-size: tokens.$text-sm; }
+  span { max-width: 380px; color: tokens.$text-secondary; font-size: tokens.$text-xs; line-height: 1.5; }
+}
 .theme-card {
   position: relative; display: grid; align-content: start; overflow: hidden; min-width: 0;
   border: 1px solid tokens.$soft-border; border-radius: 10px; background: tokens.$surface;
@@ -318,6 +322,7 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
 .theme-card-check { flex: 0 0 auto; color: var(--theme-ink, #{tokens.$brand}); font-size: 16px; }
 .appearance-fields:disabled .theme-card { cursor: default; }
 .appearance-fields:disabled .theme-card:hover:not(.selected) { border-color: tokens.$soft-border; }
+.theme-picker.is-locked .theme-card { cursor: default; }
 /* Kept next to the base rule: these must stay after it to win the cascade. */
 @media (max-width: 760px) { .theme-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 520px) { .theme-grid { grid-template-columns: minmax(0, 1fr); } }

@@ -2,7 +2,7 @@
 //!
 //! Candidate presentation — pagination, palette and animation timing — has no effect on
 //! decoding, so it does not live in `config.json`: the engine never reads it,
-//! and a palette id must not be able to make the engine reject a config. It is
+//! and a palette must not be able to make the engine reject a config. It is
 //! stored in `ui.json` beside the engine config and read only from here.
 
 use crate::error::UiError;
@@ -13,6 +13,7 @@ use yivacy_host::DataRoot;
 #[derive(Deserialize)]
 struct CandidateTheme {
     id: String,
+    colors: CandidateColors,
 }
 
 static CANDIDATE_THEMES: std::sync::LazyLock<Vec<CandidateTheme>> =
@@ -26,12 +27,40 @@ const MAX_ANIMATION_MS: u16 = 2000;
 const MAX_HIGHLIGHT_MS: u16 = 1000;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct CandidateColors {
+    #[garde(custom(valid_hex_color))]
+    pub background: String,
+    #[garde(custom(valid_hex_color))]
+    pub foreground: String,
+    #[garde(custom(valid_hex_color))]
+    pub border: String,
+    #[garde(custom(valid_hex_color))]
+    pub accent: String,
+    #[garde(custom(valid_hex_color))]
+    pub selection: String,
+    #[garde(custom(valid_hex_color))]
+    pub muted: String,
+}
+
+impl Default for CandidateColors {
+    fn default() -> Self {
+        CANDIDATE_THEMES
+            .iter()
+            .find(|theme| theme.id == "green")
+            .expect("candidate theme catalogue should contain green")
+            .colors
+            .clone()
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Validate)]
 #[serde(default, deny_unknown_fields)]
 pub struct CandidateUiConfig {
     #[garde(range(min = 1, max = 9))]
     pub candidates_per_page: u8,
-    #[garde(custom(valid_theme))]
-    pub theme: String,
+    #[garde(dive)]
+    pub colors: CandidateColors,
     #[garde(range(max = MAX_ANIMATION_MS))]
     pub enter_ms: u16,
     #[garde(range(max = MAX_ANIMATION_MS))]
@@ -44,7 +73,7 @@ impl Default for CandidateUiConfig {
     fn default() -> Self {
         Self {
             candidates_per_page: 7,
-            theme: "green".into(),
+            colors: CandidateColors::default(),
             enter_ms: 100,
             exit_ms: 100,
             highlight_ms: 140,
@@ -70,11 +99,14 @@ impl Default for UiPreferences {
     }
 }
 
-fn valid_theme(value: &str, _: &()) -> garde::Result {
-    if CANDIDATE_THEMES.iter().any(|theme| theme.id == value) {
+fn valid_hex_color(value: &str, _: &()) -> garde::Result {
+    let Some(hex) = value.strip_prefix('#') else {
+        return Err(garde::Error::new("expected a hexadecimal color"));
+    };
+    if matches!(hex.len(), 6 | 8) && hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         Ok(())
     } else {
-        Err(garde::Error::new("unknown candidate theme"))
+        Err(garde::Error::new("expected a hexadecimal color"))
     }
 }
 

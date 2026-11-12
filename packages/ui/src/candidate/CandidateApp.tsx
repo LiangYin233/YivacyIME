@@ -451,7 +451,6 @@ export function CandidateApp() {
       {showActivePresentation ? (
         <div
           style={candidateAppearanceStyle(appearance)}
-          data-candidate-theme={appearance.theme}
           className={`candidate-frame${surfaceShown && entering ? " candidate-entering" : ""}${exiting ? " candidate-exiting" : ""}`}
           onAnimationEnd={(event) => {
             if (event.animationName === "candidate-frame-enter") {

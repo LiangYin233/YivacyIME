@@ -20,7 +20,7 @@ fn is_single_syllable_exact(edge: &SegmentEdge) -> bool {
             .is_some_and(|reading| reading.len() == 1)
 }
 
-pub(super) fn suppress_redundant_beam_abbreviations(edges_by_start: &mut [Vec<BeamEdge<'_>>]) {
+pub(super) fn suppress_redundant_beam_abbreviations(edges_by_start: &mut [Vec<BeamEdge>]) {
     for edges in edges_by_start {
         let has_full_spelling = edges
             .iter()
@@ -69,15 +69,30 @@ impl LearnedBucket {
     }
 }
 
-pub(super) struct BeamEdge<'a> {
+/// Immutable beam-search edge specification after graph construction completes.
+pub(super) struct BeamEdge {
     pub(super) edge: SegmentEdge,
-    // Staging rows collected by `add_learned_edges`; moved into a shared
-    // immutable bucket before scoring begins.
-    pub(super) learned_entries: Vec<yivacy_dict::DictionaryEntry>,
     pub(super) learned_bucket: Arc<LearnedBucket>,
-    pub(super) learned_metadata: Vec<Arc<PreparedEntryMetadata>>,
-    pub(super) dictionary_entries: Arc<[PreparedBeamEntry<'a>]>,
     pub(super) shared_code: Arc<str>,
+}
+
+/// Staging edge used while building the search graph before learned buckets are shared.
+pub(super) struct LearnedEdgeDraft {
+    pub(super) edge: SegmentEdge,
+    pub(super) learned_entries: Vec<yivacy_dict::DictionaryEntry>,
+    pub(super) shared_code: Arc<str>,
+}
+
+pub(super) struct PreparedBeamEdgeData<'a> {
+    pub(super) dictionary_entries: Arc<[PreparedBeamEntry<'a>]>,
+    pub(super) learned_metadata: Vec<Arc<PreparedEntryMetadata>>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct BeamEdgeView<'edge, 'dictionary> {
+    pub(super) beam_edge: &'edge BeamEdge,
+    pub(super) dictionary_entries: &'edge Arc<[PreparedBeamEntry<'dictionary>]>,
+    pub(super) learned_metadata: &'edge [Arc<PreparedEntryMetadata>],
 }
 
 pub(super) struct PreparedBeamEntry<'a> {
@@ -85,17 +100,38 @@ pub(super) struct PreparedBeamEntry<'a> {
     pub(super) metadata: Arc<PreparedEntryMetadata>,
 }
 
-impl BeamEdge<'_> {
+impl<'edge, 'dictionary> BeamEdgeView<'edge, 'dictionary> {
+    pub(super) fn edge(self) -> &'edge SegmentEdge {
+        &self.beam_edge.edge
+    }
+
+    pub(super) fn dictionary_bucket_identity(self) -> usize {
+        Arc::as_ptr(self.dictionary_entries) as *const () as usize
+    }
+
+    pub(super) fn learned_bucket_identity(self) -> Option<usize> {
+        (!self.beam_edge.learned_bucket.is_empty())
+            .then_some(Arc::as_ptr(&self.beam_edge.learned_bucket) as *const () as usize)
+    }
+
+    pub(super) fn row_count(self) -> usize {
+        self.dictionary_entries.len() + self.beam_edge.learned_bucket.len()
+    }
+
     pub(super) fn prepared_entries(
-        &self,
-    ) -> impl Iterator<Item = (DictionaryEntryView<'_>, &PreparedEntryMetadata)> {
+        self,
+    ) -> impl Iterator<Item = (DictionaryEntryView<'edge>, &'edge PreparedEntryMetadata)>
+    where
+        'dictionary: 'edge,
+    {
         self.dictionary_entries
             .iter()
             .map(|row| (row.entry, row.metadata.as_ref()))
             .chain(
-                self.learned_bucket
+                self.beam_edge
+                    .learned_bucket
                     .iter()
-                    .zip(&self.learned_metadata)
+                    .zip(self.learned_metadata)
                     .map(|(entry, metadata)| (entry, metadata.as_ref())),
             )
     }
@@ -170,7 +206,7 @@ pub(super) fn add_learned_edges(
     correction_graph: Option<&PinyinGraph>,
     learned_index: &yivacy_types::LearnedWordIndex,
     parameters: &yivacy_rules::EngineParameters,
-    edges_by_start: &mut [Vec<BeamEdge<'_>>],
+    edges_by_start: &mut [Vec<LearnedEdgeDraft>],
     cancellation: Option<&AtomicBool>,
 ) -> Option<()> {
     if graph.input_len() == 0 || learned_index.is_empty() {
@@ -246,7 +282,7 @@ fn collect_matched_learned_words<'a>(
 fn emit_learned_edges(
     matched_learned_words: Vec<MatchedLearnedWord<'_>>,
     parameters: &yivacy_rules::EngineParameters,
-    edges_by_start: &mut [Vec<BeamEdge<'_>>],
+    edges_by_start: &mut [Vec<LearnedEdgeDraft>],
     cancellation: Option<&AtomicBool>,
 ) -> Option<()> {
     for (learned, reading, matches) in matched_learned_words {
@@ -299,12 +335,9 @@ fn emit_learned_edges(
                 }
             } else {
                 let shared_code = Arc::from(edge.code.as_str());
-                edges.push(BeamEdge {
+                edges.push(LearnedEdgeDraft {
                     edge,
                     learned_entries: vec![learned_entry],
-                    learned_bucket: LearnedBucket::empty(),
-                    learned_metadata: Vec::new(),
-                    dictionary_entries: Arc::from([]),
                     shared_code,
                 });
             }
@@ -316,28 +349,38 @@ fn emit_learned_edges(
     Some(())
 }
 
-pub(super) fn share_learned_buckets(edges_by_start: &mut [Vec<BeamEdge<'_>>]) {
+pub(super) fn share_learned_buckets(drafts: Vec<Vec<LearnedEdgeDraft>>) -> Vec<Vec<BeamEdge>> {
     let mut buckets = HashMap::<(String, Option<Vec<String>>), Arc<LearnedBucket>>::new();
-    for edge in edges_by_start.iter_mut().flat_map(|edges| edges.iter_mut()) {
-        if edge.learned_entries.is_empty() {
-            edge.learned_bucket = LearnedBucket::empty();
-            continue;
-        }
-        let key = (edge.edge.code.clone(), edge.edge.reading.clone());
-        let bucket = if let Some(existing) = buckets.get(&key) {
-            if existing.entries.as_ref() == edge.learned_entries.as_slice() {
-                edge.learned_entries.clear();
-                Arc::clone(existing)
-            } else {
-                // Distinct row sets require distinct scoring-cache identities.
-                LearnedBucket::new(std::mem::take(&mut edge.learned_entries))
-            }
-        } else {
-            let bucket: Arc<LearnedBucket> =
-                LearnedBucket::new(std::mem::take(&mut edge.learned_entries));
-            buckets.insert(key, Arc::clone(&bucket));
-            bucket
-        };
-        edge.learned_bucket = bucket;
-    }
+    drafts
+        .into_iter()
+        .map(|edges| {
+            edges
+                .into_iter()
+                .map(|draft| {
+                    let learned_bucket = if draft.learned_entries.is_empty() {
+                        LearnedBucket::empty()
+                    } else {
+                        let key = (draft.edge.code.clone(), draft.edge.reading.clone());
+                        if let Some(existing) = buckets.get(&key) {
+                            if existing.entries.as_ref() == draft.learned_entries.as_slice() {
+                                Arc::clone(existing)
+                            } else {
+                                // Distinct row sets require distinct scoring-cache identities.
+                                LearnedBucket::new(draft.learned_entries)
+                            }
+                        } else {
+                            let bucket = LearnedBucket::new(draft.learned_entries);
+                            buckets.insert(key, Arc::clone(&bucket));
+                            bucket
+                        }
+                    };
+                    BeamEdge {
+                        edge: draft.edge,
+                        learned_bucket,
+                        shared_code: draft.shared_code,
+                    }
+                })
+                .collect()
+        })
+        .collect()
 }

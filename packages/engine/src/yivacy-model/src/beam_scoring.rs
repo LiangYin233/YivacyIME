@@ -74,6 +74,7 @@ fn hash_entry_code_text(code: &str, text: &str) -> u64 {
 }
 
 impl PreparedEntryMetadata {
+    #[cfg(test)]
     pub(super) fn new(
         entry: DictionaryEntryView<'_>,
         settings: &BeamModelSettings,

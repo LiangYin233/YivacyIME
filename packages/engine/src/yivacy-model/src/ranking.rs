@@ -2,36 +2,27 @@
 
 use crate::analysis::is_cancelled;
 use crate::analysis::CandidateMatchKind;
-use crate::beam::{BeamSearchSettings, DecodedCandidate};
+use crate::beam::DecodedCandidate;
 use crate::beam_path::PartialPath;
 use crate::beam_scoring::{
-    score_dictionary_entry_with_context, BeamModelSettings, BeamScoringContext,
-    PreparedEntryMetadata,
+    score_dictionary_entry_with_context, BeamModelSettings, BeamScoringContext, PreparedEntryCache,
 };
 use crate::recall::{candidate_order, retain_candidate_budget};
 use std::cmp::Ordering;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::AtomicBool;
-use yivacy_dict::{EntryIdentity, MemoryDictionary};
+use yivacy_dict::MemoryDictionary;
 use yivacy_types::{Candidate, CandidateAttribute, LearningToken};
 
 type BucketRanks = HashMap<String, (i32, Vec<CandidateAttribute>)>;
 type BucketRanksByCode = HashMap<String, BucketRanks>;
-/// One prepared metadata instance per dictionary row.
-///
-/// Deliberately independent of `PreparedEntryCache`: this cache lives for one
-/// candidate refresh and fills before beam decoding starts, while the beam
-/// cache also interns text ids. `text_id` stays 0 here, which this path never
-/// reads.
-type PreparedRows = HashMap<EntryIdentity, PreparedEntryMetadata>;
 
 /// Dictionary context scores for one refresh, keyed by homophone bucket.
 #[derive(Default)]
 pub struct DictionaryContextRanks {
     /// Indexed by `ends_input`.
     buckets: [BucketRanksByCode; 2],
-    prepared: PreparedRows,
 }
 
 impl DictionaryContextRanks {
@@ -39,11 +30,11 @@ impl DictionaryContextRanks {
         &mut self,
         ends_input: bool,
         code: &str,
-        build: impl FnOnce(&mut PreparedRows) -> BucketRanks,
+        build: impl FnOnce() -> BucketRanks,
     ) -> &BucketRanks {
         let slot = &mut self.buckets[usize::from(ends_input)];
         if !slot.contains_key(code) {
-            let ranks = build(&mut self.prepared);
+            let ranks = build();
             slot.insert(code.to_owned(), ranks);
         }
         &slot[code]
@@ -60,16 +51,16 @@ pub struct CandidateRankingContext<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn apply_dictionary_context_rank(
+pub(crate) fn apply_dictionary_context_rank(
     candidate: &mut Candidate,
     dictionary: &MemoryDictionary,
     cache: &mut DictionaryContextRanks,
-    search: BeamSearchSettings,
+    prepared: &mut PreparedEntryCache<'_>,
+    settings: &BeamModelSettings,
     octagram: Option<&crate::OctagramModel>,
     initial_context: &[LearningToken],
     user_context: Option<&dyn yivacy_types::ContextScoreSnapshot>,
     input_code_len: usize,
-    parameters: &std::sync::Arc<yivacy_rules::EngineParameters>,
     cancellation: Option<&AtomicBool>,
 ) {
     if user_context.is_none() && (initial_context.is_empty() || octagram.is_none()) {
@@ -78,36 +69,29 @@ pub fn apply_dictionary_context_rank(
     let ends_input = usize::from(candidate.consumed_code_len) >= input_code_len;
     // The same homophone bucket is visited by exact and prefix recall. Score
     // it once instead of rescanning every row for every visible text, and keep
-    // the prepared metadata so the other bucket reuses it.
-    let ranks = cache.bucket(ends_input, candidate.code.as_str(), |prepared| {
+    // the prepared metadata in the shared cache so beam decoding reuses it.
+    let ranks = cache.bucket(ends_input, candidate.code.as_str(), || {
         let scoring = BeamScoringContext {
             octagram,
             initial_context,
             user_context,
         };
         let path = PartialPath::root(initial_context);
-        let settings = BeamModelSettings::for_dictionary(
-            search,
-            dictionary,
-            std::sync::Arc::clone(parameters),
-        );
         let prepared_context = scoring.prepared_octagram_context(&path, None);
         let mut ranks = BucketRanks::new();
         for entry in dictionary.lookup(&candidate.code, usize::MAX) {
             if is_cancelled(cancellation) {
                 break;
             }
-            let metadata = prepared
-                .entry(entry.identity())
-                .or_insert_with(|| PreparedEntryMetadata::new(entry, &settings, octagram));
+            let metadata = prepared.get_or_prepare(entry, settings, octagram);
             let score = score_dictionary_entry_with_context(
                 entry,
                 ends_input,
                 &scoring,
                 &path,
-                &settings,
+                settings,
                 prepared_context.as_ref(),
-                metadata,
+                metadata.as_ref(),
             );
             ranks
                 .entry(entry.text().to_owned())

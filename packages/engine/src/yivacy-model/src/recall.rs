@@ -22,13 +22,44 @@ pub fn exact_candidates_with_analysis(
     dictionary: &MemoryDictionary,
     analysis: &SegmentationAnalysis,
     limit: usize,
+    rank: impl FnMut(&mut Candidate),
+    cancellation: Option<&AtomicBool>,
+) -> Option<Vec<Candidate>> {
+    exact_candidates_inner(dictionary, analysis, limit, rank, None, cancellation)
+}
+
+/// Scores exact whole-input rows and collects all exact dictionary texts in one pass.
+pub(crate) fn exact_candidates_and_texts_with_analysis(
+    dictionary: &MemoryDictionary,
+    analysis: &SegmentationAnalysis,
+    limit: usize,
+    rank: impl FnMut(&mut Candidate),
+    cancellation: Option<&AtomicBool>,
+) -> Option<(Vec<Candidate>, BTreeSet<String>)> {
+    let mut direct_texts = BTreeSet::new();
+    let candidates = exact_candidates_inner(
+        dictionary,
+        analysis,
+        limit,
+        rank,
+        Some(&mut direct_texts),
+        cancellation,
+    )?;
+    Some((candidates, direct_texts))
+}
+
+fn exact_candidates_inner(
+    dictionary: &MemoryDictionary,
+    analysis: &SegmentationAnalysis,
+    limit: usize,
     mut rank: impl FnMut(&mut Candidate),
+    mut direct_texts: Option<&mut BTreeSet<String>>,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<Candidate>> {
     let parameters = analysis.parameters();
     let limit = limit.min(parameters.decoder.max_word_candidates);
     let mut candidates = Vec::new();
-    if limit == 0 || analysis.code().is_empty() {
+    if (limit == 0 && direct_texts.is_none()) || analysis.code().is_empty() {
         return Some(candidates);
     }
     let input_len = analysis.pinyin_graph.input_len();
@@ -44,6 +75,14 @@ pub fn exact_candidates_with_analysis(
         for entry in lookup_edge_entries(dictionary, edge, usize::MAX) {
             if is_cancelled(cancellation) {
                 return None;
+            }
+            if let Some(texts) = direct_texts.as_deref_mut() {
+                if !texts.contains(entry.text()) {
+                    texts.insert(entry.text().to_owned());
+                }
+            }
+            if limit == 0 {
+                continue;
             }
             let mut candidate = recall_candidate(
                 entry,
@@ -66,26 +105,13 @@ pub fn exact_candidates_with_analysis(
             candidates.push(candidate);
         }
     }
-    sort_dedup_and_limit_candidates(&mut candidates, limit);
-    for (index, candidate) in candidates.iter_mut().enumerate() {
-        candidate.id = (index as u32).saturating_add(1);
+    if limit > 0 {
+        sort_dedup_and_limit_candidates(&mut candidates, limit);
+        for (index, candidate) in candidates.iter_mut().enumerate() {
+            candidate.id = (index as u32).saturating_add(1);
+        }
     }
     (!is_cancelled(cancellation)).then_some(candidates)
-}
-
-/// Returns all exact dictionary texts that cover the complete analyzed input.
-pub fn exact_texts_with_analysis(
-    dictionary: &MemoryDictionary,
-    analysis: &SegmentationAnalysis,
-) -> BTreeSet<String> {
-    let input_len = analysis.pinyin_graph.input_len();
-    analysis
-        .edges
-        .iter()
-        .filter(|edge| edge.start == 0 && edge.end == input_len && edge.kind == SegmentKind::Exact)
-        .flat_map(|edge| lookup_edge_entries(dictionary, edge, usize::MAX))
-        .map(|entry| entry.text().to_owned())
-        .collect()
 }
 
 /// Recalls complete entries through bounded mixed spelling paths.

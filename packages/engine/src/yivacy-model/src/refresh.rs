@@ -10,9 +10,8 @@
 use crate::analysis::{
     best_segments_with_analysis_settings, is_cancelled, CandidateMatchKind, SegmentationAnalysis,
 };
-use crate::beam::{
-    beam_candidates_with_analysis_and_timings, BeamSearchSettings, BeamStageTimings,
-};
+use crate::beam::{beam_candidates_with_analysis_and_cache, BeamSearchSettings, BeamStageTimings};
+use crate::beam_scoring::{BeamModelSettings, PreparedEntryCache};
 use crate::octagram::OctagramModel;
 use crate::ranking::{
     apply_dictionary_context_rank, apply_incomplete_code_penalty,
@@ -21,14 +20,14 @@ use crate::ranking::{
     rank_final_candidates, CandidateRankingContext, DecodedPaths, DictionaryContextRanks,
 };
 use crate::recall::{
-    abbreviation_candidates, exact_candidates_with_analysis, exact_texts_with_analysis,
-    prefix_candidates, prefix_unit_candidates_with_ranking, PrefixScoreBounds,
+    abbreviation_candidates, exact_candidates_and_texts_with_analysis, prefix_candidates,
+    prefix_unit_candidates_with_ranking, PrefixScoreBounds,
 };
 use crate::timings::CandidateStageTimings;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use yivacy_dict::{DictionaryEntryView, MemoryDictionary};
+use yivacy_dict::MemoryDictionary;
 use yivacy_pinyin::{
     canonicalize_code, has_multi_syllable_path, is_single_vowel_syllable, split_pinyin,
 };
@@ -80,10 +79,30 @@ pub trait CandidateTextProjection {
     fn project(&self, text: &str) -> String;
 }
 
-/// Resolves authoritative readings once per homophone bucket during a refresh.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum AuthoritativeReading {
+    None,
+    Unique(u32),
+    Ambiguous,
+}
+
+#[derive(Clone, Copy)]
+struct BucketRowState {
+    reading: AuthoritativeReading,
+    best_kind: Option<CandidateMatchKind>,
+}
+
+struct ReadingBucket<'a> {
+    distinct_readings: Vec<Arc<[String]>>,
+    rows: HashMap<&'a str, BucketRowState>,
+    has_match_kinds: bool,
+}
+
+/// Resolves match classifications and authoritative readings once per homophone
+/// bucket during a refresh.
 struct CandidateReadingCache<'a> {
     dictionary: &'a MemoryDictionary,
-    buckets: BTreeMap<String, BTreeMap<&'a str, Option<DictionaryEntryView<'a>>>>,
+    buckets: HashMap<String, ReadingBucket<'a>>,
     #[cfg(feature = "benchmark-timings")]
     bucket_scans: u64,
     #[cfg(feature = "benchmark-timings")]
@@ -94,7 +113,7 @@ impl<'a> CandidateReadingCache<'a> {
     fn new(dictionary: &'a MemoryDictionary) -> Self {
         Self {
             dictionary,
-            buckets: BTreeMap::new(),
+            buckets: HashMap::new(),
             #[cfg(feature = "benchmark-timings")]
             bucket_scans: 0,
             #[cfg(feature = "benchmark-timings")]
@@ -102,9 +121,124 @@ impl<'a> CandidateReadingCache<'a> {
         }
     }
 
-    fn path(
+    fn ensure_bucket(
+        &mut self,
+        code: &str,
+        analysis: Option<&SegmentationAnalysis>,
+        cancellation: Option<&AtomicBool>,
+    ) -> Option<&ReadingBucket<'a>> {
+        let needs_scan = match self.buckets.get(code) {
+            Some(bucket) => analysis.is_some() && !bucket.has_match_kinds,
+            None => true,
+        };
+        if needs_scan {
+            let fallback = analysis.map(|analysis| analysis.code_match_kind(code));
+            let mut distinct_readings: Vec<Arc<[String]>> = Vec::new();
+            let mut last_reading: Option<(u32, Option<CandidateMatchKind>)> = None;
+            let mut rows = HashMap::<&'a str, BucketRowState>::new();
+            #[cfg(feature = "benchmark-timings")]
+            {
+                self.bucket_scans += 1;
+            }
+            for entry in self.dictionary.lookup(code, usize::MAX) {
+                if is_cancelled(cancellation) {
+                    return None;
+                }
+                #[cfg(feature = "benchmark-timings")]
+                {
+                    self.rows_scanned += 1;
+                }
+                let (reading_idx, kind) = if entry.reading_is_authoritative() {
+                    let (idx, kind) = match last_reading {
+                        Some((prev_idx, prev_kind))
+                            if entry.syllables().eq(distinct_readings[prev_idx as usize]
+                                .iter()
+                                .map(String::as_str)) =>
+                        {
+                            (prev_idx, prev_kind)
+                        }
+                        _ => {
+                            let syllables: Vec<String> =
+                                entry.syllables().map(str::to_owned).collect();
+                            let idx = distinct_readings
+                                .iter()
+                                .position(|existing| existing.as_ref() == syllables.as_slice())
+                                .unwrap_or_else(|| {
+                                    let idx = distinct_readings.len();
+                                    distinct_readings.push(syllables.into());
+                                    idx
+                                }) as u32;
+                            let kind = analysis.and_then(|analysis| {
+                                analysis.reading_match_kind(&distinct_readings[idx as usize])
+                            });
+                            last_reading = Some((idx, kind));
+                            (idx, kind)
+                        }
+                    };
+                    (Some(idx), kind)
+                } else {
+                    let Some(fallback) = fallback else {
+                        continue;
+                    };
+                    (
+                        None,
+                        (fallback == CandidateMatchKind::FullSpelling)
+                            .then_some(CandidateMatchKind::FullSpelling),
+                    )
+                };
+                rows.entry(entry.text())
+                    .and_modify(|state| {
+                        if let Some(idx) = reading_idx {
+                            state.reading = match state.reading {
+                                AuthoritativeReading::None => AuthoritativeReading::Unique(idx),
+                                AuthoritativeReading::Unique(existing) if existing != idx => {
+                                    AuthoritativeReading::Ambiguous
+                                }
+                                other => other,
+                            };
+                        }
+                        if state.best_kind != Some(CandidateMatchKind::FullSpelling)
+                            && kind.is_some()
+                        {
+                            state.best_kind = kind;
+                        }
+                    })
+                    .or_insert(BucketRowState {
+                        reading: reading_idx
+                            .map_or(AuthoritativeReading::None, AuthoritativeReading::Unique),
+                        best_kind: kind,
+                    });
+            }
+            self.buckets.insert(
+                code.to_owned(),
+                ReadingBucket {
+                    distinct_readings,
+                    rows,
+                    has_match_kinds: analysis.is_some(),
+                },
+            );
+        }
+        self.buckets.get(code)
+    }
+
+    fn match_kind(
+        &mut self,
+        analysis: &SegmentationAnalysis,
+        code: &str,
+        text: &str,
+    ) -> CandidateMatchKind {
+        let fallback = analysis.code_match_kind(code);
+        self.ensure_bucket(code, Some(analysis), None)
+            .and_then(|bucket| bucket.rows.get(text))
+            .and_then(|state| state.best_kind)
+            .unwrap_or(fallback)
+    }
+
+    fn path_with_code(
         &mut self,
         candidate: &Candidate,
+        code: &str,
+        text: &str,
         cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<LearningToken>> {
         if candidate.source != CandidateSource::Dictionary
@@ -114,45 +248,16 @@ impl<'a> CandidateReadingCache<'a> {
         {
             return Some(Vec::new());
         }
-        if !self.buckets.contains_key(&candidate.code) {
-            let mut readings = BTreeMap::<&str, Option<DictionaryEntryView<'a>>>::new();
-            #[cfg(feature = "benchmark-timings")]
-            {
-                self.bucket_scans += 1;
+        let bucket = self.ensure_bucket(code, None, cancellation)?;
+        let reading = match bucket.rows.get(text).map(|state| state.reading) {
+            Some(AuthoritativeReading::Unique(idx)) => {
+                bucket.distinct_readings[idx as usize].to_vec()
             }
-            for entry in self.dictionary.lookup(&candidate.code, usize::MAX) {
-                if is_cancelled(cancellation) {
-                    return None;
-                }
-                #[cfg(feature = "benchmark-timings")]
-                {
-                    self.rows_scanned += 1;
-                }
-                if !entry.reading_is_authoritative() {
-                    continue;
-                }
-                readings
-                    .entry(entry.text())
-                    .and_modify(|current| {
-                        if current
-                            .as_ref()
-                            .is_some_and(|existing| !existing.syllables().eq(entry.syllables()))
-                        {
-                            *current = None;
-                        }
-                    })
-                    .or_insert(Some(entry));
-            }
-            self.buckets.insert(candidate.code.clone(), readings);
-        }
-        let reading = self.buckets[&candidate.code]
-            .get(candidate.text.as_str())
-            .and_then(Option::as_ref)
-            .map(|entry| entry.syllables().map(str::to_owned).collect())
-            .unwrap_or_default();
+            _ => Vec::new(),
+        };
         Some(vec![LearningToken {
-            code: candidate.code.clone(),
-            text: candidate.text.clone(),
+            code: code.to_owned(),
+            text: text.to_owned(),
             reading,
         }])
     }
@@ -288,51 +393,60 @@ fn rank_candidates(
         parameters.ranking.boundary_penalty_units,
         parameters.decoder.paths_per_context,
     );
+    let beam_model_settings =
+        BeamModelSettings::for_dictionary(beam_settings, dictionary, Arc::clone(parameters));
     let mut dictionary_context_ranks = DictionaryContextRanks::default();
-    let mut rank_dictionary_candidate = |candidate: &mut Candidate| {
-        apply_dictionary_context_rank(
-            candidate,
-            dictionary,
-            &mut dictionary_context_ranks,
-            beam_settings,
-            octagram,
-            initial_context,
-            user_context_for_ranking,
-            input_code_len,
-            parameters,
-            cancellation,
-        );
-        if multi_syllable_query {
-            apply_multi_syllable_length_discount(candidate, parameters);
-        }
-        apply_incomplete_code_penalty(candidate, input_code_len, parameters);
-    };
-    let Some(mut exact_candidates) =
+    let mut prepared_entries = PreparedEntryCache::default();
+    let rank_dictionary_candidate =
+        |candidate: &mut Candidate,
+         context_ranks: &mut DictionaryContextRanks,
+         prepared: &mut PreparedEntryCache<'_>| {
+            apply_dictionary_context_rank(
+                candidate,
+                dictionary,
+                context_ranks,
+                prepared,
+                &beam_model_settings,
+                octagram,
+                initial_context,
+                user_context_for_ranking,
+                input_code_len,
+                cancellation,
+            );
+            if multi_syllable_query {
+                apply_multi_syllable_length_discount(candidate, parameters);
+            }
+            apply_incomplete_code_penalty(candidate, input_code_len, parameters);
+        };
+    let Some((mut exact_candidates, direct_texts)) =
         yivacy_rules::measure_stage!(&mut *timings, exact_candidates_ns, {
-            exact_candidates_with_analysis(
+            exact_candidates_and_texts_with_analysis(
                 dictionary,
                 analysis,
                 parameters.decoder.max_word_candidates,
-                &mut rank_dictionary_candidate,
+                |candidate| {
+                    rank_dictionary_candidate(
+                        candidate,
+                        &mut dictionary_context_ranks,
+                        &mut prepared_entries,
+                    );
+                },
                 cancellation,
             )
         })
     else {
         return Ok(None);
     };
-    // Direct texts are used to recognize decoded candidates already covered by exact lookup.
-    let direct_texts = yivacy_rules::measure_stage!(&mut *timings, direct_texts_ns, {
-        exact_texts_with_analysis(dictionary, analysis)
-    });
     let mut beam_timings = BeamStageTimings::default();
     let decoded_sentences = yivacy_rules::measure_stage!(&mut *timings, decode_beam_ns, {
-        beam_candidates_with_analysis_and_timings(
+        beam_candidates_with_analysis_and_cache(
             dictionary,
             analysis,
-            beam_settings,
+            &beam_model_settings,
             octagram,
             initial_context,
             user_context_for_ranking,
+            &mut prepared_entries,
             cancellation,
             &mut beam_timings,
         )
@@ -349,20 +463,12 @@ fn rank_candidates(
             apply_multi_syllable_length_discount(&mut decoded.candidate, parameters);
         }
     }
-    let mut dictionary_match_kinds = BTreeMap::new();
+    let mut reading_cache = CandidateReadingCache::new(dictionary);
     let mut match_kind = |candidate: &Candidate, path: Option<&[LearningToken]>| {
         if path.is_some() {
             return analysis.candidate_match_kind(dictionary, candidate, path);
         }
-        let kinds = dictionary_match_kinds
-            .entry(candidate.code.clone())
-            .or_insert_with(|| {
-                analysis.dictionary_match_kinds(
-                    &candidate.code,
-                    dictionary.lookup(&candidate.code, usize::MAX),
-                )
-            });
-        kinds[&candidate.text]
+        reading_cache.match_kind(analysis, &candidate.code, &candidate.text)
     };
     let mut full_spelling_score = |candidate: &Candidate, path: Option<&[LearningToken]>| {
         (!candidate
@@ -393,7 +499,7 @@ fn rank_candidates(
         flattened_code_len,
         best_complete_score,
     };
-    let (mut decoded_paths, mut supplemental_candidates) =
+    let (decoded_paths, mut supplemental_candidates) =
         yivacy_rules::measure_stage!(&mut *timings, decoded_merge_ns, {
             merge_decoded_beam_results(decoded_sentences, &ranking_context, &mut exact_candidates)
         });
@@ -441,7 +547,11 @@ fn rank_candidates(
                 {
                     timings.abbreviation_rows_scored += 1;
                 }
-                rank_dictionary_candidate(candidate);
+                rank_dictionary_candidate(
+                    candidate,
+                    &mut dictionary_context_ranks,
+                    &mut prepared_entries,
+                );
                 cap_supplemental(candidate, None, None);
             },
             cancellation,
@@ -449,22 +559,19 @@ fn rank_candidates(
     }) else {
         return Ok(None);
     };
-    let mut reading_cache = CandidateReadingCache::new(dictionary);
-    yivacy_rules::measure_stage!(&mut *timings, learning_paths_ns, {
-        for candidate in &abbreviations {
-            if decoded_paths
+    let mut abbreviation_codes: HashMap<u16, HashMap<String, String>> = HashMap::new();
+    for candidate in &abbreviations {
+        if candidate.code != code
+            && decoded_paths
                 .get(candidate.consumed_code_len, &candidate.text)
                 .is_none()
-            {
-                let Some(token_path) = reading_cache.path(candidate, cancellation) else {
-                    return Ok(None);
-                };
-                if !token_path.is_empty() {
-                    decoded_paths.insert(candidate, token_path);
-                }
-            }
+        {
+            abbreviation_codes
+                .entry(candidate.consumed_code_len)
+                .or_default()
+                .insert(candidate.text.clone(), candidate.code.clone());
         }
-    });
+    }
     supplemental_candidates.extend(abbreviations);
     let complete_code_exists = exact_candidates.iter().any(|candidate| {
         !candidate
@@ -477,7 +584,11 @@ fn rank_candidates(
             {
                 timings.prefix_rows_scored += 1;
             }
-            rank_dictionary_candidate(candidate);
+            rank_dictionary_candidate(
+                candidate,
+                &mut dictionary_context_ranks,
+                &mut prepared_entries,
+            );
             let extends_input = apply_prefix_penalties(
                 candidate,
                 flattened_code_len,
@@ -573,7 +684,13 @@ fn rank_candidates(
                     dictionary,
                     analysis,
                     parameters.decoder.max_word_candidates,
-                    &mut rank_dictionary_candidate,
+                    |candidate| {
+                        rank_dictionary_candidate(
+                            candidate,
+                            &mut dictionary_context_ranks,
+                            &mut prepared_entries,
+                        );
+                    },
                     cancellation,
                 )
             })
@@ -591,6 +708,7 @@ fn rank_candidates(
         supplemental_candidates,
         partial_candidates,
         &decoded_paths,
+        &abbreviation_codes,
         &mut reading_cache,
         &mut segments,
         timings,
@@ -600,8 +718,9 @@ fn rank_candidates(
     };
     yivacy_rules::measure_stage!(&mut *timings, cleanup_ns, {
         drop(reading_cache);
+        drop(abbreviation_codes);
         drop(dictionary_context_ranks);
-        drop(dictionary_match_kinds);
+        drop(prepared_entries);
         drop(direct_texts);
         drop(decoded_paths);
     });
@@ -624,6 +743,7 @@ fn finalize_candidates(
     supplemental_candidates: Vec<Candidate>,
     partial_candidates: Vec<Candidate>,
     decoded_paths: &DecodedPaths,
+    abbreviation_codes: &HashMap<u16, HashMap<String, String>>,
     reading_cache: &mut CandidateReadingCache<'_>,
     segments: &mut [Segment],
     #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
@@ -646,22 +766,6 @@ fn finalize_candidates(
                 return Ok(None);
             }
             let canonical_text = candidate.text.clone();
-            let mut token_path = Vec::new();
-            if !candidate
-                .attributes
-                .contains(&CandidateAttribute::Correction)
-                && candidate.source == CandidateSource::Dictionary
-            {
-                token_path = match decoded_paths.get(candidate.consumed_code_len, &canonical_text) {
-                    Some(path) => path.to_vec(),
-                    None => {
-                        let Some(path) = reading_cache.path(&candidate, cancellation) else {
-                            return Ok(None);
-                        };
-                        path
-                    }
-                };
-            }
             if candidate.source == CandidateSource::Dictionary {
                 candidate.text = projection.project(&candidate.text);
             }
@@ -682,6 +786,31 @@ fn finalize_candidates(
                 || !displayed.insert((candidate.consumed_code_len, candidate.text.clone()))
             {
                 continue;
+            }
+            let mut token_path = Vec::new();
+            if !candidate
+                .attributes
+                .contains(&CandidateAttribute::Correction)
+                && candidate.source == CandidateSource::Dictionary
+            {
+                token_path = match decoded_paths.get(candidate.consumed_code_len, &canonical_text) {
+                    Some(path) => path.to_vec(),
+                    None => {
+                        let lookup_code = abbreviation_codes
+                            .get(&candidate.consumed_code_len)
+                            .and_then(|by_text| by_text.get(&canonical_text))
+                            .map_or(candidate.code.as_str(), String::as_str);
+                        let Some(path) = reading_cache.path_with_code(
+                            &candidate,
+                            lookup_code,
+                            &canonical_text,
+                            cancellation,
+                        ) else {
+                            return Ok(None);
+                        };
+                        path
+                    }
+                };
             }
             final_candidates.push(RefreshedCandidate {
                 candidate,

@@ -15,7 +15,7 @@ use super::beam_scoring::{
 };
 use super::learned::{
     add_learned_edges, share_learned_buckets, suppress_redundant_beam_abbreviations, BeamEdge,
-    LearnedBucket,
+    BeamEdgeView, LearnedEdgeDraft, PreparedBeamEdgeData,
 };
 use super::octagram::OctagramModel;
 use std::sync::atomic::AtomicBool;
@@ -113,39 +113,45 @@ pub(crate) fn beam_candidates_with_analysis(
     user_context: Option<&dyn ContextScoreSnapshot>,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<DecodedCandidate>> {
-    beam_candidates_with_analysis_and_timings(
+    let parameters = analysis.parameters();
+    let settings = BeamModelSettings::for_dictionary(search, dictionary, Arc::clone(parameters));
+    let mut prepared_entries = PreparedEntryCache::default();
+    let mut timings = BeamStageTimings::default();
+    beam_candidates_with_analysis_and_cache(
         dictionary,
         analysis,
-        search,
+        &settings,
         octagram,
         initial_context,
         user_context,
+        &mut prepared_entries,
         cancellation,
-        &mut BeamStageTimings::default(),
+        &mut timings,
     )
 }
 
-/// Decodes with nested phase measurements for the runtime benchmark report.
+/// Decodes complete paths reusing a caller-owned prepared-entry cache.
 #[allow(clippy::too_many_arguments)]
-pub fn beam_candidates_with_analysis_and_timings(
-    dictionary: &MemoryDictionary,
+pub(super) fn beam_candidates_with_analysis_and_cache<'cache>(
+    dictionary: &'cache MemoryDictionary,
     analysis: &SegmentationAnalysis,
-    search: BeamSearchSettings,
+    settings: &BeamModelSettings,
     octagram: Option<&OctagramModel>,
     initial_context: &[LearningToken],
     user_context: Option<&dyn ContextScoreSnapshot>,
+    prepared_entries: &mut PreparedEntryCache<'cache>,
     cancellation: Option<&AtomicBool>,
     #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
     timings: &mut BeamStageTimings,
 ) -> Option<Vec<DecodedCandidate>> {
     let code = analysis.code();
+    let search = settings.search;
     let scoring = BeamScoringContext {
         octagram,
         initial_context,
         user_context,
     };
     let parameters = analysis.parameters();
-    let settings = BeamModelSettings::for_dictionary(search, dictionary, Arc::clone(parameters));
     if code.is_empty() || settings.search.beam_width == 0 || settings.search.limit == 0 {
         return Some(Vec::new());
     }
@@ -157,7 +163,7 @@ pub fn beam_candidates_with_analysis_and_timings(
         .correction_graph
         .as_ref()
         .map_or(0, PinyinGraph::max_correction_edits);
-    let mut edges_by_start = yivacy_rules::measure_stage!(timings, graph_ns, {
+    let edges_by_start = yivacy_rules::measure_stage!(timings, graph_ns, {
         build_beam_edges(
             analysis,
             chars.len(),
@@ -168,21 +174,18 @@ pub fn beam_candidates_with_analysis_and_timings(
         )?
     });
 
-    let expanded = expand_positions(
+    let mut beams = expand_positions(
         dictionary,
         search,
-        &settings,
+        settings,
         &scoring,
         initial_context,
         max_correction_edits,
-        &mut edges_by_start,
+        &edges_by_start,
+        prepared_entries,
         timings,
         cancellation,
     )?;
-    let ExpandedBeams {
-        mut beams,
-        prepared_entries,
-    } = expanded;
     let candidates = yivacy_rules::measure_stage!(timings, finish_ns, {
         collect_decoded(
             &mut beams,
@@ -201,7 +204,6 @@ pub fn beam_candidates_with_analysis_and_timings(
         timings.bucket_cache_hits = prepared_entries.bucket_cache_hits;
     }
     yivacy_rules::measure_stage!(timings, cleanup_ns, {
-        drop(prepared_entries);
         drop(beams);
         drop(edges_by_start);
     });
@@ -209,16 +211,17 @@ pub fn beam_candidates_with_analysis_and_timings(
 }
 
 /// Builds the per-position search edges from the analysis graphs.
-fn build_beam_edges<'d>(
+fn build_beam_edges(
     analysis: &SegmentationAnalysis,
     code_len: usize,
     max_correction_edits: u8,
     parameters: &EngineParameters,
     scoring: &BeamScoringContext<'_>,
     cancellation: Option<&AtomicBool>,
-) -> Option<Vec<Vec<BeamEdge<'d>>>> {
+) -> Option<Vec<Vec<BeamEdge>>> {
     let full_spelling_coverage = has_zero_penalty_full_spelling_path(code_len, &analysis.edges);
-    let mut edges_by_start: Vec<Vec<BeamEdge<'d>>> = (0..code_len).map(|_| Vec::new()).collect();
+    let mut drafts_by_start: Vec<Vec<LearnedEdgeDraft>> =
+        (0..code_len).map(|_| Vec::new()).collect();
     for edge in analysis.edges.iter().cloned() {
         if is_cancelled(cancellation) {
             return None;
@@ -231,7 +234,7 @@ fn build_beam_edges<'d>(
         }
         if is_search_edge(&edge, code_len) {
             let start = edge.start;
-            edges_by_start[start].push(beam_edge(edge));
+            drafts_by_start[start].push(beam_edge_draft(edge));
         }
     }
     if max_correction_edits > 0 {
@@ -245,7 +248,7 @@ fn build_beam_edges<'d>(
         correction_edges.truncate(parameters.decoder.max_segment_edges);
         for edge in correction_edges {
             let start = edge.start;
-            edges_by_start[start].push(beam_edge(edge));
+            drafts_by_start[start].push(beam_edge_draft(edge));
         }
     }
     if let Some(user_context) = scoring.user_context {
@@ -254,11 +257,11 @@ fn build_beam_edges<'d>(
             analysis.correction_graph.as_ref(),
             user_context.learned_word_index(),
             parameters,
-            &mut edges_by_start,
+            &mut drafts_by_start,
             cancellation,
         )?;
     }
-    share_learned_buckets(&mut edges_by_start);
+    let mut edges_by_start = share_learned_buckets(drafts_by_start);
     suppress_redundant_beam_abbreviations(&mut edges_by_start);
     for edges in &mut edges_by_start {
         edges.sort_by(|left, right| edge_order(&left.edge, &right.edge));
@@ -278,30 +281,20 @@ fn is_search_edge(edge: &SegmentEdge, code_len: usize) -> bool {
         && edge.start < code_len
 }
 
-/// Wraps one analysis edge in the empty search state the expansion fills in.
-fn beam_edge<'d>(edge: SegmentEdge) -> BeamEdge<'d> {
+/// Wraps one analysis edge in a staging draft before learned buckets are shared.
+fn beam_edge_draft(edge: SegmentEdge) -> LearnedEdgeDraft {
     let shared_code = Arc::from(edge.code.as_str());
-    BeamEdge {
+    LearnedEdgeDraft {
         edge,
         learned_entries: Vec::new(),
-        learned_bucket: LearnedBucket::empty(),
-        learned_metadata: Vec::new(),
-        dictionary_entries: Arc::from([]),
         shared_code,
     }
 }
 
-/// Beams that reached their final positions, plus the cache the caller reports.
-struct ExpandedBeams<'cache> {
-    beams: Vec<Vec<PartialPath>>,
-    prepared_entries: PreparedEntryCache<'cache>,
-}
-
 /// Expands the beam one input position at a time.
 ///
-/// The ranking scratch borrows strings out of `edges_by_start`, so it cannot
-/// live in a state struct that outlives this loop: its lifetime is the borrow
-/// of the edges, not the dictionary.
+/// The ranking scratch borrows prepared bucket data out of `prepared_by_position`,
+/// so its lifetime is scoped to the prepared buckets inside this loop.
 #[allow(clippy::too_many_arguments)]
 fn expand_positions<'cache>(
     dictionary: &'cache MemoryDictionary,
@@ -310,14 +303,17 @@ fn expand_positions<'cache>(
     scoring: &BeamScoringContext<'_>,
     initial_context: &[LearningToken],
     max_correction_edits: u8,
-    edges_by_start: &mut [Vec<BeamEdge<'cache>>],
+    edges_by_start: &[Vec<BeamEdge>],
+    prepared_entries: &mut PreparedEntryCache<'cache>,
     #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
     timings: &mut BeamStageTimings,
     cancellation: Option<&AtomicBool>,
-) -> Option<ExpandedBeams<'cache>> {
+) -> Option<Vec<Vec<PartialPath>>> {
     let code_len = edges_by_start.len();
+    let mut prepared_by_position: Vec<Vec<PreparedBeamEdgeData<'cache>>> =
+        (0..code_len).map(|_| Vec::new()).collect();
+    let mut prepared_iter = prepared_by_position.iter_mut();
     let mut score_cache = BeamScoreCache::from_cache(&settings.parameters.cache);
-    let mut prepared_entries = PreparedEntryCache::default();
     let mut rank_scratch = RankEdgeScratch::new();
     let mut rank_cache = BeamRankCache::default();
     let mut prune_scratch = PruneScratch::default();
@@ -326,7 +322,7 @@ fn expand_positions<'cache>(
     let mut retained_score_floors = vec![None; code_len + 1];
     beams[0].push(prepared_entries.root_path(initial_context));
     for (position, search_edges) in edges_by_start
-        .iter_mut()
+        .iter()
         .map(Some)
         .chain(std::iter::once(None))
         .enumerate()
@@ -349,35 +345,44 @@ fn expand_positions<'cache>(
         let Some(search_edges) = search_edges else {
             break;
         };
+        let prepared_edges = prepared_iter
+            .next()
+            .expect("each input position should have prepared edge storage");
         rank_cache.begin_position();
         let current = std::mem::take(&mut beams[position]);
         if current.is_empty() {
             continue;
         }
         yivacy_rules::measure_stage!(timings, prepare_ns, {
-            for search_edge in search_edges.iter_mut() {
+            prepared_edges.reserve(search_edges.len());
+            for search_edge in search_edges {
                 if is_cancelled(cancellation) {
                     return None;
                 }
-                search_edge.dictionary_entries = prepared_entries.get_or_prepare_bucket(
+                let dictionary_entries = prepared_entries.get_or_prepare_bucket(
                     dictionary,
                     &search_edge.edge,
                     settings,
                     scoring.octagram,
                 );
-                search_edge.learned_metadata = search_edge
+                let learned_metadata = search_edge
                     .learned_bucket
                     .iter()
                     .map(|entry| prepared_entries.get_or_prepare(entry, settings, scoring.octagram))
                     .collect();
+                prepared_edges.push(PreparedBeamEdgeData {
+                    dictionary_entries,
+                    learned_metadata,
+                });
             }
         });
+        let prepared_edges: &[PreparedBeamEdgeData<'cache>] = &*prepared_edges;
         for path in current {
             if is_cancelled(cancellation) {
                 return None;
             }
             let prepared_context = scoring.prepared_octagram_context(&path, Some(&mut score_cache));
-            for search_edge in search_edges.iter() {
+            for (search_edge, prepared_data) in search_edges.iter().zip(prepared_edges.iter()) {
                 if is_cancelled(cancellation) {
                     return None;
                 }
@@ -388,13 +393,18 @@ fn expand_positions<'cache>(
                 {
                     continue;
                 }
+                let edge_view = BeamEdgeView {
+                    beam_edge: search_edge,
+                    dictionary_entries: &prepared_data.dictionary_entries,
+                    learned_metadata: &prepared_data.learned_metadata,
+                };
                 let rank_status = yivacy_rules::measure_stage!(
                     timings,
                     score_ns,
                     rank_edge_entries(
                         scoring,
                         &path,
-                        search_edge,
+                        edge_view,
                         search_edge.edge.end == code_len,
                         settings,
                         &mut score_cache,
@@ -444,10 +454,7 @@ fn expand_positions<'cache>(
             }
         }
     }
-    Some(ExpandedBeams {
-        beams,
-        prepared_entries,
-    })
+    Some(beams)
 }
 
 /// Turns the paths that reached the end of the input into candidates.

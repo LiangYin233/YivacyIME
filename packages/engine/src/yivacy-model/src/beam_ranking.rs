@@ -6,7 +6,7 @@ use super::beam_scoring::{
     segment_boundary_penalty_q16, BeamModelSettings, BeamScoreCache, BeamScoringContext,
     EntryScoreParts, PreparedEntryMetadata,
 };
-use super::learned::BeamEdge;
+use super::learned::BeamEdgeView;
 use super::octagram::{OctagramScoringContextKey, PreparedOctagramContext};
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -66,7 +66,7 @@ impl BeamRankCache<'_> {
         &mut self,
         scoring: &BeamScoringContext<'_>,
         path: &PartialPath,
-        edge: &BeamEdge<'_>,
+        edge: BeamEdgeView<'_, '_>,
         settings: &BeamModelSettings,
         score_cache: &mut BeamScoreCache,
         cancellation: Option<&AtomicBool>,
@@ -77,19 +77,15 @@ impl BeamRankCache<'_> {
         let history = scoring.history_snapshot(path)?;
         let weight_percent = settings.user_context_weight_percent();
         let key = UserBucketCacheKey {
-            dictionary_bucket_identity: Arc::as_ptr(&edge.dictionary_entries) as *const () as usize,
-            learned_bucket_identity: (!edge.learned_bucket.is_empty()).then_some(Arc::as_ptr(
-                &edge.learned_bucket,
-            )
-                as *const ()
-                as usize),
+            dictionary_bucket_identity: edge.dictionary_bucket_identity(),
+            learned_bucket_identity: edge.learned_bucket_identity(),
             history: history.rank_key(model),
             weight_percent,
         };
         if let Some(scores) = self.user_buckets.get(&key) {
             return Some(Some(Arc::clone(scores)));
         }
-        let row_count = edge.dictionary_entries.len() + edge.learned_bucket.len();
+        let row_count = edge.row_count();
         if row_count
             > settings
                 .parameters
@@ -202,18 +198,19 @@ pub(super) struct RankEdgeScratch<'edge> {
 fn extend_ranked_entries_from_cache<'edge>(
     cached: &CachedBucketRank<'edge>,
     path: &PartialPath,
-    edge: &BeamEdge<'_>,
+    edge: BeamEdgeView<'_, '_>,
     settings: &BeamModelSettings,
     ranked_entries: &mut Vec<ScoredBeamEntry<'edge>>,
 ) -> bool {
     let boundary_penalty = segment_boundary_penalty_q16(path.edge_count, settings);
+    let edge_penalty = edge.edge().penalty_q16;
     let (minimum_prefix, maximum_prefix) = cached_bucket_prefix_bounds(
         cached.minimum_relative_prefix,
         cached.maximum_relative_prefix,
         cached.minimum_relative_total,
         cached.maximum_relative_total,
         boundary_penalty,
-        edge.edge.penalty_q16,
+        edge_penalty,
     );
     if !relative_rank_is_exact(path.score_q16, minimum_prefix, maximum_prefix) {
         return false;
@@ -224,7 +221,7 @@ fn extend_ranked_entries_from_cache<'edge>(
             metadata: entry.metadata,
             scores: entry
                 .parts
-                .with_penalties(boundary_penalty, edge.edge.penalty_q16)
+                .with_penalties(boundary_penalty, edge_penalty)
                 .scores(path),
         }
     }));
@@ -246,7 +243,7 @@ impl<'edge> RankEdgeScratch<'edge> {
 pub(super) fn beam_rank_cache_key(
     scoring: &BeamScoringContext<'_>,
     path: &PartialPath,
-    edge: &BeamEdge<'_>,
+    edge: BeamEdgeView<'_, '_>,
     ends_input: bool,
     prepared_context: Option<&PreparedOctagramContext>,
 ) -> Option<BeamRankCacheKey> {
@@ -258,9 +255,8 @@ pub(super) fn beam_rank_cache_key(
         None
     };
     Some(BeamRankCacheKey {
-        dictionary_bucket_identity: Arc::as_ptr(&edge.dictionary_entries) as *const () as usize,
-        learned_bucket_identity: (!edge.learned_bucket.is_empty())
-            .then_some(Arc::as_ptr(&edge.learned_bucket) as *const () as usize),
+        dictionary_bucket_identity: edge.dictionary_bucket_identity(),
+        learned_bucket_identity: edge.learned_bucket_identity(),
         ends_input,
         octagram_suffix: prepared_context.map(PreparedOctagramContext::scoring_suffix_key),
         user_history,
@@ -335,7 +331,7 @@ pub(super) struct BucketRankStatus {
 pub(super) fn rank_edge_entries<'edge, 'dictionary>(
     scoring: &BeamScoringContext<'_>,
     path: &PartialPath,
-    edge: &'edge BeamEdge<'dictionary>,
+    edge: BeamEdgeView<'edge, 'dictionary>,
     ends_input: bool,
     settings: &BeamModelSettings,
     score_cache: &mut BeamScoreCache,
@@ -375,12 +371,13 @@ where
         .as_deref()
         .map(|scores| scores.iter().copied());
     all_parts.clear();
-    let total_rows = edge.dictionary_entries.len() + edge.learned_bucket.len();
+    let total_rows = edge.row_count();
     all_parts.reserve(total_rows.saturating_sub(all_parts.len()));
     let mut minimum_relative_prefix = 0_i64;
     let mut maximum_relative_prefix = 0_i64;
     let mut minimum_relative_total = 0_i64;
     let mut maximum_relative_total = 0_i64;
+    let edge_penalty = edge.edge().penalty_q16;
     for (entry, metadata) in edge.prepared_entries() {
         if is_cancelled(cancellation) {
             return None;
@@ -390,7 +387,7 @@ where
             entry,
             ends_input,
             settings,
-            edge.edge.penalty_q16,
+            edge_penalty,
             Some(&mut *score_cache),
             prepared_context,
             metadata,
@@ -410,9 +407,8 @@ where
     status.scanned_rows = all_parts.len();
 
     let group_key = (
-        Arc::as_ptr(&edge.dictionary_entries) as *const () as usize,
-        (!edge.learned_bucket.is_empty())
-            .then_some(Arc::as_ptr(&edge.learned_bucket) as *const () as usize),
+        edge.dictionary_bucket_identity(),
+        edge.learned_bucket_identity(),
     );
     let text_groups = rank_cache
         .text_groups
@@ -424,7 +420,7 @@ where
         minimum_relative_total,
         maximum_relative_total,
         segment_boundary_penalty_q16(path.edge_count, settings),
-        edge.edge.penalty_q16,
+        edge_penalty,
     );
     if relative_rank_is_exact(path.score_q16, minimum_prefix, maximum_prefix) {
         text_groups.select_relative(all_parts, relative_entries);

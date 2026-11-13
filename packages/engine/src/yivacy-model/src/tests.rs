@@ -87,7 +87,9 @@ macro_rules! yivacy_tests {
                             annotation: None,
                         };
                         assert_eq!(
-                            cache.path(&candidate, None).unwrap(),
+                            cache
+                                .path_with_code(&candidate, &candidate.code, &candidate.text, None)
+                                .unwrap(),
                             candidate_learning_path(&candidate, &dictionary)
                         );
                         let corrected = Candidate {
@@ -95,12 +97,18 @@ macro_rules! yivacy_tests {
                             annotation: None,
                             ..candidate.clone()
                         };
-                        assert!(cache.path(&corrected, None).unwrap().is_empty());
+                        assert!(cache
+                            .path_with_code(&corrected, &corrected.code, &corrected.text, None)
+                            .unwrap()
+                            .is_empty());
                         let fallback = Candidate {
                             source: CandidateSource::Fallback,
                             ..candidate
                         };
-                        assert!(cache.path(&fallback, None).unwrap().is_empty());
+                        assert!(cache
+                            .path_with_code(&fallback, &fallback.code, &fallback.text, None)
+                            .unwrap()
+                            .is_empty());
                     }
                 }
             }
@@ -127,10 +135,17 @@ macro_rules! yivacy_tests {
             };
             let mut cache = CandidateReadingCache::new(&dictionary);
             assert!(cache
-                .path(&candidate, Some(&AtomicBool::new(true)))
+                .path_with_code(
+                    &candidate,
+                    &candidate.code,
+                    &candidate.text,
+                    Some(&AtomicBool::new(true)),
+                )
                 .is_none());
             assert_eq!(
-                cache.path(&candidate, None).unwrap(),
+                cache
+                    .path_with_code(&candidate, &candidate.code, &candidate.text, None)
+                    .unwrap(),
                 candidate_learning_path(&candidate, &dictionary)
             );
         }
@@ -721,7 +736,7 @@ macro_rules! yivacy_tests {
         use crate::recall::{abbreviation_candidates, prefix_candidates, prefix_unit_candidates_with_ranking, retain_candidate_budget};
         use crate::beam::{beam_candidates_with_analysis, BeamSearchSettings};
         use crate::beam_path::{HistorySnapshot, PartialPath, SharedLearningToken, SharedPathNode};
-        use crate::learned::{BeamEdge};
+        use crate::learned::{BeamEdge, BeamEdgeView, LearnedEdgeDraft};
         use crate::beam_scoring::{BeamModelSettings, BeamScoringContext, EntryScoreParts, PreparedEntryCache, PreparedEntryMetadata, BeamScoreCache};
         use crate::beam_ranking::{BeamRankCache, PreparedTextGroups, RelativeScoredBeamEntry, ScoredBeamEntry, beam_rank_cache_key, cached_bucket_prefix_bounds, rank_edge_entries, rank_relative_scored_entries_with_limit, rank_scored_entries_with_limit, relative_rank_is_exact};
         use yivacy_pinyin::SpellingRules;
@@ -1270,7 +1285,7 @@ macro_rules! yivacy_tests {
                 permanent: false,
             });
             let index = LearnedWordIndex::new(words);
-            let mut edges: Vec<Vec<crate::learned::BeamEdge<'_>>> =
+            let mut edges: Vec<Vec<LearnedEdgeDraft>> =
                 (0.."nihao".chars().count()).map(|_| Vec::new()).collect();
             crate::learned::add_learned_edges(
                 &PinyinGraph::new("nihao", 0),
@@ -1309,7 +1324,7 @@ macro_rules! yivacy_tests {
                     permanent: false,
                 },
             ]);
-            let mut edges: Vec<Vec<crate::learned::BeamEdge<'_>>> =
+            let mut edges: Vec<Vec<LearnedEdgeDraft>> =
                 (0.."nihao".chars().count()).map(|_| Vec::new()).collect();
             crate::learned::add_learned_edges(
                 &PinyinGraph::new("nihao", 0),
@@ -1392,7 +1407,7 @@ macro_rules! yivacy_tests {
                 preference_q16: 1,
                 permanent: false,
             }]);
-            let mut learned_edges: Vec<Vec<crate::learned::BeamEdge<'_>>> = (0.."zhongguo".chars().count())
+            let mut learned_edges: Vec<Vec<LearnedEdgeDraft>> = (0.."zhongguo".chars().count())
                 .map(|_| Vec::new())
                 .collect();
             assert!(crate::learned::add_learned_edges(
@@ -2875,7 +2890,7 @@ macro_rules! yivacy_tests {
                 .collect::<Vec<_>>();
             let edge = BeamEdge {
                 edge: crate::analysis::SegmentEdge {
-                key_id: None,
+                    key_id: None,
                     start: 0,
                     end: 2,
                     code: "ni".into(),
@@ -2885,19 +2900,22 @@ macro_rules! yivacy_tests {
                     correction_edits: 0,
                     correction_syllables: 0,
                 },
-                learned_entries: Vec::new(),
                 learned_bucket: crate::learned::LearnedBucket::new(Vec::new()),
-                learned_metadata: Vec::new(),
-                dictionary_entries: rows
-                    .iter()
-                    .zip(&metadata)
-                    .map(|(entry, metadata)| crate::learned::PreparedBeamEntry {
-                        entry: test_view(entry),
-                        metadata: Arc::clone(metadata),
-                    })
-                    .collect::<Vec<_>>()
-                    .into(),
                 shared_code: Arc::from("ni"),
+            };
+            let dictionary_entries: Arc<[crate::learned::PreparedBeamEntry<'_>]> = rows
+                .iter()
+                .zip(&metadata)
+                .map(|(entry, metadata)| crate::learned::PreparedBeamEntry {
+                    entry: test_view(entry),
+                    metadata: Arc::clone(metadata),
+                })
+                .collect::<Vec<_>>()
+                .into();
+            let edge_view = BeamEdgeView {
+                beam_edge: &edge,
+                dictionary_entries: &dictionary_entries,
+                learned_metadata: &[],
             };
             let path = |prefix: &str, last: &str| {
                 let path = crate::beam_path::PartialPath::root(&[]);
@@ -2913,11 +2931,11 @@ macro_rules! yivacy_tests {
             let mut cache = BeamScoreCache::default();
             let mut buckets = BeamRankCache::default();
             let first = buckets
-                .user_bucket_scores(&scoring, &first_path, &edge, &settings, &mut cache, None)
+                .user_bucket_scores(&scoring, &first_path, edge_view, &settings, &mut cache, None)
                 .unwrap()
                 .unwrap();
             let same = buckets
-                .user_bucket_scores(&scoring, &same_path, &edge, &settings, &mut cache, None)
+                .user_bucket_scores(&scoring, &same_path, edge_view, &settings, &mut cache, None)
                 .unwrap()
                 .unwrap();
             assert!(Arc::ptr_eq(&first, &same));
@@ -2927,7 +2945,7 @@ macro_rules! yivacy_tests {
                 .user_bucket_scores(
                     &scoring,
                     &different_path,
-                    &edge,
+                    edge_view,
                     &settings,
                     &mut cache,
                     None
@@ -2937,7 +2955,7 @@ macro_rules! yivacy_tests {
             assert!(Arc::ptr_eq(
                 &first,
                 &buckets
-                    .user_bucket_scores(&scoring, &same_path, &edge, &settings, &mut cache, None)
+                    .user_bucket_scores(&scoring, &same_path, edge_view, &settings, &mut cache, None)
                     .unwrap()
                     .unwrap()
             ));
@@ -2947,7 +2965,7 @@ macro_rules! yivacy_tests {
                 .user_bucket_scores(
                     &scoring,
                     &different_path,
-                    &edge,
+                    edge_view,
                     &settings,
                     &mut cache,
                     None,
@@ -3450,16 +3468,17 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn learned_buckets_share_only_identical_rows_for_the_full_pronunciation() {
-            let make_edge = |start: usize, reading: Vec<String>, text: &str| BeamEdge {
+            let make_edge = |start: usize, reading: Vec<String>, text: &str| LearnedEdgeDraft {
                 edge: crate::analysis::SegmentEdge {
-                key_id: None,
+                    key_id: None,
                     start,
                     end: start + 1,
                     code: "ab".to_owned(),
                     reading: Some(reading.clone()),
                     kind: SegmentKind::Exact,
                     penalty_q16: 0,
-                    correction_edits: 0, correction_syllables: 0,
+                    correction_edits: 0,
+                    correction_syllables: 0,
                 },
                 learned_entries: vec![DictionaryEntry {
                     text: text.to_owned(),
@@ -3468,13 +3487,10 @@ macro_rules! yivacy_tests {
                     reading_is_authoritative: true,
                     weight: 0,
                 }],
-                learned_bucket: crate::learned::LearnedBucket::new(Vec::new()),
-                learned_metadata: Vec::new(),
-                dictionary_entries: Arc::from([]),
                 shared_code: Arc::from("ab"),
             };
             let full_reading = vec!["a".to_owned(), "b".to_owned()];
-            let mut edges_by_start = vec![
+            let drafts_by_start = vec![
                 vec![make_edge(0, full_reading.clone(), "同词")],
                 vec![
                     make_edge(1, full_reading.clone(), "同词"),
@@ -3483,7 +3499,7 @@ macro_rules! yivacy_tests {
                 ],
             ];
 
-            crate::learned::share_learned_buckets(&mut edges_by_start);
+            let edges_by_start = crate::learned::share_learned_buckets(drafts_by_start);
 
             let first = &edges_by_start[0][0].learned_bucket;
             let repeated = &edges_by_start[1][0].learned_bucket;
@@ -3492,10 +3508,6 @@ macro_rules! yivacy_tests {
             assert!(Arc::ptr_eq(first, repeated));
             assert!(!Arc::ptr_eq(first, different_rows));
             assert!(!Arc::ptr_eq(first, different_reading));
-            assert!(edges_by_start
-                .iter()
-                .flatten()
-                .all(|edge| edge.learned_entries.is_empty()));
         }
 
         #[test]
@@ -3519,13 +3531,16 @@ macro_rules! yivacy_tests {
             let dictionary_entries =
                 prepared.get_or_prepare_bucket(&dictionary, &edge, &settings, None);
             let shared_dictionary_entries = Arc::clone(&dictionary_entries);
+            let empty_learned = crate::learned::LearnedBucket::new(Vec::new());
             let beam_edge = BeamEdge {
                 edge,
-                learned_entries: Vec::new(),
-                learned_bucket: crate::learned::LearnedBucket::new(Vec::new()),
-                learned_metadata: Vec::new(),
-                dictionary_entries,
+                learned_bucket: empty_learned.clone(),
                 shared_code: Arc::from("a"),
+            };
+            let beam_edge_view = BeamEdgeView {
+                beam_edge: &beam_edge,
+                dictionary_entries: &dictionary_entries,
+                learned_metadata: &[],
             };
             let scoring = BeamScoringContext {
                 octagram: None,
@@ -3540,7 +3555,7 @@ macro_rules! yivacy_tests {
             let first_status = rank_edge_entries(
                 &scoring,
                 &first_path,
-                &beam_edge,
+                beam_edge_view,
                 true,
                 &settings,
                 &mut score_cache,
@@ -3564,7 +3579,7 @@ macro_rules! yivacy_tests {
             let second_status = rank_edge_entries(
                 &scoring,
                 &second_path,
-                &beam_edge,
+                beam_edge_view,
                 true,
                 &settings,
                 &mut score_cache,
@@ -3586,7 +3601,7 @@ macro_rules! yivacy_tests {
 
             let alternate_edge = BeamEdge {
                 edge: crate::analysis::SegmentEdge {
-                key_id: None,
+                    key_id: None,
                     start: 1,
                     end: 2,
                     code: "a".to_owned(),
@@ -3596,11 +3611,13 @@ macro_rules! yivacy_tests {
                     correction_edits: 0,
                     correction_syllables: 0,
                 },
-                learned_entries: Vec::new(),
-                learned_bucket: crate::learned::LearnedBucket::new(Vec::new()),
-                learned_metadata: Vec::new(),
-                dictionary_entries: Arc::clone(&shared_dictionary_entries),
+                learned_bucket: empty_learned,
                 shared_code: Arc::from("a"),
+            };
+            let alternate_edge_view = BeamEdgeView {
+                beam_edge: &alternate_edge,
+                dictionary_entries: &shared_dictionary_entries,
+                learned_metadata: &[],
             };
             let mut cross_edge_path = crate::beam_path::PartialPath::root(&[]);
             cross_edge_path.score_q16 = 4_000;
@@ -3608,7 +3625,7 @@ macro_rules! yivacy_tests {
             let cross_edge_status = rank_edge_entries(
                 &scoring,
                 &cross_edge_path,
-                &alternate_edge,
+                alternate_edge_view,
                 true,
                 &settings,
                 &mut score_cache,
@@ -3637,7 +3654,7 @@ macro_rules! yivacy_tests {
             let saturated_status = rank_edge_entries(
                 &scoring,
                 &saturated_path,
-                &alternate_edge,
+                alternate_edge_view,
                 true,
                 &settings,
                 &mut score_cache,
@@ -3653,23 +3670,25 @@ macro_rules! yivacy_tests {
 
             let learned_entry = DictionaryEntry::from_syllables("学习词", ["a"], 20_000);
             let learned_bucket = crate::learned::LearnedBucket::new(vec![learned_entry]);
-            let learned_metadata = Arc::new(PreparedEntryMetadata::new(
+            let learned_metadata = vec![Arc::new(PreparedEntryMetadata::new(
                 learned_bucket.iter().next().unwrap(),
                 &settings,
                 None,
-            ));
+            ))];
             let learned_edge = BeamEdge {
                 edge: alternate_edge.edge.clone(),
-                learned_entries: Vec::new(),
                 learned_bucket: Arc::clone(&learned_bucket),
-                learned_metadata: vec![Arc::clone(&learned_metadata)],
-                dictionary_entries: Arc::clone(&shared_dictionary_entries),
                 shared_code: Arc::from("a"),
+            };
+            let learned_edge_view = BeamEdgeView {
+                beam_edge: &learned_edge,
+                dictionary_entries: &shared_dictionary_entries,
+                learned_metadata: &learned_metadata,
             };
             let learned_status = rank_edge_entries(
                 &scoring,
                 &cross_edge_path,
-                &learned_edge,
+                learned_edge_view,
                 true,
                 &settings,
                 &mut score_cache,
@@ -3689,7 +3708,7 @@ macro_rules! yivacy_tests {
 
             let shared_learned_edge = BeamEdge {
                 edge: crate::analysis::SegmentEdge {
-                key_id: None,
+                    key_id: None,
                     start: 2,
                     end: 3,
                     code: "a".to_owned(),
@@ -3699,16 +3718,18 @@ macro_rules! yivacy_tests {
                     correction_edits: 0,
                     correction_syllables: 0,
                 },
-                learned_entries: Vec::new(),
                 learned_bucket: Arc::clone(&learned_bucket),
-                learned_metadata: vec![Arc::clone(&learned_metadata)],
-                dictionary_entries: Arc::clone(&shared_dictionary_entries),
                 shared_code: Arc::from("a"),
+            };
+            let shared_learned_edge_view = BeamEdgeView {
+                beam_edge: &shared_learned_edge,
+                dictionary_entries: &shared_dictionary_entries,
+                learned_metadata: &learned_metadata,
             };
             let shared_learned_status = rank_edge_entries(
                 &scoring,
                 &cross_edge_path,
-                &shared_learned_edge,
+                shared_learned_edge_view,
                 true,
                 &settings,
                 &mut score_cache,
@@ -3730,23 +3751,25 @@ macro_rules! yivacy_tests {
 
             let distinct_entry = DictionaryEntry::from_syllables("另一个学习词", ["a"], 0);
             let distinct_bucket = crate::learned::LearnedBucket::new(vec![distinct_entry.clone()]);
-            let distinct_metadata = Arc::new(PreparedEntryMetadata::new(
+            let distinct_metadata = vec![Arc::new(PreparedEntryMetadata::new(
                 distinct_bucket.iter().next().unwrap(),
                 &settings,
                 None,
-            ));
+            ))];
             let distinct_learned_edge = BeamEdge {
                 edge: shared_learned_edge.edge.clone(),
-                learned_entries: Vec::new(),
                 learned_bucket: distinct_bucket,
-                learned_metadata: vec![distinct_metadata],
-                dictionary_entries: Arc::clone(&shared_dictionary_entries),
                 shared_code: Arc::from("a"),
+            };
+            let distinct_learned_edge_view = BeamEdgeView {
+                beam_edge: &distinct_learned_edge,
+                dictionary_entries: &shared_dictionary_entries,
+                learned_metadata: &distinct_metadata,
             };
             let distinct_status = rank_edge_entries(
                 &scoring,
                 &cross_edge_path,
-                &distinct_learned_edge,
+                distinct_learned_edge_view,
                 true,
                 &settings,
                 &mut score_cache,
@@ -3786,7 +3809,7 @@ macro_rules! yivacy_tests {
             };
             let empty_edge = BeamEdge {
                 edge: crate::analysis::SegmentEdge {
-                key_id: None,
+                    key_id: None,
                     start: 0,
                     end: 1,
                     code: "a".to_owned(),
@@ -3796,11 +3819,14 @@ macro_rules! yivacy_tests {
                     correction_edits: 0,
                     correction_syllables: 0,
                 },
-                learned_entries: Vec::new(),
                 learned_bucket: crate::learned::LearnedBucket::new(Vec::new()),
-                learned_metadata: Vec::new(),
-                dictionary_entries: Arc::from([]),
                 shared_code: Arc::from("a"),
+            };
+            let empty_dictionary: Arc<[crate::learned::PreparedBeamEntry<'_>]> = Arc::from([]);
+            let empty_edge_view = BeamEdgeView {
+                beam_edge: &empty_edge,
+                dictionary_entries: &empty_dictionary,
+                learned_metadata: &[],
             };
             let mut short_path = crate::beam_path::PartialPath::root(&[]);
             short_path.shared = SharedPathNode::extend(
@@ -3840,11 +3866,11 @@ macro_rules! yivacy_tests {
                 }),
             );
 
-            let short_key = beam_rank_cache_key(&scoring, &short_path, &empty_edge, true, None)
+            let short_key = beam_rank_cache_key(&scoring, &short_path, empty_edge_view, true, None)
                 .expect("windowed scorer makes rank cache eligible");
-            let long_key = beam_rank_cache_key(&scoring, &long_path, &empty_edge, true, None)
+            let long_key = beam_rank_cache_key(&scoring, &long_path, empty_edge_view, true, None)
                 .expect("windowed scorer makes rank cache eligible");
-            let other_key = beam_rank_cache_key(&scoring, &other_path, &empty_edge, true, None)
+            let other_key = beam_rank_cache_key(&scoring, &other_path, empty_edge_view, true, None)
                 .expect("windowed scorer makes rank cache eligible");
             assert!(short_key != long_key);
             assert!(short_key != other_key);

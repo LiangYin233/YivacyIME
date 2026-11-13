@@ -353,7 +353,7 @@ impl SegmentationAnalysis {
             .collect()
     }
 
-    fn code_match_kind(&self, code: &str) -> CandidateMatchKind {
+    pub(super) fn code_match_kind(&self, code: &str) -> CandidateMatchKind {
         if code == self.code().replace('\'', "") {
             CandidateMatchKind::FullSpelling
         } else {
@@ -361,7 +361,7 @@ impl SegmentationAnalysis {
         }
     }
 
-    fn reading_match_kind(&self, reading: &[String]) -> Option<CandidateMatchKind> {
+    pub(super) fn reading_match_kind(&self, reading: &[String]) -> Option<CandidateMatchKind> {
         // Every syllable consumes at least one input character.
         if reading.len() > self.pinyin_graph.input_len() {
             return None;

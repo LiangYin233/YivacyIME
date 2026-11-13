@@ -12,12 +12,14 @@ use super::beam_path::{
 use super::beam_ranking::{rank_edge_entries, BeamRankCache, RankEdgeScratch};
 use super::beam_scoring::{
     BeamModelSettings, BeamScoreCache, BeamScoringContext, PreparedEntryCache,
+    PreparedEntryMetadata,
 };
 use super::learned::{
     add_learned_edges, share_learned_buckets, suppress_redundant_beam_abbreviations, BeamEdge,
-    BeamEdgeView, LearnedEdgeDraft, PreparedBeamEdgeData,
+    BeamEdgeView, LearnedBucket, LearnedEdgeDraft, PreparedBeamEdgeData,
 };
 use super::octagram::OctagramModel;
+use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_dict::MemoryDictionary;
@@ -211,16 +213,16 @@ pub(super) fn beam_candidates_with_analysis_and_cache<'cache>(
 }
 
 /// Builds the per-position search edges from the analysis graphs.
-fn build_beam_edges(
+fn build_beam_edges<'user>(
     analysis: &SegmentationAnalysis,
     code_len: usize,
     max_correction_edits: u8,
     parameters: &EngineParameters,
-    scoring: &BeamScoringContext<'_>,
+    scoring: &BeamScoringContext<'user>,
     cancellation: Option<&AtomicBool>,
-) -> Option<Vec<Vec<BeamEdge>>> {
+) -> Option<Vec<Vec<BeamEdge<'user>>>> {
     let full_spelling_coverage = has_zero_penalty_full_spelling_path(code_len, &analysis.edges);
-    let mut drafts_by_start: Vec<Vec<LearnedEdgeDraft>> =
+    let mut drafts_by_start: Vec<Vec<LearnedEdgeDraft<'user>>> =
         (0..code_len).map(|_| Vec::new()).collect();
     for edge in analysis.edges.iter().cloned() {
         if is_cancelled(cancellation) {
@@ -282,13 +284,39 @@ fn is_search_edge(edge: &SegmentEdge, code_len: usize) -> bool {
 }
 
 /// Wraps one analysis edge in a staging draft before learned buckets are shared.
-fn beam_edge_draft(edge: SegmentEdge) -> LearnedEdgeDraft {
+fn beam_edge_draft<'a>(edge: SegmentEdge) -> LearnedEdgeDraft<'a> {
     let shared_code = Arc::from(edge.code.as_str());
     LearnedEdgeDraft {
         edge,
-        learned_entries: Vec::new(),
+        learned_words: Vec::new(),
         shared_code,
     }
+}
+
+/// Prepares metadata once per distinct learned word referenced by an edge bucket.
+fn prepare_learned_metadata(
+    learned_bucket: Option<&Arc<LearnedBucket<'_>>>,
+    prepared_entries: &mut PreparedEntryCache<'_>,
+    learned_prepared: &mut HashMap<usize, Arc<PreparedEntryMetadata>>,
+    settings: &BeamModelSettings,
+    octagram: Option<&OctagramModel>,
+) -> Vec<Arc<PreparedEntryMetadata>> {
+    let Some(bucket) = learned_bucket else {
+        return Vec::new();
+    };
+    bucket
+        .words()
+        .iter()
+        .map(|&word| {
+            let key = std::ptr::from_ref(word) as usize;
+            if let Some(metadata) = learned_prepared.get(&key) {
+                return Arc::clone(metadata);
+            }
+            let metadata = prepared_entries.prepare_learned_word(word, settings, octagram);
+            learned_prepared.insert(key, Arc::clone(&metadata));
+            metadata
+        })
+        .collect()
 }
 
 /// Expands the beam one input position at a time.
@@ -296,14 +324,14 @@ fn beam_edge_draft(edge: SegmentEdge) -> LearnedEdgeDraft {
 /// The ranking scratch borrows prepared bucket data out of `prepared_by_position`,
 /// so its lifetime is scoped to the prepared buckets inside this loop.
 #[allow(clippy::too_many_arguments)]
-fn expand_positions<'cache>(
+fn expand_positions<'cache, 'user>(
     dictionary: &'cache MemoryDictionary,
     search: BeamSearchSettings,
     settings: &BeamModelSettings,
-    scoring: &BeamScoringContext<'_>,
+    scoring: &BeamScoringContext<'user>,
     initial_context: &[LearningToken],
     max_correction_edits: u8,
-    edges_by_start: &[Vec<BeamEdge>],
+    edges_by_start: &[Vec<BeamEdge<'user>>],
     prepared_entries: &mut PreparedEntryCache<'cache>,
     #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
     timings: &mut BeamStageTimings,
@@ -313,6 +341,7 @@ fn expand_positions<'cache>(
     let mut prepared_by_position: Vec<Vec<PreparedBeamEdgeData<'cache>>> =
         (0..code_len).map(|_| Vec::new()).collect();
     let mut prepared_iter = prepared_by_position.iter_mut();
+    let mut learned_prepared = HashMap::<usize, Arc<PreparedEntryMetadata>>::new();
     let mut score_cache = BeamScoreCache::from_cache(&settings.parameters.cache);
     let mut rank_scratch = RankEdgeScratch::new();
     let mut rank_cache = BeamRankCache::default();
@@ -365,11 +394,13 @@ fn expand_positions<'cache>(
                     settings,
                     scoring.octagram,
                 );
-                let learned_metadata = search_edge
-                    .learned_bucket
-                    .iter()
-                    .map(|entry| prepared_entries.get_or_prepare(entry, settings, scoring.octagram))
-                    .collect();
+                let learned_metadata = prepare_learned_metadata(
+                    search_edge.learned_bucket.as_ref(),
+                    prepared_entries,
+                    &mut learned_prepared,
+                    settings,
+                    scoring.octagram,
+                );
                 prepared_edges.push(PreparedBeamEdgeData {
                     dictionary_entries,
                     learned_metadata,

@@ -2,6 +2,12 @@
 
 use super::*;
 
+static NEXT_DICTIONARY_OWNER_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_dictionary_owner_id() -> u64 {
+    NEXT_DICTIONARY_OWNER_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 #[derive(Clone)]
 pub struct MemoryDictionary {
     pub(crate) backing: Arc<dyn DictionaryBacking>,
@@ -60,7 +66,7 @@ impl MemoryDictionary {
         let mut dictionary = Self {
             backing,
             layout,
-            owner_id: new_entry_owner_id(),
+            owner_id: next_dictionary_owner_id(),
             prefix_index: Arc::new(LexicalPrefixIndex::default()),
         };
         dictionary.prefix_index = Arc::new(LexicalPrefixIndex::build(&dictionary, &row_lengths));
@@ -116,7 +122,7 @@ impl MemoryDictionary {
     pub fn key_syllables(&self, key_id: u32) -> SyllableIter<'_> {
         if !self.key_is_authoritative(key_id) {
             return SyllableIter {
-                source: SyllableIterSource::Image(self),
+                dictionary: self,
                 next: 0,
                 end: 0,
             };
@@ -126,7 +132,7 @@ impl MemoryDictionary {
             .key_syllable_start(self.bytes(), key_id as usize);
         let end = self.layout.key_syllable_end(self.bytes(), key_id as usize);
         SyllableIter {
-            source: SyllableIterSource::Image(self),
+            dictionary: self,
             next: start,
             end,
         }

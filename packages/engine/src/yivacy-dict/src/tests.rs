@@ -1,8 +1,6 @@
 macro_rules! dictionary_tests {
     (dictionary) => {
-use super::{
-    new_entry_owner_id, DictionaryBacking, DictionaryEntry, EntryIdentity, MemoryDictionary,
-};
+use super::{DictionaryBacking, DictionaryEntry, MemoryDictionary};
 use super::image::{DATA_START, HEADER_SIZE, SECTION_COUNT, SECTION_ENTRY_SIZE};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -799,27 +797,6 @@ fn mapped_image_file_rejects_missing_and_truncated_files() {
         Some(ErrorCode::CorruptPack)
     );
     let _ = std::fs::remove_file(path);
-}
-
-#[test]
-fn owned_row_view_preserves_the_explicit_owner_and_row_identity() {
-    let owner_id = new_entry_owner_id();
-    let entry = DictionaryEntry::from_literal_code("快捷", "@shortcut", 4);
-    let view = entry.view(EntryIdentity {
-        owner_id,
-        row_id: 17,
-    });
-
-    assert_eq!(
-        view.identity(),
-        EntryIdentity {
-            owner_id,
-            row_id: 17
-        }
-    );
-    assert_eq!(view.text(), "快捷");
-    assert_eq!(view.code(), "@shortcut");
-    assert_eq!(view.to_owned(), entry);
 }
 
     };

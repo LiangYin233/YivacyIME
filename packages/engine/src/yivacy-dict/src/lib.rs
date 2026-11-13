@@ -60,9 +60,9 @@ impl DictionaryEntry {
 }
 
 pub use image::{
-    load_image_file, new_entry_owner_id, CodeIter, DictionaryBacking, DictionaryEntryIter,
-    DictionaryEntryView, EntryIdentity, MemoryDictionary, PinyinCodeMatch, PinyinGraphMatchCache,
-    PrefixIndexNode, PrefixIndexSummary, PrefixWordBounds, SpellingCodeMatch, SyllableIter,
+    load_image_file, CodeIter, DictionaryBacking, DictionaryEntryIter, DictionaryEntryView,
+    EntryIdentity, MemoryDictionary, PinyinCodeMatch, PinyinGraphMatchCache, PrefixIndexNode,
+    PrefixIndexSummary, PrefixWordBounds, SpellingCodeMatch, SyllableIter,
 };
 
 /// The product ships without default dictionary rows; users install Rime

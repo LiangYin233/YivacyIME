@@ -18,7 +18,50 @@ use std::sync::{Arc, OnceLock};
 use yivacy_dict::{DictionaryEntryView, EntryIdentity, MemoryDictionary};
 #[cfg(test)]
 use yivacy_rules::{OctagramParameters, RankingParameters};
-use yivacy_types::{ContextScoreSnapshot, LearningToken};
+use yivacy_types::{ContextScoreSnapshot, LearnedWord, LearningToken};
+
+/// Internal decoder view over a mapped dictionary row or a learned word.
+#[derive(Clone, Copy)]
+pub(super) enum BeamEntry<'a> {
+    Image(DictionaryEntryView<'a>),
+    Learned(&'a LearnedWord),
+}
+
+impl<'a> BeamEntry<'a> {
+    pub(super) fn text(self) -> &'a str {
+        match self {
+            Self::Image(entry) => entry.text(),
+            Self::Learned(word) => word.text.as_str(),
+        }
+    }
+
+    pub(super) fn code(self) -> &'a str {
+        match self {
+            Self::Image(entry) => entry.code(),
+            Self::Learned(word) => word.code.as_str(),
+        }
+    }
+
+    fn weight(self) -> i32 {
+        match self {
+            Self::Image(entry) => entry.weight(),
+            Self::Learned(_) => 0,
+        }
+    }
+
+    fn reading(self) -> Arc<[String]> {
+        match self {
+            Self::Image(entry) => {
+                if entry.reading_is_authoritative() {
+                    Arc::from(entry.syllables().map(str::to_owned).collect::<Vec<_>>())
+                } else {
+                    Arc::from([])
+                }
+            }
+            Self::Learned(word) => Arc::from(word.reading.as_slice()),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct BeamScoringContext<'a> {
@@ -66,38 +109,26 @@ struct PreparedUserStaticScores {
     phrase_bonus_q16: i32,
 }
 
-fn hash_entry_code_text(code: &str, text: &str) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    code.hash(&mut hasher);
-    text.hash(&mut hasher);
-    hasher.finish()
-}
-
 impl PreparedEntryMetadata {
     #[cfg(test)]
     pub(super) fn new(
-        entry: DictionaryEntryView<'_>,
+        entry: BeamEntry<'_>,
         settings: &BeamModelSettings,
         octagram: Option<&OctagramModel>,
     ) -> Self {
-        Self::new_with_text_id(entry, settings, octagram, 0, Self::entry_reading(entry))
-    }
-
-    fn entry_reading(entry: DictionaryEntryView<'_>) -> Arc<[String]> {
-        if entry.reading_is_authoritative() {
-            Arc::from(entry.syllables().map(str::to_owned).collect::<Vec<_>>())
-        } else {
-            Arc::from([])
-        }
+        Self::new_with_text_id(entry, settings, octagram, 0, entry.reading())
     }
 
     fn new_with_text_id(
-        entry: DictionaryEntryView<'_>,
+        entry: BeamEntry<'_>,
         settings: &BeamModelSettings,
         octagram: Option<&OctagramModel>,
         text_id: usize,
         reading: Arc<[String]>,
     ) -> Self {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        entry.code().hash(&mut hasher);
+        entry.text().hash(&mut hasher);
         Self {
             parameters: Arc::clone(&settings.parameters),
             score_q16: entry_score_q16_with_length_bonus(
@@ -108,30 +139,42 @@ impl PreparedEntryMetadata {
             ),
             octagram_word: octagram.map(|model| model.prepare_word(entry.text())),
             word: Arc::from(entry.text()),
-            code_text_hash: hash_entry_code_text(entry.code(), entry.text()),
+            code_text_hash: hasher.finish(),
             text_id,
             reading,
             user_static_scores: OnceLock::new(),
         }
     }
 
-    fn cached_user_static_scores(&self, model: &dyn ContextScoreSnapshot) -> Option<(i32, i32)> {
+    fn user_score_q16(
+        &self,
+        model: &dyn ContextScoreSnapshot,
+        history: &HistorySnapshot,
+        entry: BeamEntry<'_>,
+        weight_percent: u8,
+    ) -> i32 {
+        let text = entry.text();
+        let context_score = model.score_context_q16(&history.tokens, text);
         let scorer_identity = std::ptr::from_ref(model) as *const () as usize;
-        if let Some(scores) = self.user_static_scores.get() {
-            if scores.scorer_identity == scorer_identity {
-                return Some((scores.word_preference_q16, scores.phrase_bonus_q16));
+        let (word_preference, phrase_bonus) = match self.user_static_scores.get() {
+            Some(scores) if scores.scorer_identity == scorer_identity => {
+                (scores.word_preference_q16, scores.phrase_bonus_q16)
             }
-        }
-        None
-    }
-
-    fn store_user_static_scores(&self, model: &dyn ContextScoreSnapshot, scores: (i32, i32)) {
-        let scorer_identity = std::ptr::from_ref(model) as *const () as usize;
-        let _ = self.user_static_scores.set(PreparedUserStaticScores {
-            scorer_identity,
-            word_preference_q16: scores.0,
-            phrase_bonus_q16: scores.1,
-        });
+            _ => {
+                let scores = (
+                    model.word_preference_q16(text),
+                    model.phrase_bonus_q16(entry.code(), text),
+                );
+                let _ = self.user_static_scores.set(PreparedUserStaticScores {
+                    scorer_identity,
+                    word_preference_q16: scores.0,
+                    phrase_bonus_q16: scores.1,
+                });
+                scores
+            }
+        };
+        let weighted_context = context_score.saturating_mul(i32::from(weight_percent)) / 100;
+        weighted_context.saturating_add(word_preference.max(phrase_bonus))
     }
 }
 
@@ -162,9 +205,7 @@ pub(super) struct BeamScoreCache {
     limit: usize,
     octagram_scores: OctagramScoreCache,
     pub(super) user_scores: HashMap<u64, Vec<CachedUserScore>>,
-    user_static_scores: HashMap<u64, Vec<CachedUserStaticScore>>,
     pub(super) cached_user_score_count: usize,
-    cached_user_static_score_count: usize,
 }
 
 pub(super) struct CachedUserScore {
@@ -175,14 +216,6 @@ pub(super) struct CachedUserScore {
     weight_percent: u8,
     scorer_identity: usize,
     score_q16: i32,
-}
-
-struct CachedUserStaticScore {
-    code: String,
-    text: String,
-    scorer_identity: usize,
-    word_preference_q16: i32,
-    phrase_bonus_q16: i32,
 }
 
 impl Default for BeamScoreCache {
@@ -196,83 +229,26 @@ impl BeamScoreCache {
             limit: cache.max_beam_user_scores,
             octagram_scores: OctagramScoreCache::new(cache.max_correction_scores),
             user_scores: HashMap::new(),
-            user_static_scores: HashMap::new(),
             cached_user_score_count: 0,
-            cached_user_static_score_count: 0,
         }
-    }
-
-    fn user_static_scores_q16(
-        &mut self,
-        model: &dyn ContextScoreSnapshot,
-        entry: DictionaryEntryView<'_>,
-    ) -> (i32, i32) {
-        let code = entry.code();
-        let scorer_identity = std::ptr::from_ref(model) as *const () as usize;
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        code.hash(&mut hasher);
-        entry.text().hash(&mut hasher);
-        scorer_identity.hash(&mut hasher);
-        let key = hasher.finish();
-        if let Some(scores) = self.user_static_scores.get(&key).and_then(|bucket| {
-            bucket.iter().find(|cached| {
-                cached.code == code
-                    && cached.text == entry.text()
-                    && cached.scorer_identity == scorer_identity
-            })
-        }) {
-            return (scores.word_preference_q16, scores.phrase_bonus_q16);
-        }
-        let scores = (
-            model.word_preference_q16(entry.text()),
-            model.phrase_bonus_q16(code, entry.text()),
-        );
-        if self.cached_user_static_score_count < self.limit {
-            self.user_static_scores
-                .entry(key)
-                .or_default()
-                .push(CachedUserStaticScore {
-                    code: code.to_owned(),
-                    text: entry.text().to_owned(),
-                    scorer_identity,
-                    word_preference_q16: scores.0,
-                    phrase_bonus_q16: scores.1,
-                });
-            self.cached_user_static_score_count += 1;
-        }
-        scores
-    }
-
-    #[cfg(test)]
-    pub(super) fn user_score_q16(
-        &mut self,
-        model: &dyn ContextScoreSnapshot,
-        history: &HistorySnapshot,
-        entry: DictionaryEntryView<'_>,
-        weight_percent: u8,
-    ) -> i32 {
-        self.user_score_q16_prepared(model, history, entry, weight_percent, None)
     }
 
     pub(super) fn user_score_q16_prepared(
         &mut self,
         model: &dyn ContextScoreSnapshot,
         history: &HistorySnapshot,
-        entry: DictionaryEntryView<'_>,
+        entry: BeamEntry<'_>,
         weight_percent: u8,
-        prepared_entry: Option<&PreparedEntryMetadata>,
+        prepared_entry: &PreparedEntryMetadata,
     ) -> i32 {
         let code = entry.code();
+        let text = entry.text();
         let scorer_identity = std::ptr::from_ref(model) as *const () as usize;
         let (cache_history, history_hash, history_window) = history.cache_key(model);
-        let code_text_hash = prepared_entry.map_or_else(
-            || hash_entry_code_text(code, entry.text()),
-            |metadata| metadata.code_text_hash,
-        );
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         history_hash.hash(&mut hasher);
         history_window.hash(&mut hasher);
-        code_text_hash.hash(&mut hasher);
+        prepared_entry.code_text_hash.hash(&mut hasher);
         weight_percent.hash(&mut hasher);
         scorer_identity.hash(&mut hasher);
         let key = hasher.finish();
@@ -281,7 +257,7 @@ impl BeamScoreCache {
                 cached.history.as_slice() == cache_history
                     && cached.history_window == history_window
                     && cached.code == code
-                    && cached.text == entry.text()
+                    && cached.text == text
                     && cached.weight_percent == weight_percent
                     && cached.scorer_identity == scorer_identity
             })
@@ -293,20 +269,7 @@ impl BeamScoreCache {
         } else {
             None
         };
-        let context_score = model.score_context_q16(&history.tokens, entry.text());
-        let (word_preference, phrase_bonus) = if let Some(metadata) = prepared_entry {
-            if let Some(scores) = metadata.cached_user_static_scores(model) {
-                scores
-            } else {
-                let scores = self.user_static_scores_q16(model, entry);
-                metadata.store_user_static_scores(model, scores);
-                scores
-            }
-        } else {
-            self.user_static_scores_q16(model, entry)
-        };
-        let weighted_context = context_score.saturating_mul(i32::from(weight_percent)) / 100;
-        let score_q16 = weighted_context.saturating_add(word_preference.max(phrase_bonus));
+        let score_q16 = prepared_entry.user_score_q16(model, history, entry, weight_percent);
         if let Some((cache_history, history_window, key)) = cache_slot {
             self.user_scores
                 .entry(key)
@@ -315,7 +278,7 @@ impl BeamScoreCache {
                     history: cache_history.to_vec(),
                     history_window,
                     code: code.to_owned(),
-                    text: entry.text().to_owned(),
+                    text: text.to_owned(),
                     weight_percent,
                     scorer_identity,
                     score_q16,
@@ -366,6 +329,23 @@ impl<'a> PreparedEntryCache<'a> {
         self.get_or_prepare_with_reading(entry, settings, octagram, None)
     }
 
+    pub(super) fn prepare_learned_word(
+        &mut self,
+        word: &LearnedWord,
+        settings: &BeamModelSettings,
+        octagram: Option<&OctagramModel>,
+    ) -> Arc<PreparedEntryMetadata> {
+        let text_id = self.intern_text_id(&word.text);
+        let beam_entry = BeamEntry::Learned(word);
+        Arc::new(PreparedEntryMetadata::new_with_text_id(
+            beam_entry,
+            settings,
+            octagram,
+            text_id,
+            beam_entry.reading(),
+        ))
+    }
+
     fn get_or_prepare_with_reading(
         &mut self,
         entry: DictionaryEntryView<'_>,
@@ -378,14 +358,13 @@ impl<'a> PreparedEntryCache<'a> {
             return Arc::clone(metadata);
         }
         let text_id = self.intern_text_id(entry.text());
+        let beam_entry = BeamEntry::Image(entry);
         let metadata = Arc::new(PreparedEntryMetadata::new_with_text_id(
-            entry,
+            beam_entry,
             settings,
             octagram,
             text_id,
-            reading
-                .cloned()
-                .unwrap_or_else(|| PreparedEntryMetadata::entry_reading(entry)),
+            reading.cloned().unwrap_or_else(|| beam_entry.reading()),
         ));
         self.entries.insert(key, Arc::clone(&metadata));
         metadata
@@ -509,7 +488,7 @@ impl<'model> BeamScoringContext<'model> {
     pub(super) fn extension_score_parts_q16_cached(
         &self,
         path: &PartialPath,
-        entry: DictionaryEntryView<'_>,
+        entry: BeamEntry<'_>,
         ends_input: bool,
         settings: &BeamModelSettings,
         edge_penalty_q16: i32,
@@ -566,17 +545,10 @@ impl<'model> BeamScoringContext<'model> {
                         history,
                         entry,
                         weight_percent,
-                        Some(prepared_entry),
+                        prepared_entry,
                     )
                 } else {
-                    let context = model
-                        .score_context_q16(&history.tokens, entry.text())
-                        .saturating_mul(i32::from(weight_percent))
-                        / 100;
-                    let preference = model
-                        .word_preference_q16(entry.text())
-                        .max(model.phrase_bonus_q16(entry.code(), entry.text()));
-                    context.saturating_add(preference)
+                    prepared_entry.user_score_q16(model, history, entry, weight_percent)
                 }
             })
         });
@@ -658,7 +630,7 @@ pub(crate) fn score_dictionary_entry_with_context(
 ) -> (i32, Vec<CandidateAttribute>) {
     let parts = scoring.extension_score_parts_q16_cached(
         path,
-        entry,
+        BeamEntry::Image(entry),
         ends_input,
         settings,
         0,

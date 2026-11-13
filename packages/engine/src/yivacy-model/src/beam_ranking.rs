@@ -3,7 +3,7 @@
 use super::analysis::is_cancelled;
 use super::beam_path::{HistoryRankKey, PartialPath};
 use super::beam_scoring::{
-    segment_boundary_penalty_q16, BeamModelSettings, BeamScoreCache, BeamScoringContext,
+    segment_boundary_penalty_q16, BeamEntry, BeamModelSettings, BeamScoreCache, BeamScoringContext,
     EntryScoreParts, PreparedEntryMetadata,
 };
 use super::learned::BeamEdgeView;
@@ -12,12 +12,11 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use yivacy_dict::DictionaryEntryView;
 use yivacy_rules::DecoderParameters;
 
 #[derive(Clone, Copy)]
 pub(super) struct RelativeScoredBeamEntry<'a> {
-    pub(super) entry: DictionaryEntryView<'a>,
+    pub(super) entry: BeamEntry<'a>,
     pub(super) metadata: &'a PreparedEntryMetadata,
     pub(super) parts: EntryScoreParts,
 }
@@ -66,7 +65,7 @@ impl BeamRankCache<'_> {
         &mut self,
         scoring: &BeamScoringContext<'_>,
         path: &PartialPath,
-        edge: BeamEdgeView<'_, '_>,
+        edge: BeamEdgeView<'_, '_, '_>,
         settings: &BeamModelSettings,
         score_cache: &mut BeamScoreCache,
         cancellation: Option<&AtomicBool>,
@@ -105,7 +104,7 @@ impl BeamRankCache<'_> {
                 history,
                 entry,
                 weight_percent,
-                Some(metadata),
+                metadata,
             ));
         }
         let scores: Arc<[i32]> = scores.into();
@@ -183,7 +182,7 @@ impl PreparedTextGroups {
 }
 
 pub(super) struct ScoredBeamEntry<'a> {
-    pub(super) entry: DictionaryEntryView<'a>,
+    pub(super) entry: BeamEntry<'a>,
     pub(super) metadata: &'a PreparedEntryMetadata,
     pub(super) scores: (i32, i32, i32),
 }
@@ -198,7 +197,7 @@ pub(super) struct RankEdgeScratch<'edge> {
 fn extend_ranked_entries_from_cache<'edge>(
     cached: &CachedBucketRank<'edge>,
     path: &PartialPath,
-    edge: BeamEdgeView<'_, '_>,
+    edge: BeamEdgeView<'_, '_, '_>,
     settings: &BeamModelSettings,
     ranked_entries: &mut Vec<ScoredBeamEntry<'edge>>,
 ) -> bool {
@@ -243,7 +242,7 @@ impl<'edge> RankEdgeScratch<'edge> {
 pub(super) fn beam_rank_cache_key(
     scoring: &BeamScoringContext<'_>,
     path: &PartialPath,
-    edge: BeamEdgeView<'_, '_>,
+    edge: BeamEdgeView<'_, '_, '_>,
     ends_input: bool,
     prepared_context: Option<&PreparedOctagramContext>,
 ) -> Option<BeamRankCacheKey> {
@@ -328,10 +327,10 @@ pub(super) struct BucketRankStatus {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn rank_edge_entries<'edge, 'dictionary>(
+pub(super) fn rank_edge_entries<'edge, 'dictionary, 'user>(
     scoring: &BeamScoringContext<'_>,
     path: &PartialPath,
-    edge: BeamEdgeView<'edge, 'dictionary>,
+    edge: BeamEdgeView<'edge, 'dictionary, 'user>,
     ends_input: bool,
     settings: &BeamModelSettings,
     score_cache: &mut BeamScoreCache,
@@ -342,6 +341,7 @@ pub(super) fn rank_edge_entries<'edge, 'dictionary>(
 ) -> Option<BucketRankStatus>
 where
     'dictionary: 'edge,
+    'user: 'edge,
 {
     let RankEdgeScratch {
         ranked_entries,

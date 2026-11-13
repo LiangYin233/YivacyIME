@@ -17,7 +17,7 @@ pub use dictionary::MemoryDictionary;
 pub use iter::{CodeIter, DictionaryEntryIter};
 pub use matches::{PinyinCodeMatch, PinyinGraphMatchCache, SpellingCodeMatch};
 pub use prefix_index::{PrefixIndexNode, PrefixIndexSummary, PrefixWordBounds};
-pub use view::{new_entry_owner_id, DictionaryEntryView, EntryIdentity, SyllableIter};
+pub use view::{DictionaryEntryView, EntryIdentity, SyllableIter};
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
@@ -58,4 +58,3 @@ pub(crate) use iter::*;
 pub(crate) use layout::*;
 pub(crate) use matches::*;
 pub(crate) use prefix_index::LexicalPrefixIndex;
-pub(crate) use view::*;

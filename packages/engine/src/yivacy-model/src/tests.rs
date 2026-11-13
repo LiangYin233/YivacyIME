@@ -149,6 +149,98 @@ macro_rules! yivacy_tests {
                 candidate_learning_path(&candidate, &dictionary)
             );
         }
+
+        #[test]
+        fn exact_and_beam_refresh_share_prepared_static_user_scores() {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+
+            struct IdentityProjection;
+            impl CandidateTextProjection for IdentityProjection {
+                fn project(&self, text: &str) -> String {
+                    text.to_owned()
+                }
+            }
+
+            struct StaticCallCounter {
+                context_calls: AtomicUsize,
+                word_calls: AtomicUsize,
+                phrase_calls: AtomicUsize,
+            }
+
+            impl yivacy_types::ContextScoreSnapshot for StaticCallCounter {
+                fn score_q16(&self, _previous_word: &str, _next_word: &str) -> i32 {
+                    0
+                }
+
+                fn score_context_q16(&self, _history: &[String], _next_word: &str) -> i32 {
+                    self.context_calls.fetch_add(1, Ordering::Relaxed);
+                    1_000
+                }
+
+                fn word_preference_q16(&self, _word: &str) -> i32 {
+                    self.word_calls.fetch_add(1, Ordering::Relaxed);
+                    200
+                }
+
+                fn phrase_bonus_q16(&self, _code: &str, _text: &str) -> i32 {
+                    self.phrase_calls.fetch_add(1, Ordering::Relaxed);
+                    300
+                }
+            }
+
+            struct StaticCounterSink(std::sync::Arc<StaticCallCounter>);
+
+            impl yivacy_types::LearningSink for StaticCounterSink {
+                fn record(&self, _event: yivacy_types::LearningEvent) -> bool {
+                    true
+                }
+
+                fn context_score_snapshot(
+                    &self,
+                ) -> Option<std::sync::Arc<dyn yivacy_types::ContextScoreSnapshot>> {
+                    Some(std::sync::Arc::clone(&self.0) as _)
+                }
+            }
+
+            let dictionary =
+                MemoryDictionary::new([DictionaryEntry::from_syllables("你好", ["ni", "hao"], 100)]);
+            let scorer = std::sync::Arc::new(StaticCallCounter {
+                context_calls: AtomicUsize::new(0),
+                word_calls: AtomicUsize::new(0),
+                phrase_calls: AtomicUsize::new(0),
+            });
+            let sink = StaticCounterSink(std::sync::Arc::clone(&scorer));
+            let parameters = std::sync::Arc::new(yivacy_rules::EngineParameters::default());
+            let context = [LearningToken {
+                code: "qian".to_owned(),
+                text: "前".to_owned(),
+                reading: vec!["qian".to_owned()],
+            }];
+            let input = CandidateInput {
+                code: "nihao",
+                context: &context,
+                prior_utf16_len: 1,
+                prior_char_len: 1,
+                parameters: &parameters,
+                previous_analysis: None,
+                cancellation: None,
+            };
+
+            let output = refresh(&dictionary, None, Some(&sink), &input, &IdentityProjection)
+                .expect("refresh succeeds")
+                .expect("uncancelled refresh produces candidates");
+
+            assert!(output
+                .candidates
+                .iter()
+                .any(|candidate| candidate.candidate.text == "你好"));
+            assert!(
+                scorer.context_calls.load(Ordering::Relaxed) >= 2,
+                "both exact/context ranking and beam scoring should evaluate context"
+            );
+            assert_eq!(scorer.word_calls.load(Ordering::Relaxed), 1);
+            assert_eq!(scorer.phrase_calls.load(Ordering::Relaxed), 1);
+        }
     };
     (recall) => {
         use super::*;
@@ -737,7 +829,7 @@ macro_rules! yivacy_tests {
         use crate::beam::{beam_candidates_with_analysis, BeamSearchSettings};
         use crate::beam_path::{HistorySnapshot, PartialPath, SharedLearningToken, SharedPathNode};
         use crate::learned::{BeamEdge, BeamEdgeView, LearnedEdgeDraft};
-        use crate::beam_scoring::{BeamModelSettings, BeamScoringContext, EntryScoreParts, PreparedEntryCache, PreparedEntryMetadata, BeamScoreCache};
+        use crate::beam_scoring::{BeamEntry, BeamModelSettings, BeamScoringContext, EntryScoreParts, PreparedEntryCache, PreparedEntryMetadata, BeamScoreCache};
         use crate::beam_ranking::{BeamRankCache, PreparedTextGroups, RelativeScoredBeamEntry, ScoredBeamEntry, beam_rank_cache_key, cached_bucket_prefix_bounds, rank_edge_entries, rank_relative_scored_entries_with_limit, rank_scored_entries_with_limit, relative_rank_is_exact};
         use yivacy_pinyin::SpellingRules;
         use yivacy_rules::{DecoderParameters, EngineParameters, RankingParameters};
@@ -747,10 +839,14 @@ macro_rules! yivacy_tests {
         use yivacy_dict::{DictionaryEntry, MemoryDictionary};
         use yivacy_types::{ContextScoreSnapshot, SegmentKind};
 
-        fn test_view(entry: &DictionaryEntry) -> yivacy_dict::DictionaryEntryView<'_> {
-            entry.view(yivacy_dict::EntryIdentity {
-                owner_id: yivacy_dict::new_entry_owner_id(), row_id: 0,
-            })
+        fn learned_word(text: &str, code: &str, reading: &[&str]) -> yivacy_types::LearnedWord {
+            yivacy_types::LearnedWord {
+                code: code.to_owned(),
+                text: text.to_owned(),
+                reading: reading.iter().map(|syllable| (*syllable).to_owned()).collect(),
+                preference_q16: 0,
+                permanent: false,
+            }
         }
 
         #[test]
@@ -1299,7 +1395,7 @@ macro_rules! yivacy_tests {
             let texts = edges
                 .iter()
                 .flatten()
-                .flat_map(|edge| edge.learned_entries.iter())
+                .flat_map(|edge| edge.learned_words.iter())
                 .map(|entry| entry.text.as_str())
                 .collect::<Vec<_>>();
             assert!(texts.iter().any(|text| *text == "高频词000"));
@@ -1338,7 +1434,7 @@ macro_rules! yivacy_tests {
             assert!(edges
                 .iter()
                 .flatten()
-                .all(|edge| edge.learned_entries.is_empty()));
+                .all(|edge| edge.learned_words.is_empty()));
         }
 
         #[test]
@@ -2880,13 +2976,20 @@ macro_rules! yivacy_tests {
                 user_context: Some(&scorer),
             };
             let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
-            let rows = [
+            let dictionary = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("甲", ["ni"], 100),
                 DictionaryEntry::from_syllables("乙", ["ni"], 50),
-            ];
+            ]);
+            let rows = dictionary.entries().collect::<Vec<_>>();
             let metadata = rows
                 .iter()
-                .map(|row| Arc::new(PreparedEntryMetadata::new(test_view(row), &settings, None)))
+                .map(|&row| {
+                    Arc::new(PreparedEntryMetadata::new(
+                        BeamEntry::Image(row),
+                        &settings,
+                        None,
+                    ))
+                })
                 .collect::<Vec<_>>();
             let edge = BeamEdge {
                 edge: crate::analysis::SegmentEdge {
@@ -2900,14 +3003,14 @@ macro_rules! yivacy_tests {
                     correction_edits: 0,
                     correction_syllables: 0,
                 },
-                learned_bucket: crate::learned::LearnedBucket::new(Vec::new()),
+                learned_bucket: None,
                 shared_code: Arc::from("ni"),
             };
             let dictionary_entries: Arc<[crate::learned::PreparedBeamEntry<'_>]> = rows
                 .iter()
                 .zip(&metadata)
-                .map(|(entry, metadata)| crate::learned::PreparedBeamEntry {
-                    entry: test_view(entry),
+                .map(|(&entry, metadata)| crate::learned::PreparedBeamEntry {
+                    entry,
                     metadata: Arc::clone(metadata),
                 })
                 .collect::<Vec<_>>()
@@ -2982,14 +3085,14 @@ macro_rules! yivacy_tests {
         #[test]
         fn prepared_text_groups_match_row_order_deduplication_at_saturation_limits() {
             let rows = (0..96)
-                .map(|index| {
-                    DictionaryEntry::from_syllables(format!("词{}", index % 39), ["shi"], index)
-                })
+                .map(|index| learned_word(&format!("词{}", index % 39), "shi", &["shi"]))
                 .collect::<Vec<_>>();
             let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
             let metadata = rows
                 .iter()
-                .map(|entry| PreparedEntryMetadata::new(test_view(entry), &settings, None))
+                .map(|entry| {
+                    PreparedEntryMetadata::new(BeamEntry::Learned(entry), &settings, None)
+                })
                 .collect::<Vec<_>>();
             let parts = rows
                 .iter()
@@ -2997,7 +3100,7 @@ macro_rules! yivacy_tests {
                 .enumerate()
                 .map(
                     |(index, (entry, metadata))| crate::beam_ranking::RelativeScoredBeamEntry {
-                        entry: test_view(entry),
+                        entry: BeamEntry::Learned(entry),
                         metadata,
                         parts: EntryScoreParts {
                             base: (index as i32 % 23) * 100 - 1_100,
@@ -3075,15 +3178,17 @@ macro_rules! yivacy_tests {
         #[test]
         fn relative_bucket_ranking_matches_exact_scores_and_guards_intermediate_saturation() {
             let rows = [
-                DictionaryEntry::from_syllables("相同", ["shi"], 1),
-                DictionaryEntry::from_literal_code("相同", "sh", 1),
-                DictionaryEntry::from_syllables("更高分", ["shi"], 1),
-                DictionaryEntry::from_syllables("较低分", ["shi"], 1),
+                learned_word("相同", "shi", &["shi"]),
+                learned_word("相同", "sh", &["sh"]),
+                learned_word("更高分", "shi", &["shi"]),
+                learned_word("较低分", "shi", &["shi"]),
             ];
             let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
             let metadata = rows
                 .iter()
-                .map(|entry| PreparedEntryMetadata::new(test_view(entry), &settings, None))
+                .map(|entry| {
+                    PreparedEntryMetadata::new(BeamEntry::Learned(entry), &settings, None)
+                })
                 .collect::<Vec<_>>();
             let parts = [
                 EntryScoreParts {
@@ -3147,7 +3252,7 @@ macro_rules! yivacy_tests {
                 .zip(&metadata)
                 .zip(parts)
                 .map(|((entry, metadata), parts)| RelativeScoredBeamEntry {
-                    entry: test_view(entry),
+                    entry: BeamEntry::Learned(entry),
                     metadata,
                     parts,
                 })
@@ -3255,26 +3360,28 @@ macro_rules! yivacy_tests {
                 word_calls: AtomicUsize::new(0),
                 phrase_calls: AtomicUsize::new(0),
             };
-            let entry = DictionaryEntry::from_syllables("目标", ["mu"], 1);
+            let dictionary =
+                MemoryDictionary::new([DictionaryEntry::from_syllables("目标", ["mu"], 1)]);
+            let entry = dictionary.entries().next().unwrap();
             let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
-            let prepared = PreparedEntryMetadata::new(test_view(&entry), &settings, None);
+            let prepared = PreparedEntryMetadata::new(BeamEntry::Image(entry), &settings, None);
             let history = HistorySnapshot::new(vec!["前缀".to_owned(), "尾".to_owned()]);
             let mut cache = BeamScoreCache::default();
 
             let first = cache.user_score_q16_prepared(
                 &scorer,
                 &history,
-                test_view(&entry),
+                BeamEntry::Image(entry),
                 50,
-                Some(&prepared),
+                &prepared,
             );
             cache.cached_user_score_count = yivacy_rules::CacheParameters::DEFAULT.max_beam_user_scores;
             let saturated = cache.user_score_q16_prepared(
                 &scorer,
                 &history,
-                test_view(&entry),
+                BeamEntry::Image(entry),
                 50,
-                Some(&prepared),
+                &prepared,
             );
 
             assert_eq!(first, 800);
@@ -3284,9 +3391,9 @@ macro_rules! yivacy_tests {
             let missed = cache.user_score_q16_prepared(
                 &scorer,
                 &other_history,
-                test_view(&entry),
+                BeamEntry::Image(entry),
                 50,
-                Some(&prepared),
+                &prepared,
             );
             assert_eq!(missed, 550);
             assert_eq!(
@@ -3350,18 +3457,38 @@ macro_rules! yivacy_tests {
                 phrase_calls: AtomicUsize::new(0),
                 seen_histories: Mutex::new(Vec::new()),
             };
-            let entry = DictionaryEntry::from_syllables("目标", ["mu"], 1);
+            let dictionary =
+                MemoryDictionary::new([DictionaryEntry::from_syllables("目标", ["mu"], 1)]);
+            let entry = dictionary.entries().next().unwrap();
+            let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
+            let prepared = PreparedEntryMetadata::new(BeamEntry::Image(entry), &settings, None);
             let first_history = HistorySnapshot::new(vec!["前一段".to_owned(), "尾".to_owned()]);
             let same_window_history =
                 HistorySnapshot::new(vec!["不同前缀".to_owned(), "尾".to_owned()]);
             let different_window_history =
                 HistorySnapshot::new(vec!["不同前缀".to_owned(), "末".to_owned()]);
             let mut cache = BeamScoreCache::default();
-            let first = cache.user_score_q16(&scorer, &first_history, test_view(&entry), 50);
-            let repeated =
-                cache.user_score_q16(&scorer, &same_window_history, test_view(&entry), 50);
-            let different =
-                cache.user_score_q16(&scorer, &different_window_history, test_view(&entry), 50);
+            let first = cache.user_score_q16_prepared(
+                &scorer,
+                &first_history,
+                BeamEntry::Image(entry),
+                50,
+                &prepared,
+            );
+            let repeated = cache.user_score_q16_prepared(
+                &scorer,
+                &same_window_history,
+                BeamEntry::Image(entry),
+                50,
+                &prepared,
+            );
+            let different = cache.user_score_q16_prepared(
+                &scorer,
+                &different_window_history,
+                BeamEntry::Image(entry),
+                50,
+                &prepared,
+            );
 
             assert_eq!(first, 800);
             assert_eq!(repeated, first);
@@ -3392,13 +3519,25 @@ macro_rules! yivacy_tests {
 
             let full_history_scorer = FullHistoryScorer(AtomicUsize::new(0));
             let mut full_history_cache = BeamScoreCache::default();
+            let full_history_prepared =
+                PreparedEntryMetadata::new(BeamEntry::Image(entry), &settings, None);
             let short_history = HistorySnapshot::new(vec!["尾".to_owned()]);
             let long_history =
                 HistorySnapshot::new(vec!["前一段".to_owned(), "尾".to_owned()]);
-            let short_score =
-                full_history_cache.user_score_q16(&full_history_scorer, &short_history, test_view(&entry), 100);
-            let long_score =
-                full_history_cache.user_score_q16(&full_history_scorer, &long_history, test_view(&entry), 100);
+            let short_score = full_history_cache.user_score_q16_prepared(
+                &full_history_scorer,
+                &short_history,
+                BeamEntry::Image(entry),
+                100,
+                &full_history_prepared,
+            );
+            let long_score = full_history_cache.user_score_q16_prepared(
+                &full_history_scorer,
+                &long_history,
+                BeamEntry::Image(entry),
+                100,
+                &full_history_prepared,
+            );
             assert_ne!(short_score, long_score);
             assert_eq!(full_history_scorer.0.load(Ordering::Relaxed), 2);
         }
@@ -3406,14 +3545,28 @@ macro_rules! yivacy_tests {
         #[test]
         fn prepared_entry_cache_interns_text_ids_across_readings_and_initial_context() {
             let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
-            let first_entry = DictionaryEntry::from_syllables("同文", ["tong"], 100);
-            let second_entry = DictionaryEntry::from_syllables("同文", ["wen"], 200);
-            let other_entry = DictionaryEntry::from_syllables("异文", ["yi"], 150);
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("同文", ["tong"], 100),
+                DictionaryEntry::from_syllables("同文", ["wen"], 200),
+                DictionaryEntry::from_syllables("异文", ["yi"], 150),
+            ]);
             let mut cache: PreparedEntryCache<'_> = PreparedEntryCache::default();
 
-            let first = cache.get_or_prepare(test_view(&first_entry), &settings, None);
-            let second = cache.get_or_prepare(test_view(&second_entry), &settings, None);
-            let other = cache.get_or_prepare(test_view(&other_entry), &settings, None);
+            let first = cache.get_or_prepare(
+                dictionary.lookup("tong", 1).next().unwrap(),
+                &settings,
+                None,
+            );
+            let second = cache.get_or_prepare(
+                dictionary.lookup("wen", 1).next().unwrap(),
+                &settings,
+                None,
+            );
+            let other = cache.get_or_prepare(
+                dictionary.lookup("yi", 1).next().unwrap(),
+                &settings,
+                None,
+            );
             assert_eq!(first.text_id, second.text_id);
             assert_ne!(first.text_id, other.text_id);
             assert_eq!(first.text_id, cache.intern_text_id("同文"));
@@ -3438,28 +3591,20 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_syllables("乙", ["yi"], 20),
             ]);
             let cloned = first.clone();
-            let overlay = crate::learned::LearnedBucket::new(vec![
-                DictionaryEntry::from_syllables("学习甲", ["jia"], 0),
-            ]);
-            let other_overlay = crate::learned::LearnedBucket::new(vec![
-                DictionaryEntry::from_syllables("学习乙", ["yi"], 0),
-            ]);
+            let overlay = learned_word("学习甲", "jia", &["jia"]);
+            let other_overlay = learned_word("学习乙", "yi", &["yi"]);
             let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
             let mut cache = PreparedEntryCache::default();
-            let prepare = |cache: &mut PreparedEntryCache<'_>, entry| {
-                cache.get_or_prepare(entry, &settings, None)
-            };
-            let first_metadata = prepare(&mut cache, first.entries().next().unwrap());
-            let clone_metadata = prepare(&mut cache, cloned.entries().next().unwrap());
-            let second_metadata = prepare(&mut cache, second.entries().next().unwrap());
-            let overlay_metadata = prepare(&mut cache, overlay.iter().next().unwrap());
-            let repeated_overlay = prepare(&mut cache, overlay.iter().next().unwrap());
-            let other_metadata = prepare(&mut cache, other_overlay.iter().next().unwrap());
+            let first_metadata = cache.get_or_prepare(first.entries().next().unwrap(), &settings, None);
+            let clone_metadata = cache.get_or_prepare(cloned.entries().next().unwrap(), &settings, None);
+            let second_metadata = cache.get_or_prepare(second.entries().next().unwrap(), &settings, None);
+            let overlay_metadata = cache.prepare_learned_word(&overlay, &settings, None);
+            let other_metadata = cache.prepare_learned_word(&other_overlay, &settings, None);
             assert!(Arc::ptr_eq(&first_metadata, &clone_metadata));
-            assert!(Arc::ptr_eq(&overlay_metadata, &repeated_overlay));
             assert!(!Arc::ptr_eq(&first_metadata, &second_metadata));
             assert!(!Arc::ptr_eq(&overlay_metadata, &other_metadata));
             assert!(!Arc::ptr_eq(&first_metadata, &overlay_metadata));
+            assert_eq!(overlay_metadata.text_id, cache.intern_text_id("学习甲"));
             assert_eq!(&*first_metadata.word, "甲");
             assert_eq!(&*second_metadata.word, "乙");
             assert_eq!(&*overlay_metadata.word, "学习甲");
@@ -3468,46 +3613,64 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn learned_buckets_share_only_identical_rows_for_the_full_pronunciation() {
-            let make_edge = |start: usize, reading: Vec<String>, text: &str| LearnedEdgeDraft {
-                edge: crate::analysis::SegmentEdge {
-                    key_id: None,
-                    start,
-                    end: start + 1,
-                    code: "ab".to_owned(),
-                    reading: Some(reading.clone()),
-                    kind: SegmentKind::Exact,
-                    penalty_q16: 0,
-                    correction_edits: 0,
-                    correction_syllables: 0,
-                },
-                learned_entries: vec![DictionaryEntry {
-                    text: text.to_owned(),
-                    code: "ab".to_owned(),
-                    syllables: reading,
-                    reading_is_authoritative: true,
-                    weight: 0,
-                }],
-                shared_code: Arc::from("ab"),
-            };
             let full_reading = vec!["a".to_owned(), "b".to_owned()];
+            let same_word = learned_word("同词", "ab", &["a", "b"]);
+            let repeated_word = learned_word("同词", "ab", &["a", "b"]);
+            let different_word = learned_word("异词", "ab", &["a", "b"]);
+            let short_reading_word = learned_word("同词", "ab", &["ab"]);
+            fn make_edge<'a>(
+                start: usize,
+                reading: Vec<String>,
+                word: Option<&'a yivacy_types::LearnedWord>,
+            ) -> LearnedEdgeDraft<'a> {
+                LearnedEdgeDraft {
+                    edge: crate::analysis::SegmentEdge {
+                        key_id: None,
+                        start,
+                        end: start + 1,
+                        code: "ab".to_owned(),
+                        reading: Some(reading),
+                        kind: SegmentKind::Exact,
+                        penalty_q16: 0,
+                        correction_edits: 0,
+                        correction_syllables: 0,
+                    },
+                    learned_words: word.into_iter().collect(),
+                    shared_code: Arc::from("ab"),
+                }
+            }
             let drafts_by_start = vec![
-                vec![make_edge(0, full_reading.clone(), "同词")],
+                vec![make_edge(0, full_reading.clone(), Some(&same_word))],
                 vec![
-                    make_edge(1, full_reading.clone(), "同词"),
-                    make_edge(2, full_reading, "异词"),
-                    make_edge(3, vec!["ab".to_owned()], "同词"),
+                    make_edge(1, full_reading.clone(), Some(&repeated_word)),
+                    make_edge(2, full_reading, Some(&different_word)),
+                    make_edge(3, vec!["ab".to_owned()], Some(&short_reading_word)),
+                    make_edge(4, vec!["ab".to_owned()], None),
                 ],
             ];
 
             let edges_by_start = crate::learned::share_learned_buckets(drafts_by_start);
 
-            let first = &edges_by_start[0][0].learned_bucket;
-            let repeated = &edges_by_start[1][0].learned_bucket;
-            let different_rows = &edges_by_start[1][1].learned_bucket;
-            let different_reading = &edges_by_start[1][2].learned_bucket;
+            let first = edges_by_start[0][0]
+                .learned_bucket
+                .as_ref()
+                .expect("learned row should create a bucket");
+            let repeated = edges_by_start[1][0]
+                .learned_bucket
+                .as_ref()
+                .expect("identical learned row should share the bucket");
+            let different_rows = edges_by_start[1][1]
+                .learned_bucket
+                .as_ref()
+                .expect("distinct learned row should create a bucket");
+            let different_reading = edges_by_start[1][2]
+                .learned_bucket
+                .as_ref()
+                .expect("distinct reading should create a bucket");
             assert!(Arc::ptr_eq(first, repeated));
             assert!(!Arc::ptr_eq(first, different_rows));
             assert!(!Arc::ptr_eq(first, different_reading));
+            assert!(edges_by_start[1][3].learned_bucket.is_none());
         }
 
         #[test]
@@ -3531,10 +3694,9 @@ macro_rules! yivacy_tests {
             let dictionary_entries =
                 prepared.get_or_prepare_bucket(&dictionary, &edge, &settings, None);
             let shared_dictionary_entries = Arc::clone(&dictionary_entries);
-            let empty_learned = crate::learned::LearnedBucket::new(Vec::new());
             let beam_edge = BeamEdge {
                 edge,
-                learned_bucket: empty_learned.clone(),
+                learned_bucket: None,
                 shared_code: Arc::from("a"),
             };
             let beam_edge_view = BeamEdgeView {
@@ -3611,7 +3773,7 @@ macro_rules! yivacy_tests {
                     correction_edits: 0,
                     correction_syllables: 0,
                 },
-                learned_bucket: empty_learned,
+                learned_bucket: None,
                 shared_code: Arc::from("a"),
             };
             let alternate_edge_view = BeamEdgeView {
@@ -3668,16 +3830,16 @@ macro_rules! yivacy_tests {
             assert!(saturated_status.saturation_fallback);
             assert_eq!(saturated_status.scanned_rows, 96);
 
-            let learned_entry = DictionaryEntry::from_syllables("学习词", ["a"], 20_000);
-            let learned_bucket = crate::learned::LearnedBucket::new(vec![learned_entry]);
+            let learned_entry = learned_word("学习词", "a", &["a"]);
+            let learned_bucket = crate::learned::LearnedBucket::new(vec![&learned_entry]);
             let learned_metadata = vec![Arc::new(PreparedEntryMetadata::new(
-                learned_bucket.iter().next().unwrap(),
+                BeamEntry::Learned(&learned_entry),
                 &settings,
                 None,
             ))];
             let learned_edge = BeamEdge {
                 edge: alternate_edge.edge.clone(),
-                learned_bucket: Arc::clone(&learned_bucket),
+                learned_bucket: Some(Arc::clone(&learned_bucket)),
                 shared_code: Arc::from("a"),
             };
             let learned_edge_view = BeamEdgeView {
@@ -3718,7 +3880,7 @@ macro_rules! yivacy_tests {
                     correction_edits: 0,
                     correction_syllables: 0,
                 },
-                learned_bucket: Arc::clone(&learned_bucket),
+                learned_bucket: Some(Arc::clone(&learned_bucket)),
                 shared_code: Arc::from("a"),
             };
             let shared_learned_edge_view = BeamEdgeView {
@@ -3749,16 +3911,16 @@ macro_rules! yivacy_tests {
                 assert_eq!(scored.scores.0, previous.1 .0 - (456 - 123));
             }
 
-            let distinct_entry = DictionaryEntry::from_syllables("另一个学习词", ["a"], 0);
-            let distinct_bucket = crate::learned::LearnedBucket::new(vec![distinct_entry.clone()]);
+            let distinct_entry = learned_word("另一个学习词", "a", &["a"]);
+            let distinct_bucket = crate::learned::LearnedBucket::new(vec![&distinct_entry]);
             let distinct_metadata = vec![Arc::new(PreparedEntryMetadata::new(
-                distinct_bucket.iter().next().unwrap(),
+                BeamEntry::Learned(&distinct_entry),
                 &settings,
                 None,
             ))];
             let distinct_learned_edge = BeamEdge {
                 edge: shared_learned_edge.edge.clone(),
-                learned_bucket: distinct_bucket,
+                learned_bucket: Some(distinct_bucket),
                 shared_code: Arc::from("a"),
             };
             let distinct_learned_edge_view = BeamEdgeView {
@@ -3819,7 +3981,7 @@ macro_rules! yivacy_tests {
                     correction_edits: 0,
                     correction_syllables: 0,
                 },
-                learned_bucket: crate::learned::LearnedBucket::new(Vec::new()),
+                learned_bucket: None,
                 shared_code: Arc::from("a"),
             };
             let empty_dictionary: Arc<[crate::learned::PreparedBeamEntry<'_>]> = Arc::from([]);

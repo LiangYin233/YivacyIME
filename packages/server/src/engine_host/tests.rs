@@ -26,7 +26,7 @@ use yivacy_ipc::engine::{
     UserDictionaryPageRequest,
 };
 
-use super::host::{EngineHost, HostError, HostKeyRoute, HostOptions, HostWork, LearningDrain};
+use super::host::{EngineHost, HostError, HostOptions, HostWork, LearningDrain};
 use super::view::session_view;
 
 // ---------------------------------------------------------------------------
@@ -1715,6 +1715,7 @@ fn reset_key_state_clears_pending_pairs_without_ending_composition() {
 #[test]
 fn idle_backspace_passes_both_edges_before_and_after_text_commit() {
     let mut host = host();
+    let pid = std::process::id();
     host.handle(1, hello());
     host.handle(1, attach());
 
@@ -1733,10 +1734,14 @@ fn idle_backspace_passes_both_edges_before_and_after_text_commit() {
                     unreachable!();
                 };
                 route.context.input_mode = mode;
-                let HostKeyRoute::Response(response) = host.try_route_key(1, &route) else {
-                    panic!("unmapped backspace should route without waiting for candidates");
-                };
-                let decision = key_decision(response);
+                let mut step =
+                    host.handle_request(1, 1, pid, EngineRequest::RouteKeyEvent(route), None);
+                assert!(
+                    step.work.is_empty(),
+                    "unmapped backspace should route without waiting for candidates"
+                );
+                assert_eq!(step.replies.len(), 1);
+                let decision = key_decision(step.replies.pop().unwrap().1);
                 assert_eq!(decision.disposition, KeyDisposition::PassThrough);
                 assert!(decision.view.is_none());
                 assert!(decision.effect.is_none());
@@ -2573,27 +2578,47 @@ fn edits_publish_metadata_without_retransmitting_retained_candidates() {
 #[test]
 fn candidate_dependent_keys_wait_until_the_view_matches_the_current_edit() {
     let mut host = host();
+    let pid = std::process::id();
     host.handle(1, hello());
     host.handle(1, attach());
     for ch in "shu".chars() {
         host.handle(1, edit(EditAction::Key(KeyStrokeView::text(ch))));
     }
-    let EngineRequest::RouteKeyEvent(route) =
-        routed_key(VK_SPACE, Some(' '), KeyModifiers(0), None)
-    else {
-        unreachable!();
-    };
+    let route = routed_key(VK_SPACE, Some(' '), KeyModifiers(0), None);
 
-    assert!(matches!(
-        host.try_route_key(1, &route),
-        HostKeyRoute::NeedsCandidates
-    ));
+    let mut deferred = host.handle_request(10, 1, pid, route.clone(), None);
+    assert!(deferred.replies.is_empty());
+    let HostWork::Query {
+        owner,
+        query_id,
+        reply_to,
+        query,
+    } = deferred
+        .work
+        .pop()
+        .expect("stale view should defer routing")
+    else {
+        panic!("expected candidate query for deferred route");
+    };
+    assert!(deferred.work.is_empty());
+    let mut completed = host.finish_query(owner, query_id, reply_to, query.run());
+    assert_eq!(completed.replies.len(), 1);
+    let decision = key_decision(completed.replies.pop().unwrap().1);
+    assert_eq!(decision.disposition, KeyDisposition::Consume);
+    assert!(decision.view.and_then(|view| view.commit_utf16).is_some());
+
+    for ch in "shu".chars() {
+        host.handle(1, edit(EditAction::Key(KeyStrokeView::text(ch))));
+    }
     let refreshed = update(host.handle(1, refresh()));
     assert!(refreshed.candidates_selectable);
-    let HostKeyRoute::Response(response) = host.try_route_key(1, &route) else {
-        panic!("refreshed candidate view should route immediately");
-    };
-    let decision = key_decision(response);
+    let mut immediate = host.handle_request(11, 1, pid, route, None);
+    assert!(
+        immediate.work.is_empty(),
+        "refreshed candidate view should route immediately"
+    );
+    assert_eq!(immediate.replies.len(), 1);
+    let decision = key_decision(immediate.replies.pop().unwrap().1);
     assert_eq!(decision.disposition, KeyDisposition::Consume);
     assert!(decision.view.and_then(|view| view.commit_utf16).is_some());
 }
@@ -2713,4 +2738,179 @@ fn diskless_disconnect_drains_pending_key_and_ignores_stale_completion() {
     let late = host.finish_query(owner, query_id, reply_to, query.run());
     assert!(late.replies.is_empty());
     assert!(late.work.is_empty());
+}
+
+#[test]
+fn deferred_route_key_can_chain_into_post_commit_suffix_query() {
+    let dictionary =
+        MemoryDictionary::new([DictionaryEntry::from_syllables("我们", ["wo", "men"], 100)]);
+    let mapping = ConfigKeyMapping {
+        key: ConfigKeyPattern {
+            virtual_key: VK_OEM_COMMA,
+            scan_code: None,
+            extended: None,
+            unicode: None,
+            modifiers: yivacy_engine::ConfigKeyModifiers(0),
+            input_mode: Some(ConfigInputMode::Chinese),
+            when_composing: None,
+        },
+        trigger: ConfigKeyMappingTrigger::Down,
+        output: ConfigKeyOutput::CommitTextAfterComposition {
+            text: "，".to_owned(),
+        },
+    };
+    let mut host = EngineHost::new(Engine::with_dictionary(dictionary), None, "abcdef0")
+        .with_key_mappings(vec![mapping]);
+    let pid = std::process::id();
+    host.handle(1, hello());
+    host.handle(1, attach());
+    for ch in "womenni".chars() {
+        host.handle(1, edit(EditAction::Key(KeyStrokeView::text(ch))));
+    }
+
+    let mut route_step = host.handle_request(
+        31,
+        1,
+        pid,
+        routed_key(VK_OEM_COMMA, Some(','), KeyModifiers(0), None),
+        None,
+    );
+    assert!(route_step.replies.is_empty());
+    let HostWork::Query {
+        owner: route_owner,
+        query_id: route_qid,
+        reply_to: route_reply_to,
+        query: route_query,
+    } = route_step.work.pop().unwrap()
+    else {
+        panic!("expected NeedsCandidates query for deferred key route");
+    };
+
+    let mut replay_step =
+        host.finish_query(route_owner, route_qid, route_reply_to, route_query.run());
+    assert!(replay_step.replies.is_empty());
+    let HostWork::Query {
+        owner: suffix_owner,
+        query_id: suffix_qid,
+        reply_to: suffix_reply_to,
+        query: suffix_query,
+    } = replay_step.work.pop().unwrap()
+    else {
+        panic!("expected post_commit suffix query after partial selection replay");
+    };
+    assert_ne!(route_qid, suffix_qid);
+
+    // Background refresh while CommitSuffix is in flight must defer to the active key query.
+    let kept = host.handle_request(
+        32,
+        1,
+        pid,
+        EngineRequest::RefreshCandidates { refresh_id: 1 },
+        None,
+    );
+    assert_eq!(kept.replies.len(), 1);
+    assert!(kept.work.is_empty());
+
+    let final_step = host.finish_query(
+        suffix_owner,
+        suffix_qid,
+        suffix_reply_to,
+        suffix_query.run(),
+    );
+    assert_eq!(final_step.replies.len(), 1);
+    assert_eq!(final_step.replies[0].0, 31);
+    let decision = key_decision(final_step.replies.into_iter().next().unwrap().1);
+    assert_eq!(decision.disposition, KeyDisposition::Consume);
+    assert_eq!(
+        decision.view.and_then(|view| view.commit_utf16),
+        Some("我们ni，".encode_utf16().collect())
+    );
+}
+
+#[test]
+fn deferred_suffix_commit_resource_limit_preserves_partial_view_for_followup_commit() {
+    let prefix = "x".repeat(253);
+    let suffix = "😀".repeat(256);
+    let mapped_text = "😀".repeat(130);
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_literal_code(&prefix, "ni", 100),
+        DictionaryEntry::from_literal_code(&suffix, "hao", 90),
+    ]);
+    let mapping = ConfigKeyMapping {
+        key: ConfigKeyPattern {
+            virtual_key: VK_OEM_COMMA,
+            scan_code: None,
+            extended: None,
+            unicode: None,
+            modifiers: yivacy_engine::ConfigKeyModifiers(0),
+            input_mode: Some(ConfigInputMode::Chinese),
+            when_composing: None,
+        },
+        trigger: ConfigKeyMappingTrigger::Down,
+        output: ConfigKeyOutput::CommitTextAfterComposition { text: mapped_text },
+    };
+    let mut host = EngineHost::new(Engine::with_dictionary(dictionary), None, "abcdef0")
+        .with_key_mappings(vec![mapping]);
+    let pid = std::process::id();
+    host.handle(1, hello());
+    host.handle(1, attach());
+    for ch in "nihao".chars() {
+        host.handle(1, edit(EditAction::Key(KeyStrokeView::text(ch))));
+    }
+    let candidates = update(host.handle(1, refresh())).candidates;
+    let partial_id = candidates
+        .iter()
+        .find(|candidate| candidate.text == prefix)
+        .expect("partial prefix candidate should exist")
+        .id;
+
+    let mut suffix_step = host.handle_request(
+        41,
+        1,
+        pid,
+        routed_key(
+            VK_OEM_COMMA,
+            Some(','),
+            KeyModifiers(0),
+            Some(KeyCandidateViewport {
+                visible_ids: vec![partial_id],
+                selected_id: Some(partial_id),
+            }),
+        ),
+        None,
+    );
+    assert!(suffix_step.replies.is_empty());
+    let HostWork::Query {
+        owner,
+        query_id,
+        reply_to,
+        query,
+    } = suffix_step.work.pop().unwrap()
+    else {
+        panic!("expected post_commit query after partial selection");
+    };
+
+    let finish_step = host.finish_query(owner, query_id, reply_to, query.run());
+    assert_eq!(finish_step.replies.len(), 1);
+    assert_eq!(finish_step.replies[0].0, 41);
+    let decision = key_decision(finish_step.replies.into_iter().next().unwrap().1);
+    assert_eq!(decision.disposition, KeyDisposition::Consume);
+    let view = decision
+        .view
+        .expect("partial selection view should survive");
+    assert!(view.composing);
+    assert!(view.commit_utf16.is_none());
+    assert!(!view.candidates_selectable);
+    assert_eq!(
+        String::from_utf16(&view.preedit_utf16).unwrap(),
+        format!("{prefix}hao")
+    );
+
+    let refreshed = update(host.handle(1, EngineRequest::RefreshCandidates { refresh_id: 2 }));
+    assert!(refreshed.candidates_selectable);
+    let committed = update(host.handle(1, input(EngineAction::Commit)));
+    assert_eq!(
+        committed.commit_utf16,
+        Some(format!("{prefix}{suffix}").encode_utf16().collect())
+    );
 }

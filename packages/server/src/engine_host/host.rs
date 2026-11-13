@@ -3,7 +3,7 @@
 //! One [`EngineHost`] instance owns one active [`Session`] and an optional
 //! [`LearningStore`] at a time. It handles authentication (`HELLO_REQUIRED`),
 //! key-routing query deferral (`NeedsCandidates`), post-commit candidate queries
-//! (`pending_text`), and background refresh arbitration internally, returning
+//! (`post_commit`), and background refresh arbitration internally, returning
 //! transport-neutral [`HostStep`] instructions for the IPC loop to execute.
 
 use std::collections::HashMap;
@@ -143,11 +143,6 @@ pub struct HostShutdown {
     pub learning: LearningDrain,
 }
 
-pub(super) enum HostKeyRoute {
-    Response(EngineResponse),
-    NeedsCandidates,
-}
-
 /// Off-thread work scheduled by the host for the transport loop to run.
 pub(crate) enum HostWork {
     Query {
@@ -203,17 +198,27 @@ struct Client {
     process_id: u32,
 }
 
-struct PendingKeyRoute {
-    request_id: RequestId,
-    connection: ConnectionId,
-    route: KeyRouteRequest,
+enum PendingKeyKind {
+    Route(KeyRouteRequest),
+    CommitSuffix {
+        decision: KeyDecisionResponse,
+        suffix: String,
+    },
 }
 
-struct PendingTextReply {
+struct PendingKey {
     request_id: RequestId,
     connection: ConnectionId,
-    query_id: QueryId,
-    decision: KeyDecisionResponse,
+    kind: PendingKeyKind,
+}
+
+impl PendingKey {
+    fn post_commit(&self) -> Option<&str> {
+        match &self.kind {
+            PendingKeyKind::Route(_) => None,
+            PendingKeyKind::CommitSuffix { suffix, .. } => Some(suffix.as_str()),
+        }
+    }
 }
 
 /// Coordinates per-connection background refresh ordering and monotonic query IDs.
@@ -278,8 +283,7 @@ pub struct EngineHost {
     learning_enabled: bool,
     database: Option<PathBuf>,
     queries: QueryTracker,
-    pending_keys: HashMap<QueryId, PendingKeyRoute>,
-    pending_texts: Vec<PendingTextReply>,
+    pending_keys: HashMap<QueryId, PendingKey>,
     maintenance_running: bool,
 }
 
@@ -300,7 +304,6 @@ impl EngineHost {
             database: None,
             queries: QueryTracker::default(),
             pending_keys: HashMap::new(),
-            pending_texts: Vec::new(),
             maintenance_running: false,
         }
     }
@@ -347,7 +350,6 @@ impl EngineHost {
             database: Some(transaction.user_db()),
             queries: QueryTracker::default(),
             pending_keys: HashMap::new(),
-            pending_texts: Vec::new(),
             maintenance_running: false,
         })
     }
@@ -525,37 +527,37 @@ impl EngineHost {
         result: Result<Option<CandidateQueryResult>, YivacyError>,
     ) -> HostStep {
         self.queries.finish_refresh(owner, query_id);
-        let response = self.apply_query_result(owner, result);
+        let pending_key = self.pending_keys.remove(&query_id);
+        let post_commit = pending_key.as_ref().and_then(PendingKey::post_commit);
+        let response = self.apply_query_result(owner, result, post_commit);
         let mut step = HostStep::default();
 
-        if let Some(index) = self
-            .pending_texts
-            .iter()
-            .position(|entry| entry.query_id == query_id)
-        {
-            let pending = self.pending_texts.swap_remove(index);
-            step.replies.push((
-                pending.request_id,
-                deferred_text_reply(&response, pending.decision),
-            ));
-        }
-
-        if let Some(pending_key) = self.pending_keys.remove(&query_id) {
-            let key_response = match &response {
-                EngineResponse::Update(update)
-                    if update.view.candidate_update == CandidateUpdateKind::Replace
-                        && update.view.candidates_selectable =>
-                {
-                    self.route_key(pending_key.connection, pending_key.route)
+        if let Some(pending) = pending_key {
+            match pending.kind {
+                PendingKeyKind::Route(route) => match &response {
+                    EngineResponse::Update(update)
+                        if update.view.candidate_update == CandidateUpdateKind::Replace
+                            && update.view.candidates_selectable =>
+                    {
+                        step.extend(self.start_route_key(
+                            pending.request_id,
+                            pending.connection,
+                            route,
+                        ));
+                    }
+                    EngineResponse::Error(_) => {
+                        step.replies.push((pending.request_id, response.clone()));
+                    }
+                    _ => {
+                        step.replies
+                            .push((pending.request_id, stale_key_response()));
+                    }
+                },
+                PendingKeyKind::CommitSuffix { decision, .. } => {
+                    step.replies
+                        .push((pending.request_id, commit_suffix_reply(&response, decision)));
                 }
-                EngineResponse::Error(_) => response.clone(),
-                _ => stale_key_response(),
-            };
-            step.extend(self.finish_key_decision(
-                pending_key.request_id,
-                pending_key.connection,
-                key_response,
-            ));
+            }
         }
 
         if let Some(request_id) = reply_to {
@@ -582,29 +584,14 @@ impl EngineHost {
         self.queries.drop_connection(connection);
 
         let mut replies = Vec::new();
-        let disconnected_keys: Vec<QueryId> = self
-            .pending_keys
-            .iter()
-            .filter_map(|(query_id, pending)| {
-                (pending.connection == connection).then_some(*query_id)
-            })
-            .collect();
-        for query_id in disconnected_keys {
-            if let Some(pending) = self.pending_keys.remove(&query_id) {
-                replies.push((
-                    pending.request_id,
-                    error_response(error_code::NO_ACTIVE_SESSION),
-                ));
-            }
-        }
-        for pending in std::mem::take(&mut self.pending_texts) {
+        for (query_id, pending) in std::mem::take(&mut self.pending_keys) {
             if pending.connection == connection {
                 replies.push((
                     pending.request_id,
                     error_response(error_code::NO_ACTIVE_SESSION),
                 ));
             } else {
-                self.pending_texts.push(pending);
+                self.pending_keys.insert(query_id, pending);
             }
         }
 
@@ -613,18 +600,6 @@ impl EngineHost {
             work: Vec::new(),
             shutdown_requested: false,
         }
-    }
-
-    #[cfg(test)]
-    pub(super) fn try_route_key(
-        &mut self,
-        connection: ConnectionId,
-        route: &KeyRouteRequest,
-    ) -> HostKeyRoute {
-        if !self.has_client(connection) {
-            return HostKeyRoute::Response(error_response(error_code::HELLO_REQUIRED));
-        }
-        self.try_route_key_inner(connection, route)
     }
 
     #[cfg(test)]
@@ -761,10 +736,6 @@ impl EngineHost {
         self.pending_keys
             .values()
             .any(|pending| pending.connection == owner)
-            || self
-                .pending_texts
-                .iter()
-                .any(|pending| pending.connection == owner)
     }
 
     fn query_owner(
@@ -804,12 +775,13 @@ impl EngineHost {
         &mut self,
         owner: ConnectionId,
         result: Result<Option<CandidateQueryResult>, YivacyError>,
+        post_commit: Option<&str>,
     ) -> EngineResponse {
         let Some(session) = self.active_session(owner) else {
             return error_response(error_code::NO_ACTIVE_SESSION);
         };
         let applied = match result {
-            Ok(Some(result)) => session.apply_candidate_query(result),
+            Ok(Some(result)) => session.apply_candidate_query(result, post_commit),
             Ok(None) => Ok(None),
             Err(failure) => Err(failure),
         };
@@ -838,7 +810,7 @@ impl EngineHost {
             || cancellation.load(Ordering::Acquire)
             || self.queries.is_superseded(owner, refresh_id)
         {
-            return HostStep::reply(request_id, self.apply_query_result(owner, Ok(None)));
+            return HostStep::reply(request_id, self.apply_query_result(owner, Ok(None), None));
         }
         let query = match self.prepare_query(owner, cancellation) {
             Ok(query) => query,
@@ -863,82 +835,57 @@ impl EngineHost {
         connection: ConnectionId,
         route: KeyRouteRequest,
     ) -> HostStep {
-        match self.try_route_key_inner(connection, &route) {
-            HostKeyRoute::NeedsCandidates => {
-                let query = match self.prepare_query(connection, Arc::new(AtomicBool::new(false))) {
-                    Ok(query) => query,
-                    Err(response) => return HostStep::reply(request_id, response),
-                };
-                let query_id = self.queries.allocate_id();
-                self.pending_keys.insert(
-                    query_id,
-                    PendingKeyRoute {
+        let Some(session) = self.active_session(connection) else {
+            return HostStep::reply(request_id, error_response(error_code::NO_ACTIVE_SESSION));
+        };
+        let (event, context) = key_routing_input(&route);
+        let outcome = match session.route_key_event(event, &context) {
+            Ok(outcome) => outcome,
+            Err(failure) => {
+                return HostStep::reply(request_id, error_response(failure.code().as_u32()));
+            }
+        };
+        match outcome {
+            KeyRouteOutcome::NeedsCandidates => {
+                self.defer_pending_key(request_id, connection, PendingKeyKind::Route(route))
+            }
+            KeyRouteOutcome::Decision(mut decision) => {
+                let post_commit = decision.post_commit.take();
+                let response = key_decision_response(session, decision);
+                match post_commit {
+                    Some(suffix) => self.defer_pending_key(
                         request_id,
                         connection,
-                        route,
-                    },
-                );
-                HostStep {
-                    replies: Vec::new(),
-                    work: vec![HostWork::Query {
-                        owner: connection,
-                        query_id,
-                        reply_to: None,
-                        query,
-                    }],
-                    shutdown_requested: false,
+                        PendingKeyKind::CommitSuffix {
+                            decision: response,
+                            suffix,
+                        },
+                    ),
+                    None => HostStep::reply(request_id, EngineResponse::KeyDecision(response)),
                 }
             }
-            HostKeyRoute::Response(response) => {
-                self.finish_key_decision(request_id, connection, response)
-            }
         }
     }
 
-    fn try_route_key_inner(
-        &mut self,
-        connection: ConnectionId,
-        route: &KeyRouteRequest,
-    ) -> HostKeyRoute {
-        let Some(session) = self.active_session(connection) else {
-            return HostKeyRoute::Response(error_response(error_code::NO_ACTIVE_SESSION));
-        };
-        let (event, context) = key_routing_input(route);
-        match session.try_route_key_event(event, &context) {
-            Ok(KeyRouteOutcome::NeedsCandidates) => HostKeyRoute::NeedsCandidates,
-            Ok(KeyRouteOutcome::Decision(decision)) => {
-                HostKeyRoute::Response(key_decision_response(session, Ok(decision)))
-            }
-            Err(failure) => HostKeyRoute::Response(key_decision_response(session, Err(failure))),
-        }
-    }
-
-    fn finish_key_decision(
+    fn defer_pending_key(
         &mut self,
         request_id: RequestId,
         connection: ConnectionId,
-        response: EngineResponse,
+        kind: PendingKeyKind,
     ) -> HostStep {
-        let EngineResponse::KeyDecision(decision) = &response else {
-            return HostStep::reply(request_id, response);
-        };
-        if !self
-            .session_owned(connection)
-            .is_some_and(|session| session.pending_text())
-        {
-            return HostStep::reply(request_id, response);
-        }
         let query = match self.prepare_query(connection, Arc::new(AtomicBool::new(false))) {
             Ok(query) => query,
-            Err(err_response) => return HostStep::reply(request_id, err_response),
+            Err(response) => return HostStep::reply(request_id, response),
         };
         let query_id = self.queries.allocate_id();
-        self.pending_texts.push(PendingTextReply {
-            request_id,
-            connection,
+        self.pending_keys.insert(
             query_id,
-            decision: decision.clone(),
-        });
+            PendingKey {
+                request_id,
+                connection,
+                kind,
+            },
+        );
         HostStep {
             replies: Vec::new(),
             work: vec![HostWork::Query {
@@ -981,15 +928,6 @@ impl EngineHost {
             Ok(outcome) => retain_candidates(session, &outcome.snapshot),
             Err(failure) => error_response(failure.code().as_u32()),
         }
-    }
-
-    fn route_key(&mut self, connection: ConnectionId, route: KeyRouteRequest) -> EngineResponse {
-        let Some(session) = self.active_session(connection) else {
-            return error_response(error_code::NO_ACTIVE_SESSION);
-        };
-        let (event, context) = key_routing_input(&route);
-        let decision = session.route_key_event(event, &context);
-        key_decision_response(session, decision)
     }
 
     fn with_learning<T>(
@@ -1129,8 +1067,8 @@ fn is_management_request(request: &EngineRequest) -> bool {
     )
 }
 
-/// Shapes a deferred text reply once its candidate query settled.
-fn deferred_text_reply(
+/// Shapes a deferred suffix-commit reply once its candidate query settled.
+fn commit_suffix_reply(
     response: &EngineResponse,
     mut decision: KeyDecisionResponse,
 ) -> EngineResponse {
@@ -1176,35 +1114,27 @@ fn key_routing_input(route: &KeyRouteRequest) -> (KeyInputEvent, KeyRoutingConte
     )
 }
 
-/// Maps a session key decision or error into an IPC key-decision response.
-fn key_decision_response(
-    session: &Session,
-    result: Result<KeyRoutingDecision, YivacyError>,
-) -> EngineResponse {
-    match result {
-        Ok(decision) => {
-            let disposition = match decision.disposition {
-                EngineKeyDisposition::Consume => KeyDisposition::Consume,
-                EngineKeyDisposition::PassThrough => KeyDisposition::PassThrough,
-            };
-            let effect = decision.effect.map(|effect| match effect {
-                EngineKeyEffect::ToggleInputMode => KeyEffect::ToggleInputMode,
-                EngineKeyEffect::Navigate { nav } => KeyEffect::Navigate { nav },
-            });
-            EngineResponse::KeyDecision(KeyDecisionResponse {
-                disposition,
-                effect,
-                view: decision.snapshot.as_ref().map(|snapshot| {
-                    projected_view(
-                        session,
-                        snapshot,
-                        decision.candidates_current,
-                        decision.candidates_changed,
-                    )
-                }),
-            })
-        }
-        Err(failure) => error_response(failure.code().as_u32()),
+/// Maps a session key decision into an IPC key-decision response.
+fn key_decision_response(session: &Session, decision: KeyRoutingDecision) -> KeyDecisionResponse {
+    let disposition = match decision.disposition {
+        EngineKeyDisposition::Consume => KeyDisposition::Consume,
+        EngineKeyDisposition::PassThrough => KeyDisposition::PassThrough,
+    };
+    let effect = decision.effect.map(|effect| match effect {
+        EngineKeyEffect::ToggleInputMode => KeyEffect::ToggleInputMode,
+        EngineKeyEffect::Navigate { nav } => KeyEffect::Navigate { nav },
+    });
+    KeyDecisionResponse {
+        disposition,
+        effect,
+        view: decision.snapshot.as_ref().map(|snapshot| {
+            projected_view(
+                session,
+                snapshot,
+                decision.candidates_current,
+                decision.candidates_changed,
+            )
+        }),
     }
 }
 

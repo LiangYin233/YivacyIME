@@ -37,7 +37,6 @@ pub struct Session {
     pub(super) candidates_current: bool,
     #[cfg(feature = "benchmark-timings")]
     pub(super) last_candidate_timings: CandidateStageTimings,
-    pub(super) pending_text: Option<String>,
     pub(super) key_state: KeyRouteState,
     pub(super) snapshot: Snapshot,
 }
@@ -114,7 +113,6 @@ impl Session {
             candidates_current: true,
             #[cfg(feature = "benchmark-timings")]
             last_candidate_timings: CandidateStageTimings::default(),
-            pending_text: None,
             key_state: KeyRouteState::new(key_mappings),
             snapshot: Snapshot {
                 preedit: String::new(),
@@ -270,7 +268,7 @@ impl Session {
         let result = query
             .run()?
             .ok_or_else(|| YivacyError::new(ErrorCode::Internal))?;
-        self.apply_candidate_query(result)?
+        self.apply_candidate_query(result, None)?
             .ok_or_else(|| YivacyError::new(ErrorCode::Internal))
     }
 
@@ -279,7 +277,8 @@ impl Session {
     /// Cancellation is checked during segmentation, ranking, and correction.
     /// A cancelled refresh never publishes its partial candidates or consumes
     /// candidate identifiers.
-    pub fn refresh_candidates_cancellable(
+    #[cfg(test)]
+    pub(super) fn refresh_candidates_cancellable(
         &mut self,
         cancellation: &AtomicBool,
     ) -> Result<Option<HandleResult>, YivacyError> {
@@ -292,7 +291,7 @@ impl Session {
         let Some(result) = self.engine.compute(&input, Some(cancellation))? else {
             return Ok(None);
         };
-        Ok(Some(self.finish_candidate_computation(result)?))
+        Ok(Some(self.apply_candidates(result, None)))
     }
 
     /// Applies a candidate commit as one state transition.
@@ -303,7 +302,6 @@ impl Session {
         commit_suffix: &str,
     ) -> Result<(HandleResult, bool), YivacyError> {
         self.ensure_owner_thread()?;
-        let cleared = matches!(action, Action::Cancel | Action::Reset);
         let mut exits_extension_mode = false;
         let raw_input = self.input.as_string();
         let mode = self.engine.resolve_mode(&raw_input);
@@ -455,9 +453,6 @@ impl Session {
         self.selected_code = selected_code;
         self.selection_history = selection_history;
         self.input_changed();
-        if cleared {
-            self.pending_text = None;
-        }
         if let Some(result) = computation {
             return Ok((self.apply_candidates(result, None), true));
         }

@@ -68,6 +68,8 @@ pub struct KeyRoutingDecision {
     pub candidates_current: bool,
     /// True when this decision replaces the published candidate contents.
     pub candidates_changed: bool,
+    /// Mapped text waiting to commit once recomputed candidates settle.
+    pub post_commit: Option<String>,
 }
 
 /// Result of attempting to route one physical key event against current candidates.
@@ -183,7 +185,7 @@ impl TapMappingGesture {
 
 impl Session {
     /// Routes one key event immediately if candidates are ready, or signals [`KeyRouteOutcome::NeedsCandidates`].
-    pub fn try_route_key_event(
+    pub fn route_key_event(
         &mut self,
         event: KeyInputEvent,
         context: &KeyRoutingContext,
@@ -208,35 +210,14 @@ impl Session {
         }
     }
 
-    /// Routes one key event and updates the session when the engine consumes it.
-    pub fn route_key_event(
-        &mut self,
-        event: KeyInputEvent,
-        context: &KeyRoutingContext,
-    ) -> Result<KeyRoutingDecision, YivacyError> {
-        match event.phase {
-            KeyEventPhase::Down => {
-                let intent = self.resolve_key_down_intent(event.stroke, context);
-                self.finish_key_down(event.stroke, context, intent)
-            }
-            KeyEventPhase::Up => self.route_key_up(event.stroke, context),
-        }
-    }
-
     /// Clears incomplete physical-key pairs while preserving the composition.
     pub fn reset_key_state(&mut self) {
         self.key_state.reset();
     }
 
-    /// Returns whether mapped punctuation is waiting for a candidate query to finish.
-    pub fn pending_text(&self) -> bool {
-        self.pending_text.is_some()
-    }
-
     fn key_down_intent_requires_candidates(&self, intent: &KeyIntent) -> bool {
         match intent {
             KeyIntent::ExtensionEntry => false,
-            _ if self.pending_text.is_some() => true,
             KeyIntent::Mapping {
                 trigger: ConfigKeyMappingTrigger::Down,
                 output,
@@ -251,15 +232,14 @@ impl Session {
     }
 
     fn key_up_requires_candidates(&self, stroke: PhysicalKeyStroke) -> bool {
-        self.pending_text.is_some()
-            || (self.is_composing()
-                && !self.candidates_current()
-                && self
-                    .key_state
-                    .tap_mapping_gesture
-                    .mapping_on_key_up(stroke)
-                    .and_then(|index| self.key_state.key_mappings.get(index))
-                    .is_some_and(|mapping| output_requires_candidates(&mapping.output)))
+        self.is_composing()
+            && !self.candidates_current()
+            && self
+                .key_state
+                .tap_mapping_gesture
+                .mapping_on_key_up(stroke)
+                .and_then(|index| self.key_state.key_mappings.get(index))
+                .is_some_and(|mapping| output_requires_candidates(&mapping.output))
     }
 
     /// Resolves key-down intent once across preflight and stateful execution.
@@ -514,10 +494,9 @@ impl Session {
             return self.apply_action(Action::CommitText(format!("{raw_preedit}{text}")));
         }
 
-        let decision = self.commit_active_with_suffix(context, &text)?;
+        let mut decision = self.commit_active_with_suffix(context, &text)?;
         if self.is_composing() {
-            self.pending_text = Some(text);
-            return Ok(decision);
+            decision.post_commit = Some(text);
         }
         Ok(decision)
     }
@@ -726,6 +705,7 @@ impl Session {
             effect,
             snapshot,
             candidates_current: self.candidates_current(),
+            post_commit: None,
         }
     }
 

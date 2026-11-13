@@ -56,30 +56,17 @@ impl Session {
     pub fn apply_candidate_query(
         &mut self,
         result: CandidateQueryResult,
+        post_commit: Option<&str>,
     ) -> Result<Option<HandleResult>, YivacyError> {
         self.ensure_owner_thread()?;
         let Some(computation) = self.accept_candidate_query(result) else {
             return Ok(None);
         };
-        Ok(Some(self.finish_candidate_computation(computation)?))
-    }
-
-    pub(super) fn finish_candidate_computation(
-        &mut self,
-        computation: CandidateComputation,
-    ) -> Result<HandleResult, YivacyError> {
-        let Some(text) = self.pending_text.take() else {
-            return Ok(self.apply_candidates(computation, None));
+        let applied = match post_commit {
+            Some(suffix) => self.commit_computed_candidates(computation, suffix)?,
+            None => self.apply_candidates(computation, None),
         };
-        match self.commit_computed_candidates(computation, &text) {
-            Ok(applied) => Ok(applied),
-            Err(error) => {
-                if error.code() != yivacy_types::ErrorCode::ResourceLimit {
-                    self.pending_text = Some(text);
-                }
-                Err(error)
-            }
-        }
+        Ok(Some(applied))
     }
 
     fn accept_candidate_query(
@@ -92,7 +79,7 @@ impl Session {
         {
             return None;
         }
-        // A finished query must permit a retry even if its pending commit fails.
+        // A finished query must permit a retry even if its post-commit fails.
         self.refresh_cancellation = None;
         Some(result.computation)
     }

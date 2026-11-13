@@ -580,7 +580,7 @@ mod connection_read_tests {
     }
 
     #[test]
-    fn disconnected_pending_text_owner_is_removed_before_suffix_query_finishes() {
+    fn disconnected_commit_suffix_owner_is_removed_before_suffix_query_finishes() {
         let (mut host, root, _) = host_with_mapping(
             "closed-suffix",
             mapping(

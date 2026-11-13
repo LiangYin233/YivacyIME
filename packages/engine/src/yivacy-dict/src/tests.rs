@@ -6,8 +6,8 @@ use super::{
 use super::image::{DATA_START, HEADER_SIZE, SECTION_COUNT, SECTION_ENTRY_SIZE};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use yivacy_pinyin::PinyinGraph;
-use yivacy_rules::decoder::DECODER_RULES;
+use yivacy_pinyin::{PinyinGraph, SpellingRules};
+use yivacy_rules::RankingParameters;
 use yivacy_types::ErrorCode;
 
 #[test]
@@ -109,19 +109,20 @@ fn spelling_index_matches_arbitrary_mixes_and_both_retroflex_initial_forms() {
         DictionaryEntry::from_syllables("城市", ["cheng", "shi"], 50),
     ]);
 
-    let mixed = dictionary.codes_matching_spelling("jtchishenme", 4_096, 64);
+    let rules = SpellingRules::default();
+    let mixed = dictionary.codes_matching_spelling("jtchishenme", &rules, 4_096, 64);
     assert!(mixed
         .iter()
         .any(|matched| { matched.code == "jintianchishenme" && matched.omitted_letters == 5 }));
-    let initials = dictionary.codes_matching_spelling("dnys", 4_096, 64);
+    let initials = dictionary.codes_matching_spelling("dnys", &rules, 4_096, 64);
     assert!(initials
         .iter()
         .any(|matched| matched.code == "dangnianyeshi"));
 
-    let single_letter = dictionary.codes_matching_spelling("zh", 4_096, 64);
-    let digraph = dictionary.codes_matching_spelling("zhh", 4_096, 64);
-    let ch_digraph = dictionary.codes_matching_spelling("chf", 4_096, 64);
-    let retroflex_initials = dictionary.codes_matching_spelling("chsh", 4_096, 64);
+    let single_letter = dictionary.codes_matching_spelling("zh", &rules, 4_096, 64);
+    let digraph = dictionary.codes_matching_spelling("zhh", &rules, 4_096, 64);
+    let ch_digraph = dictionary.codes_matching_spelling("chf", &rules, 4_096, 64);
+    let retroflex_initials = dictionary.codes_matching_spelling("chsh", &rules, 4_096, 64);
     assert!(single_letter.iter().any(|matched| matched.code == "zhihui"));
     assert!(digraph.iter().any(|matched| matched.code == "zhihui"));
     assert!(ch_digraph.iter().any(|matched| matched.code == "chifan"));
@@ -152,11 +153,11 @@ fn configured_abbreviations_control_both_index_and_graph_matches() {
                         prefixes: ["zh", "ch", "sh"].map(str::to_owned).to_vec(),
                     });
             }
+            let rules = Arc::new(SpellingRules::new(&parameters));
             let dictionary = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("你好", ["ni", "hao"], 10),
                 DictionaryEntry::from_syllables("招商", ["zhao", "shang"], 10),
-            ])
-            .with_parameters(Arc::new(parameters));
+            ]);
             for (input, expected, enabled) in [
                 ("nihao", "nihao", true),
                 ("nh", "nihao", first_letter),
@@ -167,7 +168,7 @@ fn configured_abbreviations_control_both_index_and_graph_matches() {
                         !dictionary.lookup(input, 64).is_empty()
                     } else {
                         dictionary
-                            .codes_matching_spelling(input, 4096, 64)
+                            .codes_matching_spelling(input, &rules, 4096, 64)
                             .iter()
                             .any(|matched| matched.code == expected)
                     },
@@ -178,7 +179,7 @@ fn configured_abbreviations_control_both_index_and_graph_matches() {
                     input,
                     0,
                     None,
-                    dictionary.spelling_rules(),
+                    Arc::clone(&rules),
                 );
                 assert_eq!(
                     dictionary
@@ -202,13 +203,14 @@ fn spelling_index_reports_fixed_abbreviation_costs_matching_graph_paths() {
         DictionaryEntry::from_syllables("智慧", ["zhi", "hui"], 30),
     ]);
 
+    let rules = SpellingRules::default();
     let mixed = dictionary
-        .codes_matching_spelling("jtchishenme", 4_096, 64)
+        .codes_matching_spelling("jtchishenme", &rules, 4_096, 64)
         .into_iter()
         .find(|matched| matched.code == "jintianchishenme")
         .expect("mixed full and abbreviated spelling should match");
     assert_eq!(mixed.omitted_letters, 5);
-    assert_eq!(mixed.match_penalty, 2 * DECODER_RULES.spelling_abbreviation_penalty_q16);
+    assert_eq!(mixed.match_penalty, 2 * RankingParameters::DEFAULT.spelling_abbreviation_penalty_q16);
 
     let graph = PinyinGraph::new("jtchishenme", 0);
     let graph_match = dictionary
@@ -219,24 +221,24 @@ fn spelling_index_reports_fixed_abbreviation_costs_matching_graph_paths() {
     assert_eq!(graph_match.match_penalty, mixed.match_penalty);
 
     let short = dictionary
-        .codes_matching_spelling("z", 4_096, 64)
+        .codes_matching_spelling("z", &rules, 4_096, 64)
         .into_iter()
         .filter(|matched| matched.code == "zhi" || matched.code == "zhuang")
         .collect::<Vec<_>>();
     assert_eq!(short.len(), 2);
     assert!(short
         .iter()
-        .all(|matched| { matched.match_penalty == DECODER_RULES.spelling_abbreviation_penalty_q16 }));
+        .all(|matched| { matched.match_penalty == RankingParameters::DEFAULT.spelling_abbreviation_penalty_q16 }));
 
     let retroflex = dictionary
-        .codes_matching_spelling("zhh", 4_096, 64)
+        .codes_matching_spelling("zhh", &rules, 4_096, 64)
         .into_iter()
         .find(|matched| matched.code == "zhihui")
         .expect("zh and h should remain valid abbreviated initials");
     assert_eq!(retroflex.omitted_letters, 3);
     assert_eq!(
         retroflex.match_penalty,
-        2 * DECODER_RULES.spelling_abbreviation_penalty_q16
+        2 * RankingParameters::DEFAULT.spelling_abbreviation_penalty_q16
     );
 }
 
@@ -271,14 +273,15 @@ fn high_weight_deep_spelling_survives_the_bounded_initial_search() {
     let dictionary = MemoryDictionary::new(entries);
     assert_eq!(dictionary.candidate_count(), 14 * 20 * 20);
 
-    let spelling_matches = dictionary.codes_matching_spelling("jnhs", 4_096, 10_000);
+    let rules = SpellingRules::default();
+    let spelling_matches = dictionary.codes_matching_spelling("jnhs", &rules, 4_096, 10_000);
     let target = spelling_matches
         .iter()
         .find(|matched| matched.code == "jinahashi")
         .expect("the highest-weight full spelling path should survive the state budget");
     assert_eq!(spelling_matches[0].code, target.code);
     assert_eq!(target.syllables, ["ji", "na", "ha", "shi"]);
-    assert_eq!(target.match_penalty, 4 * DECODER_RULES.spelling_abbreviation_penalty_q16);
+    assert_eq!(target.match_penalty, 4 * RankingParameters::DEFAULT.spelling_abbreviation_penalty_q16);
 
     let graph = PinyinGraph::new("jnhs", 0);
     let graph_matches = dictionary.codes_matching_pinyin_graph(&graph, 0, 4_096, 10_000);
@@ -300,10 +303,11 @@ fn ambiguous_full_pinyin_codes_are_indexed_for_each_abbreviation_split() {
     let dictionary =
         MemoryDictionary::new([DictionaryEntry::from_syllables("西安", ["xi", "an"], 10)]);
 
+    let rules = SpellingRules::default();
     for spelling in ["xa", "xan"] {
         assert!(
             dictionary
-                .codes_matching_spelling(spelling, 4_096, 64)
+                .codes_matching_spelling(spelling, &rules, 4_096, 64)
                 .iter()
                 .any(|matched| matched.code == "xian"),
             "{spelling}"
@@ -337,11 +341,12 @@ fn spelling_index_respects_query_state_budget() {
         DictionaryEntry::from_syllables("今天吃什么", ["jin", "tian", "chi", "shen", "me"], 10),
         DictionaryEntry::from_syllables("当年也是", ["dang", "nian", "ye", "shi"], 20),
     ]);
+    let rules = SpellingRules::default();
     assert!(dictionary
-        .codes_matching_spelling("jtchishenme", 0, 64)
+        .codes_matching_spelling("jtchishenme", &rules, 0, 64)
         .is_empty());
     assert!(dictionary
-        .codes_matching_spelling("jtchishenme", 1, 64)
+        .codes_matching_spelling("jtchishenme", &rules, 1, 64)
         .is_empty());
 }
 
@@ -393,7 +398,8 @@ fn abbreviation_code_limit_retains_high_frequency_long_spellings() {
     ));
     let dictionary = MemoryDictionary::new(entries);
 
-    let matches = dictionary.codes_matching_spelling("zg", 4_096, 64);
+    let rules = SpellingRules::default();
+    let matches = dictionary.codes_matching_spelling("zg", &rules, 4_096, 64);
     assert_eq!(matches.len(), 64);
     assert_eq!(matches[0].code, "zhongguo");
 }

@@ -138,7 +138,7 @@ macro_rules! tests {
         assert!(root.read_runtime_config().is_err());
 
         let mut existing = yivacy_host::RuntimeConfig::default();
-        let mut parameters = yivacy_host::EngineParameters::default();
+        let mut parameters = yivacy_host::EngineConfig::default();
         parameters.learning.enabled = false;
         existing.log_level = "info".to_owned();
         std::fs::write(

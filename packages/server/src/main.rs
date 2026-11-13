@@ -64,7 +64,7 @@ fn main() -> ExitCode {
         Some("--print-default-engine-config") => {
             println!(
                 "{}",
-                serde_json::to_string_pretty(&yivacy_host::EngineParameters::default())
+                serde_json::to_string_pretty(&yivacy_host::EngineConfig::default())
                     .expect("default parameters serialize")
             );
             return ExitCode::SUCCESS;
@@ -89,7 +89,7 @@ fn validate_engine_config_arguments(paths: &[String]) -> ExitCode {
     }
     let result = std::fs::read(&paths[0])
         .map_err(|error| error.to_string())
-        .and_then(|bytes| yivacy_host::EngineParameters::from_json(&bytes));
+        .and_then(|bytes| yivacy_host::EngineConfig::from_json(&bytes));
     match result {
         Ok(_) => ExitCode::SUCCESS,
         Err(error) => {
@@ -174,7 +174,7 @@ fn run(options: Options) -> ExitCode {
     let mut server_options = server::ServerOptions {
         log_path: options.log,
         log_level: "warn".to_owned(),
-        parameters: yivacy_host::EngineParameters::default().server,
+        parameters: yivacy_host::ServerParameters::DEFAULT,
     };
     let data_dir = options
         .data_dir
@@ -207,12 +207,13 @@ fn run(options: Options) -> ExitCode {
             Ok(resources) => resources,
             Err(error) => return runtime_settings_error(error),
         };
-    let parameters = match transaction.read_or_create_engine_parameters() {
-        Ok(parameters) => parameters,
-        Err(error) => return runtime_settings_error(error),
-    };
-    server_options.parameters = parameters.server.clone();
-    host_options.parameters = parameters.into();
+    let (engine_parameters, server_parameters) =
+        match transaction.read_or_create_engine_parameters() {
+            Ok(config) => config.into_parts(),
+            Err(error) => return runtime_settings_error(error),
+        };
+    server_options.parameters = server_parameters;
+    host_options.parameters = Arc::new(engine_parameters);
     let host = match EngineHost::open_with_transaction(host_options, &transaction) {
         Ok(host) => host,
         Err(failure) => {

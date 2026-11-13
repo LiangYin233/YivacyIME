@@ -7,9 +7,7 @@ use crate::settings::persistence::SettingsResources;
 use crate::ui_preferences;
 use crate::ui_preferences::CandidateUiConfig;
 use serde::{Deserialize, Serialize};
-use yivacy_host::{
-    DataRoot, EngineParameters, ExtensionConfig, RuntimeConfig as StoredRuntimeConfig,
-};
+use yivacy_host::{DataRoot, EngineConfig, ExtensionConfig, RuntimeConfig as StoredRuntimeConfig};
 
 pub(crate) mod abbreviations;
 pub(crate) mod catalog;
@@ -207,7 +205,7 @@ impl SettingsStateStore {
 
     pub(crate) fn update_engine_parameters(
         &self,
-        update: impl FnOnce(&mut EngineParameters) -> Result<(), UiError>,
+        update: impl FnOnce(&mut EngineConfig) -> Result<(), UiError>,
     ) -> Result<SettingsState, UiError> {
         let mut transaction = self.root.transaction();
         persistence::update_engine_parameters(&mut transaction, update)

@@ -2120,7 +2120,7 @@ mod runtime {
     use yivacy_dict::{DictionaryEntry, MemoryDictionary};
     use yivacy_model::candidate_order;
     use yivacy_model::rank_final_candidates;
-    use yivacy_rules::ENGINE_RULES;
+    use yivacy_rules::RankingParameters;
     use yivacy_rules::{ExtensionConfig, OpenCcProfile};
     use yivacy_types::CandidateAttribute;
     use yivacy_types::{
@@ -2653,7 +2653,7 @@ mod runtime {
                 .iter()
                 .filter(|candidate| candidate.text.chars().count() > 1)
                 .count()
-                <= yivacy_rules::decoder::DECODER_RULES.max_word_candidates
+                <= yivacy_rules::DecoderParameters::DEFAULT.max_word_candidates
         );
     }
 
@@ -2707,7 +2707,7 @@ mod runtime {
                 .iter()
                 .filter(|candidate| candidate.text.chars().count() > 1)
                 .count(),
-            yivacy_rules::decoder::DECODER_RULES.max_word_candidates
+            yivacy_rules::DecoderParameters::DEFAULT.max_word_candidates
         );
         assert!(candidates
             .windows(2)
@@ -3646,7 +3646,7 @@ mod runtime {
             let mut base_score = None;
             yivacy_model::exact_candidates_with_analysis(
                 &dictionary,
-                &yivacy_model::SegmentationAnalysis::new_incremental(&dictionary, code, 0, None),
+                &yivacy_model::SegmentationAnalysis::new(&dictionary, code, 0),
                 64,
                 |candidate| {
                     if candidate.text == target {
@@ -3674,14 +3674,14 @@ mod runtime {
                 assert_eq!(usize::from(candidate.consumed_code_len), code.len());
                 assert!(!candidate.attributes.contains(&CandidateAttribute::User));
                 let discount = if code == "nihao" {
-                    2 * ENGINE_RULES.runtime.multi_syllable_length_discount_q16
+                    2 * RankingParameters::DEFAULT.multi_syllable_length_discount_q16
                 } else {
                     0
                 };
                 let incomplete = if input == code {
                     0
                 } else {
-                    3 * ENGINE_RULES.runtime.incomplete_code_penalty_q16
+                    3 * RankingParameters::DEFAULT.incomplete_code_penalty_q16
                 };
                 assert_eq!(
                     candidate.score_q16,
@@ -4238,7 +4238,7 @@ mod runtime {
                 .collect();
             assert_eq!(
                 direct_matches.len(),
-                yivacy_rules::decoder::DECODER_RULES.max_word_candidates
+                yivacy_rules::DecoderParameters::DEFAULT.max_word_candidates
             );
             assert_word_candidate_budget(candidates);
             if full_code_only {
@@ -5616,7 +5616,7 @@ mod runtime {
                 .iter()
                 .filter(|candidate| candidate.text.chars().count() > 1)
                 .count(),
-            yivacy_rules::decoder::DECODER_RULES.max_word_candidates
+            yivacy_rules::DecoderParameters::DEFAULT.max_word_candidates
         );
         let best_direct_score = candidates
             .iter()
@@ -5663,7 +5663,7 @@ mod runtime {
             .iter()
             .position(|candidate| candidate.id == leading_character_id)
             .unwrap();
-        assert!(position >= yivacy_rules::decoder::DECODER_RULES.max_word_candidates);
+        assert!(position >= yivacy_rules::DecoderParameters::DEFAULT.max_word_candidates);
 
         let selected = session
             .commit_candidate(leading_character_id)

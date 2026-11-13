@@ -27,10 +27,12 @@ use crate::recall::{
 use crate::timings::CandidateStageTimings;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use yivacy_dict::{DictionaryEntryView, MemoryDictionary};
 use yivacy_pinyin::{
     canonicalize_code, has_multi_syllable_path, is_single_vowel_syllable, split_pinyin,
 };
+use yivacy_rules::EngineParameters;
 use yivacy_types::{
     Candidate, CandidateAttribute, CandidateSource, LearningSink, LearningToken, Segment,
     YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
@@ -45,9 +47,7 @@ pub struct CandidateInput<'a> {
     pub prior_utf16_len: usize,
     /// Character count already consumed by committed selections.
     pub prior_char_len: usize,
-    pub max_correction_edits: u8,
-    pub user_context_weight_percent: u8,
-    pub boundary_penalty_units: u8,
+    pub parameters: &'a Arc<EngineParameters>,
     pub previous_analysis: Option<&'a SegmentationAnalysis>,
     pub cancellation: Option<&'a AtomicBool>,
 }
@@ -180,10 +180,15 @@ pub fn refresh(
     let code = input.code;
     let canonical_code = canonicalize_code(code);
     let single_final_query = is_single_final_query(code, &canonical_code);
+    let max_correction_edits = input
+        .parameters
+        .pinyin
+        .max_correction_edits
+        .min(input.parameters.pinyin.correction_edit_limit);
     let correction_edits = if single_final_query {
         0
     } else {
-        input.max_correction_edits
+        max_correction_edits
     };
     let mut timings = CandidateStageTimings::default();
     let analysis = if let Some(cancellation) = input.cancellation {
@@ -193,6 +198,7 @@ pub fn refresh(
                 code,
                 correction_edits,
                 input.previous_analysis,
+                Arc::clone(input.parameters),
                 cancellation,
             )
         })
@@ -203,6 +209,7 @@ pub fn refresh(
                 code,
                 correction_edits,
                 input.previous_analysis,
+                Arc::clone(input.parameters),
             )
         }))
     };
@@ -248,9 +255,13 @@ fn rank_candidates(
     if is_cancelled(cancellation) {
         return Ok(None);
     }
-    let parameters = dictionary.parameters();
+    let parameters = input.parameters;
     let Some(mut segments) = yivacy_rules::measure_stage!(&mut *timings, segments_ns, {
-        best_segments_with_analysis_settings(analysis, input.boundary_penalty_units, cancellation)?
+        best_segments_with_analysis_settings(
+            analysis,
+            parameters.ranking.boundary_penalty_units,
+            cancellation,
+        )?
     }) else {
         return Ok(None);
     };
@@ -266,15 +277,15 @@ fn rank_candidates(
     let flattened_code_len = code.chars().filter(|character| *character != '\'').count();
     let beam_settings = BeamSearchSettings::new(
         parameters.decoder.beam_width,
-        if single_final_query || input.max_correction_edits == 0 {
+        if analysis.correction_graph.is_none() {
             parameters.decoder.max_word_candidates
         } else {
             parameters.decoder.max_word_candidates + parameters.decoder.max_correction_candidates
         },
     )
     .with_context_settings(
-        input.user_context_weight_percent,
-        input.boundary_penalty_units,
+        parameters.ranking.user_context_weight_percent,
+        parameters.ranking.boundary_penalty_units,
         parameters.decoder.paths_per_context,
     );
     let mut dictionary_context_ranks = DictionaryContextRanks::default();
@@ -288,6 +299,7 @@ fn rank_candidates(
             initial_context,
             user_context_for_ranking,
             input_code_len,
+            parameters,
             cancellation,
         );
         if multi_syllable_query {
@@ -421,6 +433,8 @@ fn rank_candidates(
         abbreviation_candidates(
             dictionary,
             code,
+            parameters,
+            analysis.spelling_rules(),
             parameters.decoder.max_prefix_entries,
             |candidate| {
                 #[cfg(feature = "benchmark-timings")]
@@ -487,7 +501,8 @@ fn rank_candidates(
                 snapshot.prefix_user_score_upper_bound_q16(
                     &history,
                     analysis.code(),
-                    input
+                    parameters
+                        .ranking
                         .user_context_weight_percent
                         .min(parameters.ranking.max_user_context_weight_percent),
                 )
@@ -505,6 +520,7 @@ fn rank_candidates(
         prefix_candidates(
             dictionary,
             analysis.code(),
+            parameters,
             parameters.decoder.max_prefix_entries,
             rank_prefix,
             bounds,
@@ -567,7 +583,6 @@ fn rank_candidates(
         partial_candidates = candidates;
     }
     let Some(finalized) = finalize_candidates(
-        dictionary,
         projection,
         input,
         canonical_code,
@@ -601,7 +616,6 @@ fn rank_candidates(
 /// with the caller.
 #[allow(clippy::too_many_arguments)]
 fn finalize_candidates(
-    dictionary: &MemoryDictionary,
     projection: &dyn CandidateTextProjection,
     input: &CandidateInput<'_>,
     canonical_code: &str,
@@ -621,7 +635,7 @@ fn finalize_candidates(
         let mut all_candidates = exact_candidates;
         all_candidates.extend(supplemental_candidates);
         all_candidates.extend(partial_candidates);
-        rank_final_candidates(all_candidates, canonical_code, dictionary.parameters())
+        rank_final_candidates(all_candidates, canonical_code, input.parameters)
     });
     let ranked = yivacy_rules::measure_stage!(timings, learning_paths_ns, {
         let selected_utf16 = input.prior_utf16_len;

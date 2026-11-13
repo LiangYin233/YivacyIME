@@ -6,7 +6,7 @@ use crate::settings::{abbreviations, paging_shortcut, toggle_shortcut, SettingsS
 use crate::ui_preferences::{CandidateUiConfig, UiPreferences};
 use std::path::Path;
 use yivacy_host::{
-    ConfigError, DataRoot, DataTransaction, EngineParameters, ResourceKind,
+    ConfigError, DataRoot, DataTransaction, EngineConfig, ResourceKind,
     RuntimeConfig as StoredRuntimeConfig, StagedResource,
 };
 
@@ -43,7 +43,7 @@ pub(crate) fn settings_for_transaction(
 
 fn read_projection_inputs(
     transaction: &DataTransaction<'_>,
-) -> Result<(EngineParameters, CandidateUiConfig), UiError> {
+) -> Result<(EngineConfig, CandidateUiConfig), UiError> {
     let engine = transaction
         .read_engine_parameters()
         .map_err(UiError::new)?
@@ -64,7 +64,7 @@ pub(crate) fn read_candidate_ui(
 pub(crate) fn settings_from_parts(
     root: &DataRoot,
     config: &StoredRuntimeConfig,
-    engine: &EngineParameters,
+    engine: &EngineConfig,
     candidate_ui: CandidateUiConfig,
     resources: SettingsResources,
 ) -> SettingsState {
@@ -206,7 +206,7 @@ pub(crate) fn update_runtime_config(
 
 pub(crate) fn update_engine_parameters(
     transaction: &mut DataTransaction<'_>,
-    update: impl FnOnce(&mut EngineParameters) -> Result<(), UiError>,
+    update: impl FnOnce(&mut EngineConfig) -> Result<(), UiError>,
 ) -> Result<SettingsState, UiError> {
     ensure_layout(transaction)?;
     let config = transaction

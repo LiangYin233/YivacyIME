@@ -6,10 +6,12 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-yivacy-rules.workspace = true
 memmap2.workspace = true
 yivacy-pinyin.workspace = true
 yivacy-types.workspace = true
+
+[dev-dependencies]
+yivacy-rules.workspace = true
 
 [lints]
 workspace = true

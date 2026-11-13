@@ -28,8 +28,6 @@ macro_rules! rules_tests {
             defaults.validate().unwrap();
             let parsed: EngineParameters = serde_json::from_str("{}").unwrap();
             assert_eq!(defaults, parsed);
-            let example = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../assets/config/engine.default.json")).unwrap();
-            assert_eq!(defaults, EngineParameters::from_json(&example).unwrap());
             let full = serde_json::to_string(&defaults).unwrap();
             assert_eq!(defaults, serde_json::from_str(&full).unwrap());
         }

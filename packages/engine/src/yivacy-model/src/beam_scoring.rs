@@ -17,7 +17,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 use yivacy_dict::{DictionaryEntryView, EntryIdentity, MemoryDictionary};
 #[cfg(test)]
-use yivacy_rules::decoder::DECODER_RULES;
+use yivacy_rules::{OctagramParameters, RankingParameters};
 use yivacy_types::{ContextScoreSnapshot, LearningToken};
 
 #[derive(Clone, Copy, Default)]
@@ -156,8 +156,6 @@ impl Default for PreparedEntryCache<'_> {
     }
 }
 
-pub(super) const MAX_CACHED_BEAM_USER_SCORES: usize = 16_384;
-
 /// Scores reused across paths in one beam decode with immutable scoring models.
 pub(super) struct BeamScoreCache {
     limit: usize,
@@ -188,14 +186,14 @@ struct CachedUserStaticScore {
 
 impl Default for BeamScoreCache {
     fn default() -> Self {
-        Self::new(MAX_CACHED_BEAM_USER_SCORES)
+        Self::from_cache(&yivacy_rules::CacheParameters::DEFAULT)
     }
 }
 impl BeamScoreCache {
-    pub(super) fn new(limit: usize) -> Self {
+    pub(super) fn from_cache(cache: &yivacy_rules::CacheParameters) -> Self {
         Self {
-            limit,
-            octagram_scores: OctagramScoreCache::default(),
+            limit: cache.max_beam_user_scores,
+            octagram_scores: OctagramScoreCache::new(cache.max_correction_scores),
             user_scores: HashMap::new(),
             user_static_scores: HashMap::new(),
             cached_user_score_count: 0,
@@ -434,16 +432,17 @@ impl BeamModelSettings {
     pub(super) fn for_dictionary(
         search: BeamSearchSettings,
         dictionary: &MemoryDictionary,
+        parameters: Arc<yivacy_rules::EngineParameters>,
     ) -> Self {
+        let weight_scale = DictionaryWeightScale::new(dictionary, &parameters.ranking);
+        let length_bonus_per_character_q16 = parameters.ranking.length_bonus_per_character_q16;
+        let octagram_q16_per_score_point = parameters.octagram.q16_per_score_point;
         Self {
-            parameters: dictionary.parameter_snapshot(),
+            parameters,
             search,
-            weight_scale: DictionaryWeightScale::new(dictionary),
-            length_bonus_per_character_q16: dictionary
-                .parameters()
-                .ranking
-                .length_bonus_per_character_q16,
-            octagram_q16_per_score_point: dictionary.parameters().octagram.q16_per_score_point,
+            weight_scale,
+            length_bonus_per_character_q16,
+            octagram_q16_per_score_point,
         }
     }
 
@@ -453,8 +452,9 @@ impl BeamModelSettings {
             parameters: Arc::new(yivacy_rules::EngineParameters::default()),
             search,
             weight_scale: DictionaryWeightScale::default(),
-            length_bonus_per_character_q16: DECODER_RULES.default_length_bonus_per_character_q16,
-            octagram_q16_per_score_point: DECODER_RULES.octagram_q16_per_score_point,
+            length_bonus_per_character_q16: RankingParameters::DEFAULT
+                .length_bonus_per_character_q16,
+            octagram_q16_per_score_point: OctagramParameters::DEFAULT.q16_per_score_point,
         }
     }
 
@@ -526,21 +526,29 @@ impl<'model> BeamScoringContext<'model> {
                     &prepared_word
                 }
             };
+            let octagram_parameters = &settings.parameters.octagram;
             let raw_score = match (score_cache.as_deref_mut(), prepared_context) {
-                (Some(cache), Some(context)) => cache
-                    .octagram_scores
-                    .score_prepared_cached(model, context, word, ends_input),
+                (Some(cache), Some(context)) => cache.octagram_scores.score_prepared_cached(
+                    model,
+                    context,
+                    word,
+                    ends_input,
+                    octagram_parameters,
+                ),
                 (Some(cache), None) => cache.octagram_scores.score_parts(
                     model,
                     &path.previous_word,
                     &path.last_word,
                     word,
                     ends_input,
+                    octagram_parameters,
                 ),
-                (None, Some(context)) => model.score_prepared_word(context, word, ends_input),
+                (None, Some(context)) => {
+                    model.score_prepared_word(context, word, ends_input, octagram_parameters)
+                }
                 (None, None) => {
                     let context = model.prepare_context_parts(&path.previous_word, &path.last_word);
-                    model.score_prepared_word(&context, word, ends_input)
+                    model.score_prepared_word(&context, word, ends_input, octagram_parameters)
                 }
             };
             octagram_score_q16_with_scale(raw_score, settings.octagram_q16_per_score_point)

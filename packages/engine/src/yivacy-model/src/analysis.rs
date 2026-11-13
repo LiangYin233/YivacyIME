@@ -5,8 +5,10 @@ use super::weights::entry_score_q16;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::{Arc, LazyLock};
 use yivacy_dict::{DictionaryEntryView, MemoryDictionary};
-use yivacy_pinyin::PinyinGraph;
+use yivacy_pinyin::{default_spelling_rules, PinyinGraph, SpellingRules};
+use yivacy_rules::EngineParameters;
 
 use yivacy_types::{Candidate, LearningToken, Segment, SegmentKind, YivacyError};
 
@@ -120,6 +122,7 @@ pub(super) fn lookup_edge_entries<'a>(
 /// all candidate paths in one refresh see the same deterministic spelling graph.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SegmentationAnalysis {
+    parameters: Arc<EngineParameters>,
     pub(super) edges: Vec<SegmentEdge>,
     segmentation_scores_q16: Vec<i32>,
     pub(super) correction_edges: Vec<SegmentEdge>,
@@ -138,11 +141,22 @@ pub enum CandidateMatchKind {
     PartialSelection,
 }
 
+pub(super) fn default_engine_parameters() -> Arc<EngineParameters> {
+    static DEFAULT: LazyLock<Arc<EngineParameters>> =
+        LazyLock::new(|| Arc::new(EngineParameters::default()));
+    Arc::clone(&DEFAULT)
+}
+
 impl SegmentationAnalysis {
-    /// Builds one bounded analysis for independent model callers.
+    /// Builds one bounded analysis using default engine parameters.
     pub fn new(dictionary: &MemoryDictionary, code: &str, max_correction_edits: u8) -> Self {
-        Self::new_incremental_inner(dictionary, code, max_correction_edits, None, None)
-            .expect("analysis without cancellation always completes")
+        Self::new_incremental(
+            dictionary,
+            code,
+            max_correction_edits,
+            None,
+            default_engine_parameters(),
+        )
     }
 
     /// Builds a refresh analysis, reusing safe graph and dictionary-match prefixes.
@@ -151,9 +165,17 @@ impl SegmentationAnalysis {
         code: &str,
         max_correction_edits: u8,
         previous: Option<&Self>,
+        parameters: Arc<EngineParameters>,
     ) -> Self {
-        Self::new_incremental_inner(dictionary, code, max_correction_edits, previous, None)
-            .expect("analysis without cancellation always completes")
+        Self::new_incremental_inner(
+            dictionary,
+            code,
+            max_correction_edits,
+            previous,
+            parameters,
+            None,
+        )
+        .expect("analysis without cancellation always completes")
     }
 
     /// Cancellable variant of [`Self::new_incremental`].
@@ -162,6 +184,7 @@ impl SegmentationAnalysis {
         code: &str,
         max_correction_edits: u8,
         previous: Option<&Self>,
+        parameters: Arc<EngineParameters>,
         cancellation: &AtomicBool,
     ) -> Option<Self> {
         Self::new_incremental_inner(
@@ -169,6 +192,7 @@ impl SegmentationAnalysis {
             code,
             max_correction_edits,
             previous,
+            parameters,
             Some(cancellation),
         )
     }
@@ -178,23 +202,36 @@ impl SegmentationAnalysis {
         code: &str,
         max_correction_edits: u8,
         previous: Option<&Self>,
+        parameters: Arc<EngineParameters>,
         cancellation: Option<&AtomicBool>,
     ) -> Option<Self> {
         if is_cancelled(cancellation) {
             return None;
         }
-        let previous =
-            previous.filter(|old| std::ptr::eq(old.parameters(), dictionary.parameters()));
+        let previous = previous.filter(|old| {
+            Arc::ptr_eq(&old.parameters, &parameters) || old.parameters == parameters
+        });
+        let spelling_rules = previous
+            .map(|old| Arc::clone(old.pinyin_graph.rules()))
+            .unwrap_or_else(|| {
+                let defaults = default_engine_parameters();
+                if Arc::ptr_eq(&parameters, &defaults) || parameters.as_ref() == defaults.as_ref() {
+                    default_spelling_rules()
+                } else {
+                    Arc::new(SpellingRules::new(&parameters))
+                }
+            });
         let graph = PinyinGraph::new_incremental_with_rules(
             code,
             0,
             previous.map(|analysis| &analysis.pinyin_graph),
-            dictionary.spelling_rules(),
+            Arc::clone(&spelling_rules),
         );
         let (edges, pinyin_match_cache) = segment_edges_inner_with_graph(
             dictionary,
             code,
             &graph,
+            &parameters,
             cancellation,
             previous.map(|analysis| &analysis.pinyin_match_cache),
         )?;
@@ -206,12 +243,13 @@ impl SegmentationAnalysis {
                     code,
                     max_correction_edits,
                     previous.and_then(|analysis| analysis.correction_graph.as_ref()),
-                    dictionary.spelling_rules(),
+                    spelling_rules,
                 );
                 let (mut correction_edges, correction_match_cache) = pinyin_code_edges_with_graph(
                     dictionary,
                     &correction_graph,
                     max_correction_edits,
+                    &parameters,
                     cancellation,
                     previous.and_then(|analysis| analysis.correction_match_cache.as_ref()),
                 )?;
@@ -222,8 +260,10 @@ impl SegmentationAnalysis {
                     Some(correction_match_cache),
                 )
             };
-        let segmentation_scores_q16 = score_segmentation_edges(dictionary, &edges, cancellation)?;
+        let segmentation_scores_q16 =
+            score_segmentation_edges(dictionary, &edges, &parameters, cancellation)?;
         Some(Self {
+            parameters,
             edges,
             segmentation_scores_q16,
             correction_edges,
@@ -234,8 +274,12 @@ impl SegmentationAnalysis {
         })
     }
 
-    pub fn parameters(&self) -> &yivacy_rules::EngineParameters {
-        self.pinyin_graph.parameters()
+    pub fn parameters(&self) -> &Arc<EngineParameters> {
+        &self.parameters
+    }
+
+    pub fn spelling_rules(&self) -> &Arc<SpellingRules> {
+        self.pinyin_graph.rules()
     }
 
     /// Original query analyzed by this object.
@@ -348,6 +392,7 @@ fn segment_edges_inner_with_graph(
     dictionary: &MemoryDictionary,
     code: &str,
     graph: &PinyinGraph,
+    parameters: &EngineParameters,
     cancellation: Option<&AtomicBool>,
     previous_match_cache: Option<&yivacy_dict::PinyinGraphMatchCache>,
 ) -> Option<(Vec<SegmentEdge>, yivacy_dict::PinyinGraphMatchCache)> {
@@ -399,7 +444,7 @@ fn segment_edges_inner_with_graph(
                     chars.len(),
                     suffix,
                     SegmentKind::Partial,
-                    dictionary.parameters().ranking.partial_prefix_penalty_q16,
+                    parameters.ranking.partial_prefix_penalty_q16,
                 ));
             }
         }
@@ -410,11 +455,17 @@ fn segment_edges_inner_with_graph(
             start + 1,
             chars[start].to_string(),
             SegmentKind::Raw,
-            dictionary.parameters().ranking.raw_segment_penalty_q16,
+            parameters.ranking.raw_segment_penalty_q16,
         ));
     }
-    let (pinyin_edges, pinyin_match_cache) =
-        pinyin_code_edges_with_graph(dictionary, graph, 0, cancellation, previous_match_cache)?;
+    let (pinyin_edges, pinyin_match_cache) = pinyin_code_edges_with_graph(
+        dictionary,
+        graph,
+        0,
+        parameters,
+        cancellation,
+        previous_match_cache,
+    )?;
     edges.extend(pinyin_edges);
     if is_cancelled(cancellation) {
         return None;
@@ -435,8 +486,7 @@ fn segment_edges_inner_with_graph(
             ranked_edges.push(edge);
         }
     }
-    let non_raw_limit = dictionary
-        .parameters()
+    let non_raw_limit = parameters
         .decoder
         .max_segment_edges
         .saturating_sub(raw_edges.len());
@@ -448,6 +498,7 @@ fn segment_edges_inner_with_graph(
             ranked_edges,
             chars.len(),
             non_raw_limit,
+            parameters,
             cancellation,
         )?;
     } else if ranked_edges.len() > non_raw_limit {
@@ -508,6 +559,7 @@ pub(super) fn prune_mixed_segment_edges(
     edges: Vec<SegmentEdge>,
     input_len: usize,
     limit: usize,
+    parameters: &EngineParameters,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<SegmentEdge>> {
     let mut by_start = vec![Vec::new(); input_len];
@@ -520,8 +572,13 @@ pub(super) fn prune_mixed_segment_edges(
         scores.push(
             lookup_edge_entries(dictionary, edge, usize::MAX)
                 .map(|entry| {
-                    entry_score_q16(dictionary, entry.weight(), entry.text())
-                        .saturating_sub(edge.penalty_q16)
+                    entry_score_q16(
+                        dictionary,
+                        &parameters.ranking,
+                        entry.weight(),
+                        entry.text(),
+                    )
+                    .saturating_sub(edge.penalty_q16)
                 })
                 .max()
                 .unwrap_or(i32::MIN),
@@ -609,6 +666,7 @@ fn pinyin_code_edges_with_graph(
     dictionary: &MemoryDictionary,
     graph: &PinyinGraph,
     max_correction_edits: u8,
+    parameters: &EngineParameters,
     cancellation: Option<&AtomicBool>,
     previous_match_cache: Option<&yivacy_dict::PinyinGraphMatchCache>,
 ) -> Option<(Vec<SegmentEdge>, yivacy_dict::PinyinGraphMatchCache)> {
@@ -618,11 +676,8 @@ fn pinyin_code_edges_with_graph(
     let (matches, cache) = dictionary.codes_matching_pinyin_graph_incremental(
         graph,
         max_correction_edits,
-        dictionary
-            .parameters()
-            .decoder
-            .max_pinyin_graph_states_per_start,
-        dictionary.parameters().decoder.max_pinyin_code_matches,
+        parameters.decoder.max_pinyin_graph_states_per_start,
+        parameters.decoder.max_pinyin_code_matches,
         previous_match_cache,
         cancellation,
     )?;
@@ -644,7 +699,7 @@ fn pinyin_code_edges_with_graph(
                     SegmentKind::Exact
                 },
                 penalty_q16: i32::from(matched.correction_syllables)
-                    .saturating_mul(dictionary.parameters().ranking.correction_edit_penalty_q16)
+                    .saturating_mul(parameters.ranking.correction_edit_penalty_q16)
                     .saturating_add(matched.match_penalty),
                 correction_edits: matched.correction_edits,
                 correction_syllables: matched.correction_syllables,
@@ -677,6 +732,7 @@ pub fn best_segments_with_analysis_settings(
 fn score_segmentation_edges(
     dictionary: &MemoryDictionary,
     edges: &[SegmentEdge],
+    parameters: &EngineParameters,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<i32>> {
     let mut scores = Vec::with_capacity(edges.len());
@@ -684,14 +740,17 @@ fn score_segmentation_edges(
         if is_cancelled(cancellation) {
             return None;
         }
-        let score = lookup_edge_entries(
-            dictionary,
-            edge,
-            dictionary.parameters().decoder.max_edge_entries,
-        )
-        .map(|entry| entry_score_q16(dictionary, entry.weight(), entry.text()))
-        .max()
-        .unwrap_or(dictionary.parameters().ranking.unknown_context_penalty_q16);
+        let score = lookup_edge_entries(dictionary, edge, parameters.decoder.max_edge_entries)
+            .map(|entry| {
+                entry_score_q16(
+                    dictionary,
+                    &parameters.ranking,
+                    entry.weight(),
+                    entry.text(),
+                )
+            })
+            .max()
+            .unwrap_or(parameters.ranking.unknown_context_penalty_q16);
         scores.push(score);
     }
     Some(scores)

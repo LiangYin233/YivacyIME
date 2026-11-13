@@ -22,9 +22,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_dict::MemoryDictionary;
 use yivacy_pinyin::PinyinGraph;
-use yivacy_rules::decoder::{
-    DECODER_RULES, DEFAULT_SEGMENT_BOUNDARY_PENALTY_UNITS, DEFAULT_USER_CONTEXT_WEIGHT_PERCENT,
-};
+use yivacy_rules::{DecoderParameters, EngineParameters, RankingParameters};
 use yivacy_types::{Candidate, CandidateSource, ContextScoreSnapshot, LearningToken, SegmentKind};
 
 /// A decoded candidate paired with its internal word-level path.
@@ -84,9 +82,9 @@ impl BeamSearchSettings {
         Self {
             beam_width,
             limit: candidate_limit,
-            user_context_weight_percent: DEFAULT_USER_CONTEXT_WEIGHT_PERCENT,
-            boundary_penalty_units: DEFAULT_SEGMENT_BOUNDARY_PENALTY_UNITS,
-            paths_per_context: DECODER_RULES.default_paths_per_context,
+            user_context_weight_percent: RankingParameters::DEFAULT.user_context_weight_percent,
+            boundary_penalty_units: RankingParameters::DEFAULT.boundary_penalty_units,
+            paths_per_context: DecoderParameters::DEFAULT.paths_per_context,
         }
     }
 
@@ -146,7 +144,8 @@ pub fn beam_candidates_with_analysis_and_timings(
         initial_context,
         user_context,
     };
-    let settings = BeamModelSettings::for_dictionary(search, dictionary);
+    let parameters = analysis.parameters();
+    let settings = BeamModelSettings::for_dictionary(search, dictionary, Arc::clone(parameters));
     if code.is_empty() || settings.search.beam_width == 0 || settings.search.limit == 0 {
         return Some(Vec::new());
     }
@@ -160,10 +159,10 @@ pub fn beam_candidates_with_analysis_and_timings(
         .map_or(0, PinyinGraph::max_correction_edits);
     let mut edges_by_start = yivacy_rules::measure_stage!(timings, graph_ns, {
         build_beam_edges(
-            dictionary,
             analysis,
             chars.len(),
             max_correction_edits,
+            parameters,
             &scoring,
             cancellation,
         )?
@@ -189,7 +188,7 @@ pub fn beam_candidates_with_analysis_and_timings(
             &mut beams,
             code,
             max_correction_edits,
-            dictionary,
+            parameters,
             search,
             &scoring,
             cancellation,
@@ -211,10 +210,10 @@ pub fn beam_candidates_with_analysis_and_timings(
 
 /// Builds the per-position search edges from the analysis graphs.
 fn build_beam_edges<'d>(
-    dictionary: &'d MemoryDictionary,
     analysis: &SegmentationAnalysis,
     code_len: usize,
     max_correction_edits: u8,
+    parameters: &EngineParameters,
     scoring: &BeamScoringContext<'_>,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<Vec<BeamEdge<'d>>>> {
@@ -243,7 +242,7 @@ fn build_beam_edges<'d>(
             .cloned()
             .collect::<Vec<_>>();
         correction_edges.sort_by(edge_order);
-        correction_edges.truncate(dictionary.parameters().decoder.max_segment_edges);
+        correction_edges.truncate(parameters.decoder.max_segment_edges);
         for edge in correction_edges {
             let start = edge.start;
             edges_by_start[start].push(beam_edge(edge));
@@ -251,10 +250,10 @@ fn build_beam_edges<'d>(
     }
     if let Some(user_context) = scoring.user_context {
         add_learned_edges(
-            dictionary,
             &analysis.pinyin_graph,
             analysis.correction_graph.as_ref(),
             user_context.learned_word_index(),
+            parameters,
             &mut edges_by_start,
             cancellation,
         )?;
@@ -317,7 +316,7 @@ fn expand_positions<'cache>(
     cancellation: Option<&AtomicBool>,
 ) -> Option<ExpandedBeams<'cache>> {
     let code_len = edges_by_start.len();
-    let mut score_cache = BeamScoreCache::new(dictionary.parameters().cache.max_beam_user_scores);
+    let mut score_cache = BeamScoreCache::from_cache(&settings.parameters.cache);
     let mut prepared_entries = PreparedEntryCache::default();
     let mut rank_scratch = RankEdgeScratch::new();
     let mut rank_cache = BeamRankCache::default();
@@ -456,7 +455,7 @@ fn collect_decoded(
     beams: &mut [Vec<PartialPath>],
     code: &str,
     max_correction_edits: u8,
-    dictionary: &MemoryDictionary,
+    parameters: &EngineParameters,
     search: BeamSearchSettings,
     scoring: &BeamScoringContext<'_>,
     cancellation: Option<&AtomicBool>,
@@ -466,9 +465,9 @@ fn collect_decoded(
     complete.sort_by(path_order);
     let mut candidates: Vec<DecodedCandidate> = Vec::new();
     let candidate_limit = search.limit.min(
-        dictionary.parameters().decoder.max_word_candidates
+        parameters.decoder.max_word_candidates
             + if max_correction_edits > 0 {
-                dictionary.parameters().decoder.max_correction_candidates
+                parameters.decoder.max_correction_candidates
             } else {
                 0
             },

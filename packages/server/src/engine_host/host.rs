@@ -1315,8 +1315,7 @@ fn open_learning(
     root: &DataRoot,
     parameters: &yivacy_engine::EngineParameters,
 ) -> Option<Arc<LearningStore>> {
-    let store =
-        LearningStore::open_with_parameters(root.user_db(), parameters.learning.clone()).ok()?;
+    let store = LearningStore::open_with_parameters(root.user_db(), parameters.learning).ok()?;
     Some(Arc::new(store))
 }
 

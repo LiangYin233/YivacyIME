@@ -15,13 +15,12 @@ pub mod log_timestamp;
 pub mod package;
 pub mod process;
 
-pub use config::RuntimeConfig;
+pub use config::{EngineConfig, RuntimeConfig, ServerParameters};
 pub use config_file::ConfigError;
 pub use data_root::{database_identity, default_data_dir, DataRoot};
 pub use data_transaction::{DataTransaction, PublishedResource, ResourceKind, StagedResource};
 pub use installed_resources::{DictionaryBundle, InstalledResources};
-pub use yivacy_rules::{AbbreviationConfig, EngineParameters, ServerParameters};
-pub use yivacy_rules::{ExtensionConfig, OpenCcProfile};
+pub use yivacy_rules::{AbbreviationConfig, ExtensionConfig, OpenCcProfile};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DataError {

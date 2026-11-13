@@ -6,26 +6,29 @@ impl MemoryDictionary {
     pub fn codes_matching_spelling(
         &self,
         spelling: &str,
+        rules: &yivacy_pinyin::SpellingRules,
         max_states: usize,
         limit: usize,
     ) -> Vec<SpellingCodeMatch> {
-        self.codes_matching_spelling_inner(spelling, max_states, limit, None)
+        self.codes_matching_spelling_inner(spelling, rules, max_states, limit, None)
             .unwrap_or_default()
     }
 
     pub fn codes_matching_spelling_cancellable(
         &self,
         spelling: &str,
+        rules: &yivacy_pinyin::SpellingRules,
         max_states: usize,
         limit: usize,
         cancellation: &AtomicBool,
     ) -> Option<Vec<SpellingCodeMatch>> {
-        self.codes_matching_spelling_inner(spelling, max_states, limit, Some(cancellation))
+        self.codes_matching_spelling_inner(spelling, rules, max_states, limit, Some(cancellation))
     }
 
     fn codes_matching_spelling_inner(
         &self,
         spelling: &str,
+        rules: &yivacy_pinyin::SpellingRules,
         max_states: usize,
         limit: usize,
         cancellation: Option<&AtomicBool>,
@@ -109,7 +112,7 @@ impl MemoryDictionary {
                     let next_omitted = omitted_letters
                         .saturating_add(syllable_bytes.len().saturating_sub(consumed));
                     let next_penalty = match_penalty.saturating_add(if is_abbreviation {
-                        self.parameters().ranking.spelling_abbreviation_penalty_q16
+                        rules.spelling_abbreviation_penalty_q16()
                     } else {
                         0
                     });
@@ -139,12 +142,11 @@ impl MemoryDictionary {
                 if bytes[syllable_offset..].starts_with(syllable_bytes) {
                     queue_match(syllable_bytes.len(), false);
                 }
-                self.rules
-                    .for_each_abbreviation_prefix(syllable, |consumed| {
-                        if bytes[syllable_offset..].starts_with(&syllable_bytes[..consumed]) {
-                            queue_match(consumed, true);
-                        }
-                    });
+                rules.for_each_abbreviation_prefix(syllable, |consumed| {
+                    if bytes[syllable_offset..].starts_with(&syllable_bytes[..consumed]) {
+                        queue_match(consumed, true);
+                    }
+                });
             }
         }
 
@@ -233,7 +235,7 @@ impl MemoryDictionary {
     ) -> Option<(Vec<PinyinCodeMatch>, PinyinGraphMatchCache)> {
         if self.layout.reading_count == 0
             || graph.input_len() == 0
-            || max_edits > self.parameters().pinyin.correction_edit_limit
+            || max_edits > graph.rules().correction_edit_limit()
             || max_states_per_start == 0
             || limit == 0
         {
@@ -242,6 +244,7 @@ impl MemoryDictionary {
                 PinyinGraphMatchCache {
                     input: graph.input().to_owned(),
                     dictionary_identity: self.owner_id,
+                    spelling_rules: Some(Arc::clone(graph.rules())),
                     graph_correction_edits: graph.max_correction_edits(),
                     max_edits,
                     max_states_per_start,
@@ -256,6 +259,9 @@ impl MemoryDictionary {
 
         let previous = previous.filter(|cache| {
             cache.dictionary_identity == self.owner_id
+                && cache.spelling_rules.as_ref().is_some_and(|cached_rules| {
+                    Arc::ptr_eq(cached_rules, graph.rules()) || cached_rules == graph.rules()
+                })
                 && cache.graph_correction_edits == graph.max_correction_edits()
                 && cache.max_edits == max_edits
                 && cache.max_states_per_start == max_states_per_start
@@ -364,6 +370,7 @@ impl MemoryDictionary {
             PinyinGraphMatchCache {
                 input: graph.input().to_owned(),
                 dictionary_identity: self.owner_id,
+                spelling_rules: Some(Arc::clone(graph.rules())),
                 graph_correction_edits: graph.max_correction_edits(),
                 max_edits,
                 max_states_per_start,

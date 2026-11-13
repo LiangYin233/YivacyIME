@@ -5,7 +5,7 @@ use super::beam_scoring::PreparedEntryMetadata;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
-use yivacy_dict::{new_entry_owner_id, DictionaryEntryView, EntryIdentity, MemoryDictionary};
+use yivacy_dict::{new_entry_owner_id, DictionaryEntryView, EntryIdentity};
 use yivacy_pinyin::PinyinGraph;
 
 use yivacy_types::SegmentKind;
@@ -132,31 +132,32 @@ fn learned_matches(
     graph: &PinyinGraph,
     correction_graph: Option<&PinyinGraph>,
     reading: &[String],
+    parameters: &yivacy_rules::EngineParameters,
 ) -> Vec<yivacy_pinyin::PinyinGraphMatch> {
     let mut matches = graph.matches_reading_covering_starts(
         reading,
         0,
-        graph.parameters().decoder.max_pinyin_graph_states_per_start,
-        graph.parameters().decoder.learned_matches_per_start,
+        parameters.decoder.max_pinyin_graph_states_per_start,
+        parameters.decoder.learned_matches_per_start,
     );
     if let Some(graph) = correction_graph {
         let mut corrected = graph.matches_reading(
             reading,
             graph.max_correction_edits(),
-            graph.parameters().decoder.max_pinyin_graph_states_per_start,
+            parameters.decoder.max_pinyin_graph_states_per_start,
             usize::MAX,
         );
         corrected.retain(|matched| matched.correction_edits > 0);
         corrected.sort_by_key(|matched| {
             matched.match_penalty.saturating_add(
                 i32::from(matched.correction_syllables)
-                    .saturating_mul(graph.parameters().ranking.correction_edit_penalty_q16),
+                    .saturating_mul(parameters.ranking.correction_edit_penalty_q16),
             )
         });
         let mut starts = std::collections::BTreeMap::<usize, usize>::new();
         matches.extend(corrected.into_iter().filter(|matched| {
             let count = starts.entry(matched.start).or_default();
-            let keep = *count < graph.parameters().decoder.learned_matches_per_start;
+            let keep = *count < parameters.decoder.learned_matches_per_start;
             *count += usize::from(keep);
             keep
         }));
@@ -165,10 +166,10 @@ fn learned_matches(
 }
 
 pub(super) fn add_learned_edges(
-    dictionary: &MemoryDictionary,
     graph: &PinyinGraph,
     correction_graph: Option<&PinyinGraph>,
     learned_index: &yivacy_types::LearnedWordIndex,
+    parameters: &yivacy_rules::EngineParameters,
     edges_by_start: &mut [Vec<BeamEdge<'_>>],
     cancellation: Option<&AtomicBool>,
 ) -> Option<()> {
@@ -176,15 +177,15 @@ pub(super) fn add_learned_edges(
         return Some(());
     }
     let matched_learned_words = collect_matched_learned_words(
-        dictionary,
         graph,
         correction_graph,
         learned_index,
+        parameters,
         cancellation,
     )?;
     emit_learned_edges(
-        dictionary,
         matched_learned_words,
+        parameters,
         edges_by_start,
         cancellation,
     )
@@ -192,10 +193,10 @@ pub(super) fn add_learned_edges(
 
 /// Collects the learned words whose readings match this input, in preference order.
 fn collect_matched_learned_words<'a>(
-    dictionary: &MemoryDictionary,
     graph: &PinyinGraph,
     correction_graph: Option<&PinyinGraph>,
     learned_index: &'a yivacy_types::LearnedWordIndex,
+    parameters: &yivacy_rules::EngineParameters,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<MatchedLearnedWord<'a>>> {
     let mut possible_first_syllables = BTreeSet::new();
@@ -212,24 +213,24 @@ fn collect_matched_learned_words<'a>(
         }
     }
     let mut matched_learned_words = Vec::<MatchedLearnedWord<'a>>::with_capacity(
-        dictionary.parameters().decoder.max_learned_words_per_search,
+        parameters.decoder.max_learned_words_per_search,
     );
     for first_syllable in &possible_first_syllables {
         for group in learned_index.groups_for_first_syllable(first_syllable) {
             if is_cancelled(cancellation) {
                 return None;
             }
-            let matches = learned_matches(graph, correction_graph, &group.reading);
+            let matches = learned_matches(graph, correction_graph, &group.reading, parameters);
             if matches.is_empty() {
                 continue;
             }
             for learned in group
                 .words
                 .iter()
-                .take(dictionary.parameters().decoder.max_learned_words_per_search)
+                .take(parameters.decoder.max_learned_words_per_search)
             {
                 retain_learned_match(
-                    dictionary.parameters(),
+                    parameters,
                     &mut matched_learned_words,
                     learned,
                     group.reading.clone(),
@@ -243,8 +244,8 @@ fn collect_matched_learned_words<'a>(
 
 /// Emits one beam edge per matched position and merges duplicate learned rows.
 fn emit_learned_edges(
-    dictionary: &MemoryDictionary,
     matched_learned_words: Vec<MatchedLearnedWord<'_>>,
+    parameters: &yivacy_rules::EngineParameters,
     edges_by_start: &mut [Vec<BeamEdge<'_>>],
     cancellation: Option<&AtomicBool>,
 ) -> Option<()> {
@@ -268,9 +269,8 @@ fn emit_learned_edges(
                     SegmentKind::Exact
                 },
                 penalty_q16: matched.match_penalty.saturating_add(
-                    i32::from(matched.correction_syllables).saturating_mul(
-                        dictionary.parameters().ranking.correction_edit_penalty_q16,
-                    ),
+                    i32::from(matched.correction_syllables)
+                        .saturating_mul(parameters.ranking.correction_edit_penalty_q16),
                 ),
                 correction_edits: matched.correction_edits,
                 correction_syllables: matched.correction_syllables,

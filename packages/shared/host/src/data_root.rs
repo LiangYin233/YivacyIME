@@ -95,7 +95,7 @@ impl DataRoot {
         self.path.join("engine.json")
     }
 
-    pub fn read_engine_parameters(&self) -> Result<Option<crate::EngineParameters>, ConfigError> {
+    pub fn read_engine_parameters(&self) -> Result<Option<crate::EngineConfig>, ConfigError> {
         config_file::read(&self.engine_parameters_path())
     }
     pub fn user_db(&self) -> PathBuf {

@@ -1513,7 +1513,7 @@ fn custom_learning_policy_agrees_in_memory_after_reopen_and_import() {
         event_publication_batch: 2,
         ..Default::default()
     };
-    let store = LearningStore::open_with_parameters(&path, parameters.clone()).unwrap();
+    let store = LearningStore::open_with_parameters(&path, parameters).unwrap();
     for _ in 0..6 {
         assert!(store.record(event()));
         store.flush().unwrap();

@@ -1,7 +1,7 @@
 //! Transactions for persistent state in a product data root.
 
 use crate::{
-    config_file, database_identity, files, ConfigError, DataError, DataRoot, EngineParameters,
+    config_file, database_identity, files, ConfigError, DataError, DataRoot, EngineConfig,
     RuntimeConfig,
 };
 use garde::Validate;
@@ -109,7 +109,7 @@ impl DataTransaction<'_> {
         config_file::read_or_create(&self.root.desired_config_path())
     }
 
-    pub fn read_or_create_engine_parameters(&mut self) -> Result<EngineParameters, ConfigError> {
+    pub fn read_or_create_engine_parameters(&mut self) -> Result<EngineConfig, ConfigError> {
         config_file::read_or_create(&self.root.engine_parameters_path())
     }
 
@@ -128,8 +128,8 @@ impl DataTransaction<'_> {
 
     pub fn update_engine_parameters<E>(
         &mut self,
-        update: impl FnOnce(&mut EngineParameters) -> Result<(), E>,
-    ) -> Result<EngineParameters, E>
+        update: impl FnOnce(&mut EngineConfig) -> Result<(), E>,
+    ) -> Result<EngineConfig, E>
     where
         E: From<ConfigError>,
     {
@@ -186,7 +186,7 @@ impl DataTransaction<'_> {
     }
 
     pub fn reset_engine_parameters(&mut self) -> Result<(), ConfigError> {
-        config_file::write(&self.engine_parameters_path(), &EngineParameters::default())
+        config_file::write(&self.engine_parameters_path(), &EngineConfig::default())
     }
 
     pub fn write_ui_document<T>(&mut self, value: &T) -> Result<(), ConfigError>

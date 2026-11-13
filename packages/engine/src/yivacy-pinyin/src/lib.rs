@@ -3,30 +3,39 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::LazyLock;
-use yivacy_rules::AbbreviationConfig;
-pub use yivacy_rules::EngineParameters;
-
-use yivacy_rules::ENGINE_RULES;
+use yivacy_rules::{
+    AbbreviationConfig, EngineParameters, FinalDerivationConfig, InitialDerivationConfig,
+    MissingVowelConfig, PinyinParameters, PINYIN_RULES,
+};
 
 /// Maximum number of letters in one built-in pinyin syllable.
-pub const MAX_PINYIN_SYLLABLE_LENGTH: usize = ENGINE_RULES.pinyin.max_syllable_length;
+pub const MAX_PINYIN_SYLLABLE_LENGTH: usize = PINYIN_RULES.max_syllable_length;
 
 /// Returns whether a complete dictionary spelling is erased from pinyin lookup.
 #[doc(hidden)]
 pub fn is_erased_spelling(spelling: &str) -> bool {
-    ENGINE_RULES.pinyin.erased_spellings.contains(&spelling)
+    PINYIN_RULES.erased_spellings.contains(&spelling)
 }
 
-/// Compiled runtime spelling rules shared by a dictionary and its queries.
-#[derive(Clone, Debug, PartialEq)]
+/// Compiled runtime spelling rules consumed by pinyin graphs and dictionary queries.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SpellingRules {
-    pub parameters: Arc<EngineParameters>,
+    correction_edit_limit: u8,
+    abbreviation_configs: Vec<AbbreviationConfig>,
+    keyboard_rows: Vec<String>,
+    deduplicate_letters: String,
+    final_spelling_derivations: Vec<FinalDerivationConfig>,
+    initial_spelling_derivations: Vec<InitialDerivationConfig>,
+    missing_vowel_derivations: Vec<MissingVowelConfig>,
+    spelling_abbreviation_penalty_q16: i32,
+    spelling_omission_penalty_q16: i32,
+    partial_prefix_penalty_q16: i32,
     abbreviations: BTreeMap<String, Vec<String>>,
 }
 impl SpellingRules {
-    pub fn new(parameters: Arc<EngineParameters>) -> Self {
+    pub fn new(parameters: &EngineParameters) -> Self {
         let mut abbreviations = BTreeMap::<String, Vec<String>>::new();
-        for syllable in ENGINE_RULES.pinyin.syllables.iter().copied() {
+        for syllable in PINYIN_RULES.syllables.iter().copied() {
             Self::visit_prefixes(&parameters.pinyin.abbreviations, syllable, |length| {
                 abbreviations
                     .entry(syllable[..length].into())
@@ -39,7 +48,16 @@ impl SpellingRules {
             targets.dedup();
         }
         Self {
-            parameters,
+            correction_edit_limit: parameters.pinyin.correction_edit_limit,
+            abbreviation_configs: parameters.pinyin.abbreviations.clone(),
+            keyboard_rows: parameters.pinyin.keyboard_rows.clone(),
+            deduplicate_letters: parameters.pinyin.deduplicate_letters.clone(),
+            final_spelling_derivations: parameters.pinyin.final_spelling_derivations.clone(),
+            initial_spelling_derivations: parameters.pinyin.initial_spelling_derivations.clone(),
+            missing_vowel_derivations: parameters.pinyin.missing_vowel_derivations.clone(),
+            spelling_abbreviation_penalty_q16: parameters.ranking.spelling_abbreviation_penalty_q16,
+            spelling_omission_penalty_q16: parameters.ranking.spelling_omission_penalty_q16,
+            partial_prefix_penalty_q16: parameters.ranking.partial_prefix_penalty_q16,
             abbreviations,
         }
     }
@@ -58,13 +76,24 @@ impl SpellingRules {
             }
         }
     }
+    pub fn correction_edit_limit(&self) -> u8 {
+        self.correction_edit_limit
+    }
+    pub fn spelling_abbreviation_penalty_q16(&self) -> i32 {
+        self.spelling_abbreviation_penalty_q16
+    }
     pub fn for_each_abbreviation_prefix(&self, syllable: &str, visit: impl FnMut(usize)) {
-        Self::visit_prefixes(&self.parameters.pinyin.abbreviations, syllable, visit)
+        Self::visit_prefixes(&self.abbreviation_configs, syllable, visit)
+    }
+}
+impl Default for SpellingRules {
+    fn default() -> Self {
+        Self::new(&EngineParameters::default())
     }
 }
 pub fn default_spelling_rules() -> Arc<SpellingRules> {
     static DEFAULT: LazyLock<Arc<SpellingRules>> =
-        LazyLock::new(|| Arc::new(SpellingRules::new(Arc::new(EngineParameters::default()))));
+        LazyLock::new(|| Arc::new(SpellingRules::default()));
     Arc::clone(&DEFAULT)
 }
 
@@ -156,8 +185,8 @@ impl PinyinGraph {
         )
     }
 
-    pub fn parameters(&self) -> &EngineParameters {
-        &self.rules.parameters
+    pub fn rules(&self) -> &Arc<SpellingRules> {
+        &self.rules
     }
 
     pub fn new_incremental_with_rules(
@@ -166,7 +195,7 @@ impl PinyinGraph {
         previous: Option<&Self>,
         rules: Arc<SpellingRules>,
     ) -> Self {
-        let previous = previous.filter(|old| Arc::ptr_eq(&old.rules, &rules));
+        let previous = previous.filter(|old| Arc::ptr_eq(&old.rules, &rules) || old.rules == rules);
         let chars: Vec<char> = code.chars().collect();
         let common_prefix = previous
             .filter(|old| old.max_correction_edits == max_correction_edits)
@@ -179,14 +208,13 @@ impl PinyinGraph {
             });
         let reusable_starts = if previous.is_some_and(|old| {
             old.max_correction_edits == max_correction_edits
-                && max_correction_edits <= rules.parameters.pinyin.correction_edit_limit
+                && max_correction_edits <= rules.correction_edit_limit
         }) {
             common_prefix.saturating_sub(MAX_PINYIN_SYLLABLE_LENGTH)
         } else {
             0
         };
-        let valid_correction_setting =
-            max_correction_edits <= rules.parameters.pinyin.correction_edit_limit;
+        let valid_correction_setting = max_correction_edits <= rules.correction_edit_limit;
         let mut edges_by_start = Vec::with_capacity(chars.len() + 1);
         let mut abbreviation_edges_by_start = Vec::with_capacity(chars.len() + 1);
         for start in 0..chars.len() {
@@ -269,7 +297,7 @@ impl PinyinGraph {
     ) -> Vec<PinyinGraphMatch> {
         if reading.is_empty()
             || self.input_len == 0
-            || max_edits > self.rules.parameters.pinyin.correction_edit_limit
+            || max_edits > self.rules.correction_edit_limit
             || max_states_per_start == 0
             || limit == 0
         {
@@ -459,7 +487,7 @@ fn build_graph_edges_for_start(
 ) -> (Vec<PinyinGraphEdge>, Vec<PinyinGraphEdge>) {
     let mut edges = Vec::new();
     let mut abbreviation_edges = Vec::new();
-    if chars[start] == ENGINE_RULES.pinyin.syllable_separator {
+    if chars[start] == PINYIN_RULES.syllable_separator {
         edges.push(PinyinGraphEdge::new(start, start + 1, None, 0, 0, false));
         return (edges, abbreviation_edges);
     }
@@ -496,7 +524,7 @@ fn build_graph_edges_for_start(
                         end,
                         Some(target.clone()),
                         correction_edits,
-                        rules.parameters.ranking.spelling_abbreviation_penalty_q16,
+                        rules.spelling_abbreviation_penalty_q16,
                         false,
                     ));
                 }
@@ -511,12 +539,8 @@ fn build_graph_edges_for_start(
                             Some(target.clone()),
                             correction_edits,
                             (target.len().saturating_sub(variant.len()) as i32)
-                                .saturating_mul(
-                                    rules.parameters.ranking.spelling_omission_penalty_q16,
-                                )
-                                .saturating_add(
-                                    rules.parameters.ranking.partial_prefix_penalty_q16,
-                                ),
+                                .saturating_mul(rules.spelling_omission_penalty_q16)
+                                .saturating_add(rules.partial_prefix_penalty_q16),
                             true,
                         ));
                     }
@@ -591,8 +615,6 @@ fn build_syllable_variants_with_rules(
         for position in 1..bytes.len() {
             if bytes[position - 1] == bytes[position]
                 && rules
-                    .parameters
-                    .pinyin
                     .deduplicate_letters
                     .as_bytes()
                     .contains(&bytes[position])
@@ -619,7 +641,7 @@ fn build_syllable_variants_with_rules(
         let initial = pinyin_initial(&spelling);
         let body = &spelling[initial.len()..];
         let mut derived = Vec::new();
-        for rule in &rules.parameters.pinyin.final_spelling_derivations {
+        for rule in &rules.final_spelling_derivations {
             if !rule.initials.iter().any(|value| value == initial) {
                 continue;
             }
@@ -630,7 +652,7 @@ fn build_syllable_variants_with_rules(
             }
         }
 
-        for rule in &rules.parameters.pinyin.initial_spelling_derivations {
+        for rule in &rules.initial_spelling_derivations {
             let Some(final_part) = spelling.strip_prefix(rule.typed_initial.as_str()) else {
                 continue;
             };
@@ -639,7 +661,7 @@ fn build_syllable_variants_with_rules(
             }
         }
 
-        for rule in &rules.parameters.pinyin.missing_vowel_derivations {
+        for rule in &rules.missing_vowel_derivations {
             if initial.len() != 1
                 || !rule.initials.contains(initial)
                 || body != rule.misspelled_final
@@ -675,8 +697,7 @@ fn enqueue_spelling_variant(
 }
 
 fn pinyin_initial(spelling: &str) -> &'static str {
-    ENGINE_RULES
-        .pinyin
+    PINYIN_RULES
         .initials
         .iter()
         .copied()
@@ -685,7 +706,7 @@ fn pinyin_initial(spelling: &str) -> &'static str {
 }
 
 fn qwerty_row_neighbors_with_rules(byte: u8, rules: &SpellingRules) -> ([u8; 2], usize) {
-    for row in &rules.parameters.pinyin.keyboard_rows {
+    for row in &rules.keyboard_rows {
         let row = row.as_bytes();
         if let Some(index) = row.iter().position(|key| *key == byte) {
             let left = index.checked_sub(1).map(|neighbor| row[neighbor]);
@@ -707,7 +728,7 @@ fn qwerty_row_neighbors_with_rules(byte: u8, rules: &SpellingRules) -> ([u8; 2],
 }
 
 /// Input code length cap, in Unicode scalar values.
-pub const MAX_CODE_LENGTH: usize = ENGINE_RULES.pinyin.max_code_length;
+pub const MAX_CODE_LENGTH: usize = PinyinParameters::DEFAULT_MAX_CODE_LENGTH;
 
 /// Normalizes ASCII letters while leaving fallback text unchanged.
 pub fn normalize_code_char(ch: char) -> char {
@@ -721,7 +742,7 @@ pub fn normalize_code_char(ch: char) -> char {
 /// Returns whether a scalar belongs to full-Pinyin input.
 pub fn contains_code_char(ch: char) -> bool {
     let ch = normalize_code_char(ch);
-    ch.is_ascii_lowercase() || ch == ENGINE_RULES.pinyin.syllable_separator
+    ch.is_ascii_lowercase() || ch == PINYIN_RULES.syllable_separator
 }
 
 /// Splits one normalized full-Pinyin code into its longest valid syllable path.
@@ -761,7 +782,7 @@ pub fn split_pinyin_paths(code: &str) -> Vec<Vec<String>> {
                 continue;
             }
             for path in &paths {
-                if paths_by_offset[end].len() >= ENGINE_RULES.pinyin.max_split_paths_per_offset {
+                if paths_by_offset[end].len() >= PINYIN_RULES.max_split_paths_per_offset {
                     break;
                 }
                 let mut next = path.clone();
@@ -816,7 +837,7 @@ fn rewrite_pinyin_aliases(code: &str) -> String {
         let initial = chars[index];
         let next = chars.get(index + 1).copied();
 
-        let matching_rule = ENGINE_RULES.pinyin.uv_aliases.iter().find(|rule| {
+        let matching_rule = PINYIN_RULES.uv_aliases.iter().find(|rule| {
             let suffix_length = rule.final_suffix.chars().count();
             let suffix_end = index + 2 + suffix_length;
             rule.initials.contains(initial)
@@ -845,16 +866,12 @@ pub fn is_single_vowel_syllable(syllable: &str) -> bool {
     if !PINYIN_SYLLABLES.contains(syllable) {
         return false;
     }
-    let final_part = ENGINE_RULES
-        .pinyin
+    let final_part = PINYIN_RULES
         .single_vowel_initials
         .iter()
         .find_map(|initial| syllable.strip_prefix(initial))
         .unwrap_or(syllable);
-    ENGINE_RULES
-        .pinyin
-        .single_vowel_finals
-        .contains(&final_part)
+    PINYIN_RULES.single_vowel_finals.contains(&final_part)
 }
 
 /// Returns whether the input has a complete path containing multiple syllables.
@@ -880,11 +897,11 @@ pub fn has_multi_syllable_path(code: &str) -> bool {
 }
 
 static PINYIN_SYLLABLES: LazyLock<HashSet<&'static str>> =
-    LazyLock::new(|| ENGINE_RULES.pinyin.syllables.iter().copied().collect());
+    LazyLock::new(|| PINYIN_RULES.syllables.iter().copied().collect());
 
 static PINYIN_STRICT_PREFIXES: LazyLock<BTreeMap<String, Vec<String>>> = LazyLock::new(|| {
     let mut prefixes = BTreeMap::<String, Vec<String>>::new();
-    for syllable in ENGINE_RULES.pinyin.syllables.iter().copied() {
+    for syllable in PINYIN_RULES.syllables.iter().copied() {
         for length in 1..syllable.len() {
             prefixes
                 .entry(syllable[..length].to_owned())

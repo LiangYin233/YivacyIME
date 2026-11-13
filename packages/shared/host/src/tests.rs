@@ -17,7 +17,7 @@ pub(crate) fn temp_root(prefix: &str) -> std::path::PathBuf {
 macro_rules! tests {
     (config_file) => {
         use super::*;
-        use crate::EngineParameters;
+        use crate::EngineConfig;
 
         fn config_path(name: &str) -> std::path::PathBuf {
             std::env::temp_dir().join(format!("yivacy-config-{name}-{}-{}", std::process::id(),
@@ -28,9 +28,11 @@ macro_rules! tests {
         #[test]
         fn defaults_are_created_only_for_missing_files() {
             let path = config_path("defaults");
-            assert!(read::<EngineParameters>(&path).unwrap().is_none());
-            let defaults = read_or_create::<EngineParameters>(&path).unwrap();
-            assert_eq!(defaults, EngineParameters::default());
+            assert!(read::<EngineConfig>(&path).unwrap().is_none());
+            let defaults = read_or_create::<EngineConfig>(&path).unwrap();
+            assert_eq!(defaults, EngineConfig::default());
+            let example = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets/config/engine.default.json")).unwrap();
+            assert_eq!(defaults, EngineConfig::from_json(&example).unwrap());
             let original = std::fs::read(&path).unwrap();
             let mut invalid = defaults;
             invalid.decoder.beam_width = 0;
@@ -41,9 +43,11 @@ macro_rules! tests {
             assert!(error.message.contains("decoder.beam_width"));
             assert_eq!(std::fs::read(&path).unwrap(), original);
             std::fs::write(&path, br#"{"decoder":{"beam_width":0}}"#).unwrap();
-            let error = read_or_create::<EngineParameters>(&path).unwrap_err();
+            let error = read_or_create::<EngineConfig>(&path).unwrap_err();
             assert!(error.is_read_error());
             assert_eq!(std::fs::read(&path).unwrap(), br#"{"decoder":{"beam_width":0}}"#);
+            let error = EngineConfig::from_json(br#"{"server":{"host_reply_timeout_ms":0}}"#).unwrap_err();
+            assert!(error.contains("server.host_reply_timeout_ms"));
             std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
         }
 
@@ -52,16 +56,16 @@ macro_rules! tests {
             let path = config_path("errors");
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, br#"{"decoder":{"beam_width":"wide"}}"#).unwrap();
-            let error = read::<EngineParameters>(&path).unwrap_err();
+            let error = read::<EngineConfig>(&path).unwrap_err();
             assert_eq!(error.kind, DataError::Parse);
             assert!(error.is_read_error());
             assert!(error.to_string().contains(&path.display().to_string()));
             assert!(error.message.contains("decoder.beam_width"));
             std::fs::write(&path, b"{} trailing").unwrap();
-            assert_eq!(read::<EngineParameters>(&path).unwrap_err().kind, DataError::Parse);
+            assert_eq!(read::<EngineConfig>(&path).unwrap_err().kind, DataError::Parse);
             std::fs::remove_file(&path).unwrap();
             std::fs::create_dir(&path).unwrap();
-            let error = read_or_create::<EngineParameters>(&path).unwrap_err();
+            let error = read_or_create::<EngineConfig>(&path).unwrap_err();
             assert_eq!(error.kind, DataError::Io);
             assert!(error.is_read_error());
             std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
@@ -462,8 +466,8 @@ macro_rules! tests {
         fn runtime_config_defaults_and_validates_storage_fields() {
             let defaults = RuntimeConfig::default();
             assert_eq!(defaults.extensions, ExtensionConfig::default());
-            assert_eq!(crate::EngineParameters::default().ranking.user_context_weight_percent, 20);
-            assert_eq!(crate::EngineParameters::default().ranking.boundary_penalty_units, 32);
+            assert_eq!(crate::EngineConfig::default().ranking.user_context_weight_percent, 20);
+            assert_eq!(crate::EngineConfig::default().ranking.boundary_penalty_units, 32);
             assert_eq!(defaults.validate(), Ok(()));
             let encoded = serde_json::to_value(&defaults).unwrap();
             assert!(encoded.get("protocol_version").is_none());

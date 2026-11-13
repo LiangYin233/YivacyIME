@@ -137,7 +137,6 @@ macro_rules! yivacy_tests {
     };
     (recall) => {
         use super::*;
-        use std::sync::Arc;
         use yivacy_dict::DictionaryEntry;
 
         fn prefix_bounds() -> PrefixScoreBounds {
@@ -152,6 +151,7 @@ macro_rules! yivacy_tests {
         fn exhaustive_prefix_candidates(
             dictionary: &MemoryDictionary,
             code: &str,
+            parameters: &EngineParameters,
             limit: usize,
             mut rank: impl FnMut(&mut Candidate),
         ) -> Vec<Candidate> {
@@ -160,12 +160,12 @@ macro_rules! yivacy_tests {
             let full_codes: Vec<_> = if single_initial {
                 dictionary
                     .single_syllable_codes_for_initial(code.chars().next().unwrap())
-                    .take(dictionary.parameters().decoder.max_prefix_codes)
+                    .take(parameters.decoder.max_prefix_codes)
                     .collect()
             } else {
                 dictionary.codes_with_prefix(code).collect()
             };
-            let scoring = PrefixBaseScore::new(dictionary, input_len);
+            let scoring = PrefixBaseScore::new(dictionary, parameters, input_len);
             let mut candidates = Vec::new();
             for full_code in full_codes {
                 for entry in dictionary.lookup(&full_code, usize::MAX) {
@@ -205,20 +205,22 @@ macro_rules! yivacy_tests {
                 entries.push(DictionaryEntry::from_literal_code(text, "zhang", 200_000));
             }
             let dictionary = MemoryDictionary::new(entries);
+            let parameters = EngineParameters::default();
             let bounds = prefix_bounds();
             let rank = |candidate: &mut Candidate| {
                 candidate.score_q16 = bounds.apply(
                     candidate.score_q16,
                     candidate.text.chars().count(),
                     candidate.code.chars().count(),
-                    dictionary.parameters(),
+                    &parameters,
                 );
             };
-            let exhaustive = exhaustive_prefix_candidates(&dictionary, "zh", 16, rank);
+            let exhaustive = exhaustive_prefix_candidates(&dictionary, "zh", &parameters, 16, rank);
             let mut scored = 0;
             let bounded = prefix_candidates(
                 &dictionary,
                 "zh",
+                &parameters,
                 16,
                 |candidate| {
                     scored += 1;
@@ -238,7 +240,7 @@ macro_rules! yivacy_tests {
             );
             assert!(scored < 160, "scored {scored} rows");
 
-            let mut recall = PrefixRecall::new(&dictionary, 2, 16, rank, None);
+            let mut recall = PrefixRecall::new(&dictionary, &parameters, 2, 16, rank, None);
             recall
                 .search_words(
                     dictionary.prefix_index_root().unwrap(),
@@ -272,8 +274,7 @@ macro_rules! yivacy_tests {
                 .chain((0..200).map(|index| {
                     DictionaryEntry::from_literal_code(format!("并列{index}"), "xian", 4)
                 })),
-            )
-            .with_parameters(Arc::new(parameters));
+            );
             let bounds = PrefixScoreBounds {
                 multi_syllable_query: false,
                 ..prefix_bounds()
@@ -284,15 +285,16 @@ macro_rules! yivacy_tests {
                         candidate.score_q16,
                         candidate.text.chars().count(),
                         candidate.code.chars().count(),
-                        dictionary.parameters(),
+                        &parameters,
                     )
                     .min(0);
             };
             for code in ["xi", "xian", "x", "missing"] {
-                let exhaustive = exhaustive_prefix_candidates(&dictionary, code, 4, rank);
+                let exhaustive = exhaustive_prefix_candidates(&dictionary, code, &parameters, 4, rank);
                 let indexed = prefix_candidates(
                     &dictionary,
                     code,
+                    &parameters,
                     4,
                     rank,
                     Some(PrefixScoreBounds { ..bounds }),
@@ -301,7 +303,7 @@ macro_rules! yivacy_tests {
                 .unwrap();
                 assert_eq!(indexed, exhaustive, "{code}");
                 let unbounded =
-                    prefix_candidates(&dictionary, code, 4, rank, None, None).unwrap();
+                    prefix_candidates(&dictionary, code, &parameters, 4, rank, None, None).unwrap();
                 assert_eq!(unbounded, exhaustive, "{code}");
             }
         }
@@ -588,7 +590,11 @@ macro_rules! yivacy_tests {
                 annotation: None,
             }));
 
-            let merged = merge_candidates(candidates, "abcde", yivacy_rules::decoder::DECODER_RULES.max_word_candidates);
+            let merged = merge_candidates(
+                candidates,
+                "abcde",
+                yivacy_rules::DecoderParameters::DEFAULT.max_word_candidates,
+            );
 
             assert_eq!(
                 merged
@@ -602,7 +608,7 @@ macro_rules! yivacy_tests {
                     .iter()
                     .filter(|candidate| candidate.text.chars().count() > 1)
                     .count(),
-                yivacy_rules::decoder::DECODER_RULES.max_word_candidates
+                yivacy_rules::DecoderParameters::DEFAULT.max_word_candidates
             );
             assert!(merged
                 .iter()
@@ -718,7 +724,8 @@ macro_rules! yivacy_tests {
         use crate::learned::{BeamEdge};
         use crate::beam_scoring::{BeamModelSettings, BeamScoringContext, EntryScoreParts, PreparedEntryCache, PreparedEntryMetadata, BeamScoreCache};
         use crate::beam_ranking::{BeamRankCache, cached_bucket_prefix_bounds, RelativeScoredBeamEntry, retain_scored_entry, rank_scored_entries, retain_relative_scored_entry, rank_relative_scored_entries, rank_edge_entries, beam_rank_cache_key, relative_rank_is_exact};
-        use yivacy_rules::decoder::DECODER_RULES;
+        use yivacy_pinyin::SpellingRules;
+        use yivacy_rules::{DecoderParameters, EngineParameters, RankingParameters};
         use std::collections::{HashMap, HashSet};
         use std::sync::atomic::AtomicBool;
         use std::sync::Arc;
@@ -855,8 +862,18 @@ macro_rules! yivacy_tests {
                 let dictionary = make(scale);
                 for (text, _, weight) in &entries {
                     assert_eq!(
-                        crate::weights::entry_score_q16(&baseline, *weight, text),
-                        crate::weights::entry_score_q16(&dictionary, weight * scale, text),
+                        crate::weights::entry_score_q16(
+                            &baseline,
+                            &RankingParameters::DEFAULT,
+                            *weight,
+                            text,
+                        ),
+                        crate::weights::entry_score_q16(
+                            &dictionary,
+                            &RankingParameters::DEFAULT,
+                            weight * scale,
+                            text,
+                        ),
                     );
                 }
                 assert_eq!(
@@ -886,7 +903,7 @@ macro_rules! yivacy_tests {
                 )
                 .unwrap();
                 assert_eq!(candidates.len(), 2);
-                assert_eq!(candidates[0].score_q16, -DECODER_RULES.q16_score_unit);
+                assert_eq!(candidates[0].score_q16, -RankingParameters::DEFAULT.q16_score_unit);
                 assert_eq!(candidates[0].score_q16, candidates[1].score_q16);
             }
         }
@@ -966,7 +983,9 @@ macro_rules! yivacy_tests {
             entries.push(DictionaryEntry::from_syllables("偏好词", ["ni", "nian", "ning"], 1));
             entries.push(DictionaryEntry::from_syllables("普通词", ["ni", "ning", "nian"], 50));
             let dictionary = MemoryDictionary::new(entries);
-            let candidates = abbreviation_candidates(&dictionary, "nnn", 16, |candidate| {
+            let parameters = EngineParameters::default();
+            let rules = SpellingRules::default();
+            let candidates = abbreviation_candidates(&dictionary, "nnn", &parameters, &rules, 16, |candidate| {
                 if candidate.text == "偏好词" {
                     candidate.score_q16 += 81_920;
                 }
@@ -980,12 +999,14 @@ macro_rules! yivacy_tests {
             let dictionary = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("你好", ["ni", "hao"], 100),
             ]);
+            let parameters = EngineParameters::default();
+            let rules = SpellingRules::default();
             let cancellation = AtomicBool::new(false);
-            assert!(prefix_candidates(&dictionary, "ni", 16, |_| {
+            assert!(prefix_candidates(&dictionary, "ni", &parameters, 16, |_| {
                 cancellation.store(true, std::sync::atomic::Ordering::Release);
             }, None, Some(&cancellation)).is_none());
             cancellation.store(false, std::sync::atomic::Ordering::Release);
-            assert!(abbreviation_candidates(&dictionary, "nh", 16, |_| {
+            assert!(abbreviation_candidates(&dictionary, "nh", &parameters, &rules, 16, |_| {
                 cancellation.store(true, std::sync::atomic::Ordering::Release);
             }, Some(&cancellation)).is_none());
         }
@@ -1025,7 +1046,10 @@ macro_rules! yivacy_tests {
                     .expect("a learned word must match the correction graph");
                 assert!(corrected.candidate.attributes.contains(&CandidateAttribute::Correction));
                 assert_eq!(corrected.token_path, normal.token_path);
-                assert_eq!(corrected.candidate.score_q16, normal.candidate.score_q16 - yivacy_rules::decoder::DECODER_RULES.correction_edit_penalty_q16);
+                assert_eq!(
+                    corrected.candidate.score_q16,
+                    normal.candidate.score_q16 - RankingParameters::DEFAULT.correction_edit_penalty_q16
+                );
             }
             assert!(!decode("sjueu", 1).iter().any(|row| row.candidate.text == "书入"));
             assert!(decode("sjueu", 2).iter().any(|row| row.candidate.text == "书入"));
@@ -1182,7 +1206,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn unrelated_popular_learned_words_do_not_hide_a_matching_phrase() {
             let dictionary = MemoryDictionary::new(std::iter::empty::<DictionaryEntry>());
-            let mut learned_words = (0..yivacy_rules::decoder::DECODER_RULES.max_learned_words_per_search)
+            let mut learned_words = (0..DecoderParameters::DEFAULT.max_learned_words_per_search)
                 .map(|index| yivacy_types::LearnedWord {
                     code: "wo".to_owned(),
                     text: format!("无关{index}"),
@@ -1221,8 +1245,8 @@ macro_rules! yivacy_tests {
             use yivacy_pinyin::PinyinGraph;
             use yivacy_types::{LearnedWord, LearnedWordIndex};
 
-            let dictionary = MemoryDictionary::new(std::iter::empty::<DictionaryEntry>());
-            let mut words = (0..yivacy_rules::decoder::DECODER_RULES.max_learned_words_per_search)
+            let parameters = EngineParameters::default();
+            let mut words = (0..DecoderParameters::DEFAULT.max_learned_words_per_search)
                 .map(|index| LearnedWord {
                     code: "nihao".to_owned(),
                     text: format!("高频词{index:03}"),
@@ -1249,10 +1273,10 @@ macro_rules! yivacy_tests {
             let mut edges: Vec<Vec<crate::learned::BeamEdge<'_>>> =
                 (0.."nihao".chars().count()).map(|_| Vec::new()).collect();
             crate::learned::add_learned_edges(
-                &dictionary,
                 &PinyinGraph::new("nihao", 0),
                 None,
                 &index,
+                &parameters,
                 &mut edges,
                 None,
             )
@@ -1288,10 +1312,10 @@ macro_rules! yivacy_tests {
             let mut edges: Vec<Vec<crate::learned::BeamEdge<'_>>> =
                 (0.."nihao".chars().count()).map(|_| Vec::new()).collect();
             crate::learned::add_learned_edges(
-                &dictionary,
                 &PinyinGraph::new("nihao", 0),
                 None,
                 &index,
+                &parameters,
                 &mut edges,
                 None,
             )
@@ -1372,10 +1396,10 @@ macro_rules! yivacy_tests {
                 .map(|_| Vec::new())
                 .collect();
             assert!(crate::learned::add_learned_edges(
-                &dictionary,
                 &yivacy_pinyin::PinyinGraph::new("zhongguo", 0),
                 None,
                 &learned_index,
+                &EngineParameters::default(),
                 &mut learned_edges,
                 Some(&cancellation),
             )
@@ -1386,13 +1410,14 @@ macro_rules! yivacy_tests {
                 "zhongguo",
                 0,
                 None,
+                Arc::default(),
                 &cancellation
             )
             .map(|analysis| analysis.edges)
             .is_none());
             assert!(best_segments_with_analysis_settings(
                 &crate::SegmentationAnalysis::new(&dictionary, "zhongguo", 0),
-                DECODER_RULES.default_segment_boundary_penalty_units,
+                RankingParameters::DEFAULT.boundary_penalty_units,
                 Some(&cancellation)
             )
             .unwrap()
@@ -1605,7 +1630,16 @@ macro_rules! yivacy_tests {
                 ["ni", "hao"],
                 332_885,
             )]);
-            let candidates = abbreviation_candidates(&dictionary, "nh", 16, |_| {}, None).unwrap();
+            let candidates = abbreviation_candidates(
+                &dictionary,
+                "nh",
+                &EngineParameters::default(),
+                &SpellingRules::default(),
+                16,
+                |_| {},
+                None,
+            )
+            .unwrap();
             assert_eq!(candidates[0].text, "你好");
             assert_eq!(candidates[0].attributes, vec![CandidateAttribute::Abbreviation]);
             assert!(candidates[0].score_q16 < i32::MAX);
@@ -1621,8 +1655,19 @@ macro_rules! yivacy_tests {
                 ),
                 DictionaryEntry::from_syllables("当年也是", ["dang", "nian", "ye", "shi"], 100_000),
             ]);
+            let parameters = EngineParameters::default();
+            let rules = SpellingRules::default();
 
-            let mixed = abbreviation_candidates(&dictionary, "jtchishenme", 16, |_| {}, None).unwrap();
+            let mixed = abbreviation_candidates(
+                &dictionary,
+                "jtchishenme",
+                &parameters,
+                &rules,
+                16,
+                |_| {},
+                None,
+            )
+            .unwrap();
             let mixed_candidate = mixed
                 .iter()
                 .find(|candidate| candidate.text == "今天吃什么")
@@ -1631,8 +1676,12 @@ macro_rules! yivacy_tests {
             assert_eq!(mixed_candidate.attributes, vec![CandidateAttribute::Abbreviation]);
             assert_eq!(
                 mixed_candidate.score_q16,
-                crate::weights::entry_score_q16(&dictionary, 100_000, "今天吃什么")
-                    - 2 * yivacy_rules::decoder::DECODER_RULES.spelling_abbreviation_penalty_q16
+                crate::weights::entry_score_q16(
+                    &dictionary,
+                    &RankingParameters::DEFAULT,
+                    100_000,
+                    "今天吃什么",
+                ) - 2 * RankingParameters::DEFAULT.spelling_abbreviation_penalty_q16
             );
             let mixed_edge = crate::SegmentationAnalysis::new(&dictionary, "jtchishenme", 0)
                 .edges
@@ -1645,16 +1694,34 @@ macro_rules! yivacy_tests {
                 .expect("the graph should retain the same mixed spelling");
             assert_eq!(
                 mixed_candidate.score_q16,
-                crate::weights::entry_score_q16(&dictionary, 100_000, "今天吃什么") - mixed_edge.penalty_q16
+                crate::weights::entry_score_q16(
+                    &dictionary,
+                    &RankingParameters::DEFAULT,
+                    100_000,
+                    "今天吃什么",
+                ) - mixed_edge.penalty_q16
             );
 
-            let initials = abbreviation_candidates(&dictionary, "dnys", 16, |_| {}, None).unwrap();
+            let initials = abbreviation_candidates(
+                &dictionary,
+                "dnys",
+                &parameters,
+                &rules,
+                16,
+                |_| {},
+                None,
+            )
+            .unwrap();
             assert_eq!(initials[0].text, "当年也是");
             assert_eq!(initials[0].code, "dangnianyeshi");
             assert_eq!(
                 initials[0].score_q16,
-                crate::weights::entry_score_q16(&dictionary, 100_000, "当年也是")
-                    - 4 * yivacy_rules::decoder::DECODER_RULES.spelling_abbreviation_penalty_q16
+                crate::weights::entry_score_q16(
+                    &dictionary,
+                    &RankingParameters::DEFAULT,
+                    100_000,
+                    "当年也是",
+                ) - 4 * RankingParameters::DEFAULT.spelling_abbreviation_penalty_q16
             );
         }
 
@@ -1717,8 +1784,16 @@ macro_rules! yivacy_tests {
             );
 
             let abbreviation_analysis = SegmentationAnalysis::new(&dictionary, "nh", 0);
-            let direct = abbreviation_candidates(&dictionary, "nh", 8, |_| {}, None)
-                .unwrap()
+            let direct = abbreviation_candidates(
+                &dictionary,
+                "nh",
+                &EngineParameters::default(),
+                &SpellingRules::default(),
+                8,
+                |_| {},
+                None,
+            )
+            .unwrap()
                 .into_iter()
                 .find(|candidate| candidate.text == "你好")
                 .expect("legal initials should recall the complete entry");
@@ -1801,9 +1876,16 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_syllables("书", ["shu"], 10),
                 DictionaryEntry::from_syllables("数", ["shua"], 1_000),
             ]);
-            let candidates =
-                prefix_candidates(&dictionary, "sh", 16, |_| {}, None, None)
-                    .unwrap();
+            let candidates = prefix_candidates(
+                &dictionary,
+                "sh",
+                &EngineParameters::default(),
+                16,
+                |_| {},
+                None,
+                None,
+            )
+            .unwrap();
             assert_eq!(candidates[0].text, "数");
             assert!(crate::SegmentationAnalysis::new(&dictionary, "sh", 0)
                 .edges
@@ -1817,7 +1899,7 @@ macro_rules! yivacy_tests {
             assert_eq!(
                 best_segments_with_analysis_settings(
                     &crate::SegmentationAnalysis::new(&partial_dictionary, "zhonggu", 0),
-                    DECODER_RULES.default_segment_boundary_penalty_units,
+                    RankingParameters::DEFAULT.boundary_penalty_units,
                     None
                 )
                 .map(Option::unwrap)
@@ -1839,13 +1921,18 @@ macro_rules! yivacy_tests {
                 ),
                 DictionaryEntry::from_literal_code("直挂云帆济沧海", "zgyfjch", 1_000),
             ]);
+            let parameters = EngineParameters::default();
+            let rules = SpellingRules::default();
             assert_eq!(
-                abbreviation_candidates(&dictionary, "zg", 16, |_| {}, None).unwrap()[0].text,
+                abbreviation_candidates(&dictionary, "zg", &parameters, &rules, 16, |_| {}, None)
+                    .unwrap()[0]
+                    .text,
                 "中国"
             );
             assert_eq!(
-                prefix_candidates(&dictionary, "zhongg", 16, |_| {}, None, None)
-                    .unwrap()[0].text,
+                prefix_candidates(&dictionary, "zhongg", &parameters, 16, |_| {}, None, None)
+                    .unwrap()[0]
+                    .text,
                 "中国"
             );
         }
@@ -1861,7 +1948,7 @@ macro_rules! yivacy_tests {
             let dictionary = MemoryDictionary::new(entries);
             let code = format!("{}ba", "a".repeat(62));
             let edges = crate::SegmentationAnalysis::new(&dictionary, &code, 0).edges;
-            assert!(edges.len() <= yivacy_rules::decoder::DECODER_RULES.max_segment_edges);
+            assert!(edges.len() <= DecoderParameters::DEFAULT.max_segment_edges);
             assert!(edges.iter().any(|edge| edge.code == "ba" && edge.end == 64));
             assert_eq!(
                 decode_candidates(&dictionary, &code, BeamSearchSettings::new(64, 3))[0].text,
@@ -1908,7 +1995,7 @@ macro_rules! yivacy_tests {
                     code: "haojintian".to_owned(),
                     reading: Some(vec!["hao".to_owned(), "jin".to_owned(), "tian".to_owned()]),
                     kind: SegmentKind::Exact,
-                    penalty_q16: 3 * yivacy_rules::decoder::DECODER_RULES.spelling_abbreviation_penalty_q16,
+                    penalty_q16: 3 * RankingParameters::DEFAULT.spelling_abbreviation_penalty_q16,
                     correction_edits: 0,
                     correction_syllables: 0,
                 },
@@ -1919,7 +2006,7 @@ macro_rules! yivacy_tests {
                         1,
                         "xi",
                         vec!["xi".to_owned()],
-                        yivacy_rules::decoder::DECODER_RULES.spelling_abbreviation_penalty_q16,
+                        RankingParameters::DEFAULT.spelling_abbreviation_penalty_q16,
                     )
                 } else {
                     (3, "xia", vec!["xia".to_owned()], 0)
@@ -1937,15 +2024,18 @@ macro_rules! yivacy_tests {
                 });
             }
 
+            let parameters = EngineParameters::default();
             assert_eq!(input.len(), 7);
-            let retained = prune_mixed_segment_edges(&dictionary, edges, input.len(), 3, None)
-                .expect("a live mixed path should be pruned deterministically");
+            let retained =
+                prune_mixed_segment_edges(&dictionary, edges, input.len(), 3, &parameters, None)
+                    .expect("a live mixed path should be pruned deterministically");
             assert_eq!(retained.len(), 3);
             assert!(retained.iter().any(|edge| {
                 edge.start == 4
                     && edge.end == 7
                     && edge.code == "haojintian"
-                    && edge.penalty_q16 == 3 * yivacy_rules::decoder::DECODER_RULES.spelling_abbreviation_penalty_q16
+                    && edge.penalty_q16
+                        == 3 * RankingParameters::DEFAULT.spelling_abbreviation_penalty_q16
             }));
             assert!(retained
                 .iter()
@@ -1960,10 +2050,15 @@ macro_rules! yivacy_tests {
             );
 
             let cancelled = AtomicBool::new(true);
-            assert!(
-                prune_mixed_segment_edges(&dictionary, retained, input.len(), 3, Some(&cancelled),)
-                    .is_none()
-            );
+            assert!(prune_mixed_segment_edges(
+                &dictionary,
+                retained,
+                input.len(),
+                3,
+                &parameters,
+                Some(&cancelled),
+            )
+            .is_none());
         }
 
         #[test]
@@ -1978,7 +2073,7 @@ macro_rules! yivacy_tests {
             let code = "a".repeat(64);
             let edges = crate::SegmentationAnalysis::new(&dictionary, &code, 0).edges;
 
-            assert_eq!(edges.len(), yivacy_rules::decoder::DECODER_RULES.max_segment_edges);
+            assert_eq!(edges.len(), DecoderParameters::DEFAULT.max_segment_edges);
             let mut reachable = vec![false; code.len() + 1];
             reachable[0] = true;
             for start in 0..code.len() {
@@ -2003,16 +2098,21 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn edge_budget_preserves_zero_penalty_path_over_longer_abbreviation_route() {
-            let mut parameters = yivacy_rules::EngineParameters::default();
+            let mut parameters = EngineParameters::default();
             parameters.decoder.max_segment_edges = 6;
             let dictionary = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("希", ["xi"], 100),
                 DictionaryEntry::from_syllables("安", ["an"], 100),
                 DictionaryEntry::from_syllables("你", ["ni"], 100),
                 DictionaryEntry::from_literal_code("侠", "xia", 100),
-            ])
-            .with_parameters(Arc::new(parameters));
-            let analysis = SegmentationAnalysis::new(&dictionary, "xian", 0);
+            ]);
+            let analysis = SegmentationAnalysis::new_incremental(
+                &dictionary,
+                "xian",
+                0,
+                None,
+                Arc::new(parameters),
+            );
 
             let segments = best_segments_with_analysis_settings(&analysis, 0, None)
                 .unwrap()
@@ -2025,61 +2125,103 @@ macro_rules! yivacy_tests {
                 vec!["xi", "an"]
             );
             assert!(
-                decode_candidates(&dictionary, "xian", BeamSearchSettings::new(32, 32))
-                    .iter()
-                    .any(|candidate| candidate.text == "希安")
+                beam_candidates_with_analysis(
+                    &dictionary,
+                    &analysis,
+                    BeamSearchSettings::new(32, 32),
+                    None,
+                    &[],
+                    None,
+                    None,
+                )
+                .unwrap()
+                .iter()
+                .any(|decoded| decoded.candidate.text == "希安")
             );
         }
 
         #[test]
         fn small_edge_budget_keeps_full_spelling_and_raw_coverage() {
-            let mut parameters = yivacy_rules::EngineParameters::default();
+            let mut parameters = EngineParameters::default();
             parameters.decoder.max_segment_edges = 8;
-            let dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables("啊", ["a"], 100)])
-                .with_parameters(Arc::new(parameters));
+            let dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables("啊", ["a"], 100)]);
             let code = "a".repeat(12);
-            let analysis = SegmentationAnalysis::new(&dictionary, &code, 0);
+            let analysis = SegmentationAnalysis::new_incremental(
+                &dictionary,
+                &code,
+                0,
+                None,
+                Arc::new(parameters),
+            );
 
             let segments = best_segments_with_analysis_settings(&analysis, 0, None)
                 .unwrap()
                 .unwrap();
             assert_eq!(segments.len(), 12);
             assert!(
-                decode_candidates(&dictionary, &code, BeamSearchSettings::new(32, 32))
-                    .iter()
-                    .any(|candidate| candidate.text == "啊".repeat(12))
+                beam_candidates_with_analysis(
+                    &dictionary,
+                    &analysis,
+                    BeamSearchSettings::new(32, 32),
+                    None,
+                    &[],
+                    None,
+                    None,
+                )
+                .unwrap()
+                .iter()
+                .any(|decoded| decoded.candidate.text == "啊".repeat(12))
             );
         }
 
         #[test]
         fn small_edge_budget_keeps_mixed_completion_and_raw_coverage() {
-            let mut parameters = yivacy_rules::EngineParameters::default();
+            let mut parameters = EngineParameters::default();
             parameters.decoder.max_segment_edges = 2;
             let dictionary = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("你", ["ni"], 100),
                 DictionaryEntry::from_syllables("好", ["hao"], 100),
-            ])
-            .with_parameters(Arc::new(parameters));
-            let analysis = SegmentationAnalysis::new(&dictionary, "nh", 0);
+            ]);
+            let analysis = SegmentationAnalysis::new_incremental(
+                &dictionary,
+                "nh",
+                0,
+                None,
+                Arc::new(parameters),
+            );
 
             assert!(analysis
                 .edges
                 .iter()
                 .any(|edge| edge.kind == SegmentKind::Raw && edge.start == 1));
             assert!(
-                decode_candidates(&dictionary, "nh", BeamSearchSettings::new(32, 32))
-                    .iter()
-                    .any(|candidate| candidate.text == "你好")
+                beam_candidates_with_analysis(
+                    &dictionary,
+                    &analysis,
+                    BeamSearchSettings::new(32, 32),
+                    None,
+                    &[],
+                    None,
+                    None,
+                )
+                .unwrap()
+                .iter()
+                .any(|decoded| decoded.candidate.text == "你好")
             );
         }
 
         #[test]
         fn tiny_edge_budget_keeps_raw_input_coverage() {
-            let mut parameters = yivacy_rules::EngineParameters::default();
+            let mut parameters = EngineParameters::default();
             parameters.decoder.max_segment_edges = 1;
-            let dictionary = MemoryDictionary::new(std::iter::empty::<DictionaryEntry>())
-                .with_parameters(Arc::new(parameters));
-            let analysis = SegmentationAnalysis::new(&dictionary, "xyz", 0);
+            let dictionary = MemoryDictionary::new(std::iter::empty::<DictionaryEntry>());
+            let analysis = SegmentationAnalysis::new_incremental(
+                &dictionary,
+                "xyz",
+                0,
+                None,
+                Arc::new(parameters),
+            );
 
             let segments = best_segments_with_analysis_settings(&analysis, 0, None)
                 .unwrap()
@@ -2237,7 +2379,7 @@ macro_rules! yivacy_tests {
             )
             .unwrap();
 
-            assert_eq!(candidates.len(), yivacy_rules::decoder::DECODER_RULES.max_word_candidates);
+            assert_eq!(candidates.len(), DecoderParameters::DEFAULT.max_word_candidates);
             assert!(candidates.iter().any(|candidate| candidate.text == "高分词31"));
             assert!(!candidates.iter().any(|candidate| candidate.text == "第33项"));
         }
@@ -2279,7 +2421,7 @@ macro_rules! yivacy_tests {
                     .iter()
                     .filter(|candidate| candidate.text.chars().count() > 1)
                     .count(),
-                yivacy_rules::decoder::DECODER_RULES.max_word_candidates
+                DecoderParameters::DEFAULT.max_word_candidates
             );
         }
 
@@ -2298,10 +2440,13 @@ macro_rules! yivacy_tests {
                 })
             });
             let dictionary = MemoryDictionary::new(entries);
+            let parameters = EngineParameters::default();
+            let rules = SpellingRules::default();
             let candidates =
-                prefix_candidates(&dictionary, "w", 16, |_| {}, None, None)
+                prefix_candidates(&dictionary, "w", &parameters, 16, |_| {}, None, None).unwrap();
+            let abbreviated =
+                abbreviation_candidates(&dictionary, "w", &parameters, &rules, 16, |_| {}, None)
                     .unwrap();
-            let abbreviated = abbreviation_candidates(&dictionary, "w", 16, |_| {}, None).unwrap();
 
             assert!(candidates.len() > 64);
             assert!(abbreviated.len() > 64);
@@ -2401,7 +2546,7 @@ macro_rules! yivacy_tests {
             ]);
             let segments = best_segments_with_analysis_settings(
                 &crate::SegmentationAnalysis::new(&dictionary, "cijiex", 0),
-                DECODER_RULES.default_segment_boundary_penalty_units,
+                RankingParameters::DEFAULT.boundary_penalty_units,
                 None,
             )
             .map(Option::unwrap)
@@ -2433,8 +2578,13 @@ macro_rules! yivacy_tests {
             let context = PairContextScore(32_000);
             let mut previous = None;
             for code in ["shurufa", "shurufashi", "shurufash", "shurufaxh"] {
-                let incremental =
-                    SegmentationAnalysis::new_incremental(&dictionary, code, 1, previous.as_ref());
+                let incremental = SegmentationAnalysis::new_incremental(
+                    &dictionary,
+                    code,
+                    1,
+                    previous.as_ref(),
+                    Arc::default(),
+                );
                 let cold = SegmentationAnalysis::new(&dictionary, code, 1);
                 assert_eq!(incremental, cold, "{code}");
                 let decode = |analysis: &SegmentationAnalysis| {
@@ -2991,7 +3141,7 @@ macro_rules! yivacy_tests {
                     ("最低", i32::MIN),
                 ]
             );
-            assert!(scored.len() <= DECODER_RULES.max_edge_entries);
+            assert!(scored.len() <= DecoderParameters::DEFAULT.max_edge_entries);
         }
 
         #[test]
@@ -3192,7 +3342,7 @@ macro_rules! yivacy_tests {
                 50,
                 Some(&prepared),
             );
-            cache.cached_user_score_count = crate::beam_scoring::MAX_CACHED_BEAM_USER_SCORES;
+            cache.cached_user_score_count = yivacy_rules::CacheParameters::DEFAULT.max_beam_user_scores;
             let saturated = cache.user_score_q16_prepared(
                 &scorer,
                 &history,
@@ -3937,13 +4087,14 @@ macro_rules! yivacy_tests {
                 ("😀\0中", "丁😀", 300_000),
             ]);
             let mut cache = OctagramScoreCache::default();
+            let octagram = yivacy_rules::OctagramParameters::DEFAULT;
             let nul_word = model.prepare_word("乙");
-            assert_eq!(cache.score_parts(&model, "", "\0", &nul_word, false), 18.0);
-            assert_eq!(cache.score_parts(&model, "", "", &nul_word, false), -12.0);
+            assert_eq!(cache.score_parts(&model, "", "\0", &nul_word, false, &octagram), 18.0);
+            assert_eq!(cache.score_parts(&model, "", "", &nul_word, false, &octagram), -12.0);
 
             let unicode_word = model.prepare_word("丁😀尾");
             assert_eq!(
-                cache.score_parts(&model, "前😀", "\0中", &unicode_word, false),
+                cache.score_parts(&model, "前😀", "\0中", &unicode_word, false, &octagram),
                 18.0,
             );
 
@@ -3953,7 +4104,7 @@ macro_rules! yivacy_tests {
             assert_eq!(rear_model.score("x", "甲乙丙", true), 12.0);
             assert_eq!(rear_model.score("x", "甲乙丙丁", true), -12.0);
             assert_eq!(
-                rear_cache.score_parts(&rear_model, "x", "甲乙丙", &rear_word, true),
+                rear_cache.score_parts(&rear_model, "x", "甲乙丙", &rear_word, true, &octagram),
                 12.0,
             );
         }
@@ -3962,18 +4113,25 @@ macro_rules! yivacy_tests {
         fn prepared_rear_lookup_respects_empty_context_and_model_identity() {
             let (_rear_file, rear_model) = fixture_model(&[("甲乙丙", "$", 300_000)]);
             let (_other_file, other_model) = fixture_model(&[("甲乙丙", "$", 100_000)]);
+            let octagram = yivacy_rules::OctagramParameters::DEFAULT;
             let prepared_word = rear_model.prepare_word("甲乙丙");
             let rear_context = rear_model.prepare_context("x");
             assert!(prepared_word.rear_value.get().is_none());
-            assert_eq!(rear_model.score_prepared_word(&rear_model.prepare_context(""), &prepared_word, true), -12.0);
-            assert_eq!(rear_model.score_prepared_word(&rear_context, &prepared_word, false), -12.0);
+            assert_eq!(
+                rear_model.score_prepared_word(&rear_model.prepare_context(""), &prepared_word, true, &octagram),
+                -12.0
+            );
+            assert_eq!(
+                rear_model.score_prepared_word(&rear_context, &prepared_word, false, &octagram),
+                -12.0
+            );
             assert!(prepared_word.rear_value.get().is_none());
             assert_eq!(
-                rear_model.score_prepared_word(&rear_context, &prepared_word, true),
+                rear_model.score_prepared_word(&rear_context, &prepared_word, true, &octagram),
                 12.0,
             );
             assert_eq!(
-                rear_model.score_prepared_word(&rear_context, &prepared_word, false),
+                rear_model.score_prepared_word(&rear_context, &prepared_word, false, &octagram),
                 -12.0,
             );
             assert_eq!(
@@ -3981,6 +4139,7 @@ macro_rules! yivacy_tests {
                     &rear_model.prepare_context(""),
                     &prepared_word,
                     true,
+                    &octagram,
                 ),
                 -12.0,
             );
@@ -3990,6 +4149,7 @@ macro_rules! yivacy_tests {
                     &other_model.prepare_context("x"),
                     &prepared_word,
                     true,
+                    &octagram,
                 ),
                 -8.0,
             );
@@ -4004,6 +4164,7 @@ macro_rules! yivacy_tests {
                 ("abc", "xyz", 150_000),
                 ("\u{4000}", "\u{4001}", 120_000),
             ]);
+            let octagram = yivacy_rules::OctagramParameters::DEFAULT;
             for (previous, last, word, is_rear) in [
                 ("甲", "乙丙", "丁戊", false),
                 ("甲", "乙", "丁戊", false),
@@ -4022,11 +4183,11 @@ macro_rules! yivacy_tests {
                 let expected = model.score(&context, word, is_rear);
                 assert_eq!(model.score_prepared(&prepared, word, is_rear), expected);
                 assert_eq!(
-                    model.score_prepared_word(&prepared, &prepared_word, is_rear),
+                    model.score_prepared_word(&prepared, &prepared_word, is_rear, &octagram),
                     expected
                 );
                 assert_eq!(
-                    model.score_prepared_word(&prepared_parts, &prepared_word, is_rear),
+                    model.score_prepared_word(&prepared_parts, &prepared_word, is_rear, &octagram),
                     expected
                 );
                 assert_eq!(
@@ -4283,7 +4444,7 @@ macro_rules! yivacy_tests {
             .map(|score| {
                 crate::beam_path::octagram_score_q16_with_scale(
                     score,
-                    yivacy_rules::decoder::DECODER_RULES.octagram_q16_per_score_point,
+                    yivacy_rules::OctagramParameters::DEFAULT.q16_per_score_point,
                 )
             })
             .fold(0i32, i32::saturating_add);

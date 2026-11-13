@@ -1,11 +1,7 @@
 //! Persisted engine parameters, independent of algorithms and host services.
-use crate::{
-    decoder::DECODER_RULES,
-    pinyin::{AbbreviationRule, PINYIN_RULES},
-    runtime::RUNTIME_RULES,
-};
+use crate::pinyin::PINYIN_RULES;
 use garde::Validate;
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(default, deny_unknown_fields)]
@@ -22,10 +18,8 @@ pub struct EngineParameters {
     pub learning: LearningParameters,
     #[garde(skip)]
     pub cache: CacheParameters,
-    #[garde(dive)]
-    pub server: ServerParameters,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Validate)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AbbreviationConfig {
     FirstLetter,
@@ -35,21 +29,21 @@ pub enum AbbreviationConfig {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FinalDerivationConfig {
     pub initials: Vec<String>,
     pub canonical_suffix: String,
     pub misspellings: Vec<String>,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InitialDerivationConfig {
     pub typed_initial: String,
     pub canonical_initial: String,
     pub finals: Vec<String>,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MissingVowelConfig {
     pub initials: String,
@@ -57,16 +51,16 @@ pub struct MissingVowelConfig {
     pub canonical_finals: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Validate)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(default, deny_unknown_fields)]
 pub struct PinyinParameters {
     #[garde(range(max = self.correction_edit_limit))]
     pub max_correction_edits: u8,
     #[garde(range(min = 1, max = 256))]
     pub max_code_length: usize,
-    /// Effective upper bound for `max_correction_edits`, mirroring
-    /// `PinyinRuleSet::max_correction_edits`. Settings validate against this
-    /// field, so the bound never drifts from the configured document.
+    /// Effective upper bound for `max_correction_edits`. Settings validate
+    /// against this field, so the bound never drifts from the configured
+    /// document.
     #[garde(skip)]
     pub correction_edit_limit: u8,
     #[garde(dive)]
@@ -82,65 +76,139 @@ pub struct PinyinParameters {
     #[garde(inner(custom(validate_missing_vowel)))]
     pub missing_vowel_derivations: Vec<MissingVowelConfig>,
 }
+impl PinyinParameters {
+    pub const DEFAULT_MAX_CODE_LENGTH: usize = 64;
+}
 impl Default for PinyinParameters {
     fn default() -> Self {
+        const RETROFLEX_FINALS: &[&str] = &[
+            "a", "e", "i", "u", "ai", "ei", "an", "en", "ou", "uo", "ua", "un", "ui", "uan", "uai",
+            "uang", "ang", "eng", "ong",
+        ];
         Self {
-            max_correction_edits: PINYIN_RULES.default_correction_edits,
-            max_code_length: PINYIN_RULES.max_code_length,
-            correction_edit_limit: PINYIN_RULES.max_correction_edits,
-            abbreviations: PINYIN_RULES
-                .abbreviations
-                .iter()
-                .map(|rule| match rule {
-                    AbbreviationRule::FirstLetter => AbbreviationConfig::FirstLetter,
-                    AbbreviationRule::InitialPrefixes(prefixes) => {
-                        AbbreviationConfig::InitialPrefixes {
-                            prefixes: strings(prefixes),
-                        }
-                    }
-                })
-                .collect(),
+            max_correction_edits: 1,
+            max_code_length: Self::DEFAULT_MAX_CODE_LENGTH,
+            correction_edit_limit: 2,
+            abbreviations: vec![
+                AbbreviationConfig::FirstLetter,
+                AbbreviationConfig::InitialPrefixes {
+                    prefixes: strings(&["zh", "ch", "sh"]),
+                },
+            ],
             deduplicate_letters: "i".into(),
-            keyboard_rows: PINYIN_RULES
-                .keyboard_rows
-                .iter()
-                .map(|row| String::from_utf8(row.to_vec()).unwrap())
-                .collect(),
-            final_spelling_derivations: PINYIN_RULES
-                .final_spelling_derivations
-                .iter()
-                .map(|r| FinalDerivationConfig {
-                    initials: strings(r.initials),
-                    canonical_suffix: r.canonical_suffix.into(),
-                    misspellings: strings(r.misspellings),
-                })
-                .collect(),
-            initial_spelling_derivations: PINYIN_RULES
-                .initial_spelling_derivations
-                .iter()
-                .map(|r| InitialDerivationConfig {
-                    typed_initial: r.typed_initial.into(),
-                    canonical_initial: r.canonical_initial.into(),
-                    finals: strings(r.finals),
-                })
-                .collect(),
-            missing_vowel_derivations: PINYIN_RULES
-                .missing_vowel_derivations
-                .iter()
-                .map(|r| MissingVowelConfig {
-                    initials: r.initials.into(),
-                    misspelled_final: r.misspelled_final.into(),
-                    canonical_finals: strings(r.canonical_finals),
-                })
-                .collect(),
+            keyboard_rows: strings(&["qwertyuiop", "asdfghjkl", "zxcvbnm"]),
+            // Active untoned typo derivations from Ice and Wanxiang, mapped back to the
+            // dictionary's canonical syllable spellings.
+            final_spelling_derivations: vec![
+                final_derivation(&["z", "c", "s"], "ha", &["ah"]),
+                final_derivation(&["z", "c", "s"], "he", &["eh"]),
+                final_derivation(&["z", "c", "s"], "hi", &["ih"]),
+                final_derivation(&["z", "c", "s"], "hu", &["uh"]),
+                final_derivation(&["w", "g", "h", "k"], "ai", &["ia"]),
+                final_derivation(&["q", "j", "x"], "ia", &["ai"]),
+                final_derivation(&["w", "t", "f", "g", "h", "k", "z"], "ei", &["ie"]),
+                final_derivation(&["j", "q", "x"], "ie", &["ei"]),
+                final_derivation(
+                    &[
+                        "r", "t", "y", "p", "s", "d", "g", "h", "k", "l", "z", "c", "b", "n", "m",
+                    ],
+                    "ao",
+                    &["oa"],
+                ),
+                final_derivation(&["y", "p", "f", "m"], "ou", &["uo"]),
+                final_derivation(
+                    &[
+                        "w", "r", "t", "y", "p", "s", "d", "f", "g", "h", "k", "l", "z", "c", "b",
+                        "n", "m",
+                    ],
+                    "ang",
+                    &["nag", "agn"],
+                ),
+                final_derivation(
+                    &[
+                        "w", "r", "t", "p", "s", "d", "f", "g", "h", "k", "l", "z", "c", "b", "n",
+                        "m",
+                    ],
+                    "eng",
+                    &["wng", "neg", "egn"],
+                ),
+                final_derivation(
+                    &["q", "t", "y", "p", "d", "j", "l", "x", "b", "n", "m"],
+                    "ing",
+                    &["nig", "ign"],
+                ),
+                final_derivation(
+                    &["r", "t", "y", "s", "d", "g", "h", "k", "l", "z", "c", "n"],
+                    "ong",
+                    &["nog", "ogn"],
+                ),
+                final_derivation(
+                    &["q", "t", "p", "d", "j", "l", "x", "b", "n", "m"],
+                    "iao",
+                    &["ioa", "oia"],
+                ),
+                final_derivation(&["r", "t", "s", "g", "h", "k", "z", "c"], "ui", &["iu"]),
+                final_derivation(&["q", "j", "l", "x", "n", "m"], "iu", &["ui"]),
+                final_derivation(&["q", "j", "l", "x", "n"], "iang", &["aing", "inag"]),
+                final_derivation(&["g", "k", "h", "zh", "sh"], "ua", &["au"]),
+                final_derivation(&["g", "h", "k", "zh", "ch", "sh"], "uai", &["aui", "uia"]),
+                final_derivation(
+                    &[
+                        "q", "r", "t", "y", "s", "d", "g", "h", "j", "k", "l", "z", "x", "c",
+                    ],
+                    "un",
+                    &["nu"],
+                ),
+                final_derivation(&["n", "l", "y", "j", "q", "x"], "ue", &["eu"]),
+                final_derivation(
+                    &["g", "h", "k", "zh", "ch", "sh"],
+                    "uang",
+                    &["aung", "uagn", "unag", "augn"],
+                ),
+                final_derivation(&["j", "q", "x"], "iong", &["inog", "oing", "iogn", "oign"]),
+                final_derivation(PINYIN_RULES.initials, "ong", &["on"]),
+                final_derivation(&["t", "l"], "eng", &["en"]),
+            ],
+            initial_spelling_derivations: vec![
+                initial_derivation("hz", "zh", RETROFLEX_FINALS),
+                initial_derivation("hc", "ch", RETROFLEX_FINALS),
+                initial_derivation("hs", "sh", RETROFLEX_FINALS),
+            ],
+            missing_vowel_derivations: vec![MissingVowelConfig {
+                initials: "qwrtypsdfghjklzxcbnm".into(),
+                misspelled_final: "ng".into(),
+                canonical_finals: strings(&["ang", "eng", "ing", "ong"]),
+            }],
         }
     }
 }
 fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_owned()).collect()
 }
+fn final_derivation(
+    initials: &[&str],
+    canonical_suffix: &str,
+    misspellings: &[&str],
+) -> FinalDerivationConfig {
+    FinalDerivationConfig {
+        initials: strings(initials),
+        canonical_suffix: canonical_suffix.into(),
+        misspellings: strings(misspellings),
+    }
+}
+fn initial_derivation(
+    typed_initial: &str,
+    canonical_initial: &str,
+    finals: &[&str],
+) -> InitialDerivationConfig {
+    InitialDerivationConfig {
+        typed_initial: typed_initial.into(),
+        canonical_initial: canonical_initial.into(),
+        finals: strings(finals),
+    }
+}
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Validate)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Validate)]
 #[serde(default, deny_unknown_fields)]
 pub struct DecoderParameters {
     #[garde(range(min = 1))]
@@ -176,30 +244,33 @@ pub struct DecoderParameters {
     #[garde(range(min = 1))]
     pub learned_matches_per_start: usize,
 }
+impl DecoderParameters {
+    pub const DEFAULT: Self = Self {
+        max_segment_edges: 256,
+        max_edge_entries: 16,
+        max_prefix_entries: 16,
+        max_prefix_codes: 64,
+        max_word_candidates: 32,
+        max_correction_candidates: 8,
+        max_abbreviation_codes: 64,
+        max_spelling_states: 4_096,
+        max_pinyin_graph_states_per_start: 4_096,
+        max_pinyin_code_matches: 4_096,
+        max_learned_words_per_search: 256,
+        paths_per_context: 2,
+        beam_width: 48,
+        prune_batch_multiplier: 2,
+        prune_batch_minimum: 32,
+        learned_matches_per_start: 1,
+    };
+}
 impl Default for DecoderParameters {
     fn default() -> Self {
-        Self {
-            max_segment_edges: DECODER_RULES.max_segment_edges,
-            max_edge_entries: DECODER_RULES.max_edge_entries,
-            max_prefix_entries: DECODER_RULES.max_prefix_entries,
-            max_prefix_codes: DECODER_RULES.max_prefix_codes,
-            max_word_candidates: DECODER_RULES.max_word_candidates,
-            max_correction_candidates: DECODER_RULES.max_correction_candidates,
-            max_abbreviation_codes: DECODER_RULES.max_abbreviation_codes,
-            max_spelling_states: DECODER_RULES.max_spelling_states,
-            max_pinyin_graph_states_per_start: DECODER_RULES.max_pinyin_graph_states_per_start,
-            max_pinyin_code_matches: DECODER_RULES.max_pinyin_code_matches,
-            max_learned_words_per_search: DECODER_RULES.max_learned_words_per_search,
-            paths_per_context: DECODER_RULES.default_paths_per_context,
-            beam_width: RUNTIME_RULES.beam_width,
-            prune_batch_multiplier: 2,
-            prune_batch_minimum: 32,
-            learned_matches_per_start: 1,
-        }
+        Self::DEFAULT
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Validate)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(default, deny_unknown_fields)]
 pub struct RankingParameters {
     #[garde(range(max = self.max_user_context_weight_percent))]
@@ -241,34 +312,36 @@ pub struct RankingParameters {
     #[garde(skip)]
     pub max_boundary_penalty_units: u8,
 }
+impl RankingParameters {
+    pub const DEFAULT: Self = Self {
+        user_context_weight_percent: 20,
+        boundary_penalty_units: 32,
+        correction_edit_penalty_q16: 34_087,
+        spelling_abbreviation_penalty_q16: 2_048,
+        spelling_omission_penalty_q16: 1 << 12,
+        partial_prefix_penalty_q16: 1 << 12,
+        prefix_completion_penalty_per_letter_q16: 1 << 8,
+        complete_code_extension_penalty_q16: 1 << 16,
+        segment_boundary_q16_per_unit: 1_024,
+        length_bonus_per_character_q16: 2_048,
+        length_bonus_character_limit: 8,
+        q16_score_unit: 4_096,
+        zero_weight_mass_ratio: 0.5,
+        unknown_context_penalty_q16: -196_608,
+        multi_syllable_length_discount_q16: 4_096,
+        incomplete_code_penalty_q16: 131_072,
+        raw_segment_penalty_q16: 1 << 16,
+        max_user_context_weight_percent: 50,
+        max_boundary_penalty_units: 64,
+    };
+}
 impl Default for RankingParameters {
     fn default() -> Self {
-        Self {
-            user_context_weight_percent: DECODER_RULES.default_user_context_weight_percent,
-            boundary_penalty_units: DECODER_RULES.default_segment_boundary_penalty_units,
-            correction_edit_penalty_q16: DECODER_RULES.correction_edit_penalty_q16,
-            spelling_abbreviation_penalty_q16: DECODER_RULES.spelling_abbreviation_penalty_q16,
-            spelling_omission_penalty_q16: DECODER_RULES.spelling_omission_penalty_q16,
-            partial_prefix_penalty_q16: DECODER_RULES.partial_prefix_penalty_q16,
-            prefix_completion_penalty_per_letter_q16: DECODER_RULES
-                .prefix_completion_penalty_per_letter_q16,
-            complete_code_extension_penalty_q16: DECODER_RULES.complete_code_extension_penalty_q16,
-            segment_boundary_q16_per_unit: DECODER_RULES.segment_boundary_q16_per_unit,
-            length_bonus_per_character_q16: DECODER_RULES.default_length_bonus_per_character_q16,
-            length_bonus_character_limit: 8,
-            q16_score_unit: DECODER_RULES.q16_score_unit,
-            zero_weight_mass_ratio: 0.5,
-            unknown_context_penalty_q16: DECODER_RULES.unknown_context_penalty_q16,
-            multi_syllable_length_discount_q16: RUNTIME_RULES.multi_syllable_length_discount_q16,
-            incomplete_code_penalty_q16: RUNTIME_RULES.incomplete_code_penalty_q16,
-            raw_segment_penalty_q16: 1 << 16,
-            max_user_context_weight_percent: DECODER_RULES.max_user_context_weight_percent,
-            max_boundary_penalty_units: DECODER_RULES.max_segment_boundary_penalty_units,
-        }
+        Self::DEFAULT
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Validate)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(default, deny_unknown_fields)]
 pub struct OctagramParameters {
     #[garde(custom(finite_nonnegative))]
@@ -284,20 +357,23 @@ pub struct OctagramParameters {
     #[garde(range(min = 1))]
     pub collocation_min_length: usize,
 }
+impl OctagramParameters {
+    pub const DEFAULT: Self = Self {
+        q16_per_score_point: 2_048.0,
+        collocation_penalty: -12.0,
+        non_collocation_penalty: -12.0,
+        weak_collocation_penalty: -24.0,
+        rear_penalty: -18.0,
+        collocation_min_length: 3,
+    };
+}
 impl Default for OctagramParameters {
     fn default() -> Self {
-        Self {
-            q16_per_score_point: DECODER_RULES.octagram_q16_per_score_point,
-            collocation_penalty: -12.0,
-            non_collocation_penalty: -12.0,
-            weak_collocation_penalty: -24.0,
-            rear_penalty: -18.0,
-            collocation_min_length: 3,
-        }
+        Self::DEFAULT
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Validate)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(default, deny_unknown_fields)]
 pub struct LearningParameters {
     #[garde(skip)]
@@ -331,29 +407,36 @@ pub struct LearningParameters {
     #[garde(range(min = 1))]
     pub retry_multiplier: u32,
 }
+impl LearningParameters {
+    pub const DEFAULT: Self = Self {
+        enabled: true,
+        count_limit: 1_000_000,
+        max_context_entries: 65_536,
+        half_life_events: 1440.0,
+        context_q16_per_log2_point: 4096.0,
+        default_selection_weight: 1.0,
+        changed_default_selection_weight: 2.0,
+        permanent_preference_q16: 4096,
+        context_smoothing: 1.0,
+        max_pending_events: 8192,
+        event_publication_batch: 128,
+        sqlite_busy_timeout_ms: 100,
+        retry_initial_ms: 20,
+        retry_max_ms: 1000,
+        retry_multiplier: 2,
+    };
+
+    pub fn validate(&self) -> Result<(), String> {
+        Validate::validate(self).map_err(|report| report.to_string())
+    }
+}
 impl Default for LearningParameters {
     fn default() -> Self {
-        Self {
-            enabled: true,
-            count_limit: 1_000_000,
-            max_context_entries: 65_536,
-            half_life_events: 1440.0,
-            context_q16_per_log2_point: 4096.0,
-            default_selection_weight: 1.0,
-            changed_default_selection_weight: 2.0,
-            permanent_preference_q16: 4096,
-            context_smoothing: 1.0,
-            max_pending_events: 8192,
-            event_publication_batch: 128,
-            sqlite_busy_timeout_ms: 100,
-            retry_initial_ms: 20,
-            retry_max_ms: 1000,
-            retry_multiplier: 2,
-        }
+        Self::DEFAULT
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CacheParameters {
     pub max_beam_ranks: usize,
@@ -361,51 +444,36 @@ pub struct CacheParameters {
     pub max_beam_user_scores: usize,
     pub max_correction_scores: usize,
 }
+impl CacheParameters {
+    pub const DEFAULT: Self = Self {
+        max_beam_ranks: 1024,
+        max_user_bucket_rows: 65536,
+        max_beam_user_scores: 16384,
+        max_correction_scores: 8192,
+    };
+}
 impl Default for CacheParameters {
     fn default() -> Self {
-        Self {
-            max_beam_ranks: 1024,
-            max_user_bucket_rows: 65536,
-            max_beam_user_scores: 16384,
-            max_correction_scores: 8192,
-        }
+        Self::DEFAULT
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Validate)]
-#[serde(default, deny_unknown_fields)]
-pub struct ServerParameters {
-    #[garde(range(min = 1))]
-    pub host_reply_timeout_ms: u64,
-    #[garde(range(min = 1))]
-    pub accept_retry_ms: u64,
-    #[garde(range(min = 1))]
-    pub frame_timeout_ms: u64,
-    #[garde(range(min = 1))]
-    pub write_timeout_ms: u64,
-    #[garde(range(min = 1))]
-    pub shutdown_ack_timeout_ms: u64,
-}
-impl Default for ServerParameters {
-    fn default() -> Self {
-        Self {
-            host_reply_timeout_ms: 10000,
-            accept_retry_ms: 100,
-            frame_timeout_ms: 30000,
-            write_timeout_ms: 1000,
-            shutdown_ack_timeout_ms: 2000,
-        }
-    }
+/// Parses a strict JSON configuration document and validates it with `garde`.
+pub fn parse_validated_json<T>(bytes: &[u8]) -> Result<T, String>
+where
+    T: DeserializeOwned + Validate<Context = ()>,
+{
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    let value: T =
+        serde_path_to_error::deserialize(&mut deserializer).map_err(|error| error.to_string())?;
+    deserializer.end().map_err(|error| error.to_string())?;
+    Validate::validate(&value).map_err(|report| report.to_string())?;
+    Ok(value)
 }
 
 impl EngineParameters {
     pub fn from_json(bytes: &[u8]) -> Result<Self, String> {
-        let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-        let parameters: Self = serde_path_to_error::deserialize(&mut deserializer)
-            .map_err(|error| error.to_string())?;
-        deserializer.end().map_err(|error| error.to_string())?;
-        parameters.validate()?;
-        Ok(parameters)
+        parse_validated_json(bytes)
     }
     pub fn validate(&self) -> Result<(), String> {
         Validate::validate(self).map_err(|report| report.to_string())

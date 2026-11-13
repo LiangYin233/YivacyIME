@@ -4,7 +4,6 @@ use super::*;
 
 #[derive(Clone)]
 pub struct MemoryDictionary {
-    pub(crate) rules: Arc<yivacy_pinyin::SpellingRules>,
     pub(crate) backing: Arc<dyn DictionaryBacking>,
     pub(crate) layout: ImageLayout,
     pub(crate) owner_id: u64,
@@ -62,26 +61,10 @@ impl MemoryDictionary {
             backing,
             layout,
             owner_id: new_entry_owner_id(),
-            rules: yivacy_pinyin::default_spelling_rules(),
             prefix_index: Arc::new(LexicalPrefixIndex::default()),
         };
         dictionary.prefix_index = Arc::new(LexicalPrefixIndex::build(&dictionary, &row_lengths));
         Ok(dictionary)
-    }
-
-    pub fn with_parameters(mut self, parameters: Arc<yivacy_pinyin::EngineParameters>) -> Self {
-        self.rules = Arc::new(yivacy_pinyin::SpellingRules::new(parameters));
-        self.owner_id = new_entry_owner_id();
-        self
-    }
-    pub fn parameters(&self) -> &yivacy_pinyin::EngineParameters {
-        &self.rules.parameters
-    }
-    pub fn parameter_snapshot(&self) -> Arc<yivacy_pinyin::EngineParameters> {
-        Arc::clone(&self.rules.parameters)
-    }
-    pub fn spelling_rules(&self) -> Arc<yivacy_pinyin::SpellingRules> {
-        Arc::clone(&self.rules)
     }
 
     pub fn to_image_bytes(&self) -> &[u8] {

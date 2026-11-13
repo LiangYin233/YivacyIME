@@ -7,7 +7,10 @@ use yivacy_ipc::{
     engine::{validate_key_mappings, KeyMapping},
     validate_identifier,
 };
-use yivacy_rules::ExtensionConfig;
+use yivacy_rules::{
+    CacheParameters, DecoderParameters, EngineParameters, ExtensionConfig, LearningParameters,
+    OctagramParameters, PinyinParameters, RankingParameters,
+};
 
 /// The saved log level that enables verbose host diagnostics.
 pub(crate) const DEBUG_LOG_LEVEL: &str = "debug";
@@ -46,6 +49,75 @@ impl Default for RuntimeConfig {
 impl RuntimeConfig {
     pub fn validate(&self) -> Result<(), DataError> {
         Validate::validate(self).map_err(|_| DataError::InvalidConfig)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Validate)]
+#[serde(default, deny_unknown_fields)]
+pub struct ServerParameters {
+    #[garde(range(min = 1))]
+    pub host_reply_timeout_ms: u64,
+    #[garde(range(min = 1))]
+    pub accept_retry_ms: u64,
+    #[garde(range(min = 1))]
+    pub frame_timeout_ms: u64,
+    #[garde(range(min = 1))]
+    pub write_timeout_ms: u64,
+    #[garde(range(min = 1))]
+    pub shutdown_ack_timeout_ms: u64,
+}
+impl ServerParameters {
+    pub const DEFAULT: Self = Self {
+        host_reply_timeout_ms: 10000,
+        accept_retry_ms: 100,
+        frame_timeout_ms: 30000,
+        write_timeout_ms: 1000,
+        shutdown_ack_timeout_ms: 2000,
+    };
+}
+impl Default for ServerParameters {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// Complete persisted `engine.json` configuration, combining portable engine
+/// parameters with host server settings.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Validate)]
+#[serde(default, deny_unknown_fields)]
+pub struct EngineConfig {
+    #[garde(dive)]
+    pub pinyin: PinyinParameters,
+    #[garde(dive)]
+    pub decoder: DecoderParameters,
+    #[garde(dive)]
+    pub ranking: RankingParameters,
+    #[garde(dive)]
+    pub octagram: OctagramParameters,
+    #[garde(dive)]
+    pub learning: LearningParameters,
+    #[garde(skip)]
+    pub cache: CacheParameters,
+    #[garde(dive)]
+    pub server: ServerParameters,
+}
+impl EngineConfig {
+    pub fn from_json(bytes: &[u8]) -> Result<Self, String> {
+        yivacy_rules::parse_validated_json(bytes)
+    }
+
+    pub fn into_parts(self) -> (EngineParameters, ServerParameters) {
+        (
+            EngineParameters {
+                pinyin: self.pinyin,
+                decoder: self.decoder,
+                ranking: self.ranking,
+                octagram: self.octagram,
+                learning: self.learning,
+                cache: self.cache,
+            },
+            self.server,
+        )
     }
 }
 

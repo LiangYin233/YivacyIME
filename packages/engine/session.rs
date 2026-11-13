@@ -98,7 +98,7 @@ pub(super) fn derive_status(
 impl Session {
     pub(super) fn new(engine: Engine, key_mappings: Vec<ConfigKeyMapping>) -> Self {
         static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
-        let max_code_length = engine.dictionary.parameters().pinyin.max_code_length;
+        let max_code_length = engine.parameters.pinyin.max_code_length;
         Self {
             instance: NEXT_INSTANCE.fetch_add(1, AtomicOrdering::Relaxed),
             revision: 0,
@@ -405,7 +405,7 @@ impl Session {
         if draft_input
             .len()
             .saturating_add(selected_code.chars().count())
-            > self.engine.dictionary.parameters().pinyin.max_code_length
+            > self.engine.parameters.pinyin.max_code_length
         {
             return Err(YivacyError::new(ErrorCode::InputTooLong));
         }

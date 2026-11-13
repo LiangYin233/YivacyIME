@@ -315,9 +315,7 @@ impl Engine {
             context: &context,
             prior_utf16_len,
             prior_char_len,
-            max_correction_edits: self.max_correction_edits,
-            user_context_weight_percent: self.user_context_weight_percent,
-            boundary_penalty_units: self.boundary_penalty_units,
+            parameters: &self.parameters,
             previous_analysis: input.analysis_cache.as_deref(),
             cancellation,
         };

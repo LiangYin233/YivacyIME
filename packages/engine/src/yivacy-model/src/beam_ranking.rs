@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_dict::DictionaryEntryView;
-use yivacy_rules::decoder::MAX_EDGE_ENTRIES;
+use yivacy_rules::DecoderParameters;
 
 #[derive(Clone, Copy)]
 pub(super) struct RelativeScoredBeamEntry<'a> {
@@ -236,11 +236,12 @@ fn extend_ranked_entries_from_cache<'edge>(
 
 impl<'edge> RankEdgeScratch<'edge> {
     pub(super) fn new() -> Self {
+        let max_entries = DecoderParameters::DEFAULT.max_edge_entries;
         Self {
-            ranked_entries: Vec::with_capacity(MAX_EDGE_ENTRIES),
+            ranked_entries: Vec::with_capacity(max_entries),
             all_parts: Vec::new(),
-            relative_entries: Vec::with_capacity(MAX_EDGE_ENTRIES),
-            text_indices: HashMap::with_capacity(MAX_EDGE_ENTRIES * 2),
+            relative_entries: Vec::with_capacity(max_entries),
+            text_indices: HashMap::with_capacity(max_entries * 2),
         }
     }
 }
@@ -309,7 +310,7 @@ pub(super) fn retain_relative_scored_entry<'a>(
 
 #[cfg(test)]
 pub(super) fn rank_relative_scored_entries(entries: &mut Vec<RelativeScoredBeamEntry<'_>>) {
-    rank_relative_scored_entries_with_limit(entries, MAX_EDGE_ENTRIES);
+    rank_relative_scored_entries_with_limit(entries, DecoderParameters::DEFAULT.max_edge_entries);
 }
 fn rank_relative_scored_entries_with_limit(
     entries: &mut Vec<RelativeScoredBeamEntry<'_>>,
@@ -537,7 +538,7 @@ pub(super) fn retain_scored_entry<'a>(
 
 #[cfg(test)]
 pub(super) fn rank_scored_entries(entries: &mut Vec<ScoredBeamEntry<'_>>) {
-    rank_scored_entries_with_limit(entries, MAX_EDGE_ENTRIES);
+    rank_scored_entries_with_limit(entries, DecoderParameters::DEFAULT.max_edge_entries);
 }
 fn rank_scored_entries_with_limit(entries: &mut Vec<ScoredBeamEntry<'_>>, limit: usize) {
     if entries.len() > limit {

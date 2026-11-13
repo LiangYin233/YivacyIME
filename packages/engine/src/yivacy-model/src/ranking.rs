@@ -59,6 +59,7 @@ pub struct CandidateRankingContext<'a> {
     pub best_complete_score: Option<i32>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn apply_dictionary_context_rank(
     candidate: &mut Candidate,
     dictionary: &MemoryDictionary,
@@ -68,6 +69,7 @@ pub fn apply_dictionary_context_rank(
     initial_context: &[LearningToken],
     user_context: Option<&dyn yivacy_types::ContextScoreSnapshot>,
     input_code_len: usize,
+    parameters: &std::sync::Arc<yivacy_rules::EngineParameters>,
     cancellation: Option<&AtomicBool>,
 ) {
     if user_context.is_none() && (initial_context.is_empty() || octagram.is_none()) {
@@ -84,7 +86,11 @@ pub fn apply_dictionary_context_rank(
             user_context,
         };
         let path = PartialPath::root(initial_context);
-        let settings = BeamModelSettings::for_dictionary(search, dictionary);
+        let settings = BeamModelSettings::for_dictionary(
+            search,
+            dictionary,
+            std::sync::Arc::clone(parameters),
+        );
         let prepared_context = scoring.prepared_octagram_context(&path, None);
         let mut ranks = BucketRanks::new();
         for entry in dictionary.lookup(&candidate.code, usize::MAX) {

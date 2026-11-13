@@ -63,12 +63,9 @@ impl LearningStore {
         path: impl AsRef<Path>,
         parameters: yivacy_rules::LearningParameters,
     ) -> Result<Self, YivacyError> {
-        yivacy_rules::EngineParameters {
-            learning: parameters.clone(),
-            ..Default::default()
-        }
-        .validate()
-        .map_err(|_| YivacyError::new(ErrorCode::InvalidInput))?;
+        parameters
+            .validate()
+            .map_err(|_| YivacyError::new(ErrorCode::InvalidInput))?;
         let parameters = Arc::new(parameters);
         let path = path.as_ref().to_path_buf();
         let overlay = load_overlay(&path, Arc::clone(&parameters))?;

@@ -23,7 +23,7 @@ macro_rules! yivacy_tests {
     (fixtures) => {
         pub(super) trait TestDataRootConfigIo {
             fn write_runtime_config(&self, config: &yivacy_host::RuntimeConfig) -> Result<(), yivacy_host::ConfigError>;
-            fn write_engine_parameters(&self, parameters: &yivacy_host::EngineParameters) -> Result<(), yivacy_host::ConfigError>;
+            fn write_engine_parameters(&self, parameters: &yivacy_host::EngineConfig) -> Result<(), yivacy_host::ConfigError>;
         }
 
         impl TestDataRootConfigIo for yivacy_host::DataRoot {
@@ -35,7 +35,7 @@ macro_rules! yivacy_tests {
                 }).map(|_| ())
             }
 
-            fn write_engine_parameters(&self, parameters: &yivacy_host::EngineParameters) -> Result<(), yivacy_host::ConfigError> {
+            fn write_engine_parameters(&self, parameters: &yivacy_host::EngineConfig) -> Result<(), yivacy_host::ConfigError> {
                 let mut transaction = self.transaction();
                 transaction.update_engine_parameters(|stored| {
                     *stored = parameters.clone();
@@ -684,7 +684,7 @@ macro_rules! yivacy_tests {
         fn saving_settings_keeps_expert_parameters_and_invalid_file_is_not_replaced() {
             let temporary = TemporaryDataRoot::new();
             let settings = dictionary_settings(&temporary.root);
-            let mut engine = yivacy_host::EngineParameters::default();
+            let mut engine = yivacy_host::EngineConfig::default();
             engine.learning.enabled = false;
             engine.pinyin.max_correction_edits = 2;
             engine.ranking.user_context_weight_percent = 43;
@@ -744,7 +744,7 @@ macro_rules! yivacy_tests {
                 let temporary = TemporaryDataRoot::new();
                 if initialized {
                     temporary.root.write_runtime_config(&StoredRuntimeConfig::default()).unwrap();
-                    temporary.root.write_engine_parameters(&yivacy_host::EngineParameters::default()).unwrap();
+                    temporary.root.write_engine_parameters(&yivacy_host::EngineConfig::default()).unwrap();
                 }
                 let config = std::fs::read(temporary.root.desired_config_path()).ok();
                 let engine = std::fs::read(temporary.root.engine_parameters_path()).ok();
@@ -861,7 +861,7 @@ macro_rules! yivacy_tests {
         fn resetting_key_mappings_restores_defaults_and_preserves_other_settings() {
             let temporary = TemporaryDataRoot::new();
             let mut stored = StoredRuntimeConfig::default();
-            let mut engine = yivacy_host::EngineParameters::default();
+            let mut engine = yivacy_host::EngineConfig::default();
             engine.learning.enabled = false;
             engine.ranking.user_context_weight_percent = 43;
             engine.ranking.boundary_penalty_units = 45;
@@ -1022,7 +1022,7 @@ macro_rules! yivacy_tests {
         fn rejected_runtime_settings_preserve_memory_and_saved_config() {
             let temporary = TemporaryDataRoot::new();
             temporary.root.write_runtime_config(&StoredRuntimeConfig::default()).unwrap();
-            temporary.root.write_engine_parameters(&yivacy_host::EngineParameters::default()).unwrap();
+            temporary.root.write_engine_parameters(&yivacy_host::EngineConfig::default()).unwrap();
             let settings = dictionary_settings(&temporary.root);
             let before = settings.get().expect("settings should be readable");
             let saved = std::fs::read(temporary.root.desired_config_path()).unwrap();
@@ -1095,7 +1095,7 @@ macro_rules! yivacy_tests {
             let temporary = TemporaryDataRoot::new();
             let settings = dictionary_settings(&temporary.root);
             temporary.root.write_runtime_config(&StoredRuntimeConfig::default()).unwrap();
-            let engine_bytes = serde_json::to_vec(&yivacy_host::EngineParameters::default()).unwrap();
+            let engine_bytes = serde_json::to_vec(&yivacy_host::EngineConfig::default()).unwrap();
             std::fs::write(temporary.root.engine_parameters_path(), &engine_bytes).unwrap();
             let config_bytes = std::fs::read(temporary.root.desired_config_path()).unwrap();
             let before = serde_json::to_value(settings.get().unwrap()).unwrap();
@@ -1215,7 +1215,7 @@ macro_rules! yivacy_tests {
         fn abbreviation_controls_persist_and_preserve_custom_prefixes() {
             use yivacy_host::AbbreviationConfig::{FirstLetter, InitialPrefixes};
             let temporary = TemporaryDataRoot::new();
-            let mut engine = yivacy_host::EngineParameters::default();
+            let mut engine = yivacy_host::EngineConfig::default();
             engine.pinyin.abbreviations = vec![FirstLetter, InitialPrefixes {
                 prefixes: ["z", "zh", "ch", "sh", "n"].map(str::to_owned).to_vec(),
             }];
@@ -1247,7 +1247,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn unrelated_saves_preserve_partially_customized_abbreviations() {
             let temporary = TemporaryDataRoot::new();
-            let mut engine = yivacy_host::EngineParameters::default();
+            let mut engine = yivacy_host::EngineConfig::default();
             engine.pinyin.abbreviations = vec![yivacy_host::AbbreviationConfig::InitialPrefixes { prefixes: vec!["zh".into()] }];
             temporary.root.write_engine_parameters(&engine).unwrap();
             dictionary_settings(&temporary.root).update_runtime_config(|config| {
@@ -1263,7 +1263,7 @@ macro_rules! yivacy_tests {
             let temporary = TemporaryDataRoot::new();
             let settings = dictionary_settings(&temporary.root);
             // The settings window still shows both presets enabled.
-            let mut engine = yivacy_host::EngineParameters::default();
+            let mut engine = yivacy_host::EngineConfig::default();
             engine.pinyin.abbreviations = vec![FirstLetter];
             temporary.root.write_engine_parameters(&engine).unwrap();
             let saved = settings.set_abbreviation(AbbreviationPreset::FirstLetter, false).unwrap();
@@ -1282,7 +1282,7 @@ macro_rules! yivacy_tests {
             let temporary = TemporaryDataRoot::new();
             let settings = dictionary_settings(&temporary.root);
             temporary.root.write_runtime_config(&yivacy_host::RuntimeConfig::default()).unwrap();
-            let mut engine = yivacy_host::EngineParameters::default();
+            let mut engine = yivacy_host::EngineConfig::default();
             engine.pinyin.abbreviations.clear();
             engine.pinyin.max_correction_edits = 2;
             engine.learning.enabled = false;

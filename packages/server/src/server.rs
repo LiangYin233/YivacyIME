@@ -174,7 +174,7 @@ pub fn serve(host: EngineHost, options: ServerOptions) -> Result<(), ServerError
     let (done_tx, done_rx) = mpsc::channel::<bool>();
     let host_logger = logger.clone();
     let completion_tx = host_tx.clone();
-    let host_parameters = options.parameters.clone();
+    let host_parameters = options.parameters;
     thread::Builder::new()
         .name("yivacy-server-host".to_owned())
         .spawn(move || {
@@ -218,7 +218,7 @@ fn accept_connections(
         next_connection = next_connection.wrapping_add(1).max(1);
         let connection_tx = tx.clone();
         let connection_logger = logger.clone();
-        let connection_parameters = parameters.clone();
+        let connection_parameters = parameters;
         let _ = thread::Builder::new()
             .name("yivacy-server-pipe-client".to_owned())
             .spawn(move || {

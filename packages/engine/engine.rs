@@ -2,7 +2,7 @@
 
 use super::extensions::ExtensionResources;
 use super::session::Session;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use yivacy_dict::{built_in_entries, MemoryDictionary};
 pub use yivacy_rules::{EngineParameters, ExtensionConfig};
 use yivacy_types::{ErrorCode, KeyMapping as ConfigKeyMapping, LearningSink, YivacyError};
@@ -13,11 +13,9 @@ pub use yivacy_model::CandidateStageTimings;
 #[derive(Clone)]
 pub struct Engine {
     pub(super) dictionary: Arc<MemoryDictionary>,
+    pub(super) parameters: Arc<EngineParameters>,
     pub(super) octagram_model: Option<Arc<yivacy_model::OctagramModel>>,
     pub(super) learning_sink: Option<Arc<dyn LearningSink>>,
-    pub(super) max_correction_edits: u8,
-    pub(super) user_context_weight_percent: u8,
-    pub(super) boundary_penalty_units: u8,
     pub(super) extension_resources: Arc<ExtensionResources>,
     pub(super) extension_config: ExtensionConfig,
 }
@@ -28,7 +26,24 @@ fn clamp_correction_edits(requested: u8, limit: u8) -> u8 {
     requested.min(limit)
 }
 
+fn default_engine_parameters() -> Arc<EngineParameters> {
+    static DEFAULT: LazyLock<Arc<EngineParameters>> =
+        LazyLock::new(|| Arc::new(EngineParameters::default()));
+    Arc::clone(&DEFAULT)
+}
+
 impl Engine {
+    fn from_parts(dictionary: MemoryDictionary, parameters: Arc<EngineParameters>) -> Self {
+        Self {
+            dictionary: Arc::new(dictionary),
+            parameters,
+            octagram_model: None,
+            learning_sink: None,
+            extension_resources: Arc::new(ExtensionResources::default()),
+            extension_config: ExtensionConfig::default(),
+        }
+    }
+
     /// Creates the self-contained M0 engine used by tests and first-run harnesses.
     pub fn new() -> Self {
         Self::with_dictionary(built_in_entries())
@@ -36,45 +51,31 @@ impl Engine {
 
     /// Creates an engine backed by the supplied immutable dictionary snapshot.
     pub fn with_dictionary(dictionary: MemoryDictionary) -> Self {
-        let parameters = dictionary.parameter_snapshot();
-        Self {
-            dictionary: Arc::new(dictionary),
-            octagram_model: None,
-            learning_sink: None,
-            max_correction_edits: clamp_correction_edits(
-                parameters.pinyin.max_correction_edits,
-                parameters.pinyin.correction_edit_limit,
-            ),
-            user_context_weight_percent: parameters.ranking.user_context_weight_percent,
-            boundary_penalty_units: parameters.ranking.boundary_penalty_units,
-            extension_resources: Arc::new(ExtensionResources::default()),
-            extension_config: ExtensionConfig::default(),
-        }
+        Self::from_parts(dictionary, default_engine_parameters())
     }
 
     pub fn from_parameters(
         dictionary: MemoryDictionary,
-        parameters: EngineParameters,
+        mut parameters: EngineParameters,
     ) -> Result<Self, YivacyError> {
         parameters
             .validate()
             .map_err(|_| YivacyError::new(ErrorCode::InvalidInput))?;
-        let parameters = Arc::new(parameters);
-        Ok(Self {
-            max_correction_edits: clamp_correction_edits(
-                parameters.pinyin.max_correction_edits,
-                parameters.pinyin.correction_edit_limit,
-            ),
-            user_context_weight_percent: parameters.ranking.user_context_weight_percent,
-            boundary_penalty_units: parameters.ranking.boundary_penalty_units,
-            ..Self::with_dictionary(dictionary.with_parameters(parameters))
-        })
+        parameters.pinyin.max_correction_edits = clamp_correction_edits(
+            parameters.pinyin.max_correction_edits,
+            parameters.pinyin.correction_edit_limit,
+        );
+        Ok(Self::from_parts(dictionary, Arc::new(parameters)))
     }
 
     /// Sets the maximum number of adjacent-key substitutions per input.
     pub fn with_max_correction_edits(mut self, max_correction_edits: u8) -> Self {
-        let limit = self.dictionary.parameters().pinyin.correction_edit_limit;
-        self.max_correction_edits = clamp_correction_edits(max_correction_edits, limit);
+        let mut parameters = (*self.parameters).clone();
+        parameters.pinyin.max_correction_edits = clamp_correction_edits(
+            max_correction_edits,
+            parameters.pinyin.correction_edit_limit,
+        );
+        self.parameters = Arc::new(parameters);
         self
     }
 
@@ -97,12 +98,7 @@ impl Engine {
 
     /// Attaches an immutable Octagram model used to rerank multi-word paths.
     pub fn with_octagram_model(mut self, model: Arc<yivacy_model::OctagramModel>) -> Self {
-        self.octagram_model = Some(Arc::new(
-            model
-                .as_ref()
-                .clone()
-                .with_parameters(self.dictionary.parameter_snapshot()),
-        ));
+        self.octagram_model = Some(model);
         self
     }
 

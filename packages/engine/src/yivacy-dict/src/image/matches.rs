@@ -29,6 +29,7 @@ pub struct PinyinCodeMatch {
 pub struct PinyinGraphMatchCache {
     pub(crate) input: String,
     pub(crate) dictionary_identity: u64,
+    pub(crate) spelling_rules: Option<Arc<yivacy_pinyin::SpellingRules>>,
     pub(crate) graph_correction_edits: u8,
     pub(crate) max_edits: u8,
     pub(crate) max_states_per_start: usize,

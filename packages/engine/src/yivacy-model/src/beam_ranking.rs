@@ -39,9 +39,6 @@ pub(super) struct CachedBucketRank<'a> {
     maximum_relative_total: i64,
 }
 
-#[cfg(test)]
-pub(super) const MAX_CACHED_USER_BUCKET_ROWS: usize = 65_536;
-
 #[derive(Hash, Eq, PartialEq)]
 struct UserBucketCacheKey {
     dictionary_bucket_identity: usize,
@@ -282,37 +279,7 @@ fn relative_scored_entry_order(
         .then_with(|| left.entry.code().cmp(right.entry.code()))
 }
 
-#[cfg(test)]
-pub(super) fn retain_relative_scored_entry<'a>(
-    entries: &mut Vec<RelativeScoredBeamEntry<'a>>,
-    text_indices: &mut HashMap<&'a str, usize>,
-    entry: DictionaryEntryView<'a>,
-    metadata: &'a PreparedEntryMetadata,
-    parts: EntryScoreParts,
-) {
-    if let Some(existing_index) = text_indices.get(entry.text()).copied() {
-        if parts.relative_delta() > entries[existing_index].parts.relative_delta() {
-            entries[existing_index] = RelativeScoredBeamEntry {
-                entry,
-                metadata,
-                parts,
-            };
-        }
-        return;
-    }
-    text_indices.insert(entry.text(), entries.len());
-    entries.push(RelativeScoredBeamEntry {
-        entry,
-        metadata,
-        parts,
-    });
-}
-
-#[cfg(test)]
-pub(super) fn rank_relative_scored_entries(entries: &mut Vec<RelativeScoredBeamEntry<'_>>) {
-    rank_relative_scored_entries_with_limit(entries, DecoderParameters::DEFAULT.max_edge_entries);
-}
-fn rank_relative_scored_entries_with_limit(
+pub(super) fn rank_relative_scored_entries_with_limit(
     entries: &mut Vec<RelativeScoredBeamEntry<'_>>,
     limit: usize,
 ) {
@@ -510,37 +477,7 @@ fn scored_entry_order(left: &ScoredBeamEntry<'_>, right: &ScoredBeamEntry<'_>) -
         .then_with(|| left.entry.code().cmp(right.entry.code()))
 }
 
-#[cfg(test)]
-pub(super) fn retain_scored_entry<'a>(
-    entries: &mut Vec<ScoredBeamEntry<'a>>,
-    text_indices: &mut HashMap<&'a str, usize>,
-    entry: DictionaryEntryView<'a>,
-    metadata: &'a PreparedEntryMetadata,
-    scores: (i32, i32, i32),
-) {
-    if let Some(existing_index) = text_indices.get(entry.text()).copied() {
-        if scores.0 > entries[existing_index].scores.0 {
-            entries[existing_index] = ScoredBeamEntry {
-                entry,
-                metadata,
-                scores,
-            };
-        }
-        return;
-    }
-    text_indices.insert(entry.text(), entries.len());
-    entries.push(ScoredBeamEntry {
-        entry,
-        metadata,
-        scores,
-    });
-}
-
-#[cfg(test)]
-pub(super) fn rank_scored_entries(entries: &mut Vec<ScoredBeamEntry<'_>>) {
-    rank_scored_entries_with_limit(entries, DecoderParameters::DEFAULT.max_edge_entries);
-}
-fn rank_scored_entries_with_limit(entries: &mut Vec<ScoredBeamEntry<'_>>, limit: usize) {
+pub(super) fn rank_scored_entries_with_limit(entries: &mut Vec<ScoredBeamEntry<'_>>, limit: usize) {
     if entries.len() > limit {
         entries.select_nth_unstable_by(limit - 1, scored_entry_order);
         entries.truncate(limit);

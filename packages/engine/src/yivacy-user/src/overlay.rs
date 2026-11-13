@@ -13,16 +13,6 @@ use yivacy_types::{
     LearningToken, YivacyError,
 };
 
-#[cfg(test)]
-pub(super) fn max_context_entries() -> usize {
-    yivacy_rules::LearningParameters::default().max_context_entries
-}
-
-#[cfg(test)]
-pub(super) fn learning_half_life_events() -> i64 {
-    yivacy_rules::LearningParameters::default().half_life_events as i64
-}
-
 /// Immutable user frequency overlay used by ranking before SQLite catches up.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UserOverlay {
@@ -481,18 +471,4 @@ pub(super) fn learning_phrase_code(raw_code: &str, reading: &[String]) -> String
     } else {
         raw_code.to_owned()
     }
-}
-
-#[cfg(test)]
-pub(super) fn decayed_effective_count(effective: f64, last: i64, current: i64) -> f64 {
-    decayed_effective_count_with_parameters(
-        &yivacy_rules::LearningParameters::default(),
-        effective,
-        last,
-        current,
-    )
-}
-#[cfg(test)]
-pub(super) fn preference_q16(frequency: f64) -> i32 {
-    preference_q16_with_parameters(&yivacy_rules::LearningParameters::default(), frequency)
 }

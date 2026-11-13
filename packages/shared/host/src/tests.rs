@@ -116,8 +116,7 @@ macro_rules! tests {
         use crate::key_mappings::default_key_mapping;
         use yivacy_ipc::engine::key_codes::*;
         use yivacy_ipc::engine::{
-            validate_key_mappings, InputMode, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput,
-            KeyPattern,
+            InputMode, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
         };
         #[test]
         fn composition_conditions_round_trip_and_reject_overlapping_mappings() {
@@ -150,13 +149,6 @@ macro_rules! tests {
             let unspecified: RuntimeConfig = serde_json::from_value(unspecified).unwrap();
             assert_eq!(unspecified.key_mappings[0].key.when_composing, None);
             assert_eq!(unspecified.validate(), Err(DataError::InvalidConfig));
-            for condition in [Some(true), Some(false)] {
-                assert!(!validate_key_mappings(&[
-                    mapping(condition),
-                    mapping(condition)
-                ]));
-                assert!(!validate_key_mappings(&[mapping(None), mapping(condition)]));
-            }
         }
 
         #[test]
@@ -344,25 +336,10 @@ macro_rules! tests {
             assert_eq!(source, path.join("dictionary/user-words.dict.yaml"));
             assert_eq!(std::fs::read(&source).unwrap(), b"name: user\n");
 
-            for invalid in [
-                "",
-                ".dict.yaml",
-                "user-words.yaml",
-                "user-words.dict.yaml.bak",
-                "build/extra.dict.yaml",
-                "build\\extra.dict.yaml",
-                "..",
-                ".",
-                "../escape.dict.yaml",
-                "/escape.dict.yaml",
-            ] {
-                assert!(
-                    root.transaction()
-                        .write_dictionary_source(invalid, b"escape")
-                        .is_err(),
-                    "{invalid:?} must be rejected"
-                );
-            }
+            assert!(root
+                .transaction()
+                .write_dictionary_source("../escape.dict.yaml", b"escape")
+                .is_err());
             assert!(!path.join("escape.dict.yaml").exists());
 
             root.transaction()

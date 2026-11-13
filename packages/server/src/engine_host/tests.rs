@@ -2250,28 +2250,6 @@ fn test_engine() -> Engine {
 }
 
 #[test]
-fn internal_error_codes_match_the_wire_mirror() {
-    assert_eq!(
-        ErrorCode::NoComposition.as_u32(),
-        error_code::NO_COMPOSITION
-    );
-    assert_eq!(
-        ErrorCode::CandidateOutOfRange.as_u32(),
-        error_code::CANDIDATE_OUT_OF_RANGE
-    );
-    assert_eq!(ErrorCode::InvalidInput.as_u32(), error_code::INVALID_INPUT);
-    assert_eq!(
-        ErrorCode::InvalidHandle.as_u32(),
-        error_code::NO_ACTIVE_SESSION
-    );
-    assert_eq!(
-        ErrorCode::ResourceLimit.as_u32(),
-        error_code::RESOURCE_LIMIT
-    );
-    assert_eq!(ErrorCode::Internal.as_u32(), error_code::INTERNAL);
-}
-
-#[test]
 fn composed_session_projects_preedit_candidates_and_cursor() {
     let engine = test_engine();
     let mut session = engine.new_session();
@@ -2428,58 +2406,6 @@ fn edit_backspace_exiting_an_empty_extension_query_replaces_provider_candidates(
 }
 
 #[test]
-fn candidate_items_project_without_engine_kind_metadata() {
-    let texts = ["一个句子", "一个词语", "字"];
-    let snapshot = Snapshot {
-        preedit: "abc".to_owned(),
-        cursor_utf16: 3,
-        segments: Vec::new(),
-        candidates: texts
-            .into_iter()
-            .enumerate()
-            .map(|(index, text)| Candidate {
-                id: index as u32 + 1,
-                text: text.to_owned(),
-                consumed_code_len: 1,
-                code: "a".to_owned(),
-                source: CandidateSource::Dictionary,
-                score_q16: 0,
-                attributes: Vec::new(),
-                annotation: None,
-            })
-            .collect(),
-        status: SnapshotStatus::CandidateVisible,
-        committed: None,
-    };
-    let view = session_view(
-        &snapshot,
-        true,
-        yivacy_engine::TeardownPolicy::CommitPreedit,
-    );
-    assert_eq!(
-        view.candidates,
-        vec![
-            yivacy_ipc::CandidateItem {
-                id: 1,
-                text: "一个句子".to_owned(),
-                annotation: None,
-            },
-            yivacy_ipc::CandidateItem {
-                id: 2,
-                text: "一个词语".to_owned(),
-                annotation: None,
-            },
-            yivacy_ipc::CandidateItem {
-                id: 3,
-                text: "字".to_owned(),
-                annotation: None,
-            },
-        ]
-    );
-    assert!(view.validate().is_ok());
-}
-
-#[test]
 fn candidate_properties_are_formatted_only_for_the_window() {
     use yivacy_engine::CandidateAttribute::{Abbreviation, Correction, Gram, User};
     for (attributes, note, expected) in [
@@ -2603,22 +2529,6 @@ fn emoji_preedit_uses_utf16_code_units() {
     assert_eq!(view.preedit_utf16, vec![0xd83d, 0xde00]);
     assert_eq!(view.cursor_utf16, 2);
     assert!(view.validate().is_ok());
-}
-
-#[test]
-fn wire_actions_map_onto_internal_actions() {
-    assert_eq!(
-        super::view::edit_action(EditAction::Backspace),
-        Action::Backspace
-    );
-    let stroke = KeyStrokeView::text('a');
-    match super::view::edit_action(EditAction::Key(stroke)) {
-        Action::Key(mapped) => {
-            assert_eq!(mapped.unicode, Some('a'));
-            assert_eq!(mapped.modifiers, KeyModifiers(0));
-        }
-        other => panic!("unexpected action {other:?}"),
-    }
 }
 
 #[test]

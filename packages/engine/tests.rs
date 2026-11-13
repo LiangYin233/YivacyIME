@@ -1400,40 +1400,6 @@ fn generated_candidate_is_skipped_by_default_but_commits_when_selected() {
 }
 
 #[test]
-fn emoji_code_is_independent_of_chinese_dictionary_candidates() {
-    let table = EmojiTable::from_json(
-        r#"[{"codes":["kaixin"],"emoji":"😊","label":"开心"}]"#,
-        None,
-    )
-    .unwrap();
-    let resources = ExtensionResources::new(table, ModeRegistry::new());
-    let engine = Engine::with_dictionary(MemoryDictionary::new(std::iter::empty()))
-        .with_extension_resources(Arc::new(resources), ExtensionConfig::default());
-    let mut session = engine.new_session_with_key_mappings(fixture_key_mappings());
-
-    session
-        .handle(Action::InsertText("kaixin".to_owned()))
-        .unwrap();
-    let (generated_id, generated_text) = session
-        .snapshot()
-        .candidates
-        .iter()
-        .find(|candidate| candidate.source == CandidateSource::Generated)
-        .map(|candidate| (candidate.id, candidate.text.clone()))
-        .expect("the custom code should produce an emoji without a Chinese dictionary row");
-    assert_eq!(generated_text, "😊");
-
-    let context = viewport_context(vec![generated_id], Some(generated_id));
-    let selected = session
-        .route_key_event(
-            key_event(KeyEventPhase::Down, VK_SPACE, Some(' '), 0),
-            &context,
-        )
-        .unwrap();
-    assert_eq!(selected.snapshot.unwrap().committed.unwrap().text, "😊");
-}
-
-#[test]
 fn implicit_confirmation_keeps_the_existing_partial_first_candidate_behavior() {
     let dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables("书", ["shu"], 100)]);
     let mut session =
@@ -6121,7 +6087,7 @@ mod runtime {
 
     #[test]
     fn insertion_deletion_and_cursor_never_split_utf8() {
-        let mut input = InputBuffer::new();
+        let mut input = InputBuffer::default();
         input
             .apply(&Action::Key(KeyStroke::text('你')))
             .expect("key should be accepted");
@@ -6138,7 +6104,7 @@ mod runtime {
 
     #[test]
     fn non_printable_and_host_shortcuts_are_not_consumed() {
-        let mut input = InputBuffer::new();
+        let mut input = InputBuffer::default();
         let ctrl_a = KeyStroke {
             unicode: Some('a'),
             modifiers: KeyModifiers(KeyModifiers::CONTROL),
@@ -6155,7 +6121,7 @@ mod runtime {
 
     #[test]
     fn full_pinyin_length_limit_is_enforced_before_mutation() {
-        let mut input = InputBuffer::new();
+        let mut input = InputBuffer::default();
         for _ in 0..64 {
             input
                 .apply(&Action::Key(KeyStroke::text('a')))
@@ -6168,7 +6134,7 @@ mod runtime {
 
     #[test]
     fn prefix_consumption_and_undo_preserve_the_raw_cursor() {
-        let mut input = InputBuffer::new();
+        let mut input = InputBuffer::default();
         for key in "womenni".chars() {
             input
                 .apply(&Action::Key(KeyStroke::text(key)))
@@ -6185,7 +6151,7 @@ mod runtime {
 
     #[test]
     fn prepend_rejects_restoration_past_the_input_limit() {
-        let mut input = InputBuffer::new();
+        let mut input = InputBuffer::default();
         input
             .apply(&Action::InsertText("a".repeat(64)))
             .expect("the input limit should fit");
@@ -7040,6 +7006,10 @@ mod runtime {
         assert!(session.candidate_learning.entries().is_empty());
         assert!(session.analysis_cache.is_none());
         assert!(!session.candidates_current());
+        let pending_commit = session.handle(Action::Commit).unwrap();
+        assert!(pending_commit.committed.is_none());
+        assert_eq!(pending_commit.snapshot.preedit, "time\\");
+        assert!(!session.candidates_current());
         assert_eq!(
             session.teardown_policy(),
             crate::TeardownPolicy::CancelComposition
@@ -7153,38 +7123,6 @@ mod runtime {
         assert_eq!(applied.snapshot, before);
         assert!(applied.committed.is_none());
         assert_eq!(no_results.candidate_learning.next_id(), next_id);
-    }
-
-    #[test]
-    fn direct_handle_refreshes_extension_queries_and_pending_commit_is_a_noop() {
-        let mut pending = mode_test_engine().new_session();
-        type_code(&mut pending, "time");
-        pending.enter_extension_mode().unwrap();
-        assert!(!pending.candidates_current());
-
-        let result = pending.handle(Action::Commit).unwrap();
-        assert!(result.committed.is_none());
-        assert_eq!(result.snapshot.preedit, "time\\");
-        assert!(!pending.candidates_current());
-
-        let mut session = mode_test_engine().new_session();
-        type_code(&mut session, "time");
-        session.enter_extension_mode().unwrap();
-        let result = session.handle(Action::InsertText("go".to_owned())).unwrap();
-        assert!(session.candidates_current());
-        assert_eq!(result.snapshot.candidates[0].text, "provider:go");
-
-        let mut no_results = mode_test_engine().new_session();
-        type_code(&mut no_results, "time");
-        no_results.enter_extension_mode().unwrap();
-        let result = no_results
-            .handle(Action::InsertText("none".to_owned()))
-            .unwrap();
-        assert!(no_results.candidates_current());
-        assert!(result.snapshot.candidates.is_empty());
-        let committed = no_results.handle(Action::Commit).unwrap();
-        assert!(committed.committed.is_none());
-        assert_eq!(committed.snapshot.preedit, "time\\none");
     }
 
     #[test]

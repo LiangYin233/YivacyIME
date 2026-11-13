@@ -12,9 +12,9 @@ What each fixture is, how it was built, and what it may and may not be used to c
 | `decoder-sentence-calibration.json` | 12 | Sentence tuning, disjoint from both decoder sets |
 | `decoder-current-events.json` | 75 terms + 12 sources | Reviewed topical word inputs and news/hotpost attribution registry |
 | `decoder-1000.metadata.json` | — | Provenance and hashes for all decoder inputs |
-| `golden.json` + `golden.expected.json` | 12 actions | Engine action script and expected snapshot; a different schema entirely |
+| `golden.json` | 12 actions | Engine action script and final idle-snapshot contract |
 
-`golden.json` is not an evaluation input. It feeds `golden_fixture_matches_final_snapshot_contract`, which compares six snapshot fields against `golden.expected.json`. Because that test is an ordinary `#[test]`, both `cargo test --workspace` and `cargo xtask verify` run it.
+`golden.json` is not an evaluation input. It feeds `golden_fixture_matches_final_snapshot_contract`, which runs the script and verifies the final snapshot returns to an empty idle state. Because that test is an ordinary `#[test]`, both `cargo test --workspace` and `cargo xtask verify` run it.
 
 ## Tag directories
 

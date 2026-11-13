@@ -25,12 +25,6 @@ impl InputBuffer {
         }
     }
 
-    /// Creates an empty input buffer.
-    #[cfg(test)]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Returns the user-visible raw code without its cursor metadata.
     pub fn as_string(&self) -> String {
         self.symbols.iter().collect()

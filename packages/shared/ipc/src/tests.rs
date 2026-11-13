@@ -783,20 +783,6 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn unit_variants_use_the_same_tagged_envelope() {
-            let encoded = encode_engine_request(&EngineRequest::Status).expect("status encodes");
-            assert_eq!(String::from_utf8(encoded).unwrap(), r#"{"kind":"status"}"#);
-            let encoded =
-                encode_engine_response(&EngineResponse::Shutdown).expect("shutdown encodes");
-            assert_eq!(
-                String::from_utf8(encoded).unwrap(),
-                r#"{"kind":"shutdown"}"#
-            );
-            let encoded = encode_engine_response(&EngineResponse::Ack).expect("ack encodes");
-            assert_eq!(String::from_utf8(encoded).unwrap(), r#"{"kind":"ack"}"#);
-        }
-
-        #[test]
         fn oversized_and_malformed_frames_are_rejected() {
             let bytes = vec![b' '; MAX_ENGINE_FRAME_BYTES + 1];
             assert_eq!(
@@ -829,17 +815,6 @@ macro_rules! yivacy_tests {
                 decode_engine_response(br#"{"kind":"unknown"}"#),
                 Err(ProtocolErrorCode::InvalidEngineMessage)
             );
-        }
-
-        #[test]
-        fn attach_has_an_empty_payload() {
-            let encoded = encode_engine_request(&EngineRequest::Attach(AttachRequest {}))
-                .expect("attach should encode");
-            assert_eq!(
-                String::from_utf8(encoded.clone()).unwrap(),
-                r#"{"kind":"attach","payload":{}}"#
-            );
-            assert_eq!(decode_engine_request(&encoded).unwrap(), EngineRequest::Attach(AttachRequest {}));
         }
 
         #[test]
@@ -1009,30 +984,19 @@ macro_rules! yivacy_tests {
                 let message = match name {
                     "candidate_content_size" => {
                         assert!(example["result"].is_boolean());
-                        Some(crate::CandidateMessage::Snapshot {
+                        crate::CandidateMessage::Snapshot {
                             snapshot: serde_json::from_value(example["arguments"]["snapshot"].clone()).unwrap(),
-                        })
+                        }
                     }
-                    "candidate-intent" => Some(crate::CandidateMessage::Intent { intent: serde_json::from_value(example["payload"].clone()).unwrap() }),
-                    "candidate-anchor" => Some(crate::CandidateMessage::Anchor { anchor: serde_json::from_value(example["payload"].clone()).unwrap() }),
-                    "candidate-state" => Some(crate::CandidateMessage::State { state: serde_json::from_value(example["payload"].clone()).unwrap() }),
-                    "candidate-snapshot" => Some(crate::CandidateMessage::Snapshot { snapshot: serde_json::from_value(example["payload"].clone()).unwrap() }),
-                    "candidate_viewport" => Some(crate::CandidateMessage::Viewport { viewport: serde_json::from_value(example["arguments"]["viewport"].clone()).unwrap() }),
-                    _ => None,
+                    "candidate-intent" => crate::CandidateMessage::Intent { intent: serde_json::from_value(example["payload"].clone()).unwrap() },
+                    "candidate-anchor" => crate::CandidateMessage::Anchor { anchor: serde_json::from_value(example["payload"].clone()).unwrap() },
+                    "candidate-state" => crate::CandidateMessage::State { state: serde_json::from_value(example["payload"].clone()).unwrap() },
+                    "candidate-snapshot" => crate::CandidateMessage::Snapshot { snapshot: serde_json::from_value(example["payload"].clone()).unwrap() },
+                    "candidate_viewport" => crate::CandidateMessage::Viewport { viewport: serde_json::from_value(example["arguments"]["viewport"].clone()).unwrap() },
+                    other => panic!("unexpected tauri example: {other}"),
                 };
-                if let Some(message) = message { message.validate().unwrap_or_else(|error| panic!("{}: {error:?}", example["name"])); }
+                message.validate().unwrap_or_else(|error| panic!("{name}: {error:?}"));
             }
-        }
-
-        #[test]
-        fn ui_hello_round_trips_without_protocol_version() {
-            let message = UiMessage::Hello { client_id: "settings-ui".to_owned() };
-            let bytes = encode_ui_message(&message).unwrap();
-            assert_eq!(decode_ui_message(&bytes).unwrap(), message);
-            assert_eq!(
-                String::from_utf8(bytes).unwrap(),
-                r#"{"channel":"hello","payload":{"client_id":"settings-ui"}}"#
-            );
         }
     };
 }

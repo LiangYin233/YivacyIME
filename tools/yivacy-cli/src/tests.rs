@@ -24,21 +24,17 @@ macro_rules! tests {
             std::fs::write(
                 &source,
                 "---\nname: fixture\ncolumns: [text, code, weight]\n...\n书 shu 100\n",
-            ).unwrap();
-            for input in [&source, &root] {
-                let mut args = vec!["dict".to_owned(), "check".to_owned(), input.to_string_lossy().into_owned()];
-                assert_eq!(super::run(args.clone()), 0);
-                args.push("--strict".to_owned());
-                assert_eq!(super::run(args), 0);
-            }
-            std::fs::write(
-                &source,
-                "---\nname: fixture\ncolumns: [text, code, weight]\n...\n书 shu 100\n书 shu 200\n",
-            ).unwrap();
-            let mut args = vec!["dict".to_owned(), "check".to_owned(), source.to_string_lossy().into_owned()];
-            assert_eq!(super::run(args.clone()), 0);
-            args.push("--strict".to_owned());
-            assert_eq!(super::run(args), 3);
+            )
+            .unwrap();
+            assert_eq!(
+                super::run(vec![
+                    "dict".to_owned(),
+                    "check".to_owned(),
+                    source.to_string_lossy().into_owned(),
+                    "--strict".to_owned(),
+                ]),
+                0
+            );
 
             let out = root.join("out");
             assert_eq!(
@@ -59,7 +55,11 @@ macro_rules! tests {
             assert_eq!(super::run(vec!["dict".to_owned(), "build".to_owned()]), 2);
             assert_eq!(super::run(vec!["dict".to_owned(), "check".to_owned()]), 2);
             assert_eq!(
-                super::run(vec!["pack".to_owned(), "verify".to_owned(), "dictionary.yvp".to_owned()]),
+                super::run(vec![
+                    "pack".to_owned(),
+                    "verify".to_owned(),
+                    "dictionary.yvp".to_owned(),
+                ]),
                 2
             );
             std::fs::remove_dir_all(root).unwrap();

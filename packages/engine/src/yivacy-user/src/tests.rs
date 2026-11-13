@@ -1,15 +1,30 @@
 use crate::context::UserContextSnapshot;
 use crate::data::{UserDataExport, UserDictionaryClearScope, UserDictionaryLayer};
 use crate::learning_store::LearningStore;
-use crate::overlay::{max_context_entries, UserOverlay};
+use crate::overlay::{
+    decayed_effective_count_with_parameters, preference_q16_with_parameters, UserOverlay,
+};
 use crate::policy::Counters;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
+use yivacy_rules::LearningParameters;
 use yivacy_types::LearningEvent;
 use yivacy_types::{
     CandidateSource, ContextScoreSnapshot, LearnedWord, LearningSink, LearningToken,
 };
+
+fn learning_half_life_events() -> i64 {
+    LearningParameters::DEFAULT.half_life_events as i64
+}
+
+fn decayed_effective_count(effective: f64, last: i64, current: i64) -> f64 {
+    decayed_effective_count_with_parameters(&LearningParameters::DEFAULT, effective, last, current)
+}
+
+fn preference_q16(frequency: f64) -> i32 {
+    preference_q16_with_parameters(&LearningParameters::DEFAULT, frequency)
+}
 
 fn collect_learned_words(snapshot: &dyn ContextScoreSnapshot) -> Vec<&LearnedWord> {
     let index = snapshot.learned_word_index();
@@ -791,7 +806,7 @@ fn permanent_dictionary_deduplicates_reopens_and_has_no_entry_limit() {
                 "INSERT INTO user_permanent_entry(code, text, reading_json) VALUES (?1, ?2, '[]')",
             )
             .expect("permanent insert should prepare");
-        for index in 0..=max_context_entries() {
+        for index in 0..=LearningParameters::DEFAULT.max_context_entries {
             insert
                 .execute(rusqlite::params![
                     format!("code{index}"),
@@ -806,11 +821,14 @@ fn permanent_dictionary_deduplicates_reopens_and_has_no_entry_limit() {
     let page = reopened
         .dictionary_page(
             UserDictionaryLayer::Permanent,
-            max_context_entries() as u64,
+            LearningParameters::DEFAULT.max_context_entries as u64,
             8,
         )
         .expect("last permanent page should be queryable");
-    assert_eq!(page.total_count, (max_context_entries() + 1) as u64);
+    assert_eq!(
+        page.total_count,
+        (LearningParameters::DEFAULT.max_context_entries + 1) as u64
+    );
     assert_eq!(page.entries.len(), 1);
     drop(reopened);
     remove_database(&database_path);
@@ -954,27 +972,21 @@ fn recency_decay_uses_learning_event_order_and_reselection_does_not_revive_histo
     overlay.increment(&event());
     overlay.increment(&event());
     let after_two_consecutive_observations =
-        1.0 + 2.0_f64.powf(-1.0 / crate::overlay::learning_half_life_events() as f64);
+        1.0 + 2.0_f64.powf(-1.0 / learning_half_life_events() as f64);
     assert!(
         (overlay.ranked_frequency("shu", "数") - after_two_consecutive_observations).abs() < 1e-12
     );
-    overlay.event_sequence += crate::overlay::learning_half_life_events();
+    overlay.event_sequence += learning_half_life_events();
     let decayed = overlay.ranked_frequency("shu", "数");
     assert!((decayed - after_two_consecutive_observations * 0.5).abs() < 1e-12);
     assert!(
-        (crate::overlay::decayed_effective_count(
-            2.0,
-            42,
-            42 + crate::overlay::learning_half_life_events()
-        ) - 1.0)
-            .abs()
-            < 1e-12
+        (decayed_effective_count(2.0, 42, 42 + learning_half_life_events()) - 1.0).abs() < 1e-12
     );
 
     let mut overlay = UserOverlay::default();
     overlay.increment(&event_with_path(&[("a", "甲"), ("b", "乙")]));
     overlay.increment(&event_with_path(&[("a", "甲"), ("b", "乙")]));
-    overlay.event_sequence += crate::overlay::learning_half_life_events() - 1;
+    overlay.event_sequence += learning_half_life_events() - 1;
     let mut selected_again = event_with_path(&[("a", "甲"), ("b", "乙")]);
     selected_again
         .selection_signals
@@ -996,10 +1008,7 @@ fn recency_decay_uses_learning_event_order_and_reselection_does_not_revive_histo
         (snapshot.outgoing["甲"].transitions["乙"] - after_half_life_and_strong_reselection).abs()
             < 1e-12
     );
-    assert_eq!(
-        overlay.event_sequence,
-        1 + 1 + crate::overlay::learning_half_life_events()
-    );
+    assert_eq!(overlay.event_sequence, 1 + 1 + learning_half_life_events());
 }
 
 #[test]
@@ -1262,7 +1271,7 @@ fn writer_publishes_queued_batches_before_following_flush() {
     let path = path("snapshot-batch-barrier");
     let adapter = Arc::new(LearningStore::open(&path).expect("store should open"));
     let mut expected_overlay = crate::overlay::UserOverlay::default();
-    let queued_event_count = crate::writer::MAX_EVENT_PUBLICATION_BATCH * 2 + 7;
+    let queued_event_count = LearningParameters::DEFAULT.event_publication_batch * 2 + 7;
     for _ in 0..queued_event_count {
         let event = event();
         assert!(adapter.record(event.clone()));
@@ -1277,7 +1286,7 @@ fn writer_publishes_queued_batches_before_following_flush() {
         .expect("all queued batches should be published before flush returns");
     assert_eq!(
         published.phrase_bonus_q16("shu", "数"),
-        crate::overlay::preference_q16(expected_overlay.ranked_frequency("shu", "数"))
+        preference_q16(expected_overlay.ranked_frequency("shu", "数"))
     );
     assert_eq!(adapter.stats().persisted, queued_event_count as u64);
     drop(adapter);
@@ -1313,7 +1322,7 @@ fn published_snapshot_uses_loaded_sequence_and_management_ack_publishes_changes(
         .execute_batch(&format!(
             "UPDATE learning_state SET event_sequence = {} WHERE singleton = 1;\
              INSERT INTO user_entry(code, text, frequency, effective_frequency, last_sequence, source, reading_json) VALUES ('shu', '数', 1, 1.0, 0, 1, '[]');",
-            crate::overlay::learning_half_life_events() - 1
+            learning_half_life_events() - 1
         ))
         .expect("sequence fixture should be seeded");
     drop(connection);
@@ -1323,14 +1332,10 @@ fn published_snapshot_uses_loaded_sequence_and_management_ack_publishes_changes(
     let loaded = adapter
         .context_score_snapshot()
         .expect("loaded snapshot should be present at startup");
-    let first_decay = crate::overlay::decayed_effective_count(
-        1.0,
-        0,
-        crate::overlay::learning_half_life_events() - 1,
-    );
+    let first_decay = decayed_effective_count(1.0, 0, learning_half_life_events() - 1);
     assert_eq!(
         loaded.phrase_bonus_q16("shu", "数"),
-        crate::overlay::preference_q16(first_decay)
+        preference_q16(first_decay)
     );
     assert!(!loaded.is_permanent_phrase("shu", "数"));
 
@@ -1341,19 +1346,15 @@ fn published_snapshot_uses_loaded_sequence_and_management_ack_publishes_changes(
     let after_event = adapter
         .context_score_snapshot()
         .expect("event snapshot should be published");
-    let after_one_event = crate::overlay::decayed_effective_count(
-        1.0,
-        0,
-        crate::overlay::learning_half_life_events(),
-    ) + 1.0;
+    let after_one_event = decayed_effective_count(1.0, 0, learning_half_life_events()) + 1.0;
     assert_eq!(
         after_event.phrase_bonus_q16("shu", "数"),
-        crate::overlay::preference_q16(after_one_event)
+        preference_q16(after_one_event)
     );
     assert!(!Arc::ptr_eq(&loaded, &after_event));
     assert_eq!(
         loaded.phrase_bonus_q16("shu", "数"),
-        crate::overlay::preference_q16(first_decay),
+        preference_q16(first_decay),
         "retained startup snapshot stays unchanged"
     );
 
@@ -1431,7 +1432,7 @@ fn current_effective_counts_reselection_persists_across_restart() {
     assert!(snapshot.is_permanent_phrase("shu", "数"));
     assert!((snapshot.unigram["甲"] - 1.0).abs() < 1e-9);
     assert!((snapshot.outgoing["甲"].transitions["乙"] - 1.0).abs() < 1e-9);
-    let decay = 2.0_f64.powf(-1.0 / crate::overlay::learning_half_life_events() as f64);
+    let decay = 2.0_f64.powf(-1.0 / learning_half_life_events() as f64);
     let expected_after_reselection = decay + 1.0;
     let mut reselection = event_with_path(&[("a", "甲"), ("b", "乙")]);
     reselection.code = "shu".to_owned();

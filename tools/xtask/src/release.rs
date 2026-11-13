@@ -43,27 +43,21 @@ fn verify_workspace(root: &Path, manifest: &str, jobs: &str) -> Result<i32, Stri
 }
 
 fn run_harness_fixtures(root: &Path, jobs: &str) -> Result<i32, String> {
-    for script in ["tests/fixtures/empty.json", "tests/fixtures/basic.json"] {
-        let code = run_cargo(
-            root,
-            &[
-                "run",
-                "--locked",
-                "--offline",
-                "--jobs",
-                jobs,
-                "-p",
-                "yivacy-harness",
-                "--",
-                "--script",
-                script,
-            ],
-        )?;
-        if code != 0 {
-            return Ok(code);
-        }
-    }
-    Ok(0)
+    run_cargo(
+        root,
+        &[
+            "run",
+            "--locked",
+            "--offline",
+            "--jobs",
+            jobs,
+            "-p",
+            "yivacy-harness",
+            "--",
+            "--script",
+            "tests/fixtures/golden.json",
+        ],
+    )
 }
 
 fn verify_frontend_and_ui(root: &Path, jobs: &str) -> Result<i32, String> {

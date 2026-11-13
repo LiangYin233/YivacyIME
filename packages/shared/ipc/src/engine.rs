@@ -35,8 +35,8 @@ const MAX_PATH_BYTES: usize = 32 * 1024;
 
 /// Stable runtime error codes carried by [`EngineResponse::Error`].
 ///
-/// The values mirror `yivacy_types::ErrorCode::as_u32()` for the codes the
-/// backend forwards; `yivacy-engine` asserts that mapping in a unit test.
+/// The values match `yivacy_types::ErrorCode::as_u32()` for the codes forwarded
+/// from the engine backend.
 pub mod error_code {
     /// There is no active composition to commit.
     pub const NO_COMPOSITION: u32 = 2002;

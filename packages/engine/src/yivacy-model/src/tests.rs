@@ -723,7 +723,7 @@ macro_rules! yivacy_tests {
         use crate::beam_path::{HistorySnapshot, PartialPath, SharedLearningToken, SharedPathNode};
         use crate::learned::{BeamEdge};
         use crate::beam_scoring::{BeamModelSettings, BeamScoringContext, EntryScoreParts, PreparedEntryCache, PreparedEntryMetadata, BeamScoreCache};
-        use crate::beam_ranking::{BeamRankCache, cached_bucket_prefix_bounds, RelativeScoredBeamEntry, retain_scored_entry, rank_scored_entries, retain_relative_scored_entry, rank_relative_scored_entries, rank_edge_entries, beam_rank_cache_key, relative_rank_is_exact};
+        use crate::beam_ranking::{BeamRankCache, PreparedTextGroups, RelativeScoredBeamEntry, ScoredBeamEntry, beam_rank_cache_key, cached_bucket_prefix_bounds, rank_edge_entries, rank_relative_scored_entries_with_limit, rank_scored_entries_with_limit, relative_rank_is_exact};
         use yivacy_pinyin::SpellingRules;
         use yivacy_rules::{DecoderParameters, EngineParameters, RankingParameters};
         use std::collections::{HashMap, HashSet};
@@ -2605,61 +2605,6 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn scored_bucket_keeps_first_row_on_ties_and_replaces_it_for_a_better_score() {
-            let rows = [
-                DictionaryEntry::from_syllables("相同", ["shi"], 1),
-                DictionaryEntry::from_literal_code("相同", "sh", 1),
-                DictionaryEntry::from_syllables("更高分", ["shi"], 1),
-                DictionaryEntry::from_literal_code("更高分", "sh", 1),
-            ];
-            let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
-            let metadata = rows
-                .iter()
-                .map(|entry| PreparedEntryMetadata::new(test_view(entry), &settings, None))
-                .collect::<Vec<_>>();
-            let mut entries = Vec::new();
-            let mut text_indices = HashMap::new();
-            retain_scored_entry(
-                &mut entries,
-                &mut text_indices,
-                test_view(&rows[0]),
-                &metadata[0],
-                (10, 1, 2),
-            );
-            retain_scored_entry(
-                &mut entries,
-                &mut text_indices,
-                test_view(&rows[1]),
-                &metadata[1],
-                (10, 99, 99),
-            );
-            retain_scored_entry(
-                &mut entries,
-                &mut text_indices,
-                test_view(&rows[2]),
-                &metadata[2],
-                (10, 0, 0),
-            );
-            retain_scored_entry(
-                &mut entries,
-                &mut text_indices,
-                test_view(&rows[3]),
-                &metadata[3],
-                (11, 3, 4),
-            );
-
-            rank_scored_entries(&mut entries);
-
-            assert_eq!(entries.len(), 2);
-            assert_eq!(entries[0].entry.text(), "更高分");
-            assert_eq!(entries[0].entry.code(), "sh");
-            assert_eq!(entries[0].scores, (11, 3, 4));
-            assert_eq!(entries[1].entry.text(), "相同");
-            assert_eq!(entries[1].entry.code(), "shi");
-            assert_eq!(entries[1].scores, (10, 1, 2));
-        }
-
-        #[test]
         fn prune_paths_keeps_the_best_text_per_context_within_width_and_quota() {
             let paths = (0..6)
                 .map(|index| {
@@ -2977,7 +2922,7 @@ macro_rules! yivacy_tests {
                 .unwrap();
             assert!(Arc::ptr_eq(&first, &same));
             assert_eq!(scorer.0.load(Ordering::Relaxed), rows.len());
-            buckets.user_bucket_rows = crate::beam_ranking::MAX_CACHED_USER_BUCKET_ROWS;
+            buckets.user_bucket_rows = settings.parameters.cache.max_user_bucket_rows;
             assert!(buckets
                 .user_bucket_scores(
                     &scoring,
@@ -3053,95 +2998,60 @@ macro_rules! yivacy_tests {
             for path_score in [0, i32::MIN + 2, i32::MAX - 1] {
                 let mut path = crate::beam_path::PartialPath::root(&[]);
                 path.score_q16 = path_score;
-                let mut expected = Vec::new();
+                let mut expected: Vec<ScoredBeamEntry<'_>> = Vec::new();
                 indices.clear();
                 for row in &parts {
-                    retain_scored_entry(
-                        &mut expected,
-                        &mut indices,
-                        row.entry,
-                        row.metadata,
-                        row.parts.scores(&path),
-                    );
+                    let scores = row.parts.scores(&path);
+                    if let Some(&existing) = indices.get(row.entry.text()) {
+                        if scores.0 > expected[existing].scores.0 {
+                            expected[existing] = ScoredBeamEntry {
+                                entry: row.entry,
+                                metadata: row.metadata,
+                                scores,
+                            };
+                        }
+                    } else {
+                        indices.insert(row.entry.text(), expected.len());
+                        expected.push(ScoredBeamEntry {
+                            entry: row.entry,
+                            metadata: row.metadata,
+                            scores,
+                        });
+                    }
                 }
-                rank_scored_entries(&mut expected);
+                rank_scored_entries_with_limit(&mut expected, parts.len());
                 let mut actual = Vec::new();
                 groups.select_scored(&parts, &path, &mut actual);
-                rank_scored_entries(&mut actual);
-                let as_rows = |rows: &[crate::beam_ranking::ScoredBeamEntry<'_>]| {
+                rank_scored_entries_with_limit(&mut actual, parts.len());
+                let as_rows = |rows: &[ScoredBeamEntry<'_>]| {
                     rows.iter()
                         .map(|row| (row.entry.text().to_owned(), row.scores))
                         .collect::<Vec<_>>()
                 };
                 assert_eq!(as_rows(&actual), as_rows(&expected));
             }
-            let mut expected = Vec::new();
+            let mut expected: Vec<RelativeScoredBeamEntry<'_>> = Vec::new();
             indices.clear();
             for row in &parts {
-                retain_relative_scored_entry(
-                    &mut expected,
-                    &mut indices,
-                    row.entry,
-                    row.metadata,
-                    row.parts,
-                );
+                if let Some(&existing) = indices.get(row.entry.text()) {
+                    if row.parts.relative_delta() > expected[existing].parts.relative_delta() {
+                        expected[existing] = *row;
+                    }
+                } else {
+                    indices.insert(row.entry.text(), expected.len());
+                    expected.push(*row);
+                }
             }
-            rank_relative_scored_entries(&mut expected);
+            rank_relative_scored_entries_with_limit(&mut expected, parts.len());
             let mut actual = Vec::new();
             groups.select_relative(&parts, &mut actual);
-            rank_relative_scored_entries(&mut actual);
-            let as_rows = |rows: &[crate::beam_ranking::RelativeScoredBeamEntry<'_>]| {
+            rank_relative_scored_entries_with_limit(&mut actual, parts.len());
+            let as_rows = |rows: &[RelativeScoredBeamEntry<'_>]| {
                 rows.iter()
                     .map(|row| (row.entry.text().to_owned(), row.parts.relative_delta()))
                     .collect::<Vec<_>>()
             };
             assert_eq!(as_rows(&actual), as_rows(&expected));
-        }
-
-        #[test]
-        fn bucket_ranking_deduplicates_text_keeps_the_best_score_and_saturates() {
-            let rows = [
-                ("重复", 10),
-                ("重复", 30),
-                ("重复", 20),
-                ("最高", i32::MAX),
-                ("最低", i32::MIN),
-                ("普通", -1),
-            ];
-            let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
-            let entries = rows
-                .iter()
-                .map(|(text, _)| DictionaryEntry::from_literal_code(*text, "a", 1))
-                .collect::<Vec<_>>();
-            let metadata = entries
-                .iter()
-                .map(|entry| PreparedEntryMetadata::new(test_view(entry), &settings, None))
-                .collect::<Vec<_>>();
-            let mut scored = Vec::new();
-            let mut text_indices = HashMap::new();
-            for ((_, score), (entry, metadata)) in rows.iter().zip(entries.iter().zip(&metadata)) {
-                retain_scored_entry(
-                    &mut scored,
-                    &mut text_indices,
-                    test_view(entry),
-                    metadata,
-                    (*score, 0, 0),
-                );
-            }
-            rank_scored_entries(&mut scored);
-            assert_eq!(
-                scored
-                    .iter()
-                    .map(|entry| (entry.entry.text(), entry.scores.0))
-                    .collect::<Vec<_>>(),
-                vec![
-                    ("最高", i32::MAX),
-                    ("重复", 30),
-                    ("普通", -1),
-                    ("最低", i32::MIN),
-                ]
-            );
-            assert!(scored.len() <= DecoderParameters::DEFAULT.max_edge_entries);
         }
 
         #[test]
@@ -3214,29 +3124,27 @@ macro_rules! yivacy_tests {
                 maximum_prefix
             ));
 
+            let all_parts = rows
+                .iter()
+                .zip(&metadata)
+                .zip(parts)
+                .map(|((entry, metadata), parts)| RelativeScoredBeamEntry {
+                    entry: test_view(entry),
+                    metadata,
+                    parts,
+                })
+                .collect::<Vec<_>>();
+            let mut text_indices = HashMap::new();
+            let groups = PreparedTextGroups::new(&all_parts, &mut text_indices);
             let mut exact = Vec::new();
-            let mut exact_text_indices = HashMap::new();
-            let mut relative = Vec::<RelativeScoredBeamEntry<'_>>::new();
-            let mut relative_text_indices = HashMap::new();
-            for index in 0..rows.len() {
-                let scores = parts[index].scores(&path);
-                retain_scored_entry(
-                    &mut exact,
-                    &mut exact_text_indices,
-                    test_view(&rows[index]),
-                    &metadata[index],
-                    scores,
-                );
-                retain_relative_scored_entry(
-                    &mut relative,
-                    &mut relative_text_indices,
-                    test_view(&rows[index]),
-                    &metadata[index],
-                    parts[index],
-                );
-            }
-            rank_scored_entries(&mut exact);
-            rank_relative_scored_entries(&mut relative);
+            groups.select_scored(&all_parts, &path, &mut exact);
+            rank_scored_entries_with_limit(&mut exact, DecoderParameters::DEFAULT.max_edge_entries);
+            let mut relative = Vec::new();
+            groups.select_relative(&all_parts, &mut relative);
+            rank_relative_scored_entries_with_limit(
+                &mut relative,
+                DecoderParameters::DEFAULT.max_edge_entries,
+            );
             assert_eq!(
                 relative
                     .iter()
@@ -4028,6 +3936,17 @@ macro_rules! yivacy_tests {
             (file, model)
         }
 
+        fn score_octagram(model: &OctagramModel, context: &str, word: &str, is_rear: bool) -> f64 {
+            let context = model.prepare_context_parts("", context);
+            let word = model.prepare_word(word);
+            model.score_prepared_word(
+                &context,
+                &word,
+                is_rear,
+                &yivacy_rules::OctagramParameters::DEFAULT,
+            )
+        }
+
         #[test]
         fn corrected_paths_receive_octagram_scores() {
             let dictionary = MemoryDictionary::new([
@@ -4065,6 +3984,7 @@ macro_rules! yivacy_tests {
                 ("戊己庚", "$", 200_000),
             ]);
             let mut cache = OctagramScoreCache::default();
+            let octagram = yivacy_rules::OctagramParameters::DEFAULT;
             for (previous, last, word, is_rear) in [
                 ("甲乙", "丙丁", "戊己庚", true),
                 ("前乙", "丙丁", "戊己庚辛", true),
@@ -4074,8 +3994,14 @@ macro_rules! yivacy_tests {
                 let prepared = model.prepare_context_parts(previous, last);
                 let prepared_word = model.prepare_word(word);
                 assert_eq!(
-                    cache.score(&model, &prepared, &prepared_word, is_rear),
-                    model.score(&context, word, is_rear),
+                    cache.score_prepared_cached(
+                        &model,
+                        &prepared,
+                        &prepared_word,
+                        is_rear,
+                        &octagram,
+                    ),
+                    score_octagram(&model, &context, word, is_rear),
                 );
             }
         }
@@ -4101,8 +4027,8 @@ macro_rules! yivacy_tests {
             let (_rear_file, rear_model) = fixture_model(&[("甲乙丙", "$", 300_000)]);
             let mut rear_cache = OctagramScoreCache::default();
             let rear_word = rear_model.prepare_word("甲乙丙");
-            assert_eq!(rear_model.score("x", "甲乙丙", true), 12.0);
-            assert_eq!(rear_model.score("x", "甲乙丙丁", true), -12.0);
+            assert_eq!(score_octagram(&rear_model, "x", "甲乙丙", true), 12.0);
+            assert_eq!(score_octagram(&rear_model, "x", "甲乙丙丁", true), -12.0);
             assert_eq!(
                 rear_cache.score_parts(&rear_model, "x", "甲乙丙", &rear_word, true, &octagram),
                 12.0,
@@ -4115,10 +4041,15 @@ macro_rules! yivacy_tests {
             let (_other_file, other_model) = fixture_model(&[("甲乙丙", "$", 100_000)]);
             let octagram = yivacy_rules::OctagramParameters::DEFAULT;
             let prepared_word = rear_model.prepare_word("甲乙丙");
-            let rear_context = rear_model.prepare_context("x");
+            let rear_context = rear_model.prepare_context_parts("", "x");
             assert!(prepared_word.rear_value.get().is_none());
             assert_eq!(
-                rear_model.score_prepared_word(&rear_model.prepare_context(""), &prepared_word, true, &octagram),
+                rear_model.score_prepared_word(
+                    &rear_model.prepare_context_parts("", ""),
+                    &prepared_word,
+                    true,
+                    &octagram,
+                ),
                 -12.0
             );
             assert_eq!(
@@ -4136,7 +4067,7 @@ macro_rules! yivacy_tests {
             );
             assert_eq!(
                 rear_model.score_prepared_word(
-                    &rear_model.prepare_context(""),
+                    &rear_model.prepare_context_parts("", ""),
                     &prepared_word,
                     true,
                     &octagram,
@@ -4146,7 +4077,7 @@ macro_rules! yivacy_tests {
 
             assert_eq!(
                 other_model.score_prepared_word(
-                    &other_model.prepare_context("x"),
+                    &other_model.prepare_context_parts("", "x"),
                     &prepared_word,
                     true,
                     &octagram,
@@ -4156,7 +4087,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn prepared_context_scores_match_legacy_score_for_unicode_and_boundaries() {
+        fn split_context_parts_match_concatenated_context_for_unicode_and_boundaries() {
             let (_file, model) = fixture_model(&[
                 ("甲乙丙", "丁戊", 300_000),
                 ("乙", "丁", 250_000),
@@ -4177,22 +4108,17 @@ macro_rules! yivacy_tests {
                 ("", "未匹配", "不存在", true),
             ] {
                 let context = format!("{previous}{last}");
-                let prepared = model.prepare_context(&context);
+                let prepared_concatenated = model.prepare_context_parts("", &context);
                 let prepared_parts = model.prepare_context_parts(previous, last);
                 let prepared_word = model.prepare_word(word);
-                let expected = model.score(&context, word, is_rear);
-                assert_eq!(model.score_prepared(&prepared, word, is_rear), expected);
-                assert_eq!(
-                    model.score_prepared_word(&prepared, &prepared_word, is_rear, &octagram),
-                    expected
-                );
                 assert_eq!(
                     model.score_prepared_word(&prepared_parts, &prepared_word, is_rear, &octagram),
-                    expected
-                );
-                assert_eq!(
-                    model.score_prepared(&prepared_parts, word, is_rear),
-                    expected
+                    model.score_prepared_word(
+                        &prepared_concatenated,
+                        &prepared_word,
+                        is_rear,
+                        &octagram,
+                    ),
                 );
             }
         }
@@ -4369,16 +4295,16 @@ macro_rules! yivacy_tests {
         #[test]
         fn darts_query_scores_strong_weak_missing_and_whole_query_collocations() {
             let (_file, strong) = fixture_model(&[("甲", "乙丙", 300_000)]);
-            assert_eq!(strong.score("甲", "乙丙", false), 18.0);
+            assert_eq!(score_octagram(&strong, "甲", "乙丙", false), 18.0);
 
             let (_file, weak) = fixture_model(&[("乙", "丙", 300_000)]);
-            assert_eq!(weak.score("甲乙", "丙", false), 6.0);
+            assert_eq!(score_octagram(&weak, "甲乙", "丙", false), 6.0);
 
             let (_file, whole) = fixture_model(&[("甲", "乙", 200_000)]);
-            assert_eq!(whole.score("甲", "乙", false), 8.0);
+            assert_eq!(score_octagram(&whole, "甲", "乙", false), 8.0);
 
             let (_file, missing) = fixture_model(&[("甲", "乙", 1_000)]);
-            assert_eq!(missing.score("别", "乙", false), -12.0);
+            assert_eq!(score_octagram(&missing, "别", "乙", false), -12.0);
         }
 
         #[test]
@@ -4386,18 +4312,18 @@ macro_rules! yivacy_tests {
             let (_file, model) = fixture_model(&[("乙丙", "丁", 300_000), ("丙", "丁", 300_000)]);
             // The full two-character context suffix has a normal -12 penalty;
             // the shorter suffix is weak and cannot replace the higher score.
-            assert_eq!(model.score("甲乙丙", "丁戊己", false), 18.0);
+            assert_eq!(score_octagram(&model, "甲乙丙", "丁戊己", false), 18.0);
 
             let (_file, prefix) = fixture_model(&[("甲", "乙丙", 70_000)]);
-            assert_eq!(prefix.score("甲", "乙丙丁", false), -5.0);
+            assert_eq!(score_octagram(&prefix, "甲", "乙丙丁", false), -5.0);
         }
 
         #[test]
         fn rear_marker_adds_its_penalty_and_empty_context_keeps_default_score() {
             let (_file, model) = fixture_model(&[("乙", "$", 300_000)]);
-            assert_eq!(model.score("甲", "乙", true), 12.0);
-            assert_eq!(model.score("", "乙", true), -12.0);
-            assert_eq!(model.score("甲", "乙丙丁戊", true), -12.0);
+            assert_eq!(score_octagram(&model, "甲", "乙", true), 12.0);
+            assert_eq!(score_octagram(&model, "", "乙", true), -12.0);
+            assert_eq!(score_octagram(&model, "甲", "乙丙丁戊", true), -12.0);
         }
 
         #[test]
@@ -4436,9 +4362,9 @@ macro_rules! yivacy_tests {
             .map(|decoded| decoded.candidate)
             .collect::<Vec<_>>();
             let expected_octagram_delta = [
-                model.score("甲", "乙", false),
-                model.score("甲乙", "丙", false),
-                model.score("乙丙", "丁", false),
+                score_octagram(&model, "甲", "乙", false),
+                score_octagram(&model, "甲乙", "丙", false),
+                score_octagram(&model, "乙丙", "丁", false),
             ]
             .into_iter()
             .map(|score| {
@@ -4603,7 +4529,7 @@ macro_rules! yivacy_tests {
             let damaged_array = TempGram::new(&damaged_array);
             let model =
                 OctagramModel::open(damaged_array.path()).expect("root transition is valid");
-            assert_eq!(model.score("甲", "乙", false), -12.0);
+            assert_eq!(score_octagram(&model, "甲", "乙", false), -12.0);
         }
     };
 }

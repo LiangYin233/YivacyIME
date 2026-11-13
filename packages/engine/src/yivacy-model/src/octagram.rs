@@ -56,10 +56,6 @@ impl CompactUnicodeKey {
         )
     }
 
-    fn suffix(text: &str) -> Self {
-        Self::from_reversed_suffix(text.chars().rev())
-    }
-
     fn suffix_parts(previous_word: &str, last_word: &str) -> Self {
         Self::from_reversed_suffix(last_word.chars().rev().chain(previous_word.chars().rev()))
     }
@@ -247,23 +243,6 @@ impl OctagramScoreCache {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn score(
-        &mut self,
-        model: &OctagramModel,
-        context: &PreparedOctagramContext,
-        word: &PreparedOctagramWord,
-        is_rear: bool,
-    ) -> f64 {
-        self.score_prepared_cached(
-            model,
-            context,
-            word,
-            is_rear,
-            &yivacy_rules::OctagramParameters::DEFAULT,
-        )
-    }
-
     /// Prepares one context suffix through the bounded cache and returns a copy
     /// that callers can reuse across all candidate words for the same path.
     pub(crate) fn prepare_parts_cached(
@@ -359,27 +338,6 @@ impl OctagramModel {
         })
     }
 
-    /// Returns the Octagram collocation score for a context and candidate word.
-    ///
-    /// Scores use upstream Octagram units: stored values are divided by 10000,
-    /// then the collocation, weak-collocation, non-collocation, or rear penalty
-    /// is added. The highest applicable score is returned.
-    pub fn score(&self, context: &str, word: &str, is_rear: bool) -> f64 {
-        let prepared_context = self.prepare_context_suffix(CompactUnicodeKey::suffix(context));
-        let prepared_word = self.prepare_word(word);
-        self.score_prepared_word(
-            &prepared_context,
-            &prepared_word,
-            is_rear,
-            &yivacy_rules::OctagramParameters::DEFAULT,
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn prepare_context(&self, context: &str) -> PreparedOctagramContext {
-        self.prepare_context_suffix(CompactUnicodeKey::suffix(context))
-    }
-
     pub(crate) fn prepare_context_parts(
         &self,
         previous_word: &str,
@@ -414,22 +372,6 @@ impl OctagramModel {
             suffixes,
             suffix_count: context_length as u8,
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn score_prepared(
-        &self,
-        context: &PreparedOctagramContext,
-        word: &str,
-        is_rear: bool,
-    ) -> f64 {
-        let prepared_word = self.prepare_word(word);
-        self.score_prepared_word(
-            context,
-            &prepared_word,
-            is_rear,
-            &yivacy_rules::OctagramParameters::DEFAULT,
-        )
     }
 
     pub(crate) fn prepare_word(&self, word: &str) -> PreparedOctagramWord {

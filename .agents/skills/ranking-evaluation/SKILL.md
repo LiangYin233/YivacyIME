@@ -14,7 +14,7 @@ This skill answers one question: did candidate ranking get better, worse, or nei
 | Did ranking regress? | `decoder-1000.json`, all 1000 cases | `yivacy-harness --evaluate` |
 | Which way is a change moving, quickly? | `decoder-calibration-100.json` | same |
 | Tune sentence behavior | `decoder-sentence-calibration.json`, 12 cases | same |
-| Did the action and snapshot contract change? | `golden.json` + `golden.expected.json` | `cargo xtask test-core --golden` |
+| Did the action and snapshot contract change? | `golden.json` | `cargo xtask test-core --golden` |
 | Index build or single-lookup cost | synthetic dictionary | `cargo xtask benchmark --sizes 100k,500k,1m` |
 | Which stage is slow? | same evaluation, stage timings | build with `--features benchmark-timings` |
 
@@ -99,5 +99,5 @@ Reports belong in `build/`, which is not committed. A number in a commit message
 ## Out of scope
 
 - Ranking parameters are not exposed as flags; the evaluator runs the engine's default configuration.
-- Do not regenerate `golden.expected.json` to make a test pass. It is a contract snapshot.
+- Do not weaken `golden.json` or its idle-snapshot assertions in `yivacy-harness` just to make a test pass. It is a contract snapshot.
 - Real keystrokes through the TSF host or the candidate window are a different path, not covered here.

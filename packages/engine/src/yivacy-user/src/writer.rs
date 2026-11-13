@@ -19,9 +19,6 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use yivacy_types::{ErrorCode, LearningEvent, YivacyError};
 
-#[cfg(test)]
-pub(super) const MAX_EVENT_PUBLICATION_BATCH: usize = 128;
-
 pub(super) enum WriterMessage {
     Event(LearningEvent),
     Flush(SyncSender<Result<(), YivacyError>>),

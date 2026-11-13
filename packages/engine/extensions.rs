@@ -6,8 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_pinyin::flatten_code;
-use yivacy_rules::OpenCcProfile;
-pub use yivacy_rules::TeardownPolicy;
+pub use yivacy_rules::{OpenCcProfile, TeardownPolicy};
 use yivacy_types::{is_valid_entry_text, ErrorCode, YivacyError};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -41,11 +40,8 @@ impl EmojiTable {
     }
 
     pub fn builtin() -> Self {
-        Self::from_json(
-            include_str!("../../../../../assets/extensions/emoji.json"),
-            None,
-        )
-        .expect("the built-in Emoji resource is valid")
+        Self::from_json(include_str!("../../assets/extensions/emoji.json"), None)
+            .expect("the built-in Emoji resource is valid")
     }
 
     pub fn lookup(&self, code: &str) -> &[EmojiValue] {

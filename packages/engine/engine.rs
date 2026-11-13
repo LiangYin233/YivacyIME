@@ -1,15 +1,11 @@
 //! Immutable engine resources, configuration, and session creation.
 
-use super::candidates::CandidateLearning;
 use super::extensions::ExtensionResources;
-use super::input::InputBuffer;
 use super::session::Session;
 use std::sync::Arc;
-use std::thread;
 use yivacy_dict::{built_in_entries, MemoryDictionary};
-pub use yivacy_rules::EngineParameters;
-use yivacy_rules::ExtensionConfig;
-use yivacy_types::{ErrorCode, LearningSink, Snapshot, SnapshotStatus, YivacyError};
+pub use yivacy_rules::{EngineParameters, ExtensionConfig};
+use yivacy_types::{ErrorCode, KeyMapping as ConfigKeyMapping, LearningSink, YivacyError};
 
 pub use yivacy_model::CandidateStageTimings;
 
@@ -119,33 +115,14 @@ impl Engine {
         self
     }
 
-    /// Opens the single active session, pinned to the caller thread.
+    /// Opens one session pinned to the caller thread without host key mappings.
     pub fn new_session(&self) -> Session {
-        static NEXT_INSTANCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        Session {
-            instance: NEXT_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            revision: 0,
-            refresh_cancellation: None,
-            engine: self.clone(),
-            owner_thread: thread::current().id(),
-            input: InputBuffer::with_limit(self.dictionary.parameters().pinyin.max_code_length),
-            selected_text: String::new(),
-            selected_code: String::new(),
-            selection_history: Vec::new(),
-            candidate_learning: CandidateLearning::new(1),
-            analysis_cache: None,
-            candidates_current: true,
-            #[cfg(feature = "benchmark-timings")]
-            last_candidate_timings: CandidateStageTimings::default(),
-            snapshot: Snapshot {
-                preedit: String::new(),
-                cursor_utf16: 0,
-                segments: Vec::new(),
-                candidates: Vec::new(),
-                status: SnapshotStatus::Idle,
-                committed: None,
-            },
-        }
+        self.new_session_with_key_mappings(Vec::new())
+    }
+
+    /// Opens one session pinned to the caller thread with host key mappings attached.
+    pub fn new_session_with_key_mappings(&self, key_mappings: Vec<ConfigKeyMapping>) -> Session {
+        Session::new(self.clone(), key_mappings)
     }
 
     /// Returns the number of distinct built-in candidate rows.

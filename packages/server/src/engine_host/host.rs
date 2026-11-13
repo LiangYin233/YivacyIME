@@ -1,6 +1,6 @@
 //! IPC owner of engine sessions.
 //!
-//! One host instance owns one active [`EngineSession`] at a time. Key routing
+//! One host instance owns one active [`Session`] at a time. Key routing
 //! decisions and physical-key state live in that engine session; this host
 //! adapts requests and responses to the IPC contract. The latest
 //! successful attach selects the connection that may use it; a disconnect or
@@ -12,9 +12,9 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use yivacy_engine::{
-    Action, CandidateQuery, CandidateQueryResult, ConfigKeyMapping, Engine, EngineSession,
-    KeyCandidateViewport, KeyDisposition as EngineKeyDisposition, KeyEffect as EngineKeyEffect,
-    KeyInputEvent, KeyRoutingContext, Snapshot,
+    Action, CandidateQuery, CandidateQueryResult, ConfigKeyMapping, Engine, KeyCandidateViewport,
+    KeyDisposition as EngineKeyDisposition, KeyEffect as EngineKeyEffect, KeyInputEvent,
+    KeyRouteOutcome, KeyRoutingContext, KeyRoutingDecision, Session, Snapshot, YivacyError,
 };
 use yivacy_ipc::engine::{
     error_code, AttachRequest, ClientStatus, EditRequest, EngineAction, EngineRequest,
@@ -30,7 +30,12 @@ pub type ConnectionId = u64;
 
 struct ActiveSession {
     owner: ConnectionId,
-    session: EngineSession,
+    session: Session,
+}
+
+pub(crate) enum HostKeyRoute {
+    Response(EngineResponse),
+    NeedsCandidates,
 }
 
 struct Client {
@@ -129,16 +134,22 @@ impl EngineHost {
         }
     }
 
-    pub(super) fn key_requires_candidates(
-        &self,
+    pub(super) fn try_route_key(
+        &mut self,
         connection: ConnectionId,
         route: &KeyRouteRequest,
-    ) -> bool {
-        let Some(session) = self.session_owned(connection) else {
-            return false;
+    ) -> HostKeyRoute {
+        let Some(session) = self.active_session(connection) else {
+            return HostKeyRoute::Response(error_response(error_code::NO_ACTIVE_SESSION));
         };
         let (event, context) = key_routing_input(route);
-        session.key_requires_candidates(event, &context)
+        match session.try_route_key_event(event, &context) {
+            Ok(KeyRouteOutcome::NeedsCandidates) => HostKeyRoute::NeedsCandidates,
+            Ok(KeyRouteOutcome::Decision(decision)) => {
+                HostKeyRoute::Response(key_decision_response(session, Ok(decision)))
+            }
+            Err(failure) => HostKeyRoute::Response(key_decision_response(session, Err(failure))),
+        }
     }
 
     /// Releases the active session when its owning pipe connection closes.
@@ -192,8 +203,9 @@ impl EngineHost {
     }
 
     fn attach(&mut self, connection: ConnectionId, _attach: AttachRequest) -> EngineResponse {
-        let session = self.engine.new_session();
-        let session = EngineSession::new(session, self.key_mappings.clone());
+        let session = self
+            .engine
+            .new_session_with_key_mappings(self.key_mappings.clone());
         let response = update(&session, session.snapshot());
         self.session = Some(ActiveSession {
             owner: connection,
@@ -217,7 +229,7 @@ impl EngineHost {
     }
 
     /// The session, when `connection` owns it.
-    fn session_owned(&self, connection: ConnectionId) -> Option<&EngineSession> {
+    fn session_owned(&self, connection: ConnectionId) -> Option<&Session> {
         self.session
             .as_ref()
             .filter(|active| active.owner == connection)
@@ -231,7 +243,7 @@ impl EngineHost {
         }
     }
 
-    fn active_session(&mut self, connection: ConnectionId) -> Option<&mut EngineSession> {
+    fn active_session(&mut self, connection: ConnectionId) -> Option<&mut Session> {
         self.session
             .as_mut()
             .filter(|active| active.owner == connection)
@@ -291,7 +303,7 @@ impl EngineHost {
             return error_response(error_code::NO_ACTIVE_SESSION);
         };
         let applied = match result {
-            Ok(Some(result)) => session.complete_candidate_query(result),
+            Ok(Some(result)) => session.apply_candidate_query(result),
             Ok(None) => Ok(None),
             Err(failure) => Err(failure),
         };
@@ -326,18 +338,10 @@ impl EngineHost {
         let Some(session) = self.active_session(connection) else {
             return error_response(error_code::NO_ACTIVE_SESSION);
         };
-        let was_extension_mode = session.is_extension_mode();
         let action = view::edit_action(edit.action);
-        match session.edit(action) {
-            Ok(result) => {
-                let replace = result.snapshot.preedit.is_empty()
-                    || was_extension_mode != session.is_extension_mode();
-                if replace {
-                    update(session, &result.snapshot)
-                } else {
-                    retain_candidates(session, &result.snapshot)
-                }
-            }
+        match session.edit_with_change(action) {
+            Ok(outcome) if outcome.candidates_changed => update(session, &outcome.snapshot),
+            Ok(outcome) => retain_candidates(session, &outcome.snapshot),
             Err(failure) => error_response(failure.code().as_u32()),
         }
     }
@@ -347,31 +351,8 @@ impl EngineHost {
             return error_response(error_code::NO_ACTIVE_SESSION);
         };
         let (event, context) = key_routing_input(&route);
-        match session.route_key_event(event, &context) {
-            Ok(decision) => {
-                let disposition = match decision.disposition {
-                    EngineKeyDisposition::Consume => KeyDisposition::Consume,
-                    EngineKeyDisposition::PassThrough => KeyDisposition::PassThrough,
-                };
-                let effect = decision.effect.map(|effect| match effect {
-                    EngineKeyEffect::ToggleInputMode => KeyEffect::ToggleInputMode,
-                    EngineKeyEffect::Navigate { nav } => KeyEffect::Navigate { nav },
-                });
-                EngineResponse::KeyDecision(KeyDecisionResponse {
-                    disposition,
-                    effect,
-                    view: decision.snapshot.as_ref().map(|snapshot| {
-                        projected_view(
-                            session,
-                            snapshot,
-                            decision.candidates_current,
-                            decision.candidates_changed,
-                        )
-                    }),
-                })
-            }
-            Err(failure) => error_response(failure.code().as_u32()),
-        }
+        let decision = session.route_key_event(event, &context);
+        key_decision_response(session, decision)
     }
 
     fn refresh_candidates(
@@ -427,9 +408,41 @@ fn key_routing_input(route: &KeyRouteRequest) -> (KeyInputEvent, KeyRoutingConte
     )
 }
 
+/// Maps a session key decision or error into an IPC key-decision response.
+fn key_decision_response(
+    session: &Session,
+    result: Result<KeyRoutingDecision, YivacyError>,
+) -> EngineResponse {
+    match result {
+        Ok(decision) => {
+            let disposition = match decision.disposition {
+                EngineKeyDisposition::Consume => KeyDisposition::Consume,
+                EngineKeyDisposition::PassThrough => KeyDisposition::PassThrough,
+            };
+            let effect = decision.effect.map(|effect| match effect {
+                EngineKeyEffect::ToggleInputMode => KeyEffect::ToggleInputMode,
+                EngineKeyEffect::Navigate { nav } => KeyEffect::Navigate { nav },
+            });
+            EngineResponse::KeyDecision(KeyDecisionResponse {
+                disposition,
+                effect,
+                view: decision.snapshot.as_ref().map(|snapshot| {
+                    projected_view(
+                        session,
+                        snapshot,
+                        decision.candidates_current,
+                        decision.candidates_changed,
+                    )
+                }),
+            })
+        }
+        Err(failure) => error_response(failure.code().as_u32()),
+    }
+}
+
 /// Projects one snapshot onto the wire contract, replacing or retaining candidates.
 fn projected_view(
-    session: &EngineSession,
+    session: &Session,
     snapshot: &Snapshot,
     candidates_selectable: bool,
     replace: bool,
@@ -442,14 +455,14 @@ fn projected_view(
 }
 
 /// Publishes `snapshot` and its current candidate rows.
-fn update(session: &EngineSession, snapshot: &Snapshot) -> EngineResponse {
+fn update(session: &Session, snapshot: &Snapshot) -> EngineResponse {
     EngineResponse::Update(UpdateResponse {
         view: projected_view(session, snapshot, session.candidates_current(), true),
     })
 }
 
 /// Publishes `snapshot`, keeping the candidate rows.
-fn retain_candidates(session: &EngineSession, snapshot: &Snapshot) -> EngineResponse {
+fn retain_candidates(session: &Session, snapshot: &Snapshot) -> EngineResponse {
     EngineResponse::Update(UpdateResponse {
         view: projected_view(session, snapshot, session.candidates_current(), false),
     })

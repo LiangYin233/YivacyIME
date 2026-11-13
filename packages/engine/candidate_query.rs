@@ -61,20 +61,25 @@ impl Session {
         let Some(computation) = self.accept_candidate_query(result) else {
             return Ok(None);
         };
-        Ok(Some(self.apply_candidates(computation, None)))
+        Ok(Some(self.finish_candidate_computation(computation)?))
     }
 
-    pub fn apply_candidate_query_with_suffix(
+    pub(super) fn finish_candidate_computation(
         &mut self,
-        result: CandidateQueryResult,
-        suffix: &str,
-    ) -> Result<Option<HandleResult>, YivacyError> {
-        self.ensure_owner_thread()?;
-        let Some(computation) = self.accept_candidate_query(result) else {
-            return Ok(None);
+        computation: CandidateComputation,
+    ) -> Result<HandleResult, YivacyError> {
+        let Some(text) = self.pending_text.take() else {
+            return Ok(self.apply_candidates(computation, None));
         };
-        self.commit_computed_candidates(computation, suffix)
-            .map(Some)
+        match self.commit_computed_candidates(computation, &text) {
+            Ok(applied) => Ok(applied),
+            Err(error) => {
+                if error.code() != yivacy_types::ErrorCode::ResourceLimit {
+                    self.pending_text = Some(text);
+                }
+                Err(error)
+            }
+        }
     }
 
     fn accept_candidate_query(

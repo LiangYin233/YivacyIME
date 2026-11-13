@@ -231,6 +231,7 @@ fn logger_uses_the_configured_level() {
 
 #[cfg(windows)]
 mod connection_read_tests {
+    use super::super::engine_host::HostKeyRoute;
     use super::super::{
         disconnect_closed_query_owners, run_backend, serve_connection, Backend, BackendOptions,
         HostMessage, HostReply, Logger, PendingKeyRoute, PendingTextReply,
@@ -536,7 +537,10 @@ mod connection_read_tests {
         );
         edit_code(&mut backend, "shu");
         let route = route(0x20, Some(' '), None);
-        assert!(backend.key_requires_candidates(1, &route));
+        assert!(matches!(
+            backend.try_route_key(1, &route),
+            HostKeyRoute::NeedsCandidates
+        ));
         let result = query_result(&mut backend);
 
         let (pipe, client_pipe) = pipe_pair();
@@ -711,7 +715,12 @@ mod connection_read_tests {
                 assert!(matches!(response, EngineResponse::KeyDecision(_)));
                 route.phase = KeyEventPhase::Up;
             }
-            assert_eq!(backend.key_requires_candidates(1, &route), !suffix);
+            if !suffix {
+                assert!(matches!(
+                    backend.try_route_key(1, &route),
+                    HostKeyRoute::NeedsCandidates
+                ));
+            }
 
             let (pipe, _client_pipe) = pipe_pair();
             let (host_tx, host_rx) = mpsc::channel();

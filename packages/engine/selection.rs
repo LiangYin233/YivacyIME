@@ -325,7 +325,7 @@ impl Session {
     }
 
     /// Adds mapped text only when this selection commits the complete input.
-    pub fn select_candidate_deferred_with_suffix(
+    pub(super) fn select_candidate_deferred_with_suffix(
         &mut self,
         candidate_id: u32,
         suffix: &str,

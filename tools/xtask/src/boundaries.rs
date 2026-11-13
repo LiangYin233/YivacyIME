@@ -34,7 +34,6 @@ const HOST_COMPONENTS: &[&str] = &[
 /// engine crate — the facade or any crate it composes — would force a host
 /// restart for every backend change.
 const BRIDGE_FORBIDDEN: &[&str] = &[
-    "yivacy-runtime",
     "yivacy-types",
     "yivacy-dict",
     "yivacy-model",
@@ -60,9 +59,13 @@ const SERVER_ALLOWED: &[&str] = &[
 
 /// Portable crates the engine facade exposes to its hosts.
 const CORE_ALLOWED: &[&str] = &[
+    "opencc-fmmseg",
+    "serde",
+    "serde_json",
     "yivacy-dict",
     "yivacy-model",
-    "yivacy-runtime",
+    "yivacy-pinyin",
+    "yivacy-rules",
     "yivacy-types",
     "yivacy-user",
 ];

@@ -27,7 +27,7 @@ use yivacy_ipc::engine::{
 };
 
 use super::backend::{Backend, BackendError, BackendOptions, LearningDrain};
-use super::host::EngineHost;
+use super::host::{EngineHost, HostKeyRoute};
 use super::view::session_view;
 
 // ---------------------------------------------------------------------------
@@ -1719,8 +1719,10 @@ fn idle_backspace_passes_both_edges_before_and_after_text_commit() {
                     unreachable!();
                 };
                 route.context.input_mode = mode;
-                assert!(!host.key_requires_candidates(1, &route));
-                let decision = key_decision(host.handle(1, EngineRequest::RouteKeyEvent(route)));
+                let HostKeyRoute::Response(response) = host.try_route_key(1, &route) else {
+                    panic!("unmapped backspace should route without waiting for candidates");
+                };
+                let decision = key_decision(response);
                 assert_eq!(decision.disposition, KeyDisposition::PassThrough);
                 assert!(decision.view.is_none());
                 assert!(decision.effect.is_none());
@@ -2658,8 +2660,16 @@ fn candidate_dependent_keys_wait_until_the_view_matches_the_current_edit() {
         unreachable!();
     };
 
-    assert!(host.key_requires_candidates(1, &route));
+    assert!(matches!(
+        host.try_route_key(1, &route),
+        HostKeyRoute::NeedsCandidates
+    ));
     let refreshed = update(host.handle(1, refresh()));
     assert!(refreshed.candidates_selectable);
-    assert!(!host.key_requires_candidates(1, &route));
+    let HostKeyRoute::Response(response) = host.try_route_key(1, &route) else {
+        panic!("refreshed candidate view should route immediately");
+    };
+    let decision = key_decision(response);
+    assert_eq!(decision.disposition, KeyDisposition::Consume);
+    assert!(decision.view.and_then(|view| view.commit_utf16).is_some());
 }

@@ -6,14 +6,15 @@ use super::engine::CandidateStageTimings;
 use super::engine::Engine;
 use super::extensions::{LearningPolicy, TeardownPolicy};
 use super::input::InputBuffer;
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use super::key_routing::KeyRouteState;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::Arc;
 use std::thread;
 use std::thread::ThreadId;
 use yivacy_types::{
     Action, Candidate, CandidateSource, CommitResult, ErrorCode, HandleResult,
-    LearningSelectionSignal, LearningToken, Snapshot, SnapshotStatus, YivacyError,
-    MAX_PREEDIT_UTF16,
+    KeyMapping as ConfigKeyMapping, LearningSelectionSignal, LearningToken, Snapshot,
+    SnapshotStatus, YivacyError, MAX_PREEDIT_UTF16,
 };
 
 pub(super) fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
@@ -36,7 +37,16 @@ pub struct Session {
     pub(super) candidates_current: bool,
     #[cfg(feature = "benchmark-timings")]
     pub(super) last_candidate_timings: CandidateStageTimings,
+    pub(super) pending_text: Option<String>,
+    pub(super) key_state: KeyRouteState,
     pub(super) snapshot: Snapshot,
+}
+
+/// Result of a foreground composition edit without candidate recomputation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EditResult {
+    pub snapshot: Snapshot,
+    pub candidates_changed: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -86,13 +96,44 @@ pub(super) fn derive_status(
 }
 
 impl Session {
+    pub(super) fn new(engine: Engine, key_mappings: Vec<ConfigKeyMapping>) -> Self {
+        static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
+        let max_code_length = engine.dictionary.parameters().pinyin.max_code_length;
+        Self {
+            instance: NEXT_INSTANCE.fetch_add(1, AtomicOrdering::Relaxed),
+            revision: 0,
+            refresh_cancellation: None,
+            engine,
+            owner_thread: thread::current().id(),
+            input: InputBuffer::with_limit(max_code_length),
+            selected_text: String::new(),
+            selected_code: String::new(),
+            selection_history: Vec::new(),
+            candidate_learning: CandidateLearning::new(1),
+            analysis_cache: None,
+            candidates_current: true,
+            #[cfg(feature = "benchmark-timings")]
+            last_candidate_timings: CandidateStageTimings::default(),
+            pending_text: None,
+            key_state: KeyRouteState::new(key_mappings),
+            snapshot: Snapshot {
+                preedit: String::new(),
+                cursor_utf16: 0,
+                segments: Vec::new(),
+                candidates: Vec::new(),
+                status: SnapshotStatus::Idle,
+                committed: None,
+            },
+        }
+    }
+
     /// Returns whether the raw preedit belongs to a registered extension.
-    pub fn is_extension_mode(&self) -> bool {
+    pub(super) fn is_extension_mode(&self) -> bool {
         self.engine.resolve_mode(&self.input.as_string()).is_some()
     }
 
     /// Returns whether the current ordinary input is an eligible extension trigger.
-    pub fn can_enter_extension_mode(&self) -> bool {
+    pub(super) fn can_enter_extension_mode(&self) -> bool {
         self.selected_text.is_empty()
             && self.selected_code.is_empty()
             && self.selection_history.is_empty()
@@ -105,7 +146,7 @@ impl Session {
     }
 
     /// Appends the mode separator once and invalidates the old ordinary query.
-    pub fn enter_extension_mode(&mut self) -> Result<HandleResult, YivacyError> {
+    pub(super) fn enter_extension_mode(&mut self) -> Result<HandleResult, YivacyError> {
         self.ensure_owner_thread()?;
         if !self.can_enter_extension_mode() {
             return Err(YivacyError::new(ErrorCode::InvalidInput));
@@ -182,18 +223,34 @@ impl Session {
 
     /// Applies one action to the current session state.
     pub fn handle(&mut self, action: Action) -> Result<HandleResult, YivacyError> {
-        self.handle_with_candidate(action, true, "")
+        let (result, _) = self.handle_with_candidate(action, true, "")?;
+        Ok(result)
     }
 
     /// Commits the composition and mapped text in one bounded state transition.
-    pub fn commit_with_suffix(&mut self, suffix: &str) -> Result<HandleResult, YivacyError> {
-        self.handle_with_candidate(Action::Commit, true, suffix)
+    pub(super) fn commit_with_suffix(&mut self, suffix: &str) -> Result<HandleResult, YivacyError> {
+        let (result, _) = self.handle_with_candidate(Action::Commit, true, suffix)?;
+        Ok(result)
     }
 
     /// Applies a composition edit while retaining the previous candidate list.
     /// Candidate ranking and segmentation are deferred until
     /// [`Session::refresh_candidates`].
     pub fn edit(&mut self, action: Action) -> Result<HandleResult, YivacyError> {
+        let (result, _) = self.edit_internal(action)?;
+        Ok(result)
+    }
+
+    /// Applies a foreground edit and reports whether the published candidates changed.
+    pub fn edit_with_change(&mut self, action: Action) -> Result<EditResult, YivacyError> {
+        let (result, candidates_changed) = self.edit_internal(action)?;
+        Ok(EditResult {
+            snapshot: result.snapshot,
+            candidates_changed,
+        })
+    }
+
+    fn edit_internal(&mut self, action: Action) -> Result<(HandleResult, bool), YivacyError> {
         if !matches!(
             action,
             Action::Key(_)
@@ -235,7 +292,7 @@ impl Session {
         let Some(result) = self.engine.compute(&input, Some(cancellation))? else {
             return Ok(None);
         };
-        Ok(Some(self.apply_candidates(result, None)))
+        Ok(Some(self.finish_candidate_computation(result)?))
     }
 
     /// Applies a candidate commit as one state transition.
@@ -244,11 +301,13 @@ impl Session {
         mut action: Action,
         refresh_candidates: bool,
         commit_suffix: &str,
-    ) -> Result<HandleResult, YivacyError> {
+    ) -> Result<(HandleResult, bool), YivacyError> {
         self.ensure_owner_thread()?;
+        let cleared = matches!(action, Action::Cancel | Action::Reset);
         let mut exits_extension_mode = false;
         let raw_input = self.input.as_string();
         let mode = self.engine.resolve_mode(&raw_input);
+        let was_extension = mode.is_some();
         if let Some(mode) = &mode {
             let query_start = mode.command.chars().count() + 1;
             match &action {
@@ -268,7 +327,7 @@ impl Session {
                     exits_extension_mode = true;
                 }
                 Action::Backspace if self.input.cursor() <= query_start => {
-                    return Ok(self.unchanged());
+                    return Ok((self.unchanged(), false));
                 }
                 Action::Delete if self.input.cursor() < query_start => {
                     action = Action::MoveCursor {
@@ -283,7 +342,7 @@ impl Session {
             && mode.is_some()
             && (!self.candidates_current || self.snapshot.candidates.is_empty())
         {
-            return Ok(self.unchanged());
+            return Ok((self.unchanged(), false));
         }
         if matches!(action, Action::Commit) && !self.candidates_current {
             return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
@@ -331,10 +390,14 @@ impl Session {
                 selection_history.clear();
             }
             Action::Commit => {
-                return self.commit_default_candidate(mode.is_some(), commit_suffix);
+                return self
+                    .commit_default_candidate(mode.is_some(), commit_suffix)
+                    .map(|result| (result, true));
             }
             Action::CommitText(text) => {
-                return self.commit_literal_text(text, commit_suffix);
+                return self
+                    .commit_literal_text(text, commit_suffix)
+                    .map(|result| (result, true));
             }
         }
 
@@ -392,9 +455,19 @@ impl Session {
         self.selected_code = selected_code;
         self.selection_history = selection_history;
         self.input_changed();
-        if let Some(result) = computation {
-            return Ok(self.apply_candidates(result, None));
+        if cleared {
+            self.pending_text = None;
         }
+        if let Some(result) = computation {
+            return Ok((self.apply_candidates(result, None), true));
+        }
+        let is_extension = if exits_extension_mode || code.is_empty() {
+            false
+        } else if cursor_only || code == raw_input {
+            was_extension
+        } else {
+            self.engine.resolve_mode(&code).is_some()
+        };
         let status = derive_status(
             code.is_empty(),
             self.selected_text.is_empty(),
@@ -408,17 +481,15 @@ impl Session {
             status,
             None,
         );
+        let candidates_changed = snapshot.preedit.is_empty() || was_extension != is_extension;
         self.candidates_current = candidates_current;
         if clear_candidate_learning {
             self.candidate_learning.clear();
         }
-        if exits_extension_mode
-            || (refresh_candidates
-                && (code.is_empty() || self.engine.resolve_mode(&code).is_some()))
-        {
+        if exits_extension_mode || (refresh_candidates && (code.is_empty() || is_extension)) {
             self.analysis_cache = None;
         }
-        Ok(self.publish(snapshot))
+        Ok((self.publish(snapshot), candidates_changed))
     }
 
     pub(super) fn ensure_owner_thread(&self) -> Result<(), YivacyError> {

@@ -12,11 +12,26 @@ pub use yivacy_dict::{
     built_in_entries, load_image_file, DictionaryEntry, DictionaryEntryView, MemoryDictionary,
 };
 pub use yivacy_model::{validate_octagram_file, OctagramModel};
-pub use yivacy_runtime::{
-    CandidateQuery, CandidateQueryResult, CandidateStageTimings, EmojiTable, EmojiValue, Engine,
-    EngineParameters, ExtensionConfig, ExtensionResources, ModeCandidate, ModeProvider,
-    ModeRegistry, OpenCcProfile, Session, TeardownPolicy,
+mod candidate_query;
+mod candidates;
+mod engine;
+mod extensions;
+mod input;
+mod key_routing;
+mod selection;
+mod session;
+
+pub use candidate_query::{CandidateQuery, CandidateQueryResult};
+pub use engine::{CandidateStageTimings, Engine, EngineParameters, ExtensionConfig};
+pub use extensions::{
+    EmojiTable, EmojiValue, ExtensionResources, ModeCandidate, ModeProvider, ModeRegistry,
+    OpenCcProfile, TeardownPolicy,
 };
+pub use key_routing::{
+    KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent, KeyRouteOutcome,
+    KeyRoutingContext, KeyRoutingDecision, PhysicalKeyStroke,
+};
+pub use session::{EditResult, Session};
 pub use yivacy_types::{
     Action, Candidate, CandidateAttribute, CandidateNav as ConfigCandidateNav, CandidateSource,
     CommitResult, ContextScoreSnapshot, ErrorCode, HandleResult, InputMode as ConfigInputMode,
@@ -28,12 +43,6 @@ pub use yivacy_types::{
 };
 pub use yivacy_user::{LearningStore, MergeCounts, UserDataMergeReport, UserOverlay};
 pub use yivacy_user::{UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryPage};
-
-mod key_routing;
-pub use key_routing::{
-    EngineSession, KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent,
-    KeyRoutingContext, PhysicalKeyStroke,
-};
 
 #[cfg(test)]
 mod tests;

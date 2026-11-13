@@ -25,7 +25,7 @@ use yivacy_ipc::engine::{
 };
 
 use super::error_response;
-use super::host::{ConnectionId, EngineHost};
+use super::host::{ConnectionId, EngineHost, HostKeyRoute};
 use yivacy_host::{DataRoot, DataTransaction, ExtensionConfig};
 
 /// Everything a backend needs before it can answer a request.
@@ -137,12 +137,15 @@ impl Backend {
     ) -> Result<ConnectionId, EngineResponse> {
         self.host.query_owner(process_id, client_id)
     }
-    pub(crate) fn key_requires_candidates(
-        &self,
+    pub(crate) fn try_route_key(
+        &mut self,
         connection: ConnectionId,
         route: &KeyRouteRequest,
-    ) -> bool {
-        self.host.key_requires_candidates(connection, route)
+    ) -> HostKeyRoute {
+        if !self.host.has_client(connection) {
+            return HostKeyRoute::Response(error_response(error_code::HELLO_REQUIRED));
+        }
+        self.host.try_route_key(connection, route)
     }
     pub(crate) fn prepare_query(
         &mut self,

@@ -97,7 +97,6 @@ members = [
     "src/yivacy-pinyin",
     "src/yivacy-model",
     "src/yivacy-dict",
-    "src/yivacy-runtime",
     "../server",
 ]
 [workspace.package]
@@ -111,7 +110,6 @@ yivacy-user = { path = "src/yivacy-user" }
 yivacy-pinyin = { path = "src/yivacy-pinyin" }
 yivacy-model = { path = "src/yivacy-model" }
 yivacy-dict = { path = "src/yivacy-dict" }
-yivacy-runtime = { path = "src/yivacy-runtime" }
 yivacy-engine = { path = "." }
 yivacy-host = { path = "../shared/host" }
 "#);
@@ -123,7 +121,6 @@ yivacy-host = { path = "../shared/host" }
                     ("packages/engine/src/yivacy-pinyin", "yivacy-pinyin"),
                     ("packages/engine/src/yivacy-model", "yivacy-model"),
                     ("packages/engine/src/yivacy-dict", "yivacy-dict"),
-                    ("packages/engine/src/yivacy-runtime", "yivacy-runtime"),
                 ] {
                     let dependencies = if name == "yivacy-dict" {
                         "\n[dependencies]\nyivacy-types.workspace = true\n"
@@ -794,7 +791,7 @@ fn a_shipped_dependency_outside_the_allowlist_is_rejected() {
             .expect_err("an unrelated engine crate must not be a server dependency");
     assert!(error.contains("yivacy-model"), "{error}");
 
-    let library = "[dependencies]\nyivacy-runtime.workspace = true\n\n[target.'cfg(windows)'.dependencies]\nwindows.workspace = true\n";
+    let library = "[dependencies]\nyivacy-dict.workspace = true\n\n[target.'cfg(windows)'.dependencies]\nwindows.workspace = true\n";
     assert!(
         super::check_manifest_dependencies(&library.parse().unwrap(), super::CORE_ALLOWED, "the algorithm library")
             .is_err(),

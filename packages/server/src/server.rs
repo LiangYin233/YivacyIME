@@ -17,7 +17,7 @@ use yivacy_ipc::engine::ENGINE_PIPE_NAME;
 #[path = "engine_host/mod.rs"]
 pub(crate) mod engine_host;
 
-use engine_host::{error_response, ConnectionId};
+use engine_host::{error_response, ConnectionId, HostKeyRoute};
 pub use engine_host::{Backend, BackendOptions};
 use yivacy_ipc::engine::{
     decode_engine_request, encode_engine_response, error_code, CandidatePageResponse,
@@ -778,32 +778,39 @@ fn run_backend(
                     }
                     continue;
                 }
-                let pending_key = match &request {
-                    EngineRequest::RouteKeyEvent(route)
-                        if !route.context.navigation_pending
-                            && backend.key_requires_candidates(connection, route) =>
-                    {
-                        Some(route.clone())
-                    }
-                    _ => None,
-                };
-                if let Some(route) = pending_key {
-                    let resume_key = PendingKeyRoute {
-                        connection,
-                        route,
-                        reply: reply.clone(),
-                    };
-                    match start_candidate_query(
-                        &mut backend,
-                        connection,
-                        Arc::new(AtomicBool::new(false)),
-                        &completion_tx,
-                        None,
-                        Some(resume_key),
-                    ) {
-                        Ok(()) => queries.claim_key(connection),
-                        Err(response) => {
-                            let _ = reply.send(response);
+                if let EngineRequest::RouteKeyEvent(route) = request {
+                    match backend.try_route_key(connection, &route) {
+                        HostKeyRoute::NeedsCandidates => {
+                            let resume_key = PendingKeyRoute {
+                                connection,
+                                route,
+                                reply: reply.clone(),
+                            };
+                            match start_candidate_query(
+                                &mut backend,
+                                connection,
+                                Arc::new(AtomicBool::new(false)),
+                                &completion_tx,
+                                None,
+                                Some(resume_key),
+                            ) {
+                                Ok(()) => queries.claim_key(connection),
+                                Err(response) => {
+                                    let _ = reply.send(response);
+                                }
+                            }
+                        }
+                        HostKeyRoute::Response(response) => {
+                            if !defer_pending_text(
+                                &mut backend,
+                                connection,
+                                &response,
+                                &reply,
+                                &completion_tx,
+                                &mut pending_text,
+                            ) {
+                                let _ = reply.send(response);
+                            }
                         }
                     }
                     continue;

@@ -4,6 +4,7 @@ mod view;
 
 pub use backend::{Backend, BackendOptions};
 pub use host::ConnectionId;
+pub(crate) use host::HostKeyRoute;
 
 use yivacy_ipc::engine::{EngineResponse, ErrorResponse};
 

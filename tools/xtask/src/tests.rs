@@ -569,6 +569,36 @@ fn default_package_rejects_a_dictionary_source_without_rows() {
 }
 
 #[test]
+fn default_dictionary_verification_caches_valid_sources_and_rebuilds_on_change() {
+    let root = std::env::temp_dir().join(format!(
+        "yivacy-xtask-dict-cache-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    write_default_dictionary(&root);
+    assert_eq!(super::ensure_default_dictionary_payload_checked(&root), Ok(true));
+    assert_eq!(super::ensure_default_dictionary_payload_checked(&root), Ok(false));
+
+    std::fs::remove_file(root.join(super::DEFAULT_DICTIONARY_LICENSES_PATH)).unwrap();
+    assert!(super::ensure_default_dictionary_payload_checked(&root)
+        .expect_err("missing license must reject even when source digest matches")
+        .contains("license is missing"));
+
+    std::fs::write(root.join(super::DEFAULT_DICTIONARY_LICENSES_PATH), b"license fixture").unwrap();
+    assert_eq!(super::ensure_default_dictionary_payload_checked(&root), Ok(false));
+
+    std::fs::write(
+        root.join(super::DEFAULT_DICTIONARY_SOURCE_PATH),
+        "name: empty\ncolumns: [text, code]\n...\n",
+    )
+    .unwrap();
+    assert!(super::ensure_default_dictionary_payload_checked(&root)
+        .expect_err("modified empty source must bypass cache and fail")
+        .contains("produced no rows"));
+    std::fs::remove_dir_all(root).expect("temporary dictionary cache fixture should be removed");
+}
+
+#[test]
 fn build_dictionary_compiles_a_file_and_a_merged_source_directory() {
     let root = std::env::temp_dir().join(format!(
         "yivacy-xtask-build-dictionary-{}-{}",
@@ -803,5 +833,62 @@ fn a_shipped_dependency_outside_the_allowlist_is_rejected() {
     );
 }
 
+    };
+    (main) => {
+        #[test]
+        fn frontend_dependency_stamp_ignores_version_bumps_and_tracks_lockfile_changes() {
+            let root = std::env::temp_dir().join(format!(
+                "yivacy-xtask-frontend-stamp-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let frontend = root.join(super::FRONTEND_DIR);
+            std::fs::create_dir_all(frontend.join("node_modules")).unwrap();
+            std::fs::write(
+                frontend.join("package.json"),
+                r#"{"name":"yivacy-ui","version":"0.15.1","dependencies":{"react":"^19.1.0"}}"#,
+            )
+            .unwrap();
+            std::fs::write(
+                frontend.join("package-lock.json"),
+                r#"{"name":"yivacy-ui","version":"0.15.1","lockfileVersion":3,"packages":{"":{"version":"0.15.1","dependencies":{"react":"^19.1.0"}},"node_modules/react":{"version":"19.1.0"}}}"#,
+            )
+            .unwrap();
+
+            let initial = super::frontend_dependency_digest(&root).unwrap();
+            assert!(!super::frontend_dependencies_current(&root, &initial));
+
+            std::fs::write(root.join(super::FRONTEND_LOCK_MARKER), "{}").unwrap();
+            std::fs::write(root.join(super::FRONTEND_DEPS_STAMP), &initial).unwrap();
+            assert!(super::frontend_dependencies_current(&root, &initial));
+
+            std::fs::write(
+                frontend.join("package.json"),
+                r#"{"name":"yivacy-ui","version":"0.15.2","dependencies":{"react":"^19.1.0"}}"#,
+            )
+            .unwrap();
+            std::fs::write(
+                frontend.join("package-lock.json"),
+                r#"{"name":"yivacy-ui","version":"0.15.2","lockfileVersion":3,"packages":{"":{"version":"0.15.2","dependencies":{"react":"^19.1.0"}},"node_modules/react":{"version":"19.1.0"}}}"#,
+            )
+            .unwrap();
+            let bumped = super::frontend_dependency_digest(&root).unwrap();
+            assert_eq!(bumped, initial);
+            assert!(super::frontend_dependencies_current(&root, &bumped));
+
+            std::fs::write(
+                frontend.join("package-lock.json"),
+                r#"{"name":"yivacy-ui","version":"0.15.2","lockfileVersion":3,"packages":{"":{"version":"0.15.2","dependencies":{"react":"^19.2.0"}},"node_modules/react":{"version":"19.2.0"}}}"#,
+            )
+            .unwrap();
+            let changed = super::frontend_dependency_digest(&root).unwrap();
+            assert_ne!(changed, initial);
+            assert!(!super::frontend_dependencies_current(&root, &changed));
+
+            std::fs::remove_dir_all(root).unwrap();
+        }
     };
 }

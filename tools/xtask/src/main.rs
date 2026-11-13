@@ -18,9 +18,13 @@ const ENGINE_TARGET_DIR: &str = "packages/engine/target";
 /// Frontend manifest checked by the dependency boundary guard.
 const FRONTEND_MANIFEST: &str = "packages/ui/src-tauri/Cargo.toml";
 const FRONTEND_DIR: &str = "packages/ui";
+const FRONTEND_LOCK_MARKER: &str = "packages/ui/node_modules/.package-lock.json";
+const FRONTEND_DEPS_STAMP: &str = "packages/ui/node_modules/.yivacy-deps-stamp.sha256";
 /// Workspaces driven together by `run_workspace_cargo`. The window is its own
 /// workspace with its own feature set, so `check_workspace` runs it separately.
 const WORKSPACE_MANIFESTS: &[&str] = &[APP_MANIFEST, ENGINE_MANIFEST];
+
+type BranchTask<'a> = Box<dyn FnOnce() -> Result<i32, String> + Send + 'a>;
 
 fn main() -> ExitCode {
     match run(std::env::args().skip(1).collect()) {
@@ -178,41 +182,86 @@ fn build_dictionary(root: &Path, args: &[String]) -> Result<i32, String> {
     Ok(0)
 }
 
-fn check_workspace(root: &Path) -> Result<i32, String> {
-    versions::check(root)?;
+/// Validates version ownership, key code constants, and crate boundaries before building.
+fn preflight_checks(root: &Path) -> Result<versions::Versions, String> {
+    let versions = versions::check(root)?;
     key_codes::run(root, true)?;
     check_boundaries_inner(root)?;
-    let code = run_workspace_cargo(root, &["fmt", "--all", "--", "--check"])?;
+    Ok(versions)
+}
+
+fn npm_command() -> &'static str {
+    if cfg!(windows) {
+        "npm.cmd"
+    } else {
+        "npm"
+    }
+}
+
+fn parallel_jobs(branch_count: usize) -> Result<String, String> {
+    let parallelism = std::thread::available_parallelism()
+        .map_err(|error| format!("could not determine Cargo build parallelism: {error}"))?
+        .get();
+    Ok((parallelism / branch_count.max(1)).max(1).to_string())
+}
+
+/// Runs independent command branches concurrently and waits for every branch to finish.
+fn run_parallel_branches(branches: Vec<BranchTask<'_>>) -> Result<i32, String> {
+    let mut branches = branches.into_iter();
+    let Some(current) = branches.next() else {
+        return Ok(0);
+    };
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = branches.map(|branch| scope.spawn(branch)).collect();
+        let first_result = current();
+        let mut results = Vec::with_capacity(1 + handles.len());
+        results.push(first_result);
+        for handle in handles {
+            results.push(handle.join().expect("xtask worker thread panicked"));
+        }
+        for result in results {
+            let code = result?;
+            if code != 0 {
+                return Ok(code);
+            }
+        }
+        Ok(0)
+    })
+}
+
+fn check_rust_workspace(
+    root: &Path,
+    manifest: &str,
+    workspace_scope: bool,
+    jobs: &str,
+) -> Result<i32, String> {
+    let fmt_args = if workspace_scope {
+        &["fmt", "--all", "--", "--check"][..]
+    } else {
+        &["fmt", "--", "--check"][..]
+    };
+    let code = run_cargo_for_manifest(root, manifest, fmt_args)?;
     if code != 0 {
         return Ok(code);
     }
-    let code = run_cargo_for_manifest(root, FRONTEND_MANIFEST, &["fmt", "--", "--check"])?;
-    if code != 0 {
-        return Ok(code);
+    let mut clippy_args = vec!["clippy"];
+    if workspace_scope {
+        clippy_args.push("--workspace");
     }
-    // Clippy subsumes `cargo check`, so both workspace lint tables apply here
-    // instead of only during `verify`.
-    let code = run_workspace_cargo(
-        root,
-        &[
-            "clippy",
-            "--workspace",
-            "--all-targets",
-            "--locked",
-            "--offline",
-        ],
-    )?;
-    if code != 0 {
-        return Ok(code);
-    }
-    // The window is its own workspace; `verify` lints its packaged
-    // `custom-protocol` build, and default features keep this path free of a
-    // frontend `dist/` build.
-    run_cargo_for_manifest(
-        root,
-        FRONTEND_MANIFEST,
-        &["clippy", "--all-targets", "--locked", "--offline"],
-    )
+    clippy_args.extend(["--all-targets", "--locked", "--offline", "--jobs", jobs]);
+    run_cargo_for_manifest(root, manifest, &clippy_args)
+}
+
+fn check_workspace(root: &Path) -> Result<i32, String> {
+    preflight_checks(root)?;
+    let jobs = parallel_jobs(3)?;
+    // Clippy subsumes `cargo check`, so all three workspace lint tables run here.
+    // The window uses default features here so `check` does not require a frontend `dist/` build.
+    run_parallel_branches(vec![
+        Box::new(|| check_rust_workspace(root, APP_MANIFEST, true, &jobs)),
+        Box::new(|| check_rust_workspace(root, ENGINE_MANIFEST, true, &jobs)),
+        Box::new(|| check_rust_workspace(root, FRONTEND_MANIFEST, false, &jobs)),
+    ])
 }
 
 fn run_cargo_for_manifest(root: &Path, manifest: &str, arguments: &[&str]) -> Result<i32, String> {
@@ -266,13 +315,78 @@ fn git(root: &Path, arguments: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-fn install_frontend_dependencies(root: &Path) -> Result<i32, String> {
-    let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
-    run_in(
+fn read_normalized_json(path: &Path, strip_root_package_version: bool) -> Result<Vec<u8>, String> {
+    let contents = std::fs::read(path)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    let mut document: serde_json::Value = serde_json::from_slice(&contents)
+        .map_err(|error| format!("could not parse {}: {error}", path.display()))?;
+    if let Some(object) = document.as_object_mut() {
+        object.remove("version");
+        if strip_root_package_version {
+            if let Some(root_package) = object
+                .get_mut("packages")
+                .and_then(|packages| packages.get_mut(""))
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                root_package.remove("version");
+            }
+        }
+    }
+    serde_json::to_vec(&document)
+        .map_err(|error| format!("could not normalize {}: {error}", path.display()))
+}
+
+fn frontend_dependency_digest(root: &Path) -> Result<String, String> {
+    let frontend = root.join(FRONTEND_DIR);
+    let manifest = read_normalized_json(&frontend.join("package.json"), false)?;
+    let lockfile = read_normalized_json(&frontend.join("package-lock.json"), true)?;
+    let mut payload = Vec::with_capacity(manifest.len() + lockfile.len() + 32);
+    payload.extend_from_slice(b"package.json\n");
+    payload.extend_from_slice(&manifest);
+    payload.extend_from_slice(b"\npackage-lock.json\n");
+    payload.extend_from_slice(&lockfile);
+    Ok(yivacy_host::files::sha256_bytes(&payload))
+}
+
+fn frontend_dependencies_current(root: &Path, expected_digest: &str) -> bool {
+    if !root.join(FRONTEND_LOCK_MARKER).is_file() {
+        return false;
+    }
+    std::fs::read_to_string(root.join(FRONTEND_DEPS_STAMP))
+        .ok()
+        .is_some_and(|recorded| recorded.trim() == expected_digest)
+}
+
+fn install_frontend_dependencies_with_digest(root: &Path, digest: &str) -> Result<i32, String> {
+    let code = run_in(
         &root.join(FRONTEND_DIR),
-        npm,
+        npm_command(),
         &["ci", "--no-audit", "--no-fund"],
-    )
+    )?;
+    if code == 0 {
+        yivacy_host::files::write_atomic(&root.join(FRONTEND_DEPS_STAMP), digest.as_bytes())
+            .map_err(|error| {
+                format!(
+                    "could not write {}: {error}",
+                    root.join(FRONTEND_DEPS_STAMP).display()
+                )
+            })?;
+    }
+    Ok(code)
+}
+
+fn ensure_frontend_dependencies(root: &Path) -> Result<i32, String> {
+    let digest = frontend_dependency_digest(root)?;
+    if frontend_dependencies_current(root, &digest) {
+        println!("frontend dependencies are up to date; skipping npm ci");
+        return Ok(0);
+    }
+    install_frontend_dependencies_with_digest(root, &digest)
+}
+
+fn install_frontend_dependencies(root: &Path) -> Result<i32, String> {
+    let digest = frontend_dependency_digest(root)?;
+    install_frontend_dependencies_with_digest(root, &digest)
 }
 
 fn run_in(directory: &Path, program: &str, arguments: &[&str]) -> Result<i32, String> {
@@ -282,4 +396,10 @@ fn run_in(directory: &Path, program: &str, arguments: &[&str]) -> Result<i32, St
         .status()
         .map_err(|error| format!("could not start {program}: {error}"))?;
     Ok(status.code().unwrap_or(1))
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    tests!(main);
 }

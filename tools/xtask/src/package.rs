@@ -1,6 +1,6 @@
 use super::{
-    run_cargo_for_manifest, run_in, APP_MANIFEST, ENGINE_MANIFEST, ENGINE_TARGET_DIR, FRONTEND_DIR,
-    FRONTEND_MANIFEST,
+    npm_command, parallel_jobs, run_cargo_for_manifest, run_in, run_parallel_branches,
+    APP_MANIFEST, ENGINE_MANIFEST, ENGINE_TARGET_DIR, FRONTEND_DIR, FRONTEND_MANIFEST,
 };
 use std::path::{Path, PathBuf};
 use yivacy_host::log_timestamp::civil_from_days;
@@ -26,6 +26,7 @@ const RETIRED_ARTIFACTS: [&str; 6] = [
 /// Directories removed from an existing artifact folder when it is repackaged.
 const RETIRED_ARTIFACT_DIRS: [&str; 1] = ["assets/dictionaries"];
 const DEFAULT_RUNTIME_CONFIG_SOURCE: &str = "target/xtask/config.default.json";
+const DEFAULT_DICTIONARY_STAMP_SOURCE: &str = "target/xtask/default-dictionary-verified.sha256";
 /// One built file copied into [`ARTIFACTS_DIR`].
 struct Artifact {
     part: &'static str,
@@ -158,10 +159,7 @@ fn remove_retired_artifacts(output_dir: &Path) -> Result<(), String> {
 }
 
 fn build_components(root: &Path, debug: bool) -> Result<i32, String> {
-    let parallelism = std::thread::available_parallelism()
-        .map_err(|error| format!("could not determine Cargo build parallelism: {error}"))?
-        .get();
-    let jobs = (parallelism / 3).max(1).to_string();
+    let jobs = parallel_jobs(3)?;
     println!("building ENGINE, APP and UI in parallel ({jobs} Cargo jobs each)");
     run_build_branches(
         || {
@@ -196,22 +194,9 @@ fn build_components(root: &Path, debug: bool) -> Result<i32, String> {
 fn run_build_branches(
     engine: impl FnOnce() -> Result<i32, String> + Send,
     app: impl FnOnce() -> Result<i32, String> + Send,
-    frontend: impl FnOnce() -> Result<i32, String>,
+    frontend: impl FnOnce() -> Result<i32, String> + Send,
 ) -> Result<i32, String> {
-    std::thread::scope(|scope| {
-        let engine = scope.spawn(engine);
-        let app = scope.spawn(app);
-        let frontend = frontend();
-        // Every branch must finish before returning or staging any artifacts.
-        let engine = engine.join().expect("ENGINE build worker panicked");
-        let app = app.join().expect("APP build worker panicked");
-        for result in [engine, app, frontend] {
-            if let Some(code) = stop_on_failure(result?) {
-                return Ok(code);
-            }
-        }
-        Ok(0)
-    })
+    run_parallel_branches(vec![Box::new(engine), Box::new(app), Box::new(frontend)])
 }
 
 fn build_rust(
@@ -237,7 +222,7 @@ fn build_frontend(root: &Path, debug: bool, jobs: &str) -> Result<i32, String> {
     // Windows resolves `npm` through `npm.cmd`, which `Command` does not search.
     let code = run_in(
         &frontend,
-        "npm.cmd",
+        npm_command(),
         &[
             "run",
             "build",
@@ -301,6 +286,11 @@ fn sync_frontend_dist(source: &Path, destination: &Path) -> std::io::Result<()> 
 }
 
 fn ensure_default_dictionary_payload(root: &Path) -> Result<(), String> {
+    ensure_default_dictionary_payload_checked(root).map(|_| ())
+}
+
+/// Verifies the bundled dictionary source set, returning `true` when rebuilt from YAML.
+fn ensure_default_dictionary_payload_checked(root: &Path) -> Result<bool, String> {
     let source = root.join(DEFAULT_DICTIONARY_SOURCE_PATH);
     let directory = source.parent().ok_or_else(|| {
         format!(
@@ -308,6 +298,22 @@ fn ensure_default_dictionary_payload(root: &Path) -> Result<(), String> {
             source.display()
         )
     })?;
+    let licenses = root.join(DEFAULT_DICTIONARY_LICENSES_PATH);
+    let stamp_path = root.join(DEFAULT_DICTIONARY_STAMP_SOURCE);
+    let digest = yivacy_rime_import::source_digest(directory).map_err(|error| {
+        format!(
+            "the default dictionary sources must compile (error {}): {}",
+            error.code().as_u32(),
+            directory.display()
+        )
+    })?;
+    if licenses.is_file()
+        && std::fs::read_to_string(&stamp_path)
+            .ok()
+            .is_some_and(|recorded| recorded.trim() == digest)
+    {
+        return Ok(false);
+    }
     let report = yivacy_rime_import::build_directory(directory).map_err(|error| {
         format!(
             "the default dictionary sources must compile (error {}): {}",
@@ -331,14 +337,15 @@ fn ensure_default_dictionary_payload(root: &Path) -> Result<(), String> {
             directory.display()
         ));
     }
-    let licenses = root.join(DEFAULT_DICTIONARY_LICENSES_PATH);
     if !licenses.is_file() {
         return Err(format!(
             "the default dictionary license is missing: {}",
             licenses.display()
         ));
     }
-    Ok(())
+    yivacy_host::files::write_atomic(&stamp_path, report.manifest.source_digest.as_bytes())
+        .map_err(|error| format!("could not write {}: {error}", stamp_path.display()))?;
+    Ok(true)
 }
 
 fn write_default_runtime_config(root: &Path) -> Result<(), String> {

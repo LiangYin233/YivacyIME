@@ -1,20 +1,48 @@
 use super::versions::{self, Group};
 use super::{
-    check_workspace, git, install_frontend_dependencies, package, run_cargo,
-    run_cargo_for_manifest, run_in, run_workspace_cargo, FRONTEND_DIR, FRONTEND_MANIFEST,
+    check_rust_workspace, ensure_frontend_dependencies, git, npm_command, package, parallel_jobs,
+    preflight_checks, run_cargo, run_cargo_for_manifest, run_in, run_parallel_branches,
+    APP_MANIFEST, ENGINE_MANIFEST, FRONTEND_DIR, FRONTEND_MANIFEST,
 };
 use std::path::Path;
 
 /// Runs the repository's complete local checks before packaging a release.
 pub(super) fn verify(root: &Path) -> Result<i32, String> {
-    let code = check_workspace(root)?;
+    preflight_checks(root)?;
+    let jobs = parallel_jobs(3)?;
+    run_parallel_branches(vec![
+        Box::new(|| verify_workspace(root, ENGINE_MANIFEST, &jobs)),
+        Box::new(|| {
+            let code = verify_workspace(root, APP_MANIFEST, &jobs)?;
+            if code != 0 {
+                return Ok(code);
+            }
+            run_harness_fixtures(root, &jobs)
+        }),
+        Box::new(|| verify_frontend_and_ui(root, &jobs)),
+    ])
+}
+
+fn verify_workspace(root: &Path, manifest: &str, jobs: &str) -> Result<i32, String> {
+    let code = check_rust_workspace(root, manifest, true, jobs)?;
     if code != 0 {
         return Ok(code);
     }
-    let code = run_workspace_cargo(root, &["test", "--workspace", "--locked", "--offline"])?;
-    if code != 0 {
-        return Ok(code);
-    }
+    run_cargo_for_manifest(
+        root,
+        manifest,
+        &[
+            "test",
+            "--workspace",
+            "--locked",
+            "--offline",
+            "--jobs",
+            jobs,
+        ],
+    )
+}
+
+fn run_harness_fixtures(root: &Path, jobs: &str) -> Result<i32, String> {
     for script in ["tests/fixtures/empty.json", "tests/fixtures/basic.json"] {
         let code = run_cargo(
             root,
@@ -22,6 +50,8 @@ pub(super) fn verify(root: &Path) -> Result<i32, String> {
                 "run",
                 "--locked",
                 "--offline",
+                "--jobs",
+                jobs,
                 "-p",
                 "yivacy-harness",
                 "--",
@@ -33,17 +63,29 @@ pub(super) fn verify(root: &Path) -> Result<i32, String> {
             return Ok(code);
         }
     }
-    let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
-    let code = install_frontend_dependencies(root)?;
+    Ok(0)
+}
+
+fn verify_frontend_and_ui(root: &Path, jobs: &str) -> Result<i32, String> {
+    let code = run_parallel_branches(vec![
+        Box::new(|| run_cargo_for_manifest(root, FRONTEND_MANIFEST, &["fmt", "--", "--check"])),
+        Box::new(|| ensure_frontend_dependencies(root)),
+    ])?;
     if code != 0 {
         return Ok(code);
     }
-    for task in ["typecheck", "test", "build"] {
-        let code = run_in(&root.join(FRONTEND_DIR), npm, &["run", task])?;
-        if code != 0 {
-            return Ok(code);
-        }
+
+    let frontend = root.join(FRONTEND_DIR);
+    let npm = npm_command();
+    let code = run_parallel_branches(vec![
+        Box::new(|| run_in(&frontend, npm, &["run", "typecheck"])),
+        Box::new(|| run_in(&frontend, npm, &["run", "test"])),
+        Box::new(|| run_in(&frontend, npm, &["run", "build"])),
+    ])?;
+    if code != 0 {
+        return Ok(code);
     }
+
     for arguments in [
         &[
             "clippy",
@@ -52,6 +94,8 @@ pub(super) fn verify(root: &Path) -> Result<i32, String> {
             "custom-protocol",
             "--locked",
             "--offline",
+            "--jobs",
+            jobs,
         ][..],
         &[
             "test",
@@ -59,6 +103,8 @@ pub(super) fn verify(root: &Path) -> Result<i32, String> {
             "custom-protocol",
             "--locked",
             "--offline",
+            "--jobs",
+            jobs,
         ][..],
     ] {
         let code = run_cargo_for_manifest(root, FRONTEND_MANIFEST, arguments)?;

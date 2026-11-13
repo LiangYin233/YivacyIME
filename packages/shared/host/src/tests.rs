@@ -564,10 +564,19 @@ macro_rules! tests {
         }
     };
     (files) => {
-        use super::{write_atomic, write_temporary_file};
+        use super::{sha256_bytes, sha256_file, write_atomic, write_temporary_file};
         use std::io::Write;
         use std::path::PathBuf;
         use std::sync::atomic::{AtomicU64, Ordering};
+
+        #[test]
+        fn sha256_bytes_matches_sha256_file() {
+            let path = temporary_path();
+            let payload = b"yivacy-sha256-digest-check";
+            std::fs::write(&path, payload).expect("fixture payload should be written");
+            assert_eq!(sha256_bytes(payload), sha256_file(&path).unwrap());
+            let _ = std::fs::remove_file(path);
+        }
 
         #[test]
         fn temporary_file_collision_preserves_the_existing_file() {

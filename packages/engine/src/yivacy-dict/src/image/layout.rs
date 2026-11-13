@@ -1,12 +1,12 @@
-//! Image header, section table and the typed reads validated queries use.
+//! Image section directory and the typed reads validated queries use.
 
 use super::*;
+use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Section {
     pub offset: usize,
     pub length: usize,
-    pub count: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -23,46 +23,29 @@ pub(crate) struct ImageLayout {
 }
 
 impl ImageLayout {
-    pub(crate) fn parse(
-        bytes: &[u8],
-        row_lengths: Option<&mut Vec<u16>>,
-    ) -> Result<Self, YivacyError> {
-        if bytes.len() < DATA_START || bytes.get(..4) != Some(MAGIC.as_slice()) {
+    /// Parses and fully validates an image.
+    ///
+    /// Returns the layout together with the character length of every row,
+    /// which validation measures anyway and the prefix index needs.
+    pub(crate) fn parse(bytes: &[u8]) -> Result<(Self, Vec<u16>), YivacyError> {
+        if bytes.len() < DATA_START || bytes.get(..HEADER_SIZE) != Some(MAGIC.as_slice()) {
             return Err(corrupt());
         }
-        let candidate_count = read_u32(bytes, header::CANDIDATE_COUNT_OFFSET)? as usize;
-        let key_count = read_u32(bytes, header::KEY_COUNT_OFFSET)? as usize;
-        let reading_count = read_u32(bytes, header::READING_COUNT_OFFSET)? as usize;
-        let syllable_count = read_u32(bytes, header::SYLLABLE_COUNT_OFFSET)? as usize;
-        let spelling_node_count = read_u32(bytes, header::SPELLING_NODE_COUNT_OFFSET)? as usize;
-        let total_weight = read_u64(bytes, header::TOTAL_WEIGHT_OFFSET)?;
-        let minimum_positive_weight = read_i32(bytes, header::MINIMUM_POSITIVE_WEIGHT_OFFSET)?;
-        let zero_weight_count = read_u32(bytes, header::ZERO_WEIGHT_COUNT_OFFSET)? as usize;
-        if reading_count > key_count
-            || key_count > U24_MAX
-            || reading_count > U24_MAX
-            || spelling_node_count == 0
-            || spelling_node_count > U24_MAX
+        let directory_end = HEADER_SIZE + SECTION_COUNT * SECTION_ENTRY_SIZE;
+        if bytes[directory_end..DATA_START]
+            .iter()
+            .any(|&byte| byte != 0)
         {
             return Err(corrupt());
         }
         let mut sections = [Section::default(); SECTION_COUNT];
         let mut expected_offset = DATA_START;
         for (index, section) in sections.iter_mut().enumerate() {
-            let at = HEADER_SIZE + index * SECTION_ENTRY_SIZE;
-            let offset = read_u32(bytes, at + section_entry::OFFSET)? as usize;
-            let length = read_u32(bytes, at + section_entry::LENGTH)? as usize;
-            let count = read_u32(bytes, at + section_entry::COUNT)? as usize;
-            if offset != expected_offset {
-                return Err(corrupt());
-            }
+            let length = read_u32(bytes, HEADER_SIZE + index * SECTION_ENTRY_SIZE)? as usize;
+            let offset = expected_offset;
             let end = offset.checked_add(length).ok_or_else(corrupt)?;
             bytes.get(offset..end).ok_or_else(corrupt)?;
-            *section = Section {
-                offset,
-                length,
-                count,
-            };
+            *section = Section { offset, length };
             expected_offset = if index + 1 == SECTION_COUNT {
                 end
             } else {
@@ -78,21 +61,50 @@ impl ImageLayout {
         if expected_offset != bytes.len() {
             return Err(corrupt());
         }
-        let layout = Self {
+        let mut layout = Self::from_sections(sections)?;
+        layout.validate_section_shapes()?;
+        let row_lengths = layout.validate_offsets_and_rows(bytes)?;
+        layout.validate_trie(bytes)?;
+        Ok((layout, row_lengths))
+    }
+
+    /// Derives every count from the section lengths.
+    fn from_sections(sections: [Section; SECTION_COUNT]) -> Result<Self, YivacyError> {
+        let items = |index: usize, width: usize| -> Result<usize, YivacyError> {
+            let length = sections[index].length;
+            if length % width != 0 {
+                return Err(corrupt());
+            }
+            Ok(length / width)
+        };
+        let candidate_count = items(section::ROW_WEIGHTS, 4)?;
+        let key_count = items(section::KEY_IDS_BY_CODE, 4)?;
+        let spelling_node_count = items(section::SPELLING_NODES, NODE_SIZE)?;
+        let reading_count = items(section::KEY_SYLLABLE_OFFSETS, 4)?
+            .checked_sub(1)
+            .ok_or_else(corrupt)?;
+        let syllable_count = items(section::SYLLABLE_OFFSETS, 4)?
+            .checked_sub(1)
+            .ok_or_else(corrupt)?;
+        if reading_count > key_count
+            || key_count > U24_MAX
+            || reading_count > U24_MAX
+            || spelling_node_count == 0
+            || spelling_node_count > U24_MAX
+        {
+            return Err(corrupt());
+        }
+        Ok(Self {
             candidate_count,
             key_count,
             reading_count,
             syllable_count,
             spelling_node_count,
-            total_weight,
-            minimum_positive_weight,
-            zero_weight_count,
+            total_weight: 0,
+            minimum_positive_weight: 0,
+            zero_weight_count: 0,
             sections,
-        };
-        layout.validate_section_shapes()?;
-        layout.validate_offsets_and_rows(bytes, row_lengths)?;
-        layout.validate_trie(bytes)?;
-        Ok(layout)
+        })
     }
 }
 
@@ -102,91 +114,70 @@ impl ImageLayout {
         &bytes[section.offset..section.offset + section.length]
     }
 
+    /// Number of `width`-byte items in a validated section.
+    pub(crate) fn item_count(&self, index: usize, width: usize) -> usize {
+        self.sections[index].length / width
+    }
+
+    fn field<const N: usize>(&self, bytes: &[u8], section_index: usize, index: usize) -> [u8; N] {
+        let offset = self.sections[section_index].offset + index * N;
+        bytes[offset..offset + N]
+            .try_into()
+            .expect("validated section")
+    }
+
     pub(crate) fn u32_at(&self, bytes: &[u8], section_index: usize, index: usize) -> u32 {
-        let section = self.sections[section_index];
-        let offset = section.offset + index * 4;
-        u32::from_le_bytes(
-            bytes[offset..offset + 4]
-                .try_into()
-                .expect("validated u32 section"),
-        )
+        u32::from_le_bytes(self.field(bytes, section_index, index))
     }
 
-    pub(crate) fn key_row_start(&self, bytes: &[u8], key_id: usize) -> usize {
-        self.u32_at(bytes, section::KEY_ROW_OFFSETS, key_id) as usize
+    pub(crate) fn i32_at(&self, bytes: &[u8], section_index: usize, index: usize) -> i32 {
+        i32::from_le_bytes(self.field(bytes, section_index, index))
     }
 
-    pub(crate) fn key_row_end(&self, bytes: &[u8], key_id: usize) -> usize {
-        self.u32_at(bytes, section::KEY_ROW_OFFSETS, key_id + 1) as usize
+    pub(crate) fn u16_at(&self, bytes: &[u8], section_index: usize, index: usize) -> u16 {
+        u16::from_le_bytes(self.field(bytes, section_index, index))
+    }
+
+    pub(crate) fn u24_at(&self, bytes: &[u8], section_index: usize, index: usize) -> u32 {
+        le_u24(bytes, self.sections[section_index].offset + index * 3)
+    }
+
+    /// Item range of group `index` in a validated offset table.
+    pub(crate) fn table_range(&self, bytes: &[u8], table: Table, index: usize) -> Range<usize> {
+        self.u32_at(bytes, table.offsets, index) as usize
+            ..self.u32_at(bytes, table.offsets, index + 1) as usize
+    }
+
+    /// Bytes of group `index` in a validated table over a byte pool.
+    pub(crate) fn table_bytes<'a>(&self, bytes: &'a [u8], table: Table, index: usize) -> &'a [u8] {
+        &self.section_bytes(bytes, table.items)[self.table_range(bytes, table, index)]
+    }
+
+    /// Text of group `index` in a validated table over a validated text pool.
+    pub(crate) fn table_str<'a>(&self, bytes: &'a [u8], table: Table, index: usize) -> &'a str {
+        std::str::from_utf8(self.table_bytes(bytes, table, index)).expect("validated table text")
     }
 
     pub(crate) fn key_max_weight(&self, bytes: &[u8], key_id: usize) -> i32 {
-        let row = self.key_row_start(bytes, key_id);
+        let row = self.table_range(bytes, table::KEY_ROWS, key_id).start;
         self.i32_at(bytes, section::ROW_WEIGHTS, row)
-    }
-
-    pub(crate) fn key_syllable_start(&self, bytes: &[u8], key_id: usize) -> usize {
-        self.u32_at(bytes, section::KEY_SYLLABLE_OFFSETS, key_id) as usize
-    }
-
-    pub(crate) fn key_syllable_end(&self, bytes: &[u8], key_id: usize) -> usize {
-        self.u32_at(bytes, section::KEY_SYLLABLE_OFFSETS, key_id + 1) as usize
-    }
-
-    pub(crate) fn key_code_start(&self, bytes: &[u8], key_id: usize) -> usize {
-        self.u32_at(bytes, section::KEY_CODE_OFFSETS, key_id) as usize
-    }
-
-    pub(crate) fn key_code_end(&self, bytes: &[u8], key_id: usize) -> usize {
-        self.u32_at(bytes, section::KEY_CODE_OFFSETS, key_id + 1) as usize
     }
 
     pub(crate) fn key_id_by_code(&self, bytes: &[u8], position: usize) -> u32 {
         self.u32_at(bytes, section::KEY_IDS_BY_CODE, position)
     }
 
-    pub(crate) fn i32_at(&self, bytes: &[u8], section_index: usize, index: usize) -> i32 {
-        let section = self.sections[section_index];
-        let offset = section.offset + index * 4;
-        i32::from_le_bytes(
-            bytes[offset..offset + 4]
-                .try_into()
-                .expect("validated i32 section"),
-        )
-    }
-
-    pub(crate) fn u16_at(&self, bytes: &[u8], section_index: usize, index: usize) -> u16 {
-        let section = self.sections[section_index];
-        let offset = section.offset + index * 2;
-        u16::from_le_bytes(
-            bytes[offset..offset + 2]
-                .try_into()
-                .expect("validated u16 section"),
-        )
-    }
-
-    pub(crate) fn u24_at(&self, bytes: &[u8], section_index: usize, index: usize) -> u32 {
-        let section = self.sections[section_index];
-        let offset = section.offset + index * 3;
-        u32::from(bytes[offset])
-            | (u32::from(bytes[offset + 1]) << 8)
-            | (u32::from(bytes[offset + 2]) << 16)
-    }
-
     pub(crate) fn node(&self, bytes: &[u8], node: usize) -> TrieNodeView {
         let at = self.sections[section::SPELLING_NODES].offset + node * NODE_SIZE;
         TrieNodeView {
-            child_start: read_u24(bytes, at + NODE_CHILD_START_OFFSET).expect("validated trie node")
-                as usize,
-            child_count: usize::from(u16::from_le_bytes(
-                bytes[at + NODE_CHILD_COUNT_OFFSET..at + NODE_LABEL_OFFSET]
-                    .try_into()
-                    .expect("validated trie node"),
-            )),
-            label_start: read_u24(bytes, at + NODE_LABEL_OFFSET).expect("validated trie node")
-                as usize,
+            child_start: le_u24(bytes, at + NODE_CHILD_START_OFFSET) as usize,
+            child_count: usize::from(u16::from_le_bytes([
+                bytes[at + NODE_CHILD_COUNT_OFFSET],
+                bytes[at + NODE_CHILD_COUNT_OFFSET + 1],
+            ])),
+            label_start: le_u24(bytes, at + NODE_LABEL_OFFSET) as usize,
             label_len: usize::from(bytes[at + NODE_LABEL_LENGTH_OFFSET]),
-            terminal_id: read_u24(bytes, at + NODE_TERMINAL_OFFSET).expect("validated trie node"),
+            terminal_id: le_u24(bytes, at + NODE_TERMINAL_OFFSET),
             max_weight: i32::from_le_bytes(
                 bytes[at + NODE_MAX_WEIGHT_OFFSET..at + NODE_SIZE]
                     .try_into()

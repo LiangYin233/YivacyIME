@@ -61,8 +61,7 @@ impl MemoryDictionary {
     }
 
     pub fn from_backing(backing: Arc<dyn DictionaryBacking>) -> Result<Self, YivacyError> {
-        let mut row_lengths = Vec::new();
-        let layout = ImageLayout::parse(backing.as_bytes(), Some(&mut row_lengths))?;
+        let (layout, row_lengths) = ImageLayout::parse(backing.as_bytes())?;
         let mut dictionary = Self {
             backing,
             layout,
@@ -106,13 +105,8 @@ impl MemoryDictionary {
     }
 
     pub fn key_code(&self, key_id: u32) -> &str {
-        let key_id = key_id as usize;
-        let start = self.layout.key_code_start(self.bytes(), key_id);
-        let end = self.layout.key_code_end(self.bytes(), key_id);
-        std::str::from_utf8(
-            &self.layout.section_bytes(self.bytes(), section::CODE_POOL)[start..end],
-        )
-        .expect("validated key code")
+        self.layout
+            .table_str(self.bytes(), table::KEY_CODES, key_id as usize)
     }
 
     pub fn key_max_weight(&self, key_id: u32) -> i32 {
@@ -127,22 +121,19 @@ impl MemoryDictionary {
                 end: 0,
             };
         }
-        let start = self
-            .layout
-            .key_syllable_start(self.bytes(), key_id as usize);
-        let end = self.layout.key_syllable_end(self.bytes(), key_id as usize);
+        let syllables =
+            self.layout
+                .table_range(self.bytes(), table::KEY_SYLLABLES, key_id as usize);
         SyllableIter {
             dictionary: self,
-            next: start,
-            end,
+            next: syllables.start,
+            end: syllables.end,
         }
     }
 
     pub fn key_row_count(&self, key_id: u32) -> usize {
-        let key_id = key_id as usize;
-        let start = self.layout.key_row_start(self.bytes(), key_id);
-        let end = self.layout.key_row_end(self.bytes(), key_id);
-        end.saturating_sub(start)
+        self.key_row_end(key_id)
+            .saturating_sub(self.key_row_start(key_id))
     }
 
     /// Iterates every row of one key, ordered by descending weight.
@@ -168,18 +159,11 @@ impl MemoryDictionary {
     /// Returns the key-position range covered by a lexical code prefix.
     pub fn prefix_code_range(&self, prefix: &str) -> std::ops::Range<usize> {
         let start = self.lower_bound_code(prefix);
-        let mut low = start;
-        let mut high = self.layout.key_count;
-        while low < high {
-            let middle = low + (high - low) / 2;
-            let key_id = self.key_at_code_position(middle);
-            if self.key_code(key_id).starts_with(prefix) {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
-        }
-        start..low
+        let len = partition_point(self.layout.key_count - start, |offset| {
+            let key_id = self.key_at_code_position(start + offset);
+            self.key_code(key_id).starts_with(prefix)
+        });
+        start..start + len
     }
 
     /// Returns the key-position range whose flattened code exactly matches `code`.
@@ -273,16 +257,8 @@ impl MemoryDictionary {
     }
 
     pub(crate) fn row_text(&self, row_id: usize) -> &str {
-        let start = self
-            .layout
-            .u32_at(self.bytes(), section::ROW_TEXT_OFFSETS, row_id) as usize;
-        let end = self
-            .layout
-            .u32_at(self.bytes(), section::ROW_TEXT_OFFSETS, row_id + 1) as usize;
-        std::str::from_utf8(
-            &self.layout.section_bytes(self.bytes(), section::TEXT_POOL)[start..end],
-        )
-        .expect("validated row text")
+        self.layout
+            .table_str(self.bytes(), table::ROW_TEXTS, row_id)
     }
 
     pub(crate) fn row_weight(&self, row_id: usize) -> i32 {
@@ -291,11 +267,15 @@ impl MemoryDictionary {
     }
 
     pub(crate) fn key_row_start(&self, key_id: u32) -> usize {
-        self.layout.key_row_start(self.bytes(), key_id as usize)
+        self.layout
+            .table_range(self.bytes(), table::KEY_ROWS, key_id as usize)
+            .start
     }
 
     pub(crate) fn key_row_end(&self, key_id: u32) -> usize {
-        self.layout.key_row_end(self.bytes(), key_id as usize)
+        self.layout
+            .table_range(self.bytes(), table::KEY_ROWS, key_id as usize)
+            .end
     }
 
     pub(crate) fn key_syllable_id(&self, position: usize) -> u16 {
@@ -304,53 +284,24 @@ impl MemoryDictionary {
     }
 
     pub(crate) fn syllable_text(&self, syllable_id: usize) -> &str {
-        let start =
-            self.layout
-                .u32_at(self.bytes(), section::SYLLABLE_OFFSETS, syllable_id) as usize;
-        let end = self
-            .layout
-            .u32_at(self.bytes(), section::SYLLABLE_OFFSETS, syllable_id + 1)
-            as usize;
-        std::str::from_utf8(
-            &self
-                .layout
-                .section_bytes(self.bytes(), section::SYLLABLE_POOL)[start..end],
-        )
-        .expect("validated syllable text")
+        self.layout
+            .table_str(self.bytes(), table::SYLLABLES, syllable_id)
     }
 
-    pub(crate) fn key_code_cmp(&self, key_id: u32, code: &str) -> std::cmp::Ordering {
-        self.key_code(key_id).cmp(code)
+    fn code_at_position(&self, position: usize) -> &str {
+        self.key_code(self.key_at_code_position(position))
     }
 
     pub(crate) fn lower_bound_code(&self, code: &str) -> usize {
-        let mut low = 0usize;
-        let mut high = self.layout.key_count;
-        while low < high {
-            let middle = low + (high - low) / 2;
-            let key_id = self.layout.key_id_by_code(self.bytes(), middle);
-            if self.key_code_cmp(key_id, code) == std::cmp::Ordering::Less {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
-        }
-        low
+        partition_point(self.layout.key_count, |position| {
+            self.code_at_position(position) < code
+        })
     }
 
     pub(crate) fn upper_bound_code(&self, code: &str) -> usize {
-        let mut low = 0usize;
-        let mut high = self.layout.key_count;
-        while low < high {
-            let middle = low + (high - low) / 2;
-            let key_id = self.layout.key_id_by_code(self.bytes(), middle);
-            if self.key_code_cmp(key_id, code) != std::cmp::Ordering::Greater {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
-        }
-        low
+        partition_point(self.layout.key_count, |position| {
+            self.code_at_position(position) <= code
+        })
     }
 
     pub(crate) fn code_range(&self, code: &str) -> (usize, usize) {
@@ -404,18 +355,12 @@ impl MemoryDictionary {
                 }
             });
         }
-        let mut low = node.child_start;
-        let mut high = low + node.child_count;
-        while low < high {
-            let middle = low + (high - low) / 2;
-            let child_symbol = self.trie_symbol(middle, 0);
-            match child_symbol.cmp(&symbol) {
-                std::cmp::Ordering::Less => low = middle + 1,
-                std::cmp::Ordering::Greater => high = middle,
-                std::cmp::Ordering::Equal => return Some(self.trie_state_for_child(middle)),
-            }
-        }
-        None
+        let child = node.child_start
+            + partition_point(node.child_count, |offset| {
+                self.trie_symbol(node.child_start + offset, 0) < symbol
+            });
+        (child < node.child_start + node.child_count && self.trie_symbol(child, 0) == symbol)
+            .then(|| self.trie_state_for_child(child))
     }
 
     pub(crate) fn trie_children(&self, state: TrieCursor) -> TrieChildIter<'_> {
@@ -461,16 +406,11 @@ impl MemoryDictionary {
     }
 
     pub(crate) fn syllable_id(&self, syllable: &str) -> Option<u16> {
-        let mut low = 0usize;
-        let mut high = self.layout.syllable_count;
-        while low < high {
-            let middle = low + (high - low) / 2;
-            match self.syllable_text(middle).cmp(syllable) {
-                std::cmp::Ordering::Less => low = middle + 1,
-                std::cmp::Ordering::Greater => high = middle,
-                std::cmp::Ordering::Equal => return u16::try_from(middle).ok(),
-            }
-        }
-        None
+        let found = partition_point(self.layout.syllable_count, |index| {
+            self.syllable_text(index) < syllable
+        });
+        (found < self.layout.syllable_count && self.syllable_text(found) == syllable)
+            .then(|| u16::try_from(found).ok())
+            .flatten()
     }
 }

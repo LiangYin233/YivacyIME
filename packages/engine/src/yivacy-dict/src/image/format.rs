@@ -1,34 +1,19 @@
-//! On-disk constants, header field offsets, and little-endian field access.
+//! On-disk constants, trie node field offsets, and little-endian field access.
 //!
-//! An image is a fixed 40-byte header, a fixed-order directory of 14 section
-//! entries (12 bytes each), and the section payloads. Nothing in the file
-//! records the header size or the section count: both are compile-time
-//! properties of this module, so a reader that disagrees with the writer about
-//! either one is rejected instead of silently misreading the image.
-//!
-//! Header byte layout:
-//!
-//! | offset | size | field |
-//! | --- | --- | --- |
-//! | 0 | 4 | magic `YVDI` |
-//! | 4 | 4 | candidate count |
-//! | 8 | 4 | key count |
-//! | 12 | 4 | reading count |
-//! | 16 | 4 | syllable count |
-//! | 20 | 4 | spelling trie node count |
-//! | 24 | 8 | total candidate weight |
-//! | 32 | 4 | smallest positive weight |
-//! | 36 | 4 | zero-weight candidate count |
-//!
-//! The directory follows the header: one 12-byte entry per section in
-//! [`section`] order, each holding `offset: u32`, `length: u32`, `count: u32`.
-//! Both the header and every section payload start on an 8-byte boundary.
+//! An image is the 4-byte magic, a fixed-order directory of 14 section
+//! lengths (`u32` each), zero padding up to an 8-byte boundary, and the section
+//! payloads. Nothing else is stored: section offsets follow from the lengths
+//! and the 8-byte alignment of every payload, and every count follows from a
+//! section length and its item width. The header size and section count are
+//! compile-time properties of this module, so a reader that disagrees with the
+//! writer about either one is rejected instead of silently misreading the
+//! image.
 
 use super::*;
 
 pub(crate) const MAGIC: &[u8; 4] = b"YVDI";
-pub(crate) const HEADER_SIZE: usize = 40;
-pub(crate) const SECTION_ENTRY_SIZE: usize = 12;
+pub(crate) const HEADER_SIZE: usize = MAGIC.len();
+pub(crate) const SECTION_ENTRY_SIZE: usize = 4;
 pub(crate) const NODE_SIZE: usize = 16;
 
 /// Field offsets inside one fixed-size spelling-trie node.
@@ -45,38 +30,15 @@ pub(crate) const NODE_MAX_WEIGHT_OFFSET: usize = 12;
 pub(crate) const U24_MAX: usize = 0x00ff_ffff;
 pub(crate) const EMPTY_ID: u32 = 0x00ff_ffff;
 pub(crate) const SECTION_COUNT: usize = 14;
-/// First payload byte: the header plus the fixed-size section directory.
-///
-/// [`HEADER_SIZE`] and [`SECTION_ENTRY_SIZE`] are both multiples of eight, so
-/// this stays 8-byte aligned and the compiler only pads between sections.
-pub(crate) const DATA_START: usize = HEADER_SIZE + SECTION_COUNT * SECTION_ENTRY_SIZE;
+/// First payload byte: the magic plus the section directory, rounded up to the
+/// next 8-byte boundary. The compiler writes zeros in the padding.
+pub(crate) const DATA_START: usize =
+    align_to_eight(HEADER_SIZE + SECTION_COUNT * SECTION_ENTRY_SIZE);
 
-/// Field offsets inside the fixed header.
-pub(crate) mod header {
-    pub const CANDIDATE_COUNT_OFFSET: usize = 4;
-    pub const KEY_COUNT_OFFSET: usize = 8;
-    pub const READING_COUNT_OFFSET: usize = 12;
-    pub const SYLLABLE_COUNT_OFFSET: usize = 16;
-    pub const SPELLING_NODE_COUNT_OFFSET: usize = 20;
-    /// Total candidate weight, a `u64`.
-    pub const TOTAL_WEIGHT_OFFSET: usize = 24;
-    pub const MINIMUM_POSITIVE_WEIGHT_OFFSET: usize = 32;
-    pub const ZERO_WEIGHT_COUNT_OFFSET: usize = 36;
-}
-
-/// Field offsets inside one section directory entry, relative to its start.
+/// Accumulates the weight aggregate the weight model reads.
 ///
-/// Sections are addressed by position, so an entry carries no identity.
-pub(crate) mod section_entry {
-    pub const OFFSET: usize = 0;
-    pub const LENGTH: usize = 4;
-    pub const COUNT: usize = 8;
-}
-
-/// Accumulates the weight aggregate the header records.
-///
-/// Compilation builds it while writing rows; validation rebuilds it while
-/// checking them. Both sides use this type so the aggregate cannot drift.
+/// Validation builds it while checking rows, so the aggregate is derived from
+/// the rows themselves.
 pub(crate) struct WeightStats {
     total: u64,
     minimum_positive: i32,
@@ -147,6 +109,53 @@ pub(crate) mod section {
     pub const SPELLING_LOGICAL_IDS: usize = 13;
 }
 
+/// A `u32` offset table and the section whose items it partitions.
+///
+/// Entry `i` and entry `i + 1` bound item group `i`, so a table holds one more
+/// entry than it has groups and its last entry equals the item count.
+#[derive(Clone, Copy)]
+pub(crate) struct Table {
+    pub offsets: usize,
+    pub items: usize,
+    pub item_width: usize,
+}
+
+/// The five offset tables of an image.
+pub(crate) mod table {
+    use super::{section, Table};
+
+    /// Rows of each key.
+    pub const KEY_ROWS: Table = Table {
+        offsets: section::KEY_ROW_OFFSETS,
+        items: section::ROW_WEIGHTS,
+        item_width: 4,
+    };
+    /// Syllable ids of each reading key.
+    pub const KEY_SYLLABLES: Table = Table {
+        offsets: section::KEY_SYLLABLE_OFFSETS,
+        items: section::KEY_SYLLABLE_IDS,
+        item_width: 2,
+    };
+    /// Text of each syllable.
+    pub const SYLLABLES: Table = Table {
+        offsets: section::SYLLABLE_OFFSETS,
+        items: section::SYLLABLE_POOL,
+        item_width: 1,
+    };
+    /// Code of each key.
+    pub const KEY_CODES: Table = Table {
+        offsets: section::KEY_CODE_OFFSETS,
+        items: section::CODE_POOL,
+        item_width: 1,
+    };
+    /// Text of each row.
+    pub const ROW_TEXTS: Table = Table {
+        offsets: section::ROW_TEXT_OFFSETS,
+        items: section::TEXT_POOL,
+        item_width: 1,
+    };
+}
+
 pub(crate) fn corrupt() -> YivacyError {
     YivacyError::new(ErrorCode::CorruptPack)
 }
@@ -161,32 +170,29 @@ pub(crate) fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, YivacyError> 
     Ok(u32::from_le_bytes(raw))
 }
 
-pub(crate) fn read_u64(bytes: &[u8], offset: usize) -> Result<u64, YivacyError> {
-    let end = offset.checked_add(8).ok_or_else(corrupt)?;
-    let raw: [u8; 8] = bytes
-        .get(offset..end)
-        .ok_or_else(corrupt)?
-        .try_into()
-        .map_err(|_| corrupt())?;
-    Ok(u64::from_le_bytes(raw))
+/// Reads a little-endian `u24` from bytes that validation already bounded.
+pub(crate) fn le_u24(bytes: &[u8], offset: usize) -> u32 {
+    u32::from(bytes[offset])
+        | (u32::from(bytes[offset + 1]) << 8)
+        | (u32::from(bytes[offset + 2]) << 16)
 }
 
-pub(crate) fn read_i32(bytes: &[u8], offset: usize) -> Result<i32, YivacyError> {
-    let end = offset.checked_add(4).ok_or_else(corrupt)?;
-    let raw: [u8; 4] = bytes
-        .get(offset..end)
-        .ok_or_else(corrupt)?
-        .try_into()
-        .map_err(|_| corrupt())?;
-    Ok(i32::from_le_bytes(raw))
-}
-
-pub(crate) fn read_u24(bytes: &[u8], offset: usize) -> Result<u32, YivacyError> {
-    let end = offset.checked_add(3).ok_or_else(corrupt)?;
-    let raw = bytes.get(offset..end).ok_or_else(corrupt)?;
-    Ok(u32::from(raw[0]) | (u32::from(raw[1]) << 8) | (u32::from(raw[2]) << 16))
-}
-
-pub(crate) fn align_to_eight(value: usize) -> usize {
+pub(crate) const fn align_to_eight(value: usize) -> usize {
     value.saturating_add(7) & !7
+}
+
+/// Returns the number of leading positions in `0..len` for which `before`
+/// holds, assuming it holds for a prefix and fails for the rest.
+pub(crate) fn partition_point(len: usize, before: impl Fn(usize) -> bool) -> usize {
+    let mut low = 0;
+    let mut high = len;
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if before(middle) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    low
 }

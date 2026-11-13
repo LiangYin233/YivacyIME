@@ -1,7 +1,7 @@
 macro_rules! dictionary_tests {
     (dictionary) => {
 use super::{DictionaryBacking, DictionaryEntry, MemoryDictionary};
-use super::image::{DATA_START, HEADER_SIZE, SECTION_COUNT, SECTION_ENTRY_SIZE};
+use super::image::{align_to_eight, DATA_START, HEADER_SIZE, SECTION_COUNT, SECTION_ENTRY_SIZE};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use yivacy_pinyin::{PinyinGraph, SpellingRules};
@@ -568,11 +568,11 @@ fn write_u24(bytes: &mut [u8], offset: usize, value: u32) {
 }
 
 fn section_range(bytes: &[u8], section_index: usize) -> (usize, usize) {
-    let entry = HEADER_SIZE + section_index * SECTION_ENTRY_SIZE;
-    (
-        read_u32(bytes, entry) as usize,
-        read_u32(bytes, entry + 4) as usize,
-    )
+    let length = |index: usize| read_u32(bytes, HEADER_SIZE + index * SECTION_ENTRY_SIZE) as usize;
+    let offset = (0..section_index).fold(DATA_START, |offset, index| {
+        align_to_eight(offset + length(index))
+    });
+    (offset, length(section_index))
 }
 
 fn assert_corrupt_image(bytes: Vec<u8>) {
@@ -724,8 +724,11 @@ fn image_round_trips_through_the_header() {
     let dictionary = corruption_fixture();
     let image = dictionary.to_image_bytes().to_vec();
     assert_eq!(&image[..4], b"YVDI");
-    assert_eq!(SECTION_ENTRY_SIZE, 12);
-    assert_eq!(HEADER_SIZE + SECTION_COUNT * SECTION_ENTRY_SIZE, DATA_START);
+    assert_eq!(SECTION_ENTRY_SIZE, 4);
+    assert_eq!(
+        align_to_eight(HEADER_SIZE + SECTION_COUNT * SECTION_ENTRY_SIZE),
+        DATA_START
+    );
     assert_eq!(DATA_START % 8, 0);
 
     let parsed = MemoryDictionary::from_bytes(image).expect("a fresh image should parse");

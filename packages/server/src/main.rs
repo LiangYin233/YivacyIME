@@ -35,7 +35,7 @@ const EXIT_SERVER: u8 = 5;
 /// An Octagram grammar could not be validated.
 const EXIT_OCTAGRAM: u8 = 6;
 /// Stable per-user process mutex: all launch paths share one engine server.
-const SERVER_MUTEX_NAME: &str = "Local\\YivacyIME-EngineServer-v4";
+const SERVER_MUTEX_NAME: &str = "Local\\YivacyIME-EngineServer";
 
 struct Options {
     dictionary: Option<PathBuf>,

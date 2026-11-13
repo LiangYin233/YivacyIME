@@ -417,7 +417,6 @@ fn manifest_names_default_to_the_file_stem_and_skip_other_yaml() {
         "---\ncolumns: [text, code, weight]\n...\n词 ci 3\n书 shu 4\n",
     );
     let report = build_directory(&root).expect("fixture should build");
-    assert_eq!(report.manifest.format_version, 1);
     assert_eq!(
         report
             .manifest

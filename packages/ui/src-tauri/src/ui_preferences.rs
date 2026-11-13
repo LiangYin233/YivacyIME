@@ -22,7 +22,6 @@ static CANDIDATE_THEMES: std::sync::LazyLock<Vec<CandidateTheme>> =
             .expect("candidate theme catalogue should be valid JSON")
     });
 
-const UI_PREFERENCES_VERSION: u16 = 1;
 const MAX_ANIMATION_MS: u16 = 2000;
 const MAX_HIGHLIGHT_MS: u16 = 1000;
 
@@ -81,22 +80,11 @@ impl Default for CandidateUiConfig {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Validate)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize, Validate)]
 #[serde(default, deny_unknown_fields)]
 pub struct UiPreferences {
-    #[garde(range(equal = UI_PREFERENCES_VERSION))]
-    pub schema_version: u16,
     #[garde(dive)]
     pub candidate_ui: CandidateUiConfig,
-}
-
-impl Default for UiPreferences {
-    fn default() -> Self {
-        Self {
-            schema_version: UI_PREFERENCES_VERSION,
-            candidate_ui: CandidateUiConfig::default(),
-        }
-    }
 }
 
 fn valid_hex_color(value: &str, _: &()) -> garde::Result {

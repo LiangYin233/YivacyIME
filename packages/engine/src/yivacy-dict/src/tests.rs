@@ -719,8 +719,7 @@ fn image_rejects_duplicate_canonical_rows() {
 fn image_round_trips_through_the_header() {
     let dictionary = corruption_fixture();
     let image = dictionary.to_image_bytes().to_vec();
-    assert_eq!(&image[..4], b"YDI1");
-    assert_eq!(u16::from_le_bytes(image[4..6].try_into().unwrap()), 1);
+    assert_eq!(&image[..4], b"YVDI");
     assert_eq!(SECTION_ENTRY_SIZE, 12);
     assert_eq!(HEADER_SIZE + SECTION_COUNT * SECTION_ENTRY_SIZE, DATA_START);
     assert_eq!(DATA_START % 8, 0);
@@ -732,25 +731,16 @@ fn image_round_trips_through_the_header() {
 }
 
 #[test]
-fn image_rejects_corrupt_magic_versions_and_reserved_header_bytes() {
+fn image_rejects_corrupt_magic() {
     let image = corruption_fixture().to_image_bytes().to_vec();
 
     let mut corrupt_magic = image.clone();
     corrupt_magic[0] = b'X';
     assert_corrupt_image(corrupt_magic);
 
-    let mut unknown_version = image.clone();
-    write_u16(&mut unknown_version, 4, 2);
-    assert_eq!(
-        MemoryDictionary::from_bytes(unknown_version)
-            .err()
-            .map(|error| error.code()),
-        Some(ErrorCode::UnsupportedPack)
-    );
-
-    let mut reserved = image;
-    write_u32(&mut reserved, 28, 1);
-    assert_corrupt_image(reserved);
+    let mut legacy_magic = image;
+    legacy_magic[..4].copy_from_slice(b"YDI1");
+    assert_corrupt_image(legacy_magic);
 }
 
 #[test]
@@ -795,7 +785,7 @@ fn mapped_image_file_rejects_missing_and_truncated_files() {
     );
 
     let path = temporary_image_path("truncated");
-    std::fs::write(&path, b"YDI1").expect("truncated fixture should write");
+    std::fs::write(&path, b"YVDI").expect("truncated fixture should write");
     assert_eq!(
         crate::load_image_file(&path)
             .err()

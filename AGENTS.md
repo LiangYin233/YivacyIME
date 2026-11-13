@@ -32,7 +32,7 @@ Do not bump the version number of a format, protocol, or similar artifact unless
 
 One writer per process. `DataRoot::transaction` returns a process-local write token that holds the writer lock, and every mutation of published state passes through it; `DataRoot::stage_resource` writes only into a private staging directory that no configuration references. Writers in different processes are not mutually excluded, and the data root has no file lock; do not reintroduce one.
 
-Instance exclusivity uses named kernel mutexes only: `Local\YivacyIME-EngineServer-v4` (one engine per session), `Local\YivacyIME-UI` (one settings window, also probed by TSF), and `Local\YivacyIME-Runtime` (one TSF host launches the engine). The engine pipe always uses `ENGINE_PIPE_NAME` with `FILE_FLAG_FIRST_PIPE_INSTANCE`; there is no configurable endpoint.
+Instance exclusivity uses named kernel mutexes only: `Local\YivacyIME-EngineServer` (one engine per session), `Local\YivacyIME-UI` (one settings window, also probed by TSF), and `Local\YivacyIME-Runtime` (one TSF host launches the engine). The engine pipe always uses `ENGINE_PIPE_NAME` with `FILE_FLAG_FIRST_PIPE_INSTANCE`; there is no configurable endpoint.
 
 Crash consistency comes from atomic single-document replacement and a fixed write order: publish a resource directory before referencing it, remove the reference before deleting the directory. An unreferenced `import-*` directory is acceptable and is never cleaned up. Staging directories sit next to the data root and hold only unpublished bytes; the first transaction of a process removes the ones whose owning process is gone.
 

@@ -478,8 +478,6 @@ fn set_node_weight(node: &mut [u8; NODE_SIZE], weight: i32) {
 impl ImageLayout {
     fn write_header(&self, output: &mut [u8]) -> Result<(), YivacyError> {
         output[0..4].copy_from_slice(MAGIC);
-        write_u16(output, header::VERSION_OFFSET, VERSION);
-        write_u16(output, header::RESERVED_U16_OFFSET, 0);
         write_header_u32(output, header::CANDIDATE_COUNT_OFFSET, self.candidate_count)?;
         write_header_u32(output, header::KEY_COUNT_OFFSET, self.key_count)?;
         write_header_u32(output, header::READING_COUNT_OFFSET, self.reading_count)?;
@@ -489,7 +487,6 @@ impl ImageLayout {
             header::SPELLING_NODE_COUNT_OFFSET,
             self.spelling_node_count,
         )?;
-        write_u32(output, header::RESERVED_U32_OFFSET, 0);
         write_u64(output, header::TOTAL_WEIGHT_OFFSET, self.total_weight);
         write_i32(
             output,
@@ -528,10 +525,6 @@ fn write_header_u32(output: &mut [u8], offset: usize, value: usize) -> Result<()
     let value = u32::try_from(value).map_err(|_| corrupt())?;
     write_u32(output, offset, value);
     Ok(())
-}
-
-pub(crate) fn write_u16(output: &mut [u8], offset: usize, value: u16) {
-    output[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
 }
 
 pub(crate) fn write_u64(output: &mut [u8], offset: usize, value: u64) {

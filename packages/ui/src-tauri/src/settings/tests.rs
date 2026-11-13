@@ -111,7 +111,6 @@ macro_rules! yivacy_tests {
             MAX_DICTIONARY_SOURCE_BYTES,
         };
         use crate::settings::tests::{dictionary_settings, dictionary_yaml, TemporaryDataRoot};
-        use yivacy_host::RUNTIME_CONFIG_VERSION;
 
         fn install(
             temporary: &TemporaryDataRoot,
@@ -384,7 +383,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn runtime_config_keeps_protocol_version_one_and_has_no_dictionary_ids() {
+        fn runtime_config_persists_without_protocol_version_or_dictionary_ids() {
             let temporary = TemporaryDataRoot::new();
             let settings = dictionary_settings(&temporary.root);
             settings
@@ -398,15 +397,11 @@ macro_rules! yivacy_tests {
                 &std::fs::read(temporary.root.desired_config_path()).unwrap(),
             )
             .unwrap();
-            assert_eq!(RUNTIME_CONFIG_VERSION, 1);
-            assert_eq!(
-                raw["protocol_version"].as_u64(),
-                Some(u64::from(RUNTIME_CONFIG_VERSION))
-            );
+            assert!(raw.get("protocol_version").is_none());
             assert!(raw.get("dictionary_ids").is_none());
 
             let mut unsupported = raw;
-            unsupported["protocol_version"] = serde_json::json!(2);
+            unsupported["protocol_version"] = serde_json::json!(1);
             std::fs::write(
                 temporary.root.desired_config_path(),
                 serde_json::to_vec_pretty(&unsupported).unwrap(),
@@ -999,12 +994,25 @@ macro_rules! yivacy_tests {
 
             // Unknown keys in ui.json are rejected like any other config file.
             let mut raw = serde_json::to_value(UiPreferences::default()).unwrap();
+            assert!(raw.get("schema_version").is_none());
             raw.as_object_mut()
                 .unwrap()
                 .insert("window_position".to_owned(), serde_json::json!([0, 0]));
             std::fs::write(
                 root.ui_preferences_path(),
                 serde_json::to_vec_pretty(&raw).unwrap(),
+            )
+            .unwrap();
+            assert!(ui_preferences::read(root).is_err());
+
+            let mut legacy = serde_json::to_value(UiPreferences::default()).unwrap();
+            legacy
+                .as_object_mut()
+                .unwrap()
+                .insert("schema_version".to_owned(), serde_json::json!(1));
+            std::fs::write(
+                root.ui_preferences_path(),
+                serde_json::to_vec_pretty(&legacy).unwrap(),
             )
             .unwrap();
             assert!(ui_preferences::read(root).is_err());
@@ -1623,8 +1631,8 @@ macro_rules! yivacy_tests {
                 .is_file());
             assert!(temporary.root.emoji_overrides_path().is_file());
             assert_eq!(
-                temporary.root.read_runtime_config().unwrap().unwrap().protocol_version,
-                1
+                temporary.root.read_runtime_config().unwrap(),
+                Some(yivacy_host::RuntimeConfig::default())
             );
         }
     };

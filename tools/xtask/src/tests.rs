@@ -513,7 +513,7 @@ fn package_removes_retired_artifacts_without_changing_other_files() {
 }
 
 #[test]
-fn package_default_runtime_config_matches_protocol_v1() {
+fn package_default_runtime_config_matches_defaults() {
     let root = std::env::temp_dir().join(format!(
         "yivacy-xtask-default-config-{}-{}",
         std::process::id(),

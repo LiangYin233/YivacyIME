@@ -755,7 +755,7 @@ macro_rules! tests {
                 std::fs::read(&source).unwrap(),
                 contents[yivacy_host::package::DEFAULT_DICTIONARY_SOURCE_PATH]
             );
-            assert_eq!(&std::fs::read(&cache).unwrap()[..4], b"YDI1");
+            assert_eq!(&std::fs::read(&cache).unwrap()[..4], b"YVDI");
             let manifest: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
             assert_eq!(manifest["total_rows"], 5);
@@ -784,7 +784,7 @@ macro_rules! tests {
                 std::fs::read(&source).unwrap(),
                 contents[yivacy_host::package::DEFAULT_DICTIONARY_SOURCE_PATH]
             );
-            assert_eq!(&std::fs::read(&cache).unwrap()[..4], b"YDI1");
+            assert_eq!(&std::fs::read(&cache).unwrap()[..4], b"YVDI");
             assert_eq!(
                 root.read_runtime_config().unwrap(),
                 Some(user_config)

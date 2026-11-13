@@ -1451,10 +1451,9 @@
   ],
   "runtime_config_examples": [
     {
-      "label": "runtime-config-v1",
+      "label": "runtime-config",
       "path": "config.json",
       "config": {
-        "protocol_version": 1,
         "octagram_model_id": null,
         "log_level": "warn",
         "key_mappings": [

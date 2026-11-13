@@ -18,9 +18,6 @@ use yivacy_types::{is_valid_entry_text, ErrorCode, YivacyError};
 /// Only files with this suffix are accepted as dictionary sources.
 const SOURCE_SUFFIX: &str = ".dict.yaml";
 
-/// `manifest.json` layout version written by this compiler.
-const MANIFEST_FORMAT_VERSION: u16 = 1;
-
 /// Severity of one build-time import diagnostic.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -53,7 +50,6 @@ pub struct SourceFile {
 /// Build metadata written next to the dictionary image.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct BuildManifest {
-    pub format_version: u16,
     pub source_digest: String,
     pub total_rows: usize,
     pub files: Vec<SourceFile>,
@@ -473,7 +469,6 @@ impl BuildState {
             .cloned()
             .collect();
         let manifest = BuildManifest {
-            format_version: MANIFEST_FORMAT_VERSION,
             source_digest,
             total_rows: dictionary.candidate_count(),
             files,

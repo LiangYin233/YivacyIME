@@ -9,7 +9,6 @@ use yivacy_ipc::{
 };
 use yivacy_rules::ExtensionConfig;
 
-pub const RUNTIME_CONFIG_VERSION: u16 = 1;
 /// The saved log level that enables verbose host diagnostics.
 pub(crate) const DEBUG_LOG_LEVEL: &str = "debug";
 /// Accepted values for [`RuntimeConfig::log_level`].
@@ -18,8 +17,6 @@ const LOG_LEVELS: [&str; 4] = ["error", "warn", "info", DEBUG_LOG_LEVEL];
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeConfig {
-    #[garde(range(equal = RUNTIME_CONFIG_VERSION))]
-    pub protocol_version: u16,
     /// Optional Octagram `.gram` model selected for candidate reranking.
     #[serde(default)]
     #[garde(inner(custom(valid_identifier)))]
@@ -38,7 +35,6 @@ pub struct RuntimeConfig {
 impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
-            protocol_version: RUNTIME_CONFIG_VERSION,
             octagram_model_id: None,
             log_level: "warn".to_owned(),
             key_mappings: default_key_mappings(),

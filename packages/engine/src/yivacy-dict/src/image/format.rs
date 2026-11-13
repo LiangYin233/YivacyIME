@@ -1,6 +1,6 @@
 //! On-disk constants, header field offsets, and little-endian field access.
 //!
-//! An image is a fixed 48-byte header, a fixed-order directory of 14 section
+//! An image is a fixed 40-byte header, a fixed-order directory of 14 section
 //! entries (12 bytes each), and the section payloads. Nothing in the file
 //! records the header size or the section count: both are compile-time
 //! properties of this module, so a reader that disagrees with the writer about
@@ -10,18 +10,15 @@
 //!
 //! | offset | size | field |
 //! | --- | --- | --- |
-//! | 0 | 4 | magic `YDI1` |
-//! | 4 | 2 | format version (`1`) |
-//! | 6 | 2 | reserved, must be zero |
-//! | 8 | 4 | candidate count |
-//! | 12 | 4 | key count |
-//! | 16 | 4 | reading count |
-//! | 20 | 4 | syllable count |
-//! | 24 | 4 | spelling trie node count |
-//! | 28 | 4 | reserved, must be zero |
-//! | 32 | 8 | total candidate weight |
-//! | 40 | 4 | smallest positive weight |
-//! | 44 | 4 | zero-weight candidate count |
+//! | 0 | 4 | magic `YVDI` |
+//! | 4 | 4 | candidate count |
+//! | 8 | 4 | key count |
+//! | 12 | 4 | reading count |
+//! | 16 | 4 | syllable count |
+//! | 20 | 4 | spelling trie node count |
+//! | 24 | 8 | total candidate weight |
+//! | 32 | 4 | smallest positive weight |
+//! | 36 | 4 | zero-weight candidate count |
 //!
 //! The directory follows the header: one 12-byte entry per section in
 //! [`section`] order, each holding `offset: u32`, `length: u32`, `count: u32`.
@@ -29,9 +26,8 @@
 
 use super::*;
 
-pub(crate) const MAGIC: &[u8; 4] = b"YDI1";
-pub(crate) const VERSION: u16 = 1;
-pub(crate) const HEADER_SIZE: usize = 48;
+pub(crate) const MAGIC: &[u8; 4] = b"YVDI";
+pub(crate) const HEADER_SIZE: usize = 40;
 pub(crate) const SECTION_ENTRY_SIZE: usize = 12;
 pub(crate) const NODE_SIZE: usize = 16;
 
@@ -56,25 +52,16 @@ pub(crate) const SECTION_COUNT: usize = 14;
 pub(crate) const DATA_START: usize = HEADER_SIZE + SECTION_COUNT * SECTION_ENTRY_SIZE;
 
 /// Field offsets inside the fixed header.
-///
-/// Names carry the `_OFFSET` suffix because the value at that offset has a
-/// same-named constant in the parent module.
 pub(crate) mod header {
-    /// Format version, a `u16`.
-    pub const VERSION_OFFSET: usize = 4;
-    /// Reserved padding, a `u16` that must be zero.
-    pub const RESERVED_U16_OFFSET: usize = 6;
-    pub const CANDIDATE_COUNT_OFFSET: usize = 8;
-    pub const KEY_COUNT_OFFSET: usize = 12;
-    pub const READING_COUNT_OFFSET: usize = 16;
-    pub const SYLLABLE_COUNT_OFFSET: usize = 20;
-    pub const SPELLING_NODE_COUNT_OFFSET: usize = 24;
-    /// Reserved padding, a `u32` that must be zero.
-    pub const RESERVED_U32_OFFSET: usize = 28;
+    pub const CANDIDATE_COUNT_OFFSET: usize = 4;
+    pub const KEY_COUNT_OFFSET: usize = 8;
+    pub const READING_COUNT_OFFSET: usize = 12;
+    pub const SYLLABLE_COUNT_OFFSET: usize = 16;
+    pub const SPELLING_NODE_COUNT_OFFSET: usize = 20;
     /// Total candidate weight, a `u64`.
-    pub const TOTAL_WEIGHT_OFFSET: usize = 32;
-    pub const MINIMUM_POSITIVE_WEIGHT_OFFSET: usize = 40;
-    pub const ZERO_WEIGHT_COUNT_OFFSET: usize = 44;
+    pub const TOTAL_WEIGHT_OFFSET: usize = 24;
+    pub const MINIMUM_POSITIVE_WEIGHT_OFFSET: usize = 32;
+    pub const ZERO_WEIGHT_COUNT_OFFSET: usize = 36;
 }
 
 /// Field offsets inside one section directory entry, relative to its start.
@@ -162,16 +149,6 @@ pub(crate) mod section {
 
 pub(crate) fn corrupt() -> YivacyError {
     YivacyError::new(ErrorCode::CorruptPack)
-}
-
-pub(crate) fn read_u16(bytes: &[u8], offset: usize) -> Result<u16, YivacyError> {
-    let end = offset.checked_add(2).ok_or_else(corrupt)?;
-    let raw: [u8; 2] = bytes
-        .get(offset..end)
-        .ok_or_else(corrupt)?
-        .try_into()
-        .map_err(|_| corrupt())?;
-    Ok(u16::from_le_bytes(raw))
 }
 
 pub(crate) fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, YivacyError> {

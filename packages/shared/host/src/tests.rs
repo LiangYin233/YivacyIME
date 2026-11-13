@@ -362,12 +362,12 @@ macro_rules! tests {
             assert!(!path.join("escape.dict.yaml").exists());
 
             root.transaction()
-                .write_dictionary_build(b"compiled image", b"{\"format_version\":1}")
+                .write_dictionary_build(b"compiled image", b"{\"files\":[]}")
                 .unwrap();
             assert_eq!(std::fs::read(root.dictionary_cache()).unwrap(), b"compiled image");
             assert_eq!(
                 std::fs::read(root.dictionary_manifest()).unwrap(),
-                b"{\"format_version\":1}"
+                b"{\"files\":[]}"
             );
 
             root.transaction()
@@ -418,11 +418,11 @@ macro_rules! tests {
             assert_eq!(root.read_runtime_config().unwrap(), Some(custom.clone()));
             assert_eq!(std::fs::read(root.emoji_overrides_path()).unwrap(), b"user emoji");
 
-            std::fs::write(root.desired_config_path(), br#"{"protocol_version":2}"#).unwrap();
+            std::fs::write(root.desired_config_path(), br#"{"log_level":"verbose"}"#).unwrap();
             resources.install(&mut root.transaction()).unwrap();
             assert_eq!(root.read_runtime_config().unwrap(), Some(RuntimeConfig::default()));
 
-            std::fs::write(root.desired_config_path(), br#"{"protocol_version":2}"#).unwrap();
+            std::fs::write(root.desired_config_path(), br#"{"log_level":"verbose"}"#).unwrap();
             resources.restore(&mut root.transaction()).unwrap();
             assert_eq!(root.read_runtime_config().unwrap(), Some(RuntimeConfig::default()));
             // The caller compiles the cache from the installed source.
@@ -431,15 +431,6 @@ macro_rules! tests {
             resources.restore(&mut root.transaction()).unwrap();
             assert_eq!(root.read_runtime_config().unwrap(), Some(RuntimeConfig::default()));
             let _ = std::fs::remove_dir_all(path);
-        }
-
-        #[test]
-        fn runtime_config_rejects_older_protocol_version() {
-            let unsupported_config = RuntimeConfig {
-                protocol_version: RUNTIME_CONFIG_VERSION - 1,
-                ..RuntimeConfig::default()
-            };
-            assert_eq!(unsupported_config.validate(), Err(DataError::InvalidConfig));
         }
 
         #[test]
@@ -470,13 +461,12 @@ macro_rules! tests {
         #[test]
         fn runtime_config_defaults_and_validates_storage_fields() {
             let defaults = RuntimeConfig::default();
-            assert_eq!(RUNTIME_CONFIG_VERSION, 1);
-            assert_eq!(defaults.protocol_version, 1);
             assert_eq!(defaults.extensions, ExtensionConfig::default());
             assert_eq!(crate::EngineParameters::default().ranking.user_context_weight_percent, 20);
             assert_eq!(crate::EngineParameters::default().ranking.boundary_penalty_units, 32);
             assert_eq!(defaults.validate(), Ok(()));
             let encoded = serde_json::to_value(&defaults).unwrap();
+            assert!(encoded.get("protocol_version").is_none());
             assert!(encoded.get("dictionary_ids").is_none());
             for ordinal in 1..=9 {
                 assert!(defaults.key_mappings.iter().any(|mapping| {

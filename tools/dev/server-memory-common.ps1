@@ -365,9 +365,6 @@ function Get-ConfigInfo {
         throw "Server did not create its runtime config at $configPath"
     }
     $config = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($config.protocol_version -ne 1) {
-        throw "The isolated runtime config must use protocol version 1"
-    }
     if ($null -ne $config.octagram_model_id) { throw "The isolated runtime config selected an Octagram model" }
     $octagramDirectory = Join-Path $DataDirectory "octagram"
     $grammarFiles = @(Get-ChildItem -LiteralPath $octagramDirectory -Recurse -File -Filter "*.gram")

@@ -18,7 +18,7 @@ from typing import Any
 
 SEED = "yivacy-decoder-1000-v1"
 FRAME_SIZE_PER_LENGTH = 5000
-IMAGE_HEADER_SIZE = 48
+IMAGE_HEADER_SIZE = 40
 IMAGE_SECTION_ENTRY_SIZE = 12
 IMAGE_SECTION_COUNT = 14
 IMAGE_DATA_START = IMAGE_HEADER_SIZE + IMAGE_SECTION_ENTRY_SIZE * IMAGE_SECTION_COUNT
@@ -32,12 +32,10 @@ USER_CASES = [
 
 
 def read_image(image_path: Path) -> tuple[list[dict[str, Any]], int]:
-    """Reads the YDI1 image: fixed header, 14 fixed-order sections, payloads."""
+    """Reads the YVDI image: fixed header, 14 fixed-order sections, payloads."""
     data = image_path.read_bytes()
-    if len(data) < IMAGE_DATA_START or data[:4] != b"YDI1":
+    if len(data) < IMAGE_DATA_START or data[:4] != b"YVDI":
         raise ValueError(f"not a supported dictionary image: {image_path}")
-    if struct.unpack_from("<H", data, 4)[0] != 1:
-        raise ValueError(f"unsupported dictionary image version: {image_path}")
     sections = []
     for index in range(IMAGE_SECTION_COUNT):
         offset, length, count = struct.unpack_from(
@@ -74,7 +72,7 @@ def read_image(image_path: Path) -> tuple[list[dict[str, Any]], int]:
         for start, end in zip(syllable_offsets, syllable_offsets[1:])
     ]
     entries = []
-    reading_count = struct.unpack_from("<I", data, 16)[0]
+    reading_count = struct.unpack_from("<I", data, 12)[0]
     for key, (start, end) in enumerate(zip(row_offsets, row_offsets[1:])):
         reading = [syllables[reading_ids[index]] for index in range(
             reading_offsets[key], reading_offsets[key + 1]
@@ -84,7 +82,7 @@ def read_image(image_path: Path) -> tuple[list[dict[str, Any]], int]:
                 "text": text_pool[text_offsets[row]:text_offsets[row + 1]].decode("utf-8"),
                 "syllables": reading, "weight": weights[row],
             })
-    if len(entries) != struct.unpack_from("<I", data, 8)[0]:
+    if len(entries) != struct.unpack_from("<I", data, 4)[0]:
         raise ValueError("dictionary image row count does not match its header")
     return entries, len(entries)
 

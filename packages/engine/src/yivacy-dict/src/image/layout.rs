@@ -30,14 +30,6 @@ impl ImageLayout {
         if bytes.len() < DATA_START || bytes.get(..4) != Some(MAGIC.as_slice()) {
             return Err(corrupt());
         }
-        if read_u16(bytes, header::VERSION_OFFSET)? != VERSION {
-            return Err(YivacyError::new(ErrorCode::UnsupportedPack));
-        }
-        if read_u16(bytes, header::RESERVED_U16_OFFSET)? != 0
-            || read_u32(bytes, header::RESERVED_U32_OFFSET)? != 0
-        {
-            return Err(corrupt());
-        }
         let candidate_count = read_u32(bytes, header::CANDIDATE_COUNT_OFFSET)? as usize;
         let key_count = read_u32(bytes, header::KEY_COUNT_OFFSET)? as usize;
         let reading_count = read_u32(bytes, header::READING_COUNT_OFFSET)? as usize;

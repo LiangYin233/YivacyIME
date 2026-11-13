@@ -585,13 +585,13 @@ fn the_facade_publishes_the_dictionary_image_surface_a_front_end_needs() {
 }
 
 #[test]
-fn an_unsupported_dictionary_image_version_is_rejected() {
-    let root_path = temp_root("unsupported-version-image");
+fn an_unrecognized_dictionary_image_magic_is_rejected() {
+    let root_path = temp_root("unrecognized-magic-image");
     let root = DataRoot::from_path(&root_path).unwrap();
     root.ensure_layout().unwrap();
     let path = root.dictionary_cache();
     let mut bytes = fixture_dictionary().to_image_bytes().to_vec();
-    bytes[4..6].copy_from_slice(&3u16.to_le_bytes());
+    bytes[..4].copy_from_slice(b"YDI1");
     yivacy_host::files::write_atomic(&path, &bytes).unwrap();
 
     assert!(matches!(
@@ -599,7 +599,7 @@ fn an_unsupported_dictionary_image_version_is_rejected() {
             parameters: test_parameters().into(),
             ..BackendOptions::new(root_path.clone())
         }),
-        Err(BackendError::Dictionary(code)) if code == ErrorCode::UnsupportedPack.as_u32()
+        Err(BackendError::Dictionary(code)) if code == ErrorCode::CorruptPack.as_u32()
     ));
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
     std::fs::remove_dir_all(root_path).unwrap();

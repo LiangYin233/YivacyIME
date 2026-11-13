@@ -169,7 +169,7 @@ fn run(options: Options) -> ExitCode {
             return ExitCode::from(EXIT_SERVER);
         }
     };
-    use server::{Backend, BackendOptions};
+    use server::{EngineHost, HostOptions};
 
     let mut server_options = server::ServerOptions {
         log_path: options.log,
@@ -187,22 +187,22 @@ fn run(options: Options) -> ExitCode {
     if let Err(error) = transaction.ensure_layout() {
         return runtime_settings_error(error);
     }
-    let mut backend_options = BackendOptions {
+    let mut host_options = HostOptions {
         dictionary: options.dictionary,
-        ..BackendOptions::default()
+        ..HostOptions::default()
     };
     // The server owns persisted runtime settings; launchers only name the data
     // root and, for tests, one explicit dictionary image.
     match transaction.read_or_create_runtime_config() {
         Ok(config) => {
             server_options.log_level = config.log_level.clone();
-            backend_options.octagram_model_id = config.octagram_model_id;
-            backend_options.key_mappings = config.key_mappings;
-            backend_options.extensions = config.extensions;
+            host_options.octagram_model_id = config.octagram_model_id;
+            host_options.key_mappings = config.key_mappings;
+            host_options.extensions = config.extensions;
         }
         Err(error) => return runtime_settings_error(error),
     }
-    backend_options.extension_resources =
+    host_options.extension_resources =
         match load_extension_resources(BUILTIN_EMOJI_JSON, &root.emoji_overrides_path()) {
             Ok(resources) => resources,
             Err(error) => return runtime_settings_error(error),
@@ -212,16 +212,16 @@ fn run(options: Options) -> ExitCode {
         Err(error) => return runtime_settings_error(error),
     };
     server_options.parameters = parameters.server.clone();
-    backend_options.parameters = parameters.into();
-    let backend = match Backend::open_with_transaction(backend_options, &transaction) {
-        Ok(backend) => backend,
+    host_options.parameters = parameters.into();
+    let host = match EngineHost::open_with_transaction(host_options, &transaction) {
+        Ok(host) => host,
         Err(failure) => {
             report(format!("yivacy-server: {failure}"));
             return ExitCode::from(EXIT_DICTIONARY);
         }
     };
     drop(transaction);
-    let status = backend.status();
+    let status = host.status();
     println!(
         "{}",
         log_timestamp::timestamped(&format!(
@@ -234,7 +234,7 @@ fn run(options: Options) -> ExitCode {
             status.learning_pending
         ))
     );
-    match server::serve(backend, server_options) {
+    match server::serve(host, server_options) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             report(format!("yivacy-server: listener stopped ({error})"));

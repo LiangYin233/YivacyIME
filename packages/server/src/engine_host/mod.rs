@@ -1,10 +1,8 @@
-mod backend;
 mod host;
 mod view;
 
-pub use backend::{Backend, BackendOptions};
-pub use host::ConnectionId;
-pub(crate) use host::HostKeyRoute;
+pub(crate) use host::{run_merge, HostStep, HostWork, QueryId, RequestId};
+pub use host::{ConnectionId, EngineHost, HostOptions};
 
 use yivacy_ipc::engine::{EngineResponse, ErrorResponse};
 

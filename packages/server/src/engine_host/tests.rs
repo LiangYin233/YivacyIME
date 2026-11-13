@@ -1,6 +1,6 @@
 //! Flat test suite for the engine host.
 //!
-//! One file covers the host modules — backend composition, session ownership,
+//! One file covers the host modules — host composition, session ownership,
 //! and the projection onto the wire contract. They exercise the same fixtures,
 //! so the helpers live here once instead of in three per-module test folders.
 
@@ -26,12 +26,11 @@ use yivacy_ipc::engine::{
     UserDictionaryPageRequest,
 };
 
-use super::backend::{Backend, BackendError, BackendOptions, LearningDrain};
-use super::host::{EngineHost, HostKeyRoute};
+use super::host::{EngineHost, HostError, HostKeyRoute, HostOptions, HostWork, LearningDrain};
 use super::view::session_view;
 
 // ---------------------------------------------------------------------------
-// Backend composition
+// Host composition
 // ---------------------------------------------------------------------------
 
 /// A private directory per call, so parallel tests never share a data root.
@@ -155,7 +154,7 @@ fn update(response: EngineResponse) -> SessionView {
 #[test]
 fn the_data_root_cache_supplies_the_only_dictionary() {
     let path = fixture_data_dir("cached-dictionary");
-    let mut backend = Backend::open(BackendOptions::new(path.clone()))
+    let mut backend = EngineHost::open(HostOptions::new(path.clone()))
         .expect("the cached dictionary image should load");
 
     let status = backend.status();
@@ -181,11 +180,8 @@ fn the_data_root_cache_supplies_the_only_dictionary() {
 
 #[test]
 fn a_missing_data_root_cache_reports_the_dictionary_error() {
-    match Backend::open(BackendOptions::new(temp_root("missing-cache"))) {
-        Err(failure) => assert!(
-            matches!(failure, BackendError::Dictionary(_)),
-            "{failure:?}"
-        ),
+    match EngineHost::open(HostOptions::new(temp_root("missing-cache"))) {
+        Err(failure) => assert!(matches!(failure, HostError::Dictionary(_)), "{failure:?}"),
         Ok(_) => panic!("a data root without a cached image cannot load a dictionary"),
     }
 }
@@ -195,7 +191,7 @@ fn unavailable_learning_storage_keeps_input_live_and_restart_retries_open() {
     let path = empty_data_dir("learning-recovery");
     let database_path = path.join("user.db");
     std::fs::create_dir(&database_path).expect("database path should be unusable");
-    let mut backend = Backend::open(BackendOptions::new(path.clone()))
+    let mut backend = EngineHost::open(HostOptions::new(path.clone()))
         .expect("learning storage failure must not stop the engine");
     assert!(!backend.status().learning_available);
 
@@ -211,7 +207,7 @@ fn unavailable_learning_storage_keeps_input_live_and_restart_retries_open() {
 
     std::fs::remove_dir(&database_path).expect("database path should be released");
     drop(backend);
-    let backend = Backend::open(BackendOptions::new(path.clone()))
+    let backend = EngineHost::open(HostOptions::new(path.clone()))
         .expect("learning storage should recover on restart");
     assert!(backend.status().learning_available);
 
@@ -251,9 +247,9 @@ fn user_dictionary_ipc_manages_both_layers_when_learning_is_disabled() {
     store.flush().expect("both test rows should persist");
     drop(store);
 
-    let mut backend = Backend::open(BackendOptions {
+    let mut backend = EngineHost::open(HostOptions {
         parameters: test_parameters().into(),
-        ..BackendOptions::new(path.clone())
+        ..HostOptions::new(path.clone())
     })
     .expect("backend should open with learning disabled");
     backend.handle(1, hello());
@@ -406,7 +402,7 @@ fn user_data_export_writes_complete_large_snapshot_and_reports_failures() {
     drop(store);
 
     let mut backend =
-        Backend::open(BackendOptions::new(path.clone())).expect("backend should open for export");
+        EngineHost::open(HostOptions::new(path.clone())).expect("backend should open for export");
     assert_eq!(
         backend.handle(
             1,
@@ -464,10 +460,10 @@ fn backend_loads_the_configured_octagram_model_with_expert_parameters() {
     let mut parameters = test_parameters();
     parameters.ranking.user_context_weight_percent = 42;
     parameters.ranking.boundary_penalty_units = 12;
-    let mut backend = Backend::open(BackendOptions {
+    let mut backend = EngineHost::open(HostOptions {
         parameters: parameters.into(),
         octagram_model_id: Some("import-1".to_owned()),
-        ..BackendOptions::new(path.clone())
+        ..HostOptions::new(path.clone())
     })
     .expect("the selected model and expert parameters should load through the engine facade");
     backend.handle(1, hello());
@@ -483,9 +479,9 @@ fn backend_loads_the_configured_octagram_model_with_expert_parameters() {
 fn an_explicit_dictionary_image_overrides_the_data_root_cache() {
     let data_dir = empty_data_dir("explicit-dictionary");
     let image = write_dictionary_image(&data_dir.join("named.bin"), &fixture_dictionary());
-    let mut backend = Backend::open(BackendOptions {
+    let mut backend = EngineHost::open(HostOptions {
         dictionary: Some(image),
-        ..BackendOptions::new(data_dir)
+        ..HostOptions::new(data_dir)
     })
     .expect("an explicit image loads");
 
@@ -526,14 +522,11 @@ fn an_explicit_dictionary_image_overrides_the_data_root_cache() {
 #[test]
 fn a_missing_dictionary_image_reports_the_dictionary_error() {
     let root = temp_root("missing-dictionary");
-    match Backend::open(BackendOptions {
+    match EngineHost::open(HostOptions {
         dictionary: Some(root.join("absent.bin")),
-        ..BackendOptions::new(root)
+        ..HostOptions::new(root)
     }) {
-        Err(failure) => assert!(
-            matches!(failure, BackendError::Dictionary(_)),
-            "{failure:?}"
-        ),
+        Err(failure) => assert!(matches!(failure, HostError::Dictionary(_)), "{failure:?}"),
         Ok(_) => panic!("an absent image cannot load"),
     }
 }
@@ -542,9 +535,9 @@ fn a_missing_dictionary_image_reports_the_dictionary_error() {
 fn shutdown_reports_the_sessions_it_released_and_drains_learning() {
     let root = temp_root("shutdown");
     let image_path = write_dictionary_image(&root.join("named.bin"), &fixture_dictionary());
-    let mut backend = Backend::open(BackendOptions {
+    let mut backend = EngineHost::open(HostOptions {
         dictionary: Some(image_path),
-        ..BackendOptions::new(root)
+        ..HostOptions::new(root)
     })
     .expect("an explicit image loads");
     backend.handle(1, hello());
@@ -595,11 +588,11 @@ fn an_unrecognized_dictionary_image_magic_is_rejected() {
     yivacy_host::files::write_atomic(&path, &bytes).unwrap();
 
     assert!(matches!(
-        Backend::open(BackendOptions {
+        EngineHost::open(HostOptions {
             parameters: test_parameters().into(),
-            ..BackendOptions::new(root_path.clone())
+            ..HostOptions::new(root_path.clone())
         }),
-        Err(BackendError::Dictionary(code)) if code == ErrorCode::CorruptPack.as_u32()
+        Err(HostError::Dictionary(code)) if code == ErrorCode::CorruptPack.as_u32()
     ));
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
     std::fs::remove_dir_all(root_path).unwrap();
@@ -840,11 +833,11 @@ fn backend_text_limits_match_ipc_and_bound_full_candidate_commits() {
             text: "😃".repeat(256),
         },
     };
-    let mut backend = Backend::open(BackendOptions {
+    let mut backend = EngineHost::open(HostOptions {
         parameters: test_parameters().into(),
         dictionary: Some(image_path),
         key_mappings: vec![mapping],
-        ..BackendOptions::new(root.clone())
+        ..HostOptions::new(root.clone())
     })
     .expect("the maximum-sized candidate image should load");
     backend.handle(1, hello());
@@ -957,10 +950,10 @@ fn backend_partial_selection_respects_preedit_budget_and_recovers_after_overflow
             DictionaryEntry::from_syllables("好", ["hao"], 100),
         ]),
     );
-    let mut backend = Backend::open(BackendOptions {
+    let mut backend = EngineHost::open(HostOptions {
         parameters: test_parameters().into(),
         dictionary: Some(image_path),
-        ..BackendOptions::new(root.clone())
+        ..HostOptions::new(root.clone())
     })
     .expect("the preedit boundary fixture should load");
     backend.handle(1, hello());
@@ -1072,26 +1065,47 @@ fn detach_removes_the_session_once() {
 }
 
 #[test]
-fn backend_rejects_attach_and_shutdown_before_hello() {
-    let mut backend = Backend::open(BackendOptions::new(empty_data_dir("hello-gate")))
-        .expect("the built-in dictionary should open");
+fn host_rejects_attach_status_probe_and_shutdown_before_hello() {
+    let mut host = host();
     assert_eq!(
-        code_of(backend.handle(1, attach())),
+        code_of(host.handle(
+            2,
+            EngineRequest::Probe {
+                client_id: "client-1".to_owned(),
+            },
+        )),
         error_code::HELLO_REQUIRED
     );
-    assert_eq!(backend.status().session_count, 0);
     assert_eq!(
-        code_of(backend.handle(1, EngineRequest::Shutdown)),
+        code_of(host.handle(1, attach())),
+        error_code::HELLO_REQUIRED
+    );
+    assert_eq!(
+        code_of(host.handle(1, EngineRequest::Status)),
+        error_code::HELLO_REQUIRED
+    );
+    assert_eq!(host.status().session_count, 0);
+    assert_eq!(
+        code_of(host.handle(1, EngineRequest::Shutdown)),
         error_code::HELLO_REQUIRED
     );
 
-    backend.handle(1, hello());
+    host.handle(1, hello());
+    assert_eq!(
+        host.handle(
+            2,
+            EngineRequest::Probe {
+                client_id: "client-1".to_owned(),
+            },
+        ),
+        EngineResponse::Ack
+    );
     assert!(matches!(
-        backend.handle(1, attach()),
+        host.handle(1, attach()),
         EngineResponse::Update(_)
     ));
     assert!(matches!(
-        backend.handle(1, EngineRequest::Shutdown),
+        host.handle(1, EngineRequest::Shutdown),
         EngineResponse::Shutdown
     ));
 }
@@ -1336,10 +1350,10 @@ fn mapped_digit_selects_its_ordinal_from_the_reported_page() {
 
 #[test]
 fn route_key_starts_composition_on_the_first_letter() {
-    let mut backend = Backend::open(BackendOptions {
+    let mut backend = EngineHost::open(HostOptions {
         parameters: test_parameters().into(),
         key_mappings: default_engine_key_mappings(),
-        ..BackendOptions::new(empty_data_dir("route-first-letter"))
+        ..HostOptions::new(empty_data_dir("route-first-letter"))
     })
     .unwrap();
     backend.handle(1, hello());
@@ -1359,10 +1373,10 @@ fn route_key_starts_composition_on_the_first_letter() {
 
 #[test]
 fn composing_letters_are_normalized_to_lowercase_with_shift_or_caps_lock() {
-    let mut backend = Backend::open(BackendOptions {
+    let mut backend = EngineHost::open(HostOptions {
         parameters: test_parameters().into(),
         key_mappings: default_engine_key_mappings(),
-        ..BackendOptions::new(empty_data_dir("route-uppercase"))
+        ..HostOptions::new(empty_data_dir("route-uppercase"))
     })
     .unwrap();
     backend.handle(1, hello());
@@ -1413,7 +1427,7 @@ fn configured_insert_code_and_commit_text_work_without_an_existing_composition()
         trigger: ConfigKeyMappingTrigger::Down,
         output,
     };
-    let mut backend = Backend::open(BackendOptions {
+    let mut backend = EngineHost::open(HostOptions {
         parameters: test_parameters().into(),
         key_mappings: vec![
             map(VK_F13, ConfigKeyOutput::InsertCode { text: "shu".into() }),
@@ -1424,7 +1438,7 @@ fn configured_insert_code_and_commit_text_work_without_an_existing_composition()
                 },
             ),
         ],
-        ..BackendOptions::new(empty_data_dir("route-mappings"))
+        ..HostOptions::new(empty_data_dir("route-mappings"))
     })
     .unwrap();
     backend.handle(1, hello());
@@ -1452,10 +1466,10 @@ fn configured_insert_code_and_commit_text_work_without_an_existing_composition()
 fn default_quote_key_mappings_alternate_chinese_single_and_double_quotes() {
     let data_dir = fixture_data_dir("mapped-curly-quotes");
     let key_mappings = read_or_create_key_mappings(&data_dir);
-    let mut backend = Backend::open(BackendOptions {
+    let mut backend = EngineHost::open(HostOptions {
         parameters: test_parameters().into(),
         key_mappings,
-        ..BackendOptions::new(data_dir.clone())
+        ..HostOptions::new(data_dir.clone())
     })
     .unwrap();
     backend.handle(1, hello());
@@ -1610,10 +1624,10 @@ fn default_apostrophe_mapping_keeps_preedit_and_refreshes_segmented_candidates()
         "mapped-apostrophe",
         &MemoryDictionary::new([DictionaryEntry::from_syllables("第二", ["di", "er"], 100)]),
     );
-    let mut backend = Backend::open(BackendOptions {
+    let mut backend = EngineHost::open(HostOptions {
         parameters: test_parameters().into(),
         key_mappings: default_engine_key_mappings(),
-        ..BackendOptions::new(data_dir.clone())
+        ..HostOptions::new(data_dir.clone())
     })
     .unwrap();
     backend.handle(1, hello());
@@ -1647,10 +1661,10 @@ fn default_apostrophe_mapping_keeps_preedit_and_refreshes_segmented_candidates()
 
 #[test]
 fn reset_key_state_clears_pending_pairs_without_ending_composition() {
-    let mut backend = Backend::open(BackendOptions {
+    let mut backend = EngineHost::open(HostOptions {
         parameters: test_parameters().into(),
         key_mappings: default_engine_key_mappings(),
-        ..BackendOptions::new(empty_data_dir("route-reset-key-state"))
+        ..HostOptions::new(empty_data_dir("route-reset-key-state"))
     })
     .unwrap();
     backend.handle(1, hello());
@@ -1733,10 +1747,10 @@ fn idle_backspace_passes_both_edges_before_and_after_text_commit() {
 
 #[test]
 fn unmapped_english_keys_pass_through_without_changing_the_preedit() {
-    let mut backend = Backend::open(BackendOptions {
+    let mut backend = EngineHost::open(HostOptions {
         parameters: test_parameters().into(),
         key_mappings: default_engine_key_mappings(),
-        ..BackendOptions::new(empty_data_dir("route-english-mode"))
+        ..HostOptions::new(empty_data_dir("route-english-mode"))
     })
     .unwrap();
     backend.handle(1, hello());
@@ -1777,10 +1791,10 @@ fn route_key_preserves_composition_for_shortcuts_and_flushes_it_for_host_text() 
         .find(|mapping| mapping.key.virtual_key == VK_OEM_COMMA && mapping.key.modifiers.0 == 0)
         .unwrap()
         .output = ConfigKeyOutput::PassThrough;
-    let mut backend = Backend::open(BackendOptions {
+    let mut backend = EngineHost::open(HostOptions {
         parameters: test_parameters().into(),
         key_mappings: mappings,
-        ..BackendOptions::new(empty_data_dir("route-pass-through"))
+        ..HostOptions::new(empty_data_dir("route-pass-through"))
     })
     .unwrap();
     backend.handle(1, hello());
@@ -1834,10 +1848,10 @@ fn pending_navigation_routes_non_candidate_keys_and_never_uses_stale_selection()
         trigger: ConfigKeyMappingTrigger::Tap,
         output: ConfigKeyOutput::Commit,
     });
-    let mut backend = Backend::open(BackendOptions {
+    let mut backend = EngineHost::open(HostOptions {
         parameters: test_parameters().into(),
         key_mappings,
-        ..BackendOptions::new(empty_data_dir("route-pending-keys"))
+        ..HostOptions::new(empty_data_dir("route-pending-keys"))
     })
     .unwrap();
     backend.handle(1, hello());
@@ -1995,10 +2009,10 @@ fn mapped_shortcuts_obey_the_mapping_in_both_input_modes() {
 fn pending_navigation_still_allows_input_mode_and_candidate_navigation_effects() {
     let data_dir = fixture_data_dir("route-pending-effects");
     let key_mappings = read_or_create_key_mappings(&data_dir);
-    let mut backend = Backend::open(BackendOptions {
+    let mut backend = EngineHost::open(HostOptions {
         parameters: test_parameters().into(),
         key_mappings,
-        ..BackendOptions::new(data_dir)
+        ..HostOptions::new(data_dir)
     })
     .unwrap();
     backend.handle(1, hello());
@@ -2059,10 +2073,10 @@ fn pending_navigation_still_allows_input_mode_and_candidate_navigation_effects()
 fn candidate_navigation_stays_an_intent_and_numbered_selection_uses_the_acknowledged_page() {
     let data_dir = fixture_data_dir("route-viewport");
     let key_mappings = read_or_create_key_mappings(&data_dir);
-    let mut backend = Backend::open(BackendOptions {
+    let mut backend = EngineHost::open(HostOptions {
         parameters: test_parameters().into(),
         key_mappings,
-        ..BackendOptions::new(data_dir)
+        ..HostOptions::new(data_dir)
     })
     .unwrap();
     backend.handle(1, hello());
@@ -2142,7 +2156,7 @@ fn restarted_backends_use_extension_options_and_shared_resources() {
     );
     let resources =
         acceptance_extension_resources(r#"[{"codes":["kaixin"],"emoji":"😁","label":"开心"}]"#);
-    let mut options = BackendOptions::new(path);
+    let mut options = HostOptions::new(path);
     options.parameters = test_parameters().into();
     options.key_mappings = default_engine_key_mappings();
     options.extension_resources = resources;
@@ -2151,7 +2165,7 @@ fn restarted_backends_use_extension_options_and_shared_resources() {
         opencc_profile: OpenCcProfile::S2t,
     };
     let mut backend =
-        Backend::open(options.clone()).expect("backend should load the test resources");
+        EngineHost::open(options.clone()).expect("backend should load the test resources");
     backend.handle(1, hello());
 
     update(backend.handle(1, attach()));
@@ -2171,7 +2185,7 @@ fn restarted_backends_use_extension_options_and_shared_resources() {
     drop(backend);
     options.extensions = ExtensionConfig::default();
     let mut backend =
-        Backend::open(options).expect("the restarted backend should reuse extension resources");
+        EngineHost::open(options).expect("the restarted backend should reuse extension resources");
     backend.handle(1, hello());
 
     update(backend.handle(1, attach()));
@@ -2212,9 +2226,9 @@ fn restarted_backends_use_extension_options_and_shared_resources() {
 
 #[test]
 fn settings_require_hello_and_learning_can_be_disabled_at_startup() {
-    let mut backend = Backend::open(BackendOptions {
+    let mut backend = EngineHost::open(HostOptions {
         parameters: test_parameters().into(),
-        ..BackendOptions::new(empty_data_dir("settings-auth"))
+        ..HostOptions::new(empty_data_dir("settings-auth"))
     })
     .unwrap();
     assert_eq!(
@@ -2672,4 +2686,121 @@ fn candidate_dependent_keys_wait_until_the_view_matches_the_current_edit() {
     let decision = key_decision(response);
     assert_eq!(decision.disposition, KeyDisposition::Consume);
     assert!(decision.view.and_then(|view| view.commit_utf16).is_some());
+}
+
+#[test]
+fn diskless_query_candidates_without_hello_and_out_of_order_background_completion() {
+    let engine = Engine::with_dictionary(fixture_dictionary());
+    let mut host =
+        EngineHost::new(engine, None, "test").with_key_mappings(default_engine_key_mappings());
+    let pid = std::process::id();
+
+    let unattached = host.handle_with_refresh_cancellation(
+        9,
+        pid,
+        EngineRequest::QueryCandidates {
+            client_id: "test".to_owned(),
+            refresh_id: 1,
+        },
+        None,
+    );
+    assert_eq!(code_of(unattached), error_code::NO_ACTIVE_SESSION);
+
+    host.handle(1, hello());
+    host.handle(1, attach());
+    for ch in "shu".chars() {
+        host.handle(1, edit(EditAction::Key(KeyStrokeView::text(ch))));
+    }
+
+    // Start a background refresh, then issue a candidate-dependent space key while it is in flight.
+    let mut bg_step = host.handle_request(
+        10,
+        1,
+        pid,
+        EngineRequest::RefreshCandidates { refresh_id: 1 },
+        None,
+    );
+    assert!(bg_step.replies.is_empty());
+    let HostWork::Query {
+        owner: bg_owner,
+        query_id: bg_qid,
+        reply_to: bg_reply_to,
+        query: bg_query,
+    } = bg_step.work.pop().unwrap()
+    else {
+        panic!("expected background query work");
+    };
+
+    let mut key_step = host.handle_request(
+        11,
+        1,
+        pid,
+        routed_key(VK_SPACE, Some(' '), KeyModifiers(0), None),
+        None,
+    );
+    assert!(key_step.replies.is_empty());
+    let HostWork::Query {
+        owner: key_owner,
+        query_id: key_qid,
+        reply_to: key_reply_to,
+        query: key_query,
+    } = key_step.work.pop().unwrap()
+    else {
+        panic!("expected key query work");
+    };
+    assert_ne!(bg_qid, key_qid);
+
+    // Cancelled background query finishes first; key query must survive intact.
+    let bg_finish = host.finish_query(bg_owner, bg_qid, bg_reply_to, bg_query.run());
+    assert_eq!(bg_finish.replies.len(), 1);
+    assert_eq!(bg_finish.replies[0].0, 10);
+
+    let key_finish = host.finish_query(key_owner, key_qid, key_reply_to, key_query.run());
+    assert_eq!(key_finish.replies.len(), 1);
+    assert_eq!(key_finish.replies[0].0, 11);
+    let decision = key_decision(key_finish.replies.into_iter().next().unwrap().1);
+    assert_eq!(decision.disposition, KeyDisposition::Consume);
+    assert_eq!(
+        decision.view.and_then(|view| view.commit_utf16),
+        Some("书".encode_utf16().collect())
+    );
+}
+
+#[test]
+fn diskless_disconnect_drains_pending_key_and_ignores_stale_completion() {
+    let mut host = host();
+    let pid = std::process::id();
+    host.handle(1, hello());
+    host.handle(1, attach());
+    for ch in "shu".chars() {
+        host.handle(1, edit(EditAction::Key(KeyStrokeView::text(ch))));
+    }
+
+    let mut key_step = host.handle_request(
+        21,
+        1,
+        pid,
+        routed_key(VK_SPACE, Some(' '), KeyModifiers(0), None),
+        None,
+    );
+    let HostWork::Query {
+        owner,
+        query_id,
+        reply_to,
+        query,
+    } = key_step.work.pop().unwrap()
+    else {
+        panic!("expected pending key query");
+    };
+
+    let disconnect_step = host.disconnect(1);
+    assert!(matches!(
+        disconnect_step.replies.as_slice(),
+        [(21, EngineResponse::Error(error))] if error.code == error_code::NO_ACTIVE_SESSION
+    ));
+    assert_eq!(host.session_count(), 0);
+
+    let late = host.finish_query(owner, query_id, reply_to, query.run());
+    assert!(late.replies.is_empty());
+    assert!(late.work.is_empty());
 }

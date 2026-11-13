@@ -96,21 +96,11 @@ pub(crate) fn restore(
     let backup_path = match file {
         ConfigFile::Runtime => {
             let server = super::lifecycle::engine_server_path()?;
-            let resources = yivacy_host::InstalledResources::prepare(
-                server
-                    .parent()
-                    .ok_or_else(|| UiError::new("engine_restart_path_unavailable"))?,
-            )
-            .map_err(|_| UiError::new("config_restore_resources_failed"))?;
-            yivacy_dict::pack::decode(resources.dictionary_bytes())
-                .map_err(|_| UiError::new("config_restore_resources_failed"))?;
-            with_engine_paused(root, false, |transaction| {
-                let backup_path = backup_config(transaction, file)?;
-                resources
-                    .restore(transaction)
-                    .map_err(|_| UiError::new("config_restore_resources_failed"))?;
-                Ok(backup_path)
-            })?
+            let program_dir = server
+                .parent()
+                .ok_or_else(|| UiError::new("engine_restart_path_unavailable"))?;
+            let resources = bundled_resources(program_dir)?;
+            restore_runtime(root, file, &resources)?
         }
         ConfigFile::Engine => {
             let mut transaction = root.transaction();
@@ -134,6 +124,48 @@ pub(crate) fn restore(
     Ok(RestoreResult {
         backup_path,
         engine_applied: false,
+    })
+}
+
+/// Reads the bundled dictionary source and emoji defaults.
+pub(crate) fn bundled_resources(
+    program_dir: &std::path::Path,
+) -> Result<yivacy_host::InstalledResources, UiError> {
+    let source_path = program_dir.join(yivacy_host::package::DEFAULT_DICTIONARY_SOURCE_PATH);
+    let source =
+        std::fs::read(&source_path).map_err(|_| UiError::new("config_restore_resources_failed"))?;
+    let source_name = source_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| UiError::new("config_restore_resources_failed"))?
+        .to_owned();
+    let emoji = std::fs::read(program_dir.join(yivacy_host::package::DEFAULT_EMOJI_PATH))
+        .map_err(|_| UiError::new("config_restore_resources_failed"))?;
+    Ok(yivacy_host::InstalledResources::new(
+        yivacy_host::DictionaryBundle {
+            source_name,
+            source,
+        },
+        emoji,
+    ))
+}
+
+/// Replaces the bundled resources and resets the runtime configuration.
+pub(crate) fn restore_runtime(
+    root: &DataRoot,
+    file: ConfigFile,
+    resources: &yivacy_host::InstalledResources,
+) -> Result<Option<String>, UiError> {
+    with_engine_paused(root, false, |transaction| {
+        let backup_path = backup_config(transaction, file)?;
+        resources
+            .restore(transaction)
+            .map_err(|_| UiError::new("config_restore_resources_failed"))?;
+        let built = super::dictionaries::build_from_directory(&root.dictionary_dir())?;
+        transaction
+            .write_dictionary_build(&built.image, &built.manifest)
+            .map_err(|_| UiError::new("config_restore_resources_failed"))?;
+        Ok(backup_path)
     })
 }
 

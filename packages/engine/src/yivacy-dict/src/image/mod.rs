@@ -21,6 +21,7 @@ pub use view::{new_entry_owner_id, DictionaryEntryView, EntryIdentity, SyllableI
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -28,6 +29,26 @@ use yivacy_pinyin::{flatten_code, is_erased_spelling, is_pinyin_syllable, Pinyin
 use yivacy_types::{ErrorCode, YivacyError};
 
 use crate::DictionaryEntry;
+
+/// Memory-maps a dictionary image file and validates it in place.
+pub fn load_image_file(path: &Path) -> Result<MemoryDictionary, YivacyError> {
+    let file = std::fs::File::open(path).map_err(|_| YivacyError::new(ErrorCode::Io))?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
+    if metadata.len() < DATA_START as u64 {
+        return Err(corrupt());
+    }
+    // SAFETY: the file handle stays alive while the read-only mapping is
+    // created; the returned Arc-backed dictionary keeps the map alive for every
+    // image view, and `from_backing` validates the mapped bytes before use.
+    let mapping = unsafe {
+        memmap2::MmapOptions::new()
+            .map(&file)
+            .map_err(|_| YivacyError::new(ErrorCode::Io))?
+    };
+    MemoryDictionary::from_backing(Arc::new(MappedImageBacking::new(mapping)))
+}
 
 pub(crate) use backing::*;
 pub(crate) use compile::*;

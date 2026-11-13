@@ -9,6 +9,7 @@ license.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
+sha2.workspace = true
 yivacy-dict.workspace = true
 yivacy-pinyin.workspace = true
 yivacy-types.workspace = true

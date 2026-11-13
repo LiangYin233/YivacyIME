@@ -17,11 +17,11 @@
 
 .EXAMPLE
     .\tools\dev\server.ps1
-    .\tools\dev\server.ps1 -Pack build\base.yvp -Foreground
+    .\tools\dev\server.ps1 -Dictionary build\base.bin -Foreground
 #>
 [CmdletBinding()]
 param(
-    [string]$Pack,
+    [string]$Dictionary,
     [switch]$Stop,
     [switch]$Foreground,
     [switch]$NoBuild
@@ -65,8 +65,8 @@ $staged = Get-Item $exe
 Write-Output ("staged {0} (debug, {1:N1} MB, {2})" -f $staged.FullName, ($staged.Length / 1MB), $staged.LastWriteTime)
 
 $serverArgs = @("--log", (Join-Path $root "build\server.log"))
-if ($Pack) {
-    $serverArgs += @("--pack", (Resolve-Path $Pack).Path)
+if ($Dictionary) {
+    $serverArgs += @("--dictionary", (Resolve-Path $Dictionary).Path)
 }
 
 if ($Foreground) {

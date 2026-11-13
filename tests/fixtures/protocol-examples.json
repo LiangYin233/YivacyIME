@@ -1148,7 +1148,6 @@
       "direction": "WebView invoke -> Rust",
       "arguments": {
         "request": {
-          "dictionary_ids": [],
           "learning_enabled": true,
           "extensions": {
             "emoji_enabled": true,
@@ -1452,21 +1451,11 @@
   ],
   "runtime_config_examples": [
     {
-      "label": "runtime-config-v6",
+      "label": "runtime-config-v1",
       "path": "config.json",
       "config": {
         "protocol_version": 1,
-        "generation": 8,
-        "dictionary_ids": [],
         "octagram_model_id": null,
-        "learning_enabled": true,
-        "extensions": {
-          "emoji_enabled": true,
-          "opencc_profile": "unchanged"
-        },
-        "max_correction_edits": 1,
-        "user_context_weight_percent": 20,
-        "boundary_penalty_units": 32,
         "log_level": "warn",
         "key_mappings": [
           {
@@ -1630,12 +1619,9 @@
             }
           }
         ],
-        "candidate_ui": {
-          "theme": "green",
-          "enter_ms": 280,
-          "exit_ms": 280,
-          "highlight_ms": 140,
-          "candidates_per_page": 7
+        "extensions": {
+          "emoji_enabled": true,
+          "opencc_profile": "unchanged"
         }
       }
     }

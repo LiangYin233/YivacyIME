@@ -8,7 +8,7 @@ param(
     [int]$SampleWindowMilliseconds = 10000,
     [int]$SampleIntervalMilliseconds = 100,
     [int]$StartupTimeoutSeconds = 60,
-    [int]$ExpectedDictionarySize = 1066734
+    [int]$ExpectedDictionarySize = 1066723
 )
 
 $ErrorActionPreference = "Stop"
@@ -24,13 +24,11 @@ $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot "../..")).Path
 . (Join-Path $PSScriptRoot "server-memory-common.ps1")
 $measurement = Initialize-ServerMeasurement -ServerPath $ServerPath -ReportDirectory $ReportDirectory
 $resolvedServerPath = $measurement.ServerPath
-$packPath = $measurement.PackPath
 $resolvedReportDirectory = $measurement.ReportDirectory
 
 $hostMetadata = Get-HostMetadata
 $repositoryMetadata = Get-RepositoryMetadata -RepositoryRoot $repositoryRoot
 $serverSha256 = Get-FileSha256 -Path $resolvedServerPath
-$packSha256 = Get-FileSha256 -Path $packPath
 $runSummaries = @()
 
 for ($runIndex = 1; $runIndex -le $RunCount; $runIndex++) {
@@ -39,6 +37,8 @@ for ($runIndex = 1; $runIndex -le $RunCount; $runIndex++) {
     $dataDirectory = Join-Path $runDirectory "data"
     New-Item -ItemType Directory -Path $dataDirectory -Force | Out-Null
     Initialize-MeasurementData -ServerPath $resolvedServerPath -DataDirectory $dataDirectory
+    $dictionaryPath = Join-Path $dataDirectory "dictionary/build/dictionary.bin"
+    $dictionarySha256 = Get-FileSha256 -Path $dictionaryPath
     $pipeLeaf = "YivacyIme.Engine"
     $clientId = "server-static-memory-$Label-$runIndex"
     $logPath = Join-Path $runDirectory "server.log"
@@ -82,7 +82,7 @@ for ($runIndex = 1; $runIndex -le $RunCount; $runIndex++) {
         $privateUsageMaximum = [uint64](($samples | Measure-Object -Property private_usage -Maximum).Maximum)
         $peakWorkingSetMaximum = [uint64](($samples | Measure-Object -Property peak_working_set_size -Maximum).Maximum)
         $mappedFilePaths = @([YivacyServerMemory.Native]::ReadMappedFilePaths($process.Id))
-        $mappedYvpPaths = @($mappedFilePaths | Where-Object { $_.EndsWith(".yvp", [System.StringComparison]::OrdinalIgnoreCase) })
+        $mappedDictionaryPaths = @($mappedFilePaths | Where-Object { $_.EndsWith("dictionary.bin", [System.StringComparison]::OrdinalIgnoreCase) })
         $mappedGramPaths = @($mappedFilePaths | Where-Object { $_.EndsWith(".gram", [System.StringComparison]::OrdinalIgnoreCase) })
         if ($mappedGramPaths.Count -ne 0) { throw "An Octagram grammar is mapped in the server process" }
         $runSummary = [ordered]@{
@@ -95,14 +95,14 @@ for ($runIndex = 1; $runIndex -le $RunCount; $runIndex++) {
             sample_elapsed_ms = [Math]::Round($stopwatch.Elapsed.TotalMilliseconds, 3)
             exe_path = $resolvedServerPath
             exe_sha256 = $serverSha256
-            pack_path = $packPath
-            pack_sha256 = $packSha256
+            dictionary_path = $dictionaryPath
+            dictionary_sha256 = $dictionarySha256
             config_path = $configInfo.ConfigPath
             config_sha256 = $configInfo.ConfigSha256
             engine_config_sha256 = $configInfo.EngineConfigSha256
             config = $configInfo.Config
             command_line_arguments = $serverArguments
-            explicit_pack_argument_used = $false
+            explicit_dictionary_argument_used = $false
             embedded_engine_commit = $status.engine_commit
             status = $status
             dictionary_size = $status.dictionary_size
@@ -110,7 +110,7 @@ for ($runIndex = 1; $runIndex -le $RunCount; $runIndex++) {
             octagram_model_id = $configInfo.Config.octagram_model_id
             octagram_files_in_data_directory = $configInfo.OctagramFilesInDataDirectory
             mapped_file_paths = $mappedFilePaths
-            mapped_yvp_paths = $mappedYvpPaths
+            mapped_dictionary_paths = $mappedDictionaryPaths
             mapped_gram_paths = $mappedGramPaths
             process_id = $process.Id
             working_set_max_bytes = $workingSetMaximum
@@ -154,8 +154,6 @@ $aggregate = [ordered]@{
     overall_working_set_max_bytes = $overallMaximum
     exe_path = $resolvedServerPath
     exe_sha256 = $serverSha256
-    pack_path = $packPath
-    pack_sha256 = $packSha256
     host = $hostMetadata
     repository = $repositoryMetadata
     runs = $runSummaries

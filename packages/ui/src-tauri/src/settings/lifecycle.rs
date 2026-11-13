@@ -2,7 +2,7 @@
 
 use crate::engine_client::{is_engine_offline, query_engine_status, request_engine_shutdown};
 use crate::error::UiError;
-use crate::settings::catalog::{imported_dictionary_is_valid, validate_octagram_file};
+use crate::settings::catalog::validate_octagram_file;
 use crate::settings::persistence::{default_data_root, ensure_layout};
 use std::ffi::OsStr;
 use std::path::Path;
@@ -23,6 +23,21 @@ pub(crate) fn engine_server_path() -> Result<std::path::PathBuf, UiError> {
         .filter(|path| path.is_file())
         .or_else(|| development.is_file().then_some(development))
         .ok_or_else(|| UiError::new("engine_server_missing"))
+}
+
+/// The packaged CLI that compiles dictionary sources into the cache.
+#[cfg(not(test))]
+pub(crate) fn cli_path() -> Result<std::path::PathBuf, UiError> {
+    let current =
+        std::env::current_exe().map_err(|_| UiError::new("dictionary_builder_unavailable"))?;
+    let sibling = current
+        .parent()
+        .map(|directory| directory.join("yivacy.exe"));
+    let development = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../artifacts/yivacy.exe");
+    sibling
+        .filter(|path| path.is_file())
+        .or_else(|| development.is_file().then_some(development))
+        .ok_or_else(|| UiError::new("dictionary_builder_unavailable"))
 }
 
 fn spawn_engine_server(server_path: &Path, root: &DataRoot) -> Result<Child, UiError> {
@@ -120,11 +135,7 @@ pub(crate) fn restart_engine() -> Result<EngineStatus, UiError> {
     transaction
         .read_or_create_engine_parameters()
         .map_err(UiError::new)?;
-    if config
-        .dictionary_ids
-        .iter()
-        .any(|id| !imported_dictionary_is_valid(&root, id))
-    {
+    if !root.dictionary_cache().is_file() {
         return Err(UiError::new("runtime_dictionary_unavailable"));
     }
 

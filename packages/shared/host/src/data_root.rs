@@ -13,8 +13,12 @@ pub struct DataRoot {
 }
 
 impl DataRoot {
-    /// Payload file inside a dictionary resource directory.
-    pub const DICTIONARY_PAYLOAD: &str = "pack.yvp";
+    /// Compiled dictionary image the engine maps at startup.
+    pub const DICTIONARY_CACHE: &str = "dictionary.bin";
+    /// Build summary consumed by the settings UI.
+    pub const DICTIONARY_MANIFEST: &str = "manifest.json";
+    /// Suffix of a Rime dictionary source scanned from [`Self::dictionary_dir`].
+    pub const DICTIONARY_SOURCE_SUFFIX: &str = ".dict.yaml";
     /// Payload file inside an octagram model resource directory.
     pub const OCTAGRAM_PAYLOAD: &str = "model.gram";
     /// Metadata sidecar inside any resource directory.
@@ -36,7 +40,8 @@ impl DataRoot {
 
     pub fn ensure_layout(&self) -> Result<(), DataError> {
         for directory in [
-            self.dictionaries_dir(),
+            self.dictionary_dir(),
+            self.dictionary_build_dir(),
             self.octagram_models_dir(),
             self.extensions_dir(),
             self.logs_dir(),
@@ -47,8 +52,18 @@ impl DataRoot {
         Ok(())
     }
 
-    pub fn dictionaries_dir(&self) -> PathBuf {
-        self.path.join("dictionaries")
+    pub fn dictionary_dir(&self) -> PathBuf {
+        self.path.join("dictionary")
+    }
+    /// Generated build outputs; only the builder writes here.
+    pub fn dictionary_build_dir(&self) -> PathBuf {
+        self.dictionary_dir().join("build")
+    }
+    pub fn dictionary_cache(&self) -> PathBuf {
+        self.dictionary_build_dir().join(Self::DICTIONARY_CACHE)
+    }
+    pub fn dictionary_manifest(&self) -> PathBuf {
+        self.dictionary_build_dir().join(Self::DICTIONARY_MANIFEST)
     }
     pub fn octagram_models_dir(&self) -> PathBuf {
         self.path.join("octagram")
@@ -87,9 +102,21 @@ impl DataRoot {
         self.path.join("user.db")
     }
 
-    pub fn dictionary_pack(&self, dictionary_id: &str) -> Result<PathBuf, DataError> {
-        self.checked_child(&self.dictionaries_dir(), dictionary_id)
-            .map(|path| path.join(Self::DICTIONARY_PAYLOAD))
+    /// Resolves a flat `*.dict.yaml` file name inside [`Self::dictionary_dir`].
+    ///
+    /// Only a single normal path component is accepted, so a caller cannot
+    /// reach outside the dictionary directory or into `build/`.
+    pub fn dictionary_source_path(&self, file: &str) -> Result<PathBuf, DataError> {
+        let mut components = Path::new(file).components();
+        let single_component =
+            matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none();
+        let stem = file
+            .strip_suffix(Self::DICTIONARY_SOURCE_SUFFIX)
+            .unwrap_or_default();
+        if !single_component || stem.is_empty() || file.contains('/') || file.contains('\\') {
+            return Err(DataError::InvalidPath);
+        }
+        Ok(self.dictionary_dir().join(file))
     }
 
     pub fn octagram_model(&self, model_id: &str) -> Result<PathBuf, DataError> {

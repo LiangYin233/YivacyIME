@@ -1,17 +1,44 @@
 //! On-disk constants, header field offsets, and little-endian field access.
+//!
+//! An image is a fixed 48-byte header, a fixed-order directory of 14 section
+//! entries (12 bytes each), and the section payloads. Nothing in the file
+//! records the header size or the section count: both are compile-time
+//! properties of this module, so a reader that disagrees with the writer about
+//! either one is rejected instead of silently misreading the image.
+//!
+//! Header byte layout:
+//!
+//! | offset | size | field |
+//! | --- | --- | --- |
+//! | 0 | 4 | magic `YDI1` |
+//! | 4 | 2 | format version (`1`) |
+//! | 6 | 2 | reserved, must be zero |
+//! | 8 | 4 | candidate count |
+//! | 12 | 4 | key count |
+//! | 16 | 4 | reading count |
+//! | 20 | 4 | syllable count |
+//! | 24 | 4 | spelling trie node count |
+//! | 28 | 4 | reserved, must be zero |
+//! | 32 | 8 | total candidate weight |
+//! | 40 | 4 | smallest positive weight |
+//! | 44 | 4 | zero-weight candidate count |
+//!
+//! The directory follows the header: one 12-byte entry per section in
+//! [`section`] order, each holding `offset: u32`, `length: u32`, `count: u32`.
+//! Both the header and every section payload start on an 8-byte boundary.
 
 use super::*;
 
 pub(crate) const MAGIC: &[u8; 4] = b"YDI1";
 pub(crate) const VERSION: u16 = 1;
 pub(crate) const HEADER_SIZE: usize = 48;
-pub(crate) const SECTION_ENTRY_SIZE: usize = 16;
+pub(crate) const SECTION_ENTRY_SIZE: usize = 12;
 pub(crate) const NODE_SIZE: usize = 16;
 
 /// Field offsets inside one fixed-size spelling-trie node.
 ///
 /// Compilation writes these fields and parsing reads them back, so a field that
-/// moves on one side only would produce a pack the other side cannot load.
+/// moves on one side only would produce an image the other side cannot load.
 pub(crate) const NODE_CHILD_START_OFFSET: usize = 0;
 pub(crate) const NODE_CHILD_COUNT_OFFSET: usize = 3;
 /// Byte offset of the label reference inside one spelling-trie node.
@@ -22,6 +49,10 @@ pub(crate) const NODE_MAX_WEIGHT_OFFSET: usize = 12;
 pub(crate) const U24_MAX: usize = 0x00ff_ffff;
 pub(crate) const EMPTY_ID: u32 = 0x00ff_ffff;
 pub(crate) const SECTION_COUNT: usize = 14;
+/// First payload byte: the header plus the fixed-size section directory.
+///
+/// [`HEADER_SIZE`] and [`SECTION_ENTRY_SIZE`] are both multiples of eight, so
+/// this stays 8-byte aligned and the compiler only pads between sections.
 pub(crate) const DATA_START: usize = HEADER_SIZE + SECTION_COUNT * SECTION_ENTRY_SIZE;
 
 /// Field offsets inside the fixed header.
@@ -31,15 +62,15 @@ pub(crate) const DATA_START: usize = HEADER_SIZE + SECTION_COUNT * SECTION_ENTRY
 pub(crate) mod header {
     /// Format version, a `u16`.
     pub const VERSION_OFFSET: usize = 4;
-    /// Declared header size, a `u16` that must equal [`HEADER_SIZE`](super::HEADER_SIZE).
-    pub const SIZE_OFFSET: usize = 6;
-    /// Number of section entries, a `u32` that must equal [`SECTION_COUNT`](super::SECTION_COUNT).
-    pub const SECTION_COUNT_OFFSET: usize = 8;
-    pub const CANDIDATE_COUNT_OFFSET: usize = 12;
-    pub const KEY_COUNT_OFFSET: usize = 16;
-    pub const READING_COUNT_OFFSET: usize = 20;
-    pub const SYLLABLE_COUNT_OFFSET: usize = 24;
-    pub const SPELLING_NODE_COUNT_OFFSET: usize = 28;
+    /// Reserved padding, a `u16` that must be zero.
+    pub const RESERVED_U16_OFFSET: usize = 6;
+    pub const CANDIDATE_COUNT_OFFSET: usize = 8;
+    pub const KEY_COUNT_OFFSET: usize = 12;
+    pub const READING_COUNT_OFFSET: usize = 16;
+    pub const SYLLABLE_COUNT_OFFSET: usize = 20;
+    pub const SPELLING_NODE_COUNT_OFFSET: usize = 24;
+    /// Reserved padding, a `u32` that must be zero.
+    pub const RESERVED_U32_OFFSET: usize = 28;
     /// Total candidate weight, a `u64`.
     pub const TOTAL_WEIGHT_OFFSET: usize = 32;
     pub const MINIMUM_POSITIVE_WEIGHT_OFFSET: usize = 40;
@@ -47,14 +78,12 @@ pub(crate) mod header {
 }
 
 /// Field offsets inside one section directory entry, relative to its start.
+///
+/// Sections are addressed by position, so an entry carries no identity.
 pub(crate) mod section_entry {
-    /// One-based section identifier, a `u16`.
-    pub const ID: usize = 0;
-    /// Reserved flags, a `u16` that must be zero.
-    pub const FLAGS: usize = 2;
-    pub const OFFSET: usize = 4;
-    pub const LENGTH: usize = 8;
-    pub const COUNT: usize = 12;
+    pub const OFFSET: usize = 0;
+    pub const LENGTH: usize = 4;
+    pub const COUNT: usize = 8;
 }
 
 /// Accumulates the weight aggregate the header records.
@@ -113,6 +142,7 @@ pub(crate) fn row_order(left: (i32, &[u8]), right: (i32, &[u8])) -> std::cmp::Or
     right.0.cmp(&left.0).then_with(|| left.1.cmp(right.1))
 }
 
+/// Section positions inside the directory, in write and read order.
 pub(crate) mod section {
     pub const KEY_ROW_OFFSETS: usize = 0;
     pub const KEY_SYLLABLE_OFFSETS: usize = 1;

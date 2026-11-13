@@ -365,8 +365,8 @@ function Get-ConfigInfo {
         throw "Server did not create its runtime config at $configPath"
     }
     $config = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    if (@($config.dictionary_ids).Count -ne 1 -or $config.dictionary_ids[0] -ne "import-yivacyime") {
-        throw "The isolated runtime config must select only the bundled dictionary"
+    if ($config.protocol_version -ne 1) {
+        throw "The isolated runtime config must use protocol version 1"
     }
     if ($null -ne $config.octagram_model_id) { throw "The isolated runtime config selected an Octagram model" }
     $octagramDirectory = Join-Path $DataDirectory "octagram"
@@ -386,29 +386,53 @@ function Get-ConfigInfo {
     }
 }
 
+function Get-BundledDictionaryDirectory {
+    param([string]$ProgramDirectory)
+    $dictionaryDirectory = Join-Path $ProgramDirectory "assets/dictionary"
+    if (-not (Test-Path -LiteralPath $dictionaryDirectory -PathType Container)) {
+        throw "The bundled dictionary sources must be under assets/dictionary beside the server: $dictionaryDirectory"
+    }
+    $sources = @(Get-ChildItem -LiteralPath $dictionaryDirectory -File -Filter "*.dict.yaml")
+    if ($sources.Count -eq 0) {
+        throw "No *.dict.yaml dictionary sources are present under $dictionaryDirectory"
+    }
+    return $dictionaryDirectory
+}
+
 function Initialize-ServerMeasurement {
     param([string]$ServerPath, [string]$ReportDirectory)
     $resolvedServerPath = (Resolve-Path $ServerPath).Path
     $serverDirectory = Split-Path -Parent $resolvedServerPath
-    $packPath = Join-Path $serverDirectory "assets/dictionaries/import-yivacyime/yivacyime.yvp"
-    if (-not (Test-Path -LiteralPath $packPath -PathType Leaf)) {
-        throw "The default dictionary pack must be under assets/dictionaries/import-yivacyime beside the server: $packPath"
-    }
+    $dictionaryDirectory = Get-BundledDictionaryDirectory -ProgramDirectory $serverDirectory
     $resolvedReportDirectory = [System.IO.Path]::GetFullPath($ReportDirectory)
     if (Test-Path -LiteralPath $resolvedReportDirectory) {
         throw "Report directory already exists: $resolvedReportDirectory"
     }
     New-Item -ItemType Directory -Path $resolvedReportDirectory | Out-Null
 
-    return [pscustomobject]@{ ServerPath = $resolvedServerPath; PackPath = $packPath; ReportDirectory = $resolvedReportDirectory }
+    return [pscustomobject]@{ ServerPath = $resolvedServerPath; DictionaryDirectory = $dictionaryDirectory; ReportDirectory = $resolvedReportDirectory }
 }
 
 function Initialize-MeasurementData {
     param([string]$ServerPath, [string]$DataDirectory)
     $programDirectory = Split-Path -Parent $ServerPath
-    $target = Join-Path $DataDirectory "dictionaries/import-yivacyime/pack.yvp"
-    New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
-    Copy-Item -LiteralPath (Join-Path $programDirectory "assets/dictionaries/import-yivacyime/yivacyime.yvp") -Destination $target
+    $sourceDirectory = Get-BundledDictionaryDirectory -ProgramDirectory $programDirectory
+    $targetDictionary = Join-Path $DataDirectory "dictionary"
+    if (Test-Path -LiteralPath $targetDictionary) {
+        Remove-Item -LiteralPath $targetDictionary -Recurse -Force
+    }
+    New-Item -ItemType Directory -Path $targetDictionary -Force | Out-Null
+    Copy-Item -Path (Join-Path $sourceDirectory "*.dict.yaml") -Destination $targetDictionary
+    $licensesPath = Join-Path $sourceDirectory "LICENSES"
+    if (Test-Path -LiteralPath $licensesPath -PathType Leaf) {
+        Copy-Item -LiteralPath $licensesPath -Destination (Join-Path $targetDictionary "LICENSES")
+    }
+    $builder = Join-Path $programDirectory "yivacy.exe"
+    if (-not (Test-Path -LiteralPath $builder -PathType Leaf)) {
+        throw "The dictionary builder must be beside the server: $builder"
+    }
+    & $builder dict build --source $targetDictionary --out (Join-Path $targetDictionary "build")
+    if ($LASTEXITCODE -ne 0) { throw "Dictionary build failed for $targetDictionary" }
     Copy-Item -LiteralPath (Join-Path $programDirectory "config.default.json") -Destination (Join-Path $DataDirectory "config.json")
 }
 

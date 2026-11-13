@@ -17,7 +17,7 @@ macro_rules! tests {
         tests!(support);
 
         #[test]
-        fn dictionary_check_routes_rime_files_and_directories_with_optional_strictness() {
+        fn dictionary_commands_route_sources_and_reject_retired_commands() {
             let root = temporary_root("check-routing");
             std::fs::create_dir_all(&root).unwrap();
             let source = root.join("fixture.dict.yaml");
@@ -39,6 +39,29 @@ macro_rules! tests {
             assert_eq!(super::run(args.clone()), 0);
             args.push("--strict".to_owned());
             assert_eq!(super::run(args), 3);
+
+            let out = root.join("out");
+            assert_eq!(
+                super::run(vec![
+                    "dict".to_owned(),
+                    "build".to_owned(),
+                    "--source".to_owned(),
+                    root.to_string_lossy().into_owned(),
+                    "--out".to_owned(),
+                    out.to_string_lossy().into_owned(),
+                ]),
+                0
+            );
+            assert!(out.join("dictionary.bin").is_file());
+            assert!(out.join("manifest.json").is_file());
+
+            assert_eq!(super::run(vec!["dict".to_owned()]), 2);
+            assert_eq!(super::run(vec!["dict".to_owned(), "build".to_owned()]), 2);
+            assert_eq!(super::run(vec!["dict".to_owned(), "check".to_owned()]), 2);
+            assert_eq!(
+                super::run(vec!["pack".to_owned(), "verify".to_owned(), "dictionary.yvp".to_owned()]),
+                2
+            );
             std::fs::remove_dir_all(root).unwrap();
         }
     };
@@ -115,7 +138,6 @@ macro_rules! tests {
         assert!(root.read_runtime_config().is_err());
 
         let mut existing = yivacy_host::RuntimeConfig::default();
-        existing.dictionary_ids = vec!["my-dictionary".to_owned()];
         let mut parameters = yivacy_host::EngineParameters::default();
         parameters.learning.enabled = false;
         existing.log_level = "info".to_owned();
@@ -159,7 +181,6 @@ macro_rules! tests {
         );
         let enabled = root.read_runtime_config().unwrap().unwrap();
         assert_eq!(enabled.octagram_model_id.as_deref(), Some("import-4"));
-        assert_eq!(enabled.dictionary_ids, existing.dictionary_ids);
         assert!(!root.read_engine_parameters().unwrap().unwrap().learning.enabled);
         assert_eq!(enabled.log_level, existing.log_level);
         let _ = std::fs::remove_dir_all(path);
@@ -194,73 +215,75 @@ macro_rules! tests {
     (dictionary) => {
         use super::*;
         tests!(support);
-    #[test]
-    fn jsonl_check_and_import_share_read_and_parse_errors() {
-        let root = temporary_root("jsonl");
-        std::fs::create_dir_all(&root).unwrap();
-        let source = root.join("dictionary.jsonl");
-        let output = root.join("dictionary.yvp");
-        assert_eq!(check_jsonl(&source), 4);
-        assert_eq!(import_jsonl(&source, &output), 4);
-        assert!(!output.exists());
-
-        std::fs::write(&source, "{invalid").unwrap();
-        assert_eq!(check_jsonl(&source), 3);
-        assert_eq!(import_jsonl(&source, &output), 3);
-        assert!(!output.exists());
-
-        let dictionary = MemoryDictionary::new([yivacy_dict::DictionaryEntry::from_syllables(
-            "书",
-            ["shu"],
-            100,
-        )]);
-        std::fs::write(&source, yivacy_rime_import::dictionary_to_jsonl(&dictionary)).unwrap();
-        assert_eq!(check_jsonl(&source), 0);
-        assert_eq!(import_jsonl(&source, &output), 0);
-        let dictionary = yivacy_dict::pack::load_file(&output).unwrap();
-        assert_eq!(dictionary.candidate_count(), 1);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn rime_import_writes_a_single_version_v1_yvp_pack() {
-        let root = temporary_root("rime-import");
-        std::fs::create_dir_all(&root).expect("test root should be created");
-        let source = root.join("fixture.dict.yaml");
-        let output = root.join("fixture.yvp");
-        std::fs::write(
-            &source,
-            "---\nname: fixture\ncolumns: [text, code, weight]\n...\n书 shu 100\n",
-        )
-        .expect("Rime fixture should be written");
-
-        assert_eq!(import_rime(&source, &output, false), 0);
-        let pack = std::fs::read(&output).expect("YVP pack should be written");
-        assert_eq!(&pack[..4], b"YVP\0");
-        assert_eq!(u16::from_le_bytes(pack[4..6].try_into().unwrap()), 1);
-        assert_eq!(&pack[8..12], b"YDI1");
-
-        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
-        let dictionary = yivacy_dict::pack::load_file(&output).expect("YVP pack should load");
-        assert_eq!(dictionary.candidate_count(), 1);
-
-        let _ = std::fs::remove_dir_all(root);
-    }
-    };
-    (pack) => {
-        tests!(support);
 
         #[test]
-        fn verify_rejects_unsupported_pack_versions() {
-            let root = temporary_root("unsupported-pack");
-            std::fs::create_dir_all(&root).expect("test root should be created");
-            let path = root.join("unsupported-v2.yvp");
-            let mut bytes = yivacy_dict::pack::encode(&built_in_entries());
-            bytes[4..6].copy_from_slice(&2u16.to_le_bytes());
-            std::fs::write(&path, bytes).expect("unsupported-version pack should be written");
+        fn dictionary_check_reports_row_errors_and_optional_strict_warnings() {
+            let root = temporary_root("dict-check");
+            std::fs::create_dir_all(&root).unwrap();
+            let source = root.join("fixture.dict.yaml");
+            std::fs::write(
+                &source,
+                "---\nname: fixture\ncolumns: [text, code, weight]\n...\n书 shu 100\n",
+            ).unwrap();
+            assert_eq!(check(&root, false), 0);
+            assert_eq!(check(&source, false), 0);
+            assert_eq!(check(&source, true), 0);
 
-            assert_eq!(verify_pack(&path), 5);
-            let _ = std::fs::remove_dir_all(root);
+            std::fs::write(
+                &source,
+                "---\nname: fixture\ncolumns: [text, code, weight]\n...\n书 shu 100\n书 shu 200\n",
+            ).unwrap();
+            assert_eq!(check(&root, false), 0);
+            assert_eq!(check(&root, true), 3);
+
+            std::fs::write(
+                &source,
+                "---\nname: fixture\ncolumns: [text, code, weight]\n...\n书 shu 100\n书 shu 99%\n",
+            ).unwrap();
+            assert_eq!(check(&root, false), 3);
+            assert_eq!(check(&root, true), 3);
+
+            std::fs::remove_dir_all(root).unwrap();
+        }
+
+        #[test]
+        fn dictionary_build_writes_the_image_before_the_manifest() {
+            let root = temporary_root("dict-build");
+            std::fs::create_dir_all(&root).unwrap();
+            let source = root.join("fixture.dict.yaml");
+            std::fs::write(
+                &source,
+                "---\ncolumns: [text, code, weight]\n...\n书 shu 100\n词 ci 5\n",
+            ).unwrap();
+            let out = root.join("nested/out");
+
+            assert_eq!(build(&root, &out), 0);
+            let image = std::fs::read(out.join(IMAGE_FILE)).unwrap();
+            assert_eq!(
+                yivacy_dict::MemoryDictionary::from_bytes(image)
+                    .unwrap()
+                    .candidate_count(),
+                2
+            );
+            let manifest: yivacy_rime_import::BuildManifest =
+                serde_json::from_slice(&std::fs::read(out.join(MANIFEST_FILE)).unwrap()).unwrap();
+            assert_eq!(manifest.total_rows, 2);
+            assert_eq!(manifest.files.len(), 1);
+            assert_eq!(manifest.files[0].file, "fixture.dict.yaml");
+            assert_eq!(manifest.source_digest.len(), 64);
+
+            std::fs::write(
+                &source,
+                "---\nvocabulary: preset\ncolumns: [text, code, weight]\n...\n书 shu 100\n",
+            ).unwrap();
+            let invalid_out = root.join("invalid");
+            assert_eq!(build(&root, &invalid_out), 3);
+            assert!(!invalid_out.join(IMAGE_FILE).exists());
+            assert!(!invalid_out.join(MANIFEST_FILE).exists());
+            assert_eq!(build(&root.join("missing"), &invalid_out), 3);
+            assert!(!invalid_out.join(IMAGE_FILE).exists());
+
+            std::fs::remove_dir_all(root).unwrap();
         }
     };
 }

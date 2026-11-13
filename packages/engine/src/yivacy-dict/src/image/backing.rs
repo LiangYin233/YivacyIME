@@ -11,3 +11,18 @@ impl DictionaryBacking for OwnedBacking {
         &self.0
     }
 }
+
+/// Read-only memory-mapped dictionary image file.
+pub(crate) struct MappedImageBacking(memmap2::Mmap);
+
+impl MappedImageBacking {
+    pub(crate) fn new(mapping: memmap2::Mmap) -> Self {
+        Self(mapping)
+    }
+}
+
+impl DictionaryBacking for MappedImageBacking {
+    fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}

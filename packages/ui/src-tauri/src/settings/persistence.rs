@@ -1,12 +1,9 @@
 //! Reads and edits canonical configuration files under the data-root transaction.
 
 use crate::error::UiError;
-use crate::settings::catalog::{
-    discover_imported_dictionaries_with_count, discover_octagram_models,
-};
+use crate::settings::catalog::{discover_dictionaries, discover_octagram_models};
 use crate::settings::{abbreviations, paging_shortcut, toggle_shortcut, SettingsState};
 use crate::ui_preferences::{CandidateUiConfig, UiPreferences};
-use std::borrow::Cow;
 use std::path::Path;
 use yivacy_host::{
     ConfigError, DataRoot, DataTransaction, EngineParameters, ResourceKind,
@@ -16,7 +13,6 @@ use yivacy_host::{
 #[derive(Clone, Copy)]
 pub(crate) enum SettingsResources {
     None,
-    Dictionaries,
     Octagram,
     All,
 }
@@ -42,7 +38,6 @@ pub(crate) fn settings_for_transaction(
         &engine,
         candidate_ui,
         SettingsResources::All,
-        None,
     ))
 }
 
@@ -72,7 +67,6 @@ pub(crate) fn settings_from_parts(
     engine: &EngineParameters,
     candidate_ui: CandidateUiConfig,
     resources: SettingsResources,
-    imported_dictionary_count: Option<(&str, usize)>,
 ) -> SettingsState {
     let selection = toggle_shortcut::detect_toggle_shortcuts(&config.key_mappings);
     let (first_letter_abbreviation, retroflex_abbreviation) =
@@ -92,15 +86,8 @@ pub(crate) fn settings_from_parts(
         key_mappings: config.key_mappings.clone(),
         paging_shortcuts: paging_shortcut::selection(&config.key_mappings),
     };
-    if matches!(
-        resources,
-        SettingsResources::Dictionaries | SettingsResources::All
-    ) {
-        settings.dictionaries = Some(discover_imported_dictionaries_with_count(
-            root,
-            &config.dictionary_ids,
-            imported_dictionary_count,
-        ));
+    if matches!(resources, SettingsResources::All) {
+        settings.dictionaries = Some(discover_dictionaries(root));
     }
     if matches!(
         resources,
@@ -118,7 +105,6 @@ pub(crate) fn publish_enabled_resource(
     transaction: &mut DataTransaction<'_>,
     staged: StagedResource,
     kind: ResourceKind,
-    imported_dictionary_entries: Option<usize>,
     map_error: impl FnOnce(ConfigError, &Path) -> UiError,
 ) -> Result<SettingsState, UiError> {
     ensure_layout(transaction)?;
@@ -127,44 +113,37 @@ pub(crate) fn publish_enabled_resource(
         let published = transaction
             .publish_resource(staged, true)
             .map_err(|error| map_error(error, &config_path))?;
-        let config = published
+        Ok(published
             .config
-            .expect("enabled resource publication updates runtime config");
-        let imported_dictionary_count =
-            imported_dictionary_entries.map(|count| (Cow::Owned(published.id), count));
-        Ok((config, imported_dictionary_count))
+            .expect("enabled resource publication updates runtime config"))
     })
 }
 
-pub(crate) fn update_resource_config<'a>(
+pub(crate) fn update_resource_config(
     transaction: &mut DataTransaction<'_>,
     kind: ResourceKind,
-    validate: impl FnOnce() -> Result<Option<(&'a str, usize)>, UiError>,
+    validate: impl FnOnce() -> Result<(), UiError>,
     update: impl FnOnce(&mut StoredRuntimeConfig),
 ) -> Result<SettingsState, UiError> {
     apply_resource_change(transaction, kind, |transaction| {
-        let dictionary_count = validate()?.map(|(id, count)| (Cow::Borrowed(id), count));
-        let config = transaction
+        validate()?;
+        transaction
             .update_runtime_config(|config| {
                 update(config);
                 Ok::<(), ConfigError>(())
             })
-            .map_err(|error| crate::error::config_access_error(error, "runtime_config"))?;
-        Ok((config, dictionary_count))
+            .map_err(|error| crate::error::config_access_error(error, "runtime_config"))
     })
 }
 
-fn apply_resource_change<'a>(
+fn apply_resource_change(
     transaction: &mut DataTransaction<'_>,
     kind: ResourceKind,
-    apply: impl FnOnce(
-        &mut DataTransaction<'_>,
-    ) -> Result<(StoredRuntimeConfig, Option<(Cow<'a, str>, usize)>), UiError>,
+    apply: impl FnOnce(&mut DataTransaction<'_>) -> Result<StoredRuntimeConfig, UiError>,
 ) -> Result<SettingsState, UiError> {
     let (engine, candidate_ui) = read_projection_inputs(transaction)?;
-    let (config, imported_dictionary_count) = apply(transaction)?;
+    let config = apply(transaction)?;
     let resources = match kind {
-        ResourceKind::Dictionary => SettingsResources::Dictionaries,
         ResourceKind::Octagram => SettingsResources::Octagram,
     };
     Ok(settings_from_parts(
@@ -173,9 +152,6 @@ fn apply_resource_change<'a>(
         &engine,
         candidate_ui,
         resources,
-        imported_dictionary_count
-            .as_ref()
-            .map(|(id, count)| (id.as_ref(), *count)),
     ))
 }
 
@@ -187,7 +163,6 @@ pub(crate) fn remove_resource(
     operation_code: &'static str,
 ) -> Result<SettingsState, UiError> {
     let document = match kind {
-        ResourceKind::Dictionary => "dictionary_config",
         ResourceKind::Octagram => "octagram_config",
     };
     apply_resource_change(transaction, kind, move |transaction| {
@@ -207,7 +182,7 @@ pub(crate) fn remove_resource(
                 }
             })?
             .unwrap_or_default();
-        Ok((config, None))
+        Ok(config)
     })
 }
 
@@ -226,7 +201,6 @@ pub(crate) fn update_runtime_config(
         &engine,
         candidate_ui,
         SettingsResources::None,
-        None,
     ))
 }
 
@@ -249,7 +223,6 @@ pub(crate) fn update_engine_parameters(
         &engine,
         candidate_ui,
         SettingsResources::None,
-        None,
     ))
 }
 

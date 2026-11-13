@@ -114,14 +114,17 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
     check_manifest_dependencies(&library_manifest, CORE_ALLOWED, "the engine facade")?;
     check_engine_platform_neutral(root)?;
 
-    // The window uses the wire contract and shared host services. Pack parsing
-    // is needed for dictionary import; engine execution stays in the server.
+    // The window uses the wire contract and shared host services. Dictionary
+    // compilation runs in the CLI, so only test builds link the parser.
     // Its manifest also carries non-yivacy dependencies, so only the `yivacy-`
     // entries can be checked against the allowlist here.
     let frontend = read_manifest(root, FRONTEND_MANIFEST)?;
-    const FRONTEND_ALLOWED: &[&str] =
-        &["yivacy-host", "yivacy-ipc", "yivacy-dict", "yivacy-winpipe"];
-    for (_, name) in manifest_dependencies(&frontend) {
+    const FRONTEND_ALLOWED: &[&str] = &["yivacy-host", "yivacy-ipc", "yivacy-winpipe"];
+    for (section, name) in manifest_dependencies(&frontend) {
+        // Test-only dependencies never reach the packaged candidate window.
+        if section.ends_with("dev-dependencies") {
+            continue;
+        }
         if name.starts_with("yivacy-") && !FRONTEND_ALLOWED.contains(&name.as_str()) {
             return Err(format!(
                 "the candidate window may only depend on {FRONTEND_ALLOWED:?}, found {name}"

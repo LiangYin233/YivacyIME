@@ -28,11 +28,29 @@ function uiDebug(message: string) {
  * Returns `undefined` outside Tauri or on failure. A successful `null` result
  * represents an offline engine.
  */
+function friendlyErrorCode(code: string): string {
+  const dictionaryMessages: Record<string, string> = {
+    dictionary_already_exists: "词库文件已存在",
+    dictionary_last_source: "至少保留一个词库文件",
+    dictionary_not_found: "词库文件不存在",
+    invalid_dictionary_file: "词库文件名无效",
+    invalid_dictionary_source: "词库源文件无法解析",
+    dictionary_build_failed: "词库构建失败",
+    dictionary_write_failed: "词库写入失败",
+    dictionary_builder_unavailable: "找不到词库构建工具",
+    dictionary_file_too_large: "词库文件为空或超过 64 MB",
+    dictionary_file_unavailable: "无法读取词库文件",
+    dictionary_file_read_failed: "无法读取词库文件",
+    runtime_dictionary_unavailable: "词库缓存不可用，请重新生成",
+  };
+  return dictionaryMessages[code] ?? code;
+}
+
 function formatInvokeError(error: unknown): string {
   if (error instanceof Error) return error.message;
   if (typeof error === "string") return error;
   if (error && typeof error === "object") {
-    if ("code" in error && typeof error.code === "string") return error.code;
+    if ("code" in error && typeof error.code === "string") return friendlyErrorCode(error.code);
     if ("message" in error && typeof error.message === "string") return error.message;
     try {
       return JSON.stringify(error) ?? String(error);

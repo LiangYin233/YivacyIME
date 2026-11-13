@@ -3,7 +3,7 @@
 //! Usage:
 //!
 //! ```text
-//! yivacy-server [--pack <path.yvp>] [--data-dir <path>] [--dictionary-id <id>]... [--log <path>]
+//! yivacy-server [--dictionary <path.bin>] [--data-dir <path>] [--log <path>]
 //! yivacy-server --validate-octagram <path.gram> [path.gram...]
 //! ```
 //!
@@ -28,8 +28,8 @@ use yivacy_winpipe::ProcessMutex;
 
 /// Usage or unsupported platform.
 const EXIT_USAGE: u8 = 2;
-/// The requested pack could not be verified or loaded.
-const EXIT_PACK: u8 = 4;
+/// The dictionary image could not be loaded.
+const EXIT_DICTIONARY: u8 = 4;
 /// The listener failed after startup.
 const EXIT_SERVER: u8 = 5;
 /// An Octagram grammar could not be validated.
@@ -38,10 +38,9 @@ const EXIT_OCTAGRAM: u8 = 6;
 const SERVER_MUTEX_NAME: &str = "Local\\YivacyIME-EngineServer-v4";
 
 struct Options {
-    pack: Option<PathBuf>,
+    dictionary: Option<PathBuf>,
     log: Option<PathBuf>,
     data_dir: Option<PathBuf>,
-    dictionary_ids: Vec<String>,
 }
 
 /// Writes one timestamped diagnostic line to stderr.
@@ -119,10 +118,9 @@ fn validate_octagram_arguments(paths: &[String]) -> ExitCode {
 
 fn parse(args: Vec<String>) -> Result<Options, String> {
     let mut options = Options {
-        pack: None,
+        dictionary: None,
         log: None,
         data_dir: None,
-        dictionary_ids: Vec::new(),
     };
     let mut index = 0;
     while index < args.len() {
@@ -132,8 +130,8 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
                 .ok_or_else(|| format!("{} needs a value", args[index]))
         };
         match args[index].as_str() {
-            "--pack" => {
-                options.pack = Some(PathBuf::from(value(index)?));
+            "--dictionary" => {
+                options.dictionary = Some(PathBuf::from(value(index)?));
                 index += 2;
             }
             "--log" => {
@@ -144,13 +142,9 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
                 options.data_dir = Some(PathBuf::from(value(index)?));
                 index += 2;
             }
-            "--dictionary-id" => {
-                options.dictionary_ids.push(value(index)?);
-                index += 2;
-            }
             "--help" | "-h" => {
                 return Err(
-                    "usage: yivacy-server [--pack <path.yvp>] [--data-dir <path>] [--dictionary-id <id>]... [--log <path>]"
+                    "usage: yivacy-server [--dictionary <path.bin>] [--data-dir <path>] [--log <path>]"
                         .to_owned(),
                 );
             }
@@ -194,22 +188,19 @@ fn run(options: Options) -> ExitCode {
         return runtime_settings_error(error);
     }
     let mut backend_options = BackendOptions {
-        pack: options.pack,
-        dictionary_ids: options.dictionary_ids,
+        dictionary: options.dictionary,
         ..BackendOptions::default()
     };
-    // The server owns persisted runtime settings; launchers only name the data root.
-    if backend_options.pack.is_none() && backend_options.dictionary_ids.is_empty() {
-        match transaction.read_or_create_runtime_config() {
-            Ok(config) => {
-                server_options.log_level = config.log_level.clone();
-                backend_options.dictionary_ids = config.dictionary_ids;
-                backend_options.octagram_model_id = config.octagram_model_id;
-                backend_options.key_mappings = config.key_mappings;
-                backend_options.extensions = config.extensions;
-            }
-            Err(error) => return runtime_settings_error(error),
+    // The server owns persisted runtime settings; launchers only name the data
+    // root and, for tests, one explicit dictionary image.
+    match transaction.read_or_create_runtime_config() {
+        Ok(config) => {
+            server_options.log_level = config.log_level.clone();
+            backend_options.octagram_model_id = config.octagram_model_id;
+            backend_options.key_mappings = config.key_mappings;
+            backend_options.extensions = config.extensions;
         }
+        Err(error) => return runtime_settings_error(error),
     }
     backend_options.extension_resources =
         match load_extension_resources(BUILTIN_EMOJI_JSON, &root.emoji_overrides_path()) {
@@ -226,7 +217,7 @@ fn run(options: Options) -> ExitCode {
         Ok(backend) => backend,
         Err(failure) => {
             report(format!("yivacy-server: {failure}"));
-            return ExitCode::from(EXIT_PACK);
+            return ExitCode::from(EXIT_DICTIONARY);
         }
     };
     drop(transaction);
@@ -234,7 +225,7 @@ fn run(options: Options) -> ExitCode {
     println!(
         "{}",
         log_timestamp::timestamped(&format!(
-            "yivacy-server version {} commit {} dictionary {} pack {} learning_available {} pending {}",
+            "yivacy-server version {} commit {} dictionary {} image {} learning_available {} pending {}",
             status.engine_version,
             status.engine_commit,
             status.dictionary_size,

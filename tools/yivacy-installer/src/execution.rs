@@ -12,7 +12,11 @@ use std::{
     io,
     path::{Path, PathBuf},
 };
-use yivacy_host::DataRoot;
+use yivacy_host::{
+    package::{DEFAULT_DICTIONARY_SOURCE_PATH, DEFAULT_EMOJI_PATH},
+    DataRoot, DictionaryBundle, InstalledResources,
+};
+use yivacy_rime_import::{build_directory, DiagnosticSeverity};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ExecutionReport {
@@ -87,7 +91,7 @@ fn execute_inner<S: Session>(
                 Operation::Install => {
                     let package = Package::open(&paths.package_dir)?;
                     let directory = package.validate_destination(&plan.program_dir)?;
-                    let resources = yivacy_host::InstalledResources::prepare(package.root())?;
+                    let resources = prepare_resources(package.root())?;
                     (Some(package), directory, Some(resources))
                 }
                 Operation::Uninstall => (None, plan.program_dir.clone(), None),
@@ -203,10 +207,26 @@ fn execute_inner<S: Session>(
         PlanStep::InstallDefaultResources,
         "安装默认词典，补齐配置和表情资源",
         || {
-            resources
-                .as_ref()
-                .expect("prepared defaults")
-                .install(&mut transaction)
+            let resources = resources.as_ref().expect("prepared defaults");
+            resources.install(&mut transaction)?;
+            let report = build_directory(&data.dictionary_dir()).map_err(|error| {
+                io::Error::other(format!(
+                    "无法构建词典 {}（错误码 {}）",
+                    data.dictionary_dir().display(),
+                    error.code().as_u32()
+                ))
+            })?;
+            if report
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
+            {
+                return Err(io::Error::other("随包词典包含无法导入的词条"));
+            }
+            let manifest = serde_json::to_vec_pretty(&report.manifest).map_err(io::Error::other)?;
+            transaction
+                .write_dictionary_build(report.dictionary.to_image_bytes(), &manifest)
+                .map_err(io::Error::other)
         },
     )?;
     drop(transaction);
@@ -295,6 +315,37 @@ fn data_message(policy: DataPolicy) -> String {
         DataPolicy::Preserve => "用户数据已保留。".into(),
         DataPolicy::Clear => "原用户数据已清空。".into(),
     }
+}
+
+/// Reads the bundled Rime source and the emoji defaults.
+///
+/// The installer links the compiler here instead of inside the TSF host, where
+/// the parser would otherwise be loaded into every process that touches text.
+pub(crate) fn prepare_resources(program: &Path) -> io::Result<InstalledResources> {
+    let source_path = program.join(DEFAULT_DICTIONARY_SOURCE_PATH);
+    let source = std::fs::read(&source_path).map_err(|error| {
+        io::Error::other(format!(
+            "无法读取随包词典 {}：{error}",
+            DEFAULT_DICTIONARY_SOURCE_PATH
+        ))
+    })?;
+    let source_name = source_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| io::Error::other("随包词典文件名无效"))?
+        .to_owned();
+    let emoji = std::fs::read(program.join(DEFAULT_EMOJI_PATH)).map_err(|error| {
+        io::Error::other(format!(
+            "无法读取随包表情资源 {DEFAULT_EMOJI_PATH}：{error}"
+        ))
+    })?;
+    Ok(InstalledResources::new(
+        DictionaryBundle {
+            source_name,
+            source,
+        },
+        emoji,
+    ))
 }
 
 fn perform<T>(

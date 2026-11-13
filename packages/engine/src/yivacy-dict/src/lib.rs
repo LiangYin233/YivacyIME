@@ -1,7 +1,6 @@
 //! Compact dictionary compilation and query views backed by a validated shared image.
 
 mod image;
-pub mod pack;
 
 use yivacy_pinyin::flatten_code;
 
@@ -61,13 +60,13 @@ impl DictionaryEntry {
 }
 
 pub use image::{
-    new_entry_owner_id, CodeIter, DictionaryBacking, DictionaryEntryIter, DictionaryEntryView,
-    EntryIdentity, MemoryDictionary, PinyinCodeMatch, PinyinGraphMatchCache, PrefixIndexNode,
-    PrefixIndexSummary, PrefixWordBounds, SpellingCodeMatch, SyllableIter,
+    load_image_file, new_entry_owner_id, CodeIter, DictionaryBacking, DictionaryEntryIter,
+    DictionaryEntryView, EntryIdentity, MemoryDictionary, PinyinCodeMatch, PinyinGraphMatchCache,
+    PrefixIndexNode, PrefixIndexSummary, PrefixWordBounds, SpellingCodeMatch, SyllableIter,
 };
 
-/// The product ships without default dictionary rows; users load verified YVP
-/// packs through the settings page or the CLI import workflow.
+/// The product ships without default dictionary rows; users install Rime
+/// dictionary sources through the settings page or the CLI build workflow.
 pub fn built_in_entries() -> MemoryDictionary {
     MemoryDictionary::new([])
 }

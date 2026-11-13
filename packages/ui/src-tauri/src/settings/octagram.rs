@@ -34,7 +34,7 @@ pub(crate) fn set_octagram_model_enabled_at(
                 }
                 validate_octagram_file(&model_path)?;
             }
-            Ok(None)
+            Ok(())
         },
         |config| {
             if enabled {
@@ -77,7 +77,6 @@ pub(crate) fn import_octagram_model_from_path(
         &mut transaction,
         staged,
         ResourceKind::Octagram,
-        None,
         |error, config_path| {
             if error.kind == yivacy_host::DataError::InvalidIdentifier {
                 UiError::new("octagram_model_limit_reached")

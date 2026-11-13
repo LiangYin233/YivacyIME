@@ -5,18 +5,15 @@ use serde::{Deserialize, Serialize};
 pub const PRODUCT_NAME: &str = "Yivacy IME";
 pub const MANIFEST_FILE: &str = "manifest.json";
 pub const DEFAULT_RUNTIME_CONFIG_NAME: &str = "config.default.json";
-pub const DEFAULT_DICTIONARY_PACK_PATH: &str = "assets/dictionaries/import-yivacyime/yivacyime.yvp";
-pub const DEFAULT_DICTIONARY_LICENSES_PATH: &str = "assets/dictionaries/import-yivacyime/LICENSES";
-pub const DEFAULT_DICTIONARY_METADATA_PATH: &str =
-    "assets/dictionaries/import-yivacyime/metadata.json";
+pub const DEFAULT_DICTIONARY_SOURCE_PATH: &str = "assets/dictionary/yivacyime.dict.yaml";
+pub const DEFAULT_DICTIONARY_LICENSES_PATH: &str = "assets/dictionary/LICENSES";
 pub const DEFAULT_EMOJI_PATH: &str = "assets/extensions/emoji.json";
 
-pub const REQUIRED_FILES: [&str; 14] = [
+pub const REQUIRED_FILES: [&str; 13] = [
     "installer.exe",
     "yivacy-server.exe",
-    DEFAULT_DICTIONARY_PACK_PATH,
+    DEFAULT_DICTIONARY_SOURCE_PATH,
     DEFAULT_DICTIONARY_LICENSES_PATH,
-    DEFAULT_DICTIONARY_METADATA_PATH,
     "yivacy_tsf.dll",
     "yivacy-ui.exe",
     "yivacy.exe",

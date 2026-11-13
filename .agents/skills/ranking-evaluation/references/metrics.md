@@ -4,7 +4,7 @@ What each number in a `--evaluate` report means, and which pairs must not be mix
 
 ## What one case measures
 
-A case is one input code and one expected text. The evaluator loads the pack, inserts the code, refreshes candidates, and records the resulting snapshot.
+A case is one input code and one expected text. The evaluator loads the compiled dictionary image, inserts the code, refreshes candidates, and records the resulting snapshot.
 
 - Whole-string mode: one `InsertText` plus one refresh, `refreshes = 1`.
 - `--incremental`: one `InsertText` and one refresh per character, `refreshes = code.chars().count()`.
@@ -17,7 +17,7 @@ A hit requires the candidate text to equal `expected` **and** `candidate.consume
 
 | Field | Meaning |
 | --- | --- |
-| `dictionary_rows` | Entries loaded from the pack. Confirm it matches the pack you meant to test |
+| `dictionary_rows` | Entries loaded from the dictionary image. Confirm it matches the dictionary you meant to test |
 | `pack_read_ms`, `index_build_ms`, `grammar_load_ms` | One-off startup costs, not typing latency |
 | `grammar_enabled` | Whether `--gram` was supplied. Nothing more |
 | `incremental` | Which refresh mode produced this report |
@@ -76,4 +76,4 @@ A full-set baseline on this repository has landed in the neighbourhood of 65-70%
 Two consequences worth remembering:
 
 - `recalled` near 100% with a much lower `top1` is normal. It means the candidates exist but are ordered imperfectly, which is exactly what ranking work moves. Do not read it as a dictionary-coverage problem.
-- Numbers move with hardware and with the pack. Only ever compare a run against another run you did the same way, and quote both reports.
+- Numbers move with hardware and with the dictionary image. Only ever compare a run against another run you did the same way, and quote both reports.

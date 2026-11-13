@@ -9,7 +9,7 @@ use std::time::Instant;
 #[cfg(feature = "benchmark-timings")]
 use yivacy_engine::CandidateStageTimings;
 use yivacy_engine::{
-    load_dictionary_pack, Action, Candidate, CandidateSource, ContextScoreSnapshot, Engine,
+    load_image_file, Action, Candidate, CandidateSource, ContextScoreSnapshot, Engine,
     ExtensionConfig, LearningEvent, LearningSelectionSignal, LearningSink, LearningToken,
     OctagramModel, UserOverlay,
 };
@@ -260,9 +260,10 @@ impl StageTimingSamples {
     }
 }
 
-/// Evaluates a pack and optionally streams every refresh's candidates as JSONL.
+/// Evaluates a dictionary image and optionally streams every refresh's
+/// candidates as JSONL.
 pub fn evaluate_file_with_trace(
-    pack: &Path,
+    dictionary: &Path,
     grammar: Option<&Path>,
     cases: &Path,
     incremental: bool,
@@ -271,7 +272,7 @@ pub fn evaluate_file_with_trace(
 ) -> Result<EvaluationReport, Box<dyn std::error::Error>> {
     let cases: Vec<EvaluationCase> = serde_json::from_slice(&std::fs::read(cases)?)?;
     let start = Instant::now();
-    let dictionary = load_dictionary_pack(pack)?;
+    let dictionary = load_image_file(dictionary)?;
     let pack_read_ms = start.elapsed().as_secs_f64() * 1000.0;
     let index_build_ms = 0.0;
     let start = Instant::now();

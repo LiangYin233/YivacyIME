@@ -71,23 +71,36 @@ fn read_or_create_key_mappings(data_dir: &std::path::Path) -> Vec<ConfigKeyMappi
         .key_mappings
 }
 
-fn write_pack(path: &std::path::Path) -> &std::path::Path {
-    write_dictionary_pack(path, &fixture_dictionary());
+fn write_dictionary_image(path: &std::path::Path, dictionary: &MemoryDictionary) -> PathBuf {
+    std::fs::create_dir_all(path.parent().expect("an image path has a parent"))
+        .expect("the image directory should exist");
+    yivacy_host::files::write_atomic(path, dictionary.to_image_bytes())
+        .expect("fixture image should write");
+    path.to_path_buf()
+}
+
+/// Writes `dictionary` as the data-root cache the engine maps at startup.
+fn cache_dictionary(root: &DataRoot, dictionary: &MemoryDictionary) {
+    write_dictionary_image(&root.dictionary_cache(), dictionary);
+}
+
+/// A fresh data root whose only dictionary image is `dictionary`.
+fn data_dir_with_dictionary(label: &str, dictionary: &MemoryDictionary) -> PathBuf {
+    let path = temp_root(label);
+    let root = DataRoot::from_path(&path).expect("a path is a data root");
+    root.ensure_layout().expect("a fresh data root lays out");
+    cache_dictionary(&root, dictionary);
     path
 }
 
-fn write_pack_with_entries(
-    path: &std::path::Path,
-    entries: impl IntoIterator<Item = DictionaryEntry>,
-) {
-    write_dictionary_pack(path, &MemoryDictionary::new(entries));
+/// A fresh data root caching the two-entry fixture image.
+fn fixture_data_dir(label: &str) -> PathBuf {
+    data_dir_with_dictionary(label, &fixture_dictionary())
 }
 
-/// Creates the pack directory and writes one encoded dictionary.
-fn write_dictionary_pack(path: &std::path::Path, dictionary: &MemoryDictionary) {
-    std::fs::create_dir_all(path.parent().expect("a pack path has a parent"))
-        .expect("the pack directory should exist");
-    std::fs::write(path, yivacy_dict::pack::encode(dictionary)).expect("fixture pack should write");
+/// A fresh data root caching an empty image.
+fn empty_data_dir(label: &str) -> PathBuf {
+    data_dir_with_dictionary(label, &MemoryDictionary::new([]))
 }
 
 struct AcceptanceModeProvider;
@@ -140,15 +153,16 @@ fn update(response: EngineResponse) -> SessionView {
 }
 
 #[test]
-fn default_options_open_an_empty_dictionary() {
-    let mut backend = Backend::open(BackendOptions::new(temp_root("builtin")))
-        .expect("an empty dictionary should load with a fresh data root");
+fn the_data_root_cache_supplies_the_only_dictionary() {
+    let path = fixture_data_dir("cached-dictionary");
+    let mut backend = Backend::open(BackendOptions::new(path.clone()))
+        .expect("the cached dictionary image should load");
 
     let status = backend.status();
-    assert_eq!(status.pack_id, None);
+    assert_eq!(status.pack_id.as_deref(), Some("dictionary"));
     assert_eq!(status.engine_version, yivacy_engine::VERSION);
     assert_eq!(status.engine_commit, env!("YIVACY_ENGINE_COMMIT"));
-    assert_eq!(status.dictionary_size, 0);
+    assert_eq!(status.dictionary_size, 2);
     assert_eq!(status.session_count, 0);
     assert!(status.clients.is_empty());
     backend.handle(1, hello());
@@ -157,94 +171,28 @@ fn default_options_open_an_empty_dictionary() {
         other => panic!("expected status, got {other:?}"),
     };
     assert_eq!(reported.started_ms, status.started_ms);
+    assert_eq!(reported.pack_id, status.pack_id);
     assert_eq!(reported.dictionary_size, status.dictionary_size);
     assert_eq!(reported.engine_version, status.engine_version);
     assert_eq!(reported.engine_commit, status.engine_commit);
-}
-
-#[test]
-fn configured_dictionary_is_loaded() {
-    let path = temp_root("configured-pack");
-    let root = DataRoot::from_path(&path).unwrap();
-    write_pack(&root.dictionary_pack("import-yivacyime").unwrap());
-    let backend = Backend::open(BackendOptions {
-        dictionary_ids: vec!["import-yivacyime".to_owned()],
-        ..BackendOptions::new(path.clone())
-    })
-    .expect("the configured preset dictionary should load");
-    assert_eq!(
-        backend.status().pack_id.as_deref(),
-        Some("import-yivacyime")
-    );
-    assert_eq!(backend.status().dictionary_size, 2);
     drop(backend);
-    std::fs::remove_dir_all(path).unwrap();
+    let _ = std::fs::remove_dir_all(path);
 }
 
 #[test]
-fn configured_dictionary_selection_survives_restart() {
-    let path = temp_root("configured-pack-toggle");
-    let root = DataRoot::from_path(&path).unwrap();
-    write_pack(&root.dictionary_pack("import-yivacyime").unwrap());
-    let mut config = StoredConfig::default();
-    for enabled in [true, false, true] {
-        config.dictionary_ids = if enabled {
-            vec!["import-yivacyime".into()]
-        } else {
-            Vec::new()
-        };
-        root.transaction()
-            .update_runtime_config(|stored| {
-                *stored = config.clone();
-                Ok::<_, yivacy_host::ConfigError>(())
-            })
-            .unwrap();
-        let stored = root.read_runtime_config().unwrap().unwrap();
-        let backend = Backend::open(BackendOptions {
-            parameters: test_parameters().into(),
-            dictionary_ids: stored.dictionary_ids,
-            ..BackendOptions::new(path.clone())
-        })
-        .expect("the saved dictionary selection should load on restart");
-        assert_eq!(
-            backend.status().dictionary_size,
-            if enabled { 2 } else { 0 }
-        );
-        assert_eq!(
-            backend.status().pack_id.as_deref(),
-            enabled.then_some("import-yivacyime")
-        );
+fn a_missing_data_root_cache_reports_the_dictionary_error() {
+    match Backend::open(BackendOptions::new(temp_root("missing-cache"))) {
+        Err(failure) => assert!(
+            matches!(failure, BackendError::Dictionary(_)),
+            "{failure:?}"
+        ),
+        Ok(_) => panic!("a data root without a cached image cannot load a dictionary"),
     }
-    std::fs::remove_dir_all(path).unwrap();
-}
-
-#[test]
-fn configured_dictionary_loads_without_other_dictionaries() {
-    let root_path = temp_root("single-configured-dictionary");
-    let root = DataRoot::from_path(&root_path).unwrap();
-    let custom_pack = root.dictionary_pack("custom").unwrap();
-    write_pack_with_entries(
-        &custom_pack,
-        [DictionaryEntry::from_syllables("额外", ["e"], 10)],
-    );
-
-    let backend = Backend::open(BackendOptions {
-        parameters: test_parameters().into(),
-        dictionary_ids: vec!["custom".to_owned()],
-        ..BackendOptions::new(root_path.clone())
-    })
-    .expect("an installed dictionary should load without the product default");
-
-    assert_eq!(backend.status().pack_id.as_deref(), Some("custom"));
-    assert_eq!(backend.status().dictionary_size, 1);
-    drop(backend);
-    let _ = std::fs::remove_dir_all(root_path);
 }
 
 #[test]
 fn unavailable_learning_storage_keeps_input_live_and_restart_retries_open() {
-    let path = temp_root("learning-recovery");
-    std::fs::create_dir_all(&path).expect("data root should be created");
+    let path = empty_data_dir("learning-recovery");
     let database_path = path.join("user.db");
     std::fs::create_dir(&database_path).expect("database path should be unusable");
     let mut backend = Backend::open(BackendOptions::new(path.clone()))
@@ -273,7 +221,7 @@ fn unavailable_learning_storage_keeps_input_live_and_restart_retries_open() {
 
 #[test]
 fn user_dictionary_ipc_manages_both_layers_when_learning_is_disabled() {
-    let path = temp_root("user-dictionary-ipc");
+    let path = empty_data_dir("user-dictionary-ipc");
     let root = DataRoot::from_path(&path).expect("data root should be valid");
     root.ensure_layout().expect("data layout should exist");
     let store = LearningStore::open(root.user_db()).expect("user dictionary should open");
@@ -423,7 +371,7 @@ fn user_dictionary_ipc_manages_both_layers_when_learning_is_disabled() {
 
 #[test]
 fn user_data_export_writes_complete_large_snapshot_and_reports_failures() {
-    let path = temp_root("user-data-export");
+    let path = empty_data_dir("user-data-export");
     let root = DataRoot::from_path(&path).expect("data root should be valid");
     root.ensure_layout().expect("data layout should exist");
     let store = LearningStore::open(root.user_db()).expect("user data should open");
@@ -510,9 +458,8 @@ fn user_data_export_writes_complete_large_snapshot_and_reports_failures() {
 
 #[test]
 fn backend_loads_the_configured_octagram_model_with_expert_parameters() {
-    let path = temp_root("octagram");
+    let path = empty_data_dir("octagram");
     let root = DataRoot::from_path(&path).unwrap();
-    root.ensure_layout().unwrap();
     write_octagram_fixture(&root, "import-1");
     let mut parameters = test_parameters();
     parameters.ranking.user_context_weight_percent = 42;
@@ -533,15 +480,14 @@ fn backend_loads_the_configured_octagram_model_with_expert_parameters() {
 }
 
 #[test]
-fn a_named_pack_replaces_the_builtin_entries_and_serves_input() {
-    let root = temp_root("pack");
-    let pack_path = root.join("named.yvp");
-    let pack = write_pack(&pack_path);
+fn an_explicit_dictionary_image_overrides_the_data_root_cache() {
+    let data_dir = empty_data_dir("explicit-dictionary");
+    let image = write_dictionary_image(&data_dir.join("named.bin"), &fixture_dictionary());
     let mut backend = Backend::open(BackendOptions {
-        pack: Some(pack.to_path_buf()),
-        ..BackendOptions::new(root)
+        dictionary: Some(image),
+        ..BackendOptions::new(data_dir)
     })
-    .expect("a verified pack loads");
+    .expect("an explicit image loads");
 
     let status = backend.status();
     assert_eq!(status.pack_id.as_deref(), Some("named"));
@@ -572,50 +518,35 @@ fn a_named_pack_replaces_the_builtin_entries_and_serves_input() {
         view.candidates
             .first()
             .is_some_and(|candidate| candidate.text == "书"),
-        "the pack entry ranks first: {view:?}"
+        "the image entry ranks first: {view:?}"
     );
     assert_eq!(backend.status().session_count, 1);
 }
 
 #[test]
-fn a_missing_pack_reports_the_dictionary_error() {
-    let root = temp_root("missing-pack");
+fn a_missing_dictionary_image_reports_the_dictionary_error() {
+    let root = temp_root("missing-dictionary");
     match Backend::open(BackendOptions {
-        pack: Some(root.join("absent.yvp")),
+        dictionary: Some(root.join("absent.bin")),
         ..BackendOptions::new(root)
     }) {
         Err(failure) => assert!(
             matches!(failure, BackendError::Dictionary(_)),
             "{failure:?}"
         ),
-        Ok(_) => panic!("an absent pack cannot load"),
-    }
-}
-
-#[test]
-fn an_unknown_dictionary_id_reports_the_dictionary_error() {
-    match Backend::open(BackendOptions {
-        dictionary_ids: vec!["not-installed".to_owned()],
-        ..BackendOptions::new(temp_root("missing-dict"))
-    }) {
-        Err(failure) => assert!(
-            matches!(failure, BackendError::Dictionary(_)),
-            "{failure:?}"
-        ),
-        Ok(_) => panic!("an uninstalled dictionary id cannot load"),
+        Ok(_) => panic!("an absent image cannot load"),
     }
 }
 
 #[test]
 fn shutdown_reports_the_sessions_it_released_and_drains_learning() {
     let root = temp_root("shutdown");
-    let pack_path = root.join("named.yvp");
-    write_pack(&pack_path);
+    let image_path = write_dictionary_image(&root.join("named.bin"), &fixture_dictionary());
     let mut backend = Backend::open(BackendOptions {
-        pack: Some(pack_path),
+        dictionary: Some(image_path),
         ..BackendOptions::new(root)
     })
-    .expect("a verified pack loads");
+    .expect("an explicit image loads");
     backend.handle(1, hello());
     update(backend.handle(1, attach()));
     assert_eq!(backend.status().session_count, 1);
@@ -630,16 +561,13 @@ fn shutdown_reports_the_sessions_it_released_and_drains_learning() {
 }
 
 #[test]
-fn the_facade_publishes_the_data_and_pack_surface_a_front_end_needs() {
+fn the_facade_publishes_the_dictionary_image_surface_a_front_end_needs() {
     let root_path = temp_root("facade");
     let root = DataRoot::from_path(&root_path).expect("a path is a data root");
     root.ensure_layout().expect("a fresh data root lays out");
 
-    let path = root_path.join("facade.yvp");
-    std::fs::write(&path, yivacy_dict::pack::encode(&fixture_dictionary()))
-        .expect("the curated pack should be written");
-    let loaded =
-        yivacy_engine::load_dictionary_pack(&path).expect("the engine facade loads the pack");
+    let path = write_dictionary_image(&root.dictionary_cache(), &fixture_dictionary());
+    let loaded = yivacy_engine::load_image_file(&path).expect("the engine facade maps the image");
     assert_eq!(loaded.candidate_count(), 2);
     let engine = Engine::with_dictionary(loaded);
     let mut session = engine.new_session();
@@ -657,60 +585,23 @@ fn the_facade_publishes_the_data_and_pack_surface_a_front_end_needs() {
 }
 
 #[test]
-fn configured_packs_merge_duplicate_entries() {
-    let root_path = temp_root("merged-packs");
-    let root = DataRoot::from_path(&root_path).unwrap();
-    let preset_pack = root.dictionary_pack("import-yivacyime").unwrap();
-    write_pack(&preset_pack);
-    let custom_pack = root.dictionary_pack("custom").unwrap();
-    write_pack_with_entries(
-        &custom_pack,
-        [
-            DictionaryEntry::from_syllables("书", ["shu"], 120),
-            DictionaryEntry::from_syllables("额外", ["e"], 10),
-        ],
-    );
-
-    let backend = Backend::open(BackendOptions {
-        parameters: test_parameters().into(),
-        dictionary_ids: vec!["import-yivacyime".to_owned(), "custom".to_owned()],
-        ..BackendOptions::new(root_path.clone())
-    })
-    .expect("both packs should load");
-
-    assert_eq!(backend.status().dictionary_size, 3);
-    drop(backend);
-    let _ = std::fs::remove_dir_all(root_path);
-}
-
-#[test]
-fn unsupported_version_inputs_fail_for_explicit_and_installed_dictionary_paths() {
-    let root_path = temp_root("unsupported-version-inputs");
+fn an_unsupported_dictionary_image_version_is_rejected() {
+    let root_path = temp_root("unsupported-version-image");
     let root = DataRoot::from_path(&root_path).unwrap();
     root.ensure_layout().unwrap();
-    let path = root.dictionary_pack("import-1").unwrap();
-    let mut bytes = yivacy_dict::pack::encode(&fixture_dictionary());
-    bytes[4..6].copy_from_slice(&2u16.to_le_bytes());
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, &bytes).unwrap();
+    let path = root.dictionary_cache();
+    let mut bytes = fixture_dictionary().to_image_bytes().to_vec();
+    bytes[4..6].copy_from_slice(&3u16.to_le_bytes());
+    yivacy_host::files::write_atomic(&path, &bytes).unwrap();
 
-    let explicit = BackendOptions {
-        parameters: test_parameters().into(),
-        pack: Some(path.clone()),
-        ..BackendOptions::new(root_path.clone())
-    };
-    let installed = BackendOptions {
-        parameters: test_parameters().into(),
-        dictionary_ids: vec!["import-1".to_owned()],
-        ..BackendOptions::new(root_path.clone())
-    };
-    for options in [explicit, installed] {
-        assert!(matches!(
-            Backend::open(options),
-            Err(BackendError::Dictionary(code)) if code == ErrorCode::UnsupportedPack.as_u32()
-        ));
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
-    }
+    assert!(matches!(
+        Backend::open(BackendOptions {
+            parameters: test_parameters().into(),
+            ..BackendOptions::new(root_path.clone())
+        }),
+        Err(BackendError::Dictionary(code)) if code == ErrorCode::UnsupportedPack.as_u32()
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
     std::fs::remove_dir_all(root_path).unwrap();
 }
 
@@ -929,11 +820,10 @@ fn backend_text_limits_match_ipc_and_bound_full_candidate_commits() {
     assert_eq!(MAX_COMMIT_UTF16, yivacy_ipc::engine::MAX_COMMIT_UTF16);
 
     let root = temp_root("backend-max-commit");
-    let pack_path = root.join("dictionary.yvp");
     let text = "😀".repeat(256);
-    write_pack_with_entries(
-        &pack_path,
-        [DictionaryEntry::from_syllables(text.clone(), ["ni"], 100)],
+    let image_path = write_dictionary_image(
+        &root.join("dictionary.bin"),
+        &MemoryDictionary::new([DictionaryEntry::from_syllables(text.clone(), ["ni"], 100)]),
     );
     let mapping = ConfigKeyMapping {
         key: ConfigKeyPattern {
@@ -952,11 +842,11 @@ fn backend_text_limits_match_ipc_and_bound_full_candidate_commits() {
     };
     let mut backend = Backend::open(BackendOptions {
         parameters: test_parameters().into(),
-        pack: Some(pack_path),
+        dictionary: Some(image_path),
         key_mappings: vec![mapping],
         ..BackendOptions::new(root.clone())
     })
-    .expect("the maximum-sized candidate pack should load");
+    .expect("the maximum-sized candidate image should load");
     backend.handle(1, hello());
     backend.handle(1, attach());
     for character in ['n', 'i'] {
@@ -1059,18 +949,17 @@ fn partial_candidate_id_keeps_the_composition_open_until_the_suffix_is_selected(
 #[test]
 fn backend_partial_selection_respects_preedit_budget_and_recovers_after_overflow() {
     let root = temp_root("backend-partial-preedit-limit");
-    let pack_path = root.join("dictionary.yvp");
-    write_pack_with_entries(
-        &pack_path,
-        [
+    let image_path = write_dictionary_image(
+        &root.join("dictionary.bin"),
+        &MemoryDictionary::new([
             DictionaryEntry::from_syllables("x".repeat(256), ["ni"], 1_000),
             DictionaryEntry::from_syllables("y".repeat(253), ["ni"], 900),
             DictionaryEntry::from_syllables("好", ["hao"], 100),
-        ],
+        ]),
     );
     let mut backend = Backend::open(BackendOptions {
         parameters: test_parameters().into(),
-        pack: Some(pack_path),
+        dictionary: Some(image_path),
         ..BackendOptions::new(root.clone())
     })
     .expect("the preedit boundary fixture should load");
@@ -1184,7 +1073,7 @@ fn detach_removes_the_session_once() {
 
 #[test]
 fn backend_rejects_attach_and_shutdown_before_hello() {
-    let mut backend = Backend::open(BackendOptions::new(temp_root("hello-gate")))
+    let mut backend = Backend::open(BackendOptions::new(empty_data_dir("hello-gate")))
         .expect("the built-in dictionary should open");
     assert_eq!(
         code_of(backend.handle(1, attach())),
@@ -1450,7 +1339,7 @@ fn route_key_starts_composition_on_the_first_letter() {
     let mut backend = Backend::open(BackendOptions {
         parameters: test_parameters().into(),
         key_mappings: default_engine_key_mappings(),
-        ..BackendOptions::new(temp_root("route-first-letter"))
+        ..BackendOptions::new(empty_data_dir("route-first-letter"))
     })
     .unwrap();
     backend.handle(1, hello());
@@ -1473,7 +1362,7 @@ fn composing_letters_are_normalized_to_lowercase_with_shift_or_caps_lock() {
     let mut backend = Backend::open(BackendOptions {
         parameters: test_parameters().into(),
         key_mappings: default_engine_key_mappings(),
-        ..BackendOptions::new(temp_root("route-uppercase"))
+        ..BackendOptions::new(empty_data_dir("route-uppercase"))
     })
     .unwrap();
     backend.handle(1, hello());
@@ -1535,7 +1424,7 @@ fn configured_insert_code_and_commit_text_work_without_an_existing_composition()
                 },
             ),
         ],
-        ..BackendOptions::new(temp_root("route-mappings"))
+        ..BackendOptions::new(empty_data_dir("route-mappings"))
     })
     .unwrap();
     backend.handle(1, hello());
@@ -1561,16 +1450,12 @@ fn configured_insert_code_and_commit_text_work_without_an_existing_composition()
 
 #[test]
 fn default_quote_key_mappings_alternate_chinese_single_and_double_quotes() {
-    let root = temp_root("mapped-curly-quotes");
-    let pack_path = root.join("dictionary.yvp");
-    let data_dir = root.join("data");
-    write_pack(&pack_path);
+    let data_dir = fixture_data_dir("mapped-curly-quotes");
     let key_mappings = read_or_create_key_mappings(&data_dir);
     let mut backend = Backend::open(BackendOptions {
         parameters: test_parameters().into(),
-        pack: Some(pack_path),
         key_mappings,
-        ..BackendOptions::new(data_dir)
+        ..BackendOptions::new(data_dir.clone())
     })
     .unwrap();
     backend.handle(1, hello());
@@ -1716,22 +1601,19 @@ fn default_quote_key_mappings_alternate_chinese_single_and_double_quotes() {
         routed_key_phase(VK_SHIFT, None, KeyModifiers(0), None, KeyEventPhase::Up),
     ));
     assert!(shift_up.effect.is_none());
-    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(data_dir);
 }
 
 #[test]
 fn default_apostrophe_mapping_keeps_preedit_and_refreshes_segmented_candidates() {
-    let root = temp_root("mapped-apostrophe");
-    let pack_path = root.join("dictionary.yvp");
-    write_pack_with_entries(
-        &pack_path,
-        [DictionaryEntry::from_syllables("第二", ["di", "er"], 100)],
+    let data_dir = data_dir_with_dictionary(
+        "mapped-apostrophe",
+        &MemoryDictionary::new([DictionaryEntry::from_syllables("第二", ["di", "er"], 100)]),
     );
     let mut backend = Backend::open(BackendOptions {
         parameters: test_parameters().into(),
-        pack: Some(pack_path),
         key_mappings: default_engine_key_mappings(),
-        ..BackendOptions::new(root.join("data"))
+        ..BackendOptions::new(data_dir.clone())
     })
     .unwrap();
     backend.handle(1, hello());
@@ -1760,7 +1642,7 @@ fn default_apostrophe_mapping_keeps_preedit_and_refreshes_segmented_candidates()
         .iter()
         .any(|candidate| candidate.text == "第二"));
     drop(backend);
-    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(data_dir);
 }
 
 #[test]
@@ -1768,7 +1650,7 @@ fn reset_key_state_clears_pending_pairs_without_ending_composition() {
     let mut backend = Backend::open(BackendOptions {
         parameters: test_parameters().into(),
         key_mappings: default_engine_key_mappings(),
-        ..BackendOptions::new(temp_root("route-reset-key-state"))
+        ..BackendOptions::new(empty_data_dir("route-reset-key-state"))
     })
     .unwrap();
     backend.handle(1, hello());
@@ -1852,7 +1734,7 @@ fn unmapped_english_keys_pass_through_without_changing_the_preedit() {
     let mut backend = Backend::open(BackendOptions {
         parameters: test_parameters().into(),
         key_mappings: default_engine_key_mappings(),
-        ..BackendOptions::new(temp_root("route-english-mode"))
+        ..BackendOptions::new(empty_data_dir("route-english-mode"))
     })
     .unwrap();
     backend.handle(1, hello());
@@ -1896,7 +1778,7 @@ fn route_key_preserves_composition_for_shortcuts_and_flushes_it_for_host_text() 
     let mut backend = Backend::open(BackendOptions {
         parameters: test_parameters().into(),
         key_mappings: mappings,
-        ..BackendOptions::new(temp_root("route-pass-through"))
+        ..BackendOptions::new(empty_data_dir("route-pass-through"))
     })
     .unwrap();
     backend.handle(1, hello());
@@ -1953,7 +1835,7 @@ fn pending_navigation_routes_non_candidate_keys_and_never_uses_stale_selection()
     let mut backend = Backend::open(BackendOptions {
         parameters: test_parameters().into(),
         key_mappings,
-        ..BackendOptions::new(temp_root("route-pending-keys"))
+        ..BackendOptions::new(empty_data_dir("route-pending-keys"))
     })
     .unwrap();
     backend.handle(1, hello());
@@ -2109,7 +1991,7 @@ fn mapped_shortcuts_obey_the_mapping_in_both_input_modes() {
 
 #[test]
 fn pending_navigation_still_allows_input_mode_and_candidate_navigation_effects() {
-    let data_dir = temp_root("route-pending-effects");
+    let data_dir = fixture_data_dir("route-pending-effects");
     let key_mappings = read_or_create_key_mappings(&data_dir);
     let mut backend = Backend::open(BackendOptions {
         parameters: test_parameters().into(),
@@ -2173,14 +2055,11 @@ fn pending_navigation_still_allows_input_mode_and_candidate_navigation_effects()
 
 #[test]
 fn candidate_navigation_stays_an_intent_and_numbered_selection_uses_the_acknowledged_page() {
-    let data_dir = temp_root("route-viewport");
-    let pack_path = data_dir.join("fixture.yvp");
-    write_pack(&pack_path);
+    let data_dir = fixture_data_dir("route-viewport");
     let key_mappings = read_or_create_key_mappings(&data_dir);
     let mut backend = Backend::open(BackendOptions {
         parameters: test_parameters().into(),
         key_mappings,
-        pack: Some(pack_path),
         ..BackendOptions::new(data_dir)
     })
     .unwrap();
@@ -2255,18 +2134,14 @@ fn candidate_navigation_stays_an_intent_and_numbered_selection_uses_the_acknowle
 
 #[test]
 fn restarted_backends_use_extension_options_and_shared_resources() {
-    let path = temp_root("extension-restart");
-    let root = DataRoot::from_path(&path).unwrap();
-    root.ensure_layout().unwrap();
-    write_pack_with_entries(
-        &root.dictionary_pack("extensions").unwrap(),
-        [DictionaryEntry::from_syllables("开心", ["kai", "xin"], 100)],
+    let path = data_dir_with_dictionary(
+        "extension-restart",
+        &MemoryDictionary::new([DictionaryEntry::from_syllables("开心", ["kai", "xin"], 100)]),
     );
     let resources =
         acceptance_extension_resources(r#"[{"codes":["kaixin"],"emoji":"😁","label":"开心"}]"#);
     let mut options = BackendOptions::new(path);
     options.parameters = test_parameters().into();
-    options.dictionary_ids = vec!["extensions".into()];
     options.key_mappings = default_engine_key_mappings();
     options.extension_resources = resources;
     options.extensions = ExtensionConfig {
@@ -2337,7 +2212,7 @@ fn restarted_backends_use_extension_options_and_shared_resources() {
 fn settings_require_hello_and_learning_can_be_disabled_at_startup() {
     let mut backend = Backend::open(BackendOptions {
         parameters: test_parameters().into(),
-        ..BackendOptions::new(temp_root("settings-auth"))
+        ..BackendOptions::new(empty_data_dir("settings-auth"))
     })
     .unwrap();
     assert_eq!(

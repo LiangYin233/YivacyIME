@@ -490,7 +490,7 @@ fn package_removes_retired_artifacts_without_changing_other_files() {
     std::fs::write(output_dir.join("preserved.txt"), b"preserve")
         .expect("unrelated package file should be written");
 
-    let active_dictionary = output_dir.join(super::DEFAULT_DICTIONARY_PACK_PATH);
+    let active_dictionary = output_dir.join(super::DEFAULT_DICTIONARY_SOURCE_PATH);
     std::fs::create_dir_all(active_dictionary.parent().unwrap()).unwrap();
     std::fs::write(&active_dictionary, b"active dictionary").unwrap();
 
@@ -513,7 +513,7 @@ fn package_removes_retired_artifacts_without_changing_other_files() {
 }
 
 #[test]
-fn package_default_runtime_config_enables_the_preset_dictionary() {
+fn package_default_runtime_config_matches_protocol_v1() {
     let root = std::env::temp_dir().join(format!(
         "yivacy-xtask-default-config-{}-{}",
         std::process::id(),
@@ -524,20 +524,16 @@ fn package_default_runtime_config_enables_the_preset_dictionary() {
         .expect("the generated config should exist");
     let config: yivacy_host::RuntimeConfig =
         serde_json::from_slice(&bytes).expect("the generated config should parse");
-    assert_eq!(config, {
-        let mut expected = yivacy_host::RuntimeConfig::default();
-        expected
-            .dictionary_ids
-            .push(yivacy_host::PRESET_DICTIONARY_ID.to_owned());
-        expected
-    });
+    assert_eq!(config, yivacy_host::RuntimeConfig::default());
     std::fs::remove_dir_all(root).expect("the temporary config fixture should be removed");
 }
 
 #[test]
 fn default_package_does_not_require_or_stage_external_grammar_models() {
     let artifacts = super::packaged_artifacts("release");
-    assert!(artifacts.iter().any(|artifact| artifact.name == super::DEFAULT_DICTIONARY_PACK_PATH));
+    assert!(artifacts
+        .iter()
+        .any(|artifact| artifact.name == super::DEFAULT_DICTIONARY_SOURCE_PATH));
     assert!(artifacts
         .iter()
         .all(|artifact| !artifact.name.ends_with(".gram")));
@@ -547,60 +543,83 @@ fn default_package_does_not_require_or_stage_external_grammar_models() {
         std::process::id(),
         now_ms()
     ));
-    let dictionary = root.join(super::DEFAULT_DICTIONARY_SOURCE_DIR);
-    std::fs::create_dir_all(&dictionary).expect("dictionary fixture directory should be created");
-    std::fs::write(
-        dictionary.join(super::DEFAULT_DICTIONARY_PACK_NAME),
-        yivacy_dict::pack::encode(&yivacy_dict::built_in_entries()),
-    )
-    .expect("dictionary fixture should be written");
-    std::fs::write(
-        dictionary.join(super::DEFAULT_DICTIONARY_LICENSES_NAME),
-        b"license fixture",
-    )
-    .expect("license fixture should be written");
-
-    std::fs::write(
-        dictionary.join(yivacy_host::DataRoot::RESOURCE_METADATA),
-        br#"{"name":"fixture"}"#,
-    )
-    .expect("metadata fixture should be written");
-
+    write_default_dictionary(&root);
     assert!(super::ensure_default_dictionary_payload(&root).is_ok());
     assert!(!root.join("assets/models").exists());
     std::fs::remove_dir_all(root).expect("temporary package fixture should be removed");
 }
 
 #[test]
-fn default_package_rejects_an_unsupported_dictionary_version() {
+fn default_package_rejects_a_dictionary_source_without_rows() {
     let root = std::env::temp_dir().join(format!(
-        "yivacy-xtask-unsupported-dictionary-{}-{}",
+        "yivacy-xtask-empty-dictionary-{}-{}",
         std::process::id(),
         now_ms()
     ));
-    let dictionary = root.join(super::DEFAULT_DICTIONARY_SOURCE_DIR);
-    std::fs::create_dir_all(&dictionary).expect("dictionary fixture directory should be created");
-    let mut bytes = yivacy_dict::pack::encode(&yivacy_dict::built_in_entries());
-    bytes[4..6].copy_from_slice(&2u16.to_le_bytes());
-    std::fs::write(dictionary.join(super::DEFAULT_DICTIONARY_PACK_NAME), bytes)
-        .expect("unsupported-version dictionary fixture should be written");
+    let source = root.join(super::DEFAULT_DICTIONARY_SOURCE_PATH);
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    std::fs::write(&source, "name: empty\ncolumns: [text, code]\n...\n").unwrap();
     std::fs::write(
-        dictionary.join(super::DEFAULT_DICTIONARY_LICENSES_NAME),
+        root.join(super::DEFAULT_DICTIONARY_LICENSES_PATH),
         b"license fixture",
     )
-    .expect("license fixture should be written");
-
-    std::fs::write(
-        dictionary.join(yivacy_host::DataRoot::RESOURCE_METADATA),
-        br#"{"name":"fixture"}"#,
-    )
-    .expect("metadata fixture should be written");
+    .unwrap();
 
     assert!(super::ensure_default_dictionary_payload(&root)
-        .expect_err("unsupported default payload should be rejected")
-        .contains("valid YVP pack"));
+        .expect_err("an empty default dictionary should be rejected")
+        .contains("produced no rows"));
     std::fs::remove_dir_all(root).expect("temporary package fixture should be removed");
 }
+
+#[test]
+fn build_dictionary_compiles_a_file_and_a_merged_source_directory() {
+    let root = std::env::temp_dir().join(format!(
+        "yivacy-xtask-build-dictionary-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    write_default_dictionary(&root);
+    let fixture = root.join("tests/fixtures/dictionary.dict.yaml");
+    std::fs::create_dir_all(fixture.parent().unwrap()).unwrap();
+    std::fs::write(&fixture, DEFAULT_DICTIONARY_FIXTURE).unwrap();
+    assert_eq!(
+        crate::build_dictionary(&root, &[]).unwrap(),
+        0,
+        "the default fixture should build"
+    );
+    let image = yivacy_dict::load_image_file(&root.join("build/base.bin"))
+        .expect("the fixture image should load");
+    assert_eq!(image.candidate_count(), 5);
+
+    let source = root.join("assets/dictionary");
+    std::fs::write(
+        source.join("extra.dict.yaml"),
+        "name: extra\ncolumns: [text, code, weight]\n...\n词典\tshu ru fa\t7\n",
+    )
+    .unwrap();
+    let args = ["--source", "assets/dictionary", "--out", "build/dictionary.bin"]
+        .map(str::to_owned);
+    assert_eq!(crate::build_dictionary(&root, &args).unwrap(), 0);
+    let merged = yivacy_dict::load_image_file(&root.join("build/dictionary.bin"))
+        .expect("the merged image should load");
+    assert_eq!(merged.candidate_count(), 6);
+    std::fs::remove_dir_all(root).expect("temporary dictionary fixture should be removed");
+}
+
+/// Writes a valid bundled source plus the license next to it.
+fn write_default_dictionary(root: &std::path::Path) {
+    let source = root.join(super::DEFAULT_DICTIONARY_SOURCE_PATH);
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    std::fs::write(&source, DEFAULT_DICTIONARY_FIXTURE).unwrap();
+    std::fs::write(
+        root.join(super::DEFAULT_DICTIONARY_LICENSES_PATH),
+        b"license fixture",
+    )
+    .unwrap();
+}
+
+/// Five rows shared with the installer fixture; no diagnostics.
+const DEFAULT_DICTIONARY_FIXTURE: &str = "name: fixture\nversion: \"1\"\nsort: by_weight\ncolumns: [text, code, weight]\n...\n输入法\tshurufa\t120\n输入\tshuru\t100\n书\tshu\t100\n数\tshu\t90\n树\tshu\t80\n";
 
 #[test]
 fn utc_timestamps_are_calendar_correct() {
@@ -732,7 +751,7 @@ fn the_candidate_window_dependencies_match_its_shared_surface() {
     declared.sort_unstable();
     assert_eq!(
         declared,
-        ["yivacy-dict", "yivacy-host", "yivacy-ipc", "yivacy-winpipe"],
+        ["yivacy-host", "yivacy-ipc", "yivacy-rime-import", "yivacy-winpipe"],
         "the candidate window uses only its declared shared crates"
     );
 }

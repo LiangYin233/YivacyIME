@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Build a stratified decoder evaluation set from a local YVP dictionary pack.
+"""Build a stratified decoder evaluation set from a local dictionary image.
 
 The generated lexical rows measure recall/ranking on entries sampled from the
-same pack under test. They are not a general estimate of user typing accuracy.
+same image under test. They are not a general estimate of user typing accuracy.
 """
 
 from __future__ import annotations
@@ -18,6 +18,10 @@ from typing import Any
 
 SEED = "yivacy-decoder-1000-v1"
 FRAME_SIZE_PER_LENGTH = 5000
+IMAGE_HEADER_SIZE = 48
+IMAGE_SECTION_ENTRY_SIZE = 12
+IMAGE_SECTION_COUNT = 14
+IMAGE_DATA_START = IMAGE_HEADER_SIZE + IMAGE_SECTION_ENTRY_SIZE * IMAGE_SECTION_COUNT
 USER_CASES = [
     {"id": "user-kanyou", "tag": "user-example", "code": "kanyou", "expected": "堪忧"},
     {"id": "user-jianpin", "tag": "user-example", "code": "jianpin", "expected": "简拼"},
@@ -27,27 +31,30 @@ USER_CASES = [
 ]
 
 
-def read_pack(path: Path) -> tuple[list[dict[str, Any]], str, int]:
-    data = path.read_bytes()
-    if len(data) < 8 or data[:4] != b"YVP\0":
-        raise ValueError(f"not a supported YVP file: {path}")
-    version, header_size = struct.unpack_from("<HH", data, 4)
-    if version != 1 or header_size != 8:
-        raise ValueError(f"unsupported YVP version/header: {version}/{header_size}")
-    image = memoryview(data)[header_size:]
-    if (
-        len(image) < 48 + 14 * 16
-        or image[:4] != b"YDI1"
-        or struct.unpack_from("<HHI", image, 4) != (1, 48, 14)
-    ):
-        raise ValueError("unsupported compiled dictionary image")
+def read_image(image_path: Path) -> tuple[list[dict[str, Any]], int]:
+    """Reads the YDI1 image: fixed header, 14 fixed-order sections, payloads."""
+    data = image_path.read_bytes()
+    if len(data) < IMAGE_DATA_START or data[:4] != b"YDI1":
+        raise ValueError(f"not a supported dictionary image: {image_path}")
+    if struct.unpack_from("<H", data, 4)[0] != 1:
+        raise ValueError(f"unsupported dictionary image version: {image_path}")
     sections = []
-    for index in range(14):
-        kind, flags, offset, size, count = struct.unpack_from("<HHIII", image, 48 + index * 16)
-        if kind != index + 1 or flags != 0 or offset + size > len(image):
+    for index in range(IMAGE_SECTION_COUNT):
+        offset, length, count = struct.unpack_from(
+            "<III", data, IMAGE_HEADER_SIZE + index * IMAGE_SECTION_ENTRY_SIZE
+        )
+        if offset < IMAGE_DATA_START or offset + length > len(data):
             raise ValueError("invalid dictionary image section")
-        sections.append((image[offset:offset + size], count))
-    if offset + size != len(image):
+        sections.append((data[offset:offset + length], count))
+    if (
+        struct.unpack_from(
+            "<III",
+            data,
+            IMAGE_HEADER_SIZE + (IMAGE_SECTION_COUNT - 1) * IMAGE_SECTION_ENTRY_SIZE,
+        )[0]
+        + len(sections[-1][0])
+        != len(data)
+    ):
         raise ValueError("dictionary image length does not match its sections")
 
     def values(index: int, kind: str) -> tuple[int, ...]:
@@ -67,7 +74,7 @@ def read_pack(path: Path) -> tuple[list[dict[str, Any]], str, int]:
         for start, end in zip(syllable_offsets, syllable_offsets[1:])
     ]
     entries = []
-    reading_count = struct.unpack_from("<I", image, 20)[0]
+    reading_count = struct.unpack_from("<I", data, 16)[0]
     for key, (start, end) in enumerate(zip(row_offsets, row_offsets[1:])):
         reading = [syllables[reading_ids[index]] for index in range(
             reading_offsets[key], reading_offsets[key + 1]
@@ -77,9 +84,18 @@ def read_pack(path: Path) -> tuple[list[dict[str, Any]], str, int]:
                 "text": text_pool[text_offsets[row]:text_offsets[row + 1]].decode("utf-8"),
                 "syllables": reading, "weight": weights[row],
             })
-    if len(entries) != struct.unpack_from("<I", image, 12)[0]:
+    if len(entries) != struct.unpack_from("<I", data, 8)[0]:
         raise ValueError("dictionary image row count does not match its header")
-    return entries, hashlib.sha256(data).hexdigest(), len(entries)
+    return entries, len(entries)
+
+
+def read_source_digest(manifest_path: Path) -> str:
+    """Returns the compiler-recorded digest of the sources that built the image."""
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    digest = manifest.get("source_digest")
+    if not isinstance(digest, str) or not digest:
+        raise ValueError(f"dictionary manifest has no source digest: {manifest_path}")
+    return digest
 
 
 def is_han_text(text: str) -> bool:
@@ -182,7 +198,7 @@ def append_stratum(
         if selected != needed:
             raise ValueError(
                 f"could not fill {tag} length {length}: got {selected}, wanted {needed}; "
-                "increase FRAME_SIZE_PER_LENGTH or review source pack coverage"
+                "increase FRAME_SIZE_PER_LENGTH or review source dictionary coverage"
             )
 
 
@@ -320,7 +336,8 @@ def build_cases(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pack", type=Path, default=Path("artifacts/assets/dictionaries/import-yivacyime/yivacyime.yvp"))
+    parser.add_argument("--dictionary", type=Path, default=Path("build/dictionary.bin"))
+    parser.add_argument("--manifest", type=Path, default=Path("build/manifest.json"))
     parser.add_argument("--sentences", type=Path, default=Path("tests/fixtures/decoder-sentences.json"))
     parser.add_argument("--current-events", type=Path, default=Path("tests/fixtures/decoder-current-events.json"))
     parser.add_argument("--sentence-calibration", type=Path, default=Path("tests/fixtures/decoder-sentence-calibration.json"))
@@ -329,7 +346,8 @@ def main() -> None:
     parser.add_argument("--metadata", type=Path, default=Path("tests/fixtures/decoder-1000.metadata.json"))
     args = parser.parse_args()
 
-    entries, pack_hash, row_count = read_pack(args.pack)
+    entries, row_count = read_image(args.dictionary)
+    source_digest = read_source_digest(args.manifest)
     test_cases, calibration_cases, counts = build_cases(
         entries, args.sentences, args.current_events, args.sentence_calibration,
     )
@@ -339,9 +357,9 @@ def main() -> None:
         "dataset": "Yivacy decoder 1000-query evaluation",
         "seed": SEED,
         "source": {
-            "kind": "local packaged YVP lexicon, reviewed current news and hotpost terms, the 70 sentence fixture, and five supplied user examples",
-            "pack_file": args.pack.name,
-            "pack_sha256": pack_hash,
+            "kind": "local compiled dictionary image, reviewed current news and hotpost terms, the 70 sentence fixture, and five supplied user examples",
+            "dictionary_file": args.dictionary.name,
+            "source_digest": source_digest,
             "dictionary_rows": row_count,
             "selection_frame": f"per text length, keep the {FRAME_SIZE_PER_LENGTH} highest-weight unique (text, pronunciation) rows, then sort by SHA-256 of seed and stratum identity",
             "eligibility": "1-4 Han characters, one non-empty authoritative syllable per character, and one distinct expected text and input code per generated query",
@@ -353,7 +371,7 @@ def main() -> None:
             "case_source": "Each topical case's source key refers to the sources registry in this file; reading lists are manually reviewed syllables.",
         },
         "selection": counts,
-        "interpretation": "Lexicon-derived rows measure in-pack word recall and ranking; they are not a general user-accuracy estimate. News, hotpost, authored-sentence, and user-example tags must be reported separately. Topical and user targets are retained regardless of dictionary coverage and are never added to the dictionary. This fixture refresh establishes a new baseline; reports using previous fixture hashes are not comparable.",
+        "interpretation": "Lexicon-derived rows measure in-dictionary word recall and ranking; they are not a general user-accuracy estimate. News, hotpost, authored-sentence, and user-example tags must be reported separately. Topical and user targets are retained regardless of dictionary coverage and are never added to the dictionary. This fixture refresh establishes a new baseline; reports using previous fixture hashes are not comparable.",
         "sentences": {
             "path": args.sentences.as_posix(),
             "count": 70,

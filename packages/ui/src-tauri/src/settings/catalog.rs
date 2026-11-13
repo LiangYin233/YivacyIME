@@ -3,9 +3,26 @@
 use crate::error::UiError;
 #[cfg(not(test))]
 use crate::settings::lifecycle::engine_server_path;
-use crate::settings::{DictionaryItem, DictionaryMetadata, OctagramMetadata, OctagramModelItem};
+use crate::settings::{DictionaryItem, OctagramMetadata, OctagramModelItem};
+use serde::Deserialize;
 use std::path::Path;
-use yivacy_host::{DataRoot, PRESET_DICTIONARY_ID};
+use std::time::UNIX_EPOCH;
+use yivacy_host::DataRoot;
+
+/// The subset of `build/manifest.json` the settings page needs.
+#[derive(Deserialize)]
+struct BuildManifest {
+    files: Vec<SourceFile>,
+}
+
+#[derive(Deserialize)]
+struct SourceFile {
+    file: String,
+    name: String,
+    rows: usize,
+    bytes: u64,
+    modified_unix_nanos: u64,
+}
 
 pub(crate) fn import_file_name<'a>(
     path: &'a Path,
@@ -44,46 +61,89 @@ fn imported_resource_dirs(dir: std::path::PathBuf) -> Vec<(String, std::path::Pa
         .collect()
 }
 
-pub(crate) fn discover_imported_dictionaries_with_count(
-    root: &DataRoot,
-    enabled_ids: &[String],
-    known_entry_count: Option<(&str, usize)>,
-) -> Vec<DictionaryItem> {
-    let mut dictionaries = Vec::new();
-    for (id, path) in imported_resource_dirs(root.dictionaries_dir()) {
-        let name = id.strip_prefix("import-").unwrap_or(&id);
-        let Ok(pack) = root.dictionary_pack(&id) else {
+pub(crate) fn discover_dictionaries(root: &DataRoot) -> Vec<DictionaryItem> {
+    let manifest = manifest_for(root);
+    let fresh = root.dictionary_cache().is_file()
+        && manifest
+            .as_ref()
+            .is_some_and(|manifest| manifest_matches_sources(root, manifest));
+    let Ok(entries) = std::fs::read_dir(root.dictionary_dir()) else {
+        return Vec::new();
+    };
+    let mut dictionaries: Vec<DictionaryItem> = entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|file_type| file_type.is_file()))
+        .filter_map(|entry| {
+            let file = entry.file_name().to_str()?.to_owned();
+            let stem = file.strip_suffix(DataRoot::DICTIONARY_SOURCE_SUFFIX)?;
+            if stem.is_empty() {
+                return None;
+            }
+            let source = manifest
+                .as_ref()
+                .filter(|_| fresh)
+                .and_then(|manifest| manifest.files.iter().find(|source| source.file == file));
+            Some(DictionaryItem {
+                name: source.map_or_else(|| stem.to_owned(), |source| source.name.clone()),
+                rows: source.map(|source| source.rows),
+                stale: !fresh,
+                file,
+            })
+        })
+        .collect();
+    dictionaries.sort_by(|left, right| left.file.cmp(&right.file));
+    dictionaries
+}
+
+/// The cached build summary, or `None` when it is missing or unreadable.
+fn manifest_for(root: &DataRoot) -> Option<BuildManifest> {
+    let bytes = std::fs::read(root.dictionary_manifest()).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Whether the manifest still describes every current source file.
+///
+/// Size plus modification time is enough to catch edits; the build itself
+/// records these values for the installed copy.
+fn manifest_matches_sources(root: &DataRoot, manifest: &BuildManifest) -> bool {
+    let mut recorded: Vec<(String, u64, u64)> = manifest
+        .files
+        .iter()
+        .map(|source| {
+            (
+                source.file.clone(),
+                source.bytes,
+                source.modified_unix_nanos,
+            )
+        })
+        .collect();
+    recorded.sort();
+    let Ok(entries) = std::fs::read_dir(root.dictionary_dir()) else {
+        return false;
+    };
+    let mut current = Vec::new();
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|file_type| file_type.is_file()) {
+            continue;
+        }
+        let Some(file) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        let entries = match known_entry_count {
-            Some((known_id, count)) if known_id == id => Some(count),
-            _ => yivacy_dict::pack::load_file(&pack)
-                .ok()
-                .map(|dictionary| dictionary.candidate_count()),
-        };
-        let mut item = DictionaryItem {
-            id: id.clone(),
-            name: name.to_owned(),
-            entries,
-            license: if id == PRESET_DICTIONARY_ID {
-                "随应用安装".to_owned()
-            } else {
-                "待确认".to_owned()
-            },
-            enabled: enabled_ids.iter().any(|enabled_id| enabled_id == &id),
-            source: "本地导入".to_owned(),
-        };
-        if let Some(metadata) = std::fs::read(path.join(DataRoot::RESOURCE_METADATA))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<DictionaryMetadata>(&bytes).ok())
-        {
-            item.name = metadata.name;
-            item.source = metadata.source;
+        if !file.ends_with(DataRoot::DICTIONARY_SOURCE_SUFFIX) {
+            continue;
         }
-        dictionaries.push(item);
+        let Ok(metadata) = entry.metadata() else {
+            return false;
+        };
+        let modified = metadata
+            .modified()
+            .ok()
+            .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |duration| duration.as_nanos() as u64);
+        current.push((file, metadata.len(), modified));
     }
-    dictionaries.sort_by(|left, right| left.id.cmp(&right.id));
-    dictionaries
+    current.sort();
+    current == recorded
 }
 
 pub(crate) fn discover_octagram_models(
@@ -114,13 +174,6 @@ pub(crate) fn discover_octagram_models(
     }
     models.sort_by(|left, right| left.id.cmp(&right.id));
     models
-}
-
-pub(crate) fn imported_dictionary_is_valid(root: &DataRoot, id: &str) -> bool {
-    let Ok(pack) = root.dictionary_pack(id) else {
-        return false;
-    };
-    yivacy_dict::pack::load_file(&pack).is_ok()
 }
 
 #[cfg(not(test))]

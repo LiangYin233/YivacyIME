@@ -1,6 +1,6 @@
 ---
 name: ranking-evaluation
-description: Use when changing, tuning, or reviewing anything that affects candidate ranking, scoring, segmentation, correction, or abbreviation, and before claiming such a change improves quality or does not regress it. Also use when measuring top1, top3, top5, recall, or refresh latency for a .yvp pack, when comparing two evaluation reports, or when deciding which of decoder-1000, decoder-calibration-100, the golden snapshot fixture, and the index benchmark actually answers the question. Triggers on ranking, sort order, candidate order, top1, recall, p95, decoder-1000, calibration, evaluation report, yvp pack evaluation.
+description: Use when changing, tuning, or reviewing anything that affects candidate ranking, scoring, segmentation, correction, or abbreviation, and before claiming such a change improves quality or does not regress it. Also use when measuring top1, top3, top5, recall, or refresh latency for a compiled dictionary image, when comparing two evaluation reports, or when deciding which of decoder-1000, decoder-calibration-100, the golden snapshot fixture, and the index benchmark actually answers the question. Triggers on ranking, sort order, candidate order, top1, recall, p95, decoder-1000, calibration, evaluation report, dictionary image evaluation.
 ---
 
 # Ranking Evaluation
@@ -25,11 +25,11 @@ The first two rows measure quality. The last three measure performance or contra
 Run from the repository root, with a release build. The dev profile is far slower and its latency numbers mean nothing.
 
 ```powershell
-$pack = 'assets\dictionary\yivacyime.yvp'   # change this line when evaluating another pack
+$dictionary = 'build\dictionary.bin'   # cargo xtask build-dictionary --source assets\dictionary --out build\dictionary.bin
 cargo build --release --offline --locked -p yivacy-harness
 
-.\target\release\yivacy-harness.exe --evaluate tests/fixtures/decoder-calibration-100.json --pack $pack --report build\eval-calibration.json --incremental
-.\target\release\yivacy-harness.exe --evaluate tests/fixtures/decoder-1000.json --pack $pack --report build\eval-decoder-1000.json --incremental
+.\target\release\yivacy-harness.exe --evaluate tests/fixtures/decoder-calibration-100.json --dictionary $dictionary --report build\eval-calibration.json --incremental
+.\target\release\yivacy-harness.exe --evaluate tests/fixtures/decoder-1000.json --dictionary $dictionary --report build\eval-decoder-1000.json --incremental
 
 python tools/dev/summarize-decoder-evaluation.py build\eval-decoder-1000.json
 ```
@@ -56,9 +56,9 @@ Open [references/metrics.md](references/metrics.md) for the full field list and 
 
 ## Interpretation boundaries
 
-- Rows sampled from the pack under test measure in-pack recall and ranking. They are not an estimate of how accurately users type. The dataset metadata states it directly: "Lexicon-derived rows measure in-pack word recall and ranking; they are not a general user-accuracy estimate."
+- Rows sampled from the dictionary under test measure in-dictionary recall and ranking. They are not an estimate of how accurately users type. The checked-in 2026-10-24 metadata states it directly: "Lexicon-derived rows measure in-pack word recall and ranking; they are not a general user-accuracy estimate."
 - News, hotpost, `authored-sentence`, and `user-example` tags are reported separately because they are not sampled from the lexicon. Folding them into the total hides what each stratum measures.
-- Two numbers are comparable only when the pack sha256, the fixture sha256, and the refresh mode all match. If any of the three differs, the delta is neither a regression nor an improvement.
+- Two numbers are comparable only when the dictionary sha256, the fixture sha256, and the refresh mode all match. If any of the three differs, the delta is neither a regression nor an improvement.
 - One run is not a conclusion. A conclusion is a delta against a baseline you can name.
 - Do not introduce a pass threshold. The repository defines no baseline gate, and a number invented in a skill becomes a rule nobody chose.
 
@@ -69,7 +69,7 @@ Open [references/metrics.md](references/metrics.md) for the full field list and 
 - Never tune on `decoder-1000.json`; it is the regression set. Tune on `decoder-calibration-100.json`, which shares no expected text and no input code with it.
 - The word calibration set covers 1-4 character inputs and contains no sentences. Use the disjoint sentence calibration fixture to tune sentence behavior.
 - `--incremental` refreshes once per character: 1000 cases produce about 6484 refreshes instead of 1000, and the latency distribution changes with it.
-- A different pack means a different score. A report is only interpretable next to the pack it came from.
+- A different dictionary image means a different score. A report is only interpretable next to the image it came from.
 - `cargo xtask benchmark` builds synthetic dictionaries and times index construction and one lookup. Its `lookup_us` swings by more than an order of magnitude between runs and says nothing about ranking quality.
 - `cargo xtask verify` runs unit and integration tests. Ranking quality and fixture hashes are checked separately with the evaluation commands below.
 
@@ -88,10 +88,10 @@ Open [references/datasets.md](references/datasets.md) before regenerating a fixt
 
 ## Report what you ran
 
-Alongside any number, state: the pack path and its sha256, the fixture path and its sha256, whether `--incremental` was used, whether `--gram` was passed, and the path of the baseline report. Without these the number cannot be reproduced or compared, and it should not be quoted.
+Alongside any number, state: the dictionary path and its sha256, the fixture path and its sha256, whether `--incremental` was used, whether `--gram` was passed, and the path of the baseline report. Without these the number cannot be reproduced or compared, and it should not be quoted.
 
 ```powershell
-Get-FileHash assets\dictionary\yivacyime.yvp -Algorithm SHA256
+Get-FileHash build\dictionary.bin -Algorithm SHA256
 ```
 
 Reports belong in `build/`, which is not committed. A number in a commit message or a review comment is only as good as the report it came from, and that report is local.

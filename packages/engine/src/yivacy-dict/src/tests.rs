@@ -3,7 +3,8 @@ macro_rules! dictionary_tests {
 use super::{
     new_entry_owner_id, DictionaryBacking, DictionaryEntry, EntryIdentity, MemoryDictionary,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
+use super::image::{DATA_START, HEADER_SIZE, SECTION_COUNT, SECTION_ENTRY_SIZE};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use yivacy_pinyin::PinyinGraph;
 use yivacy_rules::decoder::DECODER_RULES;
@@ -563,12 +564,10 @@ fn write_u24(bytes: &mut [u8], offset: usize, value: u32) {
 }
 
 fn section_range(bytes: &[u8], section_index: usize) -> (usize, usize) {
-    use super::image::{HEADER_SIZE, SECTION_ENTRY_SIZE};
-
     let entry = HEADER_SIZE + section_index * SECTION_ENTRY_SIZE;
     (
+        read_u32(bytes, entry) as usize,
         read_u32(bytes, entry + 4) as usize,
-        read_u32(bytes, entry + 8) as usize,
     )
 }
 
@@ -717,6 +716,96 @@ fn image_rejects_duplicate_canonical_rows() {
 }
 
 #[test]
+fn image_round_trips_through_the_header() {
+    let dictionary = corruption_fixture();
+    let image = dictionary.to_image_bytes().to_vec();
+    assert_eq!(&image[..4], b"YDI1");
+    assert_eq!(u16::from_le_bytes(image[4..6].try_into().unwrap()), 1);
+    assert_eq!(SECTION_ENTRY_SIZE, 12);
+    assert_eq!(HEADER_SIZE + SECTION_COUNT * SECTION_ENTRY_SIZE, DATA_START);
+    assert_eq!(DATA_START % 8, 0);
+
+    let parsed = MemoryDictionary::from_bytes(image).expect("a fresh image should parse");
+    assert_eq!(parsed, dictionary);
+    assert_eq!(parsed.candidate_count(), dictionary.candidate_count());
+    assert_eq!(parsed.entries().count(), dictionary.candidate_count());
+}
+
+#[test]
+fn image_rejects_corrupt_magic_versions_and_reserved_header_bytes() {
+    let image = corruption_fixture().to_image_bytes().to_vec();
+
+    let mut corrupt_magic = image.clone();
+    corrupt_magic[0] = b'X';
+    assert_corrupt_image(corrupt_magic);
+
+    let mut unknown_version = image.clone();
+    write_u16(&mut unknown_version, 4, 2);
+    assert_eq!(
+        MemoryDictionary::from_bytes(unknown_version)
+            .err()
+            .map(|error| error.code()),
+        Some(ErrorCode::UnsupportedPack)
+    );
+
+    let mut reserved = image;
+    write_u32(&mut reserved, 28, 1);
+    assert_corrupt_image(reserved);
+}
+
+#[test]
+fn image_rejects_a_truncated_section_table() {
+    let image = corruption_fixture().to_image_bytes().to_vec();
+    assert_corrupt_image(image[..HEADER_SIZE].to_vec());
+    assert_corrupt_image(image[..HEADER_SIZE + SECTION_ENTRY_SIZE].to_vec());
+    assert_corrupt_image(image[..DATA_START - 1].to_vec());
+}
+
+fn temporary_image_path(label: &str) -> std::path::PathBuf {
+    static NEXT_IMAGE: AtomicU64 = AtomicU64::new(1);
+    std::env::temp_dir().join(format!(
+        "yivacy-image-{label}-{}-{}.bin",
+        std::process::id(),
+        NEXT_IMAGE.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+#[test]
+fn mapped_image_file_loads_the_whole_file_as_the_image() {
+    let path = temporary_image_path("mapped");
+    let dictionary = corruption_fixture();
+    std::fs::write(&path, dictionary.to_image_bytes()).expect("image fixture should write");
+
+    let mapped = crate::load_image_file(&path).expect("mapped image should load");
+    assert_eq!(mapped, dictionary);
+    assert_eq!(mapped.to_image_bytes(), dictionary.to_image_bytes());
+    assert_eq!(mapped.lookup("nihao", 8).next().unwrap().text(), "你好");
+    drop(mapped);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn mapped_image_file_rejects_missing_and_truncated_files() {
+    let missing = temporary_image_path("missing");
+    assert_eq!(
+        crate::load_image_file(&missing)
+            .err()
+            .map(|error| error.code()),
+        Some(ErrorCode::Io)
+    );
+
+    let path = temporary_image_path("truncated");
+    std::fs::write(&path, b"YDI1").expect("truncated fixture should write");
+    assert_eq!(
+        crate::load_image_file(&path)
+            .err()
+            .map(|error| error.code()),
+        Some(ErrorCode::CorruptPack)
+    );
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn owned_row_view_preserves_the_explicit_owner_and_row_identity() {
     let owner_id = new_entry_owner_id();
     let entry = DictionaryEntry::from_literal_code("快捷", "@shortcut", 4);
@@ -735,147 +824,6 @@ fn owned_row_view_preserves_the_explicit_owner_and_row_identity() {
     assert_eq!(view.text(), "快捷");
     assert_eq!(view.code(), "@shortcut");
     assert_eq!(view.to_owned(), entry);
-}
-
-    };
-    (pack) => {
-use super::{decode, encode, load_file, validate, HEADER_SIZE};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use crate::{DictionaryEntry, MemoryDictionary};
-use yivacy_types::ErrorCode;
-
-fn test_dictionary() -> MemoryDictionary {
-    MemoryDictionary::new([
-        DictionaryEntry::from_syllables("书", ["shu"], 100),
-        DictionaryEntry::from_syllables("数", ["shu"], 90),
-    ])
-}
-
-fn temporary_path(label: &str) -> PathBuf {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    std::env::temp_dir().join(format!(
-        "yivacy-pack-{label}-{}-{}.yvp",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ))
-}
-
-#[test]
-fn encoded_pack_has_a_v1_header_and_compiled_image() {
-    let dictionary = test_dictionary();
-    let bytes = encode(&dictionary);
-    assert_eq!(&bytes[..4], b"YVP\0");
-    assert_eq!(u16::from_le_bytes(bytes[4..6].try_into().unwrap()), 1);
-    assert_eq!(
-        u16::from_le_bytes(bytes[6..8].try_into().unwrap()) as usize,
-        HEADER_SIZE
-    );
-    assert_eq!(&bytes[HEADER_SIZE..HEADER_SIZE + 4], b"YDI1");
-
-    let decoded = decode(&bytes).expect("pack should decode");
-    assert_eq!(validate(&bytes).unwrap(), dictionary.candidate_count());
-    assert_eq!(decoded.candidate_count(), dictionary.candidate_count());
-    assert_eq!(decoded.to_image_bytes(), dictionary.to_image_bytes());
-}
-
-#[test]
-fn image_sections_must_cover_the_pack() {
-    let mut bytes = encode(&test_dictionary());
-    bytes.push(0);
-    assert_eq!(
-        decode(&bytes).err().map(|error| error.code()),
-        Some(ErrorCode::CorruptPack)
-    );
-}
-
-#[test]
-fn encoded_pack_round_trips_and_rejects_corruption() {
-    let bytes = encode(&test_dictionary());
-    let mut corrupt_payload = bytes.clone();
-    corrupt_payload[HEADER_SIZE] ^= 0x40;
-    assert_eq!(validate(&corrupt_payload).unwrap_err().code(), ErrorCode::CorruptPack);
-    assert_eq!(
-        decode(&corrupt_payload).err().map(|error| error.code()),
-        Some(ErrorCode::CorruptPack)
-    );
-
-    let mut corrupt_header = bytes.clone();
-    corrupt_header[0] = 1;
-    assert_eq!(
-        decode(&corrupt_header).err().map(|error| error.code()),
-        Some(ErrorCode::CorruptPack)
-    );
-    assert_eq!(
-        decode(&bytes[..bytes.len() - 1])
-            .err()
-            .map(|error| error.code()),
-        Some(ErrorCode::CorruptPack)
-    );
-}
-
-#[test]
-fn entries_keep_two_readings_with_the_same_flat_code() {
-    let dictionary = MemoryDictionary::new([
-        DictionaryEntry::from_syllables("先", ["xian"], 10),
-        DictionaryEntry::from_syllables("西安", ["xi", "an"], 7),
-    ]);
-    let decoded = decode(&encode(&dictionary)).expect("compiled image should decode");
-    assert_eq!(
-        decoded
-            .entries()
-            .map(|entry| entry.to_owned())
-            .collect::<Vec<_>>(),
-        dictionary
-            .entries()
-            .map(|entry| entry.to_owned())
-            .collect::<Vec<_>>()
-    );
-}
-
-#[test]
-fn entries_round_trip_literal_codes_that_look_like_syllables() {
-    let dictionary =
-        MemoryDictionary::new([DictionaryEntry::from_literal_code("蛙声两岸", "wa", 9)]);
-    let decoded = decode(&encode(&dictionary)).expect("literal image row should decode");
-    let entries: Vec<_> = decoded.entries().map(|entry| entry.to_owned()).collect();
-    assert_eq!(
-        entries,
-        dictionary
-            .entries()
-            .map(|entry| entry.to_owned())
-            .collect::<Vec<_>>()
-    );
-    assert!(entries[0].syllables.is_empty());
-    assert!(!entries[0].reading_is_authoritative);
-}
-
-#[test]
-fn packs_with_unsupported_versions_or_header_sizes_are_rejected() {
-    for version in [2u16, 3] {
-        let mut unsupported = encode(&test_dictionary());
-        unsupported[4..6].copy_from_slice(&version.to_le_bytes());
-        assert_eq!(validate(&unsupported).unwrap_err().code(), ErrorCode::UnsupportedPack);
-        assert_eq!(
-            decode(&unsupported).err().map(|error| error.code()),
-            Some(ErrorCode::UnsupportedPack)
-        );
-    }
-    let mut header_size = encode(&test_dictionary());
-    header_size[6..8].copy_from_slice(&((HEADER_SIZE + 8) as u16).to_le_bytes());
-    assert_eq!(validate(&header_size).unwrap_err().code(), ErrorCode::UnsupportedPack);
-}
-
-#[test]
-fn mapped_file_loader_keeps_the_compiled_image_readable() {
-    let path = temporary_path("mapped");
-    let dictionary = test_dictionary();
-    std::fs::write(&path, encode(&dictionary)).expect("fixture pack should write");
-    let mapped = load_file(&path).expect("mapped pack should load");
-    assert_eq!(mapped.candidate_count(), dictionary.candidate_count());
-    assert_eq!(mapped.to_image_bytes(), dictionary.to_image_bytes());
-    drop(mapped);
-    let _ = std::fs::remove_file(path);
 }
 
     };

@@ -70,13 +70,14 @@ export type CandidateStateEvent = {
   native_revision: number;
 };
 
+/** One flat `dictionary/*.dict.yaml` source merged into the shared image. */
 export type DictionaryItem = {
-  id: string;
+  file: string;
   name: string;
-  entries: number | null;
-  license: string;
-  enabled: boolean;
-  source: string;
+  /** Rows recorded by the cached build; omitted until the cache matches. */
+  rows: number | null;
+  /** The cached image was built from a different source set. */
+  stale: boolean;
 };
 
 export type OctagramModelItem = {

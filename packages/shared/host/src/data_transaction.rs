@@ -2,7 +2,7 @@
 
 use crate::{
     config_file, database_identity, files, ConfigError, DataError, DataRoot, EngineParameters,
-    RuntimeConfig, MAX_DICTIONARY_IDS,
+    RuntimeConfig,
 };
 use garde::Validate;
 use serde::Serialize;
@@ -18,21 +18,18 @@ use yivacy_ipc::validate_identifier;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ResourceKind {
-    Dictionary,
     Octagram,
 }
 
 impl ResourceKind {
     fn directory(self, root: &DataRoot) -> PathBuf {
         match self {
-            Self::Dictionary => root.dictionaries_dir(),
             Self::Octagram => root.octagram_models_dir(),
         }
     }
 
     fn payload_name(self) -> &'static str {
         match self {
-            Self::Dictionary => DataRoot::DICTIONARY_PAYLOAD,
             Self::Octagram => DataRoot::OCTAGRAM_PAYLOAD,
         }
     }
@@ -40,7 +37,6 @@ impl ResourceKind {
     /// The ids this kind's configuration field already references.
     fn reserved_ids(self, config: &RuntimeConfig) -> &[String] {
         match self {
-            Self::Dictionary => config.dictionary_ids.as_slice(),
             Self::Octagram => config.octagram_model_id.as_slice(),
         }
     }
@@ -48,7 +44,6 @@ impl ResourceKind {
     /// Adds `id` to this kind's configuration field.
     fn select(self, config: &mut RuntimeConfig, id: &str) {
         match self {
-            Self::Dictionary => config.dictionary_ids.push(id.to_owned()),
             Self::Octagram => config.octagram_model_id = Some(id.to_owned()),
         }
     }
@@ -57,11 +52,6 @@ impl ResourceKind {
     /// the configuration changed.
     fn deselect(self, config: &mut RuntimeConfig, id: &str) -> bool {
         match self {
-            Self::Dictionary => {
-                let previous = config.dictionary_ids.len();
-                config.dictionary_ids.retain(|current| current != id);
-                previous != config.dictionary_ids.len()
-            }
             Self::Octagram => {
                 let changed = config.octagram_model_id.as_deref() == Some(id);
                 if changed {
@@ -149,11 +139,50 @@ impl DataTransaction<'_> {
         Ok(parameters)
     }
 
+    /// Writes one flat `*.dict.yaml` source, replacing any previous content.
+    pub fn write_dictionary_source(
+        &mut self,
+        file: &str,
+        bytes: &[u8],
+    ) -> Result<PathBuf, ConfigError> {
+        let path = self.dictionary_source(file)?;
+        files::write_atomic(&path, bytes)
+            .map_err(|error| ConfigError::new(&path, DataError::Io, error))?;
+        Ok(path)
+    }
+
+    pub fn remove_dictionary_source(&mut self, file: &str) -> Result<(), ConfigError> {
+        let path = self.dictionary_source(file)?;
+        std::fs::remove_file(&path).map_err(|error| ConfigError::new(&path, DataError::Io, error))
+    }
+
+    /// Publishes a compiled image before its manifest so a partially written
+    /// build never pairs a new image with a stale manifest.
+    pub fn write_dictionary_build(
+        &mut self,
+        image: &[u8],
+        manifest: &[u8],
+    ) -> Result<(), ConfigError> {
+        let cache = self.dictionary_cache();
+        files::write_atomic(&cache, image)
+            .map_err(|error| ConfigError::new(&cache, DataError::Io, error))?;
+        let document = self.dictionary_manifest();
+        files::write_atomic(&document, manifest)
+            .map_err(|error| ConfigError::new(&document, DataError::Io, error))
+    }
+
+    fn dictionary_source(&self, file: &str) -> Result<PathBuf, ConfigError> {
+        self.root.dictionary_source_path(file).map_err(|_| {
+            ConfigError::new(
+                &self.root.dictionary_dir(),
+                DataError::InvalidPath,
+                "invalid dictionary source name",
+            )
+        })
+    }
+
     pub(crate) fn reset_installed_runtime_config(&mut self) -> Result<(), ConfigError> {
-        config_file::write(
-            &self.desired_config_path(),
-            &crate::installed_runtime_config(),
-        )
+        config_file::write(&self.desired_config_path(), &RuntimeConfig::default())
     }
 
     pub fn reset_engine_parameters(&mut self) -> Result<(), ConfigError> {
@@ -193,14 +222,6 @@ impl DataTransaction<'_> {
             .as_ref()
             .map(|config| staged.kind.reserved_ids(config))
             .unwrap_or(&[]);
-        if enable && staged.kind == ResourceKind::Dictionary && reserved.len() >= MAX_DICTIONARY_IDS
-        {
-            return Err(ConfigError::new(
-                &self.root.desired_config_path(),
-                DataError::DictionaryLimit,
-                "dictionary limit reached",
-            ));
-        }
         let id = files::next_import_id(&resource_root, reserved, u64::MAX)
             .map_err(|error| ConfigError::new(&resource_root, error, "no available import id"))?;
         let mut config = enable.then(|| stored_config.unwrap_or_default());

@@ -10,8 +10,6 @@ use yivacy_ipc::{
 use yivacy_rules::ExtensionConfig;
 
 pub const RUNTIME_CONFIG_VERSION: u16 = 1;
-pub const MAX_DICTIONARY_IDS: usize = 65;
-pub const PRESET_DICTIONARY_ID: &str = "import-yivacyime";
 /// The saved log level that enables verbose host diagnostics.
 pub(crate) const DEBUG_LOG_LEVEL: &str = "debug";
 /// Accepted values for [`RuntimeConfig::log_level`].
@@ -22,8 +20,6 @@ const LOG_LEVELS: [&str; 4] = ["error", "warn", "info", DEBUG_LOG_LEVEL];
 pub struct RuntimeConfig {
     #[garde(range(equal = RUNTIME_CONFIG_VERSION))]
     pub protocol_version: u16,
-    #[garde(length(max = MAX_DICTIONARY_IDS), inner(custom(valid_identifier)))]
-    pub dictionary_ids: Vec<String>,
     /// Optional Octagram `.gram` model selected for candidate reranking.
     #[serde(default)]
     #[garde(inner(custom(valid_identifier)))]
@@ -43,7 +39,6 @@ impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
             protocol_version: RUNTIME_CONFIG_VERSION,
-            dictionary_ids: Vec::new(),
             octagram_model_id: None,
             log_level: "warn".to_owned(),
             key_mappings: default_key_mappings(),
@@ -55,14 +50,6 @@ impl Default for RuntimeConfig {
 impl RuntimeConfig {
     pub fn validate(&self) -> Result<(), DataError> {
         Validate::validate(self).map_err(|_| DataError::InvalidConfig)
-    }
-}
-
-/// Defaults for an installed product with the bundled Chinese dictionary.
-pub fn installed_runtime_config() -> RuntimeConfig {
-    RuntimeConfig {
-        dictionary_ids: vec![PRESET_DICTIONARY_ID.to_owned()],
-        ..Default::default()
     }
 }
 

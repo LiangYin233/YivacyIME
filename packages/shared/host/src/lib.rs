@@ -15,14 +15,11 @@ pub mod log_timestamp;
 pub mod package;
 pub mod process;
 
-pub use config::{
-    installed_runtime_config, RuntimeConfig, MAX_DICTIONARY_IDS, PRESET_DICTIONARY_ID,
-    RUNTIME_CONFIG_VERSION,
-};
+pub use config::{RuntimeConfig, RUNTIME_CONFIG_VERSION};
 pub use config_file::ConfigError;
 pub use data_root::{database_identity, default_data_dir, DataRoot};
 pub use data_transaction::{DataTransaction, PublishedResource, ResourceKind, StagedResource};
-pub use installed_resources::InstalledResources;
+pub use installed_resources::{DictionaryBundle, InstalledResources};
 pub use yivacy_rules::{AbbreviationConfig, EngineParameters, ServerParameters};
 pub use yivacy_rules::{ExtensionConfig, OpenCcProfile};
 
@@ -31,7 +28,6 @@ pub enum DataError {
     InvalidPath,
     InvalidIdentifier,
     InvalidConfig,
-    DictionaryLimit,
     Io,
     Parse,
 }

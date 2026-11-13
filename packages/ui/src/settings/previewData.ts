@@ -72,12 +72,10 @@ const defaultSettings: SettingsState = {
   data_dir: previewDataDirectory,
   log_level: "warn",
   dictionaries: [{
-    id: "import-yivacyime",
+    file: "yivacyime.dict.yaml",
     name: "Yivacy 默认词典",
-    entries: 0,
-    license: "随应用安装",
-    enabled: true,
-    source: "随应用安装",
+    rows: 1_066_723,
+    stale: false,
   }],
   octagram_models: PREVIEW_OCTAGRAM_MODELS,
   user_dictionary_counts: PREVIEW_USER_DICTIONARY_COUNTS,
@@ -98,7 +96,7 @@ export function loadPreviewSettings(): SettingsState {
       const storedSettings = JSON.parse(stored) as Record<string, unknown>;
       const merged = { ...cloneDefault(), ...storedSettings } as SettingsState;
       merged.data_dir = previewDataDirectory;
-      merged.dictionaries = merged.dictionaries.filter((item) => item.id.startsWith("import-"));
+      merged.dictionaries = merged.dictionaries.filter((item) => item.file.endsWith(".dict.yaml"));
       if (merged.octagram_models.length === 0) {
         merged.octagram_models = structuredClone(PREVIEW_OCTAGRAM_MODELS);
       }

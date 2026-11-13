@@ -36,6 +36,8 @@ Instance exclusivity uses named kernel mutexes only: `Local\YivacyIME-EngineServ
 
 Crash consistency comes from atomic single-document replacement and a fixed write order: publish a resource directory before referencing it, remove the reference before deleting the directory. An unreferenced `import-*` directory is acceptable and is never cleaned up. Staging directories sit next to the data root and hold only unpublished bytes; the first transaction of a process removes the ones whose owning process is gone.
 
+Dictionaries are flat `dictionary/*.dict.yaml` sources merged into one `dictionary/build/dictionary.bin` plus `manifest.json`; every source in the directory contributes, and there is no per-dictionary enable flag. The builder replaces the image first and the manifest second, and the engine maps only the image. YAML parsing stays in `tools/yivacy-rime-import`: the settings window and installer run it through the CLI or the compiler before publishing, so the engine never parses YAML.
+
 The settings window is the only command entry. It is single-instance, and lifecycle operations mark the shell `inert` until they settle: engine restart, dictionary removal, and model removal. Recovery renders instead of the settings app and disables its own controls.
 
 ### Accepted assumptions
@@ -142,7 +144,7 @@ cargo xtask package
 
 ### Runtime resources
 
-Keep the packaged UI and icon resources inside the staged runtime folder, with the icons in its `assets/` subdirectory, which is where the TSF bridge looks them up. The TSF registration icon and the Tauri application icon must come from the canonical assets under `assets/`.
+Keep the packaged UI and icon resources inside the staged runtime folder, with the icons in its `assets/` subdirectory, which is where the TSF bridge looks them up. The TSF registration icon and the Tauri application icon must come from the canonical assets under `assets/`. The packaged dictionary is `assets/dictionary/yivacyime.dict.yaml` plus that directory's `LICENSES`; installation and recovery compile the YAML into the data root's `dictionary/build/` rather than shipping a compiled image.
 
 ## Releases
 

@@ -162,8 +162,19 @@ macro_rules! tests {
             root.ensure_layout().unwrap();
             assert_eq!(root.desired_config_path(), path.join("config.json"));
             assert_eq!(root.emoji_overrides_path(), path.join("extensions/emoji.json"));
-            for name in ["dictionaries", "octagram", "extensions", "logs", "tmp"] {
-                assert!(path.join(name).is_dir());
+            assert_eq!(root.dictionary_dir(), path.join("dictionary"));
+            assert_eq!(root.dictionary_build_dir(), path.join("dictionary/build"));
+            assert_eq!(root.dictionary_cache(), path.join("dictionary/build/dictionary.bin"));
+            assert_eq!(root.dictionary_manifest(), path.join("dictionary/build/manifest.json"));
+            for name in [
+                "dictionary",
+                "dictionary/build",
+                "octagram",
+                "extensions",
+                "logs",
+                "tmp",
+            ] {
+                assert!(path.join(name).is_dir(), "{name} should exist");
             }
             assert_eq!(root.user_db(), path.join("user.db"));
 
@@ -283,17 +294,17 @@ macro_rules! tests {
             let root = DataRoot::from_path(path.join("profile")).unwrap();
             root.transaction()
                 .update_runtime_config(|stored| {
-                    stored.dictionary_ids.push("import-1".to_owned());
+                    stored.octagram_model_id = Some("import-1".to_owned());
                     Ok::<_, crate::ConfigError>(())
                 })
                 .unwrap();
             let before = std::fs::read(root.desired_config_path()).unwrap();
-            assert!(!root.dictionary_pack("import-1").unwrap().exists());
+            assert!(!root.octagram_model("import-1").unwrap().is_dir());
 
             let staged = root
                 .stage_resource(
-                    crate::ResourceKind::Dictionary,
-                    b"pack bytes".as_slice(),
+                    crate::ResourceKind::Octagram,
+                    b"model bytes".as_slice(),
                     &serde_json::json!({"name": "disabled"}),
                 )
                 .unwrap();
@@ -306,9 +317,119 @@ macro_rules! tests {
             assert_eq!(published.config, None);
             assert_eq!(std::fs::read(root.desired_config_path()).unwrap(), before);
             assert_eq!(
-                root.read_runtime_config().unwrap().unwrap().dictionary_ids,
-                ["import-1"]
+                root.read_runtime_config()
+                    .unwrap()
+                    .unwrap()
+                    .octagram_model_id
+                    .as_deref(),
+                Some("import-1")
             );
+            let _ = std::fs::remove_dir_all(path);
+        }
+
+        #[test]
+        fn dictionary_sources_stay_flat_and_builds_are_published_together() {
+            let path = temp_root("yivacy-host-dictionary-transaction-test");
+            let root = DataRoot::from_path(&path).unwrap();
+            root.ensure_layout().unwrap();
+
+            let source = root
+                .transaction()
+                .write_dictionary_source("user-words.dict.yaml", b"name: user\n")
+                .unwrap();
+            assert_eq!(source, path.join("dictionary/user-words.dict.yaml"));
+            assert_eq!(std::fs::read(&source).unwrap(), b"name: user\n");
+
+            for invalid in [
+                "",
+                ".dict.yaml",
+                "user-words.yaml",
+                "user-words.dict.yaml.bak",
+                "build/extra.dict.yaml",
+                "build\\extra.dict.yaml",
+                "..",
+                ".",
+                "../escape.dict.yaml",
+                "/escape.dict.yaml",
+            ] {
+                assert!(
+                    root.transaction()
+                        .write_dictionary_source(invalid, b"escape")
+                        .is_err(),
+                    "{invalid:?} must be rejected"
+                );
+            }
+            assert!(!path.join("escape.dict.yaml").exists());
+
+            root.transaction()
+                .write_dictionary_build(b"compiled image", b"{\"format_version\":1}")
+                .unwrap();
+            assert_eq!(std::fs::read(root.dictionary_cache()).unwrap(), b"compiled image");
+            assert_eq!(
+                std::fs::read(root.dictionary_manifest()).unwrap(),
+                b"{\"format_version\":1}"
+            );
+
+            root.transaction()
+                .remove_dictionary_source("user-words.dict.yaml")
+                .unwrap();
+            assert!(!source.exists());
+            assert!(root
+                .transaction()
+                .remove_dictionary_source("user-words.dict.yaml")
+                .is_err());
+            let _ = std::fs::remove_dir_all(path);
+        }
+
+        #[test]
+        fn install_writes_bundled_resources_and_resets_unusable_configuration() {
+            let path = temp_root("yivacy-host-install-resources-test");
+            let root = DataRoot::from_path(&path).unwrap();
+            let resources = InstalledResources::new(
+                crate::DictionaryBundle {
+                    source_name: "yivacyime.dict.yaml".to_owned(),
+                    source: b"name: yivacyime\n".to_vec(),
+                },
+                b"bundled emoji".to_vec(),
+            );
+
+            resources.install(&mut root.transaction()).unwrap();
+            assert_eq!(
+                std::fs::read(root.dictionary_source_path("yivacyime.dict.yaml").unwrap()).unwrap(),
+                b"name: yivacyime\n"
+            );
+            assert!(!root.dictionary_cache().exists());
+            assert_eq!(
+                std::fs::read(root.emoji_overrides_path()).unwrap(),
+                b"bundled emoji"
+            );
+            assert_eq!(root.read_runtime_config().unwrap(), Some(RuntimeConfig::default()));
+
+            let mut custom = RuntimeConfig::default();
+            custom.log_level = "info".to_owned();
+            root.transaction()
+                .update_runtime_config(|stored| {
+                    *stored = custom.clone();
+                    Ok::<_, crate::ConfigError>(())
+                })
+                .unwrap();
+            std::fs::write(root.emoji_overrides_path(), b"user emoji").unwrap();
+            resources.install(&mut root.transaction()).unwrap();
+            assert_eq!(root.read_runtime_config().unwrap(), Some(custom.clone()));
+            assert_eq!(std::fs::read(root.emoji_overrides_path()).unwrap(), b"user emoji");
+
+            std::fs::write(root.desired_config_path(), br#"{"protocol_version":2}"#).unwrap();
+            resources.install(&mut root.transaction()).unwrap();
+            assert_eq!(root.read_runtime_config().unwrap(), Some(RuntimeConfig::default()));
+
+            std::fs::write(root.desired_config_path(), br#"{"protocol_version":2}"#).unwrap();
+            resources.restore(&mut root.transaction()).unwrap();
+            assert_eq!(root.read_runtime_config().unwrap(), Some(RuntimeConfig::default()));
+            // The caller compiles the cache from the installed source.
+            assert!(!root.dictionary_cache().exists());
+            std::fs::write(root.desired_config_path(), serde_json::to_vec(&custom).unwrap()).unwrap();
+            resources.restore(&mut root.transaction()).unwrap();
+            assert_eq!(root.read_runtime_config().unwrap(), Some(RuntimeConfig::default()));
             let _ = std::fs::remove_dir_all(path);
         }
 
@@ -335,25 +456,28 @@ macro_rules! tests {
             .unwrap();
 
             assert_eq!(root.read_runtime_config().unwrap_err().kind, DataError::Parse);
+            let mut legacy = serde_json::to_value(RuntimeConfig::default()).unwrap();
+            legacy["dictionary_ids"] = serde_json::json!([]);
+            std::fs::write(
+                root.desired_config_path(),
+                serde_json::to_vec_pretty(&legacy).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(root.read_runtime_config().unwrap_err().kind, DataError::Parse);
             let _ = std::fs::remove_dir_all(path);
         }
 
         #[test]
         fn runtime_config_defaults_and_validates_storage_fields() {
             let defaults = RuntimeConfig::default();
-            assert!(defaults.dictionary_ids.is_empty());
+            assert_eq!(RUNTIME_CONFIG_VERSION, 1);
             assert_eq!(defaults.protocol_version, 1);
             assert_eq!(defaults.extensions, ExtensionConfig::default());
             assert_eq!(crate::EngineParameters::default().ranking.user_context_weight_percent, 20);
             assert_eq!(crate::EngineParameters::default().ranking.boundary_penalty_units, 32);
             assert_eq!(defaults.validate(), Ok(()));
-            let mut dictionary_limit = RuntimeConfig::default();
-            dictionary_limit.dictionary_ids = (0..MAX_DICTIONARY_IDS)
-                .map(|index| format!("dictionary-{index}"))
-                .collect();
-            assert_eq!(dictionary_limit.validate(), Ok(()));
-            dictionary_limit.dictionary_ids.push("dictionary-overflow".to_owned());
-            assert_eq!(dictionary_limit.validate(), Err(DataError::InvalidConfig));
+            let encoded = serde_json::to_value(&defaults).unwrap();
+            assert!(encoded.get("dictionary_ids").is_none());
             for ordinal in 1..=9 {
                 assert!(defaults.key_mappings.iter().any(|mapping| {
                     mapping.key.virtual_key == VK_0 + u16::from(ordinal)
@@ -384,12 +508,41 @@ macro_rules! tests {
         #[test]
         fn identifiers_cannot_escape_layout() {
             let root = DataRoot::from_path(std::env::temp_dir()).unwrap();
-            assert!(root.dictionary_pack("../outside").is_err());
-            assert!(root.dictionary_pack("UPPER").is_err());
-            assert!(root.dictionary_pack("custom-1").is_ok());
             assert!(root.octagram_model("custom-1").is_ok());
             assert!(root.octagram_model("../outside").is_err());
             assert!(root.octagram_model("UPPER").is_err());
+        }
+
+        #[test]
+        fn dictionary_source_names_must_be_a_single_flat_file() {
+            let root = DataRoot::from_path(std::env::temp_dir()).unwrap();
+            assert_eq!(
+                root.dictionary_source_path("user-words.dict.yaml").unwrap(),
+                root.dictionary_dir().join("user-words.dict.yaml")
+            );
+            for invalid in [
+                "",
+                ".dict.yaml",
+                "user-words.yaml",
+                "user-words.dict.yaml.bak",
+                "build/dictionary.bin",
+                "build\\extra.dict.yaml",
+                ".",
+                "..",
+                "../outside.dict.yaml",
+                "/outside.dict.yaml",
+            ] {
+                assert_eq!(
+                    root.dictionary_source_path(invalid),
+                    Err(DataError::InvalidPath),
+                    "{invalid:?} must be rejected"
+                );
+            }
+            #[cfg(windows)]
+            assert_eq!(
+                root.dictionary_source_path("C:escape.dict.yaml"),
+                Err(DataError::InvalidPath)
+            );
         }
 
         #[test]

@@ -5,7 +5,7 @@ import * as keys from '../keyCodes.ts';
 
 test('resource imports show busy dialogs and restore focus after completion', async () => {
   for (const [component, title, kind, path] of [
-    ['DictionariesPage', '正在导入词库', 'import_dictionary', 'C:/词库.yvp'],
+    ['DictionariesPage', '正在导入词库', 'import_dictionary', 'C:/词库.dict.yaml'],
     ['OctagramPage', '正在导入 Octagram 模型', 'import_octagram_model', 'C:/模型.gram'],
   ]) {
     const dom = installReactDom();
@@ -85,7 +85,7 @@ test('key mappings show sided modifiers and US key labels from shared constants'
 test('user dictionary actions refresh counts and pages without loading resource catalogs', async () => {
   const dom = installReactDom();
   dom.window.confirm = () => true;
-  const dictionaries = [{ id: 'import-1' }];
+  const dictionaries = [{ file: 'sample.dict.yaml' }];
   const models = [{ id: 'model-1' }];
   let rows = Array.from({ length: 9 }, (_, index) => ({ code: `p${index}`, text: `词条${index}`, frequency: 1 }));
   let available = true;
@@ -244,7 +244,7 @@ test('concurrent settings saves reach the backend in submission order', async ()
 
 test('settings and user counts refresh independently and preserve other state', async () => {
   const dom = installReactDom();
-  const dictionaries = [{ id: 'import-1' }];
+  const dictionaries = [{ file: 'sample.dict.yaml' }];
   const models = [{ id: 'import-2' }];
   const counts = { frequency_count: 3, permanent_count: 5 };
   let state = { data_dir: 'test', learning_enabled: true, dictionaries, octagram_models: models };
@@ -300,7 +300,7 @@ test('settings and user counts refresh independently and preserve other state', 
     assert.equal(current().settings.user_dictionary_counts, counts);
 
     response = { dictionaries: [], octagram_models: [] };
-    await act(async () => current().update({ type: 'remove_dictionary', id: 'import-1' }, () => assert.fail('desktop saves use the server response')));
+    await act(async () => current().update({ type: 'remove_dictionary', file: 'sample.dict.yaml' }, () => assert.fail('desktop saves use the server response')));
     assert.deepEqual(current().settings.dictionaries, []);
     assert.deepEqual(current().settings.octagram_models, []);
     assert.equal(current().settings.learning_enabled, false);
@@ -446,6 +446,48 @@ test('configuration recovery stays usable while settings fail and repairs files 
   } finally {
     if (fixture) await fixture.close();
     delete globalThis.settingsRecoveryTest;
+    await dom.restore();
+  }
+});
+
+test('dictionaries page disables removing the last dictionary and enables it when multiple exist', async () => {
+  const dom = installReactDom();
+  globalThis.dictionaryRemoveTest = {
+    settings: {
+      dictionaries: [{ file: 'yivacyime.dict.yaml', name: 'yivacyime', rows: 1_066_723, stale: false }],
+    },
+    update: async () => {},
+    showToast: () => {},
+  };
+  let fixture;
+  try {
+    fixture = await mountReactModule({
+      entryPoints: ['src/settings/sections/DictionariesPage.tsx'],
+      plugins: [mockModules([
+        [/^\.\.\/store$/, 'export const useSettings = () => globalThis.dictionaryRemoveTest;'],
+        [/^@tauri-apps\/plugin-dialog$/, 'export const open = async () => null;'],
+        [/\/ipc$/, 'export const hasTauri = true;'],
+      ])],
+    }, import.meta.url);
+    const { root, act, createElement, module } = fixture;
+    await act(async () => root.render(createElement(module.DictionariesPage)));
+    assert.equal(document.querySelector('[aria-label="移除词库 yivacyime"]').disabled, true);
+
+    globalThis.dictionaryRemoveTest = {
+      ...globalThis.dictionaryRemoveTest,
+      settings: {
+        dictionaries: [
+          { file: 'extra.dict.yaml', name: 'extra', rows: 10, stale: false },
+          { file: 'yivacyime.dict.yaml', name: 'yivacyime', rows: 1_066_723, stale: false },
+        ],
+      },
+    };
+    await act(async () => root.render(createElement(module.DictionariesPage)));
+    assert.equal(document.querySelector('[aria-label="移除词库 extra"]').disabled, false);
+    assert.equal(document.querySelector('[aria-label="移除词库 yivacyime"]').disabled, false);
+  } finally {
+    if (fixture) await fixture.close();
+    delete globalThis.dictionaryRemoveTest;
     await dom.restore();
   }
 });

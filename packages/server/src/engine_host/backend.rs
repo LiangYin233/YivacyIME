@@ -16,7 +16,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use yivacy_engine::{
-    load_dictionary_pack, ConfigKeyMapping, Engine, ErrorCode, ExtensionResources, LearningStore,
+    load_image_file, ConfigKeyMapping, Engine, ErrorCode, ExtensionResources, LearningStore,
     MemoryDictionary, OctagramModel, UserDictionaryClearScope, UserDictionaryLayer, YivacyError,
 };
 use yivacy_ipc::engine::{
@@ -31,13 +31,12 @@ use yivacy_host::{DataRoot, DataTransaction, ExtensionConfig};
 /// Everything a backend needs before it can answer a request.
 #[derive(Clone)]
 pub struct BackendOptions {
-    /// Verified pack explicitly selected for this server; replaces all other dictionaries.
-    pub pack: Option<PathBuf>,
+    /// Compiled dictionary image explicitly selected for this server; overrides
+    /// the data-root cache.
+    pub dictionary: Option<PathBuf>,
     /// Data root the test entrance opens its own transaction on.
     #[cfg(test)]
     pub data_dir: PathBuf,
-    /// Installed dictionary ids to load.
-    pub dictionary_ids: Vec<String>,
     /// Optional Octagram `.gram` model used for multi-word candidate reranking.
     pub octagram_model_id: Option<String>,
     pub parameters: Arc<yivacy_engine::EngineParameters>,
@@ -54,10 +53,9 @@ pub struct BackendOptions {
 impl Default for BackendOptions {
     fn default() -> Self {
         Self {
-            pack: None,
+            dictionary: None,
             #[cfg(test)]
             data_dir: PathBuf::new(),
-            dictionary_ids: Vec::new(),
             octagram_model_id: None,
             parameters: Arc::new(yivacy_engine::EngineParameters::default()),
             key_mappings: Vec::new(),
@@ -164,8 +162,8 @@ impl Backend {
 
     /// Builds the state from validated options.
     ///
-    /// The dictionary (a verified `.yvp` pack or the configured dictionary ids)
-    /// and the learning store are resolved here and never change afterwards.
+    /// The dictionary image (explicit, or the data-root cache) and the
+    /// learning store are resolved here and never change afterwards.
     #[cfg(test)]
     pub fn open(options: BackendOptions) -> Result<Self, BackendError> {
         let root = DataRoot::from_path(&options.data_dir).map_err(|_| BackendError::DataRoot)?;
@@ -189,7 +187,7 @@ impl Backend {
         let learning = open_learning(transaction, &options.parameters);
         let engine = build_engine(&options, dictionary, octagram_model, learning.as_ref())
             .map_err(|failure| BackendError::EngineConfiguration(failure.code().as_u32()))?;
-        let pack_id = loaded_pack_id(&options);
+        let pack_id = loaded_pack_id(&options, transaction);
         let host = EngineHost::new(engine, pack_id, &options.engine_commit)
             .with_key_mappings(options.key_mappings.clone());
         Ok(Self {
@@ -336,7 +334,7 @@ impl Backend {
 
     /// Reports engine identity and health without exposing user text.
     ///
-    /// This is the only way to read the state: it already carries the pack,
+    /// This is the only way to read the state: it already carries the dictionary image,
     /// dictionary size, session count and clients, so a front end never
     /// needs a second set of accessors that could drift from it.
     pub fn status(&self) -> EngineStatus {
@@ -435,45 +433,30 @@ pub struct EngineShutdown {
     pub learning: LearningDrain,
 }
 
-/// Loads the selected pack or the configured installed dictionaries.
+/// The one image this server maps: the explicit path, else the data-root cache.
+fn dictionary_image_path(options: &BackendOptions, root: &DataRoot) -> PathBuf {
+    options
+        .dictionary
+        .clone()
+        .unwrap_or_else(|| root.dictionary_cache())
+}
+
+/// Loads the one compiled dictionary image this server maps.
 ///
-/// An explicitly selected pack replaces all other dictionaries. The packaged
-/// data directory is the only source for configured dictionary ids; an empty
-/// dictionary is valid when no ids are enabled.
+/// An explicitly selected image overrides the data-root cache. A missing or
+/// invalid cache is a dictionary error: the settings page rebuilds it.
 fn load_dictionary(
     options: &BackendOptions,
     root: &DataRoot,
 ) -> Result<MemoryDictionary, BackendError> {
-    if let Some(path) = &options.pack {
-        return load_dictionary_pack(path).map_err(dictionary_error);
-    }
-    let load_installed = |id: &str| {
-        let path = root
-            .dictionary_pack(id)
-            .map_err(|_| BackendError::Dictionary(ErrorCode::InvalidInput.as_u32()))?;
-        load_dictionary_pack(&path).map_err(dictionary_error)
-    };
-    match options.dictionary_ids.as_slice() {
-        [] => Ok(MemoryDictionary::new([])),
-        [id] => load_installed(id),
-        ids => {
-            let mut entries = Vec::new();
-            for id in ids {
-                let dictionary = load_installed(id)?;
-                entries.extend(dictionary.entries().map(|entry| entry.to_owned()));
-            }
-            Ok(MemoryDictionary::new(entries))
-        }
-    }
+    load_image_file(&dictionary_image_path(options, root)).map_err(dictionary_error)
 }
 
-fn loaded_pack_id(options: &BackendOptions) -> Option<String> {
-    options
-        .pack
-        .as_ref()
-        .and_then(|path| path.file_stem())
+/// Names the mapped image in status: the explicit path stem, or the cache stem.
+fn loaded_pack_id(options: &BackendOptions, root: &DataRoot) -> Option<String> {
+    dictionary_image_path(options, root)
+        .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
-        .or_else(|| (options.dictionary_ids.len() == 1).then(|| options.dictionary_ids[0].clone()))
 }
 
 fn dictionary_error(failure: YivacyError) -> BackendError {

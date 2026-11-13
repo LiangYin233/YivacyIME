@@ -30,12 +30,12 @@ impl ImageLayout {
         if bytes.len() < DATA_START || bytes.get(..4) != Some(MAGIC.as_slice()) {
             return Err(corrupt());
         }
-        if read_u16(bytes, header::VERSION_OFFSET)? != VERSION
-            || usize::from(read_u16(bytes, header::SIZE_OFFSET)?) != HEADER_SIZE
-        {
+        if read_u16(bytes, header::VERSION_OFFSET)? != VERSION {
             return Err(YivacyError::new(ErrorCode::UnsupportedPack));
         }
-        if read_u32(bytes, header::SECTION_COUNT_OFFSET)? as usize != SECTION_COUNT {
+        if read_u16(bytes, header::RESERVED_U16_OFFSET)? != 0
+            || read_u32(bytes, header::RESERVED_U32_OFFSET)? != 0
+        {
             return Err(corrupt());
         }
         let candidate_count = read_u32(bytes, header::CANDIDATE_COUNT_OFFSET)? as usize;
@@ -58,11 +58,6 @@ impl ImageLayout {
         let mut expected_offset = DATA_START;
         for (index, section) in sections.iter_mut().enumerate() {
             let at = HEADER_SIZE + index * SECTION_ENTRY_SIZE;
-            if usize::from(read_u16(bytes, at + section_entry::ID)?) != index + 1
-                || read_u16(bytes, at + section_entry::FLAGS)? != 0
-            {
-                return Err(corrupt());
-            }
             let offset = read_u32(bytes, at + section_entry::OFFSET)? as usize;
             let length = read_u32(bytes, at + section_entry::LENGTH)? as usize;
             let count = read_u32(bytes, at + section_entry::COUNT)? as usize;

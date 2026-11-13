@@ -297,18 +297,18 @@ mod connection_read_tests {
             NEXT_PIPE.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&root).unwrap();
-        let pack_path = root.join("dictionary.yvp");
+        let image_path = root.join("dictionary.bin");
         let dictionary = yivacy_engine::MemoryDictionary::new([
             yivacy_engine::DictionaryEntry::from_syllables("书", ["shu"], 100),
             yivacy_engine::DictionaryEntry::from_syllables("我们", ["wo", "men"], 100),
             yivacy_engine::DictionaryEntry::from_syllables("你", ["ni"], 100),
         ]);
-        std::fs::write(&pack_path, yivacy_dict::pack::encode(&dictionary)).unwrap();
+        yivacy_host::files::write_atomic(&image_path, dictionary.to_image_bytes()).unwrap();
         let mut parameters = yivacy_engine::EngineParameters::default();
         parameters.learning.enabled = false;
         let client_id = format!("query-owner-{label}");
         let mut backend = Backend::open(BackendOptions {
-            pack: Some(pack_path),
+            dictionary: Some(image_path),
             parameters: Arc::new(parameters),
             key_mappings: vec![mapping],
             ..BackendOptions::new(root.join("data"))
@@ -334,6 +334,10 @@ mod connection_read_tests {
     fn online_merge_keeps_host_responsive_and_publishes_before_acknowledgement() {
         let root = std::env::temp_dir().join(format!("yivacy-online-merge-{}-{}", std::process::id(), NEXT_PIPE.fetch_add(1, Ordering::Relaxed)));
         std::fs::create_dir_all(&root).unwrap();
+        let data_root = yivacy_host::DataRoot::from_path(&root).unwrap();
+        data_root.ensure_layout().unwrap();
+        let dictionary = yivacy_engine::MemoryDictionary::new(std::iter::empty());
+        yivacy_host::files::write_atomic(&data_root.dictionary_cache(), dictionary.to_image_bytes()).unwrap();
         let database = root.join("user.db");
         let input = root.join("backup.json");
         let entries = (0..5000).map(|index| serde_json::json!({

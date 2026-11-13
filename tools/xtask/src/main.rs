@@ -68,23 +68,7 @@ fn run(args: Vec<String>) -> Result<i32, String> {
                 "golden_fixture_matches_final_snapshot_contract",
             ],
         ),
-        [command] if command == "build-pack" => {
-            let input = "tests/fixtures/dictionary.jsonl";
-            let output = root.join("build").join("base.yvp");
-            std::fs::create_dir_all(output.parent().expect("build path has parent"))
-                .map_err(|error| format!("could not create build directory: {error}"))?;
-            run_cargo(&root, &[
-                "run",
-                "--offline",
-                "--package",
-                "yivacy-cli",
-                "--",
-                "dict",
-                "import-jsonl",
-                input,
-                &output.to_string_lossy(),
-            ])
-        }
+        [command, rest @ ..] if command == "build-dictionary" => build_dictionary(&root, rest),
         [command] if command == "build-win" => {
             run_cargo(&root, &[
                 "build",
@@ -137,9 +121,61 @@ fn run(args: Vec<String>) -> Result<i32, String> {
         [command, rest @ ..] if command == "version" => versions::run(&root, rest),
         [command] if command == "verify" => release::verify(&root),
         [command, group] if command == "release" => release::release(&root, versions::Group::parse(group)?),
-        [] => Err("expected task name: default-config, key-codes [--check], version [show|check|<engine|app|both> <patch|minor|major>], verify, release <engine|app|both>, check, check-boundaries, setup-frontend, package [--debug], test-core [--golden], build-pack, build-win, register --dev, unregister --dev, benchmark".to_owned()),
+        [] => Err("expected task name: default-config, key-codes [--check], version [show|check|<engine|app|both> <patch|minor|major>], verify, release <engine|app|both>, check, check-boundaries, setup-frontend, package [--debug], test-core [--golden], build-dictionary [--source <dir|file> --out <file>], build-win, register --dev, unregister --dev, benchmark".to_owned()),
         [unknown, ..] => Err(format!("unsupported task: {unknown}")),
     }
+}
+
+/// Compiles a dictionary image from one source file or a source directory.
+///
+/// `cargo xtask build-dictionary` builds `tests/fixtures/dictionary.dict.yaml`
+/// into `build/base.bin`. The explicit form compiles a merged directory of
+/// `*.dict.yaml` sources, for example
+/// `--source assets/dictionary --out build/dictionary.bin`.
+fn build_dictionary(root: &Path, args: &[String]) -> Result<i32, String> {
+    let (source, out) = match args {
+        [] => (
+            PathBuf::from("tests/fixtures/dictionary.dict.yaml"),
+            PathBuf::from("build").join("base.bin"),
+        ),
+        [flag, source, out_flag, out] if flag == "--source" && out_flag == "--out" => {
+            (PathBuf::from(source), PathBuf::from(out))
+        }
+        _ => return Err("usage: build-dictionary [--source <dir|file> --out <file>]".to_owned()),
+    };
+    let source = root.join(source);
+    let out = root.join(out);
+    let report = if source.is_dir() {
+        yivacy_rime_import::build_directory(&source)
+    } else {
+        yivacy_rime_import::build_file(&source)
+    }
+    .map_err(|error| {
+        format!(
+            "dictionary build failed (error {}): {}",
+            error.code().as_u32(),
+            source.display()
+        )
+    })?;
+    if let Some(diagnostic) = report
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.severity == yivacy_rime_import::DiagnosticSeverity::Error)
+    {
+        return Err(format!(
+            "dictionary build failed at {}:{}: {}",
+            diagnostic.file, diagnostic.line, diagnostic.message
+        ));
+    }
+    yivacy_host::files::write_atomic(&out, report.dictionary.to_image_bytes())
+        .map_err(|error| format!("could not write {}: {error}", out.display()))?;
+    println!(
+        "wrote {} ({} rows from {})",
+        out.display(),
+        report.manifest.total_rows,
+        source.display()
+    );
+    Ok(0)
 }
 
 fn check_workspace(root: &Path) -> Result<i32, String> {

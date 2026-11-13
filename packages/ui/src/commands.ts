@@ -19,8 +19,8 @@ export type SettingsChange =
   | { type: "abbreviation"; id: AbbreviationPresetId; enabled: boolean }
   | { type: "reset_key_mappings" }
   | { type: "import_dictionary"; path: string }
-  | { type: "remove_dictionary"; id: string }
-  | { type: "dictionary_enabled"; id: string; enabled: boolean }
+  | { type: "remove_dictionary"; file: string }
+  | { type: "rebuild_dictionary" }
   | { type: "import_octagram_model"; path: string }
   | { type: "remove_octagram_model"; id: string }
   | { type: "octagram_model_enabled"; id: string; enabled: boolean };

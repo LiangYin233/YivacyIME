@@ -205,10 +205,8 @@ macro_rules! tests {
                 let data = DataRoot::from_path(&self.data).unwrap();
                 assert!(data.desired_config_path().is_file());
                 assert!(data.emoji_overrides_path().is_file());
-                assert!(data
-                    .dictionary_pack(yivacy_host::PRESET_DICTIONARY_ID)
-                    .unwrap()
-                    .is_file());
+                assert!(data.dictionary_cache().is_file());
+                assert!(data.dictionary_manifest().is_file());
                 if self.fail_step == Some(PlanStep::RegisterTsf) {
                     return Err(io::Error::other("registration fixture failure"));
                 }
@@ -358,7 +356,7 @@ macro_rules! tests {
             assert!(!paths.data_dir.join("user-sentinel").exists());
             assert_eq!(
                 DataRoot::from_path(&paths.data_dir).unwrap().read_runtime_config().unwrap(),
-                Some(yivacy_host::installed_runtime_config())
+                Some(yivacy_host::RuntimeConfig::default())
             );
             assert!(!paths.user_program_dir.exists());
         }
@@ -368,7 +366,13 @@ macro_rules! tests {
             let directory = TemporaryDirectory::new();
             let paths = fixture_paths(&directory);
             make_package(&paths.package_dir);
-            std::fs::write(paths.data_dir.join("config.json"), b"user config").unwrap();
+            let mut user_config = yivacy_host::RuntimeConfig::default();
+            user_config.log_level = "info".to_owned();
+            std::fs::write(
+                paths.data_dir.join("config.json"),
+                serde_json::to_vec_pretty(&user_config).unwrap(),
+            )
+            .unwrap();
             let calls = Rc::new(RefCell::new(Vec::new()));
             let session = MockSession {
                 calls: calls.clone(),
@@ -398,8 +402,11 @@ macro_rules! tests {
             assert!(paths.package_dir.join("installer.exe").is_file());
             assert!(Package::open(&paths.user_program_dir).is_ok());
             assert_eq!(
-                std::fs::read(paths.data_dir.join("config.json")).unwrap(),
-                b"user config"
+                DataRoot::from_path(&paths.data_dir)
+                    .unwrap()
+                    .read_runtime_config()
+                    .unwrap(),
+                Some(user_config)
             );
             assert!(paths.data_dir.join("user-sentinel").exists());
         }
@@ -551,6 +558,9 @@ macro_rules! tests {
         use std::collections::BTreeMap;
         use std::sync::atomic::{AtomicU64, Ordering};
 
+        /// Valid bundled source: five rows, one header, no diagnostics.
+        const DICTIONARY_FIXTURE: &str = "name: fixture\nversion: \"1\"\nsort: by_weight\ncolumns: [text, code, weight]\n...\n输入法\tshurufa\t120\n输入\tshuru\t100\n书\tshu\t100\n数\tshu\t90\n树\tshu\t80\n";
+
         static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
         struct TemporaryDirectory(PathBuf);
@@ -583,8 +593,8 @@ macro_rules! tests {
             let mut entries = Vec::new();
             let mut contents = BTreeMap::new();
             for path in REQUIRED_FILES {
-                let bytes = if path == "assets/dictionaries/import-yivacyime/metadata.json" {
-                    r#"{"name":"Yivacy 默认词典","source":"随应用安装"}"#.as_bytes().to_vec()
+                let bytes = if path == yivacy_host::package::DEFAULT_DICTIONARY_SOURCE_PATH {
+                    DICTIONARY_FIXTURE.as_bytes().to_vec()
                 } else {
                     format!("payload fixture: {path}").into_bytes()
                 };
@@ -714,54 +724,75 @@ macro_rules! tests {
             assert_eq!(std::fs::read_dir(outside).unwrap().count(), 0);
         }
 
+        fn install_bundled_resources(root: &DataRoot, package_root: &Path) {
+            let mut transaction = root.transaction();
+            crate::execution::prepare_resources(package_root)
+                .unwrap()
+                .install(&mut transaction)
+                .unwrap();
+            let report = yivacy_rime_import::build_directory(&root.dictionary_dir()).unwrap();
+            let manifest = serde_json::to_vec_pretty(&report.manifest).unwrap();
+            transaction
+                .write_dictionary_build(report.dictionary.to_image_bytes(), &manifest)
+                .unwrap();
+        }
+
         #[test]
-        fn default_resources_overwrite_only_the_preset_pack() {
+        fn default_resources_install_the_source_and_its_build_outputs() {
             let temporary = TemporaryDirectory::new();
             let package_root = temporary.path().join("package");
             let contents = make_package(&package_root);
             let package = Package::open(&package_root).unwrap();
             let root_path = temporary.path().join("data");
             let root = DataRoot::from_path(&root_path).unwrap();
+            assert_eq!(REQUIRED_FILES.len(), 13);
 
-            yivacy_host::InstalledResources::prepare(package.root()).unwrap().install(&mut root.transaction()).unwrap();
-            let dictionary = root.dictionary_pack(yivacy_host::PRESET_DICTIONARY_ID).unwrap();
-            let metadata_path = dictionary.with_file_name(yivacy_host::DataRoot::RESOURCE_METADATA);
+            install_bundled_resources(&root, package.root());
+            let source = root.dictionary_source_path("yivacyime.dict.yaml").unwrap();
+            let cache = root.dictionary_cache();
+            let manifest_path = root.dictionary_manifest();
             assert_eq!(
-                std::fs::read(&dictionary).unwrap(),
-                contents["assets/dictionaries/import-yivacyime/yivacyime.yvp"]
+                std::fs::read(&source).unwrap(),
+                contents[yivacy_host::package::DEFAULT_DICTIONARY_SOURCE_PATH]
             );
+            assert_eq!(&std::fs::read(&cache).unwrap()[..4], b"YDI1");
+            let manifest: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+            assert_eq!(manifest["total_rows"], 5);
             assert_eq!(
                 root.read_runtime_config().unwrap(),
-                Some(yivacy_host::installed_runtime_config())
+                Some(yivacy_host::RuntimeConfig::default())
             );
             assert_eq!(
                 std::fs::read(root.emoji_overrides_path()).unwrap(),
-                contents["assets/extensions/emoji.json"]
+                contents[yivacy_host::package::DEFAULT_EMOJI_PATH]
             );
-            let metadata: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&metadata_path).unwrap()).unwrap();
-            assert_eq!(metadata["name"], "Yivacy 默认词典");
-            assert_eq!(metadata["source"], "随应用安装");
 
-            std::fs::write(&dictionary, b"user-edited preset").unwrap();
-            std::fs::write(root.desired_config_path(), b"user config").unwrap();
+            std::fs::write(&source, b"user-edited source").unwrap();
+            std::fs::write(&cache, b"user-edited cache").unwrap();
+            let mut user_config = yivacy_host::RuntimeConfig::default();
+            user_config.log_level = "info".to_owned();
+            std::fs::write(
+                root.desired_config_path(),
+                serde_json::to_vec_pretty(&user_config).unwrap(),
+            )
+            .unwrap();
             std::fs::write(root.emoji_overrides_path(), b"user emoji").unwrap();
-            std::fs::write(&metadata_path, b"user metadata").unwrap();
-            yivacy_host::InstalledResources::prepare(package.root()).unwrap().install(&mut root.transaction()).unwrap();
+            install_bundled_resources(&root, package.root());
 
             assert_eq!(
-                std::fs::read(&dictionary).unwrap(),
-                contents["assets/dictionaries/import-yivacyime/yivacyime.yvp"]
+                std::fs::read(&source).unwrap(),
+                contents[yivacy_host::package::DEFAULT_DICTIONARY_SOURCE_PATH]
             );
+            assert_eq!(&std::fs::read(&cache).unwrap()[..4], b"YDI1");
             assert_eq!(
-                std::fs::read(root.desired_config_path()).unwrap(),
-                b"user config"
+                root.read_runtime_config().unwrap(),
+                Some(user_config)
             );
             assert_eq!(
                 std::fs::read(root.emoji_overrides_path()).unwrap(),
                 b"user emoji"
             );
-            assert_eq!(std::fs::read(metadata_path).unwrap(), b"user metadata");
         }
 
         #[test]

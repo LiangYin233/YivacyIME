@@ -24,7 +24,6 @@ macro_rules! yivacy_tests {
         pub(super) trait TestDataRootConfigIo {
             fn write_runtime_config(&self, config: &yivacy_host::RuntimeConfig) -> Result<(), yivacy_host::ConfigError>;
             fn write_engine_parameters(&self, parameters: &yivacy_host::EngineParameters) -> Result<(), yivacy_host::ConfigError>;
-            fn read_or_create_runtime_config(&self) -> yivacy_host::RuntimeConfig;
         }
 
         impl TestDataRootConfigIo for yivacy_host::DataRoot {
@@ -42,10 +41,6 @@ macro_rules! yivacy_tests {
                     *stored = parameters.clone();
                     Ok::<(), yivacy_host::ConfigError>(())
                 }).map(|_| ())
-            }
-
-            fn read_or_create_runtime_config(&self) -> yivacy_host::RuntimeConfig {
-                self.transaction().read_or_create_runtime_config().unwrap()
             }
         }
         use crate::settings::SettingsStateStore;
@@ -88,10 +83,14 @@ macro_rules! yivacy_tests {
         }
 
         #[allow(dead_code)]
-        pub(super) fn valid_dictionary_pack() -> Vec<u8> {
-            yivacy_dict::pack::encode(&yivacy_dict::MemoryDictionary::new([
-                yivacy_dict::DictionaryEntry::from_syllables("词", ["ci"], 100),
-            ]))
+        pub(super) fn dictionary_yaml(name: &str, rows: &[(&str, &str, i32)]) -> Vec<u8> {
+            let mut text = format!(
+                "---\nname: {name}\nversion: \"1\"\nsort: by_weight\ncolumns: [text, code, weight]\n...\n"
+            );
+            for (text_value, code, weight) in rows {
+                text.push_str(&format!("{text_value}\t{code}\t{weight}\n"));
+            }
+            text.into_bytes()
         }
 
         #[allow(dead_code)]
@@ -107,411 +106,316 @@ macro_rules! yivacy_tests {
         }
     };
     (dictionary_management) => {
-        use crate::settings::catalog::discover_imported_dictionaries_with_count;
         use crate::settings::dictionaries::{
-            import_dictionary_from_path, remove_dictionary as remove_dictionary_in_transaction, set_dictionary_enabled,
-            MAX_DICTIONARY_PACK_BYTES,
+            import_dictionary_from_path, rebuild_dictionary, remove_dictionary,
+            MAX_DICTIONARY_SOURCE_BYTES,
         };
-        use yivacy_host::RuntimeConfig as StoredRuntimeConfig;
-        use yivacy_host::MAX_DICTIONARY_IDS;
-        use yivacy_host::PRESET_DICTIONARY_ID;
+        use crate::settings::tests::{dictionary_settings, dictionary_yaml, TemporaryDataRoot};
         use yivacy_host::RUNTIME_CONFIG_VERSION;
 
-        use crate::settings::tests::{dictionary_settings, valid_dictionary_pack, TemporaryDataRoot, TestDataRootConfigIo};
-
-        fn remove_dictionary(
-            root: &yivacy_host::DataRoot,
-            id: &str,
-        ) -> Result<crate::settings::SettingsState, crate::error::UiError> {
-            let mut transaction = root.transaction();
-            remove_dictionary_in_transaction(&mut transaction, id)
+        fn install(
+            temporary: &TemporaryDataRoot,
+            file: &str,
+            name: &str,
+            rows: &[(&str, &str, i32)],
+        ) {
+            let source = temporary.path.join(file);
+            std::fs::write(&source, dictionary_yaml(name, rows)).expect("source should be written");
+            import_dictionary_from_path(&temporary.root, &source).expect("valid source should import");
         }
+
+        fn manifest(temporary: &TemporaryDataRoot) -> yivacy_rime_import::BuildManifest {
+            let bytes =
+                std::fs::read(temporary.root.dictionary_manifest()).expect("manifest should be readable");
+            serde_json::from_slice(&bytes).expect("manifest should parse")
+        }
+
         #[test]
-        fn importing_a_dictionary_enables_it_and_persists_its_runtime_id() {
+        fn importing_a_dictionary_writes_the_source_and_rebuilds_the_cache() {
             let temporary = TemporaryDataRoot::new();
-            let source = temporary.path.join("sample.yvp");
-            let contents = valid_dictionary_pack();
-            std::fs::write(&source, &contents).expect("source pack should be written");
+            let source = temporary.path.join("sample.dict.yaml");
+            let contents = dictionary_yaml("sample", &[("词", "ci", 100)]);
+            std::fs::write(&source, &contents).expect("source should be written");
 
             let updated = import_dictionary_from_path(&temporary.root, &source)
-                .expect("valid pack should import");
+                .expect("valid source should import");
 
-            assert_eq!(updated.dictionaries.as_ref().unwrap().len(), 1);
-            assert!(updated.octagram_models.is_none());
-            assert!(updated.dictionaries.as_ref().unwrap()[0].enabled);
-            assert_eq!(updated.dictionaries.as_ref().unwrap()[0].id, "import-1");
-            let installed = std::fs::read(
-                temporary
-                    .root
-                    .dictionary_pack("import-1")
-                    .expect("dictionary id should be valid"),
-            )
-            .expect("imported pack should be readable");
-            assert_eq!(installed, contents);
-            yivacy_dict::pack::decode(&installed)
-                .expect("imported pack should remain readable");
-            assert_eq!(updated.dictionaries.as_ref().unwrap()[0].entries, Some(1));
-            let config = temporary
-                .root
-                .read_runtime_config()
-                .expect("runtime config should be readable")
-                .expect("runtime config should be persisted");
-            assert_eq!(config.dictionary_ids, vec!["import-1"]);
-            let rediscovered = discover_imported_dictionaries_with_count(
-                &temporary.root,
-                &config.dictionary_ids,
-                None,
+            let dictionaries = updated.dictionaries.as_ref().unwrap();
+            assert_eq!(dictionaries.len(), 1);
+            assert_eq!(dictionaries[0].file, "sample.dict.yaml");
+            assert_eq!(dictionaries[0].name, "sample");
+            assert_eq!(dictionaries[0].rows, Some(1));
+            assert!(!dictionaries[0].stale);
+            assert!(updated.octagram_models.is_some());
+            assert_eq!(
+                std::fs::read(temporary.root.dictionary_dir().join("sample.dict.yaml")).unwrap(),
+                contents
             );
-            assert_eq!(rediscovered.len(), 1);
-            assert_eq!(rediscovered[0].name, updated.dictionaries.as_ref().unwrap()[0].name);
-            assert_eq!(rediscovered[0].source, "sample.yvp");
-            assert_eq!(rediscovered[0].entries, Some(1));
-            assert_eq!(rediscovered[0].license, "待确认");
+            assert!(temporary.root.dictionary_cache().is_file());
+            let manifest = manifest(&temporary);
+            assert_eq!(manifest.total_rows, 1);
+            assert_eq!(manifest.files.len(), 1);
+            assert_eq!(manifest.files[0].file, "sample.dict.yaml");
+            assert_eq!(manifest.files[0].rows, 1);
+            assert_eq!(
+                dictionary_settings(&temporary.root)
+                    .get()
+                    .unwrap()
+                    .dictionaries
+                    .as_ref()
+                    .unwrap()
+                    .len(),
+                1
+            );
         }
 
         #[test]
-        fn importing_with_malformed_runtime_config_reports_a_read_error() {
+        fn importing_a_source_with_an_error_diagnostic_rolls_back() {
             let temporary = TemporaryDataRoot::new();
-            let source = temporary.path.join("sample.yvp");
-            std::fs::write(&source, valid_dictionary_pack()).unwrap();
-            std::fs::write(temporary.root.desired_config_path(), b"{broken").unwrap();
-
-            let error = import_dictionary_from_path(&temporary.root, &source).unwrap_err();
-
-            assert_eq!(error.code, "dictionary_config_read_failed");
-            assert!(!temporary.root.dictionaries_dir().join("import-1").exists());
-        }
-
-        #[test]
-        fn preset_dictionary_uses_the_imported_dictionary_controls() {
-            let temporary = TemporaryDataRoot::new();
-            let pack = temporary.root.dictionary_pack(PRESET_DICTIONARY_ID).unwrap();
-            std::fs::create_dir_all(pack.parent().unwrap()).unwrap();
-            std::fs::write(&pack, valid_dictionary_pack()).unwrap();
+            install(&temporary, "good.dict.yaml", "good", &[("词", "ci", 100)]);
+            let cache = std::fs::read(temporary.root.dictionary_cache()).unwrap();
+            let invalid = temporary.path.join("bad.dict.yaml");
             std::fs::write(
-                pack.with_file_name(yivacy_host::DataRoot::RESOURCE_METADATA),
-                r#"{"name":"Yivacy 默认词典","source":"随应用安装"}"#.as_bytes(),
+                &invalid,
+                b"---\nname: bad\nuse_preset_vocabulary: true\n...\n",
             )
             .unwrap();
-            temporary
-                .root
-                .write_runtime_config(&StoredRuntimeConfig {
-                    dictionary_ids: vec![PRESET_DICTIONARY_ID.to_owned()],
-                    ..StoredRuntimeConfig::default()
-                })
-                .unwrap();
 
-            let settings = dictionary_settings(&temporary.root);
-            let listed = settings.get().unwrap();
-            let item = &listed.dictionaries.as_ref().unwrap()[0];
-            assert_eq!(item.id, PRESET_DICTIONARY_ID);
-            assert_eq!(item.name, "Yivacy 默认词典");
-            assert_eq!(item.source, "随应用安装");
-            assert_eq!(item.license, "随应用安装");
-            assert!(item.enabled);
+            let error = import_dictionary_from_path(&temporary.root, &invalid).unwrap_err();
 
-            let disabled = set_dictionary_enabled(&settings, PRESET_DICTIONARY_ID, false).unwrap();
-            assert!(!disabled.dictionaries.as_ref().unwrap()[0].enabled);
-            let enabled = set_dictionary_enabled(&settings, PRESET_DICTIONARY_ID, true).unwrap();
-            assert!(enabled.dictionaries.as_ref().unwrap()[0].enabled);
-
-            let removed = remove_dictionary(&temporary.root, PRESET_DICTIONARY_ID).unwrap();
-            assert!(removed.dictionaries.as_ref().unwrap().is_empty());
-            assert!(!pack.exists());
-            assert!(temporary
-                .root
-                .read_runtime_config()
-                .unwrap()
-                .unwrap()
-                .dictionary_ids
-                .is_empty());
-        }
-
-        #[test]
-        fn invalid_engine_settings_do_not_commit_a_dictionary_import() {
-            let temporary = TemporaryDataRoot::new();
-            let source = temporary.path.join("sample.yvp");
-            std::fs::write(&source, valid_dictionary_pack()).unwrap();
-            temporary.root.write_runtime_config(&StoredRuntimeConfig::default()).unwrap();
-            let config_bytes = std::fs::read(temporary.root.desired_config_path()).unwrap();
-            let invalid_engine = b"invalid engine settings";
-            std::fs::write(temporary.root.engine_parameters_path(), invalid_engine).unwrap();
-
-            assert!(import_dictionary_from_path(&temporary.root, &source).is_err());
-
-            assert_eq!(std::fs::read(temporary.root.desired_config_path()).unwrap(), config_bytes);
-            assert_eq!(std::fs::read(temporary.root.engine_parameters_path()).unwrap(), invalid_engine);
-            assert!(!temporary.root.dictionaries_dir().join("import-1").exists());
-        }
-
-        #[test]
-        #[cfg(windows)]
-        fn failed_dictionary_config_write_removes_pack_and_metadata() {
-            use std::os::windows::fs::OpenOptionsExt;
-
-            let temporary = TemporaryDataRoot::new();
-            let settings = dictionary_settings(&temporary.root);
-            let source = temporary.path.join("rollback.yvp");
-            std::fs::write(&source, valid_dictionary_pack()).unwrap();
-            let config = temporary.root.read_or_create_runtime_config();
-            let locked = std::fs::OpenOptions::new()
-                .read(true)
-                .share_mode(1)
-                .open(temporary.root.desired_config_path())
-                .unwrap();
-
-            let error = import_dictionary_from_path(&temporary.root, &source).unwrap_err();
-
-            assert_eq!(error.code, "dictionary_config_write_failed");
-            assert!(!temporary.root.dictionaries_dir().join("import-1").exists());
-            assert!(settings.get().unwrap().dictionaries.as_ref().unwrap().is_empty());
-            assert_eq!(temporary.root.read_runtime_config().unwrap(), Some(config));
-            drop(locked);
-        }
-
-        #[test]
-        fn invalid_and_oversized_dictionary_files_are_rejected_before_installation() {
-            let temporary = TemporaryDataRoot::new();
-            let settings = dictionary_settings(&temporary.root);
-            let invalid = temporary.path.join("invalid.yvp");
-            std::fs::write(&invalid, b"not a yvp pack").expect("invalid pack should be written");
+            assert_eq!(error.code, "invalid_dictionary_source");
+            assert!(!temporary.root.dictionary_dir().join("bad.dict.yaml").exists());
+            assert_eq!(std::fs::read(temporary.root.dictionary_cache()).unwrap(), cache);
             assert_eq!(
-                import_dictionary_from_path(&temporary.root, &invalid)
-                    .expect_err("invalid pack should fail")
+                dictionary_settings(&temporary.root)
+                    .get()
+                    .unwrap()
+                    .dictionaries
+                    .unwrap()
+                    .len(),
+                1
+            );
+        }
+
+        #[test]
+        fn importing_a_source_that_cannot_be_parsed_rolls_back() {
+            let temporary = TemporaryDataRoot::new();
+            let invalid = temporary.path.join("binary.dict.yaml");
+            std::fs::write(&invalid, [0xff, 0xfe, 0x00]).unwrap();
+
+            let error = import_dictionary_from_path(&temporary.root, &invalid).unwrap_err();
+
+            assert_eq!(error.code, "dictionary_build_failed");
+            assert!(!temporary.root.dictionary_dir().join("binary.dict.yaml").exists());
+            assert!(!temporary.root.dictionary_cache().exists());
+        }
+
+        #[test]
+        fn invalid_and_oversized_files_are_rejected_before_writing() {
+            let temporary = TemporaryDataRoot::new();
+            let settings = dictionary_settings(&temporary.root);
+            let wrong = temporary.path.join("sample.yaml");
+            std::fs::write(&wrong, dictionary_yaml("sample", &[("词", "ci", 100)])).unwrap();
+            assert_eq!(
+                import_dictionary_from_path(&temporary.root, &wrong)
+                    .unwrap_err()
                     .code,
-                "invalid_dictionary_pack"
+                "invalid_dictionary_file"
             );
 
-            let oversized = temporary.path.join("oversized.yvp");
+            let oversized = temporary.path.join("oversized.dict.yaml");
             std::fs::File::create(&oversized)
                 .expect("oversized file should be created")
-                .set_len(MAX_DICTIONARY_PACK_BYTES + 1)
+                .set_len(MAX_DICTIONARY_SOURCE_BYTES + 1)
                 .expect("oversized file should be sparse");
             assert_eq!(
                 import_dictionary_from_path(&temporary.root, &oversized)
-                    .expect_err("oversized pack should fail")
+                    .unwrap_err()
                     .code,
                 "dictionary_file_too_large"
             );
 
-            assert!(settings
-                .get()
-                .expect("settings should remain available")
-                .dictionaries.as_ref().unwrap()
-                .is_empty());
-            assert!(temporary
-                .root
-                .read_runtime_config()
-                .expect("runtime config should be readable")
-                .is_none());
+            assert!(settings.get().unwrap().dictionaries.unwrap().is_empty());
+            assert!(!temporary.root.dictionary_cache().exists());
         }
 
         #[test]
-        fn unsupported_dictionary_version_is_rejected_and_never_installed() {
+        fn importing_an_existing_file_name_is_rejected_before_writing() {
             let temporary = TemporaryDataRoot::new();
-            let settings = dictionary_settings(&temporary.root);
-            let source = temporary.path.join("unsupported.yvp");
-            let mut contents = valid_dictionary_pack();
-            contents[4..6].copy_from_slice(&2u16.to_le_bytes());
-            std::fs::write(&source, contents).expect("unsupported-version pack should be written");
+            install(&temporary, "sample.dict.yaml", "sample", &[("词", "ci", 100)]);
+            let installed =
+                std::fs::read(temporary.root.dictionary_dir().join("sample.dict.yaml")).unwrap();
+            let replacement = temporary.path.join("sample.dict.yaml");
+            std::fs::write(&replacement, dictionary_yaml("other", &[("字", "zi", 5)]))
+                .expect("replacement should be written");
 
+            let error = import_dictionary_from_path(&temporary.root, &replacement).unwrap_err();
+
+            assert_eq!(error.code, "dictionary_already_exists");
             assert_eq!(
-                import_dictionary_from_path(&temporary.root, &source)
-                    .expect_err("unsupported pack should be rejected")
-                    .code,
-                "invalid_dictionary_pack"
+                std::fs::read(temporary.root.dictionary_dir().join("sample.dict.yaml")).unwrap(),
+                installed
             );
-            assert!(settings
-                .get()
-                .expect("settings should remain available")
-                .dictionaries.as_ref().unwrap()
-                .is_empty());
-            assert!(temporary
-                .root
-                .read_runtime_config()
-                .expect("runtime config should be readable")
-                .is_none());
+            assert_eq!(manifest(&temporary).total_rows, 1);
         }
 
         #[test]
-        fn discovery_exposes_an_installed_pack_with_an_unsupported_version() {
+        fn the_last_dictionary_cannot_be_removed() {
             let temporary = TemporaryDataRoot::new();
-            let pack = temporary
-                .root
-                .dictionary_pack("import-1")
-                .expect("dictionary id should be valid");
-            std::fs::create_dir_all(pack.parent().unwrap())
-                .expect("dictionary directory should be created");
-            let mut contents = valid_dictionary_pack();
-            contents[4..6].copy_from_slice(&2u16.to_le_bytes());
-            std::fs::write(&pack, contents).expect("unsupported-version pack should be written");
+            install(&temporary, "sample.dict.yaml", "sample", &[("词", "ci", 100)]);
+            let cache = std::fs::read(temporary.root.dictionary_cache()).unwrap();
 
-            let dictionaries = discover_imported_dictionaries_with_count(
-                &temporary.root,
-                &["import-1".to_owned()],
-                None,
+            let error = remove_dictionary(&temporary.root, "sample.dict.yaml").unwrap_err();
+
+            assert_eq!(error.code, "dictionary_last_source");
+            assert!(temporary
+                .root
+                .dictionary_dir()
+                .join("sample.dict.yaml")
+                .is_file());
+            assert_eq!(std::fs::read(temporary.root.dictionary_cache()).unwrap(), cache);
+        }
+
+        #[test]
+        fn removing_a_dictionary_deletes_the_source_and_rebuilds() {
+            let temporary = TemporaryDataRoot::new();
+            install(&temporary, "first.dict.yaml", "first", &[("词", "ci", 100)]);
+            install(
+                &temporary,
+                "second.dict.yaml",
+                "second",
+                &[("字", "zi", 50), ("句", "ju", 20)],
             );
+            assert_eq!(manifest(&temporary).total_rows, 3);
+
+            let updated = remove_dictionary(&temporary.root, "first.dict.yaml")
+                .expect("installed source should be removed");
+
+            let dictionaries = updated.dictionaries.as_ref().unwrap();
             assert_eq!(dictionaries.len(), 1);
-            assert_eq!(dictionaries[0].id, "import-1");
-            assert_eq!(dictionaries[0].entries, None);
-            assert!(dictionaries[0].enabled);
-        }
-
-        #[test]
-        fn removing_an_unsupported_imported_pack_clears_its_runtime_reference() {
-            let temporary = TemporaryDataRoot::new();
-            let pack = temporary
+            assert_eq!(dictionaries[0].file, "second.dict.yaml");
+            assert_eq!(dictionaries[0].rows, Some(2));
+            assert!(!temporary
                 .root
-                .dictionary_pack("import-1")
-                .expect("dictionary id should be valid");
-            std::fs::create_dir_all(pack.parent().unwrap()).unwrap();
-            let mut contents = valid_dictionary_pack();
-            contents[4..6].copy_from_slice(&2u16.to_le_bytes());
-            std::fs::write(&pack, contents).unwrap();
-            temporary
-                .root
-                .write_runtime_config(&StoredRuntimeConfig {
-                    dictionary_ids: vec!["import-1".to_owned()],
-                    ..StoredRuntimeConfig::default()
-                })
-                .unwrap();
-
-            let removed = remove_dictionary(&temporary.root, "import-1").unwrap();
-
-            assert!(removed.dictionaries.as_ref().unwrap().is_empty());
-            assert!(!pack.parent().unwrap().exists());
-            assert!(temporary
-                .root
-                .read_runtime_config()
-                .unwrap()
-                .unwrap()
-                .dictionary_ids
-                .is_empty());
-        }
-
-        #[test]
-        fn removing_a_dictionary_rejects_invalid_engine_settings_before_changes() {
-            let temporary = TemporaryDataRoot::new();
-            let pack = temporary
-                .root
-                .dictionary_pack("import-1")
-                .expect("dictionary id should be valid");
-            std::fs::create_dir_all(pack.parent().unwrap()).unwrap();
-            std::fs::write(&pack, valid_dictionary_pack()).unwrap();
-            temporary
-                .root
-                .write_runtime_config(&StoredRuntimeConfig {
-                    dictionary_ids: vec!["import-1".to_owned()],
-                    ..StoredRuntimeConfig::default()
-                })
-                .unwrap();
-            let config = std::fs::read(temporary.root.desired_config_path()).unwrap();
-            std::fs::write(temporary.root.engine_parameters_path(), b"invalid engine config")
-                .unwrap();
-
-            assert!(remove_dictionary(&temporary.root, "import-1").is_err());
-
-            assert!(pack.parent().unwrap().is_dir());
-            assert!(pack.is_file());
+                .dictionary_dir()
+                .join("first.dict.yaml")
+                .exists());
+            let manifest = manifest(&temporary);
+            assert_eq!(manifest.total_rows, 2);
+            assert_eq!(manifest.files.len(), 1);
+            assert!(temporary.root.dictionary_cache().is_file());
             assert_eq!(
-                std::fs::read(temporary.root.desired_config_path()).unwrap(),
-                config
-            );
-        }
-
-        #[test]
-        fn invalid_dictionary_cannot_be_enabled_but_can_be_disabled() {
-            let temporary = TemporaryDataRoot::new();
-            let settings = dictionary_settings(&temporary.root);
-            let pack = temporary
-                .root
-                .dictionary_pack("import-1")
-                .expect("dictionary id should be valid");
-            std::fs::create_dir_all(pack.parent().unwrap()).unwrap();
-            std::fs::write(&pack, b"invalid pack").unwrap();
-            temporary
-                .root
-                .write_runtime_config(&StoredRuntimeConfig {
-                    dictionary_ids: vec!["import-1".to_owned()],
-                    ..StoredRuntimeConfig::default()
-                })
-                .unwrap();
-
-            let error = set_dictionary_enabled(&settings, "import-1", true).unwrap_err();
-            assert_eq!(error.code, "invalid_dictionary_pack");
-
-            let disabled = set_dictionary_enabled(&settings, "import-1", false).unwrap();
-
-            let dictionary = &disabled.dictionaries.as_ref().unwrap()[0];
-            assert_eq!(dictionary.entries, None);
-            assert!(!dictionary.enabled);
-            assert!(temporary
-                .root
-                .read_runtime_config()
-                .unwrap()
-                .unwrap()
-                .dictionary_ids
-                .is_empty());
-        }
-
-        #[test]
-        fn import_rejects_a_pack_when_all_dictionary_slots_are_enabled() {
-            let temporary = TemporaryDataRoot::new();
-            let settings = dictionary_settings(&temporary.root);
-            let source = temporary.path.join("sample.yvp");
-            std::fs::write(&source, valid_dictionary_pack()).expect("source pack should be written");
-            temporary
-                .root
-                .write_runtime_config(&StoredRuntimeConfig {
-                    protocol_version: RUNTIME_CONFIG_VERSION,
-                    octagram_model_id: None,
-                    dictionary_ids: (0..MAX_DICTIONARY_IDS)
-                        .map(|index| format!("import-{index}"))
-                        .collect(),
-                    log_level: "warn".to_owned(),
-                    key_mappings: Vec::new(),
-                    extensions: yivacy_host::ExtensionConfig::default(),
-                })
-                .expect("full runtime config should be valid");
-
-            assert_eq!(
-                import_dictionary_from_path(&temporary.root, &source)
-                    .expect_err("full dictionary list should reject another pack")
+                remove_dictionary(&temporary.root, "first.dict.yaml")
+                    .unwrap_err()
                     .code,
-                "dictionary_limit_reached"
+                "dictionary_not_found"
             );
-            assert!(settings
-                .get()
-                .expect("settings should remain available")
-                .dictionaries.as_ref().unwrap()
-                .is_empty());
         }
 
         #[test]
-        fn removing_a_dictionary_deletes_its_pack_and_runtime_reference() {
+        fn sources_changed_outside_the_ui_are_stale_until_rebuilt() {
             let temporary = TemporaryDataRoot::new();
-            let source = temporary.path.join("sample.yvp");
-            std::fs::write(&source, valid_dictionary_pack()).expect("source pack should be written");
-            let imported = import_dictionary_from_path(&temporary.root, &source)
-                .expect("valid pack should import");
-            let id = imported.dictionaries.as_ref().unwrap()[0].id.clone();
-            let pack = temporary
-                .root
-                .dictionary_pack(&id)
-                .expect("dictionary id should be valid");
+            install(&temporary, "sample.dict.yaml", "sample", &[("词", "ci", 100)]);
+            std::fs::write(
+                temporary.root.dictionary_dir().join("extra.dict.yaml"),
+                dictionary_yaml("extra", &[("字", "zi", 50)]),
+            )
+            .unwrap();
 
-            let updated = remove_dictionary(&temporary.root, &id)
-                .expect("installed pack should be removed");
+            let listed = dictionary_settings(&temporary.root).get().unwrap();
+            let dictionaries = listed.dictionaries.as_ref().unwrap();
+            assert_eq!(
+                dictionaries
+                    .iter()
+                    .map(|item| item.file.as_str())
+                    .collect::<Vec<_>>(),
+                ["extra.dict.yaml", "sample.dict.yaml"]
+            );
+            assert!(dictionaries
+                .iter()
+                .all(|item| item.stale && item.rows.is_none()));
+            assert_eq!(dictionaries[0].name, "extra");
 
-            assert!(!pack.exists());
-            assert!(!pack.parent().unwrap().exists());
-            assert!(updated.dictionaries.as_ref().unwrap().is_empty());
-            let config = temporary
-                .root
-                .read_runtime_config()
-                .expect("runtime config should be readable")
-                .expect("runtime config should remain persisted");
-            assert!(config.dictionary_ids.is_empty());
+            let rebuilt = rebuild_dictionary(&temporary.root).expect("rebuild should succeed");
+            let dictionaries = rebuilt.dictionaries.as_ref().unwrap();
+            assert!(dictionaries.iter().all(|item| !item.stale));
+            assert_eq!(
+                dictionaries.iter().map(|item| item.rows).collect::<Vec<_>>(),
+                [Some(1), Some(1)]
+            );
+            assert_eq!(dictionaries[0].name, "extra");
+        }
+
+        #[test]
+        fn missing_dictionary_cache_marks_dictionaries_stale_even_when_manifest_matches() {
+            let temporary = TemporaryDataRoot::new();
+            std::fs::write(
+                temporary.root.dictionary_dir().join("sample.dict.yaml"),
+                dictionary_yaml("sample", &[("好", "hao", 100)]),
+            )
+            .unwrap();
+
+            let built = rebuild_dictionary(&temporary.root).expect("initial build should succeed");
+            assert!(built.dictionaries.as_ref().unwrap().iter().all(|item| !item.stale));
+            assert!(temporary.root.dictionary_cache().is_file());
+
+            std::fs::remove_file(temporary.root.dictionary_cache()).unwrap();
+
+            let listed = dictionary_settings(&temporary.root).get().unwrap();
+            let dictionaries = listed.dictionaries.as_ref().unwrap();
+            assert_eq!(dictionaries.len(), 1);
+            assert!(dictionaries[0].stale);
+            assert_eq!(dictionaries[0].rows, None);
+
+            let rebuilt = rebuild_dictionary(&temporary.root).expect("rebuild should succeed");
+            let dictionaries = rebuilt.dictionaries.as_ref().unwrap();
+            assert!(!dictionaries[0].stale);
+            assert_eq!(dictionaries[0].rows, Some(1));
+        }
+
+        #[test]
+        fn rebuilding_without_sources_reports_a_build_failure() {
+            let temporary = TemporaryDataRoot::new();
+
+            let error = rebuild_dictionary(&temporary.root).unwrap_err();
+
+            assert_eq!(error.code, "dictionary_build_failed");
+            assert!(!temporary.root.dictionary_cache().exists());
+        }
+
+        #[test]
+        fn runtime_config_keeps_protocol_version_one_and_has_no_dictionary_ids() {
+            let temporary = TemporaryDataRoot::new();
+            let settings = dictionary_settings(&temporary.root);
+            settings
+                .update_runtime_config(|config| {
+                    config.log_level = "info".to_owned();
+                    Ok(())
+                })
+                .expect("runtime config should persist");
+
+            let raw: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(temporary.root.desired_config_path()).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(RUNTIME_CONFIG_VERSION, 1);
+            assert_eq!(
+                raw["protocol_version"].as_u64(),
+                Some(u64::from(RUNTIME_CONFIG_VERSION))
+            );
+            assert!(raw.get("dictionary_ids").is_none());
+
+            let mut unsupported = raw;
+            unsupported["protocol_version"] = serde_json::json!(2);
+            std::fs::write(
+                temporary.root.desired_config_path(),
+                serde_json::to_vec_pretty(&unsupported).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                settings.get().unwrap_err().code,
+                "runtime_config_read_failed"
+            );
         }
     };
 
@@ -869,9 +773,11 @@ macro_rules! yivacy_tests {
                 .write_runtime_config(&StoredRuntimeConfig::default())
                 .expect("the local runtime config should be written");
             let settings = dictionary_settings(&temporary.root);
-            let dictionary = temporary.root.dictionary_pack("import-sample").unwrap();
-            std::fs::create_dir_all(dictionary.parent().unwrap()).unwrap();
-            std::fs::write(dictionary, valid_dictionary_pack()).unwrap();
+            std::fs::write(
+                temporary.root.dictionary_dir().join("sample.dict.yaml"),
+                crate::settings::tests::dictionary_yaml("sample", &[("词", "ci", 100)]),
+            )
+            .unwrap();
 
             settings
                 .update_engine_parameters(|engine| {
@@ -884,7 +790,6 @@ macro_rules! yivacy_tests {
                 .expect("system settings should persist");
             let updated = settings.update_runtime_config(|config| {
                 config.log_level = "debug".to_owned();
-                config.dictionary_ids.push("import-sample".into());
                 Ok(())
             }).expect("runtime config should persist");
 
@@ -892,6 +797,7 @@ macro_rules! yivacy_tests {
                 serde_json::to_value(settings.get().expect("settings should be readable"))
                     .unwrap();
             assert!(current.get("user_dictionary_counts").is_none());
+            assert_eq!(current["dictionaries"].as_array().unwrap().len(), 1);
             let partial = serde_json::to_value(&updated).unwrap();
             for field in ["dictionaries", "octagram_models", "user_dictionary_counts"] {
                 assert!(partial.get(field).is_none(), "{field} should be omitted");
@@ -913,7 +819,6 @@ macro_rules! yivacy_tests {
             assert_eq!(temporary.root.read_engine_parameters().unwrap().unwrap().ranking.user_context_weight_percent, 37);
             assert_eq!(temporary.root.read_engine_parameters().unwrap().unwrap().ranking.boundary_penalty_units, 44);
             assert_eq!(stored.log_level, "debug");
-            assert_eq!(stored.dictionary_ids, ["import-sample"]);
         }
 
         #[test]
@@ -967,7 +872,6 @@ macro_rules! yivacy_tests {
             engine.ranking.boundary_penalty_units = 45;
             temporary.root.write_engine_parameters(&engine).unwrap();
             stored.log_level = "info".to_owned();
-            stored.dictionary_ids = vec!["custom".to_owned()];
             stored.key_mappings = serde_json::from_value(serde_json::json!([
                 {
                     "key": {
@@ -994,7 +898,6 @@ macro_rules! yivacy_tests {
 
             assert_eq!(temporary.root.read_engine_parameters().unwrap(), Some(engine));
             assert_eq!(reread.log_level, "info");
-            assert_eq!(reread.dictionary_ids, ["custom"]);
             assert_eq!(reread.key_mappings, defaults.key_mappings);
             assert_eq!(
                 updated.key_mappings,
@@ -1151,27 +1054,28 @@ macro_rules! yivacy_tests {
         fn refresh_and_unrelated_save_preserve_hand_edited_runtime_settings() {
             let temporary = TemporaryDataRoot::new();
             let settings = dictionary_settings(&temporary.root);
-            let target = temporary.root.dictionary_pack("import-sample").unwrap();
-            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-            std::fs::write(target, valid_dictionary_pack()).unwrap();
+            std::fs::write(
+                temporary.root.dictionary_dir().join("sample.dict.yaml"),
+                crate::settings::tests::dictionary_yaml("sample", &[("词", "ci", 100)]),
+            )
+            .unwrap();
             let mut stored = StoredRuntimeConfig::default();
             stored.log_level = "debug".into();
-            stored.dictionary_ids = vec!["import-sample".into(), "manual-dictionary".into()];
             temporary.root.write_runtime_config(&stored).unwrap();
             let saved = std::fs::read(temporary.root.desired_config_path()).unwrap();
             let refreshed = settings.get().unwrap();
             assert_eq!(refreshed.log_level, "debug");
-            assert!(refreshed.dictionaries.as_ref().unwrap()[0].enabled);
+            assert_eq!(refreshed.dictionaries.as_ref().unwrap().len(), 1);
+            assert!(refreshed.dictionaries.as_ref().unwrap()[0].stale);
             assert_eq!(std::fs::read(temporary.root.desired_config_path()).unwrap(), saved);
 
-            stored.dictionary_ids.retain(|id| id != "import-sample");
             stored.log_level = "info".into();
             temporary.root.write_runtime_config(&stored).unwrap();
             let updated = settings.set_abbreviation(
                 crate::settings::abbreviations::AbbreviationPreset::FirstLetter, false,
             ).unwrap();
             assert!(updated.dictionaries.is_none());
-            assert!(!settings.get().unwrap().dictionaries.as_ref().unwrap()[0].enabled);
+            assert_eq!(settings.get().unwrap().dictionaries.as_ref().unwrap().len(), 1);
             assert_eq!(updated.log_level, "info");
             assert_eq!(temporary.root.read_runtime_config().unwrap().unwrap(), stored);
         }
@@ -1682,6 +1586,46 @@ macro_rules! yivacy_tests {
             let changed = CandidateUiConfig { exit_ms: 543, ..Default::default() };
             assert!(store.update_ui_preferences(changed).is_err());
             assert_eq!(store.candidate_ui(), CandidateUiConfig::default());
+        }
+
+        #[test]
+        fn restoring_the_runtime_config_rebuilds_the_bundled_dictionary() {
+            let temporary = TemporaryDataRoot::new();
+            let program = temporary.path.join("program");
+            let assets = program.join("assets/dictionary");
+            std::fs::create_dir_all(&assets).unwrap();
+            std::fs::write(
+                assets.join("yivacyime.dict.yaml"),
+                crate::settings::tests::dictionary_yaml(
+                    "yivacyime",
+                    &[("词", "ci", 100), ("字", "zi", 50)],
+                ),
+            )
+            .unwrap();
+            std::fs::create_dir_all(program.join("assets/extensions")).unwrap();
+            std::fs::write(program.join("assets/extensions/emoji.json"), b"{}").unwrap();
+            let resources = bundled_resources(&program).expect("bundled dictionary should compile");
+
+            let backup = restore_runtime(&temporary.root, ConfigFile::Runtime, &resources)
+                .expect("runtime recovery should restore the cache");
+
+            assert!(backup.is_none());
+            assert!(temporary.root.dictionary_cache().is_file());
+            let manifest: yivacy_rime_import::BuildManifest = serde_json::from_slice(
+                &std::fs::read(temporary.root.dictionary_manifest()).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(manifest.total_rows, 2);
+            assert!(temporary
+                .root
+                .dictionary_dir()
+                .join("yivacyime.dict.yaml")
+                .is_file());
+            assert!(temporary.root.emoji_overrides_path().is_file());
+            assert_eq!(
+                temporary.root.read_runtime_config().unwrap().unwrap().protocol_version,
+                1
+            );
         }
     };
     (recovery_command) => {

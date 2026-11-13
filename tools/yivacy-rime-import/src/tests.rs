@@ -1,10 +1,35 @@
-use super::{
-    decode_jsonl_entries, dictionary_from_jsonl, dictionary_to_jsonl, import_rime_path,
-    DiagnosticSeverity,
-};
-use std::path::PathBuf;
+use super::{build_directory, build_file, source_digest, DiagnosticSeverity};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use yivacy_dict::MemoryDictionary;
+use yivacy_types::ErrorCode;
+
+fn temporary_directory(label: &str) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let path = std::env::temp_dir().join(format!(
+        "yivacy-rime-import-{label}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&path).expect("temporary directory should be created");
+    path
+}
+
+fn write_source(dir: &Path, name: &str, contents: &str) {
+    std::fs::write(dir.join(name), contents).expect("fixture source should write");
+}
+
+fn header(columns: &str) -> String {
+    format!("---\nname: fixture\ncolumns: {columns}\n...\n")
+}
+
+fn messages(report: &super::BuildReport) -> Vec<&str> {
+    report
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect()
+}
 
 fn lookup_first<'a>(
     dictionary: &'a MemoryDictionary,
@@ -17,48 +42,290 @@ fn lookup_first<'a>(
         .expect("fixture lookup should return a row")
 }
 
-fn temporary_path(label: &str, extension: &str) -> PathBuf {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    std::env::temp_dir().join(format!(
-        "yivacy-rime-import-{label}-{}-{}.{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed),
-        extension
-    ))
+#[test]
+fn directory_build_scans_only_top_level_dict_yaml_sorted_by_file_name() {
+    let root = temporary_directory("scan");
+    write_source(
+        &root,
+        "b.dict.yaml",
+        &format!("{}书 shu 100\n", header("[text, code, weight]")),
+    );
+    write_source(
+        &root,
+        "a.dict.yaml",
+        &format!("{}词 ci 50\n", header("[text, code, weight]")),
+    );
+    write_source(&root, "notes.yaml", "columns: [stem, code]\n");
+    write_source(&root, "notes.custom.yaml", "patch:\n  - x\n");
+    std::fs::create_dir_all(root.join("build")).expect("build directory should be created");
+    write_source(
+        &root.join("build"),
+        "generated.dict.yaml",
+        &format!("{}假 jia 1\n", header("[text, code, weight]")),
+    );
+    std::fs::create_dir_all(root.join("nested")).expect("nested directory should be created");
+    write_source(
+        &root.join("nested"),
+        "nested.dict.yaml",
+        &format!("{}假 jia 1\n", header("[text, code, weight]")),
+    );
+
+    let report = build_directory(&root).expect("directory build should succeed");
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    assert_eq!(
+        report
+            .manifest
+            .files
+            .iter()
+            .map(|source| (source.file.as_str(), source.name.as_str(), source.rows))
+            .collect::<Vec<_>>(),
+        vec![("a.dict.yaml", "fixture", 1), ("b.dict.yaml", "fixture", 1)]
+    );
+    assert_eq!(report.manifest.total_rows, 2);
+    assert_eq!(report.dictionary.candidate_count(), 2);
+    assert_eq!(lookup_first(&report.dictionary, "ci", 8).text(), "词");
+    assert_eq!(lookup_first(&report.dictionary, "shu", 8).text(), "书");
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
-fn rime_import_reports_duplicate_and_invalid_rows_without_text_leaks() {
-    let path = temporary_path("diagnostic", "yaml");
-    let contents = "---\nname: fixture\ncolumns: [text, code, weight]\n...\n词 ci 3\n词 ci 7\n坏 invalid! 2\n缺少列\n";
-    std::fs::write(&path, contents).expect("fixture should write");
-    let mut report = import_rime_path(&path).expect("rime fixture should parse");
-    assert_eq!(lookup_first(&report.dictionary, "ci", 9).weight(), 7);
-    assert_eq!(report.dictionary.candidate_count(), 1);
-    assert_eq!(report.diagnostics.len(), 3);
-    assert!(report.diagnostics.iter().any(|diagnostic| {
-        diagnostic.severity == DiagnosticSeverity::Warning
-            && diagnostic.message == "duplicate_merged_max"
-    }));
+fn build_directory_rejects_missing_and_empty_source_directories() {
+    let root = temporary_directory("empty");
+    assert_eq!(
+        build_directory(&root).err().map(|error| error.code()),
+        Some(ErrorCode::Parse)
+    );
+    assert_eq!(
+        build_directory(&root.join("missing"))
+            .err()
+            .map(|error| error.code()),
+        Some(ErrorCode::Parse)
+    );
+    write_source(&root, "only.yaml", "name: not-a-dictionary\n");
+    assert_eq!(
+        build_directory(&root).err().map(|error| error.code()),
+        Some(ErrorCode::Parse)
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn merging_is_deterministic_and_the_digest_tracks_the_source_set() {
+    let root = temporary_directory("digest");
+    write_source(
+        &root,
+        "a.dict.yaml",
+        &format!("{}词 ci 3\n", header("[text, code, weight]")),
+    );
+    write_source(
+        &root,
+        "b.dict.yaml",
+        &format!("{}词 ci 7\n", header("[text, code, weight]")),
+    );
+
+    let first = build_directory(&root).expect("directory build should succeed");
+    let second = build_directory(&root).expect("directory build should succeed");
+    assert_eq!(
+        first.dictionary.to_image_bytes(),
+        second.dictionary.to_image_bytes()
+    );
+    assert_eq!(first.manifest, second.manifest);
+    assert_eq!(first.dictionary.candidate_count(), 1);
+    assert_eq!(lookup_first(&first.dictionary, "ci", 8).weight(), 7);
+    assert_eq!(messages(&first), vec!["duplicate_merged_max"]);
+    assert_eq!(
+        first
+            .manifest
+            .files
+            .iter()
+            .map(|file| file.file.as_str())
+            .collect::<Vec<_>>(),
+        vec!["a.dict.yaml", "b.dict.yaml"]
+    );
+
+    let digest = source_digest(&root).expect("digest should compute");
+    assert_eq!(digest, first.manifest.source_digest);
+    assert_eq!(digest.len(), 64);
+    assert!(digest
+        .chars()
+        .all(|ch| ch.is_ascii_hexdigit() && !ch.is_ascii_uppercase()));
+
+    write_source(
+        &root,
+        "c.dict.yaml",
+        &format!("{}书 shu 5\n", header("[text, code, weight]")),
+    );
+    assert_ne!(source_digest(&root).expect("digest should compute"), digest);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn header_policy_splits_blocking_errors_from_warnings() {
+    let root = temporary_directory("policy");
+    for (extra, severity, message) in [
+        (
+            "use_preset_vocabulary: true\n",
+            DiagnosticSeverity::Error,
+            "use_preset_vocabulary_unsupported",
+        ),
+        (
+            "vocabulary: luna_pinyin\n",
+            DiagnosticSeverity::Error,
+            "vocabulary_unsupported",
+        ),
+        (
+            "__include: other.yaml\n",
+            DiagnosticSeverity::Error,
+            "unsupported_metadata___include",
+        ),
+        (
+            "import_tables: [other]\n",
+            DiagnosticSeverity::Warning,
+            "import_tables_merged",
+        ),
+        (
+            "sort: original\n",
+            DiagnosticSeverity::Warning,
+            "sort_original_ignored",
+        ),
+        (
+            "encoder:\n  rules: []\n",
+            DiagnosticSeverity::Warning,
+            "unsupported_metadata_encoder",
+        ),
+    ] {
+        let contents =
+            format!("---\nname: fixture\n{extra}columns: [text, code, weight]\n...\n词 ci 3\n");
+        write_source(&root, "fixture.dict.yaml", &contents);
+        let report = build_directory(&root).expect("header fixtures should build");
+        let diagnostic = report
+            .diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.message == message)
+            .unwrap_or_else(|| panic!("missing diagnostic {message}"));
+        assert_eq!(diagnostic.severity, severity, "{message}");
+        assert_eq!(diagnostic.line, 1);
+        if severity == DiagnosticSeverity::Error {
+            assert_eq!(report.dictionary.candidate_count(), 0);
+            assert_eq!(report.manifest.total_rows, 0);
+            assert!(report.manifest.warnings.is_empty());
+        } else {
+            assert_eq!(report.dictionary.candidate_count(), 1);
+            assert_eq!(
+                report.manifest.warnings,
+                vec![(*diagnostic).clone()],
+                "{message}"
+            );
+        }
+    }
+
+    for (columns, message) in [
+        ("[text, stem, code]", "columns_contain_unknown_field"),
+        ("[text, code, code]", "columns_contain_duplicate_field"),
+        ("[text]", "columns_require_text_and_code"),
+    ] {
+        let contents = format!("---\nname: fixture\ncolumns: {columns}\n...\n词 ci 3\n");
+        write_source(&root, "fixture.dict.yaml", &contents);
+        let report = build_directory(&root).expect("columns fixtures should build");
+        assert_eq!(messages(&report), vec![message], "{columns}");
+        assert_eq!(report.dictionary.candidate_count(), 0);
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn row_problems_are_errors_that_invalidate_the_whole_dictionary() {
+    let root = temporary_directory("rows");
+    let long_text = "😀".repeat(257);
+    let contents = format!(
+        "{}书 shu 100\n缺码\n书 shu 99%\n书 shu -3\n书 shu1 4\n{long_text} shu 5\n",
+        header("[text, code, weight]")
+    );
+    write_source(&root, "fixture.dict.yaml", &contents);
+
+    let report = build_directory(&root).expect("row fixtures should build");
+    assert_eq!(
+        messages(&report),
+        vec![
+            "row_has_too_few_columns",
+            "weight_is_invalid",
+            "weight_is_invalid",
+            "code_is_invalid_for_full_pinyin",
+            "text_is_empty_or_too_long",
+        ]
+    );
     assert!(report
         .diagnostics
         .iter()
-        .all(|diagnostic| !diagnostic.message.contains("invalid!")));
-    report
-        .diagnostics
-        .retain(|diagnostic| diagnostic.severity == DiagnosticSeverity::Warning);
-    assert_eq!(report.diagnostics.len(), 1);
-    assert!(!report.has_errors(false));
-    assert!(report.has_errors(true));
-    let _ = std::fs::remove_file(path);
+        .all(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error));
+    assert_eq!(report.dictionary.candidate_count(), 0);
+    assert_eq!(report.manifest.total_rows, 0);
+    assert_eq!(report.manifest.files[0].rows, 1);
+
+    write_source(
+        &root,
+        "fixture.dict.yaml",
+        "---\ncolumns: [code, text, weight]\n...\nci\t\t6\n",
+    );
+    let report = build_directory(&root).expect("empty text should produce diagnostics");
+    assert_eq!(messages(&report), vec!["text_is_empty_or_too_long"]);
+    assert_eq!(report.dictionary.candidate_count(), 0);
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
-fn rime_import_joins_spaced_pinyin_and_accepts_tabbed_rows() {
-    let path = temporary_path("spaced-pinyin", "yaml");
-    let contents = "---\nname: fixture\ncolumns: [text, code, weight]\n...\n阿爸父\ta ba fu\t100\n输入法 shu ru fa\n";
-    std::fs::write(&path, contents).expect("fixture should write");
-    let report = import_rime_path(&path).expect("rime fixture should parse");
+fn duplicate_rows_merge_the_maximum_weight_and_warn_without_leaking_text() {
+    let root = temporary_directory("duplicate");
+    write_source(
+        &root,
+        "fixture.dict.yaml",
+        &format!(
+            "{}词 ci 3\n词 ci 7\n坏 invalid! 2\n",
+            header("[text, code, weight]")
+        ),
+    );
+
+    let report = build_directory(&root).expect("fixture should build");
+    assert_eq!(report.dictionary.candidate_count(), 0);
+    assert_eq!(
+        messages(&report),
+        vec!["duplicate_merged_max", "code_is_invalid_for_full_pinyin"]
+    );
+
+    write_source(
+        &root,
+        "fixture.dict.yaml",
+        &format!("{}词 ci 3\n词 ci 7\n", header("[text, code, weight]")),
+    );
+    let report = build_directory(&root).expect("fixture should build");
+    assert_eq!(lookup_first(&report.dictionary, "ci", 9).weight(), 7);
+    assert_eq!(report.dictionary.candidate_count(), 1);
+    assert_eq!(report.manifest.files[0].rows, 2);
+    assert_eq!(report.manifest.total_rows, 1);
+    assert_eq!(messages(&report), vec!["duplicate_merged_max"]);
+    assert_eq!(report.diagnostics[0].severity, DiagnosticSeverity::Warning);
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .all(|diagnostic| !diagnostic.message.contains("词")
+                && !diagnostic.message.contains("ci"))
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn spaced_pinyin_tabs_and_custom_column_order_are_supported() {
+    let root = temporary_directory("rows-format");
+    write_source(
+        &root,
+        "fixture.dict.yaml",
+        &format!(
+            "{}阿爸父\ta ba fu\t100\n输入法 shu ru fa\n",
+            header("[text, code, weight]")
+        ),
+    );
+    let report = build_directory(&root).expect("fixture should build");
     assert_eq!(
         lookup_first(&report.dictionary, "abafu", 9).text(),
         "阿爸父"
@@ -66,18 +333,33 @@ fn rime_import_joins_spaced_pinyin_and_accepts_tabbed_rows() {
     assert_eq!(lookup_first(&report.dictionary, "abafu", 9).weight(), 100);
     assert_eq!(lookup_first(&report.dictionary, "shurufa", 9).weight(), 0);
     assert!(report.diagnostics.is_empty());
-    let _ = std::fs::remove_file(path);
+
+    write_source(
+        &root,
+        "fixture.dict.yaml",
+        "---\nname: fixture\ncolumns: [code, weight, text]\n...\nCI 4 词\n",
+    );
+    let report = build_directory(&root).expect("fixture should build");
+    assert_eq!(lookup_first(&report.dictionary, "ci", 9).text(), "词");
+    assert_eq!(lookup_first(&report.dictionary, "ci", 9).weight(), 4);
+    assert!(report.diagnostics.is_empty());
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
-fn rime_import_preserves_pronunciation_boundaries_and_custom_codes() {
-    let path = temporary_path("readings", "yaml");
-    let contents = "---\nname: fixture\ncolumns: [text, code, weight]\n...\n西安\txi an\t3\n西安\txi an\t7\n西安\txian\t6\n先\txian\t5\n远上寒山石径斜\tyshssjx\t9\n";
-    std::fs::write(&path, contents).expect("fixture should write");
-    let report = import_rime_path(&path).expect("rime fixture should parse");
+fn pronunciations_keep_their_explicit_boundaries() {
+    let root = temporary_directory("readings");
+    write_source(
+        &root,
+        "fixture.dict.yaml",
+        &format!(
+            "{}西安\txi an\t3\n西安\txi an\t7\n西安\txian\t6\n先\txian\t5\n远上寒山石径斜\tyshssjx\t9\n",
+            header("[text, code, weight]")
+        ),
+    );
+    let report = build_directory(&root).expect("fixture should build");
     assert_eq!(report.dictionary.candidate_count(), 4);
-    assert_eq!(report.diagnostics.len(), 1);
-    assert_eq!(report.diagnostics[0].severity, DiagnosticSeverity::Warning);
+    assert_eq!(messages(&report), vec!["duplicate_merged_max"]);
     assert_eq!(report.dictionary.lookup("xian", 8).count(), 3);
     assert_eq!(
         report
@@ -102,15 +384,20 @@ fn rime_import_preserves_pronunciation_boundaries_and_custom_codes() {
     let custom = lookup_first(&report.dictionary, "yshssjx", 1);
     assert!(!custom.reading_is_authoritative());
     assert_eq!(custom.code(), "yshssjx");
-    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
-fn literal_source_marker_keeps_valid_syllable_looking_codes_out_of_pinyin_lookup() {
-    let path = temporary_path("literal", "yaml");
-    let contents = "---\nname: poem\nyivacy_code_kind: literal\ncolumns: [text, code, weight]\n...\n蛙声两岸 wa 9\n";
-    std::fs::write(&path, contents).expect("fixture should write");
-    let report = import_rime_path(&path).expect("literal fixture should parse");
+fn literal_code_kind_keeps_syllable_looking_codes_out_of_pinyin_lookup() {
+    let root = temporary_directory("literal");
+    write_source(
+        &root,
+        "poem.dict.yaml",
+        "---\nname: poem\nyivacy_code_kind: literal\ncolumns: [text, code, weight]\n...\n蛙声两岸 wa 9\n",
+    );
+    let report = build_directory(&root).expect("literal fixture should build");
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(report.manifest.files[0].name, "poem");
     let entry = lookup_first(&report.dictionary, "wa", 1);
     assert!(entry.syllables().next().is_none());
     assert!(!entry.reading_is_authoritative());
@@ -118,118 +405,90 @@ fn literal_source_marker_keeps_valid_syllable_looking_codes_out_of_pinyin_lookup
         .dictionary
         .codes_matching_pinyin_graph(&yivacy_pinyin::PinyinGraph::new("wa", 0), 0, 64, 16)
         .is_empty());
-
-    let round_trip = dictionary_from_jsonl(&dictionary_to_jsonl(&report.dictionary))
-        .expect("literal sentinel should round-trip");
-    assert_eq!(lookup_first(&round_trip, "wa", 1).syllables().count(), 0);
-    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
-fn rime_import_honors_custom_column_order_and_lowercases_codes() {
-    let path = temporary_path("columns", "yaml");
-    let contents = "---\nname: fixture\ncolumns: [code, weight, text]\n...\nCI 4 词\n";
-    std::fs::write(&path, contents).expect("fixture should write");
-    let report = import_rime_path(&path).expect("rime fixture should parse");
-    assert_eq!(lookup_first(&report.dictionary, "ci", 9).text(), "词");
-    assert_eq!(lookup_first(&report.dictionary, "ci", 9).weight(), 4);
-    assert!(report.diagnostics.is_empty());
-    for (columns, diagnostic) in [
-        ("[text, code, 1, weight]", "columns_must_be_strings"),
-        ("text", "columns_must_be_sequence"),
-        ("[text, code, code]", "columns_contain_duplicate_field"),
-    ] {
-        let contents = format!("---\nname: fixture\ncolumns: {columns}\n...\n词\tci\t7\t100\n");
-        std::fs::write(&path, contents).expect("invalid column fixture should write");
-        let report = import_rime_path(&path).expect("header should produce diagnostics");
-        assert_eq!(report.dictionary.candidate_count(), 0);
-        assert!(report.has_errors(false));
-        assert!(report
-            .diagnostics
-            .iter()
-            .any(|item| item.message == diagnostic));
-    }
-    let _ = std::fs::remove_file(path);
-}
-
-#[test]
-fn jsonl_fixtures_round_trip_with_strict_row_diagnostics() {
-    let entry = yivacy_dict::DictionaryEntry::from_syllables("输入法\n", ["shu", "ru", "fa"], 7);
-    let dictionary = MemoryDictionary::new([entry.clone()]);
-    let jsonl = dictionary_to_jsonl(&dictionary);
-    assert_eq!(
-        decode_jsonl_entries(&jsonl).expect("entry decoder should be valid"),
-        vec![entry]
+fn manifest_names_default_to_the_file_stem_and_skip_other_yaml() {
+    let root = temporary_directory("manifest");
+    write_source(
+        &root,
+        "user-words.dict.yaml",
+        "---\ncolumns: [text, code, weight]\n...\n词 ci 3\n书 shu 4\n",
     );
-    let restored = dictionary_from_jsonl(&jsonl).expect("fixture should be valid");
-    assert_eq!(restored, dictionary);
+    let report = build_directory(&root).expect("fixture should build");
+    assert_eq!(report.manifest.format_version, 1);
     assert_eq!(
-        dictionary_from_jsonl("{\"code\":\"x\"}")
+        report
+            .manifest
+            .files
+            .iter()
+            .map(|source| (source.file.as_str(), source.name.as_str(), source.rows))
+            .collect::<Vec<_>>(),
+        vec![("user-words.dict.yaml", "user-words", 2)]
+    );
+    assert!(report.manifest.warnings.is_empty());
+    assert_eq!(report.dictionary.candidate_count(), 2);
+
+    write_source(
+        &root,
+        "user-words.dict.yaml",
+        "---\nname: custom\ncolumns: [text, code, weight]\n...\n词 ci 3\n",
+    );
+    let report = build_directory(&root).expect("fixture should build");
+    assert_eq!(report.manifest.files[0].name, "custom");
+    assert_eq!(lookup_first(&report.dictionary, "ci", 8).weight(), 3);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn build_file_matches_the_directory_build_for_one_source() {
+    let root = temporary_directory("single");
+    let contents = format!("{}词 ci 3\n", header("[text, code, weight]"));
+    write_source(&root, "fixture.dict.yaml", &contents);
+    let file_report =
+        build_file(&root.join("fixture.dict.yaml")).expect("file build should succeed");
+    let dir_report = build_directory(&root).expect("directory build should succeed");
+    assert_eq!(
+        file_report.dictionary.to_image_bytes(),
+        dir_report.dictionary.to_image_bytes()
+    );
+    assert_eq!(file_report.manifest, dir_report.manifest);
+    assert_eq!(
+        build_file(&root.join("missing.dict.yaml"))
             .err()
             .map(|error| error.code()),
-        Some(yivacy_types::ErrorCode::Parse)
+        Some(ErrorCode::Io)
     );
-    let inferred = decode_jsonl_entries("{\"text\":\"输入法\",\"code\":\"shurufa\",\"weight\":7}")
-        .expect("legacy row should infer syllable boundaries");
-    assert_eq!(
-        inferred,
-        vec![yivacy_dict::DictionaryEntry::from_syllables(
-            "输入法",
-            ["shu", "ru", "fa"],
-            7
-        )]
-    );
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
-fn jsonl_text_length_uses_unicode_characters() {
-    let row = |length| serde_json::json!({"text": "😀".repeat(length), "code": "ci", "weight": 1});
-    assert!(decode_jsonl_entries(&row(256).to_string()).is_ok());
-    assert_eq!(
-        decode_jsonl_entries(&row(257).to_string())
-            .unwrap_err()
-            .code(),
-        yivacy_types::ErrorCode::Parse
-    );
-}
-
-#[test]
-fn rime_text_length_uses_unicode_characters_and_reports_oversized_rows() {
-    let path = temporary_path("text-length", "yaml");
+fn text_length_uses_unicode_characters() {
+    let root = temporary_directory("text-length");
     let contents = format!(
-        "---\nname: fixture\ncolumns: [text, code, weight]\n...\n{} ci 1\n{} ci 1\n",
-        "😀".repeat(256),
+        "{}k{} ci 1\n{} ci 1\n",
+        header("[text, code, weight]"),
+        "😀".repeat(255),
         "😀".repeat(257)
     );
-    std::fs::write(&path, contents).expect("length fixture should write");
-
-    let report = import_rime_path(&path).expect("oversized rows should produce diagnostics");
-    assert_eq!(report.dictionary.candidate_count(), 1);
-    assert_eq!(report.diagnostics.len(), 1);
+    write_source(&root, "fixture.dict.yaml", &contents);
+    let report = build_directory(&root).expect("oversized rows should produce diagnostics");
+    assert_eq!(report.dictionary.candidate_count(), 0);
+    assert_eq!(messages(&report), vec!["text_is_empty_or_too_long"]);
     assert_eq!(report.diagnostics[0].severity, DiagnosticSeverity::Error);
-    assert_eq!(report.diagnostics[0].message, "text_is_empty_or_too_long");
-    let _ = std::fs::remove_file(path);
-}
 
-#[test]
-fn authoritative_readings_round_trip_without_collapsing_flat_code_collisions() {
-    let dictionary = MemoryDictionary::new([
-        yivacy_dict::DictionaryEntry::from_syllables("先", ["xian"], 10),
-        yivacy_dict::DictionaryEntry::from_syllables("西安", ["xi", "an"], 7),
-    ]);
-    assert_eq!(dictionary.candidate_count(), 2);
-    let jsonl = dictionary_to_jsonl(&dictionary);
-    assert!(jsonl.contains("\"syllables\":[\"xian\"]"));
-    assert!(jsonl.contains("\"syllables\":[\"xi\",\"an\"]"));
-    let restored = dictionary_from_jsonl(&jsonl).expect("authoritative readings decode");
-    assert_eq!(restored, dictionary);
-    assert_eq!(restored.lookup("xian", 8).len(), 2);
-}
-
-#[test]
-fn jsonl_rows_reject_mismatched_authoritative_boundaries() {
-    assert!(decode_jsonl_entries(
-        r#"{"text":"先","code":"xi'an","weight":1,"syllables":["xian"]}"#
-    )
-    .is_err());
+    write_source(
+        &root,
+        "fixture.dict.yaml",
+        &format!(
+            "{}{} ci 1\n",
+            header("[text, code, weight]"),
+            "😀".repeat(256)
+        ),
+    );
+    let report = build_directory(&root).expect("boundary rows should build");
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(report.dictionary.candidate_count(), 1);
+    let _ = std::fs::remove_dir_all(root);
 }

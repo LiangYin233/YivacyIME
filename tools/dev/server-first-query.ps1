@@ -7,7 +7,7 @@ param(
     [string]$Query = "nihao",
     [int]$ActiveSampleIntervalMilliseconds = 20,
     [int]$StartupTimeoutSeconds = 60,
-    [int]$ExpectedDictionarySize = 1066734
+    [int]$ExpectedDictionarySize = 1066723
 )
 
 $ErrorActionPreference = "Stop"
@@ -18,7 +18,6 @@ $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot "../..")).Path
 . (Join-Path $PSScriptRoot "server-memory-common.ps1")
 $measurement = Initialize-ServerMeasurement -ServerPath $ServerPath -ReportDirectory $ReportDirectory
 $resolvedServerPath = $measurement.ServerPath
-$packPath = $measurement.PackPath
 $resolvedReportDirectory = $measurement.ReportDirectory
 $runDirectory = Join-Path $resolvedReportDirectory "run-01"
 $dataDirectory = Join-Path $runDirectory "data"
@@ -28,7 +27,8 @@ Initialize-MeasurementData -ServerPath $resolvedServerPath -DataDirectory $dataD
 $hostMetadata = Get-HostMetadata
 $repositoryMetadata = Get-RepositoryMetadata -RepositoryRoot $repositoryRoot
 $serverSha256 = Get-FileSha256 -Path $resolvedServerPath
-$packSha256 = Get-FileSha256 -Path $packPath
+$dictionaryPath = Join-Path $dataDirectory "dictionary/build/dictionary.bin"
+$dictionarySha256 = Get-FileSha256 -Path $dictionaryPath
 $pipeLeaf = "YivacyIme.Engine"
 $clientId = "server-first-query-$Label"
 $logPath = Join-Path $runDirectory "server.log"
@@ -164,14 +164,14 @@ try {
         active_sample_count = $activeSamples.Count
         exe_path = $resolvedServerPath
         exe_sha256 = $serverSha256
-        pack_path = $packPath
-        pack_sha256 = $packSha256
+        dictionary_path = $dictionaryPath
+        dictionary_sha256 = $dictionarySha256
         config_path = $configPath
         config_sha256 = $configHash
         engine_config_sha256 = $configInfo.EngineConfigSha256
         config = $config
         command_line_arguments = $serverArguments
-        explicit_pack_argument_used = $false
+        explicit_dictionary_argument_used = $false
         embedded_engine_commit = $readyStatus.engine_commit
         dictionary_size = $readyStatus.dictionary_size
         status_ready = $readyStatus

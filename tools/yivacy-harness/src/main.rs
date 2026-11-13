@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-const EVALUATE_USAGE: &str = "usage: yivacy-harness --evaluate <cases.json> --pack <dictionary.yvp> [--gram <model.gram>] [--report <report.json>] [--trace <refreshes.jsonl>] [--incremental] [--no-extensions]";
+const EVALUATE_USAGE: &str = "usage: yivacy-harness --evaluate <cases.json> --dictionary <dictionary.bin> [--gram <model.gram>] [--report <report.json>] [--trace <refreshes.jsonl>] [--incremental] [--no-extensions]";
 
 fn main() {
     if let Err((code, message)) = run() {
@@ -48,7 +48,7 @@ fn next_value<'a>(args: &'a [String], index: &mut usize) -> Result<&'a str, (i32
 }
 
 fn evaluate(args: &[String]) -> Result<(), (i32, String)> {
-    let mut pack = None;
+    let mut dictionary = None;
     let mut gram = None;
     let mut report_path = None;
     let mut trace_path = None;
@@ -70,7 +70,7 @@ fn evaluate(args: &[String]) -> Result<(), (i32, String)> {
         }
         let value = next_value(args, &mut index)?;
         match flag {
-            "--pack" => pack = Some(PathBuf::from(value)),
+            "--dictionary" => dictionary = Some(PathBuf::from(value)),
             "--gram" => gram = Some(PathBuf::from(value)),
             "--report" => report_path = Some(PathBuf::from(value)),
             "--trace" => trace_path = Some(PathBuf::from(value)),
@@ -78,9 +78,9 @@ fn evaluate(args: &[String]) -> Result<(), (i32, String)> {
         }
     }
     let cases = args.get(1).ok_or_else(usage_error)?;
-    let pack = pack.ok_or_else(usage_error)?;
+    let dictionary = dictionary.ok_or_else(usage_error)?;
     let report = yivacy_harness::evaluation::evaluate_file_with_trace(
-        &pack,
+        &dictionary,
         gram.as_deref(),
         std::path::Path::new(cases),
         incremental,

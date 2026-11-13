@@ -31,20 +31,14 @@ pub(crate) async fn run_blocking<T: Send + 'static>(
         .map_err(|_| UiError::new(task_error))
 }
 
+/// One flat `dictionary/*.dict.yaml` source merged into the shared image.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct DictionaryItem {
-    id: String,
+    file: String,
     name: String,
-    entries: Option<usize>,
-    license: String,
-    enabled: bool,
-    source: String,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct DictionaryMetadata {
-    name: String,
-    source: String,
+    rows: Option<usize>,
+    /// The cached image was built from a different source set.
+    stale: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -97,12 +91,9 @@ pub(crate) enum SettingsChange {
         path: String,
     },
     RemoveDictionary {
-        id: String,
+        file: String,
     },
-    DictionaryEnabled {
-        id: String,
-        enabled: bool,
-    },
+    RebuildDictionary,
     ImportOctagramModel {
         path: String,
     },
@@ -173,14 +164,8 @@ impl SettingsStateStore {
             ImportDictionary { path } => {
                 dictionaries::import_dictionary_from_path(self.root(), std::path::Path::new(&path))
             }
-            RemoveDictionary { id } => {
-                lifecycle::with_engine_paused(self.root(), true, |transaction| {
-                    dictionaries::remove_dictionary(transaction, &id)
-                })
-            }
-            DictionaryEnabled { id, enabled } => {
-                dictionaries::set_dictionary_enabled(self, &id, enabled)
-            }
+            RemoveDictionary { file } => dictionaries::remove_dictionary(self.root(), &file),
+            RebuildDictionary => dictionaries::rebuild_dictionary(self.root()),
             ImportOctagramModel { path } => {
                 octagram::import_octagram_model_from_path(self.root(), std::path::Path::new(&path))
             }
@@ -266,7 +251,6 @@ impl SettingsStateStore {
             &engine,
             candidate_ui.clone(),
             SettingsResources::None,
-            None,
         );
         transaction
             .write_ui_document(&ui_preferences::UiPreferences {

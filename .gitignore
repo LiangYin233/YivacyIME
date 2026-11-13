@@ -1,7 +1,7 @@
 # 通用忽略规则。各部件自己的产物由所在目录的 .gitignore 负责：
 #   packages/ui/.gitignore        前端依赖与打包产物
 #   artifacts/.gitignore     打包交付物
-#   build/.gitignore         本机临时目录（pack、日志、验收报告）
+#   build/.gitignore         本机临时目录（构建产物、日志、验收报告）
 
 # APP 与 ENGINE workspace 的 Rust 目标目录
 /target/
@@ -10,7 +10,7 @@
 # 本机运行产物
 *.log
 *.tmp
-*.yvp.tmp
+__pycache__/
 
 # 编辑器与本地开发工具
 .trae/

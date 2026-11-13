@@ -5,10 +5,10 @@ use super::{
 use std::path::{Path, PathBuf};
 use yivacy_host::log_timestamp::civil_from_days;
 use yivacy_host::package::{
-    PackageFile, DEFAULT_DICTIONARY_LICENSES_PATH, DEFAULT_DICTIONARY_METADATA_PATH,
-    DEFAULT_DICTIONARY_PACK_PATH, DEFAULT_RUNTIME_CONFIG_NAME, MANIFEST_FILE, PRODUCT_NAME,
-    REQUIRED_FILES,
+    PackageFile, DEFAULT_DICTIONARY_LICENSES_PATH, DEFAULT_DICTIONARY_SOURCE_PATH,
+    DEFAULT_RUNTIME_CONFIG_NAME, MANIFEST_FILE, PRODUCT_NAME, REQUIRED_FILES,
 };
+use yivacy_rime_import::DiagnosticSeverity;
 
 /// Folder that holds the built product. It is also the single runtime location:
 /// the registered bridge DLL, the server process, and the window all run from
@@ -21,12 +21,11 @@ const RETIRED_ARTIFACTS: [&str; 6] = [
     "yivacyime.yvp",
     "LICENSES",
     "assets/dictionary/yivacyime.yvp",
-    "assets/dictionary/LICENSES",
+    "assets/dictionary/metadata.json",
 ];
+/// Directories removed from an existing artifact folder when it is repackaged.
+const RETIRED_ARTIFACT_DIRS: [&str; 1] = ["assets/dictionaries"];
 const DEFAULT_RUNTIME_CONFIG_SOURCE: &str = "target/xtask/config.default.json";
-const DEFAULT_DICTIONARY_SOURCE_DIR: &str = "assets/dictionary";
-const DEFAULT_DICTIONARY_PACK_NAME: &str = "yivacyime.yvp";
-const DEFAULT_DICTIONARY_LICENSES_NAME: &str = "LICENSES";
 /// One built file copied into [`ARTIFACTS_DIR`].
 struct Artifact {
     part: &'static str,
@@ -137,6 +136,19 @@ fn remove_retired_artifacts(output_dir: &Path) -> Result<(), String> {
             Err(error) => {
                 return Err(format!(
                     "could not remove retired package file {}: {error}",
+                    path.display()
+                ));
+            }
+        }
+    }
+    for name in RETIRED_ARTIFACT_DIRS {
+        let path = output_dir.join(name);
+        match std::fs::remove_dir_all(&path) {
+            Ok(()) => println!("removed retired package directory {}", path.display()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!(
+                    "could not remove retired package directory {}: {error}",
                     path.display()
                 ));
             }
@@ -289,28 +301,43 @@ fn sync_frontend_dist(source: &Path, destination: &Path) -> std::io::Result<()> 
 }
 
 fn ensure_default_dictionary_payload(root: &Path) -> Result<(), String> {
-    let source_dir = root.join(DEFAULT_DICTIONARY_SOURCE_DIR);
-    for name in [
-        DEFAULT_DICTIONARY_PACK_NAME,
-        DEFAULT_DICTIONARY_LICENSES_NAME,
-        yivacy_host::DataRoot::RESOURCE_METADATA,
-    ] {
-        let path = source_dir.join(name);
-        if !path.is_file() {
-            return Err(format!(
-                "the default dictionary payload is incomplete: {name} is missing from {}",
-                source_dir.display()
-            ));
-        }
-    }
-    let pack_path = source_dir.join(DEFAULT_DICTIONARY_PACK_NAME);
-    yivacy_dict::pack::load_file(&pack_path).map_err(|error| {
+    let source = root.join(DEFAULT_DICTIONARY_SOURCE_PATH);
+    let directory = source.parent().ok_or_else(|| {
         format!(
-            "the default dictionary payload must be a valid YVP pack (error {}): {}",
-            error.code().as_u32(),
-            pack_path.display()
+            "the default dictionary source has no directory: {}",
+            source.display()
         )
     })?;
+    let report = yivacy_rime_import::build_directory(directory).map_err(|error| {
+        format!(
+            "the default dictionary sources must compile (error {}): {}",
+            error.code().as_u32(),
+            directory.display()
+        )
+    })?;
+    if let Some(diagnostic) = report
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
+    {
+        return Err(format!(
+            "the default dictionary source {}:{} is invalid: {}",
+            diagnostic.file, diagnostic.line, diagnostic.message
+        ));
+    }
+    if report.manifest.total_rows == 0 {
+        return Err(format!(
+            "the default dictionary sources produced no rows: {}",
+            directory.display()
+        ));
+    }
+    let licenses = root.join(DEFAULT_DICTIONARY_LICENSES_PATH);
+    if !licenses.is_file() {
+        return Err(format!(
+            "the default dictionary license is missing: {}",
+            licenses.display()
+        ));
+    }
     Ok(())
 }
 
@@ -320,7 +347,7 @@ fn write_default_runtime_config(root: &Path) -> Result<(), String> {
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
     }
-    let config = yivacy_host::installed_runtime_config();
+    let config = yivacy_host::RuntimeConfig::default();
     let contents = serde_json::to_vec_pretty(&config)
         .map_err(|error| format!("could not serialize the default runtime config: {error}"))?;
     std::fs::write(&path, contents)
@@ -339,19 +366,8 @@ fn packaged_artifacts(profile: &str) -> Vec<Artifact> {
             let (part, source) = match name {
                 "installer.exe" => ("installer", target.join(name)),
                 "yivacy-server.exe" => ("server", engine_target.join(name)),
-                DEFAULT_DICTIONARY_PACK_PATH => (
-                    "dictionary",
-                    Path::new(DEFAULT_DICTIONARY_SOURCE_DIR).join(DEFAULT_DICTIONARY_PACK_NAME),
-                ),
-                DEFAULT_DICTIONARY_LICENSES_PATH => (
-                    "dictionary-license",
-                    Path::new(DEFAULT_DICTIONARY_SOURCE_DIR).join(DEFAULT_DICTIONARY_LICENSES_NAME),
-                ),
-                DEFAULT_DICTIONARY_METADATA_PATH => (
-                    "dictionary-metadata",
-                    Path::new(DEFAULT_DICTIONARY_SOURCE_DIR)
-                        .join(yivacy_host::DataRoot::RESOURCE_METADATA),
-                ),
+                DEFAULT_DICTIONARY_SOURCE_PATH => ("dictionary", PathBuf::from(name)),
+                DEFAULT_DICTIONARY_LICENSES_PATH => ("dictionary-license", PathBuf::from(name)),
                 "yivacy_tsf.dll" => ("tsf", target.join(name)),
                 "yivacy-ui.exe" => (
                     "ui",

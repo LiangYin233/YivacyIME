@@ -1,6 +1,6 @@
 //! Row-block summaries for lexical code-prefix searches.
 
-use super::{DictionaryEntryIter, DictionaryEntryView, MemoryDictionary};
+use crate::dictionary::{DictionaryEntryView, MemoryDictionary};
 use std::ops::Range;
 
 const PREFIX_BLOCK_ROWS: usize = 64;
@@ -109,21 +109,19 @@ impl LexicalPrefixIndex {
         let mut nodes = Vec::with_capacity(leaf_count.saturating_mul(2).saturating_sub(1));
         let mut block = None;
         let mut row_count = 0;
-        for key_position in 0..dictionary.key_count() {
-            let key_id = dictionary.key_at_code_position(key_position);
-            let code_len = dictionary.key_code(key_id).chars().count();
-            let row_start = dictionary.key_row_start(key_id);
-            let row_end = dictionary.key_row_end(key_id);
-            for (offset, &text_len) in row_lengths[row_start..row_end].iter().enumerate() {
-                let row_id = row_start + offset;
+        for key_id in 0..dictionary.key_count() {
+            let code_len = dictionary.key_code(key_id as u32).chars().count();
+            let rows = dictionary.key_rows(key_id as u32);
+            for (offset, &text_len) in row_lengths[rows.clone()].iter().enumerate() {
+                let row_id = rows.start + offset;
                 let current = block.get_or_insert_with(|| RowBlock {
-                    first_key: key_position,
+                    first_key: key_id,
                     first_row: row_id,
-                    end_key: key_position + 1,
+                    end_key: key_id + 1,
                     last_row_end: row_id + 1,
                     summary: PrefixIndexSummary::default(),
                 });
-                current.end_key = key_position + 1;
+                current.end_key = key_id + 1;
                 current.last_row_end = row_id + 1;
                 current.summary.include_row(
                     usize::from(text_len),
@@ -216,19 +214,19 @@ impl<'a> PrefixIndexNode<'a> {
             }
             NodeKind::Branch(_) => (0..0, 0, 0),
         };
-        range.flat_map(move |position| {
-            let key_id = self.dictionary.key_at_code_position(position);
-            let start = if position == node.keys.start {
+        range.flat_map(move |key_id| {
+            let rows = self.dictionary.key_rows(key_id as u32);
+            let start = if key_id == node.keys.start {
                 first_row
             } else {
-                self.dictionary.key_row_start(key_id)
+                rows.start
             };
-            let end = if position + 1 == node.keys.end {
+            let end = if key_id + 1 == node.keys.end {
                 last_row_end
             } else {
-                self.dictionary.key_row_end(key_id)
+                rows.end
             };
-            DictionaryEntryIter::new_key_rows(self.dictionary, key_id, start, end)
+            self.dictionary.row_range(key_id as u32, start..end)
         })
     }
 }

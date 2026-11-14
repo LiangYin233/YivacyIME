@@ -416,7 +416,7 @@ fn segment_edges_inner_with_graph(
             }
             key.push(chars[end - 1]);
             let exact = dictionary.lookup(&key, 1).next().is_some();
-            if !exact && dictionary.codes_with_prefix(&key).next().is_none() {
+            if !exact && !dictionary.has_code_with_prefix(&key) {
                 // No dictionary code can match a longer substring from this
                 // start, so stop scanning the remaining suffixes.
                 break;
@@ -438,7 +438,7 @@ fn segment_edges_inner_with_graph(
         // exact edge wins over a prefix edge for the same range.
         if !has_exact_tail {
             let suffix: String = chars[start..].iter().collect();
-            if dictionary.codes_with_prefix(&suffix).next().is_some() {
+            if dictionary.has_code_with_prefix(&suffix) {
                 edges.push(SegmentEdge::literal(
                     start,
                     chars.len(),
@@ -673,7 +673,7 @@ fn pinyin_code_edges_with_graph(
     if is_cancelled(cancellation) {
         return None;
     }
-    let (matches, cache) = dictionary.codes_matching_pinyin_graph_incremental(
+    let (matches, cache) = dictionary.codes_matching_pinyin_graph(
         graph,
         max_correction_edits,
         parameters.decoder.max_pinyin_graph_states_per_start,

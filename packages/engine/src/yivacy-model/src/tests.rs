@@ -264,25 +264,31 @@ macro_rules! yivacy_tests {
         ) -> Vec<Candidate> {
             let input_len = code.chars().count();
             let single_initial = input_len == 1;
-            let full_codes: Vec<_> = if single_initial {
-                dictionary
-                    .single_syllable_codes_for_initial(code.chars().next().unwrap())
-                    .take(parameters.decoder.max_prefix_codes)
-                    .collect()
-            } else {
-                dictionary.codes_with_prefix(code).collect()
-            };
             let scoring = PrefixBaseScore::new(dictionary, parameters, input_len);
             let mut candidates = Vec::new();
-            for full_code in full_codes {
-                for entry in dictionary.lookup(&full_code, usize::MAX) {
-                    let text_len = entry.text().chars().count();
-                    if !single_initial || text_len == 1 {
-                        let score =
-                            scoring.row_score(entry.weight(), text_len, entry.code().chars().count());
-                        let mut candidate = scoring.candidate(entry, score);
-                        rank(&mut candidate);
-                        candidates.push(candidate);
+            let mut push_entry = |entry: yivacy_dict::DictionaryEntryView<'_>| {
+                let text_len = entry.text().chars().count();
+                if !single_initial || text_len == 1 {
+                    let score =
+                        scoring.row_score(entry.weight(), text_len, entry.code().chars().count());
+                    let mut candidate = scoring.candidate(entry, score);
+                    rank(&mut candidate);
+                    candidates.push(candidate);
+                }
+            };
+            if single_initial {
+                for full_code in dictionary
+                    .single_syllable_codes_for_initial(code.chars().next().unwrap())
+                    .take(parameters.decoder.max_prefix_codes)
+                {
+                    for entry in dictionary.lookup(&full_code, usize::MAX) {
+                        push_entry(entry);
+                    }
+                }
+            } else {
+                for key_id in dictionary.prefix_code_range(code) {
+                    for entry in dictionary.lookup_key(key_id as u32, usize::MAX) {
+                        push_entry(entry);
                     }
                 }
             }

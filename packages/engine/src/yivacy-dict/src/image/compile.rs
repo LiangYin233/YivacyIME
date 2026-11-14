@@ -1,18 +1,21 @@
-//! Compiles normalized dictionary rows into the key-centred image layout.
+//! Compiles normalized dictionary rows into the 12-section image layout.
 
 use super::*;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use yivacy_pinyin::{flatten_code, is_erased_spelling, is_pinyin_syllable};
+use yivacy_types::{ErrorCode, YivacyError};
+
+use crate::DictionaryEntry;
 
 pub(crate) fn compile_image(
     entries: impl IntoIterator<Item = DictionaryEntry>,
 ) -> Result<Vec<u8>, YivacyError> {
-    let (readings, literals) = canonicalize(entries)?;
-    let reading_count = readings.len();
-    let key_count = reading_count + literals.len();
-    if key_count > U24_MAX {
+    let keys = canonicalize(entries)?;
+    if keys.len() > U24_MAX {
         return Err(corrupt());
     }
 
-    let syllables: Vec<String> = readings
+    let syllables: Vec<String> = keys
         .iter()
         .flat_map(|key| key.syllables.iter().cloned())
         .collect::<BTreeSet<_>>()
@@ -38,27 +41,23 @@ pub(crate) fn compile_image(
     let mut row_weights = Vec::new();
     let mut row_count = 0usize;
     let mut spelling_builder = SyllableTrieBuilder::new();
-    let mut codes_with_ids = Vec::<(String, u32)>::with_capacity(key_count);
+    let mut ids_buf = Vec::new();
 
-    let keys = readings.iter().chain(literals.iter()).enumerate();
-    for (key_id, key) in keys {
-        let key_id = checked_u24(key_id)?;
+    for (key_index, key) in keys.iter().enumerate() {
+        let key_id = checked_u24(key_index)?;
         let key_max_weight = key.rows[0].1;
-        codes_with_ids.push((key.code.clone(), key_id));
 
-        if key_id < reading_count as u32 {
-            let ids: Vec<u16> = key
-                .syllables
-                .iter()
-                .map(|syllable| syllable_ids[syllable.as_str()])
-                .collect();
-            for &id in &ids {
-                key_syllable_ids.push(id);
-            }
-            key_syllable_offsets
-                .push(u32::try_from(key_syllable_ids.len()).map_err(|_| corrupt())?);
-            spelling_builder.insert(&ids, key_id, key_max_weight)?;
+        if !key.syllables.is_empty() {
+            ids_buf.clear();
+            ids_buf.extend(
+                key.syllables
+                    .iter()
+                    .map(|syllable| syllable_ids[syllable.as_str()]),
+            );
+            key_syllable_ids.extend_from_slice(&ids_buf);
+            spelling_builder.insert(&ids_buf, key_id, key_max_weight)?;
         }
+        key_syllable_offsets.push(u32::try_from(key_syllable_ids.len()).map_err(|_| corrupt())?);
 
         let code_end = code_pool
             .len()
@@ -80,13 +79,6 @@ pub(crate) fn compile_image(
         key_row_offsets.push(u32::try_from(row_count).map_err(|_| corrupt())?);
     }
 
-    codes_with_ids.sort_by(|(left_code, left_id), (right_code, right_id)| {
-        left_code
-            .cmp(right_code)
-            .then_with(|| left_id.cmp(right_id))
-    });
-    let key_ids_by_code: Vec<u32> = codes_with_ids.into_iter().map(|(_, id)| id).collect();
-
     let mut syllable_offsets = vec![0u32];
     let mut syllable_pool = Vec::new();
     for syllable in &syllables {
@@ -99,43 +91,73 @@ pub(crate) fn compile_image(
     }
 
     let spelling_trie = spelling_builder.finish()?;
-    let sections: [Vec<u8>; SECTION_COUNT] = [
-        le_section(&key_row_offsets, u32::to_le_bytes),
-        le_section(&key_syllable_offsets, u32::to_le_bytes),
-        le_section(&key_syllable_ids, u16::to_le_bytes),
-        le_section(&syllable_offsets, u32::to_le_bytes),
-        syllable_pool,
-        le_section(&key_code_offsets, u32::to_le_bytes),
-        code_pool,
-        le_section(&key_ids_by_code, u32::to_le_bytes),
-        le_section(&row_text_offsets, u32::to_le_bytes),
-        text_pool,
-        le_section(&row_weights, i32::to_le_bytes),
-        node_section(&spelling_trie.nodes),
-        le_section(&spelling_trie.labels, u16::to_le_bytes),
-        u24_section(&spelling_trie.logical_ids)?,
-    ];
+
     let mut output = vec![0u8; DATA_START];
     output[..HEADER_SIZE].copy_from_slice(MAGIC);
-    for (index, data) in sections.iter().enumerate() {
-        pad_to_eight(&mut output);
-        let end = output.len().checked_add(data.len()).ok_or_else(corrupt)?;
-        if end > u32::MAX as usize {
-            return Err(corrupt());
+
+    write_le_section(
+        &mut output,
+        section::KEY_ROW_OFFSETS,
+        &key_row_offsets,
+        u32::to_le_bytes,
+    )?;
+    write_le_section(
+        &mut output,
+        section::KEY_SYLLABLE_OFFSETS,
+        &key_syllable_offsets,
+        u32::to_le_bytes,
+    )?;
+    write_le_section(
+        &mut output,
+        section::KEY_SYLLABLE_IDS,
+        &key_syllable_ids,
+        u16::to_le_bytes,
+    )?;
+    write_le_section(
+        &mut output,
+        section::SYLLABLE_OFFSETS,
+        &syllable_offsets,
+        u32::to_le_bytes,
+    )?;
+    write_section_bytes(&mut output, section::SYLLABLE_POOL, &syllable_pool)?;
+    write_le_section(
+        &mut output,
+        section::KEY_CODE_OFFSETS,
+        &key_code_offsets,
+        u32::to_le_bytes,
+    )?;
+    write_section_bytes(&mut output, section::CODE_POOL, &code_pool)?;
+    write_le_section(
+        &mut output,
+        section::ROW_TEXT_OFFSETS,
+        &row_text_offsets,
+        u32::to_le_bytes,
+    )?;
+    write_section_bytes(&mut output, section::TEXT_POOL, &text_pool)?;
+    write_le_section(
+        &mut output,
+        section::ROW_WEIGHTS,
+        &row_weights,
+        i32::to_le_bytes,
+    )?;
+    write_section(&mut output, section::SPELLING_NODES, |buf| {
+        for node in &spelling_trie.nodes {
+            buf.extend_from_slice(node);
         }
-        output.extend_from_slice(data);
-        write_u32(
-            &mut output,
-            HEADER_SIZE + index * SECTION_ENTRY_SIZE,
-            u32::try_from(data.len()).map_err(|_| corrupt())?,
-        );
-    }
+    })?;
+    write_le_section(
+        &mut output,
+        section::SPELLING_LABELS,
+        &spelling_trie.labels,
+        u16::to_le_bytes,
+    )?;
+
     Ok(output)
 }
 
 fn canonicalize(
     entries: impl IntoIterator<Item = DictionaryEntry>,
-) -> Result<(Vec<CompiledKey>, Vec<CompiledKey>), YivacyError> {
+) -> Result<Vec<CompiledKey>, YivacyError> {
     let mut readings = BTreeMap::<Vec<String>, BTreeMap<String, i32>>::new();
     let mut literals = BTreeMap::<String, BTreeMap<String, i32>>::new();
     for mut entry in entries {
@@ -153,11 +175,10 @@ fn canonicalize(
                 .map(|syllable| flatten_code(syllable))
                 .collect();
             if entry.syllables.is_empty()
-                || entry.syllables.iter().any(String::is_empty)
                 || entry
                     .syllables
                     .iter()
-                    .any(|syllable| !is_pinyin_syllable(syllable))
+                    .any(|syllable| syllable.is_empty() || !is_pinyin_syllable(syllable))
             {
                 continue;
             }
@@ -179,39 +200,28 @@ fn canonicalize(
         }
     }
 
-    let mut reading_keys: Vec<_> = readings
-        .into_iter()
-        .map(|(syllables, rows)| {
-            let code = syllables.concat();
-            let mut rows: Vec<_> = rows.into_iter().collect();
-            sort_rows(&mut rows);
-            CompiledKey {
-                syllables,
-                code,
-                rows,
-            }
-        })
-        .collect();
-    reading_keys.sort_by(|left, right| {
+    let mut keys = Vec::with_capacity(readings.len() + literals.len());
+    for (syllables, rows) in readings {
+        let code = syllables.concat();
+        keys.push(CompiledKey {
+            syllables,
+            code,
+            rows: sorted_rows(rows),
+        });
+    }
+    for (code, rows) in literals {
+        keys.push(CompiledKey {
+            syllables: Vec::new(),
+            code,
+            rows: sorted_rows(rows),
+        });
+    }
+    keys.sort_by(|left, right| {
         left.code
             .cmp(&right.code)
             .then_with(|| left.syllables.cmp(&right.syllables))
     });
-
-    let mut literal_keys: Vec<_> = literals
-        .into_iter()
-        .map(|(code, rows)| {
-            let mut rows: Vec<_> = rows.into_iter().collect();
-            sort_rows(&mut rows);
-            CompiledKey {
-                syllables: Vec::new(),
-                code,
-                rows,
-            }
-        })
-        .collect();
-    literal_keys.sort_by(|left, right| left.code.cmp(&right.code));
-    Ok((reading_keys, literal_keys))
+    Ok(keys)
 }
 
 fn record_row_max(rows: &mut BTreeMap<String, i32>, text: String, weight: i32) {
@@ -220,13 +230,15 @@ fn record_row_max(rows: &mut BTreeMap<String, i32>, text: String, weight: i32) {
         .or_insert(weight);
 }
 
-fn sort_rows(rows: &mut [(String, i32)]) {
+fn sorted_rows(rows: BTreeMap<String, i32>) -> Vec<(String, i32)> {
+    let mut rows: Vec<_> = rows.into_iter().collect();
     rows.sort_by(|(left_text, left_weight), (right_text, right_weight)| {
         row_order(
             (*left_weight, left_text.as_bytes()),
             (*right_weight, right_text.as_bytes()),
         )
     });
+    rows
 }
 
 struct CompiledKey {
@@ -241,15 +253,9 @@ struct RawNode {
     max_weight: i32,
 }
 
-struct RawTrie {
-    nodes: Vec<RawNode>,
-    parent_symbols: Vec<(u32, u16)>,
-}
-
 struct BuiltTrie {
     nodes: Vec<[u8; NODE_SIZE]>,
     labels: Vec<u16>,
-    logical_ids: Vec<u32>,
 }
 
 struct SyllableTrieBuilder {
@@ -309,18 +315,18 @@ impl SyllableTrieBuilder {
     }
 
     fn finish(self) -> Result<BuiltTrie, YivacyError> {
-        compress_trie(RawTrie {
-            nodes: self.nodes,
-            parent_symbols: self.parent_symbols,
-        })
+        compress_trie(&self.nodes, &self.parent_symbols)
     }
 }
 
-fn compress_trie(raw: RawTrie) -> Result<BuiltTrie, YivacyError> {
-    let raw_count = raw.nodes.len();
+fn compress_trie(
+    raw_nodes: &[RawNode],
+    parent_symbols: &[(u32, u16)],
+) -> Result<BuiltTrie, YivacyError> {
+    let raw_count = raw_nodes.len();
     let mut child_offsets = Vec::with_capacity(raw_count + 1);
     child_offsets.push(0usize);
-    for node in &raw.nodes {
+    for node in raw_nodes {
         let next = child_offsets
             .last()
             .copied()
@@ -334,7 +340,7 @@ fn compress_trie(raw: RawTrie) -> Result<BuiltTrie, YivacyError> {
     }
     let mut child_cursors = child_offsets[..raw_count].to_vec();
     let mut children = vec![(0u16, 0u32); raw_count.saturating_sub(1)];
-    for (index, &(parent, symbol)) in raw.parent_symbols.iter().enumerate() {
+    for (index, &(parent, symbol)) in parent_symbols.iter().enumerate() {
         let slot = child_cursors[parent as usize];
         children[slot] = (symbol, u32::try_from(index + 1).map_err(|_| corrupt())?);
         child_cursors[parent as usize] += 1;
@@ -345,152 +351,114 @@ fn compress_trie(raw: RawTrie) -> Result<BuiltTrie, YivacyError> {
         children[start..end].sort_unstable_by_key(|(symbol, _)| *symbol);
     }
 
-    let mut raw_to_compact = vec![u32::MAX; raw_count];
-    raw_to_compact[0] = 0;
     let mut queue = vec![0usize];
-    let mut node_labels = vec![Vec::<u16>::new()];
-    let mut logical_ids = vec![0u32];
+    let mut labels = Vec::new();
     let mut compact_nodes = vec![[0u8; NODE_SIZE]];
+    write_u24(&mut compact_nodes[0], NODE_TERMINAL_OFFSET, EMPTY_ID);
+    let mut direct = Vec::new();
     let mut parent_cursor = 0usize;
     while parent_cursor < queue.len() {
         let raw_parent = queue[parent_cursor];
-        let compact_parent = raw_to_compact[raw_parent] as usize;
         let children_start = queue.len();
-        let mut direct = Vec::new();
+        direct.clear();
         for slot in child_offsets[raw_parent]..child_offsets[raw_parent + 1] {
-            let first_child = children[slot].1 as usize;
-            let mut run = vec![first_child];
-            let mut endpoint = first_child;
-            while run.len() < u8::MAX as usize
-                && raw.nodes[endpoint].terminal_id.is_none()
-                && raw.nodes[endpoint].child_count == 1
+            let (first_symbol, first_child) = children[slot];
+            let mut endpoint = first_child as usize;
+            let mut label = vec![first_symbol];
+            while label.len() < u8::MAX as usize
+                && raw_nodes[endpoint].terminal_id.is_none()
+                && raw_nodes[endpoint].child_count == 1
             {
-                let next_slot = child_offsets[endpoint];
-                endpoint = children[next_slot].1 as usize;
-                run.push(endpoint);
+                let (next_symbol, next_child) = children[child_offsets[endpoint]];
+                label.push(next_symbol);
+                endpoint = next_child as usize;
             }
-            direct.push((endpoint, run));
+            direct.push((endpoint, label));
         }
-        for (endpoint, run) in direct {
-            let compact_child = u32::try_from(queue.len()).map_err(|_| corrupt())?;
-            raw_to_compact[endpoint] = compact_child;
+
+        let parent_node = &mut compact_nodes[parent_cursor];
+        let children_count = direct.len();
+        if children_start > U24_MAX || children_count > u16::MAX as usize {
+            return Err(corrupt());
+        }
+        write_u24(parent_node, NODE_CHILD_START_OFFSET, children_start as u32);
+        parent_node[NODE_CHILD_COUNT_OFFSET..NODE_LABEL_OFFSET]
+            .copy_from_slice(&(children_count as u16).to_le_bytes());
+
+        for (endpoint, label) in direct.drain(..) {
             queue.push(endpoint);
-            let mut label = Vec::with_capacity(run.len());
-            for raw_node in &run {
-                let symbol = if *raw_node == run[0] {
-                    children[child_offsets[raw_parent]..child_offsets[raw_parent + 1]]
-                        .iter()
-                        .find_map(|&(symbol, child)| {
-                            (child as usize == *raw_node).then_some(symbol)
-                        })
-                        .expect("raw child edge exists")
-                } else {
-                    let previous = run[label.len() - 1];
-                    children[child_offsets[previous]].0
-                };
-                label.push(symbol);
+            let label_start = labels.len();
+            let label_len = label.len();
+            labels.extend(label);
+            if label_start > U24_MAX || label_len > u8::MAX as usize {
+                return Err(corrupt());
             }
-            node_labels.push(label);
-            logical_ids.push(u32::try_from(endpoint).map_err(|_| corrupt())?);
-            compact_nodes.push([0u8; NODE_SIZE]);
+            let raw_node = &raw_nodes[endpoint];
+            let terminal = raw_node.terminal_id.unwrap_or(EMPTY_ID);
+            if terminal != EMPTY_ID && terminal as usize > U24_MAX {
+                return Err(corrupt());
+            }
+            let mut node = [0u8; NODE_SIZE];
+            write_u24(&mut node, NODE_LABEL_OFFSET, label_start as u32);
+            node[NODE_LABEL_LENGTH_OFFSET] = label_len as u8;
+            write_u24(&mut node, NODE_TERMINAL_OFFSET, terminal);
+            node[NODE_MAX_WEIGHT_OFFSET..NODE_SIZE]
+                .copy_from_slice(&raw_node.max_weight.to_le_bytes());
+            compact_nodes.push(node);
         }
-        let children_count = queue.len() - children_start;
-        encode_child_range(
-            &mut compact_nodes[compact_parent],
-            children_start,
-            children_count,
-        )?;
         parent_cursor += 1;
     }
-    let mut labels = Vec::new();
-    for (index, label) in node_labels.into_iter().enumerate() {
-        let label_start = labels.len();
-        let label_len = label.len();
-        labels.extend(label);
-        set_node_label(&mut compact_nodes[index], label_start, label_len)?;
-        let terminal = raw.nodes[queue[index]].terminal_id.unwrap_or(EMPTY_ID);
-        set_node_terminal(&mut compact_nodes[index], terminal)?;
-        set_node_weight(
-            &mut compact_nodes[index],
-            raw.nodes[queue[index]].max_weight,
-        );
-    }
+    compact_nodes[0][NODE_MAX_WEIGHT_OFFSET..NODE_SIZE]
+        .copy_from_slice(&raw_nodes[0].max_weight.to_le_bytes());
+
     Ok(BuiltTrie {
         nodes: compact_nodes,
         labels,
-        logical_ids,
     })
 }
 
-fn encode_child_range(
-    node: &mut [u8; NODE_SIZE],
-    start: usize,
-    count: usize,
-) -> Result<(), YivacyError> {
-    if start > U24_MAX || count > u16::MAX as usize {
-        return Err(corrupt());
-    }
-    write_u24(node, NODE_CHILD_START_OFFSET, start as u32);
-    node[NODE_CHILD_COUNT_OFFSET..NODE_LABEL_OFFSET].copy_from_slice(&(count as u16).to_le_bytes());
-    Ok(())
-}
-
-fn set_node_label(
-    node: &mut [u8; NODE_SIZE],
-    start: usize,
-    length: usize,
-) -> Result<(), YivacyError> {
-    if start > U24_MAX || length > u8::MAX as usize {
-        return Err(corrupt());
-    }
-    write_u24(node, NODE_LABEL_OFFSET, start as u32);
-    node[NODE_LABEL_LENGTH_OFFSET] = length as u8;
-    Ok(())
-}
-
-fn set_node_terminal(node: &mut [u8; NODE_SIZE], terminal: u32) -> Result<(), YivacyError> {
-    if terminal != EMPTY_ID && terminal as usize > U24_MAX {
-        return Err(corrupt());
-    }
-    write_u24(node, NODE_TERMINAL_OFFSET, terminal);
-    Ok(())
-}
-
-fn set_node_weight(node: &mut [u8; NODE_SIZE], weight: i32) {
-    node[NODE_MAX_WEIGHT_OFFSET..NODE_SIZE].copy_from_slice(&weight.to_le_bytes());
-}
-
-pub(crate) fn write_u24(output: &mut [u8], offset: usize, value: u32) {
+fn write_u24(output: &mut [u8], offset: usize, value: u32) {
     output[offset] = value as u8;
     output[offset + 1] = (value >> 8) as u8;
     output[offset + 2] = (value >> 16) as u8;
 }
 
-pub(crate) fn write_u32(output: &mut [u8], offset: usize, value: u32) {
+fn write_u32(output: &mut [u8], offset: usize, value: u32) {
     output[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
 }
 
-fn le_section<T: Copy, const N: usize>(values: &[T], encode: impl Fn(T) -> [u8; N]) -> Vec<u8> {
-    let mut output = Vec::with_capacity(values.len() * N);
-    for &value in values {
-        output.extend_from_slice(&encode(value));
+fn write_section(
+    output: &mut Vec<u8>,
+    index: usize,
+    fill: impl FnOnce(&mut Vec<u8>),
+) -> Result<(), YivacyError> {
+    output.resize(align_to_eight(output.len()), 0);
+    let start = output.len();
+    fill(output);
+    if output.len() > u32::MAX as usize {
+        return Err(corrupt());
     }
-    output
+    let length = u32::try_from(output.len() - start).map_err(|_| corrupt())?;
+    write_u32(output, HEADER_SIZE + index * SECTION_ENTRY_SIZE, length);
+    Ok(())
 }
 
-fn u24_section(values: &[u32]) -> Result<Vec<u8>, YivacyError> {
-    let mut output = Vec::with_capacity(values.len() * 3);
-    for &value in values {
-        if value as usize > U24_MAX {
-            return Err(corrupt());
+fn write_section_bytes(output: &mut Vec<u8>, index: usize, data: &[u8]) -> Result<(), YivacyError> {
+    write_section(output, index, |buf| buf.extend_from_slice(data))
+}
+
+fn write_le_section<T: Copy, const N: usize>(
+    output: &mut Vec<u8>,
+    index: usize,
+    values: &[T],
+    encode: impl Fn(T) -> [u8; N],
+) -> Result<(), YivacyError> {
+    write_section(output, index, |buf| {
+        buf.reserve(values.len() * N);
+        for &value in values {
+            buf.extend_from_slice(&encode(value));
         }
-        output.extend_from_slice(&value.to_le_bytes()[..3]);
-    }
-    Ok(output)
-}
-
-fn node_section(values: &[[u8; NODE_SIZE]]) -> Vec<u8> {
-    values.concat()
+    })
 }
 
 fn checked_u24(value: usize) -> Result<u32, YivacyError> {
@@ -498,8 +466,4 @@ fn checked_u24(value: usize) -> Result<u32, YivacyError> {
         return Err(corrupt());
     }
     Ok(value as u32)
-}
-
-fn pad_to_eight(output: &mut Vec<u8>) {
-    output.resize(align_to_eight(output.len()), 0);
 }

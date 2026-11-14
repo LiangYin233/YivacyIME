@@ -18,10 +18,10 @@ from typing import Any
 
 SEED = "yivacy-decoder-1000-v1"
 FRAME_SIZE_PER_LENGTH = 5000
-IMAGE_HEADER_SIZE = 40
-IMAGE_SECTION_ENTRY_SIZE = 12
-IMAGE_SECTION_COUNT = 14
-IMAGE_DATA_START = IMAGE_HEADER_SIZE + IMAGE_SECTION_ENTRY_SIZE * IMAGE_SECTION_COUNT
+IMAGE_HEADER_SIZE = 4
+IMAGE_SECTION_ENTRY_SIZE = 4
+IMAGE_SECTION_COUNT = 12
+IMAGE_DATA_START = (IMAGE_HEADER_SIZE + IMAGE_SECTION_ENTRY_SIZE * IMAGE_SECTION_COUNT + 7) & ~7
 USER_CASES = [
     {"id": "user-kanyou", "tag": "user-example", "code": "kanyou", "expected": "堪忧"},
     {"id": "user-jianpin", "tag": "user-example", "code": "jianpin", "expected": "简拼"},
@@ -32,58 +32,49 @@ USER_CASES = [
 
 
 def read_image(image_path: Path) -> tuple[list[dict[str, Any]], int]:
-    """Reads the YVDI image: fixed header, 14 fixed-order sections, payloads."""
+    """Reads the YVDI image: 4-byte magic, 12 u32 section lengths, aligned payloads."""
     data = image_path.read_bytes()
     if len(data) < IMAGE_DATA_START or data[:4] != b"YVDI":
         raise ValueError(f"not a supported dictionary image: {image_path}")
+    lengths = struct.unpack_from(f"<{IMAGE_SECTION_COUNT}I", data, IMAGE_HEADER_SIZE)
     sections = []
-    for index in range(IMAGE_SECTION_COUNT):
-        offset, length, count = struct.unpack_from(
-            "<III", data, IMAGE_HEADER_SIZE + index * IMAGE_SECTION_ENTRY_SIZE
-        )
-        if offset < IMAGE_DATA_START or offset + length > len(data):
+    offset = IMAGE_DATA_START
+    for index, length in enumerate(lengths):
+        end = offset + length
+        if end > len(data):
             raise ValueError("invalid dictionary image section")
-        sections.append((data[offset:offset + length], count))
-    if (
-        struct.unpack_from(
-            "<III",
-            data,
-            IMAGE_HEADER_SIZE + (IMAGE_SECTION_COUNT - 1) * IMAGE_SECTION_ENTRY_SIZE,
-        )[0]
-        + len(sections[-1][0])
-        != len(data)
-    ):
+        sections.append(data[offset:end])
+        offset = end if index + 1 == IMAGE_SECTION_COUNT else ((end + 7) & ~7)
+    if offset != len(data):
         raise ValueError("dictionary image length does not match its sections")
 
     def values(index: int, kind: str) -> tuple[int, ...]:
-        payload, count = sections[index]
-        return struct.unpack(f"<{count}{kind}", payload)
+        payload = sections[index]
+        stride = struct.calcsize(f"<{kind}")
+        return struct.unpack(f"<{len(payload) // stride}{kind}", payload)
 
     row_offsets = values(0, "I")
     reading_offsets = values(1, "I")
     reading_ids = values(2, "H")
     syllable_offsets = values(3, "I")
-    syllable_pool = bytes(sections[4][0])
-    text_offsets = values(8, "I")
-    text_pool = bytes(sections[9][0])
-    weights = values(10, "i")
+    syllable_pool = sections[4]
+    text_offsets = values(7, "I")
+    text_pool = sections[8]
+    weights = values(9, "i")
     syllables = [
         syllable_pool[start:end].decode("ascii")
         for start, end in zip(syllable_offsets, syllable_offsets[1:])
     ]
     entries = []
-    reading_count = struct.unpack_from("<I", data, 12)[0]
     for key, (start, end) in enumerate(zip(row_offsets, row_offsets[1:])):
         reading = [syllables[reading_ids[index]] for index in range(
             reading_offsets[key], reading_offsets[key + 1]
-        )] if key < reading_count else []
+        )]
         for row in range(start, end):
             entries.append({
                 "text": text_pool[text_offsets[row]:text_offsets[row + 1]].decode("utf-8"),
                 "syllables": reading, "weight": weights[row],
             })
-    if len(entries) != struct.unpack_from("<I", data, 4)[0]:
-        raise ValueError("dictionary image row count does not match its header")
     return entries, len(entries)
 
 

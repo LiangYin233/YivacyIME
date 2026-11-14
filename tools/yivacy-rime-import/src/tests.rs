@@ -410,7 +410,16 @@ fn literal_code_kind_keeps_syllable_looking_codes_out_of_pinyin_lookup() {
     assert!(!entry.reading_is_authoritative());
     assert!(report
         .dictionary
-        .codes_matching_pinyin_graph(&yivacy_pinyin::PinyinGraph::new("wa", 0), 0, 64, 16)
+        .codes_matching_pinyin_graph(
+            &yivacy_pinyin::PinyinGraph::new("wa", 0),
+            0,
+            64,
+            16,
+            None,
+            None
+        )
+        .expect("un-cancelled graph query succeeds")
+        .0
         .is_empty());
     let _ = std::fs::remove_dir_all(root);
 }

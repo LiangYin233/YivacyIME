@@ -134,13 +134,13 @@ test('user dictionary actions refresh counts and pages without loading resource 
     ]);
     assert.equal(current().settings.dictionaries, dictionaries);
     assert.equal(current().settings.octagram_models, models);
-    const permanentTable = () => document.querySelector('table[aria-label="永久层词条"]');
-    await act(async () => document.querySelector('[aria-label="下一页：永久层"]').click());
+    const permanentTable = () => document.querySelector('table[aria-label="用户词典记忆词条"]');
+    await act(async () => document.querySelector('[aria-label="下一页：用户词典记忆"]').click());
     assert.match(permanentTable().textContent, /词条8/);
 
     mutationSucceeds = false;
     commands.length = 0;
-    await act(async () => document.querySelector('[aria-label="删除永久层词条 词条8"]').click());
+    await act(async () => document.querySelector('[aria-label="删除用户词典记忆词条 词条8"]').click());
     assert.deepEqual(commands.map(([command]) => command), ['settings_delete_user_entry']);
     assert.match(permanentTable().textContent, /词条8/);
     await act(async () => current().clearUserDictionary());
@@ -148,7 +148,7 @@ test('user dictionary actions refresh counts and pages without loading resource 
 
     mutationSucceeds = true;
     commands.length = 0;
-    await act(async () => document.querySelector('[aria-label="删除永久层词条 词条8"]').click());
+    await act(async () => document.querySelector('[aria-label="删除用户词典记忆词条 词条8"]').click());
     assert.equal(current().settings.user_dictionary_counts.permanent_count, 8);
     assert.match(permanentTable().textContent, /词条0/);
     assert.doesNotMatch(permanentTable().textContent, /词条8/);

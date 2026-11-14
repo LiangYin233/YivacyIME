@@ -1,31 +1,315 @@
 //! Spelling and pinyin-graph searches over the compiled indexes.
 
-use super::*;
+use crate::dictionary::{MemoryDictionary, TrieCursor};
+use std::collections::{BinaryHeap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use yivacy_pinyin::PinyinGraph;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SpellingCodeMatch {
+    pub key_id: u32,
+    pub omitted_letters: usize,
+    pub match_penalty: i32,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PinyinCodeMatch {
+    pub start: usize,
+    pub end: usize,
+    pub key_id: u32,
+    pub code: String,
+    pub syllables: Vec<String>,
+    pub correction_edits: u8,
+    pub correction_syllables: u8,
+    pub match_penalty: i32,
+    pub is_partial: bool,
+}
+
+#[doc(hidden)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PinyinGraphMatchCache {
+    input: String,
+    dictionary_identity: u64,
+    spelling_rules: Option<Arc<yivacy_pinyin::SpellingRules>>,
+    graph_correction_edits: u8,
+    max_edits: u8,
+    max_states_per_start: usize,
+    result_limit: usize,
+    starts: Vec<CachedPinyinStartMatches>,
+}
+
+impl PinyinGraphMatchCache {
+    #[cfg(test)]
+    pub(crate) fn shares_start_with(&self, other: &Self, start: usize) -> bool {
+        self.starts
+            .get(start)
+            .zip(other.starts.get(start))
+            .is_some_and(|(left, right)| Arc::ptr_eq(&left.matches, &right.matches))
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct CachedPinyinStartMatches {
+    matches: Arc<[CompactPinyinMatch]>,
+    max_dependency_position: usize,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CompactPinyinMatch {
+    end: usize,
+    key_id: usize,
+    correction_edits: u8,
+    correction_syllables: u8,
+    match_penalty: i32,
+    is_partial: bool,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct SpellingQueueEntry {
+    max_weight: i32,
+    match_penalty: i32,
+    omitted_letters: usize,
+    input_offset: usize,
+    cursor: TrieCursor,
+}
+
+impl PartialOrd for SpellingQueueEntry {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for SpellingQueueEntry {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.max_weight
+            .cmp(&other.max_weight)
+            .then_with(|| other.match_penalty.cmp(&self.match_penalty))
+            .then_with(|| other.omitted_letters.cmp(&self.omitted_letters))
+            .then_with(|| other.input_offset.cmp(&self.input_offset))
+            .then_with(|| other.cursor.cmp(&self.cursor))
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct GraphQueueEntry {
+    max_weight: i32,
+    penalty: i32,
+    edits: u8,
+    corrected_syllables: u8,
+    position: usize,
+    cursor: TrieCursor,
+}
+
+impl PartialOrd for GraphQueueEntry {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for GraphQueueEntry {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.max_weight
+            .cmp(&other.max_weight)
+            .then_with(|| other.penalty.cmp(&self.penalty))
+            .then_with(|| other.edits.cmp(&self.edits))
+            .then_with(|| other.corrected_syllables.cmp(&self.corrected_syllables))
+            .then_with(|| other.position.cmp(&self.position))
+            .then_with(|| other.cursor.cmp(&self.cursor))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum IndexedGraphSyllable {
+    Boundary,
+    Unknown,
+    Id(u16),
+}
+
+#[derive(Clone, Copy)]
+struct IndexedGraphEdge {
+    end: usize,
+    correction_edits: u8,
+    correction_syllables: u8,
+    match_penalty: i32,
+    is_partial: bool,
+    syllable: IndexedGraphSyllable,
+}
+
+type GraphSearchState = (usize, TrieCursor, u8);
+
+#[derive(Default)]
+struct PinyinGraphSearchScratch {
+    pending: BinaryHeap<GraphQueueEntry>,
+    best_seen: HashMap<GraphSearchState, (i32, u8)>,
+    scheduled: usize,
+    matches: HashMap<(usize, usize, bool), (i32, u8, u8)>,
+    graph_edge_offsets: Vec<usize>,
+    graph_edges: Vec<IndexedGraphEdge>,
+}
+
+impl PinyinGraphSearchScratch {
+    fn reset_queue(&mut self, start: usize, root: TrieCursor, max_weight: i32) {
+        self.pending.clear();
+        self.pending.push(GraphQueueEntry {
+            max_weight,
+            penalty: 0,
+            edits: 0,
+            corrected_syllables: 0,
+            position: start,
+            cursor: root,
+        });
+        self.best_seen.clear();
+        self.best_seen.insert((start, root, 0), (0, 0));
+        self.scheduled = 1;
+    }
+
+    fn schedule(
+        &mut self,
+        state: GraphSearchState,
+        score: (i32, u8),
+        max_weight: i32,
+        max_states: usize,
+    ) {
+        if let Some(best) = self.best_seen.get_mut(&state) {
+            if *best <= score {
+                return;
+            }
+            *best = score;
+        } else {
+            if self.scheduled >= max_states {
+                return;
+            }
+            self.best_seen.insert(state, score);
+            self.scheduled += 1;
+        }
+        self.pending.push(GraphQueueEntry {
+            max_weight,
+            penalty: score.0,
+            edits: score.1,
+            corrected_syllables: state.2,
+            position: state.0,
+            cursor: state.1,
+        });
+    }
+
+    fn decode_graph_edges(
+        &mut self,
+        graph: &PinyinGraph,
+        dictionary: &MemoryDictionary,
+        cancellation: Option<&AtomicBool>,
+    ) -> Option<()> {
+        self.graph_edge_offsets.clear();
+        self.graph_edges.clear();
+        for position in 0..=graph.input_len() {
+            if is_cancelled(cancellation) {
+                return None;
+            }
+            self.graph_edge_offsets.push(self.graph_edges.len());
+            if position == graph.input_len() {
+                break;
+            }
+            for edge in graph.matching_edges_from(position) {
+                if is_cancelled(cancellation) {
+                    return None;
+                }
+                let syllable = match edge.syllable.as_deref() {
+                    None => IndexedGraphSyllable::Boundary,
+                    Some(syllable) => dictionary
+                        .syllable_id(syllable)
+                        .map_or(IndexedGraphSyllable::Unknown, IndexedGraphSyllable::Id),
+                };
+                self.graph_edges.push(IndexedGraphEdge {
+                    end: edge.end,
+                    correction_edits: edge.correction_edits,
+                    correction_syllables: edge.correction_syllables,
+                    match_penalty: edge.match_penalty,
+                    is_partial: edge.is_partial,
+                    syllable,
+                });
+            }
+        }
+        self.graph_edge_offsets.push(self.graph_edges.len());
+        Some(())
+    }
+}
+
+struct RankedMatchHead<'a> {
+    dictionary: &'a MemoryDictionary,
+    item: &'a CompactPinyinMatch,
+    start_index: usize,
+    match_index: usize,
+}
+
+impl PartialEq for RankedMatchHead<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == std::cmp::Ordering::Equal
+    }
+}
+
+impl Eq for RankedMatchHead<'_> {}
+
+impl PartialOrd for RankedMatchHead<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for RankedMatchHead<'_> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        compact_pinyin_match_order(
+            self.dictionary,
+            other.item,
+            other.start_index,
+            self.item,
+            self.start_index,
+        )
+        .then_with(|| other.start_index.cmp(&self.start_index))
+        .then_with(|| other.match_index.cmp(&self.match_index))
+    }
+}
+
+fn retain_graph_match(
+    matches: &mut HashMap<(usize, usize, bool), (i32, u8, u8)>,
+    end: usize,
+    key_id: usize,
+    is_partial: bool,
+    match_penalty: i32,
+    correction_edits: u8,
+    correction_syllables: u8,
+) {
+    matches
+        .entry((end, key_id, is_partial))
+        .and_modify(|best| {
+            *best = (*best).min((match_penalty, correction_edits, correction_syllables))
+        })
+        .or_insert((match_penalty, correction_edits, correction_syllables));
+}
+
+fn compact_pinyin_match_order(
+    dictionary: &MemoryDictionary,
+    left: &CompactPinyinMatch,
+    left_start: usize,
+    right: &CompactPinyinMatch,
+    right_start: usize,
+) -> std::cmp::Ordering {
+    dictionary
+        .key_max_weight(right.key_id as u32)
+        .cmp(&dictionary.key_max_weight(left.key_id as u32))
+        .then_with(|| left.match_penalty.cmp(&right.match_penalty))
+        .then_with(|| left.correction_edits.cmp(&right.correction_edits))
+        .then_with(|| right.end.cmp(&left.end))
+        .then_with(|| left_start.cmp(&right_start))
+        .then_with(|| left.key_id.cmp(&right.key_id))
+        .then_with(|| left.is_partial.cmp(&right.is_partial))
+}
+
+fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
+    cancellation.is_some_and(|token| token.load(Ordering::Acquire))
+}
 
 impl MemoryDictionary {
     pub fn codes_matching_spelling(
-        &self,
-        spelling: &str,
-        rules: &yivacy_pinyin::SpellingRules,
-        max_states: usize,
-        limit: usize,
-    ) -> Vec<SpellingCodeMatch> {
-        self.codes_matching_spelling_inner(spelling, rules, max_states, limit, None)
-            .unwrap_or_default()
-    }
-
-    pub fn codes_matching_spelling_cancellable(
-        &self,
-        spelling: &str,
-        rules: &yivacy_pinyin::SpellingRules,
-        max_states: usize,
-        limit: usize,
-        cancellation: &AtomicBool,
-    ) -> Option<Vec<SpellingCodeMatch>> {
-        self.codes_matching_spelling_inner(spelling, rules, max_states, limit, Some(cancellation))
-    }
-
-    fn codes_matching_spelling_inner(
         &self,
         spelling: &str,
         rules: &yivacy_pinyin::SpellingRules,
@@ -36,7 +320,7 @@ impl MemoryDictionary {
         if spelling.is_empty()
             || max_states == 0
             || limit == 0
-            || self.layout.reading_count == 0
+            || !self.layout.has_readings()
             || !spelling
                 .bytes()
                 .all(|byte| byte.is_ascii_lowercase() || byte == b'\'')
@@ -51,23 +335,27 @@ impl MemoryDictionary {
             node_index: 0,
             step: 0,
         };
-        let mut pending = SpellingPending::new();
-        pending.push(Reverse((
-            Reverse(self.trie_max_weight(root)),
-            0,
-            0,
-            self.trie_logical_id(root),
-            0,
-            root,
-        )));
+        let mut pending = BinaryHeap::new();
+        pending.push(SpellingQueueEntry {
+            max_weight: self.trie_max_weight(root),
+            match_penalty: 0,
+            omitted_letters: 0,
+            input_offset: 0,
+            cursor: root,
+        });
         let mut best_seen = HashMap::from([((root, 0usize), (0i32, 0usize))]);
         let mut matches = HashMap::<usize, (i32, usize)>::new();
         let mut visited_states = 0usize;
         let mut scheduled_states = 1usize;
         let bytes = spelling.as_bytes();
 
-        while let Some(Reverse((_, match_penalty, omitted_letters, _, input_offset, cursor))) =
-            pending.pop()
+        while let Some(SpellingQueueEntry {
+            match_penalty,
+            omitted_letters,
+            input_offset,
+            cursor,
+            ..
+        }) = pending.pop()
         {
             if is_cancelled(cancellation) {
                 return None;
@@ -101,7 +389,8 @@ impl MemoryDictionary {
                 continue;
             }
 
-            for (syllable_id, next_cursor) in self.trie_children(cursor) {
+            let mut children = self.trie_children(cursor);
+            while let Some((syllable_id, next_cursor)) = children.next_with(self) {
                 if is_cancelled(cancellation) {
                     return None;
                 }
@@ -128,14 +417,13 @@ impl MemoryDictionary {
                         return;
                     }
                     best_seen.insert(state_key, next_score);
-                    pending.push(Reverse((
-                        Reverse(self.trie_max_weight(next_cursor)),
-                        next_penalty,
-                        next_omitted,
-                        self.trie_logical_id(next_cursor),
-                        next_offset,
-                        next_cursor,
-                    )));
+                    pending.push(SpellingQueueEntry {
+                        max_weight: self.trie_max_weight(next_cursor),
+                        match_penalty: next_penalty,
+                        omitted_letters: next_omitted,
+                        input_offset: next_offset,
+                        cursor: next_cursor,
+                    });
                     scheduled_states += 1;
                 };
 
@@ -156,11 +444,6 @@ impl MemoryDictionary {
                 (
                     SpellingCodeMatch {
                         key_id: key_id as u32,
-                        code: self.key_code(key_id as u32).to_owned(),
-                        syllables: self
-                            .key_syllables(key_id as u32)
-                            .map(str::to_owned)
-                            .collect(),
                         omitted_letters,
                         match_penalty,
                     },
@@ -174,8 +457,7 @@ impl MemoryDictionary {
                 .cmp(left_weight)
                 .then_with(|| left.match_penalty.cmp(&right.match_penalty))
                 .then_with(|| left.omitted_letters.cmp(&right.omitted_letters))
-                .then_with(|| left.code.cmp(&right.code))
-                .then_with(|| left.syllables.cmp(&right.syllables))
+                .then_with(|| left.key_id.cmp(&right.key_id))
         };
         if ranked.len() > limit {
             ranked.select_nth_unstable_by(limit, order);
@@ -191,49 +473,10 @@ impl MemoryDictionary {
         max_edits: u8,
         max_states_per_start: usize,
         limit: usize,
-    ) -> Vec<PinyinCodeMatch> {
-        self.codes_matching_pinyin_graph_incremental_inner(
-            graph,
-            max_edits,
-            max_states_per_start,
-            limit,
-            None,
-            None,
-        )
-        .map(|(matches, _)| matches)
-        .unwrap_or_default()
-    }
-
-    #[doc(hidden)]
-    pub fn codes_matching_pinyin_graph_incremental(
-        &self,
-        graph: &PinyinGraph,
-        max_edits: u8,
-        max_states_per_start: usize,
-        limit: usize,
         previous: Option<&PinyinGraphMatchCache>,
         cancellation: Option<&AtomicBool>,
     ) -> Option<(Vec<PinyinCodeMatch>, PinyinGraphMatchCache)> {
-        self.codes_matching_pinyin_graph_incremental_inner(
-            graph,
-            max_edits,
-            max_states_per_start,
-            limit,
-            cancellation,
-            previous,
-        )
-    }
-
-    fn codes_matching_pinyin_graph_incremental_inner(
-        &self,
-        graph: &PinyinGraph,
-        max_edits: u8,
-        max_states_per_start: usize,
-        limit: usize,
-        cancellation: Option<&AtomicBool>,
-        previous: Option<&PinyinGraphMatchCache>,
-    ) -> Option<(Vec<PinyinCodeMatch>, PinyinGraphMatchCache)> {
-        if self.layout.reading_count == 0
+        if !self.layout.has_readings()
             || graph.input_len() == 0
             || max_edits > graph.rules().correction_edit_limit()
             || max_states_per_start == 0
@@ -340,16 +583,13 @@ impl MemoryDictionary {
             let Some(head) = pending.pop() else {
                 break;
             };
-            let key_id = head.item.key_id;
+            let key_id = head.item.key_id as u32;
             result.push(PinyinCodeMatch {
                 start: head.start_index,
                 end: head.item.end,
-                key_id: key_id as u32,
-                code: self.key_code(key_id as u32).to_owned(),
-                syllables: self
-                    .key_syllables(key_id as u32)
-                    .map(str::to_owned)
-                    .collect(),
+                key_id,
+                code: self.key_code(key_id).to_owned(),
+                syllables: self.key_syllables(key_id).map(str::to_owned).collect(),
                 correction_edits: head.item.correction_edits,
                 correction_syllables: head.item.correction_syllables,
                 match_penalty: head.item.match_penalty,
@@ -393,24 +633,24 @@ impl MemoryDictionary {
             node_index: 0,
             step: 0,
         };
-        scratch.queue.reset(
-            start,
-            root,
-            self.trie_max_weight(root),
-            self.trie_logical_id(root),
-        );
+        scratch.reset_queue(start, root, self.trie_max_weight(root));
         let mut visited = 0usize;
         let mut max_dependency_position = start;
         scratch.matches.clear();
 
-        while let Some(Reverse((_, penalty, edits, corrected_syllables, position, _, cursor))) =
-            scratch.queue.pending.pop()
+        while let Some(GraphQueueEntry {
+            penalty,
+            edits,
+            corrected_syllables,
+            position,
+            cursor,
+            ..
+        }) = scratch.pending.pop()
         {
             if is_cancelled(cancellation) {
                 return None;
             }
             if scratch
-                .queue
                 .best_seen
                 .get(&(position, cursor, corrected_syllables))
                 .is_some_and(|best| *best < (penalty, edits))
@@ -436,10 +676,11 @@ impl MemoryDictionary {
             }
             let edge_start = scratch.graph_edge_offsets[position];
             let edge_end = scratch.graph_edge_offsets[position + 1];
-            for edge in &scratch.graph_edges[edge_start..edge_end] {
+            for index in edge_start..edge_end {
                 if is_cancelled(cancellation) {
                     return None;
                 }
+                let edge = scratch.graph_edges[index];
                 let next_edits = edits.saturating_add(edge.correction_edits);
                 let next_corrected_syllables =
                     corrected_syllables.saturating_add(edge.correction_syllables);
@@ -460,11 +701,10 @@ impl MemoryDictionary {
                                 next_corrected_syllables,
                             );
                         }
-                        scratch.queue.schedule(
+                        scratch.schedule(
                             (edge.end, cursor, next_corrected_syllables),
                             (next_penalty, next_edits),
                             self.trie_max_weight(cursor),
-                            self.trie_logical_id(cursor),
                             max_states_per_start,
                         );
                         continue;
@@ -492,11 +732,10 @@ impl MemoryDictionary {
                     }
                     continue;
                 }
-                scratch.queue.schedule(
+                scratch.schedule(
                     (edge.end, next_cursor, next_corrected_syllables),
                     (next_penalty, next_edits),
                     self.trie_max_weight(next_cursor),
-                    self.trie_logical_id(next_cursor),
                     max_states_per_start,
                 );
             }

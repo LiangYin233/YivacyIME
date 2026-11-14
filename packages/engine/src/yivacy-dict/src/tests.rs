@@ -1,12 +1,42 @@
 macro_rules! dictionary_tests {
     (dictionary) => {
-use super::{DictionaryBacking, DictionaryEntry, MemoryDictionary};
-use super::image::{align_to_eight, DATA_START, HEADER_SIZE, SECTION_COUNT, SECTION_ENTRY_SIZE};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use super::{DictionaryEntry, MemoryDictionary, PinyinCodeMatch, SpellingCodeMatch};
+use super::image::{
+    align_to_eight, row_order, section, table, DATA_START, EMPTY_ID, HEADER_SIZE,
+    NODE_LABEL_OFFSET, NODE_SIZE, SECTION_COUNT, SECTION_ENTRY_SIZE,
+};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use yivacy_pinyin::{PinyinGraph, SpellingRules};
+use yivacy_pinyin::{
+    flatten_code, is_erased_spelling, is_pinyin_syllable, PinyinGraph, SpellingRules,
+};
 use yivacy_rules::RankingParameters;
 use yivacy_types::ErrorCode;
+
+fn match_spelling(
+    dictionary: &MemoryDictionary,
+    spelling: &str,
+    rules: &SpellingRules,
+    max_states: usize,
+    limit: usize,
+) -> Vec<SpellingCodeMatch> {
+    dictionary
+        .codes_matching_spelling(spelling, rules, max_states, limit, None)
+        .unwrap()
+}
+
+fn match_graph(
+    dictionary: &MemoryDictionary,
+    graph: &PinyinGraph,
+    max_edits: u8,
+    max_states: usize,
+    limit: usize,
+) -> Vec<PinyinCodeMatch> {
+    dictionary
+        .codes_matching_pinyin_graph(graph, max_edits, max_states, limit, None, None)
+        .unwrap()
+        .0
+}
 
 #[test]
 fn duplicate_entries_merge_by_max_and_sort_deterministically() {
@@ -50,6 +80,7 @@ fn lexical_prefix_blocks_preserve_code_order_and_clip_duplicate_keys() {
     }
     assert_eq!(leaves.len(), 3);
     for (prefix, exact) in [("xi", false), ("xian", true), ("xo", true), ("xz", false)] {
+        assert_eq!(dictionary.has_code_with_prefix(prefix), prefix != "xz");
         let range = if exact {
             dictionary.exact_code_range(prefix)
         } else {
@@ -59,13 +90,17 @@ fn lexical_prefix_blocks_preserve_code_order_and_clip_duplicate_keys() {
             .iter()
             .flat_map(|node| node.rows(range.clone()).map(|row| row.identity()))
             .collect::<Vec<_>>();
-        let expected = if exact {
+        let expected: Vec<_> = if exact {
             dictionary.lookup(prefix, usize::MAX).map(|row| row.identity()).collect()
         } else {
-            dictionary
-                .codes_with_prefix(prefix)
-                .flat_map(|code| dictionary.lookup(&code, usize::MAX).map(|row| row.identity()))
-                .collect::<Vec<_>>()
+            (0..dictionary.key_count())
+                .filter(|&key_id| dictionary.key_code(key_id as u32).starts_with(prefix))
+                .flat_map(|key_id| {
+                    dictionary
+                        .lookup_key(key_id as u32, usize::MAX)
+                        .map(|row| row.identity())
+                })
+                .collect()
         };
         assert_eq!(actual, expected, "prefix {prefix:?}");
     }
@@ -108,26 +143,34 @@ fn spelling_index_matches_arbitrary_mixes_and_both_retroflex_initial_forms() {
     ]);
 
     let rules = SpellingRules::default();
-    let mixed = dictionary.codes_matching_spelling("jtchishenme", &rules, 4_096, 64);
-    assert!(mixed
-        .iter()
-        .any(|matched| { matched.code == "jintianchishenme" && matched.omitted_letters == 5 }));
-    let initials = dictionary.codes_matching_spelling("dnys", &rules, 4_096, 64);
+    let mixed = match_spelling(&dictionary, "jtchishenme", &rules, 4_096, 64);
+    assert!(mixed.iter().any(|matched| {
+        dictionary.key_code(matched.key_id) == "jintianchishenme" && matched.omitted_letters == 5
+    }));
+    let initials = match_spelling(&dictionary, "dnys", &rules, 4_096, 64);
     assert!(initials
         .iter()
-        .any(|matched| matched.code == "dangnianyeshi"));
+        .any(|matched| dictionary.key_code(matched.key_id) == "dangnianyeshi"));
 
-    let single_letter = dictionary.codes_matching_spelling("zh", &rules, 4_096, 64);
-    let digraph = dictionary.codes_matching_spelling("zhh", &rules, 4_096, 64);
-    let ch_digraph = dictionary.codes_matching_spelling("chf", &rules, 4_096, 64);
-    let retroflex_initials = dictionary.codes_matching_spelling("chsh", &rules, 4_096, 64);
-    assert!(single_letter.iter().any(|matched| matched.code == "zhihui"));
-    assert!(digraph.iter().any(|matched| matched.code == "zhihui"));
-    assert!(ch_digraph.iter().any(|matched| matched.code == "chifan"));
-    assert!(digraph.iter().all(|matched| matched.code != "chifan"));
+    let single_letter = match_spelling(&dictionary, "zh", &rules, 4_096, 64);
+    let digraph = match_spelling(&dictionary, "zhh", &rules, 4_096, 64);
+    let ch_digraph = match_spelling(&dictionary, "chf", &rules, 4_096, 64);
+    let retroflex_initials = match_spelling(&dictionary, "chsh", &rules, 4_096, 64);
+    assert!(single_letter
+        .iter()
+        .any(|matched| dictionary.key_code(matched.key_id) == "zhihui"));
+    assert!(digraph
+        .iter()
+        .any(|matched| dictionary.key_code(matched.key_id) == "zhihui"));
+    assert!(ch_digraph
+        .iter()
+        .any(|matched| dictionary.key_code(matched.key_id) == "chifan"));
+    assert!(digraph
+        .iter()
+        .all(|matched| dictionary.key_code(matched.key_id) != "chifan"));
     assert!(retroflex_initials
         .iter()
-        .any(|matched| matched.code == "chengshi"));
+        .any(|matched| dictionary.key_code(matched.key_id) == "chengshi"));
 }
 
 #[test]
@@ -163,12 +206,11 @@ fn configured_abbreviations_control_both_index_and_graph_matches() {
             ] {
                 assert_eq!(
                     if input == expected {
-                        !dictionary.lookup(input, 64).is_empty()
+                        dictionary.lookup(input, 64).next().is_some()
                     } else {
-                        dictionary
-                            .codes_matching_spelling(input, &rules, 4096, 64)
+                        match_spelling(&dictionary, input, &rules, 4096, 64)
                             .iter()
-                            .any(|matched| matched.code == expected)
+                            .any(|matched| dictionary.key_code(matched.key_id) == expected)
                     },
                     enabled,
                     "index: {input}, first={first_letter}, retroflex={retroflex}",
@@ -180,8 +222,7 @@ fn configured_abbreviations_control_both_index_and_graph_matches() {
                     Arc::clone(&rules),
                 );
                 assert_eq!(
-                    dictionary
-                        .codes_matching_pinyin_graph(&graph, 0, 512, 64)
+                    match_graph(&dictionary, &graph, 0, 512, 64)
                         .iter()
                         .any(|matched| matched.code == expected && matched.end == input.len()),
                     enabled,
@@ -202,36 +243,35 @@ fn spelling_index_reports_fixed_abbreviation_costs_matching_graph_paths() {
     ]);
 
     let rules = SpellingRules::default();
-    let mixed = dictionary
-        .codes_matching_spelling("jtchishenme", &rules, 4_096, 64)
+    let mixed = match_spelling(&dictionary, "jtchishenme", &rules, 4_096, 64)
         .into_iter()
-        .find(|matched| matched.code == "jintianchishenme")
+        .find(|matched| dictionary.key_code(matched.key_id) == "jintianchishenme")
         .expect("mixed full and abbreviated spelling should match");
     assert_eq!(mixed.omitted_letters, 5);
     assert_eq!(mixed.match_penalty, 2 * RankingParameters::DEFAULT.spelling_abbreviation_penalty_q16);
 
     let graph = PinyinGraph::new("jtchishenme", 0);
-    let graph_match = dictionary
-        .codes_matching_pinyin_graph(&graph, 0, 512, 64)
+    let graph_match = match_graph(&dictionary, &graph, 0, 512, 64)
         .into_iter()
-        .find(|matched| matched.code == mixed.code && matched.start == 0)
+        .find(|matched| matched.code == dictionary.key_code(mixed.key_id) && matched.start == 0)
         .expect("the graph should reach the same reading");
     assert_eq!(graph_match.match_penalty, mixed.match_penalty);
 
-    let short = dictionary
-        .codes_matching_spelling("z", &rules, 4_096, 64)
+    let short = match_spelling(&dictionary, "z", &rules, 4_096, 64)
         .into_iter()
-        .filter(|matched| matched.code == "zhi" || matched.code == "zhuang")
+        .filter(|matched| {
+            let code = dictionary.key_code(matched.key_id);
+            code == "zhi" || code == "zhuang"
+        })
         .collect::<Vec<_>>();
     assert_eq!(short.len(), 2);
     assert!(short
         .iter()
         .all(|matched| { matched.match_penalty == RankingParameters::DEFAULT.spelling_abbreviation_penalty_q16 }));
 
-    let retroflex = dictionary
-        .codes_matching_spelling("zhh", &rules, 4_096, 64)
+    let retroflex = match_spelling(&dictionary, "zhh", &rules, 4_096, 64)
         .into_iter()
-        .find(|matched| matched.code == "zhihui")
+        .find(|matched| dictionary.key_code(matched.key_id) == "zhihui")
         .expect("zh and h should remain valid abbreviated initials");
     assert_eq!(retroflex.omitted_letters, 3);
     assert_eq!(
@@ -272,27 +312,31 @@ fn high_weight_deep_spelling_survives_the_bounded_initial_search() {
     assert_eq!(dictionary.candidate_count(), 14 * 20 * 20);
 
     let rules = SpellingRules::default();
-    let spelling_matches = dictionary.codes_matching_spelling("jnhs", &rules, 4_096, 10_000);
+    let spelling_matches = match_spelling(&dictionary, "jnhs", &rules, 4_096, 10_000);
     let target = spelling_matches
         .iter()
-        .find(|matched| matched.code == "jinahashi")
+        .find(|matched| dictionary.key_code(matched.key_id) == "jinahashi")
         .expect("the highest-weight full spelling path should survive the state budget");
-    assert_eq!(spelling_matches[0].code, target.code);
-    assert_eq!(target.syllables, ["ji", "na", "ha", "shi"]);
+    assert_eq!(
+        dictionary.key_code(spelling_matches[0].key_id),
+        dictionary.key_code(target.key_id)
+    );
+    let target_syllables: Vec<_> = dictionary.key_syllables(target.key_id).collect();
+    assert_eq!(target_syllables, ["ji", "na", "ha", "shi"]);
     assert_eq!(target.match_penalty, 4 * RankingParameters::DEFAULT.spelling_abbreviation_penalty_q16);
 
     let graph = PinyinGraph::new("jnhs", 0);
-    let graph_matches = dictionary.codes_matching_pinyin_graph(&graph, 0, 4_096, 10_000);
+    let graph_matches = match_graph(&dictionary, &graph, 0, 4_096, 10_000);
     let graph_target = graph_matches
         .iter()
         .find(|matched| {
             matched.start == 0
                 && matched.end == graph.input_len()
-                && matched.code == target.code
+                && matched.code == dictionary.key_code(target.key_id)
                 && !matched.is_partial
         })
         .expect("the complete graph path should also survive the state budget");
-    assert_eq!(graph_target.syllables, target.syllables);
+    assert_eq!(graph_target.syllables, ["ji", "na", "ha", "shi"]);
     assert_eq!(graph_target.match_penalty, target.match_penalty);
 }
 
@@ -304,10 +348,9 @@ fn ambiguous_full_pinyin_codes_are_indexed_for_each_abbreviation_split() {
     let rules = SpellingRules::default();
     for spelling in ["xa", "xan"] {
         assert!(
-            dictionary
-                .codes_matching_spelling(spelling, &rules, 4_096, 64)
+            match_spelling(&dictionary, spelling, &rules, 4_096, 64)
                 .iter()
-                .any(|matched| matched.code == "xian"),
+                .any(|matched| dictionary.key_code(matched.key_id) == "xian"),
             "{spelling}"
         );
     }
@@ -326,7 +369,7 @@ fn rime_erased_codes_are_omitted_and_u_v_alias_rows_are_canonicalized() {
     ]);
 
     for code in ["hm", "m", "n", "ng"] {
-        assert!(dictionary.lookup(code, 8).is_empty(), "{code}");
+        assert!(dictionary.lookup(code, 8).next().is_none(), "{code}");
     }
     assert_eq!(dictionary.lookup("qu", 8).next().unwrap().text(), "去");
     assert_eq!(dictionary.lookup("nve", 8).next().unwrap().text(), "女");
@@ -340,12 +383,8 @@ fn spelling_index_respects_query_state_budget() {
         DictionaryEntry::from_syllables("当年也是", ["dang", "nian", "ye", "shi"], 20),
     ]);
     let rules = SpellingRules::default();
-    assert!(dictionary
-        .codes_matching_spelling("jtchishenme", &rules, 0, 64)
-        .is_empty());
-    assert!(dictionary
-        .codes_matching_spelling("jtchishenme", &rules, 1, 64)
-        .is_empty());
+    assert!(match_spelling(&dictionary, "jtchishenme", &rules, 0, 64).is_empty());
+    assert!(match_spelling(&dictionary, "jtchishenme", &rules, 1, 64).is_empty());
 }
 
 #[test]
@@ -358,14 +397,14 @@ fn incremental_pinyin_reuses_a_closed_start_and_remerges_global_top_k() {
     let after = format!("{before}hao");
     let old_graph = PinyinGraph::new(&before, 0);
     let (old_matches, old_cache) = dictionary
-        .codes_matching_pinyin_graph_incremental(&old_graph, 0, 128, 1, None, None)
+        .codes_matching_pinyin_graph(&old_graph, 0, 128, 1, None, None)
         .unwrap();
     let new_graph = PinyinGraph::new_incremental(&after, 0, Some(&old_graph));
     let (incremental, new_cache) = dictionary
-        .codes_matching_pinyin_graph_incremental(&new_graph, 0, 128, 1, Some(&old_cache), None)
+        .codes_matching_pinyin_graph(&new_graph, 0, 128, 1, Some(&old_cache), None)
         .unwrap();
     let cold_graph = PinyinGraph::new(&after, 0);
-    let cold = dictionary.codes_matching_pinyin_graph(&cold_graph, 0, 128, 1);
+    let cold = match_graph(&dictionary, &cold_graph, 0, 128, 1);
 
     assert_eq!(incremental, cold);
     assert_eq!(old_matches[0].code, "ni");
@@ -397,9 +436,9 @@ fn abbreviation_code_limit_retains_high_frequency_long_spellings() {
     let dictionary = MemoryDictionary::new(entries);
 
     let rules = SpellingRules::default();
-    let matches = dictionary.codes_matching_spelling("zg", &rules, 4_096, 64);
+    let matches = match_spelling(&dictionary, "zg", &rules, 4_096, 64);
     assert_eq!(matches.len(), 64);
-    assert_eq!(matches[0].code, "zhongguo");
+    assert_eq!(dictionary.key_code(matches[0].key_id), "zhongguo");
 }
 
 #[test]
@@ -411,8 +450,7 @@ fn pinyin_graph_intersects_dictionary_codes_and_preserves_raw_ranges() {
         DictionaryEntry::from_syllables("智", ["zhi"], 30),
     ]);
     let exact_graph = PinyinGraph::new("xian", 0);
-    assert!(dictionary
-        .codes_matching_pinyin_graph(&exact_graph, 0, 128, 32)
+    assert!(match_graph(&dictionary, &exact_graph, 0, 128, 32)
         .iter()
         .any(|matched| matched.start == 0
             && matched.end == 4
@@ -421,7 +459,7 @@ fn pinyin_graph_intersects_dictionary_codes_and_preserves_raw_ranges() {
             && matched.correction_edits == 0));
 
     let separated_graph = PinyinGraph::new("xi'an", 0);
-    let separated_matches = dictionary.codes_matching_pinyin_graph(&separated_graph, 0, 128, 32);
+    let separated_matches = match_graph(&dictionary, &separated_graph, 0, 128, 32);
     assert!(separated_matches.iter().any(|matched| matched.start == 0
         && matched.end == 5
         && matched.code == "xian"
@@ -440,29 +478,25 @@ fn pinyin_graph_intersects_dictionary_codes_and_preserves_raw_ranges() {
     );
 
     let trailing_separator = PinyinGraph::new("xian'", 0);
-    assert!(dictionary
-        .codes_matching_pinyin_graph(&trailing_separator, 0, 128, 32)
+    assert!(match_graph(&dictionary, &trailing_separator, 0, 128, 32)
         .iter()
         .any(|matched| matched.start == 0 && matched.end == 5 && matched.code == "xian"));
 
     let correction_graph = PinyinGraph::new("sji", 1);
-    assert!(dictionary
-        .codes_matching_pinyin_graph(&correction_graph, 1, 128, 32)
+    assert!(match_graph(&dictionary, &correction_graph, 1, 128, 32)
         .iter()
         .any(|matched| matched.start == 0
             && matched.end == 3
             && matched.code == "shi"
             && matched.correction_edits == 1));
-    assert!(!dictionary
-        .codes_matching_pinyin_graph(&correction_graph, 0, 128, 32)
+    assert!(!match_graph(&dictionary, &correction_graph, 0, 128, 32)
         .iter()
         .any(|matched| matched.start == 0
             && matched.end == correction_graph.input_len()
             && matched.code == "shi"));
 
     let derived_graph = PinyinGraph::new("hzi", 1);
-    assert!(dictionary
-        .codes_matching_pinyin_graph(&derived_graph, 1, 128, 32)
+    assert!(match_graph(&dictionary, &derived_graph, 1, 128, 32)
         .iter()
         .any(|matched| matched.code == "zhi" && matched.correction_edits == 1));
 }
@@ -475,7 +509,7 @@ fn pinyin_graph_match_uses_the_maximum_weight_for_each_reading() {
     ]);
     let graph = PinyinGraph::new("xian", 0);
 
-    let matches = dictionary.codes_matching_pinyin_graph(&graph, 0, 128, 16);
+    let matches = match_graph(&dictionary, &graph, 0, 128, 16);
     assert_eq!(matches[0].syllables, ["xi", "an"]);
     assert_eq!(matches[0].code, "xian");
     assert_eq!(matches[0].end, graph.input_len());
@@ -488,43 +522,20 @@ fn authoritative_syllable_boundaries_are_not_rewritten_as_uv_aliases() {
 
     assert_eq!(dictionary.candidate_count(), 1);
     let graph = PinyinGraph::new("lu'er", 0);
-    assert!(dictionary
-        .codes_matching_pinyin_graph(&graph, 0, 128, 16)
+    assert!(match_graph(&dictionary, &graph, 0, 128, 16)
         .iter()
         .any(|matched| matched.code == "luer"
             && matched.syllables == ["lu", "er"]
             && matched.end == graph.input_len()));
 }
 
-#[derive(Debug)]
-struct DropBacking {
-    bytes: Vec<u8>,
-    dropped: Arc<AtomicBool>,
-}
-
-impl DictionaryBacking for DropBacking {
-    fn as_bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-}
-
-impl Drop for DropBacking {
-    fn drop(&mut self) {
-        self.dropped.store(true, Ordering::Release);
-    }
-}
-
 #[test]
 fn cloned_images_share_owner_identity_and_retain_the_backing() {
-    let fixture =
+    let dictionary =
         MemoryDictionary::new([DictionaryEntry::from_syllables("你好", ["ni", "hao"], 9)]);
-    let dropped = Arc::new(AtomicBool::new(false));
-    let backing = Arc::new(DropBacking {
-        bytes: fixture.to_image_bytes().to_vec(),
-        dropped: Arc::clone(&dropped),
-    });
-    let dictionary = MemoryDictionary::from_backing(backing.clone()).expect("valid image backing");
+    assert_eq!(dictionary.backing_strong_count(), 1);
     let clone = dictionary.clone();
+    assert_eq!(dictionary.backing_strong_count(), 2);
     let independent = MemoryDictionary::from_bytes(dictionary.to_image_bytes().to_vec())
         .expect("the same bytes can have a distinct image owner");
 
@@ -539,12 +550,8 @@ fn cloned_images_share_owner_identity_and_retain_the_backing() {
         identity,
         independent.lookup("nihao", 1).next().unwrap().identity()
     );
-    drop(backing);
-    assert!(!dropped.load(Ordering::Acquire));
     drop(dictionary);
-    assert!(!dropped.load(Ordering::Acquire));
-    drop(clone);
-    assert!(dropped.load(Ordering::Acquire));
+    assert_eq!(clone.backing_strong_count(), 1);
 }
 
 fn read_u32(bytes: &[u8], offset: usize) -> u32 {
@@ -556,10 +563,6 @@ fn write_u16(bytes: &mut [u8], offset: usize, value: u16) {
 }
 
 fn write_u32(bytes: &mut [u8], offset: usize, value: u32) {
-    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-}
-
-fn write_i32(bytes: &mut [u8], offset: usize, value: i32) {
     bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
 }
 
@@ -593,9 +596,101 @@ fn corruption_fixture() -> MemoryDictionary {
 }
 
 #[test]
-fn image_rejects_corrupt_offsets_and_references() {
-    use super::image::section;
+fn compiler_preserves_image_invariants() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_syllables("先", ["xian"], 20),
+        DictionaryEntry::from_syllables("西安", ["xi", "an"], 900),
+        DictionaryEntry::from_literal_code("鲜", "xian", 500),
+        DictionaryEntry::from_literal_code("字", "ci", 10),
+        DictionaryEntry::from_literal_code("词", "ci", 10),
+        DictionaryEntry::from_literal_code("次", "ci", 5),
+        DictionaryEntry::from_syllables("你好", ["ni", "hao"], 100),
+    ]);
+    let layout = dictionary.layout;
+    let bytes = dictionary.bytes();
 
+    // Syllables are valid pinyin syllables in strictly ascending order.
+    let mut prev_syllable: Option<&str> = None;
+    for index in 0..layout.syllable_count {
+        let syllable = dictionary.syllable_text(index);
+        assert!(is_pinyin_syllable(syllable), "invalid syllable {syllable:?}");
+        if let Some(prev) = prev_syllable {
+            assert!(prev < syllable, "syllables out of order: {prev:?} >= {syllable:?}");
+        }
+        prev_syllable = Some(syllable);
+    }
+
+    // Keys are globally ordered by (code, syllables); rows within each key follow strict row_order.
+    let mut reading_keys = Vec::new();
+    let mut prev_key: Option<(&str, Vec<&str>)> = None;
+    let mut max_reading_weight = 0i32;
+    for key_id in 0..dictionary.key_count() {
+        let key = key_id as u32;
+        let code = dictionary.key_code(key);
+        assert!(!code.is_empty());
+        assert_eq!(flatten_code(code), code);
+        assert!(!is_erased_spelling(code));
+        let syllables: Vec<_> = dictionary.key_syllables(key).collect();
+        if dictionary.key_is_authoritative(key) {
+            assert!(!syllables.is_empty());
+            assert_eq!(syllables.concat(), code);
+            reading_keys.push(key_id);
+            max_reading_weight = max_reading_weight.max(dictionary.key_max_weight(key));
+        } else {
+            assert!(syllables.is_empty());
+        }
+        if let Some((prev_code, prev_syls)) = prev_key {
+            assert!(
+                (prev_code, prev_syls.as_slice()) < (code, syllables.as_slice()),
+                "keys out of order"
+            );
+        }
+        prev_key = Some((code, syllables));
+
+        let mut prev_row: Option<(i32, &[u8])> = None;
+        for row_id in dictionary.key_rows(key) {
+            let text = dictionary.row_text(row_id).as_bytes();
+            let weight = dictionary.row_weight(row_id);
+            if let Some(prev) = prev_row {
+                assert!(row_order(prev, (weight, text)).is_lt(), "rows out of order");
+            }
+            prev_row = Some((weight, text));
+        }
+    }
+
+    // Trie has max_weight monotonicity, sorted child labels, and 1-to-1 reading terminals.
+    assert_eq!(dictionary.node(0).max_weight, max_reading_weight);
+    let mut seen_readings = vec![false; dictionary.key_count()];
+    for node_index in 0..layout.spelling_node_count {
+        let node = dictionary.node(node_index);
+        if node.terminal_id != EMPTY_ID {
+            let tid = node.terminal_id as usize;
+            assert!(dictionary.key_is_authoritative(node.terminal_id));
+            assert!(!seen_readings[tid], "duplicate terminal for key {tid}");
+            seen_readings[tid] = true;
+            assert!(node.max_weight >= dictionary.key_max_weight(node.terminal_id));
+        }
+        let mut prev_symbol = None;
+        for child_idx in node.child_start..node.child_start + node.child_count {
+            let child = dictionary.node(child_idx);
+            assert!(node.max_weight >= child.max_weight);
+            let sym = layout.u16_at(bytes, section::SPELLING_LABELS, child.label_start);
+            if let Some(prev) = prev_symbol {
+                assert!(prev < sym, "trie children not strictly ordered");
+            }
+            prev_symbol = Some(sym);
+        }
+    }
+    for key_id in reading_keys {
+        assert!(seen_readings[key_id], "reading {key_id} missing trie terminal");
+    }
+    // Literal rows in code "xian" exist separately from authoritative reading "xian".
+    let literal_count = layout.item_count(table::KEY_CODES.offsets, 4) - 1;
+    assert_eq!(literal_count, dictionary.key_count());
+}
+
+#[test]
+fn image_rejects_corrupt_offsets_and_references() {
     let image = corruption_fixture().to_image_bytes().to_vec();
     for section_index in [
         section::KEY_ROW_OFFSETS,
@@ -609,11 +704,6 @@ fn image_rejects_corrupt_offsets_and_references() {
         write_u32(&mut corrupted, start, u32::MAX);
         assert_corrupt_image(corrupted);
     }
-
-    let mut invalid_key_order = image.clone();
-    let (key_ids, _) = section_range(&image, section::KEY_IDS_BY_CODE);
-    write_u32(&mut invalid_key_order, key_ids, u32::MAX);
-    assert_corrupt_image(invalid_key_order);
 
     let mut invalid_syllable_id = image.clone();
     let (syllable_ids, _) = section_range(&image, section::KEY_SYLLABLE_IDS);
@@ -636,63 +726,7 @@ fn image_rejects_corrupt_offsets_and_references() {
 }
 
 #[test]
-fn image_rejects_reading_and_terminal_cross_reference_mismatches() {
-    use super::image::section;
-
-    let dictionary = MemoryDictionary::new([
-        DictionaryEntry::from_syllables("你", ["ni"], 20),
-        DictionaryEntry::from_syllables("好", ["hao"], 10),
-    ]);
-    let image = dictionary.to_image_bytes().to_vec();
-
-    let mut reading_code_mismatch = image.clone();
-    let (code_pool, _) = section_range(&reading_code_mismatch, section::CODE_POOL);
-    reading_code_mismatch[code_pool] = b'x';
-    assert_eq!(
-        MemoryDictionary::from_bytes(reading_code_mismatch)
-            .err()
-            .map(|error| error.code()),
-        Some(ErrorCode::CorruptPack),
-        "reading code must match its syllable sequence"
-    );
-
-    let mut duplicate_terminal = image.clone();
-    let (nodes, _) = section_range(&duplicate_terminal, section::SPELLING_NODES);
-    write_u24(&mut duplicate_terminal, nodes + 9, 0);
-    assert_eq!(
-        MemoryDictionary::from_bytes(duplicate_terminal)
-            .err()
-            .map(|error| error.code()),
-        Some(ErrorCode::CorruptPack),
-        "each reading must have exactly one trie terminal"
-    );
-}
-
-#[test]
-fn image_rejects_trie_weight_and_code_order_mismatches() {
-    use super::image::section;
-
-    let dictionary = MemoryDictionary::new([
-        DictionaryEntry::from_syllables("你", ["ni"], 20),
-        DictionaryEntry::from_syllables("好", ["hao"], 10),
-    ]);
-    let image = dictionary.to_image_bytes().to_vec();
-
-    let mut invalid_weight = image.clone();
-    let (nodes, _) = section_range(&invalid_weight, section::SPELLING_NODES);
-    write_i32(&mut invalid_weight, nodes + 12, 19);
-    assert_corrupt_image(invalid_weight);
-
-    let mut duplicate_key = image;
-    let (key_ids, _) = section_range(&duplicate_key, section::KEY_IDS_BY_CODE);
-    write_u32(&mut duplicate_key, key_ids + 4, 0);
-    assert_corrupt_image(duplicate_key);
-}
-
-#[test]
 fn image_rejects_invalid_child_label_offset() {
-    use super::image::{section, NODE_LABEL_OFFSET, NODE_SIZE};
-
     let dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables("你", ["ni"], 1)]);
     let mut invalid = dictionary.to_image_bytes().to_vec();
     let (nodes, _) = section_range(&invalid, section::SPELLING_NODES);
@@ -701,22 +735,6 @@ fn image_rejects_invalid_child_label_offset() {
     invalid[label_offset..label_offset + 3].fill(0xff);
 
     assert_corrupt_image(invalid);
-}
-
-#[test]
-fn image_rejects_duplicate_canonical_rows() {
-    use super::image::section;
-
-    let dictionary = MemoryDictionary::new([
-        DictionaryEntry::from_literal_code("a", "ci", 10),
-        DictionaryEntry::from_literal_code("b", "ci", 10),
-    ]);
-    let mut corrupted = dictionary.to_image_bytes().to_vec();
-    let (text_pool, text_length) = section_range(&corrupted, section::TEXT_POOL);
-    assert_eq!(text_length, 2);
-    corrupted[text_pool + 1] = b'a';
-
-    assert_corrupt_image(corrupted);
 }
 
 #[test]

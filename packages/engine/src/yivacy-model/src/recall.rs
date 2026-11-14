@@ -178,21 +178,13 @@ pub fn abbreviation_candidates(
             }
         }
     }
-    let spelling_matches = match cancellation {
-        Some(token) => dictionary.codes_matching_spelling_cancellable(
-            abbreviation,
-            rules,
-            parameters.decoder.max_spelling_states,
-            usize::MAX,
-            token,
-        )?,
-        None => dictionary.codes_matching_spelling(
-            abbreviation,
-            rules,
-            parameters.decoder.max_spelling_states,
-            usize::MAX,
-        ),
-    };
+    let spelling_matches = dictionary.codes_matching_spelling(
+        abbreviation,
+        rules,
+        parameters.decoder.max_spelling_states,
+        usize::MAX,
+        cancellation,
+    )?;
     if is_cancelled(cancellation) {
         return None;
     }
@@ -211,7 +203,7 @@ pub fn abbreviation_candidates(
             let mut candidate = recall_candidate(
                 entry,
                 consumed_code_len,
-                &spelling_match.code,
+                entry.code(),
                 entry_score_q16(
                     dictionary,
                     &parameters.ranking,

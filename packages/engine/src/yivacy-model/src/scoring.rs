@@ -1,13 +1,6 @@
-//! Dictionary, Octagram, and user-context scores with per-query caches.
-
-use yivacy_types::CandidateAttribute;
+//! Dictionary, Octagram, user-context, and penalty scoring with per-query caches.
 
 use super::analysis::SegmentEdge;
-use super::beam::BeamSearchSettings;
-use super::beam_path::{
-    candidate_attributes, octagram_score_q16_with_scale, HistorySnapshot, PartialPath,
-};
-use super::learned::{PreparedBeamBucket, PreparedBeamEntry};
 use super::octagram::{
     OctagramModel, OctagramScoreCache, PreparedOctagramContext, PreparedOctagramWord,
 };
@@ -16,9 +9,10 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 use yivacy_dict::{DictionaryEntryView, EntryIdentity, MemoryDictionary};
+use yivacy_rules::EngineParameters;
 #[cfg(test)]
 use yivacy_rules::{OctagramParameters, RankingParameters};
-use yivacy_types::{ContextScoreSnapshot, LearnedWord, LearningToken};
+use yivacy_types::{CandidateAttribute, ContextScoreSnapshot, LearnedWord, LearningToken};
 
 /// Internal decoder view over a mapped dictionary row or a learned word.
 #[derive(Clone, Copy)]
@@ -63,6 +57,179 @@ impl<'a> BeamEntry<'a> {
     }
 }
 
+pub(super) struct PreparedBeamEntry<'a> {
+    pub(super) entry: DictionaryEntryView<'a>,
+    pub(super) metadata: Arc<PreparedEntryMetadata>,
+}
+
+pub(super) type PreparedBeamBucket<'a> = Arc<[PreparedBeamEntry<'a>]>;
+
+#[derive(Debug)]
+pub(super) struct HistorySnapshot {
+    pub(super) tokens: Arc<[String]>,
+    full_hash: u64,
+    window_cache: OnceLock<(usize, Option<usize>, u64)>,
+}
+
+impl HistorySnapshot {
+    pub(super) fn new(tokens: Vec<String>) -> Self {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        tokens.hash(&mut hasher);
+        Self {
+            tokens: tokens.into(),
+            full_hash: hasher.finish(),
+            window_cache: OnceLock::new(),
+        }
+    }
+
+    fn window_and_hash(&self, model: &dyn ContextScoreSnapshot) -> (usize, Option<usize>, u64) {
+        let scorer_identity = std::ptr::from_ref(model) as *const () as usize;
+        let compute = || {
+            let window = model.context_history_window(&self.tokens);
+            let history_hash = if window.is_some() {
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                history_suffix(&self.tokens, window).hash(&mut hasher);
+                hasher.finish()
+            } else {
+                self.full_hash
+            };
+            (scorer_identity, window, history_hash)
+        };
+        let cached = *self.window_cache.get_or_init(compute);
+        if cached.0 == scorer_identity {
+            cached
+        } else {
+            compute()
+        }
+    }
+
+    pub(super) fn cache_key(
+        &self,
+        model: &dyn ContextScoreSnapshot,
+    ) -> (&[String], u64, Option<usize>) {
+        let (_, window, history_hash) = self.window_and_hash(model);
+        (history_suffix(&self.tokens, window), history_hash, window)
+    }
+
+    pub(super) fn rank_key(&self, model: &dyn ContextScoreSnapshot) -> HistoryRankKey {
+        let (scorer_identity, window, hash) = self.window_and_hash(model);
+        HistoryRankKey {
+            tokens: Arc::clone(&self.tokens),
+            window,
+            hash,
+            scorer_identity,
+        }
+    }
+}
+
+/// Shares the path history across buckets and compares the scored suffix on a hash match.
+#[derive(Debug)]
+pub(super) struct HistoryRankKey {
+    pub(super) tokens: Arc<[String]>,
+    pub(super) window: Option<usize>,
+    pub(super) hash: u64,
+    pub(super) scorer_identity: usize,
+}
+
+impl HistoryRankKey {
+    fn suffix(&self) -> &[String] {
+        history_suffix(&self.tokens, self.window)
+    }
+}
+
+impl Hash for HistoryRankKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (self.hash, self.window, self.scorer_identity).hash(state);
+    }
+}
+
+impl PartialEq for HistoryRankKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.hash == other.hash
+            && self.window == other.window
+            && self.scorer_identity == other.scorer_identity
+            && (Arc::ptr_eq(&self.tokens, &other.tokens) || self.suffix() == other.suffix())
+    }
+}
+
+impl Eq for HistoryRankKey {}
+
+fn history_suffix(tokens: &[String], window: Option<usize>) -> &[String] {
+    let start = window.map_or(0, |window| tokens.len().saturating_sub(window));
+    &tokens[start..]
+}
+
+/// Read-only view of a partial or root scoring context without exposing beam internals.
+pub(super) trait ScoredPathContext {
+    fn score_q16(&self) -> i32;
+    fn octagram_score_q16(&self) -> i32;
+    fn user_score_q16(&self) -> i32;
+    fn edge_count(&self) -> u16;
+    fn previous_word(&self) -> &str;
+    fn last_word(&self) -> &str;
+    fn history_snapshot(&self, initial_context: &[LearningToken]) -> &HistorySnapshot;
+}
+
+/// Zero-edge context derived only from the committed `initial_context`.
+pub(super) struct RootScoringPath<'a> {
+    previous_word: &'a str,
+    last_word: &'a str,
+    history_cache: OnceLock<HistorySnapshot>,
+}
+
+impl<'a> RootScoringPath<'a> {
+    pub(super) fn new(initial_context: &'a [LearningToken]) -> Self {
+        Self {
+            previous_word: initial_context
+                .iter()
+                .rev()
+                .nth(1)
+                .map_or("", |token| token.text.as_str()),
+            last_word: initial_context
+                .last()
+                .map_or("", |token| token.text.as_str()),
+            history_cache: OnceLock::new(),
+        }
+    }
+}
+
+impl ScoredPathContext for RootScoringPath<'_> {
+    fn score_q16(&self) -> i32 {
+        0
+    }
+
+    fn octagram_score_q16(&self) -> i32 {
+        0
+    }
+
+    fn user_score_q16(&self) -> i32 {
+        0
+    }
+
+    fn edge_count(&self) -> u16 {
+        0
+    }
+
+    fn previous_word(&self) -> &str {
+        self.previous_word
+    }
+
+    fn last_word(&self) -> &str {
+        self.last_word
+    }
+
+    fn history_snapshot(&self, initial_context: &[LearningToken]) -> &HistorySnapshot {
+        self.history_cache.get_or_init(|| {
+            HistorySnapshot::new(
+                initial_context
+                    .iter()
+                    .map(|token| token.text.clone())
+                    .collect(),
+            )
+        })
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct BeamScoringContext<'a> {
     pub(super) octagram: Option<&'a OctagramModel>,
@@ -76,7 +243,6 @@ pub(super) fn segment_boundary_penalty_q16(edge_count: u16, settings: &BeamModel
     } else {
         i32::from(
             settings
-                .search
                 .boundary_penalty_units
                 .min(settings.parameters.ranking.max_boundary_penalty_units),
         )
@@ -84,9 +250,62 @@ pub(super) fn segment_boundary_penalty_q16(edge_count: u16, settings: &BeamModel
     }
 }
 
+pub(super) fn multi_syllable_length_penalty(text_len: usize, parameters: &EngineParameters) -> i32 {
+    let extra_characters = text_len
+        .saturating_sub(1)
+        .min(parameters.ranking.length_bonus_character_limit) as i32;
+    extra_characters.saturating_mul(parameters.ranking.multi_syllable_length_discount_q16)
+}
+
+pub(super) fn subtract_prefix_penalties(
+    score_q16: i32,
+    penalize_extension: bool,
+    parameters: &EngineParameters,
+) -> i32 {
+    let score_q16 = score_q16.saturating_sub(parameters.ranking.partial_prefix_penalty_q16);
+    if penalize_extension {
+        score_q16.saturating_sub(parameters.ranking.complete_code_extension_penalty_q16)
+    } else {
+        score_q16
+    }
+}
+
+pub(super) fn octagram_score_q16_with_scale(score: f64, q16_per_score_point: f64) -> i32 {
+    let scaled = score * q16_per_score_point;
+    if scaled.is_nan() {
+        return 0;
+    }
+    if scaled >= f64::from(i32::MAX) {
+        return i32::MAX;
+    }
+    if scaled <= f64::from(i32::MIN) {
+        return i32::MIN;
+    }
+    scaled.round() as i32
+}
+
+pub(super) fn candidate_attributes(
+    octagram_score_q16: i32,
+    permanent_user_entry: bool,
+    abbreviation_used: bool,
+) -> Vec<CandidateAttribute> {
+    let mut attributes = Vec::with_capacity(3);
+    if octagram_score_q16 > 0 {
+        attributes.push(CandidateAttribute::Gram);
+    }
+    if permanent_user_entry {
+        attributes.push(CandidateAttribute::User);
+    }
+    if abbreviation_used {
+        attributes.push(CandidateAttribute::Abbreviation);
+    }
+    attributes
+}
+
 pub(super) struct BeamModelSettings {
-    pub(super) parameters: Arc<yivacy_rules::EngineParameters>,
-    pub(super) search: BeamSearchSettings,
+    pub(super) parameters: Arc<EngineParameters>,
+    pub(super) user_context_weight_percent: u8,
+    pub(super) boundary_penalty_units: u8,
     pub(super) weight_scale: DictionaryWeightScale,
     pub(super) length_bonus_per_character_q16: i32,
     pub(super) octagram_q16_per_score_point: f64,
@@ -99,7 +318,7 @@ pub(super) struct PreparedEntryMetadata {
     code_text_hash: u64,
     pub(super) text_id: usize,
     pub(super) reading: Arc<[String]>,
-    pub(super) parameters: Arc<yivacy_rules::EngineParameters>,
+    pub(super) parameters: Arc<EngineParameters>,
     user_static_scores: OnceLock<PreparedUserStaticScores>,
 }
 
@@ -223,6 +442,7 @@ impl Default for BeamScoreCache {
         Self::from_cache(&yivacy_rules::CacheParameters::DEFAULT)
     }
 }
+
 impl BeamScoreCache {
     pub(super) fn from_cache(cache: &yivacy_rules::CacheParameters) -> Self {
         Self {
@@ -231,6 +451,16 @@ impl BeamScoreCache {
             user_scores: HashMap::new(),
             cached_user_score_count: 0,
         }
+    }
+
+    pub(super) fn prepare_octagram_parts(
+        &mut self,
+        model: &OctagramModel,
+        previous_word: &str,
+        last_word: &str,
+    ) -> PreparedOctagramContext {
+        self.octagram_scores
+            .prepare_parts_cached(model, previous_word, last_word)
     }
 
     pub(super) fn user_score_q16_prepared(
@@ -313,13 +543,6 @@ impl<'a> PreparedEntryCache<'a> {
         text_id
     }
 
-    pub(super) fn root_path(&mut self, initial_context: &[LearningToken]) -> PartialPath {
-        let mut path = PartialPath::root(initial_context);
-        path.last_word_id = self.intern_text_id(&path.last_word);
-        path.previous_word_id = self.intern_text_id(&path.previous_word);
-        path
-    }
-
     pub(super) fn get_or_prepare(
         &mut self,
         entry: DictionaryEntryView<'_>,
@@ -376,7 +599,7 @@ impl<'a> PreparedEntryCache<'a> {
         edge: &SegmentEdge,
         settings: &BeamModelSettings,
         octagram: Option<&OctagramModel>,
-    ) -> Arc<[PreparedBeamEntry<'a>]> {
+    ) -> PreparedBeamBucket<'a> {
         let key = (edge.code.clone(), edge.reading.clone());
         if let Some(bucket) = self.buckets.get(&key) {
             #[cfg(feature = "benchmark-timings")]
@@ -401,7 +624,7 @@ impl<'a> PreparedEntryCache<'a> {
                 .map(&mut prepare)
                 .collect(),
         };
-        let bucket: Arc<[PreparedBeamEntry<'a>]> = entries.into();
+        let bucket: PreparedBeamBucket<'a> = entries.into();
         self.buckets.insert(key, Arc::clone(&bucket));
         bucket
     }
@@ -409,16 +632,18 @@ impl<'a> PreparedEntryCache<'a> {
 
 impl BeamModelSettings {
     pub(super) fn for_dictionary(
-        search: BeamSearchSettings,
         dictionary: &MemoryDictionary,
-        parameters: Arc<yivacy_rules::EngineParameters>,
+        parameters: Arc<EngineParameters>,
+        user_context_weight_percent: u8,
+        boundary_penalty_units: u8,
     ) -> Self {
         let weight_scale = DictionaryWeightScale::new(dictionary, &parameters.ranking);
         let length_bonus_per_character_q16 = parameters.ranking.length_bonus_per_character_q16;
         let octagram_q16_per_score_point = parameters.octagram.q16_per_score_point;
         Self {
             parameters,
-            search,
+            user_context_weight_percent,
+            boundary_penalty_units,
             weight_scale,
             length_bonus_per_character_q16,
             octagram_q16_per_score_point,
@@ -426,10 +651,11 @@ impl BeamModelSettings {
     }
 
     #[cfg(test)]
-    pub(super) fn new(search: BeamSearchSettings) -> Self {
+    pub(super) fn new(user_context_weight_percent: u8, boundary_penalty_units: u8) -> Self {
         Self {
-            parameters: Arc::new(yivacy_rules::EngineParameters::default()),
-            search,
+            parameters: Arc::new(EngineParameters::default()),
+            user_context_weight_percent,
+            boundary_penalty_units,
             weight_scale: DictionaryWeightScale::default(),
             length_bonus_per_character_q16: RankingParameters::DEFAULT
                 .length_bonus_per_character_q16,
@@ -437,102 +663,103 @@ impl BeamModelSettings {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn default_test() -> Self {
+        Self::new(
+            RankingParameters::DEFAULT.user_context_weight_percent,
+            RankingParameters::DEFAULT.boundary_penalty_units,
+        )
+    }
+
     pub(super) fn user_context_weight_percent(&self) -> u8 {
-        self.search
-            .user_context_weight_percent
+        self.user_context_weight_percent
             .min(self.parameters.ranking.max_user_context_weight_percent)
     }
 }
 
+pub(super) struct ExtensionScoreInput<'a> {
+    pub(super) entry: BeamEntry<'a>,
+    pub(super) ends_input: bool,
+    pub(super) settings: &'a BeamModelSettings,
+    pub(super) edge_penalty_q16: i32,
+    pub(super) prepared_context: Option<&'a PreparedOctagramContext>,
+    pub(super) prepared_entry: &'a PreparedEntryMetadata,
+    pub(super) prepared_user_score: Option<i32>,
+}
+
 impl<'model> BeamScoringContext<'model> {
     /// Octagram model for paths that already carry context.
-    fn octagram_for(&self, path: &PartialPath) -> Option<&'model OctagramModel> {
+    fn octagram_for(&self, path: &impl ScoredPathContext) -> Option<&'model OctagramModel> {
         self.octagram
-            .filter(|_| path.edge_count > 0 || !self.initial_context.is_empty())
+            .filter(|_| path.edge_count() > 0 || !self.initial_context.is_empty())
     }
 
     pub(super) fn prepared_octagram_context(
         &self,
-        path: &PartialPath,
+        path: &impl ScoredPathContext,
         score_cache: Option<&mut BeamScoreCache>,
     ) -> Option<PreparedOctagramContext> {
         self.octagram_for(path).map(|model| match score_cache {
-            Some(cache) => cache.octagram_scores.prepare_parts_cached(
-                model,
-                &path.previous_word,
-                &path.last_word,
-            ),
-            None => model.prepare_context_parts(&path.previous_word, &path.last_word),
+            Some(cache) => {
+                cache.prepare_octagram_parts(model, path.previous_word(), path.last_word())
+            }
+            None => model.prepare_context_parts(path.previous_word(), path.last_word()),
         })
     }
 
     pub(super) fn history_snapshot<'a>(
         &self,
-        path: &'a PartialPath,
+        path: &'a impl ScoredPathContext,
     ) -> Option<&'a HistorySnapshot> {
-        self.user_context.map(|_| {
-            path.shared.history_cache.get_or_init(|| {
-                let mut history = Vec::with_capacity(
-                    self.initial_context
-                        .len()
-                        .saturating_add(path.shared.token_count),
-                );
-                history.extend(self.initial_context.iter().map(|token| token.text.clone()));
-                history.extend(path.shared.learning_token_texts());
-                HistorySnapshot::new(history)
-            })
-        })
+        self.user_context
+            .map(|_| path.history_snapshot(self.initial_context))
     }
 
-    pub(super) fn extension_score_parts_q16_cached(
+    pub(super) fn extension_score_parts_q16(
         &self,
-        path: &PartialPath,
-        entry: BeamEntry<'_>,
-        ends_input: bool,
-        settings: &BeamModelSettings,
-        edge_penalty_q16: i32,
+        path: &impl ScoredPathContext,
+        input: &ExtensionScoreInput<'_>,
         mut score_cache: Option<&mut BeamScoreCache>,
-        prepared_context: Option<&PreparedOctagramContext>,
-        prepared_entry: &PreparedEntryMetadata,
-        prepared_user_score: Option<i32>,
     ) -> EntryScoreParts {
+        let settings = input.settings;
         let octagram_score = self.octagram_for(path).map_or(0, |model| {
             let prepared_word;
-            let word = match prepared_entry.octagram_word.as_ref() {
+            let word = match input.prepared_entry.octagram_word.as_ref() {
                 Some(word) => word,
                 None => {
-                    prepared_word = model.prepare_word(entry.text());
+                    prepared_word = model.prepare_word(input.entry.text());
                     &prepared_word
                 }
             };
             let octagram_parameters = &settings.parameters.octagram;
-            let raw_score = match (score_cache.as_deref_mut(), prepared_context) {
+            let raw_score = match (score_cache.as_deref_mut(), input.prepared_context) {
                 (Some(cache), Some(context)) => cache.octagram_scores.score_prepared_cached(
                     model,
                     context,
                     word,
-                    ends_input,
+                    input.ends_input,
                     octagram_parameters,
                 ),
                 (Some(cache), None) => cache.octagram_scores.score_parts(
                     model,
-                    &path.previous_word,
-                    &path.last_word,
+                    path.previous_word(),
+                    path.last_word(),
                     word,
-                    ends_input,
+                    input.ends_input,
                     octagram_parameters,
                 ),
                 (None, Some(context)) => {
-                    model.score_prepared_word(context, word, ends_input, octagram_parameters)
+                    model.score_prepared_word(context, word, input.ends_input, octagram_parameters)
                 }
                 (None, None) => {
-                    let context = model.prepare_context_parts(&path.previous_word, &path.last_word);
-                    model.score_prepared_word(&context, word, ends_input, octagram_parameters)
+                    let context =
+                        model.prepare_context_parts(path.previous_word(), path.last_word());
+                    model.score_prepared_word(&context, word, input.ends_input, octagram_parameters)
                 }
             };
             octagram_score_q16_with_scale(raw_score, settings.octagram_q16_per_score_point)
         });
-        let user_score_q16 = prepared_user_score.unwrap_or_else(|| {
+        let user_score_q16 = input.prepared_user_score.unwrap_or_else(|| {
             self.user_context.map_or(0, |model| {
                 let history = self
                     .history_snapshot(path)
@@ -542,21 +769,23 @@ impl<'model> BeamScoringContext<'model> {
                     cache.user_score_q16_prepared(
                         model,
                         history,
-                        entry,
+                        input.entry,
                         weight_percent,
-                        prepared_entry,
+                        input.prepared_entry,
                     )
                 } else {
-                    prepared_entry.user_score_q16(model, history, entry, weight_percent)
+                    input
+                        .prepared_entry
+                        .user_score_q16(model, history, input.entry, weight_percent)
                 }
             })
         });
         EntryScoreParts {
-            base: prepared_entry.score_q16,
+            base: input.prepared_entry.score_q16,
             user: user_score_q16,
             octagram: octagram_score,
-            boundary_penalty: segment_boundary_penalty_q16(path.edge_count, settings),
-            edge_penalty: edge_penalty_q16,
+            boundary_penalty: segment_boundary_penalty_q16(path.edge_count(), settings),
+            edge_penalty: input.edge_penalty_q16,
         }
     }
 }
@@ -571,9 +800,9 @@ pub(super) struct EntryScoreParts {
 }
 
 impl EntryScoreParts {
-    pub(super) fn scores(self, path: &PartialPath) -> (i32, i32, i32) {
+    pub(super) fn scores(self, path: &impl ScoredPathContext) -> (i32, i32, i32) {
         let score = path
-            .score_q16
+            .score_q16()
             .saturating_add(self.base)
             .saturating_add(self.user)
             .saturating_add(self.octagram)
@@ -581,8 +810,8 @@ impl EntryScoreParts {
             .saturating_sub(self.edge_penalty);
         (
             score,
-            path.octagram_score_q16.saturating_add(self.octagram),
-            path.user_score_q16.saturating_add(self.user),
+            path.octagram_score_q16().saturating_add(self.octagram),
+            path.user_score_q16().saturating_add(self.user),
         )
     }
 
@@ -618,26 +847,25 @@ impl EntryScoreParts {
 
 /// Scores one prepared dictionary row with the same context path used by beam
 /// edges. This is used by exact and leading-word rows before their category cap.
-pub(crate) fn score_dictionary_entry_with_context(
+pub(super) fn score_dictionary_entry_with_context(
     entry: DictionaryEntryView<'_>,
     ends_input: bool,
     scoring: &BeamScoringContext<'_>,
-    path: &PartialPath,
+    path: &RootScoringPath<'_>,
     settings: &BeamModelSettings,
     prepared_context: Option<&PreparedOctagramContext>,
     metadata: &PreparedEntryMetadata,
 ) -> (i32, Vec<CandidateAttribute>) {
-    let parts = scoring.extension_score_parts_q16_cached(
-        path,
-        BeamEntry::Image(entry),
+    let input = ExtensionScoreInput {
+        entry: BeamEntry::Image(entry),
         ends_input,
         settings,
-        0,
-        None,
+        edge_penalty_q16: 0,
         prepared_context,
-        metadata,
-        None,
-    );
+        prepared_entry: metadata,
+        prepared_user_score: None,
+    };
+    let parts = scoring.extension_score_parts_q16(path, &input, None);
     let (score, octagram_score, _user_score) = parts.scores(path);
     (
         score.saturating_sub(parts.base),
@@ -649,4 +877,10 @@ pub(crate) fn score_dictionary_entry_with_context(
             false,
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(scoring);
 }

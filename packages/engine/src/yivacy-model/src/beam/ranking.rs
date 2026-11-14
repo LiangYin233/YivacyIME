@@ -1,13 +1,13 @@
 //! Ranked dictionary buckets and bounded beam-entry selection.
 
-use super::analysis::is_cancelled;
-use super::beam_path::{HistoryRankKey, PartialPath};
-use super::beam_scoring::{
+use super::super::analysis::is_cancelled;
+use super::super::learned::BeamEdgeView;
+use super::super::octagram::{OctagramScoringContextKey, PreparedOctagramContext};
+use super::super::scoring::{
     segment_boundary_penalty_q16, BeamEntry, BeamModelSettings, BeamScoreCache, BeamScoringContext,
-    EntryScoreParts, PreparedEntryMetadata,
+    EntryScoreParts, ExtensionScoreInput, HistoryRankKey, PreparedEntryMetadata, ScoredPathContext,
 };
-use super::learned::BeamEdgeView;
-use super::octagram::{OctagramScoringContextKey, PreparedOctagramContext};
+use super::path::PartialPath;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
@@ -15,14 +15,14 @@ use std::sync::Arc;
 use yivacy_rules::DecoderParameters;
 
 #[derive(Clone, Copy)]
-pub(super) struct RelativeScoredBeamEntry<'a> {
-    pub(super) entry: BeamEntry<'a>,
-    pub(super) metadata: &'a PreparedEntryMetadata,
-    pub(super) parts: EntryScoreParts,
+pub(in super::super) struct RelativeScoredBeamEntry<'a> {
+    pub(in super::super) entry: BeamEntry<'a>,
+    pub(in super::super) metadata: &'a PreparedEntryMetadata,
+    pub(in super::super) parts: EntryScoreParts,
 }
 
 #[derive(Hash, Eq, PartialEq)]
-pub(super) struct BeamRankCacheKey {
+pub(in super::super) struct BeamRankCacheKey {
     dictionary_bucket_identity: usize,
     learned_bucket_identity: Option<usize>,
     ends_input: bool,
@@ -47,21 +47,21 @@ struct UserBucketCacheKey {
 }
 
 #[derive(Default)]
-pub(super) struct BeamRankCache<'a> {
+pub(in super::super) struct BeamRankCache<'a> {
     buckets: HashMap<BeamRankCacheKey, CachedBucketRank<'a>>,
     text_groups: HashMap<(usize, Option<usize>), PreparedTextGroups>,
     user_buckets: HashMap<UserBucketCacheKey, Arc<[i32]>>,
-    pub(super) user_bucket_rows: usize,
+    pub(in super::super) user_bucket_rows: usize,
 }
 
 impl BeamRankCache<'_> {
-    pub(super) fn begin_position(&mut self) {
+    pub(in super::super) fn begin_position(&mut self) {
         self.buckets.clear();
         self.user_buckets.clear();
         self.user_bucket_rows = 0;
     }
 
-    pub(super) fn user_bucket_scores(
+    pub(in super::super) fn user_bucket_scores(
         &mut self,
         scoring: &BeamScoringContext<'_>,
         path: &PartialPath,
@@ -114,13 +114,13 @@ impl BeamRankCache<'_> {
     }
 }
 
-pub(super) struct PreparedTextGroups {
-    pub(super) unique_rows: Vec<usize>,
-    pub(super) duplicates: Vec<(usize, usize)>,
+pub(in super::super) struct PreparedTextGroups {
+    pub(in super::super) unique_rows: Vec<usize>,
+    pub(in super::super) duplicates: Vec<(usize, usize)>,
 }
 
 impl PreparedTextGroups {
-    pub(super) fn new<'a>(
+    pub(in super::super) fn new<'a>(
         rows: &[RelativeScoredBeamEntry<'a>],
         text_indices: &mut HashMap<&'a str, usize>,
     ) -> Self {
@@ -140,7 +140,7 @@ impl PreparedTextGroups {
         groups
     }
 
-    pub(super) fn select_relative<'a>(
+    pub(in super::super) fn select_relative<'a>(
         &self,
         rows: &[RelativeScoredBeamEntry<'a>],
         selected: &mut Vec<RelativeScoredBeamEntry<'a>>,
@@ -155,7 +155,7 @@ impl PreparedTextGroups {
         }
     }
 
-    pub(super) fn select_scored<'a>(
+    pub(in super::super) fn select_scored<'a>(
         &self,
         rows: &[RelativeScoredBeamEntry<'a>],
         path: &PartialPath,
@@ -181,17 +181,47 @@ impl PreparedTextGroups {
     }
 }
 
-pub(super) struct ScoredBeamEntry<'a> {
-    pub(super) entry: BeamEntry<'a>,
-    pub(super) metadata: &'a PreparedEntryMetadata,
-    pub(super) scores: (i32, i32, i32),
+pub(in super::super) struct ScoredBeamEntry<'a> {
+    pub(in super::super) entry: BeamEntry<'a>,
+    pub(in super::super) metadata: &'a PreparedEntryMetadata,
+    pub(in super::super) scores: (i32, i32, i32),
 }
 
-pub(super) struct RankEdgeScratch<'edge> {
-    pub(super) ranked_entries: Vec<ScoredBeamEntry<'edge>>,
+pub(in super::super) struct RankEdgeScratch<'edge> {
+    ranked_entries: Vec<ScoredBeamEntry<'edge>>,
     all_parts: Vec<RelativeScoredBeamEntry<'edge>>,
     relative_entries: Vec<RelativeScoredBeamEntry<'edge>>,
     text_indices: HashMap<&'edge str, usize>,
+}
+
+impl<'edge> RankEdgeScratch<'edge> {
+    pub(in super::super) fn new() -> Self {
+        let max_entries = DecoderParameters::DEFAULT.max_edge_entries;
+        Self {
+            ranked_entries: Vec::with_capacity(max_entries),
+            all_parts: Vec::new(),
+            relative_entries: Vec::with_capacity(max_entries),
+            text_indices: HashMap::with_capacity(max_entries * 2),
+        }
+    }
+
+    pub(super) fn drain_ranked(&mut self) -> std::vec::Drain<'_, ScoredBeamEntry<'edge>> {
+        self.ranked_entries.drain(..)
+    }
+
+    #[cfg(test)]
+    pub(in super::super) fn ranked_entries(&self) -> &[ScoredBeamEntry<'edge>] {
+        &self.ranked_entries
+    }
+}
+
+pub(in super::super) struct EdgeRankRequest<'a, 'edge, 'dictionary, 'user> {
+    pub(in super::super) scoring: &'a BeamScoringContext<'a>,
+    pub(in super::super) path: &'a PartialPath,
+    pub(in super::super) edge: BeamEdgeView<'edge, 'dictionary, 'user>,
+    pub(in super::super) ends_input: bool,
+    pub(in super::super) settings: &'a BeamModelSettings,
+    pub(in super::super) prepared_context: Option<&'a PreparedOctagramContext>,
 }
 
 fn extend_ranked_entries_from_cache<'edge>(
@@ -201,7 +231,7 @@ fn extend_ranked_entries_from_cache<'edge>(
     settings: &BeamModelSettings,
     ranked_entries: &mut Vec<ScoredBeamEntry<'edge>>,
 ) -> bool {
-    let boundary_penalty = segment_boundary_penalty_q16(path.edge_count, settings);
+    let boundary_penalty = segment_boundary_penalty_q16(path.edge_count(), settings);
     let edge_penalty = edge.edge().penalty_q16;
     let (minimum_prefix, maximum_prefix) = cached_bucket_prefix_bounds(
         cached.minimum_relative_prefix,
@@ -227,19 +257,7 @@ fn extend_ranked_entries_from_cache<'edge>(
     true
 }
 
-impl<'edge> RankEdgeScratch<'edge> {
-    pub(super) fn new() -> Self {
-        let max_entries = DecoderParameters::DEFAULT.max_edge_entries;
-        Self {
-            ranked_entries: Vec::with_capacity(max_entries),
-            all_parts: Vec::new(),
-            relative_entries: Vec::with_capacity(max_entries),
-            text_indices: HashMap::with_capacity(max_entries * 2),
-        }
-    }
-}
-
-pub(super) fn beam_rank_cache_key(
+pub(in super::super) fn beam_rank_cache_key(
     scoring: &BeamScoringContext<'_>,
     path: &PartialPath,
     edge: BeamEdgeView<'_, '_, '_>,
@@ -274,7 +292,7 @@ fn relative_scored_entry_order(
         .then_with(|| left.entry.code().cmp(right.entry.code()))
 }
 
-pub(super) fn rank_relative_scored_entries_with_limit(
+pub(in super::super) fn rank_relative_scored_entries_with_limit(
     entries: &mut Vec<RelativeScoredBeamEntry<'_>>,
     limit: usize,
 ) {
@@ -285,7 +303,7 @@ pub(super) fn rank_relative_scored_entries_with_limit(
     entries.sort_unstable_by(relative_scored_entry_order);
 }
 
-pub(super) fn relative_rank_is_exact(
+pub(in super::super) fn relative_rank_is_exact(
     path_score: i32,
     minimum_prefix: i64,
     maximum_prefix: i64,
@@ -295,7 +313,7 @@ pub(super) fn relative_rank_is_exact(
     lowest >= i64::from(i32::MIN) && highest <= i64::from(i32::MAX)
 }
 
-pub(super) fn cached_bucket_prefix_bounds(
+pub(in super::super) fn cached_bucket_prefix_bounds(
     minimum_relative_prefix: i64,
     maximum_relative_prefix: i64,
     minimum_relative_total: i64,
@@ -318,24 +336,18 @@ pub(super) fn cached_bucket_prefix_bounds(
 }
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct BucketRankStatus {
+pub(in super::super) struct BucketRankStatus {
     #[cfg(test)]
-    pub(super) cache_eligible: bool,
-    pub(super) cache_hit: bool,
-    pub(super) saturation_fallback: bool,
-    pub(super) scanned_rows: usize,
+    pub(in super::super) cache_eligible: bool,
+    pub(in super::super) cache_hit: bool,
+    pub(in super::super) saturation_fallback: bool,
+    pub(in super::super) scanned_rows: usize,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn rank_edge_entries<'edge, 'dictionary, 'user>(
-    scoring: &BeamScoringContext<'_>,
-    path: &PartialPath,
-    edge: BeamEdgeView<'edge, 'dictionary, 'user>,
-    ends_input: bool,
-    settings: &BeamModelSettings,
+pub(in super::super) fn rank_edge_entries<'edge, 'dictionary, 'user>(
+    request: &EdgeRankRequest<'_, 'edge, 'dictionary, 'user>,
     score_cache: &mut BeamScoreCache,
     rank_cache: &mut BeamRankCache<'edge>,
-    prepared_context: Option<&PreparedOctagramContext>,
     scratch: &mut RankEdgeScratch<'edge>,
     cancellation: Option<&AtomicBool>,
 ) -> Option<BucketRankStatus>
@@ -343,6 +355,14 @@ where
     'dictionary: 'edge,
     'user: 'edge,
 {
+    let EdgeRankRequest {
+        scoring,
+        path,
+        edge,
+        ends_input,
+        settings,
+        prepared_context,
+    } = *request;
     let RankEdgeScratch {
         ranked_entries,
         all_parts,
@@ -382,17 +402,16 @@ where
         if is_cancelled(cancellation) {
             return None;
         }
-        let parts = scoring.extension_score_parts_q16_cached(
-            path,
+        let input = ExtensionScoreInput {
             entry,
             ends_input,
             settings,
-            edge_penalty,
-            Some(&mut *score_cache),
+            edge_penalty_q16: edge_penalty,
             prepared_context,
-            metadata,
-            user_scores.as_mut().and_then(Iterator::next),
-        );
+            prepared_entry: metadata,
+            prepared_user_score: user_scores.as_mut().and_then(Iterator::next),
+        };
+        let parts = scoring.extension_score_parts_q16(path, &input, Some(&mut *score_cache));
         let (minimum, maximum, total) = parts.relative_prefix_bounds();
         minimum_relative_prefix = minimum_relative_prefix.min(minimum);
         maximum_relative_prefix = maximum_relative_prefix.max(maximum);
@@ -419,7 +438,7 @@ where
         maximum_relative_prefix,
         minimum_relative_total,
         maximum_relative_total,
-        segment_boundary_penalty_q16(path.edge_count, settings),
+        segment_boundary_penalty_q16(path.edge_count(), settings),
         edge_penalty,
     );
     if relative_rank_is_exact(path.score_q16, minimum_prefix, maximum_prefix) {
@@ -473,7 +492,10 @@ fn scored_entry_order(left: &ScoredBeamEntry<'_>, right: &ScoredBeamEntry<'_>) -
         .then_with(|| left.entry.code().cmp(right.entry.code()))
 }
 
-pub(super) fn rank_scored_entries_with_limit(entries: &mut Vec<ScoredBeamEntry<'_>>, limit: usize) {
+pub(in super::super) fn rank_scored_entries_with_limit(
+    entries: &mut Vec<ScoredBeamEntry<'_>>,
+    limit: usize,
+) {
     if entries.len() > limit {
         entries.select_nth_unstable_by(limit - 1, scored_entry_order);
         entries.truncate(limit);

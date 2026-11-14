@@ -1,11 +1,10 @@
 //! User-learned word edges merged into the decoding graph.
 
 use super::analysis::{edge_order, is_cancelled, SegmentEdge};
-use super::beam_scoring::{BeamEntry, PreparedEntryMetadata};
+use super::scoring::{BeamEntry, PreparedBeamBucket, PreparedEntryMetadata};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use yivacy_dict::DictionaryEntryView;
 use yivacy_pinyin::PinyinGraph;
 
 use yivacy_types::{LearnedWord, SegmentKind};
@@ -68,20 +67,15 @@ pub(super) struct LearnedEdgeDraft<'a> {
 }
 
 pub(super) struct PreparedBeamEdgeData<'a> {
-    pub(super) dictionary_entries: Arc<[PreparedBeamEntry<'a>]>,
+    pub(super) dictionary_entries: PreparedBeamBucket<'a>,
     pub(super) learned_metadata: Vec<Arc<PreparedEntryMetadata>>,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct BeamEdgeView<'edge, 'dictionary, 'user> {
     pub(super) beam_edge: &'edge BeamEdge<'user>,
-    pub(super) dictionary_entries: &'edge Arc<[PreparedBeamEntry<'dictionary>]>,
+    pub(super) dictionary_entries: &'edge PreparedBeamBucket<'dictionary>,
     pub(super) learned_metadata: &'edge [Arc<PreparedEntryMetadata>],
-}
-
-pub(super) struct PreparedBeamEntry<'a> {
-    pub(super) entry: DictionaryEntryView<'a>,
-    pub(super) metadata: Arc<PreparedEntryMetadata>,
 }
 
 impl<'edge, 'dictionary, 'user> BeamEdgeView<'edge, 'dictionary, 'user> {
@@ -129,8 +123,6 @@ impl<'edge, 'dictionary, 'user> BeamEdgeView<'edge, 'dictionary, 'user> {
             )
     }
 }
-
-pub(super) type PreparedBeamBucket<'a> = Arc<[PreparedBeamEntry<'a>]>;
 
 type MatchedLearnedWord<'a> = (
     &'a LearnedWord,

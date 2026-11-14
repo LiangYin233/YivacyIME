@@ -3,7 +3,7 @@
 use yivacy_types::CandidateAttribute;
 
 use super::analysis::{is_cancelled, lookup_edge_entries, SegmentationAnalysis};
-use super::ranking::{multi_syllable_length_penalty, subtract_prefix_penalties};
+use super::scoring::{multi_syllable_length_penalty, subtract_prefix_penalties};
 use super::weights::{entry_score_q16, DictionaryWeightScale};
 use std::cmp::Ordering;
 use std::collections::hash_map::Entry;

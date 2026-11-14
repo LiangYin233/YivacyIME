@@ -1,5 +1,5 @@
 macro_rules! yivacy_tests {
-    (beam_path) => {
+    (scoring) => {
         use super::*;
 
         #[test]
@@ -24,6 +24,7 @@ macro_rules! yivacy_tests {
     (refresh) => {
         use super::*;
         use yivacy_dict::DictionaryEntry;
+        use yivacy_types::{Candidate, CandidateAttribute, CandidateSource};
 
         fn candidate_learning_path(
             candidate: &Candidate,
@@ -65,7 +66,7 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_literal_code("快捷", "xian", 50),
                 DictionaryEntry::from_syllables("好", ["hao"], 100),
             ]);
-            let mut cache = CandidateReadingCache::new(&dictionary);
+            let mut cache = crate::analysis::ReadingCache::new(&dictionary);
             for _ in 0..3 {
                 for (code, text) in [
                     ("xian", "先"),
@@ -133,7 +134,7 @@ macro_rules! yivacy_tests {
                 attributes: Vec::new(),
                 annotation: None,
             };
-            let mut cache = CandidateReadingCache::new(&dictionary);
+            let mut cache = crate::analysis::ReadingCache::new(&dictionary);
             assert!(cache
                 .path_with_code(
                     &candidate,
@@ -832,11 +833,22 @@ macro_rules! yivacy_tests {
         use yivacy_types::CandidateAttribute;
         use crate::analysis::{best_segments_with_analysis_settings, prune_mixed_segment_edges, CandidateMatchKind, SegmentationAnalysis};
         use crate::recall::{abbreviation_candidates, prefix_candidates, prefix_unit_candidates_with_ranking, retain_candidate_budget};
-        use crate::beam::{beam_candidates_with_analysis, BeamSearchSettings};
-        use crate::beam_path::{HistorySnapshot, PartialPath, SharedLearningToken, SharedPathNode};
+        use crate::beam::{
+            beam_candidates_with_analysis, beam_rank_cache_key, cached_bucket_prefix_bounds,
+            rank_relative_scored_entries_with_limit, rank_scored_entries_with_limit,
+            relative_rank_is_exact, test_prune_paths as prune_paths,
+            test_rank_edge_entries as rank_edge_entries, BeamSearchSettings, PreparedTextGroups,
+            RelativeScoredBeamEntry, ScoredBeamEntry, SharedLearningToken, SharedPathNode,
+            TestBeamRankCache as BeamRankCache, TestEdgeRankRequest as EdgeRankRequest,
+            TestPartialPath as PartialPath, TestPruneScratch as PruneScratch,
+            TestRankEdgeScratch as RankEdgeScratch,
+        };
         use crate::learned::{BeamEdge, BeamEdgeView, LearnedEdgeDraft};
-        use crate::beam_scoring::{BeamEntry, BeamModelSettings, BeamScoringContext, EntryScoreParts, PreparedEntryCache, PreparedEntryMetadata, BeamScoreCache};
-        use crate::beam_ranking::{BeamRankCache, PreparedTextGroups, RelativeScoredBeamEntry, ScoredBeamEntry, beam_rank_cache_key, cached_bucket_prefix_bounds, rank_edge_entries, rank_relative_scored_entries_with_limit, rank_scored_entries_with_limit, relative_rank_is_exact};
+        use crate::scoring::{
+            segment_boundary_penalty_q16, BeamEntry, BeamModelSettings, BeamScoreCache,
+            BeamScoringContext, EntryScoreParts, HistorySnapshot, PreparedBeamEntry,
+            PreparedEntryCache, PreparedEntryMetadata,
+        };
         use yivacy_pinyin::SpellingRules;
         use yivacy_rules::{DecoderParameters, EngineParameters, RankingParameters};
         use std::collections::{HashMap, HashSet};
@@ -937,7 +949,7 @@ macro_rules! yivacy_tests {
             let analysis = SegmentationAnalysis::new(&dictionary, "jia", 0);
             let edge = analysis.edges.iter().find(|edge| edge.start == 0 && edge.end == 3
                 && edge.reading.as_deref() == Some(&["jia".to_owned()][..]) && edge.key_id.is_some()).unwrap();
-            let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
+            let settings = BeamModelSettings::default_test();
             let mut cache = PreparedEntryCache::default();
             let bucket = cache.get_or_prepare_bucket(&dictionary, edge, &settings, None);
             assert_eq!(bucket.len(), 2);
@@ -2730,8 +2742,8 @@ macro_rules! yivacy_tests {
                     } else {
                         format!("异文{index}")
                     };
-                    let mut path = crate::beam_path::PartialPath::root(&[]);
-                    path.shared = crate::beam_path::SharedPathNode::extend(
+                    let mut path = PartialPath::root(&[], &mut |_| 0);
+                    path.shared = SharedPathNode::extend(
                         &path.shared,
                         Arc::from(text.as_str()),
                         None,
@@ -2745,11 +2757,11 @@ macro_rules! yivacy_tests {
                 .collect::<Vec<_>>();
             let prune = |quota: usize, width: usize| {
                 let mut selected = paths.clone();
-                crate::beam_path::prune_paths(
+                prune_paths(
                     &mut selected,
                     width,
                     quota,
-                    &mut crate::beam_path::PruneScratch::default(),
+                    &mut PruneScratch::default(),
                 );
                 selected
                     .iter()
@@ -2791,7 +2803,7 @@ macro_rules! yivacy_tests {
                 use_score_floor: bool,
             ) -> Vec<PartialPath> {
                 let mut selected = Vec::new();
-                let mut scratch = crate::beam_path::PruneScratch::default();
+                let mut scratch = PruneScratch::default();
                 let mut offset = 0;
                 let mut pending_prune = false;
                 let mut score_floor = None;
@@ -2808,7 +2820,7 @@ macro_rules! yivacy_tests {
                         selected.push(path.clone());
                         pending_prune = selected.len() < threshold;
                         if !pending_prune {
-                            crate::beam_path::prune_paths(
+                            prune_paths(
                                 &mut selected,
                                 beam_width,
                                 paths_per_context,
@@ -2820,7 +2832,7 @@ macro_rules! yivacy_tests {
                         }
                     }
                     if flush_each_batch && pending_prune && offset < end {
-                        crate::beam_path::prune_paths(
+                        prune_paths(
                             &mut selected,
                             beam_width,
                             paths_per_context,
@@ -2836,7 +2848,7 @@ macro_rules! yivacy_tests {
                     pending_prune = true;
                 }
                 if pending_prune {
-                    crate::beam_path::prune_paths(
+                    prune_paths(
                         &mut selected,
                         beam_width,
                         paths_per_context,
@@ -2848,7 +2860,7 @@ macro_rules! yivacy_tests {
 
             let make_path =
                 |text: String, score: i32, context: (usize, usize, u8), edge_count: u16, tag: String| {
-                    let mut path = PartialPath::root(&[]);
+                    let mut path = PartialPath::root(&[], &mut |_| 0);
                     path.shared = SharedPathNode::extend(
                         &path.shared,
                         Arc::from(text.as_str()),
@@ -2981,7 +2993,7 @@ macro_rules! yivacy_tests {
                 initial_context: &[],
                 user_context: Some(&scorer),
             };
-            let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
+            let settings = BeamModelSettings::default_test();
             let dictionary = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("甲", ["ni"], 100),
                 DictionaryEntry::from_syllables("乙", ["ni"], 50),
@@ -3012,10 +3024,10 @@ macro_rules! yivacy_tests {
                 learned_bucket: None,
                 shared_code: Arc::from("ni"),
             };
-            let dictionary_entries: Arc<[crate::learned::PreparedBeamEntry<'_>]> = rows
+            let dictionary_entries: Arc<[PreparedBeamEntry<'_>]> = rows
                 .iter()
                 .zip(&metadata)
-                .map(|(&entry, metadata)| crate::learned::PreparedBeamEntry {
+                .map(|(&entry, metadata)| PreparedBeamEntry {
                     entry,
                     metadata: Arc::clone(metadata),
                 })
@@ -3027,7 +3039,7 @@ macro_rules! yivacy_tests {
                 learned_metadata: &[],
             };
             let path = |prefix: &str, last: &str| {
-                let path = crate::beam_path::PartialPath::root(&[]);
+                let path = PartialPath::root(&[], &mut |_| 0);
                 path.shared
                     .history_cache
                     .set(HistorySnapshot::new(vec![prefix.into(), last.into()]))
@@ -3093,7 +3105,7 @@ macro_rules! yivacy_tests {
             let rows = (0..96)
                 .map(|index| learned_word(&format!("词{}", index % 39), "shi", &["shi"]))
                 .collect::<Vec<_>>();
-            let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
+            let settings = BeamModelSettings::default_test();
             let metadata = rows
                 .iter()
                 .map(|entry| {
@@ -3105,7 +3117,7 @@ macro_rules! yivacy_tests {
                 .zip(&metadata)
                 .enumerate()
                 .map(
-                    |(index, (entry, metadata))| crate::beam_ranking::RelativeScoredBeamEntry {
+                    |(index, (entry, metadata))| RelativeScoredBeamEntry {
                         entry: BeamEntry::Learned(entry),
                         metadata,
                         parts: EntryScoreParts {
@@ -3119,11 +3131,11 @@ macro_rules! yivacy_tests {
                 )
                 .collect::<Vec<_>>();
             let mut indices = HashMap::new();
-            let groups = crate::beam_ranking::PreparedTextGroups::new(&parts, &mut indices);
+            let groups = PreparedTextGroups::new(&parts, &mut indices);
             assert_eq!(groups.unique_rows.len(), 39);
             assert_eq!(groups.duplicates.len(), 57);
             for path_score in [0, i32::MIN + 2, i32::MAX - 1] {
-                let mut path = crate::beam_path::PartialPath::root(&[]);
+                let mut path = PartialPath::root(&[], &mut |_| 0);
                 path.score_q16 = path_score;
                 let mut expected: Vec<ScoredBeamEntry<'_>> = Vec::new();
                 indices.clear();
@@ -3189,7 +3201,7 @@ macro_rules! yivacy_tests {
                 learned_word("更高分", "shi", &["shi"]),
                 learned_word("较低分", "shi", &["shi"]),
             ];
-            let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
+            let settings = BeamModelSettings::default_test();
             let metadata = rows
                 .iter()
                 .map(|entry| {
@@ -3226,7 +3238,7 @@ macro_rules! yivacy_tests {
                     edge_penalty: 2,
                 },
             ];
-            let mut path = crate::beam_path::PartialPath::root(&[]);
+            let mut path = PartialPath::root(&[], &mut |_| 0);
             path.score_q16 = 10_000;
             let mut minimum_prefix = 0_i64;
             let mut maximum_prefix = 0_i64;
@@ -3313,7 +3325,7 @@ macro_rules! yivacy_tests {
                 saturating_parts.edge_penalty,
             );
             assert!(!relative_rank_is_exact(edge_path_score, minimum, maximum));
-            let mut edge_path = crate::beam_path::PartialPath::root(&[]);
+            let mut edge_path = PartialPath::root(&[], &mut |_| 0);
             edge_path.score_q16 = edge_path_score;
             assert_eq!(saturating_parts.scores(&edge_path).0, i32::MAX - 100);
             assert_ne!(
@@ -3369,7 +3381,7 @@ macro_rules! yivacy_tests {
             let dictionary =
                 MemoryDictionary::new([DictionaryEntry::from_syllables("目标", ["mu"], 1)]);
             let entry = dictionary.entries().next().unwrap();
-            let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
+            let settings = BeamModelSettings::default_test();
             let prepared = PreparedEntryMetadata::new(BeamEntry::Image(entry), &settings, None);
             let history = HistorySnapshot::new(vec!["前缀".to_owned(), "尾".to_owned()]);
             let mut cache = BeamScoreCache::default();
@@ -3466,7 +3478,7 @@ macro_rules! yivacy_tests {
             let dictionary =
                 MemoryDictionary::new([DictionaryEntry::from_syllables("目标", ["mu"], 1)]);
             let entry = dictionary.entries().next().unwrap();
-            let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
+            let settings = BeamModelSettings::default_test();
             let prepared = PreparedEntryMetadata::new(BeamEntry::Image(entry), &settings, None);
             let first_history = HistorySnapshot::new(vec!["前一段".to_owned(), "尾".to_owned()]);
             let same_window_history =
@@ -3550,7 +3562,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn prepared_entry_cache_interns_text_ids_across_readings_and_initial_context() {
-            let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
+            let settings = BeamModelSettings::default_test();
             let dictionary = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("同文", ["tong"], 100),
                 DictionaryEntry::from_syllables("同文", ["wen"], 200),
@@ -3583,7 +3595,7 @@ macro_rules! yivacy_tests {
                 text: "同文".to_owned(),
                 reading: vec!["tong".to_owned()],
             }];
-            let root = cache.root_path(&context);
+            let root = PartialPath::root(&context, &mut |text| cache.intern_text_id(text));
             assert_eq!(root.last_word_id, first.text_id);
             assert_eq!(root.previous_word_id, 0);
         }
@@ -3599,7 +3611,7 @@ macro_rules! yivacy_tests {
             let cloned = first.clone();
             let overlay = learned_word("学习甲", "jia", &["jia"]);
             let other_overlay = learned_word("学习乙", "yi", &["yi"]);
-            let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
+            let settings = BeamModelSettings::default_test();
             let mut cache = PreparedEntryCache::default();
             let first_metadata = cache.get_or_prepare(first.entries().next().unwrap(), &settings, None);
             let clone_metadata = cache.get_or_prepare(cloned.entries().next().unwrap(), &settings, None);
@@ -3684,7 +3696,7 @@ macro_rules! yivacy_tests {
             let dictionary = MemoryDictionary::new((0..96).map(|index| {
                 DictionaryEntry::from_literal_code(format!("词{index}"), "a", 10_000 - index)
             }));
-            let settings = BeamModelSettings::new(BeamSearchSettings::new(64, 32));
+            let settings = BeamModelSettings::default_test();
             let edge = crate::analysis::SegmentEdge {
                 key_id: None,
                 start: 0,
@@ -3717,18 +3729,20 @@ macro_rules! yivacy_tests {
             };
             let mut score_cache = BeamScoreCache::default();
             let mut rank_cache = BeamRankCache::default();
-            let mut scratch = crate::beam_ranking::RankEdgeScratch::new();
-            let mut first_path = crate::beam_path::PartialPath::root(&[]);
+            let mut scratch = RankEdgeScratch::new();
+            let mut first_path = PartialPath::root(&[], &mut |_| 0);
             first_path.score_q16 = 2_000;
             let first_status = rank_edge_entries(
-                &scoring,
-                &first_path,
-                beam_edge_view,
-                true,
-                &settings,
+                &EdgeRankRequest {
+                    scoring: &scoring,
+                    path: &first_path,
+                    edge: beam_edge_view,
+                    ends_input: true,
+                    settings: &settings,
+                    prepared_context: None,
+                },
                 &mut score_cache,
                 &mut rank_cache,
-                None,
                 &mut scratch,
                 None,
             )
@@ -3737,30 +3751,32 @@ macro_rules! yivacy_tests {
             assert!(!first_status.cache_hit);
             assert_eq!(first_status.scanned_rows, 96);
             let first_order = scratch
-                .ranked_entries
+                .ranked_entries()
                 .iter()
                 .map(|entry| (entry.entry.text().to_owned(), entry.scores))
                 .collect::<Vec<_>>();
 
-            let mut second_path = crate::beam_path::PartialPath::root(&[]);
+            let mut second_path = PartialPath::root(&[], &mut |_| 0);
             second_path.score_q16 = 3_000;
             let second_status = rank_edge_entries(
-                &scoring,
-                &second_path,
-                beam_edge_view,
-                true,
-                &settings,
+                &EdgeRankRequest {
+                    scoring: &scoring,
+                    path: &second_path,
+                    edge: beam_edge_view,
+                    ends_input: true,
+                    settings: &settings,
+                    prepared_context: None,
+                },
                 &mut score_cache,
                 &mut rank_cache,
-                None,
                 &mut scratch,
                 None,
             )
             .expect("cached bucket ranking succeeds");
             assert!(second_status.cache_hit);
             assert_eq!(second_status.scanned_rows, 0);
-            assert_eq!(scratch.ranked_entries.len(), first_order.len());
-            for (scored, (text, first_scores)) in scratch.ranked_entries.iter().zip(&first_order) {
+            assert_eq!(scratch.ranked_entries().len(), first_order.len());
+            for (scored, (text, first_scores)) in scratch.ranked_entries().iter().zip(&first_order) {
                 assert_eq!(&scored.entry.text(), text);
                 assert_eq!(scored.scores.0, first_scores.0 + 1_000);
                 assert_eq!(scored.scores.1, first_scores.1);
@@ -3787,47 +3803,51 @@ macro_rules! yivacy_tests {
                 dictionary_entries: &shared_dictionary_entries,
                 learned_metadata: &[],
             };
-            let mut cross_edge_path = crate::beam_path::PartialPath::root(&[]);
+            let mut cross_edge_path = PartialPath::root(&[], &mut |_| 0);
             cross_edge_path.score_q16 = 4_000;
             cross_edge_path.edge_count = 1;
             let cross_edge_status = rank_edge_entries(
-                &scoring,
-                &cross_edge_path,
-                alternate_edge_view,
-                true,
-                &settings,
+                &EdgeRankRequest {
+                    scoring: &scoring,
+                    path: &cross_edge_path,
+                    edge: alternate_edge_view,
+                    ends_input: true,
+                    settings: &settings,
+                    prepared_context: None,
+                },
                 &mut score_cache,
                 &mut rank_cache,
-                None,
                 &mut scratch,
                 None,
             )
             .expect("shared dictionary bucket ranking succeeds");
             assert!(cross_edge_status.cache_hit);
             assert_eq!(cross_edge_status.scanned_rows, 0);
-            let common_penalty = crate::beam_scoring::segment_boundary_penalty_q16(1, &settings) + 123;
+            let common_penalty = segment_boundary_penalty_q16(1, &settings) + 123;
             let prior_top_scores = first_order
                 .iter()
-                .find(|(text, _)| text == &scratch.ranked_entries[0].entry.text())
+                .find(|(text, _)| text == &scratch.ranked_entries()[0].entry.text())
                 .expect("cached top row exists in the first ranking")
                 .1;
             assert_eq!(
-                scratch.ranked_entries[0].scores.0,
+                scratch.ranked_entries()[0].scores.0,
                 prior_top_scores.0 + 2_000 - common_penalty
             );
 
-            let mut saturated_path = crate::beam_path::PartialPath::root(&[]);
+            let mut saturated_path = PartialPath::root(&[], &mut |_| 0);
             saturated_path.score_q16 = i32::MAX - 1;
             saturated_path.edge_count = 1;
             let saturated_status = rank_edge_entries(
-                &scoring,
-                &saturated_path,
-                alternate_edge_view,
-                true,
-                &settings,
+                &EdgeRankRequest {
+                    scoring: &scoring,
+                    path: &saturated_path,
+                    edge: alternate_edge_view,
+                    ends_input: true,
+                    settings: &settings,
+                    prepared_context: None,
+                },
                 &mut score_cache,
                 &mut rank_cache,
-                None,
                 &mut scratch,
                 None,
             )
@@ -3854,14 +3874,16 @@ macro_rules! yivacy_tests {
                 learned_metadata: &learned_metadata,
             };
             let learned_status = rank_edge_entries(
-                &scoring,
-                &cross_edge_path,
-                learned_edge_view,
-                true,
-                &settings,
+                &EdgeRankRequest {
+                    scoring: &scoring,
+                    path: &cross_edge_path,
+                    edge: learned_edge_view,
+                    ends_input: true,
+                    settings: &settings,
+                    prepared_context: None,
+                },
                 &mut score_cache,
                 &mut rank_cache,
-                None,
                 &mut scratch,
                 None,
             )
@@ -3869,7 +3891,7 @@ macro_rules! yivacy_tests {
             assert!(!learned_status.cache_hit);
             assert_eq!(learned_status.scanned_rows, 97);
             let learned_order = scratch
-                .ranked_entries
+                .ranked_entries()
                 .iter()
                 .map(|entry| (entry.entry.text().to_owned(), entry.scores))
                 .collect::<Vec<_>>();
@@ -3895,21 +3917,23 @@ macro_rules! yivacy_tests {
                 learned_metadata: &learned_metadata,
             };
             let shared_learned_status = rank_edge_entries(
-                &scoring,
-                &cross_edge_path,
-                shared_learned_edge_view,
-                true,
-                &settings,
+                &EdgeRankRequest {
+                    scoring: &scoring,
+                    path: &cross_edge_path,
+                    edge: shared_learned_edge_view,
+                    ends_input: true,
+                    settings: &settings,
+                    prepared_context: None,
+                },
                 &mut score_cache,
                 &mut rank_cache,
-                None,
                 &mut scratch,
                 None,
             )
             .expect("identical learned bucket ranking succeeds");
             assert!(shared_learned_status.cache_hit);
             assert_eq!(shared_learned_status.scanned_rows, 0);
-            for scored in &scratch.ranked_entries {
+            for scored in scratch.ranked_entries() {
                 let previous = learned_order
                     .iter()
                     .find(|(text, _)| text == &scored.entry.text())
@@ -3935,14 +3959,16 @@ macro_rules! yivacy_tests {
                 learned_metadata: &distinct_metadata,
             };
             let distinct_status = rank_edge_entries(
-                &scoring,
-                &cross_edge_path,
-                distinct_learned_edge_view,
-                true,
-                &settings,
+                &EdgeRankRequest {
+                    scoring: &scoring,
+                    path: &cross_edge_path,
+                    edge: distinct_learned_edge_view,
+                    ends_input: true,
+                    settings: &settings,
+                    prepared_context: None,
+                },
                 &mut score_cache,
                 &mut rank_cache,
-                None,
                 &mut scratch,
                 None,
             )
@@ -3990,17 +4016,17 @@ macro_rules! yivacy_tests {
                 learned_bucket: None,
                 shared_code: Arc::from("a"),
             };
-            let empty_dictionary: Arc<[crate::learned::PreparedBeamEntry<'_>]> = Arc::from([]);
+            let empty_dictionary: Arc<[PreparedBeamEntry<'_>]> = Arc::from([]);
             let empty_edge_view = BeamEdgeView {
                 beam_edge: &empty_edge,
                 dictionary_entries: &empty_dictionary,
                 learned_metadata: &[],
             };
-            let mut short_path = crate::beam_path::PartialPath::root(&[]);
+            let mut short_path = PartialPath::root(&[], &mut |_| 0);
             short_path.shared = SharedPathNode::extend(
                 &SharedPathNode::root(),
                 Arc::from("尾"),
-                Some(crate::beam_path::SharedLearningToken {
+                Some(SharedLearningToken {
                     code: Arc::from("a"),
                     reading: Arc::from([]),
                 }),
@@ -4009,26 +4035,26 @@ macro_rules! yivacy_tests {
             let first = SharedPathNode::extend(
                 &root,
                 Arc::from("前"),
-                Some(crate::beam_path::SharedLearningToken {
+                Some(SharedLearningToken {
                     code: Arc::from("a"),
                     reading: Arc::from([]),
                 }),
             );
-            let mut long_path = crate::beam_path::PartialPath::root(&[]);
+            let mut long_path = PartialPath::root(&[], &mut |_| 0);
             long_path.shared = SharedPathNode::extend(
                 &first,
                 Arc::from("尾"),
-                Some(crate::beam_path::SharedLearningToken {
+                Some(SharedLearningToken {
                     code: Arc::from("a"),
                     reading: Arc::from([]),
                 }),
             );
 
-            let mut other_path = crate::beam_path::PartialPath::root(&[]);
+            let mut other_path = PartialPath::root(&[], &mut |_| 0);
             other_path.shared = SharedPathNode::extend(
                 &SharedPathNode::root(),
                 Arc::from("末"),
-                Some(crate::beam_path::SharedLearningToken {
+                Some(SharedLearningToken {
                     code: Arc::from("a"),
                     reading: Arc::from([]),
                 }),
@@ -4086,6 +4112,7 @@ macro_rules! yivacy_tests {
         use super::super::octagram::OctagramScoreCache;
         use super::super::{validate_octagram_file, OctagramModel};
         use crate::beam::{beam_candidates_with_analysis, BeamSearchSettings};
+        use crate::scoring::octagram_score_q16_with_scale;
         use std::collections::{BTreeMap, HashSet, VecDeque};
         use std::fs;
         use std::path::{Path, PathBuf};
@@ -4562,7 +4589,7 @@ macro_rules! yivacy_tests {
             ]
             .into_iter()
             .map(|score| {
-                crate::beam_path::octagram_score_q16_with_scale(
+                octagram_score_q16_with_scale(
                     score,
                     yivacy_rules::OctagramParameters::DEFAULT.q16_per_score_point,
                 )
@@ -4667,7 +4694,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn octagram_q16_conversion_rounds_and_saturates() {
-            let convert = |score| crate::beam_path::octagram_score_q16_with_scale(score, 1_024.0);
+            let convert = |score| octagram_score_q16_with_scale(score, 1_024.0);
             assert_eq!(convert(1.5), 1_536);
             assert_eq!(convert(-1.5), -1_536);
             assert_eq!(convert(0.5), 512);

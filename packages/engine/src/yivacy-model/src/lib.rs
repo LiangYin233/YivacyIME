@@ -3,14 +3,12 @@
 
 mod analysis;
 mod beam;
-mod beam_path;
-mod beam_ranking;
-mod beam_scoring;
 mod learned;
 mod octagram;
 mod ranking;
 mod recall;
 mod refresh;
+mod scoring;
 mod timings;
 mod weights;
 

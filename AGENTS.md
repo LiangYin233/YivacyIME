@@ -119,25 +119,6 @@ This rebuilds the engine server (`yivacy-server` plus the engine library `yivacy
 
 Do not claim that a build is complete when only a file under `target/` was rebuilt. The runtime is loaded from `artifacts/`.
 
-### Candidate UI development
-
-For an iteration that changes only the candidate UI, the development staging command may be used while working:
-
-```powershell
-.\tools\dev\ui.ps1 -Build
-```
-
-It must finish successfully and replace `artifacts/yivacy-ui.exe`. Before committing the change, run the full `cargo xtask package` command so all packaged files and `artifacts/manifest.json` match the current source tree.
-
-### TSF development
-
-For TSF-only development, use the bridge helper first if needed, then run the full package command before committing:
-
-```powershell
-.\tools\dev\bridge.ps1
-cargo xtask package
-```
-
 ### Runtime resources
 
 Keep the packaged UI and icon resources inside the staged runtime folder, with the icons in its `assets/` subdirectory, which is where the TSF bridge looks them up. The TSF registration icon and the Tauri application icon must come from the canonical assets under `assets/`. The packaged dictionary is `assets/dictionary/yivacyime.dict.yaml` plus that directory's `LICENSES`; installation and recovery compile the YAML into the data root's `dictionary/build/` rather than shipping a compiled image.

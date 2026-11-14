@@ -5,6 +5,7 @@ import { installReactDom, mountReactModule, mockModules } from '../test-support.
 test('input preference switches serialize saves, preserve failed values, and surface custom keys', async () => {
   const { window, restore } = installReactDom();
   const pending = [];
+  const navigated = [];
   globalThis.overviewTest = {
     settings: {
       extensions: { emoji_enabled: true, opencc_profile: 'unchanged' },
@@ -18,7 +19,7 @@ test('input preference switches serialize saves, preserve failed values, and sur
     update: (change, localApply) => new Promise(resolve => pending.push({ change, localApply, resolve })),
     refresh: () => Promise.resolve(),
     refreshEngineStatus: () => Promise.resolve(),
-    setActiveSection: () => {},
+    setActiveSection: (section) => navigated.push(section),
   };
   let fixture;
   try {
@@ -122,6 +123,8 @@ test('input preference switches serialize saves, preserve failed values, and sur
     };
     const emoji = document.getElementById('emoji-enabled');
     const profile = document.getElementById('opencc-profile');
+    assert.ok(profile.parentElement.querySelector('.settings-select-arrow svg'));
+    assert.equal(profile.parentElement.querySelector('.settings-select-arrow').getAttribute('aria-hidden'), 'true');
     await act(async () => emoji.click());
     assert.equal(pending.length, 1);
     assert.deepEqual(pending[0].change, {
@@ -132,7 +135,13 @@ test('input preference switches serialize saves, preserve failed values, and sur
     await finishExtensionSave();
     assert.equal(emoji.disabled, false);
     assert.equal(profile.disabled, false);
-    for (const [value, label] of [['s2t', '繁体'], ['t2s', '简体']]) {
+    assert.equal(profile.options.length, 19);
+    for (const [value, label] of [
+      ['s2t', '简体 → 繁体'],
+      ['s2twp', '简体 → 台湾正体（含惯用词）'],
+      ['t2s', '繁体 → 简体'],
+      ['hk2tp', '香港繁体 → 繁体（含惯用词）'],
+    ]) {
       profile.value = value;
       await act(async () => profile.dispatchEvent(new window.Event('change', { bubbles: true })));
       assert.equal(pending.length, 1);
@@ -144,6 +153,26 @@ test('input preference switches serialize saves, preserve failed values, and sur
       assert.equal(emoji.disabled, false);
       assert.equal(profile.disabled, false);
     }
+
+    const privacyCard = document.querySelector('.privacy-panel');
+    assert.ok(privacyCard);
+    assert.match(privacyCard.textContent, /完全离线/);
+    assert.match(privacyCard.textContent, /零联网通信/);
+    assert.match(privacyCard.textContent, /未上屏内容仅存内存/);
+    assert.match(privacyCard.textContent, /密码框自动隔离/);
+    assert.match(privacyCard.textContent, /本机词频学习已开启/);
+
+    await act(async () => document.getElementById('learning-toggle').click());
+    assert.equal(pending.length, 1);
+    assert.deepEqual(pending[0].change, { type: 'learning', enabled: false });
+    await finishExtensionSave();
+    assert.match(privacyCard.textContent, /本机词频学习已关闭/);
+
+    const buttons = [...privacyCard.querySelectorAll('.privacy-actions button')];
+    assert.equal(buttons.length, 2);
+    await act(async () => buttons[0].click());
+    await act(async () => buttons[1].click());
+    assert.deepEqual(navigated, ['user', 'system']);
   } finally {
     if (fixture) await fixture.close();
     delete globalThis.overviewTest;

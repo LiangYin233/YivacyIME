@@ -14,10 +14,28 @@ macro_rules! rules_tests {
             for (name, expected) in [
                 ("unchanged", OpenCcProfile::Unchanged),
                 ("s2t", OpenCcProfile::S2t),
+                ("s2tw", OpenCcProfile::S2tw),
+                ("s2twp", OpenCcProfile::S2twp),
+                ("s2hk", OpenCcProfile::S2hk),
+                ("s2hkp", OpenCcProfile::S2hkp),
                 ("t2s", OpenCcProfile::T2s),
+                ("t2tw", OpenCcProfile::T2tw),
+                ("t2twp", OpenCcProfile::T2twp),
+                ("t2hk", OpenCcProfile::T2hk),
+                ("t2hkp", OpenCcProfile::T2hkp),
+                ("tw2s", OpenCcProfile::Tw2s),
+                ("tw2sp", OpenCcProfile::Tw2sp),
+                ("tw2t", OpenCcProfile::Tw2t),
+                ("tw2tp", OpenCcProfile::Tw2tp),
+                ("hk2s", OpenCcProfile::Hk2s),
+                ("hk2sp", OpenCcProfile::Hk2sp),
+                ("hk2t", OpenCcProfile::Hk2t),
+                ("hk2tp", OpenCcProfile::Hk2tp),
             ] {
                 assert_eq!(serde_json::from_str::<OpenCcProfile>(&format!("\"{name}\"")).unwrap(), expected);
+                assert_eq!(serde_json::to_value(expected).unwrap(), serde_json::json!(name));
             }
+            assert_eq!(OpenCcProfile::ALL.len(), 19);
         }
     };
     (parameters) => {

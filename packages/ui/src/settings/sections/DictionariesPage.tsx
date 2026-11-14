@@ -1,5 +1,6 @@
 import type { ChangeEvent } from "react";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
+import LibraryBooksOutlinedIcon from "@mui/icons-material/LibraryBooksOutlined";
 import type { DictionaryItem } from "../../types";
 import { useSettings } from "../store";
 import { useResourceImport } from "../useResourceImport";
@@ -77,7 +78,6 @@ export function DictionariesPage() {
         <section className="section-band compact-band">
           <div className="section-copy">
             <h2>词库文件</h2>
-            <p>全部 .dict.yaml 会合并为一个词库；导入、移除或重新生成后会重新编译缓存，运行中的引擎会自动重启。</p>
           </div>
           <div className="button-row">
             <FileImportSection
@@ -92,7 +92,7 @@ export function DictionariesPage() {
             <button
               className="text-button"
               type="button"
-              disabled={importing || dictionaries.length === 0}
+              disabled={importing}
               aria-label="重新生成词库缓存"
               onClick={() => void rebuildDictionary()}
             >
@@ -107,37 +107,43 @@ export function DictionariesPage() {
               {staleCount ? <><span>·</span> {staleCount} 个待重新生成</> : null}
             </div>
           </div>
-          <div className="dictionary-list">
-            {dictionaries.map((item) => (
-              <div className="dictionary-row" key={item.file}>
-                <div className="dictionary-symbol">{item.name.slice(0, 1)}</div>
-                <div className="dictionary-main">
-                  <strong>{item.name}</strong>
-                  <span>
-                    {item.file} · {item.rows === null ? "尚未生成" : `${item.rows.toLocaleString()} 条`}
-                  </span>
+          {dictionaries.length ? (
+            <div className="dictionary-list">
+              {dictionaries.map((item) => (
+                <div className="dictionary-row" key={item.file}>
+                  <div className="dictionary-symbol">{item.name.slice(0, 1)}</div>
+                  <div className="dictionary-main">
+                    <strong>{item.name}</strong>
+                    <span>
+                      {item.file} · {item.rows === null ? "尚未生成" : `${item.rows.toLocaleString()} 条`}
+                    </span>
+                  </div>
+                  {item.stale ? <span className="license">需重新生成</span> : null}
+                  <button
+                    className="text-danger"
+                    type="button"
+                    disabled={importing}
+                    aria-label={`移除词库 ${item.name}`}
+                    onClick={() => void removeDictionary(item)}
+                  >
+                    移除
+                  </button>
                 </div>
-                {item.stale ? <span className="license">需重新生成</span> : null}
-                <button
-                  className="text-danger"
-                  type="button"
-                  disabled={importing || dictionaries.length <= 1}
-                  title={dictionaries.length <= 1 ? "至少保留一个词库文件" : undefined}
-                  aria-label={`移除词库 ${item.name}`}
-                  onClick={() => void removeDictionary(item)}
-                >
-                  移除
-                </button>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          ) : (
+            <div className="empty-state dictionary-empty">
+              <LibraryBooksOutlinedIcon fontSize="large" />
+              <strong>还没有词库文件</strong>
+            </div>
+          )}
         </section>
         <section className="callout">
           <span className="callout-icon"><InfoOutlinedIcon fontSize="inherit" /></span>
           <div>
             <strong>合并为一个词库</strong>
             <p>
-              所有 .dict.yaml 会合并成一个缓存，至少保留一个词库文件，没有逐个启用或停用；同码同词取最大权重。
+              所有 .dict.yaml 会合并成一个缓存，没有逐个启用或停用；同码同词取最大权重。没有词库时缓存为空。
               许可证见应用安装目录下的 assets/dictionary/LICENSES。
             </p>
           </div>

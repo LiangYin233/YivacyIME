@@ -56,9 +56,6 @@ pub(crate) fn remove_dictionary(root: &DataRoot, file: &str) -> Result<SettingsS
     if !source.is_file() {
         return Err(UiError::new("dictionary_not_found"));
     }
-    if source_count(root) <= 1 {
-        return Err(UiError::new("dictionary_last_source"));
-    }
     {
         let mut transaction = root.transaction();
         let removed = transaction.remove_dictionary_source(file);
@@ -71,23 +68,6 @@ pub(crate) fn remove_dictionary(root: &DataRoot, file: &str) -> Result<SettingsS
 pub(crate) fn rebuild_dictionary(root: &DataRoot) -> Result<SettingsState, UiError> {
     let built = compile(root)?;
     publish(root, &built)
-}
-
-/// Counts the flat `.dict.yaml` sources currently installed.
-fn source_count(root: &DataRoot) -> usize {
-    let Ok(entries) = std::fs::read_dir(root.dictionary_dir()) else {
-        return 0;
-    };
-    entries
-        .flatten()
-        .filter(|entry| entry.file_type().is_ok_and(|file_type| file_type.is_file()))
-        .filter(|entry| {
-            entry
-                .file_name()
-                .to_str()
-                .is_some_and(|file| file.ends_with(DataRoot::DICTIONARY_SOURCE_SUFFIX))
-        })
-        .count()
 }
 
 /// Compiles one source directory through the packaged CLI.

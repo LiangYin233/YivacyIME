@@ -1,10 +1,79 @@
 import ArrowForwardOutlinedIcon from "@mui/icons-material/ArrowForwardOutlined";
+import DeleteSweepOutlinedIcon from "@mui/icons-material/DeleteSweepOutlined";
+import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
+import MemoryOutlinedIcon from "@mui/icons-material/MemoryOutlined";
 import RefreshOutlinedIcon from "@mui/icons-material/RefreshOutlined";
+import VerifiedUserOutlinedIcon from "@mui/icons-material/VerifiedUserOutlined";
+import WifiOffOutlinedIcon from "@mui/icons-material/WifiOffOutlined";
 import { useSettings } from "../store";
 import { Toggle } from "../components/Toggle";
 import { SettingsSelect } from "../components/SettingsSelect";
 import { usePendingAction } from "../usePendingAction";
-import type { AbbreviationPresetId, PagingShortcutId, ToggleShortcutKeyId } from "../../types";
+import type { AbbreviationPresetId, OpenCcProfile, PagingShortcutId, ToggleShortcutKeyId } from "../../types";
+
+const PRIVACY_GUARANTEES = [
+  {
+    Icon: WifiOffOutlinedIcon,
+    title: "零联网通信",
+    detail: "不包含联网或遥测模块，仅通过本机命名管道与本地引擎通信。",
+  },
+  {
+    Icon: MemoryOutlinedIcon,
+    title: "未上屏内容仅存内存",
+    detail: "正在输入的拼音与未提交候选只在当前会话内存中处理，不写入日志或词库。",
+  },
+  {
+    Icon: LockOutlinedIcon,
+    title: "密码框自动隔离",
+    detail: "遵循 Windows 安全输入模式，密码框等受限区域内自动暂停中文接管。",
+  },
+  {
+    Icon: DeleteSweepOutlinedIcon,
+    title: "学习与数据完全可控",
+    detail: "仅记录本地词频与自造词，可随时关闭学习或导出、清空用户词典。",
+  },
+] as const;
+
+const OPENCC_OPTION_GROUPS: { label: string; options: { value: OpenCcProfile; label: string }[] }[] = [
+  {
+    label: "简体中文出发",
+    options: [
+      { value: "s2t", label: "简体 → 繁体" },
+      { value: "s2tw", label: "简体 → 台湾正体" },
+      { value: "s2twp", label: "简体 → 台湾正体（含惯用词）" },
+      { value: "s2hk", label: "简体 → 香港繁体" },
+      { value: "s2hkp", label: "简体 → 香港繁体（含惯用词）" },
+    ],
+  },
+  {
+    label: "繁体中文出发",
+    options: [
+      { value: "t2s", label: "繁体 → 简体" },
+      { value: "t2tw", label: "繁体 → 台湾正体" },
+      { value: "t2twp", label: "繁体 → 台湾正体（含惯用词）" },
+      { value: "t2hk", label: "繁体 → 香港繁体" },
+      { value: "t2hkp", label: "繁体 → 香港繁体（含惯用词）" },
+    ],
+  },
+  {
+    label: "台湾正体出发",
+    options: [
+      { value: "tw2s", label: "台湾正体 → 简体" },
+      { value: "tw2sp", label: "台湾正体 → 简体（含惯用词）" },
+      { value: "tw2t", label: "台湾正体 → 繁体" },
+      { value: "tw2tp", label: "台湾正体 → 繁体（含惯用词）" },
+    ],
+  },
+  {
+    label: "香港繁体出发",
+    options: [
+      { value: "hk2s", label: "香港繁体 → 简体" },
+      { value: "hk2sp", label: "香港繁体 → 简体（含惯用词）" },
+      { value: "hk2t", label: "香港繁体 → 繁体" },
+      { value: "hk2tp", label: "香港繁体 → 繁体（含惯用词）" },
+    ],
+  },
+];
 
 const TOGGLE_SHORTCUTS: { id: ToggleShortcutKeyId; label: string }[] = [
   { id: "left_shift", label: "左 Shift" },
@@ -175,11 +244,11 @@ export function OverviewPage() {
                 void saveExtensions(extensions, "表情联想设置已保存，重启引擎后生效");
               }}
             />
-            <label className="setting-line log-level-setting" htmlFor="opencc-profile">
+            <label className="setting-line" htmlFor="opencc-profile">
               <span><strong>输出字形</strong><small>候选显示与上屏使用所选字形；重启引擎后生效</small></span>
               <SettingsSelect
                 id="opencc-profile"
-                width="compact"
+                width="wide"
                 value={settings.extensions.opencc_profile}
                 disabled={savingInputPreference}
                 onChange={(event) => {
@@ -191,15 +260,52 @@ export function OverviewPage() {
                 }}
               >
                 <option value="unchanged">保持原文</option>
-                <option value="s2t">繁体</option>
-                <option value="t2s">简体</option>
+                {OPENCC_OPTION_GROUPS.map((group) => (
+                  <optgroup key={group.label} label={group.label}>
+                    {group.options.map((option) => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
+                  </optgroup>
+                ))}
               </SettingsSelect>
             </label>
           </div>
         </section>
       </div>
       <aside className="overview-rail">
-        <section className="rail-panel"><div className="rail-heading"><strong>隐私边界</strong><span>本机处理</span></div><p className="rail-copy">Yivacy 不联网。输入内容只在当前会话内存中处理，学习数据保存在本机用户目录。</p><button className="text-button" onClick={() => setActiveSection("system")}>管理数据 <ArrowForwardOutlinedIcon fontSize="inherit" /></button></section>
+        <section className="rail-panel privacy-panel" aria-labelledby="privacy-heading">
+          <div className="rail-heading">
+            <div className="privacy-heading-title">
+              <span className="privacy-heading-icon" aria-hidden="true"><VerifiedUserOutlinedIcon fontSize="inherit" /></span>
+              <strong id="privacy-heading">隐私边界</strong>
+            </div>
+            <span>完全离线</span>
+          </div>
+          <p className="rail-copy">所有输入解码与词频学习均在你的电脑本地完成，绝不上传任何键入内容。</p>
+          <ul className="privacy-list">
+            {PRIVACY_GUARANTEES.map(({ Icon, title, detail }) => (
+              <li className="privacy-item" key={title}>
+                <span className="privacy-item-icon" aria-hidden="true"><Icon fontSize="inherit" /></span>
+                <div className="privacy-item-copy">
+                  <strong>{title}</strong>
+                  <span>{detail}</span>
+                </div>
+              </li>
+            ))}
+          </ul>
+          <div className={`privacy-state${settings.learning_enabled ? "" : " is-paused"}`}>
+            <span className="privacy-state-dot" aria-hidden="true" />
+            <span>{settings.learning_enabled ? "本机词频学习已开启（仅存本机）" : "本机词频学习已关闭（不记录新词频）"}</span>
+          </div>
+          <div className="privacy-actions">
+            <button className="text-button" onClick={() => setActiveSection("user")}>
+              查看 / 清空词典 <ArrowForwardOutlinedIcon fontSize="inherit" />
+            </button>
+            <button className="text-button" onClick={() => setActiveSection("system")}>
+              数据目录 <ArrowForwardOutlinedIcon fontSize="inherit" />
+            </button>
+          </div>
+        </section>
         <button className="sync-callout" onClick={() => { void refresh(); void refreshEngineStatus(); }}><span><RefreshOutlinedIcon fontSize="inherit" /></span><div><strong>刷新设置状态</strong><small>从本地设置服务重新读取当前状态</small></div><b><ArrowForwardOutlinedIcon fontSize="inherit" /></b></button>
       </aside>
     </div>

@@ -259,20 +259,23 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn the_last_dictionary_cannot_be_removed() {
+        fn removing_the_last_dictionary_deletes_the_source_and_rebuilds_an_empty_cache() {
             let temporary = TemporaryDataRoot::new();
             install(&temporary, "sample.dict.yaml", "sample", &[("词", "ci", 100)]);
-            let cache = std::fs::read(temporary.root.dictionary_cache()).unwrap();
 
-            let error = remove_dictionary(&temporary.root, "sample.dict.yaml").unwrap_err();
+            let updated = remove_dictionary(&temporary.root, "sample.dict.yaml")
+                .expect("last dictionary should be removable");
 
-            assert_eq!(error.code, "dictionary_last_source");
-            assert!(temporary
+            assert!(updated.dictionaries.as_ref().unwrap().is_empty());
+            assert!(!temporary
                 .root
                 .dictionary_dir()
                 .join("sample.dict.yaml")
-                .is_file());
-            assert_eq!(std::fs::read(temporary.root.dictionary_cache()).unwrap(), cache);
+                .exists());
+            let manifest = manifest(&temporary);
+            assert_eq!(manifest.total_rows, 0);
+            assert!(manifest.files.is_empty());
+            assert!(temporary.root.dictionary_cache().is_file());
         }
 
         #[test]
@@ -373,13 +376,17 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn rebuilding_without_sources_reports_a_build_failure() {
+        fn rebuilding_without_sources_writes_an_empty_cache() {
             let temporary = TemporaryDataRoot::new();
 
-            let error = rebuild_dictionary(&temporary.root).unwrap_err();
+            let rebuilt = rebuild_dictionary(&temporary.root)
+                .expect("rebuilding without sources should succeed");
 
-            assert_eq!(error.code, "dictionary_build_failed");
-            assert!(!temporary.root.dictionary_cache().exists());
+            assert!(rebuilt.dictionaries.as_ref().unwrap().is_empty());
+            let manifest = manifest(&temporary);
+            assert_eq!(manifest.total_rows, 0);
+            assert!(manifest.files.is_empty());
+            assert!(temporary.root.dictionary_cache().is_file());
         }
 
         #[test]

@@ -81,7 +81,6 @@ export function OctagramPage() {
         <section className="section-band compact-band">
           <div className="section-copy">
             <h2>Octagram 搭配模型</h2>
-            <p>导入词语搭配模型，让输入法参考词语之间的关系调整词组候选顺序。导入后会自动启用。</p>
           </div>
           <FileImportSection
             label="导入模型"

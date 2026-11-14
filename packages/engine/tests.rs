@@ -6389,12 +6389,22 @@ mod runtime {
     fn opencc_uses_one_complete_candidate_conversion_and_reuses_embedded_dictionary() {
         let converter = CandidateTextConverter::new();
         for (input, profile, expected) in [
-            ("头发", OpenCcProfile::S2t, "頭髮"),
-            ("頭髮", OpenCcProfile::T2s, "头发"),
             ("头发", OpenCcProfile::Unchanged, "头发"),
+            ("头发", OpenCcProfile::S2t, "頭髮"),
+            ("喜悦", OpenCcProfile::S2t, "喜悅"),
+            ("喜悦", OpenCcProfile::S2hk, "喜悦"),
+            ("软件", OpenCcProfile::S2twp, "軟體"),
+            ("軟體", OpenCcProfile::Tw2sp, "软件"),
+            ("頭髮", OpenCcProfile::T2s, "头发"),
         ] {
             let text = converter.convert(input, profile);
             assert_eq!(text, expected, "{profile:?}");
+        }
+        for profile in OpenCcProfile::ALL {
+            assert!(
+                !converter.convert("汉字", profile).is_empty(),
+                "{profile:?}"
+            );
         }
     }
 

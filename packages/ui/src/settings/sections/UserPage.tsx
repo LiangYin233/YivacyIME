@@ -16,15 +16,15 @@ const LAYER_META: Record<UserDictionaryLayer, {
 }> = {
   permanent: {
     countKey: "permanent_count",
-    title: "永久层",
-    description: "分段合并后最终上屏的词条，不衰减。",
+    title: "用户词典记忆",
+    description: "",
     frequencyHeader: "频次",
     emptyText: "暂无永久词条",
   },
   frequency: {
     countKey: "frequency_count",
-    title: "调频层",
-    description: "沿用现有频次、上下文与衰减逻辑。",
+    title: "智能调频记忆",
+    description: "",
     frequencyHeader: "使用次数",
     emptyText: "暂无调频记录",
   },
@@ -39,7 +39,7 @@ export function UserPage() {
   return (
     <div className="page-stack">
       <section className="section-band compact-band">
-        <div className="section-copy"><h2>用户词典</h2><p>永久层保存分段合并后的最终稿；调频层记录提交频次并参与上下文排序。</p></div>
+        <div className="section-copy"><h2>用户词典</h2></div>
         <div className="button-row user-dictionary-actions">
           <button className="primary-button" id="user-export" disabled={!counts} onClick={() => void exportUserData()}>导出所有</button>
           <button className="text-danger" id="user-clear" disabled={!counts} onClick={() => void clearUserDictionary()}>清空所有</button>

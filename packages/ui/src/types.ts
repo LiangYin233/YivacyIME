@@ -135,7 +135,26 @@ export type CandidateUiConfig = {
   highlight_ms: number;
 };
 
-export type OpenCcProfile = "unchanged" | "s2t" | "t2s";
+export type OpenCcProfile =
+  | "unchanged"
+  | "s2t"
+  | "s2tw"
+  | "s2twp"
+  | "s2hk"
+  | "s2hkp"
+  | "t2s"
+  | "t2tw"
+  | "t2twp"
+  | "t2hk"
+  | "t2hkp"
+  | "tw2s"
+  | "tw2sp"
+  | "tw2t"
+  | "tw2tp"
+  | "hk2s"
+  | "hk2sp"
+  | "hk2t"
+  | "hk2tp";
 
 export type ExtensionConfig = {
   emoji_enabled: boolean;

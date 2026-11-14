@@ -450,7 +450,7 @@ test('configuration recovery stays usable while settings fail and repairs files 
   }
 });
 
-test('dictionaries page disables removing the last dictionary and enables it when multiple exist', async () => {
+test('dictionaries page allows removing the last dictionary and renders an empty state', async () => {
   const dom = installReactDom();
   globalThis.dictionaryRemoveTest = {
     settings: {
@@ -471,20 +471,15 @@ test('dictionaries page disables removing the last dictionary and enables it whe
     }, import.meta.url);
     const { root, act, createElement, module } = fixture;
     await act(async () => root.render(createElement(module.DictionariesPage)));
-    assert.equal(document.querySelector('[aria-label="移除词库 yivacyime"]').disabled, true);
+    assert.equal(document.querySelector('[aria-label="移除词库 yivacyime"]').disabled, false);
 
     globalThis.dictionaryRemoveTest = {
       ...globalThis.dictionaryRemoveTest,
-      settings: {
-        dictionaries: [
-          { file: 'extra.dict.yaml', name: 'extra', rows: 10, stale: false },
-          { file: 'yivacyime.dict.yaml', name: 'yivacyime', rows: 1_066_723, stale: false },
-        ],
-      },
+      settings: { dictionaries: [] },
     };
     await act(async () => root.render(createElement(module.DictionariesPage)));
-    assert.equal(document.querySelector('[aria-label="移除词库 extra"]').disabled, false);
-    assert.equal(document.querySelector('[aria-label="移除词库 yivacyime"]').disabled, false);
+    assert.equal(document.querySelector('[aria-label="重新生成词库缓存"]').disabled, false);
+    assert.match(document.body.textContent, /还没有词库文件/);
   } finally {
     if (fixture) await fixture.close();
     delete globalThis.dictionaryRemoveTest;

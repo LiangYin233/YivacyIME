@@ -94,8 +94,9 @@ impl DiagnosticSink for Vec<ImportDiagnostic> {
 
 /// Compiles every top-level `*.dict.yaml` under `dir` into one dictionary.
 ///
-/// `build/` and any other YAML are ignored. A missing or empty source set is a
-/// parse error; per-row problems are reported through the build diagnostics.
+/// `build/` and any other YAML are ignored. A missing source directory is a
+/// parse error, while an empty source set builds an empty dictionary; per-row
+/// problems are reported through the build diagnostics.
 pub fn build_directory(dir: &Path) -> Result<BuildReport, YivacyError> {
     let sources = discover_sources(dir)?;
     let mut digest = Sha256::new();
@@ -182,9 +183,6 @@ fn discover_sources(dir: &Path) -> Result<Vec<(String, PathBuf)>, YivacyError> {
         }
     }
     sources.sort_by(|left, right| left.0.cmp(&right.0));
-    if sources.is_empty() {
-        return Err(YivacyError::new(ErrorCode::Parse));
-    }
     Ok(sources)
 }
 

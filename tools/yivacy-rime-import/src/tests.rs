@@ -89,12 +89,18 @@ fn directory_build_scans_only_top_level_dict_yaml_sorted_by_file_name() {
 }
 
 #[test]
-fn build_directory_rejects_missing_and_empty_source_directories() {
+fn build_directory_rejects_missing_and_builds_empty_source_directories() {
     let root = temporary_directory("empty");
+    let empty_report = build_directory(&root).expect("empty source directory should build");
+    assert!(empty_report.diagnostics.is_empty());
+    assert_eq!(empty_report.dictionary.candidate_count(), 0);
+    assert_eq!(empty_report.manifest.total_rows, 0);
+    assert!(empty_report.manifest.files.is_empty());
     assert_eq!(
-        build_directory(&root).err().map(|error| error.code()),
-        Some(ErrorCode::Parse)
+        source_digest(&root).expect("empty digest should compute"),
+        empty_report.manifest.source_digest
     );
+
     assert_eq!(
         build_directory(&root.join("missing"))
             .err()
@@ -102,10 +108,11 @@ fn build_directory_rejects_missing_and_empty_source_directories() {
         Some(ErrorCode::Parse)
     );
     write_source(&root, "only.yaml", "name: not-a-dictionary\n");
-    assert_eq!(
-        build_directory(&root).err().map(|error| error.code()),
-        Some(ErrorCode::Parse)
-    );
+    let non_dict_report =
+        build_directory(&root).expect("directory without .dict.yaml sources should build empty");
+    assert_eq!(non_dict_report.dictionary.candidate_count(), 0);
+    assert_eq!(non_dict_report.manifest.total_rows, 0);
+    assert!(non_dict_report.manifest.files.is_empty());
     let _ = std::fs::remove_dir_all(root);
 }
 

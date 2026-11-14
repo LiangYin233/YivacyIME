@@ -31,7 +31,6 @@ function uiDebug(message: string) {
 function friendlyErrorCode(code: string): string {
   const dictionaryMessages: Record<string, string> = {
     dictionary_already_exists: "词库文件已存在",
-    dictionary_last_source: "至少保留一个词库文件",
     dictionary_not_found: "词库文件不存在",
     invalid_dictionary_file: "词库文件名无效",
     invalid_dictionary_source: "词库源文件无法解析",

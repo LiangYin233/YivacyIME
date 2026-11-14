@@ -105,15 +105,11 @@ Use `cargo xtask version <engine|app|both> <patch|minor|major>` to synchronize w
 
 ## Packaging and runtime resources
 
-### Commit-only requests
-
-When the user only asks to commit code (提交代码), do not run `cargo xtask package`. Commit the existing changes as-is and leave `artifacts/` untouched; packaging is a separate action that must be explicitly requested. This exception overrides the general artifact-refresh requirement for commit-only requests.
-
 ### Required artifact refresh
 
-Run `cargo xtask package` only when a task has made effective changes to shipped code or packaged runtime inputs (Rust or frontend source code, shipped configuration, packaging scripts, icons, or packaged assets and manifests) and is about to commit those changes, unless the user explicitly requests packaging.
+Before committing changes, run `cargo xtask package` once if the pending commit includes effective changes to shipped code or packaged runtime inputs (Rust or frontend source code, shipped configuration, packaging scripts, icons, or packaged assets and manifests)—even if the user only asks to commit code without separately mentioning packaging.
 
-Do not run `cargo xtask package` when no effective shipped-code change was made (such as read-only, documentation-only, test-only, or commit-only tasks), during intermediate edits before committing, or after every individual file edit. Finish the related edits and validation first, then refresh the packaged output once right before committing.
+Do not run `cargo xtask package` when the pending commit includes no effective shipped-code or packaged runtime input changes (such as documentation-only or test-only changes), for read-only tasks, during intermediate edits before committing, or after every individual file edit—unless the user explicitly requests packaging. Finish the related edits and validation first, then refresh the packaged output once right before committing.
 
 ```powershell
 cargo xtask package

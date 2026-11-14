@@ -9,8 +9,8 @@ use super::{
     ExtensionConfig, ExtensionResources, KeyCandidateViewport, KeyDisposition, KeyEffect,
     KeyEventPhase, KeyInputEvent, KeyRouteOutcome, KeyRoutingContext, KeyRoutingDecision,
     KeyStroke, LearningEvent, LearningSelectionSignal, LearningSink, LearningStore, LearningToken,
-    ModeCandidate, ModeProvider, ModeRegistry, PhysicalKeyStroke, Session, UserDictionaryLayer,
-    YivacyError,
+    LocalDateTime, ModeCandidate, ModeProvider, ModeRegistry, PhysicalKeyStroke, Session,
+    TimeModeProvider, UserDictionaryLayer, YivacyError,
 };
 
 static NEXT_LEARNING_FILE: AtomicU64 = AtomicU64::new(1);
@@ -1355,6 +1355,79 @@ fn custom_separator_mapping_keeps_precedence_over_extension_entry() {
         .unwrap();
     assert_eq!(result.snapshot.unwrap().preedit, "time!");
     assert!(!session.is_extension_mode());
+}
+
+const SAMPLE_DATE_TIME: LocalDateTime = LocalDateTime {
+    year: 2026,
+    month: 11,
+    day: 14,
+    weekday: 6,
+    hour: 9,
+    minute: 56,
+    second: 22,
+    utc_offset_minutes: 480,
+    unix_seconds: 1_794_621_382,
+};
+
+#[test]
+fn time_mode_key_routing_supports_default_commit_ordinal_selection_and_subquery() {
+    let mut registry = ModeRegistry::new();
+    registry
+        .register("time", Arc::new(TimeModeProvider::new(|| SAMPLE_DATE_TIME)))
+        .unwrap();
+    let resources = ExtensionResources::new(EmojiTable::default(), registry);
+    let engine = Engine::with_dictionary(MemoryDictionary::new([]))
+        .with_extension_resources(Arc::new(resources), ExtensionConfig::default());
+    let mut mappings = fixture_key_mappings();
+    mappings.push(extension_separator_mapping());
+
+    let context = routing_context();
+    let mut default_commit = engine.new_session_with_key_mappings(mappings.clone());
+    default_commit
+        .handle(Action::InsertText("time".to_owned()))
+        .unwrap();
+    default_commit
+        .route_decision(
+            key_event(KeyEventPhase::Down, VK_OEM_5, Some('\\'), 0),
+            &context,
+        )
+        .unwrap();
+    default_commit.refresh_candidates().unwrap();
+    let space_commit = default_commit
+        .route_decision(
+            key_event(KeyEventPhase::Down, VK_SPACE, Some(' '), 0),
+            &context,
+        )
+        .unwrap();
+    assert_eq!(
+        space_commit.snapshot.unwrap().committed.unwrap().text,
+        "2026-11-14 09:56:22"
+    );
+
+    let mut ordinal_select = engine.new_session_with_key_mappings(mappings);
+    ordinal_select
+        .handle(Action::InsertText("time".to_owned()))
+        .unwrap();
+    ordinal_select
+        .route_decision(
+            key_event(KeyEventPhase::Down, VK_OEM_5, Some('\\'), 0),
+            &context,
+        )
+        .unwrap();
+    ordinal_select
+        .route_decision(
+            key_event(KeyEventPhase::Down, u16::from(b'W'), Some('w'), 0),
+            &context,
+        )
+        .unwrap();
+    ordinal_select.refresh_candidates().unwrap();
+    let second_choice = ordinal_select
+        .route_decision(key_event(KeyEventPhase::Down, VK_2, Some('2'), 0), &context)
+        .unwrap();
+    assert_eq!(
+        second_choice.snapshot.unwrap().committed.unwrap().text,
+        "星期六"
+    );
 }
 
 #[test]
@@ -7214,6 +7287,152 @@ mod runtime {
                 .unwrap()
                 .canonical_text,
             "provider:ab"
+        );
+    }
+
+    #[test]
+    fn time_mode_provider_formats_all_candidates_filters_queries_and_honors_cancellation() {
+        let provider = crate::TimeModeProvider::new(|| super::SAMPLE_DATE_TIME);
+        let uncancelled = AtomicBool::new(false);
+
+        let all = provider.query("", &uncancelled).unwrap();
+        let texts: Vec<&str> = all.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            vec![
+                "2026-11-14 09:56:22",
+                "2026-11-14",
+                "09:56:22",
+                "09:56",
+                "2026年11月14日",
+                "2026年11月14日 星期六",
+                "2026年11月14日 09时56分22秒",
+                "星期六",
+                "2026/11/14",
+                "20261114",
+                "2026-11-14T09:56:22+08:00",
+                "1794621382",
+            ]
+        );
+        assert_eq!(all[0].annotation.as_deref(), Some("日期时间"));
+
+        let date_only = provider.query("da", &uncancelled).unwrap();
+        assert_eq!(
+            date_only
+                .iter()
+                .map(|item| item.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["2026-11-14", "2026年11月14日", "2026/11/14"]
+        );
+
+        let zh = provider.query("ZH", &uncancelled).unwrap();
+        assert_eq!(
+            zh.iter().map(|item| item.text.as_str()).collect::<Vec<_>>(),
+            vec![
+                "2026年11月14日",
+                "2026年11月14日 星期六",
+                "2026年11月14日 09时56分22秒",
+            ]
+        );
+
+        let ts = provider.query("ts", &uncancelled).unwrap();
+        assert_eq!(ts.len(), 1);
+        assert_eq!(ts[0].text, "1794621382");
+
+        assert!(provider.query("unknown", &uncancelled).unwrap().is_empty());
+
+        let cancelled = AtomicBool::new(true);
+        assert!(provider.query("", &cancelled).unwrap().is_empty());
+
+        let negative_offset = crate::TimeModeProvider::new(|| crate::LocalDateTime {
+            year: 2026,
+            month: 1,
+            day: 2,
+            weekday: 5,
+            hour: 3,
+            minute: 4,
+            second: 5,
+            utc_offset_minutes: -330,
+            unix_seconds: 1_767_323_045,
+        });
+        let iso = negative_offset.query("iso", &uncancelled).unwrap();
+        assert_eq!(iso[0].text, "2026-01-02T03:04:05-05:30");
+    }
+
+    #[test]
+    fn time_mode_extension_candidates_follow_opencc_profile_and_deduplicate() {
+        let mut registry = ModeRegistry::new();
+        registry
+            .register(
+                "time",
+                Arc::new(crate::TimeModeProvider::new(|| super::SAMPLE_DATE_TIME)),
+            )
+            .unwrap();
+        let resources = ExtensionResources::new(EmojiTable::default(), registry);
+        let engine = Engine::with_dictionary(MemoryDictionary::new([])).with_extension_resources(
+            Arc::new(resources),
+            ExtensionConfig {
+                emoji_enabled: true,
+                opencc_profile: OpenCcProfile::S2t,
+            },
+        );
+        let mut session = engine.new_session();
+        let result = session
+            .handle(Action::InsertText("time\\".to_owned()))
+            .unwrap();
+        let candidates = &result.snapshot.candidates;
+        assert_eq!(candidates[0].text, "2026-11-14 09:56:22");
+        assert_eq!(candidates[0].annotation.as_deref(), Some("日期時間"));
+        assert!(candidates
+            .iter()
+            .any(|candidate| candidate.text == "2026年11月14日 09時56分22秒"));
+        assert!(candidates
+            .iter()
+            .any(|candidate| candidate.annotation.as_deref() == Some("時間戳")));
+
+        struct CollidingProvider;
+        impl ModeProvider for CollidingProvider {
+            fn query(
+                &self,
+                _query: &str,
+                _cancelled: &AtomicBool,
+            ) -> Result<Vec<ModeCandidate>, crate::YivacyError> {
+                Ok(vec![
+                    ModeCandidate {
+                        text: "头发".to_owned(),
+                        annotation: Some("时间".to_owned()),
+                    },
+                    ModeCandidate {
+                        text: "頭髮".to_owned(),
+                        annotation: Some("时间".to_owned()),
+                    },
+                ])
+            }
+        }
+        let mut dedup_registry = ModeRegistry::new();
+        dedup_registry
+            .register("time", Arc::new(CollidingProvider))
+            .unwrap();
+        let dedup_engine = Engine::with_dictionary(MemoryDictionary::new([]))
+            .with_extension_resources(
+                Arc::new(ExtensionResources::new(
+                    EmojiTable::default(),
+                    dedup_registry,
+                )),
+                ExtensionConfig {
+                    emoji_enabled: true,
+                    opencc_profile: OpenCcProfile::S2t,
+                },
+            );
+        let mut dedup_session = dedup_engine.new_session();
+        let dedup_result = dedup_session
+            .handle(Action::InsertText("time\\".to_owned()))
+            .unwrap();
+        assert_eq!(dedup_result.snapshot.candidates.len(), 1);
+        assert_eq!(dedup_result.snapshot.candidates[0].text, "頭髮");
+        assert_eq!(
+            dedup_result.snapshot.candidates[0].annotation.as_deref(),
+            Some("時間")
         );
     }
 }

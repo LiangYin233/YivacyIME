@@ -79,6 +79,79 @@ macro_rules! tests {
                 "2024-01-02 03:04:05.006"
             );
         }
+
+        #[test]
+        fn date_time_conversion_computes_cross_day_and_negative_offsets() {
+            let utc = super::SystemTime {
+                wYear: 2026,
+                wMonth: 11,
+                wDay: 14,
+                wDayOfWeek: 6,
+                wHour: 1,
+                wMinute: 56,
+                wSecond: 22,
+                wMilliseconds: 0,
+            };
+            let plus_eight = super::date_time_from_utc_and_local(
+                1_794_621_382,
+                &utc,
+                &super::SystemTime {
+                    wHour: 9,
+                    ..utc
+                },
+            );
+            assert_eq!(
+                plus_eight,
+                super::LocalDateTime {
+                    year: 2026,
+                    month: 11,
+                    day: 14,
+                    weekday: 6,
+                    hour: 9,
+                    minute: 56,
+                    second: 22,
+                    utc_offset_minutes: 480,
+                    unix_seconds: 1_794_621_382,
+                }
+            );
+
+            let cross_day_minus_five = super::date_time_from_utc_and_local(
+                1_794_621_382,
+                &utc,
+                &super::SystemTime {
+                    wDay: 13,
+                    wDayOfWeek: 5,
+                    wHour: 20,
+                    ..utc
+                },
+            );
+            assert_eq!(cross_day_minus_five.utc_offset_minutes, -300);
+            assert_eq!(cross_day_minus_five.day, 13);
+            assert_eq!(cross_day_minus_five.weekday, 5);
+        }
+
+        #[test]
+        fn utc_fallback_matches_unix_epoch_and_known_saturday() {
+            let epoch = super::utc_date_time_from_unix_seconds(0);
+            assert_eq!(
+                epoch,
+                super::LocalDateTime {
+                    year: 1970,
+                    month: 1,
+                    day: 1,
+                    weekday: 4,
+                    hour: 0,
+                    minute: 0,
+                    second: 0,
+                    utc_offset_minutes: 0,
+                    unix_seconds: 0,
+                }
+            );
+            let sample = super::local_date_time();
+            assert!((1..=12).contains(&sample.month));
+            assert!((1..=31).contains(&sample.day));
+            assert!(sample.weekday < 7);
+        }
     };
     (host) => {
 

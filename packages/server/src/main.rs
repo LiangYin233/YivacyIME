@@ -257,9 +257,28 @@ fn load_extension_resources(
     };
     let table = yivacy_engine::EmojiTable::from_json(builtin_json, user_json.as_deref())
         .map_err(|error| format!("{}: {}", user_path.display(), error.code().as_u32()))?;
+    let mut modes = yivacy_engine::ModeRegistry::new();
+    modes
+        .register(
+            "time",
+            Arc::new(yivacy_engine::TimeModeProvider::new(|| {
+                let now = log_timestamp::local_date_time();
+                yivacy_engine::LocalDateTime {
+                    year: now.year,
+                    month: now.month,
+                    day: now.day,
+                    weekday: now.weekday,
+                    hour: now.hour,
+                    minute: now.minute,
+                    second: now.second,
+                    utc_offset_minutes: now.utc_offset_minutes,
+                    unix_seconds: now.unix_seconds,
+                }
+            })),
+        )
+        .map_err(|error| format!("time mode registration failed: {}", error.code().as_u32()))?;
     Ok(Arc::new(yivacy_engine::ExtensionResources::new(
-        table,
-        yivacy_engine::ModeRegistry::default(),
+        table, modes,
     )))
 }
 

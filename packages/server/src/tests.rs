@@ -936,6 +936,26 @@ fn standalone_engine_configuration_validation_is_read_only() {
             std::fs::write(&user, "not json").unwrap();
             assert!(load_extension_resources(&builtin, &user).is_err());
 
+            let engine = yivacy_engine::Engine::with_dictionary(
+                yivacy_dict::MemoryDictionary::new(std::iter::empty()),
+            )
+            .with_extension_resources(resources, yivacy_engine::ExtensionConfig::default());
+            let mut session = engine.new_session();
+            let snapshot = session
+                .handle(yivacy_engine::Action::InsertText("time\\iso".to_owned()))
+                .unwrap()
+                .snapshot;
+            assert_eq!(snapshot.candidates.len(), 1);
+            assert_eq!(
+                snapshot.candidates[0].source,
+                yivacy_engine::CandidateSource::Generated
+            );
+            assert_eq!(
+                snapshot.candidates[0].annotation.as_deref(),
+                Some("ISO 8601")
+            );
+            assert!(snapshot.candidates[0].text.contains('T'));
+
             std::fs::remove_dir_all(root).unwrap();
         }
 

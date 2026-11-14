@@ -223,31 +223,36 @@ impl Engine {
         let mut seen = BTreeSet::new();
         let mut candidates = Vec::new();
         let mut learning = CandidateLearning::new(next_candidate_id);
+        let profile = self.extension_config.opencc_profile;
+        let converter = &self.extension_resources.text_converter;
         for result in results {
             if is_cancelled(Some(cancellation)) {
                 return Ok(None);
             }
-            if result.text.is_empty()
-                || result.text.encode_utf16().count() > MAX_COMMIT_UTF16
-                || !seen.insert(result.text.clone())
+            let text = converter.convert(&result.text, profile);
+            if text.is_empty()
+                || text.encode_utf16().count() > MAX_COMMIT_UTF16
+                || !seen.insert(text.clone())
             {
                 continue;
             }
-            let candidate_text = result.text.clone();
+            let annotation = result
+                .annotation
+                .map(|annotation| converter.convert(&annotation, profile));
             let candidate_id = learning.assign(CandidateMetadata {
-                canonical_text: result.text,
+                canonical_text: text.clone(),
                 token_path: Vec::new(),
                 learning_policy: LearningPolicy::Skip,
             })?;
             let candidate = Candidate {
                 id: candidate_id,
-                text: candidate_text,
+                text,
                 consumed_code_len,
                 code: code.to_owned(),
                 source: CandidateSource::Generated,
                 score_q16: 0,
                 attributes: Vec::new(),
-                annotation: result.annotation,
+                annotation,
             };
             candidates.push(candidate);
         }

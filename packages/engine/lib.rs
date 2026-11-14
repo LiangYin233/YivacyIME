@@ -24,8 +24,8 @@ mod session;
 pub use candidate_query::{CandidateQuery, CandidateQueryResult};
 pub use engine::{CandidateStageTimings, Engine, EngineParameters, ExtensionConfig};
 pub use extensions::{
-    EmojiTable, EmojiValue, ExtensionResources, ModeCandidate, ModeProvider, ModeRegistry,
-    OpenCcProfile, TeardownPolicy,
+    EmojiTable, EmojiValue, ExtensionResources, LocalDateTime, ModeCandidate, ModeProvider,
+    ModeRegistry, OpenCcProfile, TeardownPolicy, TimeModeProvider,
 };
 pub use key_routing::{
     KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent, KeyRouteOutcome,

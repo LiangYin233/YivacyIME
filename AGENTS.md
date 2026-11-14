@@ -111,9 +111,9 @@ When the user only asks to commit code (提交代码), do not run `cargo xtask p
 
 ### Required artifact refresh
 
-After completing a round of repository changes in one conversation, update the corresponding files under `artifacts/` before considering that round complete. This includes source code, Rust or frontend code, configuration, packaging scripts, icons, manifests, and documentation changes that affect the shipped product.
+Run `cargo xtask package` only when a task has made effective changes to shipped code or packaged runtime inputs (Rust or frontend source code, shipped configuration, packaging scripts, icons, or packaged assets and manifests) and is about to commit those changes, unless the user explicitly requests packaging.
 
-Do not rebuild `artifacts/` after every individual file edit. Finish the related edits and validation for the round first, then refresh the packaged output once.
+Do not run `cargo xtask package` when no effective shipped-code change was made (such as read-only, documentation-only, test-only, or commit-only tasks), during intermediate edits before committing, or after every individual file edit. Finish the related edits and validation first, then refresh the packaged output once right before committing.
 
 ```powershell
 cargo xtask package
@@ -131,7 +131,7 @@ For an iteration that changes only the candidate UI, the development staging com
 .\tools\dev\ui.ps1 -Build
 ```
 
-It must finish successfully and replace `artifacts/yivacy-ui.exe`. Before finalizing the change, run the full `cargo xtask package` command so all packaged files and `artifacts/manifest.json` match the current source tree.
+It must finish successfully and replace `artifacts/yivacy-ui.exe`. Before committing the change, run the full `cargo xtask package` command so all packaged files and `artifacts/manifest.json` match the current source tree.
 
 ### TSF development
 

@@ -48,8 +48,54 @@ macro_rules! tests {
 
         #[test]
         fn current_logon_sid_builds_pipe_security_attributes() {
+            fn descriptor_sddl(descriptor: *mut std::ffi::c_void) -> String {
+                use windows::core::PWSTR;
+                use windows::Win32::Foundation::{LocalFree, HLOCAL};
+                use windows::Win32::Security::Authorization::{
+                    ConvertSecurityDescriptorToStringSecurityDescriptorW, SDDL_REVISION_1,
+                };
+                use windows::Win32::Security::{
+                    DACL_SECURITY_INFORMATION, LABEL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+                };
+
+                assert!(!descriptor.is_null());
+                let mut sddl = PWSTR::null();
+                unsafe {
+                    ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                        PSECURITY_DESCRIPTOR(descriptor),
+                        SDDL_REVISION_1,
+                        DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION,
+                        &mut sddl,
+                        None,
+                    )
+                }
+                .unwrap();
+                let text = String::from_utf16_lossy(unsafe { sddl.as_wide() });
+                unsafe { LocalFree(Some(HLOCAL(sddl.0.cast()))) };
+                text
+            }
+
             let security = PipeSecurity::for_current_logon().unwrap();
-            assert!(!security.attributes().lpSecurityDescriptor.is_null());
+            let sddl_text = descriptor_sddl(security.attributes().lpSecurityDescriptor);
+            assert!(
+                sddl_text.contains("AC"),
+                "expected ALL APPLICATION PACKAGES ACE in {sddl_text}"
+            );
+            assert!(
+                sddl_text.contains("S-1-15-2-2"),
+                "expected ALL RESTRICTED APPLICATION PACKAGES ACE in {sddl_text}"
+            );
+            assert!(
+                sddl_text.contains("S:(ML;;NW;;;LW)"),
+                "expected Low Mandatory Label SACL in {sddl_text}"
+            );
+
+            let admin = PipeSecurity::for_admin_worker().unwrap();
+            let admin_sddl_text = descriptor_sddl(admin.attributes().lpSecurityDescriptor);
+            assert!(
+                !admin_sddl_text.contains("AC") && !admin_sddl_text.contains("S-1-15-2-2"),
+                "admin worker pipe must not allow AppContainer access: {admin_sddl_text}"
+            );
         }
     };
     (process_mutex) => {

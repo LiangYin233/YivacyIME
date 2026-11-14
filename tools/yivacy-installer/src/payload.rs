@@ -107,6 +107,7 @@ impl Package {
         let destination = self.validate_destination(destination)?;
         if destination == self.root {
             self.verify_files()?;
+            crate::platform::grant_app_container_read_access(&destination)?;
             return Ok(self.clone());
         }
 
@@ -135,6 +136,7 @@ impl Package {
             .map_err(|error| path_error(&target_manifest, "write deployed manifest", error))?;
 
         let installed = Self::open(&destination)?;
+        crate::platform::grant_app_container_read_access(&destination)?;
         Ok(installed)
     }
 

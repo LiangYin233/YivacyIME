@@ -75,6 +75,108 @@ mod windows_platform {
             .map(|path| path.and_then(|dll| dll.parent().map(Path::to_path_buf)))
     }
 
+    /// Grants inheritable Read & Execute access to AppContainer packages so
+    /// sandboxed Windows components (Settings, Taskbar Search, UWP) can load
+    /// `yivacy_tsf.dll` and its icons from per-user program directories.
+    pub fn grant_app_container_read_access(path: &Path) -> io::Result<()> {
+        use windows::Win32::Foundation::{LocalFree, ERROR_SUCCESS, HLOCAL, WIN32_ERROR};
+        use windows::Win32::Security::Authorization::{
+            ConvertStringSidToSidW, GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW,
+            EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, SE_FILE_OBJECT, TRUSTEE_IS_SID,
+            TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_W,
+        };
+        use windows::Win32::Security::{
+            ACL, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+            SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+        };
+        use windows::Win32::Storage::FileSystem::{FILE_GENERIC_EXECUTE, FILE_GENERIC_READ};
+
+        struct LocalAllocGuard(HLOCAL);
+        impl Drop for LocalAllocGuard {
+            fn drop(&mut self) {
+                if !self.0 .0.is_null() {
+                    // SAFETY: pointer was returned by a LocalAlloc-backed Win32 security API.
+                    unsafe { LocalFree(Some(self.0)) };
+                }
+            }
+        }
+
+        fn check_win32(status: WIN32_ERROR) -> io::Result<()> {
+            if status == ERROR_SUCCESS {
+                Ok(())
+            } else {
+                Err(io::Error::from_raw_os_error(status.0 as i32))
+            }
+        }
+
+        fn string_sid(text: &str) -> io::Result<(PSID, LocalAllocGuard)> {
+            let wide_sid = wide(text);
+            let mut sid = PSID::default();
+            // SAFETY: `wide_sid` is NUL-terminated and `sid` receives a LocalAlloc SID.
+            unsafe { ConvertStringSidToSidW(PCWSTR(wide_sid.as_ptr()), &mut sid) }
+                .map_err(win_error)?;
+            Ok((sid, LocalAllocGuard(HLOCAL(sid.0))))
+        }
+
+        let (app_packages, _app_packages_guard) = string_sid("S-1-15-2-1")?;
+        let (restricted_packages, _restricted_packages_guard) = string_sid("S-1-15-2-2")?;
+        let mut wide_path = wide_os(path.as_os_str());
+        let mut existing_dacl: *mut ACL = std::ptr::null_mut();
+        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: `wide_path` is NUL-terminated; `existing_dacl` borrows into `descriptor`.
+        check_win32(unsafe {
+            GetNamedSecurityInfoW(
+                PCWSTR(wide_path.as_ptr()),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                Some(&mut existing_dacl),
+                None,
+                &mut descriptor,
+            )
+        })?;
+        let _descriptor_guard = LocalAllocGuard(HLOCAL(descriptor.0));
+
+        let permissions = (FILE_GENERIC_READ | FILE_GENERIC_EXECUTE).0;
+        let explicit_access = |sid: PSID| EXPLICIT_ACCESS_W {
+            grfAccessPermissions: permissions,
+            grfAccessMode: GRANT_ACCESS,
+            grfInheritance: SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+            Trustee: TRUSTEE_W {
+                pMultipleTrustee: std::ptr::null_mut(),
+                MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
+                TrusteeForm: TRUSTEE_IS_SID,
+                TrusteeType: TRUSTEE_IS_WELL_KNOWN_GROUP,
+                ptstrName: PWSTR(sid.0.cast()),
+            },
+        };
+        let entries = [
+            explicit_access(app_packages),
+            explicit_access(restricted_packages),
+        ];
+        let mut new_dacl: *mut ACL = std::ptr::null_mut();
+        // SAFETY: `entries` and `existing_dacl` stay valid for this call, and `new_dacl` is freed below.
+        check_win32(unsafe {
+            SetEntriesInAclW(Some(&entries), Some(existing_dacl), &mut new_dacl)
+        })?;
+        let _new_dacl_guard = LocalAllocGuard(HLOCAL(new_dacl.cast()));
+
+        // SAFETY: `wide_path` and `new_dacl` remain valid throughout the Win32 call.
+        check_win32(unsafe {
+            SetNamedSecurityInfoW(
+                PWSTR(wide_path.as_mut_ptr()),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                Some(new_dacl),
+                None,
+            )
+        })?;
+        Ok(())
+    }
+
     /// Relaunches an elevated installer through the interactive user's Explorer
     /// instance. Returns `true` when the elevated instance should exit.
     pub fn ensure_normal_launch(args: &[OsString]) -> io::Result<bool> {
@@ -1099,8 +1201,8 @@ mod windows_platform {
 
 #[cfg(windows)]
 pub use windows_platform::{
-    ensure_normal_launch, launch_move_completion, registered_runtime_dir, wait_for_parent_exit,
-    worker_main, PlatformSession,
+    ensure_normal_launch, grant_app_container_read_access, launch_move_completion,
+    registered_runtime_dir, wait_for_parent_exit, worker_main, PlatformSession,
 };
 
 #[cfg(not(windows))]
@@ -1146,6 +1248,11 @@ impl PlatformSession {
 
 #[cfg(not(windows))]
 pub fn registered_runtime_dir() -> io::Result<Option<PathBuf>> {
+    unsupported()
+}
+
+#[cfg(not(windows))]
+pub fn grant_app_container_read_access(_path: &Path) -> io::Result<()> {
     unsupported()
 }
 

@@ -21,7 +21,7 @@ pub(super) fn request_settings_window() {
             Some(())
         })
         .is_some();
-    if sent {
+    if sent || crate::is_app_container() {
         return;
     }
 
@@ -106,6 +106,9 @@ fn engine_pipe_ready() -> bool {
 /// This path is deliberately separate from the input trace: it records only
 /// paths, process ids, endpoint state, and OS errors, never user text.
 pub(super) fn runtime_log(message: &str) {
+    if crate::is_app_container() {
+        return;
+    }
     let root = DataRoot::from_path(yivacy_host::default_data_dir())
         .expect("the host data directory should be absolute");
     let _ = root.ensure_layout();

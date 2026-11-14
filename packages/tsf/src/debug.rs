@@ -6,6 +6,9 @@
 
 /// Writes one debug-level line and mirrors it to an attached debugger on Windows.
 pub fn log(scope: &str, message: &str) {
+    if crate::is_app_container() {
+        return;
+    }
     let root = yivacy_host::default_data_dir();
     if !crate::debug_log::enabled(&root.join("config.json")) {
         return;

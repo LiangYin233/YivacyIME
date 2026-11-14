@@ -1070,6 +1070,68 @@ macro_rules! tests {
         }
 
         #[test]
+        fn app_container_acl_grants_inheritable_read_and_execute_access() {
+            use windows::Win32::Foundation::{LocalFree, ERROR_SUCCESS, HLOCAL};
+            use windows::Win32::Security::Authorization::{
+                ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
+                SDDL_REVISION_1, SE_FILE_OBJECT,
+            };
+            use windows::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+
+            let root = std::env::temp_dir().join(format!("yivacy-acl-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("assets")).unwrap();
+            let dll = root.join("yivacy_tsf.dll");
+            let icon = root.join("assets").join("logo.ico");
+            std::fs::write(&dll, b"dll").unwrap();
+            std::fs::write(&icon, b"ico").unwrap();
+
+            grant_app_container_read_access(&root).unwrap();
+
+            for target in [&root, &dll, &icon] {
+                let wide = wide_os(target.as_os_str());
+                let mut descriptor = PSECURITY_DESCRIPTOR::default();
+                let status = unsafe {
+                    GetNamedSecurityInfoW(
+                        PCWSTR(wide.as_ptr()),
+                        SE_FILE_OBJECT,
+                        DACL_SECURITY_INFORMATION,
+                        None,
+                        None,
+                        None,
+                        None,
+                        &mut descriptor,
+                    )
+                };
+                assert_eq!(status, ERROR_SUCCESS);
+                let mut sddl = PWSTR::null();
+                unsafe {
+                    ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                        descriptor,
+                        SDDL_REVISION_1,
+                        DACL_SECURITY_INFORMATION,
+                        &mut sddl,
+                        None,
+                    )
+                }
+                .unwrap();
+                let text = String::from_utf16_lossy(unsafe { sddl.as_wide() });
+                unsafe {
+                    LocalFree(Some(HLOCAL(sddl.0.cast())));
+                    LocalFree(Some(HLOCAL(descriptor.0)));
+                }
+                assert!(text.contains("AC"), "expected ALL APPLICATION PACKAGES ACE on {}: {text}", target.display());
+                assert!(
+                    text.contains("S-1-15-2-2"),
+                    "expected ALL RESTRICTED APPLICATION PACKAGES ACE on {}: {text}",
+                    target.display()
+                );
+            }
+
+            std::fs::remove_dir_all(&root).unwrap();
+        }
+
+        #[test]
         fn failed_finish_closes_the_pipe_and_can_be_called_twice() {
             let name = unique_worker_pipe_name(std::process::id());
             let client_name = name.clone();

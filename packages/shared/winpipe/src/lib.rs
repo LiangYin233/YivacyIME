@@ -353,12 +353,14 @@ mod pipe_security {
             // SAFETY: ConvertSidToStringSidW allocates this string with LocalAlloc.
             unsafe { LocalFree(Some(HLOCAL(sid_text.0.cast()))) };
 
-            let additional_aces = if include_admins {
+            let suffix = if include_admins {
                 "(A;;GA;;;BA)(A;;GA;;;SY)"
             } else {
-                ""
+                // Product pipes must accept connections from AppContainer hosts
+                // (Settings, Taskbar Search, UWP) in addition to desktop apps.
+                "(A;;GRGW;;;AC)(A;;GRGW;;;S-1-15-2-2)S:(ML;;NW;;;LW)"
             };
-            let descriptor_text: Vec<u16> = format!("D:P(A;;GA;;;{sid}){additional_aces}\0")
+            let descriptor_text: Vec<u16> = format!("D:P(A;;GA;;;{sid}){suffix}\0")
                 .encode_utf16()
                 .collect();
             let mut descriptor = PSECURITY_DESCRIPTOR::default();

@@ -55,8 +55,10 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         self.candidate_visibility
             .set(CandidateVisibility::default());
         self.thread_manager_event_cookie.set(None);
-        spawn_background_task("yivacy-runtime-start", runtime::ensure_runtime_processes)
-            .map_err(|_| windows::core::Error::from_hresult(E_FAIL))?;
+        if !crate::is_app_container() {
+            spawn_background_task("yivacy-runtime-start", runtime::ensure_runtime_processes)
+                .map_err(|_| windows::core::Error::from_hresult(E_FAIL))?;
+        }
 
         let manager = thread_manager.ok()?.clone();
         let event_source: ITfSource = manager.cast()?;

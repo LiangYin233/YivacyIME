@@ -3,7 +3,7 @@
 use crate::engine_client::{is_engine_offline, query_engine_status, request_engine_shutdown};
 use crate::error::UiError;
 use crate::settings::catalog::validate_octagram_file;
-use crate::settings::persistence::{default_data_root, ensure_layout};
+use crate::settings::{default_data_root, ensure_layout};
 use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Child;

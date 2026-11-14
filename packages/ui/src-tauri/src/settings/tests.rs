@@ -424,7 +424,7 @@ macro_rules! yivacy_tests {
     (octagram_management) => {
         use crate::settings::catalog::discover_octagram_models;
         use crate::settings::octagram::{
-            import_octagram_model_from_path, remove_octagram_model, set_octagram_model_enabled_at,
+            import_octagram_model_from_path, remove_octagram_model, set_octagram_model_enabled,
         };
         use crate::settings::SettingsState;
 
@@ -541,7 +541,6 @@ macro_rules! yivacy_tests {
         #[test]
         fn disabling_an_active_octagram_model_without_a_file_clears_selection() {
             let temporary = TemporaryDataRoot::new();
-            let settings = dictionary_settings(&temporary.root);
             let path = temporary.root.octagram_model("import-1").unwrap();
             let directory = path.parent().unwrap();
             std::fs::create_dir_all(directory).unwrap();
@@ -553,7 +552,7 @@ macro_rules! yivacy_tests {
                 })
                 .unwrap();
 
-            let disabled = set_octagram_model_enabled_at(&settings, "import-1", false).unwrap();
+            let disabled = set_octagram_model_enabled(&temporary.root, "import-1", false).unwrap();
 
             let models = disabled.octagram_models.as_ref().unwrap();
             assert_eq!(models.len(), 1);
@@ -570,7 +569,6 @@ macro_rules! yivacy_tests {
         #[test]
         fn enabling_is_exclusive_disabling_clears_selection_and_delete_removes_active_model() {
             let temporary = TemporaryDataRoot::new();
-            let settings = dictionary_settings(&temporary.root);
             let first = import_test_gram(&temporary, "first.gram");
             assert_eq!(first.octagram_models.as_ref().unwrap()[0].id, "import-1");
             let second = import_test_gram(&temporary, "second.gram");
@@ -584,7 +582,7 @@ macro_rules! yivacy_tests {
                 .iter()
                 .any(|model| model.id == "import-1" && model.enabled));
 
-            let enabled = set_octagram_model_enabled_at(&settings, "import-1", true)
+            let enabled = set_octagram_model_enabled(&temporary.root, "import-1", true)
                 .expect("another model should become active");
             assert_eq!(
                 enabled
@@ -606,7 +604,7 @@ macro_rules! yivacy_tests {
                 Some("import-1")
             );
 
-            let disabled = set_octagram_model_enabled_at(&settings, "import-1", false)
+            let disabled = set_octagram_model_enabled(&temporary.root, "import-1", false)
                 .expect("active model should disable");
             assert!(disabled.octagram_models.as_ref().unwrap().iter().all(|model| !model.enabled));
             assert_eq!(
@@ -619,7 +617,7 @@ macro_rules! yivacy_tests {
                 None
             );
 
-            set_octagram_model_enabled_at(&settings, "import-2", true)
+            set_octagram_model_enabled(&temporary.root, "import-2", true)
                 .expect("second model should enable");
             let target = temporary.root.octagram_model("import-2").unwrap();
             let removed = remove_octagram_model(&temporary.root, "import-2")
@@ -1167,7 +1165,7 @@ macro_rules! yivacy_tests {
         }
     };
     (input_preferences) => {
-        use crate::settings::paging_shortcut::PagingShortcut::{MinusEquals, PageUpDown};
+        use crate::settings::shortcuts::PagingShortcut::{MinusEquals, PageUpDown};
         use crate::settings::abbreviations::AbbreviationPreset;
 
         #[test]
@@ -1243,7 +1241,7 @@ macro_rules! yivacy_tests {
                 Ok(())
             }).unwrap();
             let transaction = temporary.root.transaction();
-            let reloaded = super::persistence::settings_for_transaction(&transaction).unwrap();
+            let reloaded = super::store::settings_for_transaction(&transaction).unwrap();
             assert!(reloaded.first_letter_abbreviation);
             assert!(reloaded.retroflex_abbreviation);
             let enabled = temporary.root.read_engine_parameters().unwrap().unwrap();
@@ -1311,7 +1309,7 @@ macro_rules! yivacy_tests {
         }
     };
     (toggle_shortcut) => {
-        use crate::settings::toggle_shortcut::{
+        use crate::settings::shortcuts::{
             detect_toggle_shortcuts, toggle_shortcut_mappings, LEFT_SHIFT, RIGHT_SHIFT,
         };
         use yivacy_ipc::engine::{KeyMapping, KeyOutput};

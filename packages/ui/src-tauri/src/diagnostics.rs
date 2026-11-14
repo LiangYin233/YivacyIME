@@ -1,6 +1,6 @@
 //! UI diagnostics gated by the saved runtime log level.
 
-use crate::settings::persistence::default_data_root;
+use crate::settings::default_data_root;
 use yivacy_host::{debug_log, log_timestamp};
 
 /// Reports whether the saved log level enables debug lines.

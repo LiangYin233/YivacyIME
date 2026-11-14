@@ -4472,7 +4472,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-host"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "garde",
  "serde",
@@ -4486,7 +4486,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-ipc"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -4502,7 +4502,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-rime-import"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -4533,7 +4533,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-ui"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "garde",
  "serde",
@@ -4551,7 +4551,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-winpipe"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "windows",
  "yivacy-ipc",

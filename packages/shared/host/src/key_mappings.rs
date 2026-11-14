@@ -40,9 +40,46 @@ fn default_composing_key_mapping(
     mapping
 }
 
+/// Builds the three default Shift input-mode toggle mappings (`VK_SHIFT`, `VK_LSHIFT`, `VK_RSHIFT`).
+pub fn default_toggle_mappings() -> [KeyMapping; 3] {
+    [VK_SHIFT, VK_LSHIFT, VK_RSHIFT].map(|virtual_key| {
+        default_key_mapping(
+            virtual_key,
+            KeyModifiers::SHIFT,
+            None,
+            KeyMappingTrigger::Tap,
+            KeyOutput::ToggleInputMode,
+        )
+    })
+}
+
+/// Builds a composing Chinese-mode page navigation mapping for a virtual key and modifier mask.
+pub fn page_navigation_mapping(virtual_key: u16, modifiers: u16, delta: i8) -> KeyMapping {
+    default_composing_key_mapping(
+        virtual_key,
+        modifiers,
+        Some(InputMode::Chinese),
+        KeyMappingTrigger::Down,
+        KeyOutput::Navigate {
+            nav: CandidateNav::Page { delta },
+        },
+    )
+}
+
+/// Builds the four default `PageUp` / `PageDown` paging mappings.
+pub fn default_paging_mappings() -> [KeyMapping; 4] {
+    [
+        (VK_PRIOR, KeyModifiers::SHIFT, -1),
+        (VK_NEXT, KeyModifiers::SHIFT, 1),
+        (VK_PRIOR, 0, -1),
+        (VK_NEXT, 0, 1),
+    ]
+    .map(|(virtual_key, modifiers, delta)| page_navigation_mapping(virtual_key, modifiers, delta))
+}
+
 pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
-    use CandidateNav::{Move, Page};
-    use KeyMappingTrigger::{Down, Tap};
+    use CandidateNav::Move;
+    use KeyMappingTrigger::Down;
     use KeyOutput::*;
 
     let chinese = Some(InputMode::Chinese);
@@ -68,33 +105,13 @@ pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
         },
     );
     single_quote.key.when_composing = Some(false);
-    let mut mappings = vec![
-        default_key_mapping(VK_SHIFT, KeyModifiers::SHIFT, None, Tap, ToggleInputMode),
-        default_key_mapping(VK_LSHIFT, KeyModifiers::SHIFT, None, Tap, ToggleInputMode),
-        default_key_mapping(VK_RSHIFT, KeyModifiers::SHIFT, None, Tap, ToggleInputMode),
+    let mut mappings = Vec::from(default_toggle_mappings());
+    mappings.extend([
         default_key_mapping(VK_SPACE, 0, chinese, Down, Commit),
         default_key_mapping(VK_RETURN, 0, chinese, Down, Commit),
         default_key_mapping(VK_RETURN, KeyModifiers::SHIFT, chinese, Down, Commit),
-    ];
-    mappings.extend(
-        [
-            (VK_PRIOR, KeyModifiers::SHIFT, -1),
-            (VK_NEXT, KeyModifiers::SHIFT, 1),
-            (VK_PRIOR, 0, -1),
-            (VK_NEXT, 0, 1),
-        ]
-        .map(|(virtual_key, modifiers, delta)| {
-            default_composing_key_mapping(
-                virtual_key,
-                modifiers,
-                chinese,
-                Down,
-                Navigate {
-                    nav: Page { delta },
-                },
-            )
-        }),
-    );
+    ]);
+    mappings.extend(default_paging_mappings());
     mappings.extend([(VK_LEFT, -1), (VK_RIGHT, 1)].map(|(virtual_key, delta)| {
         default_composing_key_mapping(virtual_key, 0, chinese, Down, MoveCursor { delta })
     }));

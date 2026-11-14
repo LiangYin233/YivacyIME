@@ -1,31 +1,14 @@
-//! Input-mode toggle shortcut presets projected onto runtime key mappings.
+//! Input-mode toggle and candidate-page shortcut presets projected onto runtime key mappings.
 
+use serde::{Deserialize, Serialize};
+use yivacy_host::key_mappings::{
+    default_paging_mappings, default_toggle_mappings, page_navigation_mapping,
+};
 use yivacy_ipc::engine::key_codes::*;
-use yivacy_ipc::engine::{KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern};
+use yivacy_ipc::engine::{KeyMapping, KeyModifiers, KeyOutput, KeyPattern};
 
 pub(crate) const LEFT_SHIFT: &str = "left_shift";
 pub(crate) const RIGHT_SHIFT: &str = "right_shift";
-
-fn shift_toggle_mapping(virtual_key: u16) -> KeyMapping {
-    KeyMapping {
-        key: KeyPattern {
-            virtual_key,
-            scan_code: None,
-            extended: None,
-            unicode: None,
-            modifiers: KeyModifiers(KeyModifiers::SHIFT),
-            input_mode: None,
-            when_composing: None,
-        },
-        trigger: KeyMappingTrigger::Tap,
-        output: KeyOutput::ToggleInputMode,
-    }
-}
-
-/// The toggle mappings matching a preset key id, in canonical order.
-fn canonical_toggles() -> [KeyMapping; 3] {
-    [VK_SHIFT, VK_LSHIFT, VK_RSHIFT].map(shift_toggle_mapping)
-}
 
 fn is_toggle_output(mapping: &KeyMapping) -> bool {
     matches!(mapping.output, KeyOutput::ToggleInputMode)
@@ -35,7 +18,7 @@ fn is_toggle_output(mapping: &KeyMapping) -> bool {
 /// `None` for unknown ids or duplicates; an empty selection is valid and
 /// removes every preset toggle.
 pub(crate) fn toggle_shortcut_mappings(keys: &[String]) -> Option<Vec<KeyMapping>> {
-    let canonical = canonical_toggles();
+    let canonical = default_toggle_mappings();
     let count_for = |key: &str| keys.iter().filter(|item| item.as_str() == key).count();
     let counts = [count_for(LEFT_SHIFT), count_for(RIGHT_SHIFT)];
     if counts.iter().any(|count| *count > 1) || keys.len() != counts.iter().sum::<usize>() {
@@ -64,7 +47,7 @@ pub(crate) struct ToggleShortcutSelection {
 }
 
 pub(crate) fn detect_toggle_shortcuts(mappings: &[KeyMapping]) -> ToggleShortcutSelection {
-    let canonical = canonical_toggles();
+    let canonical = default_toggle_mappings();
     let mut has_generic = false;
     let mut has_left = false;
     let mut has_right = false;
@@ -102,7 +85,7 @@ pub(crate) struct ToggleMappingSplit {
 }
 
 pub(crate) fn split_toggle_mappings(mappings: &[KeyMapping]) -> ToggleMappingSplit {
-    let canonical = canonical_toggles();
+    let canonical = default_toggle_mappings();
     let mut split = ToggleMappingSplit {
         custom_toggles: Vec::new(),
         others: Vec::new(),
@@ -183,4 +166,59 @@ fn key_label(pattern: &KeyPattern) -> String {
         _ => return format!("VK {:02X}", virtual_key),
     }
     .to_owned()
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PagingShortcut {
+    PageUpDown,
+    MinusEquals,
+}
+
+fn paging_mappings(preset: PagingShortcut) -> Vec<KeyMapping> {
+    match preset {
+        PagingShortcut::PageUpDown => default_paging_mappings().to_vec(),
+        PagingShortcut::MinusEquals => vec![
+            page_navigation_mapping(VK_OEM_MINUS, 0, -1),
+            page_navigation_mapping(VK_OEM_PLUS, 0, 1),
+        ],
+    }
+}
+
+pub(crate) fn paging_selection(current: &[KeyMapping]) -> Vec<PagingShortcut> {
+    [PagingShortcut::PageUpDown, PagingShortcut::MinusEquals]
+        .into_iter()
+        .filter(|preset| {
+            paging_mappings(*preset)
+                .iter()
+                .all(|mapping| current.contains(mapping))
+        })
+        .collect()
+}
+
+pub(crate) fn apply_paging_shortcut(
+    current: &mut Vec<KeyMapping>,
+    id: PagingShortcut,
+    enabled: bool,
+) {
+    let preset = paging_mappings(id);
+    // The default layout passes -/= through while composing. Replace those
+    // entries when enabled, and restore them when the preset is disabled.
+    current.retain(|mapping| {
+        !preset.iter().any(|candidate| {
+            mapping == candidate
+                || (id == PagingShortcut::MinusEquals
+                    && mapping.key == candidate.key
+                    && mapping.trigger == candidate.trigger
+                    && mapping.output == KeyOutput::PassThrough)
+        })
+    });
+    if enabled {
+        current.extend(preset);
+    } else if id == PagingShortcut::MinusEquals {
+        current.extend(preset.into_iter().map(|mut mapping| {
+            mapping.output = KeyOutput::PassThrough;
+            mapping
+        }));
+    }
 }

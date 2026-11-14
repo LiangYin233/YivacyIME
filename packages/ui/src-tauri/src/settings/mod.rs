@@ -2,12 +2,10 @@
 
 use crate::error::UiError;
 use crate::settings::abbreviations::AbbreviationPreset;
-use crate::settings::paging_shortcut::PagingShortcut;
-use crate::settings::persistence::SettingsResources;
-use crate::ui_preferences;
+use crate::settings::shortcuts::PagingShortcut;
 use crate::ui_preferences::CandidateUiConfig;
 use serde::{Deserialize, Serialize};
-use yivacy_host::{DataRoot, EngineConfig, ExtensionConfig, RuntimeConfig as StoredRuntimeConfig};
+use yivacy_host::ExtensionConfig;
 
 pub(crate) mod abbreviations;
 pub(crate) mod catalog;
@@ -15,10 +13,11 @@ pub(crate) mod commands;
 pub(crate) mod dictionaries;
 pub(crate) mod lifecycle;
 pub(crate) mod octagram;
-pub(crate) mod paging_shortcut;
-pub(crate) mod persistence;
 pub(crate) mod recovery;
-pub(crate) mod toggle_shortcut;
+pub(crate) mod shortcuts;
+pub(crate) mod store;
+
+pub(crate) use store::{default_data_root, ensure_layout, SettingsStateStore};
 
 pub(crate) async fn run_blocking<T: Send + 'static>(
     task_error: &'static str,
@@ -124,195 +123,6 @@ pub(crate) struct SettingsState {
     /// Display labels of expert-edited toggle mappings from config.json.
     custom_toggle_keys: Vec<String>,
     paging_shortcuts: Vec<PagingShortcut>,
-}
-
-#[derive(Clone)]
-pub(crate) struct SettingsStateStore {
-    root: DataRoot,
-    candidate_ui: std::sync::Arc<std::sync::RwLock<CandidateUiConfig>>,
-}
-
-impl Default for SettingsStateStore {
-    fn default() -> Self {
-        Self::for_root(persistence::default_data_root())
-    }
-}
-
-impl SettingsStateStore {
-    pub(crate) fn apply(&self, change: SettingsChange) -> Result<SettingsState, UiError> {
-        use SettingsChange::*;
-        match change {
-            CandidateUi { config } => self.update_ui_preferences(config),
-            Learning { enabled } => self.update_engine_parameters(|engine| {
-                engine.learning.enabled = enabled;
-                Ok(())
-            }),
-            Extensions { extensions } => self.set_extensions(extensions),
-            LogLevel { level } => self.update_runtime_config(|config| {
-                if !matches!(level.as_str(), "error" | "warn" | "info" | "debug") {
-                    return Err(UiError::new("invalid_log_level"));
-                }
-                config.log_level = level;
-                Ok(())
-            }),
-            ToggleShortcuts { keys } => self.set_toggle_shortcuts(keys),
-            PagingShortcut { id, enabled } => self.set_paging_shortcut(id, enabled),
-            Abbreviation { id, enabled } => self.set_abbreviation(id, enabled),
-            ResetKeyMappings => self.reset_key_mappings(),
-            ImportDictionary { path } => {
-                dictionaries::import_dictionary_from_path(self.root(), std::path::Path::new(&path))
-            }
-            RemoveDictionary { file } => dictionaries::remove_dictionary(self.root(), &file),
-            RebuildDictionary => dictionaries::rebuild_dictionary(self.root()),
-            ImportOctagramModel { path } => {
-                octagram::import_octagram_model_from_path(self.root(), std::path::Path::new(&path))
-            }
-            RemoveOctagramModel { id } => octagram::remove_octagram_model(self.root(), &id),
-            OctagramModelEnabled { id, enabled } => {
-                octagram::set_octagram_model_enabled_at(self, &id, enabled)
-            }
-        }
-    }
-
-    pub(crate) fn for_root(root: DataRoot) -> Self {
-        let candidate_ui = std::sync::Arc::new(std::sync::RwLock::new(
-            ui_preferences::load(&root).candidate_ui,
-        ));
-        Self { root, candidate_ui }
-    }
-
-    pub(crate) fn candidate_ui(&self) -> CandidateUiConfig {
-        self.candidate_ui
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-    }
-
-    pub(crate) fn publish_candidate_ui(&self, config: CandidateUiConfig) {
-        *self
-            .candidate_ui
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = config;
-    }
-    pub(crate) fn root(&self) -> &DataRoot {
-        &self.root
-    }
-
-    pub(crate) fn get(&self) -> Result<SettingsState, UiError> {
-        let transaction = self.root.transaction();
-        persistence::settings_for_transaction(&transaction)
-    }
-
-    pub(crate) fn update_engine_parameters(
-        &self,
-        update: impl FnOnce(&mut EngineConfig) -> Result<(), UiError>,
-    ) -> Result<SettingsState, UiError> {
-        let mut transaction = self.root.transaction();
-        persistence::update_engine_parameters(&mut transaction, update)
-    }
-
-    pub(crate) fn update_runtime_config(
-        &self,
-        update: impl FnOnce(&mut StoredRuntimeConfig) -> Result<(), UiError>,
-    ) -> Result<SettingsState, UiError> {
-        let mut transaction = self.root.transaction();
-        persistence::update_runtime_config(&mut transaction, update)
-    }
-
-    pub(crate) fn set_extensions(
-        &self,
-        extensions: ExtensionConfig,
-    ) -> Result<SettingsState, UiError> {
-        self.update_runtime_config(|config| {
-            config.extensions = extensions;
-            Ok(())
-        })
-    }
-
-    pub(crate) fn update_ui_preferences(
-        &self,
-        candidate_ui: CandidateUiConfig,
-    ) -> Result<SettingsState, UiError> {
-        let mut transaction = self.root.transaction();
-        persistence::ensure_layout(&self.root)?;
-        let config = transaction
-            .read_runtime_config()
-            .map_err(|_| UiError::new("runtime_config_read_failed"))?;
-        let config = config.unwrap_or_default();
-        let engine = transaction
-            .read_engine_parameters()
-            .map_err(UiError::new)?
-            .unwrap_or_default();
-        let next = persistence::settings_from_parts(
-            &self.root,
-            &config,
-            &engine,
-            candidate_ui.clone(),
-            SettingsResources::None,
-        );
-        transaction
-            .write_ui_document(&ui_preferences::UiPreferences {
-                candidate_ui: candidate_ui.clone(),
-                ..Default::default()
-            })
-            .map_err(|error| {
-                if error.kind == yivacy_host::DataError::InvalidConfig {
-                    UiError::new("invalid_candidate_ui")
-                } else {
-                    UiError::new("ui_preferences_write_failed")
-                }
-            })?;
-        self.publish_candidate_ui(candidate_ui);
-        Ok(next)
-    }
-
-    pub(crate) fn reset_key_mappings(&self) -> Result<SettingsState, UiError> {
-        self.update_runtime_config(|config| {
-            config.key_mappings = StoredRuntimeConfig::default().key_mappings;
-            Ok(())
-        })
-    }
-
-    pub(crate) fn set_toggle_shortcuts(&self, keys: Vec<String>) -> Result<SettingsState, UiError> {
-        let presets = toggle_shortcut::toggle_shortcut_mappings(&keys)
-            .ok_or_else(|| UiError::new("invalid_toggle_shortcut"))?;
-        self.update_runtime_config(|config| {
-            let split = toggle_shortcut::split_toggle_mappings(&config.key_mappings);
-            config.key_mappings = presets
-                .into_iter()
-                .chain(split.custom_toggles)
-                .chain(split.others)
-                .collect();
-            Ok(())
-        })
-    }
-
-    pub(crate) fn set_paging_shortcut(
-        &self,
-        id: PagingShortcut,
-        enabled: bool,
-    ) -> Result<SettingsState, UiError> {
-        self.update_runtime_config(|config| {
-            paging_shortcut::apply(&mut config.key_mappings, id, enabled);
-            Ok(())
-        })
-    }
-
-    pub(crate) fn set_abbreviation(
-        &self,
-        id: AbbreviationPreset,
-        enabled: bool,
-    ) -> Result<SettingsState, UiError> {
-        self.update_engine_parameters(|engine| {
-            let (mut first, mut retroflex) = abbreviations::selection(&engine.pinyin.abbreviations);
-            match id {
-                AbbreviationPreset::FirstLetter => first = enabled,
-                AbbreviationPreset::Retroflex => retroflex = enabled,
-            }
-            abbreviations::apply(&mut engine.pinyin.abbreviations, first, retroflex);
-            Ok(())
-        })
-    }
 }
 
 #[cfg(test)]

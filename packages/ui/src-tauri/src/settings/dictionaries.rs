@@ -6,7 +6,7 @@
 
 use crate::error::UiError;
 use crate::settings::lifecycle::with_engine_paused;
-use crate::settings::persistence;
+use crate::settings::store;
 use crate::settings::SettingsState;
 use std::io::Read;
 use std::path::Path;
@@ -160,7 +160,7 @@ fn publish(root: &DataRoot, built: &BuiltDictionary) -> Result<SettingsState, Ui
                     "dictionary_write_failed",
                 )
             })?;
-        persistence::settings_for_transaction(transaction)
+        store::settings_for_transaction(transaction)
     })
 }
 

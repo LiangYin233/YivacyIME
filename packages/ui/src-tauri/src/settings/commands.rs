@@ -104,7 +104,7 @@ pub(crate) fn settings_open_data_directory(
     settings: State<'_, SettingsStateStore>,
 ) -> Result<String, UiError> {
     let root = settings.root();
-    super::persistence::ensure_layout(root)?;
+    super::ensure_layout(root)?;
 
     #[cfg(windows)]
     {

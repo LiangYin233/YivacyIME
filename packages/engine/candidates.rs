@@ -1,31 +1,82 @@
-//! Candidate refresh, batch bookkeeping, and presentation supplements.
+//! Pure candidate computation, batch bookkeeping, and presentation supplements.
 
 #[cfg(feature = "benchmark-timings")]
 use super::engine::CandidateStageTimings;
 use super::engine::Engine;
 use super::extensions::{CandidateTextConverter, LearningPolicy, ModeMatch};
-use super::selection::{candidate_selection_signal, selected_token_context};
-use super::session::{derive_status, is_cancelled, PartialSelection, Session};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use yivacy_model::RefreshedCandidate;
 use yivacy_rules::OpenCcProfile;
 use yivacy_types::{
-    Candidate, CandidateSource, ErrorCode, HandleResult, LearningSelectionSignal, LearningToken,
-    Segment, SnapshotStatus, YivacyError, MAX_COMMIT_UTF16,
+    Candidate, CandidateAttribute, CandidateSource, ErrorCode, LearningSelectionSignal,
+    LearningToken, Segment, YivacyError, MAX_COMMIT_UTF16,
 };
 
+fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
+    cancellation.is_some_and(|token| token.load(Ordering::Acquire))
+}
+
 pub(super) struct CandidateInput {
-    code: String,
-    selection_history: Vec<PartialSelection>,
-    analysis_cache: Option<Arc<yivacy_model::SegmentationAnalysis>>,
-    next_candidate_id: u32,
+    pub(super) code: String,
+    pub(super) context: Vec<LearningToken>,
+    pub(super) prior_utf16_len: usize,
+    pub(super) prior_char_len: usize,
+    pub(super) analysis_cache: Option<Arc<yivacy_model::SegmentationAnalysis>>,
+    pub(super) next_candidate_id: u32,
 }
 
 pub(super) struct CandidateComputation {
     pub(super) batch: CandidateBatch,
-    analysis_cache: Option<Arc<yivacy_model::SegmentationAnalysis>>,
+    pub(super) analysis_cache: Option<Arc<yivacy_model::SegmentationAnalysis>>,
+}
+
+/// Isolated candidate work prepared by the session owner and evaluated off-thread.
+pub struct CandidateQuery {
+    engine: Engine,
+    input: CandidateInput,
+    instance: u64,
+    revision: u64,
+    cancellation: Arc<AtomicBool>,
+}
+
+/// Completed off-thread candidate work tagged with the session revision that requested it.
+pub struct CandidateQueryResult {
+    pub(super) computation: CandidateComputation,
+    pub(super) instance: u64,
+    pub(super) revision: u64,
+    pub(super) cancellation: Arc<AtomicBool>,
+}
+
+impl CandidateQuery {
+    pub(super) fn new(
+        engine: Engine,
+        input: CandidateInput,
+        instance: u64,
+        revision: u64,
+        cancellation: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            engine,
+            input,
+            instance,
+            revision,
+            cancellation,
+        }
+    }
+
+    pub fn run(self) -> Result<Option<CandidateQueryResult>, YivacyError> {
+        let Some(computation) = self.engine.compute(&self.input, Some(&self.cancellation))? else {
+            return Ok(None);
+        };
+        Ok(Some(CandidateQueryResult {
+            computation,
+            instance: self.instance,
+            revision: self.revision,
+            cancellation: self.cancellation,
+        }))
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -67,11 +118,18 @@ impl CandidateLearning {
         self.by_id.clear();
     }
 
-    pub(super) fn view<'a>(&'a self, candidates: &'a [Candidate]) -> CandidateBatchView<'a> {
-        CandidateBatchView {
-            candidates,
-            learning: self,
-        }
+    pub(super) fn selection_learning(
+        &self,
+        candidates: &[Candidate],
+        candidate_id: u32,
+        input_code_len: usize,
+    ) -> Result<(&CandidateMetadata, LearningSelectionSignal), YivacyError> {
+        let metadata = self
+            .metadata(candidate_id)
+            .ok_or_else(|| YivacyError::new(ErrorCode::Internal))?;
+        let signal = candidate_selection_signal(candidates, candidate_id, input_code_len)
+            .expect("selected candidate is in the current candidate list");
+        Ok((metadata, signal))
     }
 
     #[cfg(test)]
@@ -105,96 +163,46 @@ pub(super) fn take_candidate_id(next_id: &mut u32) -> Result<u32, YivacyError> {
 pub(super) struct CandidateBatch {
     #[cfg(feature = "benchmark-timings")]
     pub(super) timings: CandidateStageTimings,
-    segments: Vec<Segment>,
-    candidates: Vec<Candidate>,
-    learning: CandidateLearning,
+    pub(super) segments: Vec<Segment>,
+    pub(super) candidates: Vec<Candidate>,
+    pub(super) learning: CandidateLearning,
 }
 
-pub(super) struct CandidateBatchView<'a> {
-    candidates: &'a [Candidate],
-    learning: &'a CandidateLearning,
+pub(super) fn default_commit_candidate(
+    candidates: &[Candidate],
+    input_code_len: usize,
+) -> Option<&Candidate> {
+    candidates.iter().find(|candidate| {
+        usize::from(candidate.consumed_code_len) == input_code_len
+            && candidate.source != CandidateSource::Generated
+            && !candidate
+                .attributes
+                .contains(&CandidateAttribute::Correction)
+    })
 }
 
-impl<'a> CandidateBatchView<'a> {
-    pub(super) fn candidates(&self) -> &'a [Candidate] {
-        self.candidates
-    }
-
-    pub(super) fn selection_learning(
-        &self,
-        candidate_id: u32,
-        input_code_len: usize,
-    ) -> Result<(&'a CandidateMetadata, LearningSelectionSignal), YivacyError> {
-        let metadata = self
-            .learning
-            .metadata(candidate_id)
-            .ok_or_else(|| YivacyError::new(ErrorCode::Internal))?;
-        let signal = candidate_selection_signal(self.candidates, candidate_id, input_code_len)
-            .expect("selected candidate is in the current candidate list");
-        Ok((metadata, signal))
-    }
-
-    pub(super) fn next_id(&self) -> u32 {
-        self.learning.next_id()
-    }
-}
-
-impl CandidateBatch {
-    pub(super) fn view(&self) -> CandidateBatchView<'_> {
-        self.learning.view(&self.candidates)
-    }
-}
-
-impl Session {
-    pub(super) fn candidate_input(
-        &self,
-        code: String,
-        selection_history: &[PartialSelection],
-    ) -> CandidateInput {
-        CandidateInput {
-            code,
-            selection_history: selection_history.to_vec(),
-            analysis_cache: self.analysis_cache.clone(),
-            next_candidate_id: self.candidate_learning.next_id(),
-        }
-    }
-
-    pub(super) fn apply_candidates(
-        &mut self,
-        result: CandidateComputation,
-        status: Option<SnapshotStatus>,
-    ) -> HandleResult {
-        let CandidateComputation {
-            batch,
-            analysis_cache,
-        } = result;
-        let status = status.unwrap_or_else(|| {
-            derive_status(
-                self.input.is_empty(),
-                self.selected_text.is_empty(),
-                batch.candidates.is_empty(),
-            )
-        });
-        #[cfg(feature = "benchmark-timings")]
-        {
-            self.last_candidate_timings = batch.timings;
-        }
-        let snapshot =
-            yivacy_rules::measure_stage!(&mut self.last_candidate_timings, snapshot_ns, {
-                super::session::make_snapshot(
-                    &self.selected_text,
-                    &self.input,
-                    batch.segments,
-                    batch.candidates,
-                    status,
-                    None,
-                )
-            });
-        self.candidate_learning = batch.learning;
-        self.analysis_cache = analysis_cache;
-        self.candidates_current = true;
-        self.publish(snapshot)
-    }
+pub(super) fn candidate_selection_signal(
+    candidates: &[Candidate],
+    candidate_id: u32,
+    input_code_len: usize,
+) -> Option<LearningSelectionSignal> {
+    let rank = candidates
+        .iter()
+        .position(|candidate| candidate.id == candidate_id)?
+        .saturating_add(1);
+    let default_candidate_id = default_commit_candidate(candidates, input_code_len)
+        .or_else(|| {
+            candidates.iter().find(|candidate| {
+                !candidate
+                    .attributes
+                    .contains(&CandidateAttribute::Correction)
+            })
+        })
+        .map(|candidate| candidate.id);
+    Some(LearningSelectionSignal {
+        rank: u16::try_from(rank).unwrap_or(u16::MAX),
+        changed_default: default_candidate_id != Some(candidate_id),
+    })
 }
 
 impl Engine {
@@ -300,26 +308,15 @@ impl Engine {
                 analysis_cache: None,
             }));
         }
-        let context = selected_token_context(&input.selection_history);
-        let prior_utf16_len: usize = input
-            .selection_history
-            .iter()
-            .map(|selection| selection.rendered_text.encode_utf16().count())
-            .sum();
-        let prior_char_len: usize = input
-            .selection_history
-            .iter()
-            .map(|selection| selection.rendered_text.chars().count())
-            .sum();
         let projection = OpenCcProjection {
             converter: &self.extension_resources.text_converter,
             profile: self.extension_config.opencc_profile,
         };
         let refresh_input = yivacy_model::CandidateInput {
             code: &input.code,
-            context: &context,
-            prior_utf16_len,
-            prior_char_len,
+            context: &input.context,
+            prior_utf16_len: input.prior_utf16_len,
+            prior_char_len: input.prior_char_len,
             parameters: &self.parameters,
             previous_analysis: input.analysis_cache.as_deref(),
             cancellation,
@@ -357,7 +354,7 @@ impl Engine {
         if !self.inject_presentation_candidates(
             &mut pending,
             &input.code,
-            prior_utf16_len,
+            input.prior_utf16_len,
             cancellation,
         )? {
             return Ok(None);

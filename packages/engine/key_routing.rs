@@ -212,7 +212,7 @@ impl Session {
 
     /// Clears incomplete physical-key pairs while preserving the composition.
     pub fn reset_key_state(&mut self) {
-        self.key_state.reset();
+        self.key_state_mut().reset();
     }
 
     fn key_down_intent_requires_candidates(&self, intent: &KeyIntent) -> bool {
@@ -235,10 +235,10 @@ impl Session {
         self.is_composing()
             && !self.candidates_current()
             && self
-                .key_state
+                .key_state()
                 .tap_mapping_gesture
                 .mapping_on_key_up(stroke)
-                .and_then(|index| self.key_state.key_mappings.get(index))
+                .and_then(|index| self.key_state().key_mappings.get(index))
                 .is_some_and(|mapping| output_requires_candidates(&mapping.output))
     }
 
@@ -250,7 +250,7 @@ impl Session {
     ) -> KeyIntent {
         let composing = self.is_composing();
         let mapping =
-            self.key_state
+            self.key_state()
                 .key_mappings
                 .iter()
                 .enumerate()
@@ -294,7 +294,7 @@ impl Session {
         if text != DEFAULT_SEPARATOR_TEXT || stroke.modifiers != 0 {
             return false;
         }
-        let key = &self.key_state.key_mappings[*index].key;
+        let key = &self.key_state().key_mappings[*index].key;
         key.virtual_key == VK_OEM_5
             && key.scan_code.is_none()
             && key.extended.is_none()
@@ -315,7 +315,7 @@ impl Session {
             .as_ref()
             .is_err_and(|error| error.code() == ErrorCode::ResourceLimit)
         {
-            self.key_state
+            self.key_state_mut()
                 .key_dispositions
                 .insert(KeyIdentity::from(stroke), KeyDisposition::Consume);
         }
@@ -337,12 +337,12 @@ impl Session {
             } => Some(*index),
             _ => None,
         };
-        let other_keys_down = self
-            .key_state
+        let key_state = self.key_state_mut();
+        let other_keys_down = key_state
             .key_dispositions
             .keys()
             .any(|pressed| *pressed != identity);
-        self.key_state
+        key_state
             .tap_mapping_gesture
             .on_key_down(stroke, tap_mapping_index, other_keys_down);
 
@@ -372,7 +372,7 @@ impl Session {
             KeyIntent::Unmapped => self.pass_through(),
         };
 
-        self.key_state
+        self.key_state_mut()
             .key_dispositions
             .insert(identity, decision.disposition);
         Ok(decision)
@@ -384,15 +384,15 @@ impl Session {
         context: &KeyRoutingContext,
     ) -> Result<KeyRoutingDecision, YivacyError> {
         let disposition = self
-            .key_state
+            .key_state_mut()
             .key_dispositions
             .remove(&KeyIdentity::from(stroke))
             .unwrap_or(KeyDisposition::PassThrough);
-        let Some(mapping_index) = self.key_state.tap_mapping_gesture.on_key_up(stroke) else {
+        let Some(mapping_index) = self.key_state_mut().tap_mapping_gesture.on_key_up(stroke) else {
             return Ok(self.decision(disposition, None, None));
         };
         let Some(output) = self
-            .key_state
+            .key_state()
             .key_mappings
             .get(mapping_index)
             .map(|mapping| mapping.output.clone())
@@ -425,14 +425,14 @@ impl Session {
                     return Ok(self.decision(KeyDisposition::Consume, None, None));
                 }
                 let uses_second = self
-                    .key_state
+                    .key_state()
                     .alternating_mapping_uses_second
                     .get(&mapping_index)
                     .copied()
                     .unwrap_or(false);
                 let text = if uses_second { second } else { first };
                 let decision = self.apply_mapped_text(text, context)?;
-                self.key_state
+                self.key_state_mut()
                     .alternating_mapping_uses_second
                     .insert(mapping_index, !uses_second);
                 Ok(decision)

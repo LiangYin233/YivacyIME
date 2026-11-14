@@ -12,17 +12,15 @@ pub use yivacy_dict::{
     built_in_entries, load_image_file, DictionaryEntry, DictionaryEntryView, MemoryDictionary,
 };
 pub use yivacy_model::{validate_octagram_file, OctagramModel};
-mod candidate_query;
 mod candidates;
 mod engine;
 mod extensions;
 mod input;
 mod key_routing;
 mod num_mode;
-mod selection;
 mod session;
 
-pub use candidate_query::{CandidateQuery, CandidateQueryResult};
+pub use candidates::{CandidateQuery, CandidateQueryResult};
 pub use engine::{CandidateStageTimings, Engine, EngineParameters, ExtensionConfig};
 pub use extensions::{
     EmojiTable, EmojiValue, ExtensionResources, LocalDateTime, ModeCandidate, ModeProvider,

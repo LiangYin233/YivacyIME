@@ -180,15 +180,154 @@ macro_rules! yivacy_tests {
             assert_eq!(DllCanUnloadNow(), S_OK);
         }
     };
-    (candidate_ui) => {
+    (candidate_refresh) => {
         use super::*;
+
+        #[test]
+        fn an_idle_refresh_starts_immediately() {
+            let mut refresh = CandidateRefresh::default();
+            assert_eq!(refresh.start(), None);
+            refresh.schedule();
+            let first = refresh.start().unwrap();
+            assert!(refresh.matches(first));
+            assert_eq!(refresh.start(), None);
+            refresh.complete(first);
+            refresh.cancel();
+            assert!(!refresh.pending());
+            refresh.schedule();
+            assert_ne!(refresh.start(), Some(first));
+        }
+
+        #[test]
+        fn edits_coalesce_while_the_previous_worker_finishes() {
+            let mut refresh = CandidateRefresh::default();
+            refresh.schedule();
+            let first = refresh.start().unwrap();
+            refresh.schedule();
+            refresh.schedule();
+            assert!(!refresh.matches(first));
+            assert_eq!(refresh.start(), None);
+            refresh.complete(first + 10);
+            assert_eq!(refresh.running(), Some(first));
+            refresh.complete(first);
+            let latest = refresh.start().unwrap();
+            assert_eq!(latest, first + 2);
+            assert!(refresh.matches(latest));
+            refresh.complete(first);
+            assert_eq!(refresh.running(), Some(latest));
+        }
+
+        #[test]
+        fn cancelling_a_context_retains_the_running_worker_slot() {
+            let mut refresh = CandidateRefresh::default();
+            refresh.schedule();
+            let first = refresh.start().unwrap();
+            refresh.cancel();
+            assert!(!refresh.matches(first));
+            assert_eq!(refresh.running(), Some(first));
+            refresh.schedule();
+            assert_eq!(refresh.start(), None);
+            refresh.complete(first);
+            assert_eq!(refresh.start(), Some(first + 1));
+        }
+
+        #[test]
+        fn refresh_mailbox_keeps_preview_and_terminal_tail_in_order() {
+            let mailbox = Mutex::new(RefreshMailbox::default());
+            let refresh = RefreshTarget {
+                id: 7,
+                preedit_utf16: vec![115],
+                cursor_utf16: 1,
+            };
+            RefreshMailbox::publish(
+                &mailbox,
+                RefreshCompletion {
+                    key: 11,
+                    refresh: refresh.clone(),
+                    result: None,
+                    finished: false,
+                },
+            );
+            RefreshMailbox::publish(
+                &mailbox,
+                RefreshCompletion {
+                    key: 12,
+                    refresh,
+                    result: None,
+                    finished: true,
+                },
+            );
+
+            let mut mailbox = mailbox.lock().unwrap();
+            assert_eq!(mailbox.completions.len(), 2);
+            let preview = mailbox.completions.pop_front().unwrap();
+            let terminal = mailbox.completions.pop_front().unwrap();
+            assert_eq!((preview.key, preview.finished), (11, false));
+            assert_eq!((terminal.key, terminal.finished), (12, true));
+        }
+
+        #[test]
+        fn late_refresh_results_are_rejected_after_new_input_or_composition_end() {
+            let mut refresh_state = CandidateRefresh::default();
+            refresh_state.schedule();
+            let refresh = RefreshTarget {
+                id: refresh_state.start().unwrap(),
+                cursor_utf16: 3,
+                preedit_utf16: "shu".encode_utf16().collect(),
+            };
+            let view = SessionView {
+                composing: true,
+                preedit_utf16: "shu".encode_utf16().collect(),
+                cursor_utf16: 3,
+                commit_utf16: None,
+                end_composition: false,
+                teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
+                candidates_selectable: false,
+                candidate_update: yivacy_ipc::engine::CandidateUpdateKind::Replace,
+                candidates: Vec::new(),
+            };
+            assert!(refresh_state.is_result_current(1, &refresh, true, 1, Some(&view)));
+            for stale_view in [
+                SessionView {
+                    preedit_utf16: "shua".encode_utf16().collect(),
+                    cursor_utf16: 4,
+                    ..view.clone()
+                },
+                SessionView {
+                    cursor_utf16: 2,
+                    ..view.clone()
+                },
+                SessionView {
+                    composing: false,
+                    ..view.clone()
+                },
+            ] {
+                assert!(!refresh_state.is_result_current(
+                    1,
+                    &refresh,
+                    true,
+                    1,
+                    Some(&stale_view)
+                ));
+            }
+            refresh_state.cancel();
+            assert!(!refresh_state.is_result_current(1, &refresh, false, 1, Some(&view)));
+            // Reattaching the same context and input still has a new refresh ID.
+            refresh_state.schedule();
+            assert!(!refresh_state.is_result_current(1, &refresh, true, 1, Some(&view)));
+        }
+    };
+    (candidate_presenter) => {
+        use super::*;
+        use crate::windows_tsf::COM_TEST_LOCK;
+        use windows::core::Ref;
         use windows::Win32::UI::TextServices::{
             IEnumTfUIElements, ITfCandidateListUIElement, ITfUIElement, ITfUIElementMgr_Impl,
         };
         use yivacy_ipc::CandidateItem;
 
-        fn state() -> Rc<SharedState> {
-            SharedState::new("uielement-test".into())
+        fn presenter() -> Rc<CandidatePresenter> {
+            CandidatePresenter::new()
         }
 
         #[implement(ITfUIElementMgr)]
@@ -237,8 +376,8 @@ macro_rules! yivacy_tests {
         fn host_negotiates_queries_selects_and_releases_the_candidate_element() {
             let _guard = COM_TEST_LOCK.lock().unwrap();
             for draw in [true, false] {
-                let owner = state();
-                *owner.candidate_ui.navigation.borrow_mut() = navigation();
+                let owner = presenter();
+                *owner.navigation.borrow_mut() = navigation();
                 let events = Rc::new(RefCell::new(Vec::new()));
                 let manager: ITfUIElementMgr = Host {
                     draw,
@@ -246,8 +385,8 @@ macro_rules! yivacy_tests {
                     events: events.clone(),
                 }
                 .into();
-                owner.begin_candidate_ui(manager.clone());
-                assert_eq!(owner.custom_candidate_ui(), !draw);
+                owner.begin_ui(manager.clone());
+                assert_eq!(owner.custom_ui.get(), !draw);
                 let element = unsafe { manager.GetUIElement(42).unwrap() };
                 let behavior: ITfCandidateListUIElementBehavior = element.cast().unwrap();
                 let list: ITfCandidateListUIElement = element.cast().unwrap();
@@ -274,11 +413,11 @@ macro_rules! yivacy_tests {
                     behavior.Finalize().unwrap();
                 }
                 assert!(matches!(
-                    owner.candidate_ui.actions.borrow().front(),
+                    owner.actions.borrow().front(),
                     Some((_, CandidateAction::Select { candidate_id: 108 }))
                 ));
-                owner.candidate_ui.actions.borrow_mut().clear();
-                owner.candidate_ui.navigation.borrow_mut().update_state(
+                owner.actions.borrow_mut().clear();
+                owner.navigation.borrow_mut().update_state(
                     yivacy_ipc::CandidateStateUpdate {
                         visible: true,
                         selectable: false,
@@ -290,20 +429,19 @@ macro_rules! yivacy_tests {
                     behavior.Abort().unwrap();
                 }
                 assert!(matches!(
-                    owner.candidate_ui.actions.borrow().front(),
+                    owner.actions.borrow().front(),
                     Some((_, CandidateAction::Cancel))
                 ));
-                owner.notify_candidate_ui(UPDATED);
-                assert!(owner.navigate_host_candidates(CandidateNav::Move { delta: 1 }));
+                owner.notify_ui(UPDATED);
+                assert!(owner.navigate_host(CandidateNav::Move { delta: 1 }));
                 unsafe {
                     assert_eq!(list.GetUpdatedFlags().unwrap() & TF_CLUIE_STRING, 0);
                     assert_eq!(list.GetSelection().unwrap(), 9);
-                    let shown = owner.candidate_ui.navigation.borrow().custom_snapshot(true);
+                    let shown = owner.navigation.borrow().custom_snapshot(true);
                     assert_eq!(shown.selected_id, Some(109));
                     assert!(shown.visible);
                     assert!(
                         !owner
-                            .candidate_ui
                             .navigation
                             .borrow()
                             .custom_snapshot(false)
@@ -317,18 +455,70 @@ macro_rules! yivacy_tests {
                 }
                 unsafe {
                     element.Show(true).unwrap();
-                    assert!(owner.custom_candidate_ui());
+                    assert!(owner.custom_ui.get());
                     assert!(list.SetPageIndex(&[0, 4, 10]).is_err());
                     element.Show(false).unwrap();
-                    assert!(!owner.custom_candidate_ui());
+                    assert!(!owner.custom_ui.get());
                 }
-                owner.end_candidate_ui();
-                owner.end_candidate_ui();
+                owner.end_ui();
+                owner.end_ui();
                 assert!(unsafe { list.GetCount() }.is_err());
                 assert!(unsafe { behavior.Finalize() }.is_err());
-                assert!(owner.candidate_ui.actions.borrow().is_empty());
+                assert!(owner.actions.borrow().is_empty());
                 assert_eq!(&*events.borrow(), &["begin", "update", "update", "end"]);
             }
+        }
+
+        #[test]
+        fn candidate_visibility_follows_content_and_document_focus_events() {
+            let owner = presenter();
+            owner.on_document_focus(true);
+            assert!(!owner.is_visible());
+
+            assert!(owner.present(CandidatePresentation::State {
+                composing: true,
+                selectable: true,
+                anchor: ScreenRect::default(),
+                appended: Vec::new(),
+            }));
+            assert!(owner.is_visible());
+            owner.on_document_focus(false);
+            assert!(!owner.is_visible());
+            // Returning to the old document does not restore the ended surface.
+            owner.on_document_focus(true);
+            assert!(!owner.is_visible());
+            // A later content update starts a fresh visible composition.
+            assert!(owner.present(CandidatePresentation::State {
+                composing: true,
+                selectable: true,
+                anchor: ScreenRect::default(),
+                appended: Vec::new(),
+            }));
+            assert!(!owner.present(CandidatePresentation::State {
+                composing: false,
+                selectable: false,
+                anchor: ScreenRect::default(),
+                appended: Vec::new(),
+            }));
+            assert!(!owner.is_visible());
+        }
+
+        #[test]
+        fn candidate_visibility_host_termination_matches_composition_state() {
+            let owner = presenter();
+            assert!(owner.present(CandidatePresentation::State {
+                composing: true,
+                selectable: true,
+                anchor: ScreenRect::default(),
+                appended: Vec::new(),
+            }));
+            owner.on_composition_terminated();
+            assert!(!owner.is_visible());
+
+            owner.on_document_focus(true);
+            assert!(!owner.is_visible());
+            owner.hide();
+            assert!(!owner.is_visible());
         }
 
         fn navigation() -> CandidateNavigationState {
@@ -379,26 +569,26 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn custom_viewport_requires_complete_pages_before_marking_the_ui_shown() {
-            let owner = state();
-            *owner.candidate_ui.navigation.borrow_mut() = navigation();
-            let mut viewport = owner.candidate_ui.navigation.borrow().page_viewport();
+            let owner = presenter();
+            *owner.navigation.borrow_mut() = navigation();
+            let mut viewport = owner.navigation.borrow().page_viewport();
             viewport.page_starts.clear();
-            assert!(!owner.accept_custom_candidate_viewport(viewport.clone()));
-            assert!(!owner.candidate_ui.shown.get());
-            assert_eq!(owner.candidate_ui.navigation.borrow().page_starts(), [0, 7, 14]);
+            assert!(!owner.accept_custom_viewport(viewport.clone()));
+            assert!(!owner.shown.get());
+            assert_eq!(owner.navigation.borrow().page_starts(), [0, 7, 14]);
             viewport.page_starts = vec![0, 7, 14];
             viewport.visible_ids.reverse();
-            assert!(!owner.accept_custom_candidate_viewport(viewport.clone()));
-            assert!(!owner.candidate_ui.shown.get());
+            assert!(!owner.accept_custom_viewport(viewport.clone()));
+            assert!(!owner.shown.get());
             viewport.navigation_id = 1;
-            assert!(!owner.accept_custom_candidate_viewport(viewport.clone()));
+            assert!(!owner.accept_custom_viewport(viewport.clone()));
             viewport.navigation_id = 0;
             viewport.page_index = 2;
             viewport.visible_ids = vec![114, 115];
             viewport.selected_id = Some(115);
-            assert!(owner.accept_custom_candidate_viewport(viewport));
-            assert!(owner.candidate_ui.shown.get());
-            let navigation = owner.candidate_ui.navigation.borrow();
+            assert!(owner.accept_custom_viewport(viewport));
+            assert!(owner.shown.get());
+            let navigation = owner.navigation.borrow();
             assert_eq!((navigation.page(), navigation.selection()), (2, Some(15)));
         }
 
@@ -506,11 +696,11 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn custom_navigation_uses_default_pages_without_a_ui_connection() {
-            let owner = state();
-            *owner.candidate_ui.navigation.borrow_mut() = navigation();
-            owner.candidate_ui.custom_ui.set(true);
+            let owner = presenter();
+            *owner.navigation.borrow_mut() = navigation();
+            owner.custom_ui.set(true);
             assert!(owner.transport.borrow().is_none());
-            let mut navigation = owner.candidate_ui.navigation.borrow_mut();
+            let mut navigation = owner.navigation.borrow_mut();
             navigation
                 .project_custom_navigation(CandidateNav::Page { delta: 1 })
                 .unwrap();
@@ -527,11 +717,11 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn appended_custom_candidates_preserve_navigation_until_layout_is_measured() {
-            let owner = state();
-            *owner.candidate_ui.navigation.borrow_mut() = navigation();
-            owner.candidate_ui.custom_ui.set(true);
+            let owner = presenter();
+            *owner.navigation.borrow_mut() = navigation();
+            owner.custom_ui.set(true);
             {
-                let mut navigation = owner.candidate_ui.navigation.borrow_mut();
+                let mut navigation = owner.navigation.borrow_mut();
                 navigation.select(9).unwrap();
                 navigation.set_pages(&[0, 3, 8]).unwrap();
                 for _ in 0..7 {
@@ -540,9 +730,9 @@ macro_rules! yivacy_tests {
                         .unwrap();
                 }
             }
-            owner.append_candidate_ui(vec![CandidateItem { id: 116, text: "tail".into(), annotation: None }]);
+            owner.append_ui(vec![CandidateItem { id: 116, text: "tail".into(), annotation: None }]);
             {
-                let mut navigation = owner.candidate_ui.navigation.borrow_mut();
+                let mut navigation = owner.navigation.borrow_mut();
                 assert_eq!(navigation.current_viewport(), None);
                 navigation.project_viewport(true);
                 let projected = navigation.current_viewport().unwrap();
@@ -556,30 +746,36 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn custom_navigation_projects_the_measured_page_before_the_ui_ack() {
-            let owner = state();
-            *owner.candidate_ui.navigation.borrow_mut() = navigation();
-            owner.candidate_ui.navigation.borrow_mut().set_pages(&[0, 2, 5, 12]).unwrap();
-            owner.candidate_ui.navigation.borrow_mut().select(1).unwrap();
+            let owner = presenter();
+            *owner.navigation.borrow_mut() = navigation();
+            owner.navigation.borrow_mut().set_pages(&[0, 2, 5, 12]).unwrap();
+            owner.navigation.borrow_mut().select(1).unwrap();
             owner
-                .project_custom_candidate_navigation(CandidateNav::Move { delta: 1 })
+                .navigation
+                .borrow_mut()
+                .project_custom_navigation(CandidateNav::Move { delta: 1 })
                 .unwrap();
-            let navigation = owner.candidate_ui.navigation.borrow();
+            let navigation = owner.navigation.borrow();
             let viewport = navigation.current_viewport().unwrap();
             assert_eq!(viewport.page_index, 1);
             assert_eq!(viewport.selected_id, Some(102));
             drop(navigation);
             owner
-                .project_custom_candidate_navigation(CandidateNav::Page { delta: 1 })
+                .navigation
+                .borrow_mut()
+                .project_custom_navigation(CandidateNav::Page { delta: 1 })
                 .unwrap();
-            let navigation = owner.candidate_ui.navigation.borrow();
+            let navigation = owner.navigation.borrow();
             let viewport = navigation.current_viewport().unwrap();
             assert_eq!(viewport.page_index, 2);
             assert_eq!(viewport.selected_id, Some(105));
             drop(navigation);
             owner
-                .project_custom_candidate_navigation(CandidateNav::Move { delta: 1 })
+                .navigation
+                .borrow_mut()
+                .project_custom_navigation(CandidateNav::Move { delta: 1 })
                 .unwrap();
-            let navigation = owner.candidate_ui.navigation.borrow();
+            let navigation = owner.navigation.borrow();
             assert_eq!(navigation.current_viewport().unwrap().selected_id, Some(106));
         }
 
@@ -834,13 +1030,14 @@ macro_rules! yivacy_tests {
     };
     (windows_tsf) => {
         use yivacy_ipc::engine::key_codes::{VK_BACK, VK_OEM_COMMA};
-        use super::candidate_refresh::{
-            publish_refresh_completion, refresh_result_is_current, RefreshCompletion, RefreshTarget,
-        };
+        use super::candidate_presenter::CandidatePresentation;
+        use super::candidate_refresh::{CandidateRefresh, CandidateRefreshCoordinator};
         use super::edit_session::should_skip_edit_without_composition;
         use super::registration::guid_registry_text;
         use super::*;
         use crate::TsfKeyEvent;
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
         use std::time::{Duration, Instant};
         use windows::Win32::Foundation::{S_FALSE, S_OK};
         use windows::Win32::UI::TextServices::ITfSource_Impl;
@@ -1020,21 +1217,19 @@ macro_rules! yivacy_tests {
                 teardown_test_view("nihao", yivacy_ipc::engine::TeardownPolicy::CommitPreedit),
                 Rc::new(RefCell::new(CompositionSlot::default())),
             ));
-            let mut refresh = state.candidate_refresh.get();
-            refresh.schedule();
-            state.candidate_refresh.set(refresh);
+            state.refresh.schedule(true, false, None);
 
             state.on_composition_terminated(key.wrapping_add(1));
             assert!(state.composing(key));
-            assert!(state.candidate_refresh.get().pending());
+            assert!(state.refresh.scheduler().pending());
 
             state.on_composition_terminated(key);
             let active = state.active_context.borrow();
             let active = active.as_ref().unwrap();
             assert!(!active.attached);
             assert!(active.view.is_none());
-            assert!(!state.candidate_refresh.get().pending());
-            assert!(!state.candidate_visibility.get().is_visible());
+            assert!(!state.refresh.scheduler().pending());
+            assert!(!state.presenter.is_visible());
         }
 
         #[test]
@@ -1144,21 +1339,9 @@ macro_rules! yivacy_tests {
             state.set_action_waker(Some(old.waker()));
             state.set_action_waker(None);
             drop(old);
-            let mailbox = Arc::clone(&state.refresh_mailbox);
+            let mailbox = Arc::clone(state.refresh.mailbox());
             std::thread::spawn(move || {
-                publish_refresh_completion(
-                    &mailbox,
-                    RefreshCompletion {
-                        finished: true,
-                        key: 1,
-                        refresh: RefreshTarget {
-                            id: 1,
-                            preedit_utf16: vec![115],
-                            cursor_utf16: 1,
-                        },
-                        result: None,
-                    },
-                )
+                CandidateRefreshCoordinator::publish_test_completion(&mailbox, 1, 1);
             })
             .join()
             .unwrap();
@@ -1169,64 +1352,17 @@ macro_rules! yivacy_tests {
             pump_until(|| runs.get() >= 1);
             assert_eq!(runs.get(), 1);
             assert_eq!(old_runs.get(), 0);
-            state.refresh_mailbox.lock().unwrap().completions.clear();
+            state.refresh.clear_mailbox_for_test();
             // A worker finishing after reactivation also wakes the new window.
-            let mailbox = Arc::clone(&state.refresh_mailbox);
+            let mailbox = Arc::clone(state.refresh.mailbox());
             std::thread::spawn(move || {
-                publish_refresh_completion(
-                    &mailbox,
-                    RefreshCompletion {
-                        finished: true,
-                        key: 1,
-                        refresh: RefreshTarget {
-                            id: 2,
-                            preedit_utf16: vec![115],
-                            cursor_utf16: 1,
-                        },
-                        result: None,
-                    },
-                )
+                CandidateRefreshCoordinator::publish_test_completion(&mailbox, 1, 2);
             })
             .join()
             .unwrap();
             pump_until(|| runs.get() >= 2);
             assert_eq!(runs.get(), 2);
             assert_eq!(old_runs.get(), 0);
-        }
-
-        #[test]
-        fn refresh_mailbox_keeps_preview_and_terminal_tail_in_order() {
-            let mailbox = Mutex::new(RefreshMailbox::default());
-            let refresh = RefreshTarget {
-                id: 7,
-                preedit_utf16: vec![115],
-                cursor_utf16: 1,
-            };
-            publish_refresh_completion(
-                &mailbox,
-                RefreshCompletion {
-                    key: 11,
-                    refresh: refresh.clone(),
-                    result: None,
-                    finished: false,
-                },
-            );
-            publish_refresh_completion(
-                &mailbox,
-                RefreshCompletion {
-                    key: 12,
-                    refresh,
-                    result: None,
-                    finished: true,
-                },
-            );
-
-            let mut mailbox = mailbox.lock().unwrap();
-            assert_eq!(mailbox.completions.len(), 2);
-            let preview = mailbox.completions.pop_front().unwrap();
-            let terminal = mailbox.completions.pop_front().unwrap();
-            assert_eq!((preview.key, preview.finished), (11, false));
-            assert_eq!((terminal.key, terminal.finished), (12, true));
         }
 
         #[test]
@@ -1237,41 +1373,24 @@ macro_rules! yivacy_tests {
             let old = scheduler.start().unwrap();
             scheduler.cancel();
             scheduler.schedule();
-            state.candidate_refresh.set(scheduler);
-            state.refresh_mailbox.lock().unwrap().completions.push_back(RefreshCompletion {
-                        finished: true,
-                key: 1,
-                refresh: RefreshTarget {
-                    id: old,
-                    preedit_utf16: vec![115],
-                    cursor_utf16: 1,
-                },
-                result: None,
-            });
+            state.refresh.set_scheduler(scheduler);
+            state.refresh.push_test_completion(1, old);
             state.apply_refresh_completion();
-            let mut scheduler = state.candidate_refresh.get();
+            let mut scheduler = state.refresh.scheduler();
             assert_eq!(scheduler.running(), None);
             assert_eq!(scheduler.start(), Some(old + 1));
-            state.candidate_refresh.set(scheduler);
+            state.refresh.set_scheduler(scheduler);
             let token = Arc::new(AtomicBool::new(false));
-            state.refresh_cancellation.replace(Some(Arc::clone(&token)));
-            publish_refresh_completion(
-                &state.refresh_mailbox,
-                RefreshCompletion {
-                        finished: true,
-                    key: 1,
-                    refresh: RefreshTarget {
-                        id: old,
-                        preedit_utf16: vec![115],
-                        cursor_utf16: 1,
-                    },
-                    result: None,
-                },
+            state.refresh.set_cancellation(Some(Arc::clone(&token)));
+            CandidateRefreshCoordinator::publish_test_completion(
+                state.refresh.mailbox(),
+                1,
+                old,
             );
-            assert!(state.take_refresh_completion().is_none());
-            assert_eq!(state.candidate_refresh.get().running(), Some(old + 1));
+            assert!(state.refresh.pop_current_for_test().is_none());
+            assert_eq!(state.refresh.scheduler().running(), Some(old + 1));
             assert!(Arc::ptr_eq(
-                state.refresh_cancellation.borrow().as_ref().unwrap(),
+                state.refresh.cancellation().as_ref().unwrap(),
                 &token
             ));
         }
@@ -1387,14 +1506,14 @@ macro_rules! yivacy_tests {
             view.cursor_utf16 = 2;
             view.candidates_selectable = true;
             view.candidates = vec![row(100)];
-            state.send_candidate_snapshot(crate::bridge::candidate_snapshot(
-                &view,
-                ScreenRect::default(),
+            state.presenter.present(CandidatePresentation::Snapshot(
+                crate::bridge::candidate_snapshot(&view, ScreenRect::default()),
             ));
             let mut navigation_id = 0;
             for _ in 0..7 {
                 navigation_id = state
-                    .project_custom_candidate_navigation(CandidateNav::Move { delta: 0 })
+                    .presenter
+                    .project_custom_navigation_for_test(CandidateNav::Move { delta: 0 })
                     .unwrap()
                     .0;
             }
@@ -1422,11 +1541,12 @@ macro_rules! yivacy_tests {
                     active.view.as_ref().unwrap().teardown_policy,
                     yivacy_ipc::engine::TeardownPolicy::CancelComposition
                 );
-                assert_eq!(state.candidate_key_context(active.view.as_ref()), None);
+                assert_eq!(state.presenter.key_context(active.view.as_ref()), None);
             }
             assert_eq!(
                 state
-                    .project_custom_candidate_navigation(CandidateNav::Move { delta: 0 })
+                    .presenter
+                    .project_custom_navigation_for_test(CandidateNav::Move { delta: 0 })
                     .unwrap()
                     .0,
                 navigation_id + 1
@@ -1466,7 +1586,7 @@ macro_rules! yivacy_tests {
             replaced.teardown_policy = yivacy_ipc::engine::TeardownPolicy::CancelComposition;
             let snapshot = crate::bridge::candidate_snapshot(&replaced, ScreenRect::default());
             assert_eq!(state.store_view(key, replaced), None);
-            state.send_candidate_snapshot(snapshot);
+            state.presenter.present(CandidatePresentation::Snapshot(snapshot));
 
             // A delayed report can share the reset navigation ID but still name the old page.
             let mut viewport = yivacy_ipc::CandidateViewport {
@@ -1476,7 +1596,7 @@ macro_rules! yivacy_tests {
                 visible_ids: vec![100],
                 selected_id: Some(100),
             };
-            state.apply_viewport(viewport.clone());
+            state.presenter.apply_viewport_for_test(viewport.clone(), true);
             let active = state.active_context.borrow();
             let current_view = active.as_ref().unwrap().view.as_ref();
             assert_eq!(
@@ -1487,17 +1607,18 @@ macro_rules! yivacy_tests {
                 current_view.unwrap().teardown_policy,
                 yivacy_ipc::engine::TeardownPolicy::CancelComposition
             );
-            let context = state.candidate_key_context(current_view).unwrap();
+            let context = state.presenter.key_context(current_view).unwrap();
             assert_eq!(context.visible_ids, vec![102]);
             assert_eq!(context.selected_id, None);
             drop(active);
 
             viewport.visible_ids = vec![102];
             viewport.selected_id = Some(102);
-            state.apply_viewport(viewport);
+            state.presenter.apply_viewport_for_test(viewport, true);
             let active = state.active_context.borrow();
             let context = state
-                .candidate_key_context(active.as_ref().unwrap().view.as_ref())
+                .presenter
+                .key_context(active.as_ref().unwrap().view.as_ref())
                 .unwrap();
             assert_eq!(context.selected_id, Some(102));
         }
@@ -1589,9 +1710,7 @@ macro_rules! yivacy_tests {
                 layout_source,
                 layout_sink_cookie: 1,
             });
-            let mut visibility = CandidateVisibility::default();
-            visibility.on_view_update(true);
-            state.candidate_visibility.set(visibility);
+            state.presenter.set_visible_for_test(true);
 
             let make_event = |phase| TsfKeyEvent {
                 phase,
@@ -1636,7 +1755,7 @@ macro_rules! yivacy_tests {
                 assert!(active.attached);
                 assert_eq!(active.view.as_ref().unwrap().preedit_utf16, preedit_utf16);
                 assert!(active.composing());
-                assert!(state.candidate_visibility.get().is_visible());
+                assert!(state.presenter.is_visible());
                 assert_eq!(unadvised.get(), 0);
             }
 
@@ -1648,79 +1767,6 @@ macro_rules! yivacy_tests {
             assert_eq!(DllCanUnloadNow(), S_OK);
             drop(thread_manager);
             drop(apartment);
-        }
-
-        #[test]
-        fn late_refresh_results_are_rejected_after_new_input_or_composition_end() {
-            let mut refresh_state = CandidateRefresh::default();
-            refresh_state.schedule();
-            let refresh = RefreshTarget {
-                id: refresh_state.start().unwrap(),
-                cursor_utf16: 3,
-                preedit_utf16: "shu".encode_utf16().collect(),
-            };
-            let view = SessionView {
-                composing: true,
-                preedit_utf16: "shu".encode_utf16().collect(),
-                cursor_utf16: 3,
-                commit_utf16: None,
-                end_composition: false,
-                teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
-                candidates_selectable: false,
-                candidate_update: yivacy_ipc::engine::CandidateUpdateKind::Replace,
-                candidates: Vec::new(),
-            };
-            assert!(refresh_result_is_current(
-                1,
-                &refresh,
-                true,
-                1,
-                &refresh_state,
-                Some(&view)
-            ));
-            for stale_view in [
-                SessionView {
-                    preedit_utf16: "shua".encode_utf16().collect(),
-                    cursor_utf16: 4,
-                    ..view.clone()
-                },
-                SessionView {
-                    cursor_utf16: 2,
-                    ..view.clone()
-                },
-                SessionView {
-                    composing: false,
-                    ..view.clone()
-                },
-            ] {
-                assert!(!refresh_result_is_current(
-                    1,
-                    &refresh,
-                    true,
-                    1,
-                    &refresh_state,
-                    Some(&stale_view)
-                ));
-            }
-            refresh_state.cancel();
-            assert!(!refresh_result_is_current(
-                1,
-                &refresh,
-                false,
-                1,
-                &refresh_state,
-                Some(&view)
-            ));
-            // Reattaching the same context and input still has a new refresh ID.
-            refresh_state.schedule();
-            assert!(!refresh_result_is_current(
-                1,
-                &refresh,
-                true,
-                1,
-                &refresh_state,
-                Some(&view)
-            ));
         }
 
     };

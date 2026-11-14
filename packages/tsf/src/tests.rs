@@ -3,8 +3,7 @@ macro_rules! yivacy_tests {
         use yivacy_ipc::engine::key_codes::{VK_A, VK_OEM_PLUS};
         use super::{
             ascii_from_virtual_key, candidate_snapshot, connection_changed, ended_view,
-            letter_from_virtual_key, literal_commit_view, CandidateRefresh,
-            CandidateVisibility,
+            letter_from_virtual_key, literal_commit_view,
         };
         use yivacy_ipc::engine::{CandidateUpdateKind, SessionView};
         use yivacy_ipc::{CandidateItem, ScreenRect};
@@ -34,54 +33,6 @@ macro_rules! yivacy_tests {
                 candidates_selectable: true,
                 candidates,
             }
-        }
-
-        #[test]
-        fn an_idle_refresh_starts_immediately() {
-            let mut refresh = CandidateRefresh::default();
-            assert_eq!(refresh.start(), None);
-            refresh.schedule();
-            let first = refresh.start().unwrap();
-            assert!(refresh.matches(first));
-            assert_eq!(refresh.start(), None);
-            refresh.complete(first);
-            refresh.cancel();
-            assert!(!refresh.pending());
-            refresh.schedule();
-            assert_ne!(refresh.start(), Some(first));
-        }
-
-        #[test]
-        fn edits_coalesce_while_the_previous_worker_finishes() {
-            let mut refresh = CandidateRefresh::default();
-            refresh.schedule();
-            let first = refresh.start().unwrap();
-            refresh.schedule();
-            refresh.schedule();
-            assert!(!refresh.matches(first));
-            assert_eq!(refresh.start(), None);
-            refresh.complete(first + 10);
-            assert_eq!(refresh.running(), Some(first));
-            refresh.complete(first);
-            let latest = refresh.start().unwrap();
-            assert_eq!(latest, first + 2);
-            assert!(refresh.matches(latest));
-            refresh.complete(first);
-            assert_eq!(refresh.running(), Some(latest));
-        }
-
-        #[test]
-        fn cancelling_a_context_retains_the_running_worker_slot() {
-            let mut refresh = CandidateRefresh::default();
-            refresh.schedule();
-            let first = refresh.start().unwrap();
-            refresh.cancel();
-            assert!(!refresh.matches(first));
-            assert_eq!(refresh.running(), Some(first));
-            refresh.schedule();
-            assert_eq!(refresh.start(), None);
-            refresh.complete(first);
-            assert_eq!(refresh.start(), Some(first + 1));
         }
 
         #[test]
@@ -156,38 +107,6 @@ macro_rules! yivacy_tests {
 
             let ended = candidate_snapshot(&view(false, Vec::new()), ScreenRect::default());
             assert!(!ended.visible);
-        }
-
-        #[test]
-        fn candidate_visibility_follows_content_and_document_focus_events() {
-            let mut visibility = CandidateVisibility::default();
-            visibility.on_document_focus(true);
-            assert!(!visibility.is_visible());
-
-            assert!(visibility.on_view_update(true));
-            visibility.on_document_focus(false);
-            assert!(!visibility.is_visible());
-            // Returning to the old document does not restore the ended surface.
-            visibility.on_document_focus(true);
-            assert!(!visibility.is_visible());
-            // A later content update starts a fresh visible composition.
-            assert!(visibility.on_view_update(true));
-            assert!(!visibility.on_view_update(false));
-        }
-
-        #[test]
-        fn candidate_visibility_host_termination_matches_composition_state() {
-            let mut visibility = CandidateVisibility::default();
-            assert!(visibility.on_view_update(true));
-            visibility.on_composition_terminated(true);
-            assert!(visibility.is_visible());
-            visibility.on_composition_terminated(false);
-            assert!(!visibility.is_visible());
-
-            visibility.on_document_focus(true);
-            assert!(!visibility.is_visible());
-            visibility.on_service_focus_lost();
-            assert!(!visibility.is_visible());
         }
 
         #[test]

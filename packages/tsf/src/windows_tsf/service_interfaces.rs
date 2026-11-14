@@ -37,23 +37,19 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         thread_id: u32,
     ) -> windows::core::Result<()> {
         tsf_debug("Activate entered");
-        self.clear_candidate_refresh();
+        self.refresh.cancel(self.engine.borrow().as_ref());
         self.wake_pending.set(false);
         runtime::runtime_log(&format!("Activate entered thread_id={thread_id}"));
-        self.end_candidate_ui();
         self.remove_language_bar();
         self.notifier.borrow_mut().take();
         self.set_action_waker(None);
-        self.transport.borrow_mut().take();
+        self.presenter.deactivate();
         self.engine.borrow_mut().take();
         self.thread_manager.borrow_mut().take();
         self.active_context.borrow_mut().take();
-        self.reset_candidate_navigation();
         self.generation.set(0);
         self.thread_id.set(thread_id);
         self.busy.set(false);
-        self.candidate_visibility
-            .set(CandidateVisibility::default());
         self.thread_manager_event_cookie.set(None);
         if !crate::is_app_container() {
             spawn_background_task("yivacy-runtime-start", runtime::ensure_runtime_processes)
@@ -87,23 +83,8 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                 }
             };
         self.thread_manager_event_cookie.set(Some(focus_cookie));
+        self.presenter.activate(&manager);
         self.thread_manager.borrow_mut().replace(manager);
-        match CandidateTransport::start() {
-            Ok(transport) => {
-                runtime::runtime_log("candidate transport started");
-                self.transport.borrow_mut().replace(transport);
-            }
-            Err(error) => {
-                runtime::runtime_log(&format!(
-                    "candidate transport startup failed error={}",
-                    error
-                ));
-                tsf_debug(&format!(
-                    "candidate transport startup failed (error {})",
-                    error.raw_os_error().unwrap_or_default()
-                ));
-            }
-        }
         // The wake window is what makes a candidate click apply at once: the
         // UI pipe worker posts it, and the host's message pump dispatches the
         // callback on this thread, the only thread allowed to edit the
@@ -114,13 +95,6 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             Some(notifier) => {
                 let waker = notifier.waker();
                 self.set_action_waker(Some(waker));
-                if let Some(transport) = self.transport.borrow().as_ref() {
-                    transport.set_action_waker(move || {
-                        if !waker.wake() {
-                            tsf_debug("candidate wake lost; the click waits for the next key");
-                        }
-                    });
-                }
                 self.notifier.borrow_mut().replace(notifier);
                 tsf_debug("candidate wake window ready");
             }
@@ -132,7 +106,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                     "engine client started for client {}",
                     client.client_id()
                 ));
-                if let Some(waker) = self.action_waker() {
+                if let Some(waker) = self.action_waker.get() {
                     client.set_connection_waker(move || {
                         let _ = waker.wake();
                     });
@@ -154,7 +128,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
 
     fn Deactivate(&self) -> windows::core::Result<()> {
         tsf_debug("Deactivate entered");
-        self.clear_candidate_refresh();
+        self.refresh.cancel(self.engine.borrow().as_ref());
         self.wake_pending.set(false);
         // Drop the wake window first, so a message that is already queued
         // cannot apply an action while the transport is being torn down.
@@ -162,10 +136,8 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         self.set_action_waker(None);
         self.busy.set(false);
         self.detach_all();
-        self.reset_candidate_navigation();
-        self.end_candidate_ui();
+        self.presenter.deactivate();
         self.remove_language_bar();
-        self.transport.borrow_mut().take();
         self.engine.borrow_mut().take();
         let manager = self.thread_manager.borrow_mut().take();
         let thread_id = self.thread_id.replace(0);

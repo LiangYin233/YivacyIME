@@ -124,7 +124,7 @@ impl SharedState {
             .borrow()
             .as_ref()
             .filter(|state| state.key == key)
-            .and_then(|state| self.candidate_key_context(state.view.as_ref()));
+            .and_then(|state| self.presenter.key_context(state.view.as_ref()));
         let input_mode = self.mode.mode();
         let stroke = KeyStrokeView {
             virtual_key: event.virtual_key,
@@ -224,7 +224,12 @@ impl SharedState {
                 }
             }
             Some(yivacy_ipc::engine::KeyEffect::Navigate { nav }) => {
-                self.forward_intent(key, nav);
+                let has_current_view = self
+                    .active_context
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|state| state.key == key && state.view.is_some());
+                self.presenter.navigate(nav, has_current_view);
             }
             None => {}
         }

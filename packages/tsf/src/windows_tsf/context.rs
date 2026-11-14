@@ -1,23 +1,15 @@
 //! TSF focus, input-context activation, and engine-session ownership.
 
-use super::super::bridge::candidate_snapshot;
-use super::super::bridge::connection_changed;
-use super::super::bridge::ended_view;
-use super::super::bridge::InputMode;
+use super::super::bridge::{connection_changed, InputMode};
 use super::edit_session;
 use super::input_context;
 use super::{tsf_debug, tsf_error, CompositionSlot, ContextState, SharedState};
-use std::cell::Cell;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows::core::Interface;
 use windows::Win32::Foundation::RECT;
-use windows::Win32::UI::TextServices::ITfContext;
-use windows::Win32::UI::TextServices::ITfDocumentMgr;
-use yivacy_ipc::engine::AttachRequest;
-use yivacy_ipc::engine::EngineRequest;
-use yivacy_ipc::engine::EngineResponse;
-use yivacy_ipc::ScreenRect;
+use windows::Win32::UI::TextServices::{ITfContext, ITfDocumentMgr};
+use yivacy_ipc::engine::{AttachRequest, EngineRequest, EngineResponse};
 
 impl SharedState {
     pub(super) fn allow_input_context(&self, context: Option<&ITfContext>) -> bool {
@@ -44,19 +36,11 @@ impl SharedState {
     pub(super) fn cancel_disabled_input(&self) {
         // Forget ownership before any COM/IPC call can dispatch a callback.
         let active = self.active_context.borrow_mut().take();
-        self.reset_candidate_navigation();
-        self.clear_candidate_refresh();
-        if let Some(transport) = self.transport.borrow().as_ref() {
-            transport.drain_actions();
-            transport.drain_viewports();
-        }
-        let mut visibility = self.candidate_visibility.get();
-        visibility.on_service_focus_lost();
-        self.candidate_visibility.set(visibility);
+        self.refresh.cancel(self.engine.borrow().as_ref());
+        self.presenter.cancel_session(active.is_some());
         let Some(state) = active else {
             return;
         };
-        self.send_candidate_snapshot(candidate_snapshot(&ended_view(), ScreenRect::default()));
         if state.attached {
             if let Some(client) = self.engine.borrow().as_ref() {
                 let _ = client.request_until(&EngineRequest::Detach, self.key_request_deadline());
@@ -133,14 +117,8 @@ impl SharedState {
         if !self.is_active_context(key) {
             return;
         }
-        let mut visibility = self.candidate_visibility.get();
-        visibility.on_composition_terminated(false);
-        self.candidate_visibility.set(visibility);
-        self.clear_candidate_refresh();
-        if let Some(transport) = self.transport.borrow().as_ref() {
-            transport.drain_actions();
-            transport.drain_viewports();
-        }
+        self.presenter.on_composition_terminated();
+        self.refresh.cancel(self.engine.borrow().as_ref());
         self.publish_ended_view(key, "host_composition_terminated");
         self.detach_context(key);
         tsf_debug("host terminated the composition; session detached");
@@ -164,9 +142,7 @@ impl SharedState {
                 )
             });
         let matches_active_document = active.is_some_and(|(_, matches)| matches);
-        let mut visibility = self.candidate_visibility.get();
-        visibility.on_document_focus(matches_active_document);
-        self.candidate_visibility.set(visibility);
+        self.presenter.on_document_focus(matches_active_document);
         if let Some((key, matches_active_document)) = active {
             tsf_debug(&format!(
                 "document focus changed active_context={key:#x} matches_active_document={matches_active_document}"
@@ -190,8 +166,10 @@ impl SharedState {
         self.detach_context_with_budget(key, true);
     }
 
-    pub(super) fn detach_context_with_budget(&self, key: usize, key_path: bool) {
-        self.cancel_candidate_refresh(key);
+    fn detach_context_with_budget(&self, key: usize, key_path: bool) {
+        if self.is_active_context(key) {
+            self.refresh.cancel(self.engine.borrow().as_ref());
+        }
         let attached = self
             .active_context
             .borrow()
@@ -219,7 +197,7 @@ impl SharedState {
             reset_navigation = true;
         }
         if reset_navigation {
-            self.reset_candidate_navigation();
+            self.presenter.reset_navigation();
         }
     }
 
@@ -276,7 +254,7 @@ impl SharedState {
         if self.active_context.borrow().is_some() {
             self.degrade_all("context_identity_changed", true);
         }
-        self.reset_candidate_navigation();
+        self.presenter.reset_navigation();
         let composition = Rc::new(RefCell::new(CompositionSlot::default()));
         let anchor = Rc::new(RefCell::new(RECT::default()));
         let cursor_utf16 = Rc::new(Cell::new(0));
@@ -289,10 +267,11 @@ impl SharedState {
             key,
             self.thread_id.get(),
         )?;
+        let document_manager = unsafe { context.GetDocumentMgr() }.ok();
         let state = ContextState {
             key,
             _context: context.clone(),
-            document_manager: unsafe { context.GetDocumentMgr() }.ok(),
+            document_manager: document_manager.clone(),
             attached: false,
             view: None,
             composition,
@@ -301,6 +280,7 @@ impl SharedState {
             layout_source,
             layout_sink_cookie,
         };
+        self.presenter.set_active_context(document_manager);
         self.active_context.borrow_mut().replace(state);
         Ok(())
     }

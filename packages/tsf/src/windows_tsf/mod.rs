@@ -1,8 +1,7 @@
 use yivacy_ipc::UI_PIPE_NAME;
 mod candidate_navigation;
+mod candidate_presenter;
 mod candidate_refresh;
-mod candidate_surface;
-mod candidate_ui;
 mod com_server;
 mod composition;
 mod context;
@@ -14,7 +13,8 @@ mod registration;
 mod runtime;
 mod service_interfaces;
 
-use candidate_refresh::RefreshMailbox;
+use candidate_presenter::CandidatePresenter;
+use candidate_refresh::CandidateRefreshCoordinator;
 use com_server::spawn_background_task;
 pub use com_server::{DllCanUnloadNow, DllGetClassObject};
 use key_routing::normalize_key;
@@ -27,19 +27,18 @@ use runtime::{current_module_path, request_settings_window};
 
 #[path = "../language_bar.rs"]
 mod language_bar;
-use super::bridge::{ended_view, CandidateRefresh, CandidateVisibility};
+use super::bridge::ended_view;
 use super::debug;
 use super::engine_client::EngineClient;
 use super::notify::{ThreadNotifier, ThreadWaker};
-use super::transport::CandidateTransport;
 use language_bar::{LanguageBarItem, LanguageBarRegistration, LanguageBarState};
 use std::cell::{Cell, RefCell};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::rc::{Rc, Weak};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Ref, BSTR, GUID, HRESULT};
 use windows::Win32::Foundation::{
@@ -74,10 +73,9 @@ use yivacy_ipc::engine::{
     decode_engine_response, encode_engine_request, EngineRequest, EngineResponse, HelloRequest,
     SessionView, ENGINE_PIPE_NAME,
 };
-use yivacy_ipc::{
-    encode_ui_message, CandidateAction, CandidateMessage, CandidateNav, CandidateSnapshot,
-    CandidateViewport, ScreenRect, UiMessage,
-};
+use yivacy_ipc::{encode_ui_message, CandidateMessage, UiMessage};
+#[cfg(test)]
+use yivacy_ipc::{CandidateNav, ScreenRect};
 use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeStream};
 
 /// Stable CLSID used by the installer, registry, and COM class factory.
@@ -183,21 +181,18 @@ impl core::ops::Deref for TextService {
 
 /// Everything one text service owns on its TSF thread.
 struct SharedState {
-    candidate_ui: candidate_ui::CandidateUi,
+    presenter: Rc<CandidatePresenter>,
+    refresh: CandidateRefreshCoordinator,
+    action_waker: Cell<Option<ThreadWaker>>,
     self_weak: Weak<SharedState>,
     client_id: String,
     engine: RefCell<Option<EngineClient>>,
     generation: Cell<u64>,
     active_context: RefCell<Option<ContextState>>,
-    refresh_mailbox: Arc<Mutex<RefreshMailbox>>,
-    candidate_refresh: Cell<CandidateRefresh>,
-    refresh_cancellation: RefCell<Option<Arc<AtomicBool>>>,
-    candidate_visibility: Cell<CandidateVisibility>,
     wake_pending: Cell<bool>,
     thread_manager: RefCell<Option<ITfThreadMgr>>,
     thread_manager_event_cookie: Cell<Option<u32>>,
     thread_id: Cell<u32>,
-    transport: RefCell<Option<CandidateTransport>>,
     mode: Rc<LanguageBarState>,
     observed_mode_generation: Cell<u64>,
     language_bar: RefCell<Option<LanguageBarRegistration>>,
@@ -263,21 +258,18 @@ impl Drop for ContextState {
 impl SharedState {
     fn new(client_id: String) -> Rc<Self> {
         Rc::new_cyclic(|self_weak| Self {
-            candidate_ui: candidate_ui::CandidateUi::default(),
+            presenter: CandidatePresenter::new(),
+            refresh: CandidateRefreshCoordinator::default(),
+            action_waker: Cell::new(None),
             self_weak: self_weak.clone(),
             client_id,
             engine: RefCell::new(None),
             generation: Cell::new(0),
             active_context: RefCell::new(None),
-            refresh_mailbox: Arc::default(),
-            candidate_refresh: Cell::new(CandidateRefresh::default()),
-            refresh_cancellation: RefCell::new(None),
-            candidate_visibility: Cell::new(CandidateVisibility::default()),
             wake_pending: Cell::new(false),
             thread_manager: RefCell::new(None),
             thread_manager_event_cookie: Cell::new(None),
             thread_id: Cell::new(0),
-            transport: RefCell::new(None),
             mode: Rc::new(LanguageBarState::default()),
             observed_mode_generation: Cell::new(0),
             language_bar: RefCell::new(None),
@@ -320,25 +312,17 @@ impl SharedState {
     }
 
     fn set_action_waker(&self, waker: Option<ThreadWaker>) {
-        let completed = if let Ok(mut mailbox) = self.refresh_mailbox.lock() {
-            mailbox.waker = waker;
-            !mailbox.completions.is_empty()
-        } else {
-            false
-        };
-        if completed && waker.is_some() {
+        self.action_waker.set(waker);
+        self.presenter.set_waker(waker);
+        if self.refresh.set_waker(waker) {
             self.wake_candidate_actions();
         }
-    }
-
-    fn action_waker(&self) -> Option<ThreadWaker> {
-        self.refresh_mailbox.lock().ok()?.waker
     }
 
     fn wake_candidate_actions(&self) {
         if self.busy.get() {
             self.wake_pending.set(true);
-        } else if let Some(waker) = self.action_waker() {
+        } else if let Some(waker) = self.action_waker.get() {
             let _ = waker.wake();
         } else {
             self.start_candidate_refresh();

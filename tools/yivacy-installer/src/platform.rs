@@ -57,11 +57,19 @@ mod windows_platform {
     #[derive(Serialize, Deserialize)]
     #[serde(tag = "type", content = "payload", rename_all = "snake_case")]
     enum WorkerPacket {
-        Register { dll_path: PathBuf },
+        Deploy {
+            source_dir: PathBuf,
+            destination: PathBuf,
+        },
+        Register {
+            dll_path: PathBuf,
+        },
         Unregister,
         Finish,
         Success,
-        Failure { message: String },
+        Failure {
+            message: String,
+        },
     }
 
     pub struct PlatformSession {
@@ -71,13 +79,14 @@ mod windows_platform {
 
     pub fn registered_runtime_dir() -> io::Result<Option<PathBuf>> {
         yivacy_tsf::registered_dll()
-            .map_err(|error| tsf_error("read current-user TSF DLL registration", error))
+            .map_err(|error| tsf_error("read machine TSF DLL registration", error))
             .map(|path| path.and_then(|dll| dll.parent().map(Path::to_path_buf)))
     }
 
     /// Grants inheritable Read & Execute access to AppContainer packages so
     /// sandboxed Windows components (Settings, Taskbar Search, UWP) can load
-    /// `yivacy_tsf.dll` and its icons from per-user program directories.
+    /// `yivacy_tsf.dll` and its icons even when the install directory omits
+    /// LPAC or AppContainer inheritance.
     pub fn grant_app_container_read_access(path: &Path) -> io::Result<()> {
         use windows::Win32::Foundation::{LocalFree, ERROR_SUCCESS, HLOCAL, WIN32_ERROR};
         use windows::Win32::Security::Authorization::{
@@ -438,9 +447,21 @@ mod windows_platform {
         }
 
         pub fn unregister(&mut self) -> io::Result<()> {
-            self.request(WorkerPacket::Unregister)?;
-            yivacy_tsf::unregister_user_class()
-                .map_err(|error| tsf_error("remove current-user TSF registration", error))
+            yivacy_tsf::disable_current_user()
+                .map_err(|error| tsf_error("disable current-user TSF profile", error))?;
+            self.request(WorkerPacket::Unregister)
+        }
+
+        pub fn deploy_program_files(
+            &mut self,
+            source: &Path,
+            destination: &Path,
+        ) -> io::Result<()> {
+            validate_worker_deploy(source, destination)?;
+            self.request(WorkerPacket::Deploy {
+                source_dir: source.to_path_buf(),
+                destination: destination.to_path_buf(),
+            })
         }
 
         pub fn register(&mut self, dll: &Path) -> io::Result<()> {
@@ -450,8 +471,6 @@ mod windows_platform {
                     format!("invalid Yivacy TSF DLL path: {}", dll.display()),
                 ));
             }
-            yivacy_tsf::register_user_class(dll)
-                .map_err(|error| tsf_error("register current-user TSF class", error))?;
             self.request(WorkerPacket::Register {
                 dll_path: dll.to_path_buf(),
             })
@@ -480,13 +499,11 @@ mod windows_platform {
 
         pub fn verify(&mut self, dll: &Path) -> io::Result<()> {
             let registered = yivacy_tsf::registered_dll()
-                .map_err(|error| tsf_error("verify current-user TSF DLL registration", error))?
-                .ok_or_else(|| {
-                    io::Error::other("the current-user TSF DLL registration is missing")
-                })?;
+                .map_err(|error| tsf_error("verify TSF DLL registration", error))?
+                .ok_or_else(|| io::Error::other("the TSF DLL registration is missing"))?;
             if !same_path(&registered, dll) {
                 return Err(io::Error::other(format!(
-                    "the current-user TSF registration points to {}, expected {}",
+                    "the TSF DLL registration points to {}, expected {}",
                     registered.display(),
                     dll.display()
                 )));
@@ -568,16 +585,20 @@ mod windows_platform {
         {
             let packet = decode_packet(&payload)?;
             let result = match packet {
+                WorkerPacket::Deploy {
+                    source_dir,
+                    destination,
+                } => validate_worker_deploy(&source_dir, &destination).and_then(|()| {
+                    crate::payload::Package::open(&source_dir)?.deploy_to(&destination)
+                }),
                 WorkerPacket::Register { dll_path } => {
                     validate_worker_dll(&dll_path).and_then(|()| {
-                        yivacy_tsf::register_privileged_profile_and_categories(&dll_path)
-                            .map_err(|error| tsf_error("register privileged TSF profile", error))
+                        yivacy_tsf::register_privileged(&dll_path)
+                            .map_err(|error| tsf_error("register privileged TSF service", error))
                     })
                 }
-                WorkerPacket::Unregister => {
-                    yivacy_tsf::unregister_privileged_profile_and_categories()
-                        .map_err(|error| tsf_error("unregister privileged TSF profile", error))
-                }
+                WorkerPacket::Unregister => yivacy_tsf::unregister_privileged()
+                    .map_err(|error| tsf_error("unregister privileged TSF service", error)),
                 WorkerPacket::Finish => {
                     write_packet(&mut pipe, &WorkerPacket::Success)?;
                     break;
@@ -735,6 +756,16 @@ mod windows_platform {
     /// Reports whether `path` is an absolute, existing `yivacy_tsf.dll`.
     fn is_valid_tsf_dll(path: &Path) -> bool {
         path.is_absolute() && file_name_eq(path, TSF_DLL) && path.is_file()
+    }
+
+    fn validate_worker_deploy(source: &Path, destination: &Path) -> io::Result<()> {
+        if source.is_absolute() && destination.is_absolute() {
+            return Ok(());
+        }
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the worker accepts only absolute deployment paths",
+        ))
     }
 
     fn validate_worker_dll(path: &Path) -> io::Result<()> {
@@ -1222,6 +1253,10 @@ impl PlatformSession {
     }
 
     pub fn unregister(&mut self) -> io::Result<()> {
+        unsupported()
+    }
+
+    pub fn deploy_program_files(&mut self, _source: &Path, _destination: &Path) -> io::Result<()> {
         unsupported()
     }
 

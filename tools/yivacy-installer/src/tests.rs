@@ -2,20 +2,20 @@ macro_rules! tests {
     (paths) => {
         #[cfg(windows)]
         #[test]
-        fn discovered_paths_use_the_package_user_programs_and_data_roots() {
-            use super::{known_user_programs_directory, InstallerPaths};
+        fn discovered_paths_use_the_package_program_files_and_data_roots() {
+            use super::{known_program_files_directory, InstallerPaths};
 
             let executable = std::env::current_exe().unwrap();
             let expected_package = executable.parent().unwrap();
-            let expected_program_root = known_user_programs_directory().unwrap();
+            let expected_program_root = known_program_files_directory().unwrap();
             let expected_program = expected_program_root.join("YivacyIME");
             let program_existed = expected_program.exists();
             let paths = InstallerPaths::discover().unwrap();
 
             assert_eq!(paths.package_dir, expected_package);
-            assert_eq!(paths.user_program_dir, expected_program);
+            assert_eq!(paths.program_files_dir, expected_program);
             assert_eq!(paths.data_dir, yivacy_host::default_data_dir());
-            assert_eq!(paths.user_program_dir.exists(), program_existed);
+            assert_eq!(paths.program_files_dir.exists(), program_existed);
         }
 
         #[cfg(not(windows))]
@@ -35,25 +35,25 @@ macro_rules! tests {
         fn paths() -> InstallerPaths {
             InstallerPaths {
                 package_dir: PathBuf::from(r"C:\source\package"),
-                user_program_dir: PathBuf::from(r"C:\Users\user\AppData\Local\Programs\YivacyIME"),
+                program_files_dir: PathBuf::from(r"C:\Program Files\YivacyIME"),
                 data_dir: PathBuf::from(r"C:\Users\user\AppData\Local\YivacyIME"),
                 registered_program_dir: None,
             }
         }
 
         #[test]
-        fn default_selection_previews_user_program_install_in_order() {
+        fn default_selection_previews_program_files_install_in_order() {
             let paths = paths();
             let selection = Selection::default();
 
             assert_eq!(selection.operation, Operation::Install);
-            assert_eq!(selection.location, InstallLocation::UserPrograms);
+            assert_eq!(selection.location, InstallLocation::ProgramFiles);
             assert_eq!(selection.data_policy, DataPolicy::Preserve);
             assert_eq!(
                 selection.plan(&paths),
                 InstallationPlan {
                     operation: Operation::Install,
-                    program_dir: paths.user_program_dir,
+                    program_dir: paths.program_files_dir,
                     data_dir: paths.data_dir,
                     steps: vec![
                         PlanStep::PrepareTarget,
@@ -111,12 +111,12 @@ macro_rules! tests {
             let paths = paths();
             let plan = Selection {
                 operation: Operation::Uninstall,
-                location: InstallLocation::UserPrograms,
+                location: InstallLocation::ProgramFiles,
                 data_policy: DataPolicy::Clear,
             }
             .plan(&paths);
 
-            assert_eq!(plan.program_dir, paths.user_program_dir);
+            assert_eq!(plan.program_dir, paths.program_files_dir);
             assert_eq!(
                 plan.steps,
                 [
@@ -148,7 +148,7 @@ macro_rules! tests {
         #[test]
         fn installed_directory_does_not_plan_a_move_to_itself() {
             let mut paths = paths();
-            paths.package_dir = paths.user_program_dir.clone();
+            paths.package_dir = paths.program_files_dir.clone();
             let plan = Selection::default().plan(&paths);
             assert!(plan.steps.contains(&PlanStep::CopyProgramFiles));
             assert!(!plan.steps.contains(&PlanStep::FinishMove));
@@ -160,7 +160,7 @@ macro_rules! tests {
             let executable = std::env::current_exe().unwrap();
             let directory = executable.parent().unwrap();
             paths.package_dir = directory.to_path_buf();
-            paths.user_program_dir = directory.join("..").join(directory.file_name().unwrap());
+            paths.program_files_dir = directory.join("..").join(directory.file_name().unwrap());
             let plan = Selection::default().plan(&paths);
             assert!(plan.steps.contains(&PlanStep::CopyProgramFiles));
             assert!(!plan.steps.contains(&PlanStep::FinishMove));
@@ -198,6 +198,10 @@ macro_rules! tests {
             fn unregister(&mut self) -> io::Result<()> {
                 self.calls.borrow_mut().push("unregister");
                 Ok(())
+            }
+            fn deploy_program_files(&mut self, source: &Path, destination: &Path) -> io::Result<()> {
+                self.calls.borrow_mut().push("deploy");
+                Package::open(source)?.deploy_to(destination)
             }
             fn register(&mut self, dll: &Path) -> io::Result<()> {
                 self.calls.borrow_mut().push("register");
@@ -239,7 +243,7 @@ macro_rules! tests {
         fn fixture_paths(directory: &TemporaryDirectory) -> InstallerPaths {
             let paths = InstallerPaths {
                 package_dir: directory.path().join("package"),
-                user_program_dir: directory.path().join("program"),
+                program_files_dir: directory.path().join("program"),
                 data_dir: directory.path().join("data"),
                 registered_program_dir: None,
             };
@@ -295,7 +299,7 @@ macro_rules! tests {
                 .to_string()
                 .contains(PlanStep::RequestPermission.label()));
             assert!(paths.data_dir.join("user-sentinel").is_file());
-            assert!(!paths.user_program_dir.exists());
+            assert!(!paths.program_files_dir.exists());
         }
 
         #[test]
@@ -347,6 +351,7 @@ macro_rules! tests {
                 [
                     "stop",
                     "unregister",
+                    "deploy",
                     "register",
                     "enable",
                     "verify",
@@ -358,7 +363,7 @@ macro_rules! tests {
                 DataRoot::from_path(&paths.data_dir).unwrap().read_runtime_config().unwrap(),
                 Some(yivacy_host::RuntimeConfig::default())
             );
-            assert!(!paths.user_program_dir.exists());
+            assert!(!paths.program_files_dir.exists());
         }
 
         #[test]
@@ -396,11 +401,11 @@ macro_rules! tests {
             );
             assert_eq!(
                 context.report.program_dir,
-                std::fs::canonicalize(&paths.user_program_dir).unwrap()
+                std::fs::canonicalize(&paths.program_files_dir).unwrap()
             );
             assert_eq!(calls.borrow().last(), Some(&"finish"));
             assert!(paths.package_dir.join("installer.exe").is_file());
-            assert!(Package::open(&paths.user_program_dir).is_ok());
+            assert!(Package::open(&paths.program_files_dir).is_ok());
             assert_eq!(
                 DataRoot::from_path(&paths.data_dir)
                     .unwrap()
@@ -451,17 +456,17 @@ macro_rules! tests {
                 (
                     PlanStep::RegisterTsf,
                     "registration fixture failure",
-                    &["stop", "unregister", "register"][..],
+                    &["stop", "unregister", "deploy", "register"][..],
                 ),
                 (
                     PlanStep::EnableCurrentUser,
                     "enable fixture failure",
-                    &["stop", "unregister", "register", "enable"][..],
+                    &["stop", "unregister", "deploy", "register", "enable"][..],
                 ),
                 (
                     PlanStep::VerifyInstallation,
                     "verification fixture failure",
-                    &["stop", "unregister", "register", "enable", "verify"][..],
+                    &["stop", "unregister", "deploy", "register", "enable", "verify"][..],
                 ),
             ] {
                 let directory = TemporaryDirectory::new();
@@ -484,7 +489,7 @@ macro_rules! tests {
                 assert!(error.to_string().contains(step.label()));
                 assert!(error.to_string().contains(message));
                 assert_eq!(*calls.borrow(), expected_calls);
-                assert!(paths.user_program_dir.join("yivacy-ui.exe").is_file());
+                assert!(paths.program_files_dir.join("yivacy-ui.exe").is_file());
                 assert!(paths.package_dir.join("installer.exe").exists());
             }
         }
@@ -511,7 +516,7 @@ macro_rules! tests {
             assert!(error.to_string().contains(PlanStep::CheckResources.label()));
             assert!(error.to_string().contains("Editor (PID 123)"));
             assert_eq!(*calls.borrow(), ["stop"]);
-            assert!(!paths.user_program_dir.exists());
+            assert!(!paths.program_files_dir.exists());
             assert!(paths.data_dir.join("user-sentinel").is_file());
         }
 
@@ -522,11 +527,11 @@ macro_rules! tests {
             let directory = TemporaryDirectory::new();
             let paths = fixture_paths(&directory);
             make_package(&paths.package_dir);
-            make_package(&paths.user_program_dir);
+            make_package(&paths.program_files_dir);
             let _occupied = std::fs::OpenOptions::new()
                 .read(true)
                 .share_mode(1)
-                .open(paths.user_program_dir.join("installer.exe"))
+                .open(paths.program_files_dir.join("installer.exe"))
                 .unwrap();
             let calls = Rc::new(RefCell::new(Vec::new()));
             let session = MockSession {
@@ -548,7 +553,7 @@ macro_rules! tests {
             assert!(error
                 .to_string()
                 .contains(PlanStep::CopyProgramFiles.label()));
-            assert_eq!(*calls.borrow(), ["stop", "unregister"]);
+            assert_eq!(*calls.borrow(), ["stop", "unregister", "deploy"]);
             assert!(paths.data_dir.join("user-sentinel").is_file());
         }
     };
@@ -1175,7 +1180,7 @@ macro_rules! tests {
         fn test_paths() -> InstallerPaths {
             InstallerPaths {
                 package_dir: r"G:\Others\YivacyIME\artifacts".into(),
-                user_program_dir: r"C:\Users\user\AppData\Local\Programs\YivacyIME".into(),
+                program_files_dir: r"C:\Program Files\YivacyIME".into(),
                 data_dir: r"C:\Users\user\AppData\Local\YivacyIME".into(),
                 registered_program_dir: None,
             }
@@ -1192,7 +1197,7 @@ macro_rules! tests {
         fn selection_keys_change_values_and_open_then_return_from_plan() {
             let mut app = App::new(test_paths());
             assert_eq!(app.selection.operation, Operation::Install);
-            assert_eq!(app.selection.location, InstallLocation::UserPrograms);
+            assert_eq!(app.selection.location, InstallLocation::ProgramFiles);
             assert_eq!(app.selection.data_policy, DataPolicy::Preserve);
 
             app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
@@ -1217,7 +1222,7 @@ macro_rules! tests {
             let app = App::new(test_paths());
             let rendered = render_80x24(&app);
 
-            assert!(rendered.contains(r"C:\Users\user\AppData\Local\Programs\YivacyIME"));
+            assert!(rendered.contains(r"C:\Program Files\YivacyIME"));
             assert!(rendered.contains(r"C:\Users\user\AppData\Local\YivacyIME"));
             assert!(rendered.contains("查看计划"));
         }
@@ -1288,7 +1293,7 @@ macro_rules! tests {
             app.handle_worker_message(WorkerMessage::Finished(Ok(ExecutionOutcome::Completed(
                 ExecutionReport {
                     operation: Operation::Install,
-                    program_dir: paths.user_program_dir,
+                    program_dir: paths.program_files_dir,
                     data_dir: paths.data_dir,
                     messages: vec!["安装检查完成".to_owned()],
                 },
@@ -1296,11 +1301,11 @@ macro_rules! tests {
 
             let rendered = render_80x24(&app);
             assert!(rendered.contains("安装完成"));
-            assert!(rendered.contains(r"C:\Users\user\AppData\Local\Programs\YivacyIME"));
+            assert!(rendered.contains(r"C:\Program Files\YivacyIME"));
             assert!(rendered.contains("安装检查完成"));
             assert_eq!(
                 app.paths.as_ref().unwrap().registered_program_dir.as_ref(),
-                Some(&test_paths().user_program_dir)
+                Some(&test_paths().program_files_dir)
             );
         }
 
@@ -1314,7 +1319,7 @@ macro_rules! tests {
             });
             app.handle_worker_message(WorkerMessage::Finished(Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                r"复制程序文件到 C:\Users\user\AppData\Local\Programs\YivacyIME 失败",
+                r"复制程序文件到 C:\Program Files\YivacyIME 失败",
             ))));
 
             let rendered = render_80x24(&app);
@@ -1331,7 +1336,7 @@ macro_rules! tests {
                 parent_pid: 42,
                 report: ExecutionReport {
                     operation: Operation::Install,
-                    program_dir: paths.user_program_dir,
+                    program_dir: paths.program_files_dir,
                     data_dir: paths.data_dir,
                     messages: Vec::new(),
                 },
@@ -1344,7 +1349,7 @@ macro_rules! tests {
             let rendered = render_80x24(&app);
             assert!(rendered.contains("源包清理失败"));
             assert!(rendered.contains("目标安装已完成，源文件清理尚未完成"));
-            assert!(rendered.contains(r"C:\Users\user\AppData\Local\Programs\YivacyIME"));
+            assert!(rendered.contains(r"C:\Program Files\YivacyIME"));
             assert!(rendered.contains("Enter 重试清理"));
             assert!(rendered.contains("源安装包仍被占用"));
             assert!(!rendered.contains("安装完成"));

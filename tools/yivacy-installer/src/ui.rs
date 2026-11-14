@@ -240,8 +240,8 @@ impl App {
                     return;
                 }
                 self.selection.location = match self.selection.location {
-                    InstallLocation::UserPrograms => InstallLocation::CurrentDirectory,
-                    InstallLocation::CurrentDirectory => InstallLocation::UserPrograms,
+                    InstallLocation::ProgramFiles => InstallLocation::CurrentDirectory,
+                    InstallLocation::CurrentDirectory => InstallLocation::ProgramFiles,
                 };
             }
             2 => {
@@ -402,7 +402,7 @@ impl App {
         ) {
             (Operation::Uninstall, Some(_)) => "已注册目录",
             _ => match self.selection.location {
-                InstallLocation::UserPrograms => "用户程序目录",
+                InstallLocation::ProgramFiles => "系统程序目录",
                 InstallLocation::CurrentDirectory => "当前目录",
             },
         };

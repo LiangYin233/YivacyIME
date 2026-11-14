@@ -6,6 +6,11 @@ pub fn enable_current_user() -> windows::core::Result<()> {
     with_ole(|| set_current_user_profile_enabled(true))
 }
 
+/// Removes the registered Yivacy profile from the current user's enabled input methods.
+pub fn disable_current_user() -> windows::core::Result<()> {
+    with_ole(|| set_current_user_profile_enabled(false))
+}
+
 /// Activates the registered Yivacy profile for the current TSF session.
 pub fn activate_current_user() -> windows::core::Result<()> {
     with_ole(|| {
@@ -112,19 +117,20 @@ fn register_current_user_inner(
     explicit_path: Option<&std::path::Path>,
 ) -> windows::core::Result<()> {
     let dll_path = resolve_dll_path(explicit_path)?;
-    register_user_class_inner(&dll_path)?;
-    register_privileged_profile_and_categories_inner(&dll_path)
+    register_privileged_inner(&dll_path)
 }
 
-/// Writes the product COM class mapping in the calling user's registry hive.
-///
-/// The installer calls this from the unelevated user process, including when
-/// UAC was approved with a different administrator account.
-pub fn register_user_class(dll_path: &std::path::Path) -> windows::core::Result<()> {
-    with_ole(|| register_user_class_inner(dll_path))
+/// Registers the machine COM class, TSF language profile, and categories.
+pub fn register_privileged(dll_path: &std::path::Path) -> windows::core::Result<()> {
+    with_ole(|| register_privileged_inner(dll_path))
 }
 
-fn register_user_class_inner(dll_path: &std::path::Path) -> windows::core::Result<()> {
+fn register_privileged_inner(dll_path: &std::path::Path) -> windows::core::Result<()> {
+    register_class_inner(dll_path)?;
+    register_profile_and_categories_inner(dll_path)
+}
+
+fn register_class_inner(dll_path: &std::path::Path) -> windows::core::Result<()> {
     let dll_path = dll_path.to_string_lossy().into_owned();
     let clsid = guid_registry_text(&CLSID_YIVACY_IME);
     let root = format!(r"{CTF_CLSID_PATH}\{clsid}");
@@ -141,12 +147,12 @@ fn register_user_class_inner(dll_path: &std::path::Path) -> windows::core::Resul
     )
 }
 
-/// Reads the DLL path in the calling user's COM class mapping.
+/// Reads the DLL path in the machine COM class mapping.
 pub fn registered_dll() -> windows::core::Result<Option<std::path::PathBuf>> {
     use std::os::windows::ffi::OsStringExt;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
-    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
 
     let subkey = wide(&format!(
         r"{CTF_CLSID_PATH}\{}\InprocServer32",
@@ -155,7 +161,7 @@ pub fn registered_dll() -> windows::core::Result<Option<std::path::PathBuf>> {
     let mut byte_count = 0;
     let status = unsafe {
         RegGetValueW(
-            HKEY_CURRENT_USER,
+            HKEY_LOCAL_MACHINE,
             PCWSTR(subkey.as_ptr()),
             PCWSTR::null(),
             RRF_RT_REG_SZ,
@@ -171,7 +177,7 @@ pub fn registered_dll() -> windows::core::Result<Option<std::path::PathBuf>> {
     let mut value = vec![0u16; (byte_count as usize).div_ceil(size_of::<u16>())];
     unsafe {
         RegGetValueW(
-            HKEY_CURRENT_USER,
+            HKEY_LOCAL_MACHINE,
             PCWSTR(subkey.as_ptr()),
             PCWSTR::null(),
             RRF_RT_REG_SZ,
@@ -203,16 +209,7 @@ fn resolve_dll_path(
     }
 }
 
-/// Registers the TSF language profile and categories from the privileged worker.
-pub fn register_privileged_profile_and_categories(
-    dll_path: &std::path::Path,
-) -> windows::core::Result<()> {
-    with_ole(|| register_privileged_profile_and_categories_inner(dll_path))
-}
-
-fn register_privileged_profile_and_categories_inner(
-    dll_path: &std::path::Path,
-) -> windows::core::Result<()> {
+fn register_profile_and_categories_inner(dll_path: &std::path::Path) -> windows::core::Result<()> {
     let dll_path = dll_path.to_string_lossy().into_owned();
     let profiles: ITfInputProcessorProfileMgr =
         registration_step("create ITfInputProcessorProfileMgr", unsafe {
@@ -288,7 +285,7 @@ fn ignore_already_exists(result: windows::core::Result<()>) -> windows::core::Re
 fn set_registry_string(subkey: &str, value_name: &str, value: &str) -> windows::core::Result<()> {
     use windows::core::PCWSTR;
     use windows::Win32::System::Registry::{
-        RegCloseKey, RegCreateKeyW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, REG_SZ,
+        RegCloseKey, RegCreateKeyW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE, REG_SZ,
     };
 
     let subkey = wide(subkey);
@@ -298,7 +295,7 @@ fn set_registry_string(subkey: &str, value_name: &str, value: &str) -> windows::
         std::slice::from_raw_parts(value.as_ptr().cast::<u8>(), value.len() * size_of::<u16>())
     };
     let mut key = HKEY::default();
-    let status = unsafe { RegCreateKeyW(HKEY_CURRENT_USER, PCWSTR(subkey.as_ptr()), &mut key) };
+    let status = unsafe { RegCreateKeyW(HKEY_LOCAL_MACHINE, PCWSTR(subkey.as_ptr()), &mut key) };
     status.ok()?;
     let name = if value_name.len() == 1 {
         PCWSTR::null()
@@ -310,37 +307,33 @@ fn set_registry_string(subkey: &str, value_name: &str, value: &str) -> windows::
     status.ok()
 }
 
-/// Removes the product-owned COM class and TSF TIP data from the calling user's hive.
-pub fn unregister_user_class() -> windows::core::Result<()> {
-    with_ole(unregister_user_class_inner)
+/// Removes the TSF language profile, categories, and machine COM class keys.
+pub fn unregister_privileged() -> windows::core::Result<()> {
+    with_ole(unregister_privileged_inner)
 }
 
-fn unregister_user_class_inner() -> windows::core::Result<()> {
+fn unregister_privileged_inner() -> windows::core::Result<()> {
+    unregister_profile_and_categories_inner()?;
+    unregister_class_inner()
+}
+
+fn unregister_class_inner() -> windows::core::Result<()> {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
-    use windows::Win32::System::Registry::{RegDeleteTreeW, HKEY_CURRENT_USER};
+    use windows::Win32::System::Registry::{RegDeleteTreeW, HKEY_LOCAL_MACHINE};
 
-    set_current_user_profile_enabled(false)?;
-    let clsid = guid_registry_text(&CLSID_YIVACY_IME);
-    for subkey in [
-        format!(r"Software\Microsoft\CTF\TIP\{clsid}"),
-        format!(r"{CTF_CLSID_PATH}\{clsid}"),
-    ] {
-        let key = wide(&subkey);
-        let status = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr())) };
-        if status != ERROR_FILE_NOT_FOUND && status != ERROR_PATH_NOT_FOUND {
-            status.ok()?;
-        }
+    let key = wide(&format!(
+        r"{CTF_CLSID_PATH}\{}",
+        guid_registry_text(&CLSID_YIVACY_IME)
+    ));
+    let status = unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, PCWSTR(key.as_ptr())) };
+    if status != ERROR_FILE_NOT_FOUND && status != ERROR_PATH_NOT_FOUND {
+        status.ok()?;
     }
     Ok(())
 }
 
-/// Removes the TSF language profile and categories from the privileged worker.
-pub fn unregister_privileged_profile_and_categories() -> windows::core::Result<()> {
-    with_ole(unregister_privileged_profile_and_categories_inner)
-}
-
-fn unregister_privileged_profile_and_categories_inner() -> windows::core::Result<()> {
+fn unregister_profile_and_categories_inner() -> windows::core::Result<()> {
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 
     let profiles: ITfInputProcessorProfileMgr =
@@ -388,11 +381,11 @@ fn unregister_privileged_profile_and_categories_inner() -> windows::core::Result
     Ok(())
 }
 
-/// Unregisters the TSF profile and removes the product-owned HKCU class keys.
+/// Disables the current user's profile and removes the machine TSF and COM registration.
 pub fn unregister_current_user() -> windows::core::Result<()> {
     with_ole(|| {
-        unregister_privileged_profile_and_categories_inner()?;
-        unregister_user_class_inner()
+        set_current_user_profile_enabled(false)?;
+        unregister_privileged_inner()
     })
 }
 

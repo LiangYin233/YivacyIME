@@ -10,7 +10,7 @@ pub enum Operation {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InstallLocation {
-    UserPrograms,
+    ProgramFiles,
     CurrentDirectory,
 }
 
@@ -31,7 +31,7 @@ impl Default for Selection {
     fn default() -> Self {
         Self {
             operation: Operation::Install,
-            location: InstallLocation::UserPrograms,
+            location: InstallLocation::ProgramFiles,
             data_policy: DataPolicy::Preserve,
         }
     }
@@ -40,7 +40,7 @@ impl Default for Selection {
 impl Selection {
     pub fn plan(&self, paths: &InstallerPaths) -> InstallationPlan {
         let selected_dir = match self.location {
-            InstallLocation::UserPrograms => paths.user_program_dir.clone(),
+            InstallLocation::ProgramFiles => paths.program_files_dir.clone(),
             InstallLocation::CurrentDirectory => paths.package_dir.clone(),
         };
         let program_dir = if self.operation == Operation::Uninstall {

@@ -102,13 +102,12 @@ impl Package {
     }
 
     /// Copies only manifested runtime files and the manifest into `destination`.
-    pub fn deploy_to(&self, destination: &Path) -> io::Result<Self> {
+    pub fn deploy_to(&self, destination: &Path) -> io::Result<()> {
         self.verify_manifest()?;
         let destination = self.validate_destination(destination)?;
         if destination == self.root {
             self.verify_files()?;
-            crate::platform::grant_app_container_read_access(&destination)?;
-            return Ok(self.clone());
+            return crate::platform::grant_app_container_read_access(&destination);
         }
 
         std::fs::create_dir_all(&destination)
@@ -135,9 +134,8 @@ impl Package {
         host_files::write_atomic(&target_manifest, &self.manifest_bytes)
             .map_err(|error| path_error(&target_manifest, "write deployed manifest", error))?;
 
-        let installed = Self::open(&destination)?;
-        crate::platform::grant_app_container_read_access(&destination)?;
-        Ok(installed)
+        Self::open(&destination)?;
+        crate::platform::grant_app_container_read_access(&destination)
     }
 
     /// Removes matching files from an old package directory, preserving unrelated content.

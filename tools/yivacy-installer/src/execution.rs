@@ -1,5 +1,5 @@
-//! Installation orchestration. Product files and data stay in the user process;
-//! the platform session owns the explicitly privileged TSF operations.
+//! Installation orchestration. User data stays in the user process;
+//! the platform session owns the explicitly privileged deployment and TSF operations.
 
 use crate::{
     paths::InstallerPaths,
@@ -162,7 +162,7 @@ fn execute_inner<S: Session>(
     }
 
     let package = package.expect("installation package");
-    let moving = package.root() != program_dir;
+    let moving = !crate::paths::same_path(package.root(), &program_dir);
     perform(
         progress,
         PlanStep::StopRuntime,
@@ -175,7 +175,6 @@ fn execute_inner<S: Session>(
         "重新检查待切换文件",
         || session.check_resources(&affected(&program_dir, moving), &runtime_roots),
     )?;
-    let mut transaction = data.transaction();
     perform(
         progress,
         PlanStep::UnregisterTsf,
@@ -186,8 +185,9 @@ fn execute_inner<S: Session>(
         progress,
         PlanStep::CopyProgramFiles,
         &format!("部署到 {}", program_dir.display()),
-        || package.deploy_to(&program_dir),
+        || session.deploy_program_files(package.root(), &program_dir),
     )?;
+    let mut transaction = data.transaction();
     if selection.data_policy == DataPolicy::Clear {
         perform(progress, PlanStep::ClearData, "清空应用数据", || {
             payload::clear_data(&mut transaction, &runtime_roots)
@@ -370,6 +370,7 @@ trait Session {
     fn check_resources(&mut self, files: &[PathBuf], roots: &[PathBuf]) -> io::Result<()>;
     fn stop_runtime(&mut self, roots: &[PathBuf]) -> io::Result<()>;
     fn unregister(&mut self) -> io::Result<()>;
+    fn deploy_program_files(&mut self, source: &Path, destination: &Path) -> io::Result<()>;
     fn register(&mut self, dll: &Path) -> io::Result<()>;
     fn enable(&mut self) -> io::Result<()>;
     fn verify(&mut self, dll: &Path) -> io::Result<()>;
@@ -386,6 +387,9 @@ impl Session for PlatformSession {
     }
     fn unregister(&mut self) -> io::Result<()> {
         self.unregister()
+    }
+    fn deploy_program_files(&mut self, source: &Path, destination: &Path) -> io::Result<()> {
+        self.deploy_program_files(source, destination)
     }
     fn register(&mut self, dll: &Path) -> io::Result<()> {
         self.register(dll)

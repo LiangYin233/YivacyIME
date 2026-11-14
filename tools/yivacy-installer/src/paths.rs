@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct InstallerPaths {
     pub package_dir: PathBuf,
-    pub user_program_dir: PathBuf,
+    pub program_files_dir: PathBuf,
     pub data_dir: PathBuf,
     pub registered_program_dir: Option<PathBuf>,
 }
@@ -49,11 +49,11 @@ impl InstallerPaths {
                     )
                 })?
                 .to_path_buf();
-            let user_program_dir = known_user_programs_directory()?.join("YivacyIME");
+            let program_files_dir = known_program_files_directory()?.join("YivacyIME");
 
             Ok(Self {
                 package_dir,
-                user_program_dir,
+                program_files_dir,
                 data_dir: yivacy_host::default_data_dir(),
                 registered_program_dir: crate::platform::registered_runtime_dir()?,
             })
@@ -70,15 +70,14 @@ impl InstallerPaths {
 }
 
 #[cfg(windows)]
-fn known_user_programs_directory() -> io::Result<PathBuf> {
+fn known_program_files_directory() -> io::Result<PathBuf> {
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::UI::Shell::{
-        FOLDERID_UserProgramFiles, SHGetKnownFolderPath, KF_FLAG_DONT_VERIFY,
+        FOLDERID_ProgramFiles, SHGetKnownFolderPath, KF_FLAG_DONT_VERIFY,
     };
 
-    let path =
-        unsafe { SHGetKnownFolderPath(&FOLDERID_UserProgramFiles, KF_FLAG_DONT_VERIFY, None) }
-            .map_err(io::Error::other)?;
+    let path = unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DONT_VERIFY, None) }
+        .map_err(io::Error::other)?;
     let directory = unsafe { path.to_string() };
     unsafe { CoTaskMemFree(Some(path.0.cast())) };
 

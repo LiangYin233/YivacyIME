@@ -1,10 +1,9 @@
-use crate::context::UserContextSnapshot;
 use crate::data::{UserDataExport, UserDictionaryClearScope, UserDictionaryLayer};
 use crate::learning_store::LearningStore;
-use crate::overlay::{
-    decayed_effective_count_with_parameters, preference_q16_with_parameters, UserOverlay,
+use crate::overlay::{UserContextSnapshot, UserOverlay};
+use crate::policy::{
+    decayed_effective_count_with_parameters, preference_q16_with_parameters, Counters,
 };
-use crate::policy::Counters;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -1043,7 +1042,7 @@ fn original_context_score_q16(
         return 0;
     }
     let decay = |count: &Counters| {
-        crate::overlay::decayed_effective_count_with_parameters(
+        crate::policy::decayed_effective_count_with_parameters(
             &overlay.parameters,
             count.effective_frequency,
             count.last_sequence,

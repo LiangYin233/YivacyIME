@@ -69,9 +69,7 @@ pub(super) fn import_user_data(database: &Path, input: &Path) -> i32 {
 #[cfg(windows)]
 fn engine_running() -> bool {
     use std::time::Duration;
-    yivacy_tsf::engine_client::EngineClient::start("yivacy-cli")
-        .map(|client| client.wait_connected(Duration::from_millis(500)))
-        .unwrap_or(false)
+    yivacy_winpipe::engine::probe_ready("yivacy-cli", Duration::from_millis(500))
 }
 
 #[cfg(not(windows))]

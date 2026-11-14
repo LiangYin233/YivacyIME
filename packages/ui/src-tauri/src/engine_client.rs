@@ -5,12 +5,17 @@ use crate::settings::UserDictionaryCounts;
 use std::time::Duration;
 use yivacy_ipc::engine::{
     EngineRequest, EngineResponse, EngineStatus, UserDictionaryLayer, UserDictionaryPageRequest,
-    UserDictionaryPageResponse, ENGINE_PIPE_NAME,
+    UserDictionaryPageResponse,
 };
-use yivacy_winpipe::{engine, PipeStream};
+use yivacy_winpipe::engine;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
+const DEFAULT_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(2);
+const SHUTDOWN_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(15);
 
 fn exchange_error(error: engine::ExchangeError) -> UiError {
     UiError::new(match error {
+        engine::ExchangeError::Connect(_) => "engine_unavailable",
         engine::ExchangeError::Encode(_) => "engine_invalid_request",
         engine::ExchangeError::Write(_) => "engine_write_failed",
         engine::ExchangeError::Read(_) => "engine_read_failed",
@@ -22,24 +27,13 @@ fn exchange_error(error: engine::ExchangeError) -> UiError {
     })
 }
 
-fn engine_exchange(
-    stream: &mut PipeStream,
+fn engine_exchange_once(
+    client_id: &str,
     request: &EngineRequest,
-    timeout: Duration,
+    exchange_timeout: Duration,
 ) -> Result<EngineResponse, UiError> {
-    engine::exchange(stream, request, std::time::Instant::now() + timeout).map_err(exchange_error)
-}
-
-fn connect_engine(client_id: &str) -> Result<PipeStream, UiError> {
-    let mut stream = PipeStream::connect(ENGINE_PIPE_NAME, Duration::from_millis(500))
-        .map_err(|_| UiError::new("engine_unavailable"))?;
-    engine::handshake(
-        &mut stream,
-        client_id,
-        std::time::Instant::now() + Duration::from_secs(2),
-    )
-    .map_err(exchange_error)?;
-    Ok(stream)
+    engine::exchange_once(client_id, request, CONNECT_TIMEOUT, exchange_timeout)
+        .map_err(exchange_error)
 }
 
 fn expect_response<T>(
@@ -56,26 +50,26 @@ fn expect_response<T>(
 }
 
 pub(crate) fn query_engine_status() -> Result<EngineStatus, UiError> {
-    let mut stream = connect_engine("settings-ui-status")?;
-    let response = engine_exchange(&mut stream, &EngineRequest::Status, Duration::from_secs(2))?;
+    let response = engine_exchange_once(
+        "settings-ui-status",
+        &EngineRequest::Status,
+        DEFAULT_EXCHANGE_TIMEOUT,
+    )?;
     expect_response(response, "engine_status", |response| match response {
         EngineResponse::Status(response) => Some(response.status),
         _ => None,
     })
 }
 
-fn page_over_stream(
-    stream: &mut PipeStream,
-    layer: UserDictionaryLayer,
-    offset: u64,
-    page_size: u8,
-) -> Result<UserDictionaryPageResponse, UiError> {
-    let request = EngineRequest::UserDictionaryPage(UserDictionaryPageRequest {
+fn page_request(layer: UserDictionaryLayer, offset: u64, page_size: u8) -> EngineRequest {
+    EngineRequest::UserDictionaryPage(UserDictionaryPageRequest {
         layer,
         offset,
         page_size,
-    });
-    let response = engine_exchange(stream, &request, Duration::from_secs(2))?;
+    })
+}
+
+fn expect_page(response: EngineResponse) -> Result<UserDictionaryPageResponse, UiError> {
     expect_response(response, "user_dictionary", |response| match response {
         EngineResponse::UserDictionaryPage(page) => Some(page),
         _ => None,
@@ -88,17 +82,30 @@ pub(crate) fn exchange_user_dictionary_page(
     offset: u64,
     page_size: u8,
 ) -> Result<UserDictionaryPageResponse, UiError> {
-    let mut stream = connect_engine(client_id)?;
-    page_over_stream(&mut stream, layer, offset, page_size)
+    let response = engine_exchange_once(
+        client_id,
+        &page_request(layer, offset, page_size),
+        DEFAULT_EXCHANGE_TIMEOUT,
+    )?;
+    expect_page(response)
 }
 
 pub(crate) fn query_user_dictionary_counts() -> Result<UserDictionaryCounts, UiError> {
-    let mut stream = connect_engine("settings-ui-user-dictionary-counts")?;
-    let frequency = page_over_stream(&mut stream, UserDictionaryLayer::Frequency, 0, 1)?;
-    let permanent = page_over_stream(&mut stream, UserDictionaryLayer::Permanent, 0, 1)?;
+    let mut stream = engine::connect(
+        "settings-ui-user-dictionary-counts",
+        CONNECT_TIMEOUT,
+        DEFAULT_EXCHANGE_TIMEOUT,
+    )
+    .map_err(exchange_error)?;
+    let deadline = std::time::Instant::now() + DEFAULT_EXCHANGE_TIMEOUT;
+    let mut fetch_total = |layer| -> Result<u64, UiError> {
+        let response = engine::exchange(&mut stream, &page_request(layer, 0, 1), deadline)
+            .map_err(exchange_error)?;
+        Ok(expect_page(response)?.total_count)
+    };
     Ok(UserDictionaryCounts {
-        frequency_count: frequency.total_count,
-        permanent_count: permanent.total_count,
+        frequency_count: fetch_total(UserDictionaryLayer::Frequency)?,
+        permanent_count: fetch_total(UserDictionaryLayer::Permanent)?,
     })
 }
 
@@ -106,8 +113,7 @@ pub(crate) fn exchange_user_dictionary_request(
     request: &EngineRequest,
     client_id: &str,
 ) -> Result<(), UiError> {
-    let mut stream = connect_engine(client_id)?;
-    let response = engine_exchange(&mut stream, request, Duration::from_secs(2))?;
+    let response = engine_exchange_once(client_id, request, DEFAULT_EXCHANGE_TIMEOUT)?;
     expect_response(response, "user_dictionary", |response| match response {
         EngineResponse::Ack => Some(()),
         _ => None,
@@ -130,11 +136,10 @@ pub(crate) fn optional_engine_result<T>(result: Result<T, UiError>) -> Result<Op
 }
 
 pub(crate) fn request_engine_shutdown() -> Result<(), UiError> {
-    let mut stream = connect_engine("settings-ui-restart")?;
-    let response = engine_exchange(
-        &mut stream,
+    let response = engine_exchange_once(
+        "settings-ui-restart",
         &EngineRequest::Shutdown,
-        Duration::from_secs(15),
+        SHUTDOWN_EXCHANGE_TIMEOUT,
     )?;
     expect_response(response, "engine_shutdown", |response| match response {
         EngineResponse::Shutdown => Some(()),

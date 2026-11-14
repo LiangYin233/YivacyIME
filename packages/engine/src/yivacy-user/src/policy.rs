@@ -1,15 +1,13 @@
-//! One definition of how a learning event advances the stored counters.
+//! One definition of how a learning event advances the stored counters, plus
+//! shared decay, preference, and context scoring rules.
 //!
 //! The in-memory overlay and the SQLite writer run the same sequence — derive
 //! the phrase, advance the entry counters, record the permanent layer, then
 //! touch every context key — and differ only in how they read and record it.
-//! Keeping the sequence here means a policy change cannot land on one side
-//! only.
+//! Keeping the sequence and scoring math here means a policy change cannot
+//! land on one side only.
 
-use super::overlay::{
-    authoritative_reading, event_observation_weight, learning_phrase_code, learning_tokens,
-    updated_effective_count,
-};
+use super::data::{valid_entry, valid_entry_code, valid_reading};
 use yivacy_types::{CandidateSource, LearningEvent, LearningToken, YivacyError};
 
 /// Phrase identity shared by the entry layer and the permanent layer.
@@ -24,6 +22,32 @@ pub(super) struct Counters {
 }
 
 impl Counters {
+    pub(super) fn from_raw(
+        frequency: i64,
+        effective_frequency: f64,
+        last_sequence: i64,
+        parameters: &yivacy_rules::LearningParameters,
+    ) -> Self {
+        Self {
+            frequency: frequency.clamp(0, parameters.count_limit),
+            effective_frequency: effective_frequency.min(parameters.count_limit as f64),
+            last_sequence,
+        }
+    }
+
+    pub(super) fn decayed(
+        self,
+        parameters: &yivacy_rules::LearningParameters,
+        current_sequence: i64,
+    ) -> f64 {
+        decayed_effective_count_with_parameters(
+            parameters,
+            self.effective_frequency,
+            self.last_sequence,
+            current_sequence,
+        )
+    }
+
     /// Advances the counters by one event.
     ///
     /// A key that was never stored starts from [`Self::default`]: its decayed
@@ -151,4 +175,112 @@ pub(super) fn apply_event<T: LearningTarget>(
         target.store_context(context, counters)?;
     }
     Ok(())
+}
+
+pub(super) fn decayed_effective_count_with_parameters(
+    parameters: &yivacy_rules::LearningParameters,
+    effective: f64,
+    last_sequence: i64,
+    current_sequence: i64,
+) -> f64 {
+    if current_sequence <= last_sequence {
+        return effective.max(0.0);
+    }
+    let elapsed = current_sequence.saturating_sub(last_sequence) as f64;
+    effective.max(0.0) * 2.0_f64.powf(-elapsed / parameters.half_life_events)
+}
+
+pub(super) fn updated_effective_count(
+    parameters: &yivacy_rules::LearningParameters,
+    effective: f64,
+    last_sequence: i64,
+    current_sequence: i64,
+    observation_weight: f64,
+) -> f64 {
+    (decayed_effective_count_with_parameters(
+        parameters,
+        effective,
+        last_sequence,
+        current_sequence,
+    ) + observation_weight)
+        .min(parameters.count_limit as f64)
+}
+
+pub(super) fn event_observation_weight(
+    parameters: &yivacy_rules::LearningParameters,
+    event: &LearningEvent,
+) -> f64 {
+    if event.selection_signals.is_empty() {
+        return parameters.default_selection_weight;
+    }
+    if event
+        .selection_signals
+        .iter()
+        .any(|signal| signal.changed_default)
+    {
+        parameters.changed_default_selection_weight
+    } else {
+        parameters.default_selection_weight
+    }
+}
+
+pub(super) fn preference_q16_with_parameters(
+    parameters: &yivacy_rules::LearningParameters,
+    weighted_frequency: f64,
+) -> i32 {
+    ((1.0 + weighted_frequency.max(0.0)).log2() * parameters.context_q16_per_log2_point)
+        .round()
+        .clamp(0.0, i32::MAX as f64) as i32
+}
+
+pub(super) fn context_score_q16_from_counts(
+    parameters: &yivacy_rules::LearningParameters,
+    transition: f64,
+    outgoing: f64,
+    unigram: f64,
+    vocabulary: f64,
+    total_unigrams: f64,
+) -> i32 {
+    let conditional_probability = (transition + parameters.context_smoothing)
+        / (outgoing + parameters.context_smoothing * vocabulary);
+    let unigram_probability = (unigram + parameters.context_smoothing)
+        / (total_unigrams + parameters.context_smoothing * vocabulary);
+    let score = (conditional_probability / unigram_probability).log2()
+        * parameters.context_q16_per_log2_point;
+    if !score.is_finite() {
+        return 0;
+    }
+    score.round().clamp(i32::MIN as f64, i32::MAX as f64) as i32
+}
+
+pub(super) fn learning_tokens(event: &LearningEvent) -> Vec<&LearningToken> {
+    event
+        .token_path
+        .iter()
+        .filter(|token| valid_entry(&token.code, &token.text))
+        .collect()
+}
+
+pub(super) fn authoritative_reading(tokens: &[&LearningToken]) -> Vec<String> {
+    if tokens.is_empty() || tokens.iter().any(|token| token.reading.is_empty()) {
+        return Vec::new();
+    }
+    let reading: Vec<_> = tokens
+        .iter()
+        .flat_map(|token| token.reading.iter().cloned())
+        .collect();
+    if valid_reading(&reading) {
+        reading
+    } else {
+        Vec::new()
+    }
+}
+
+pub(super) fn learning_phrase_code(raw_code: &str, reading: &[String]) -> String {
+    let canonical_code = reading.concat();
+    if valid_entry_code(&canonical_code) {
+        canonical_code
+    } else {
+        raw_code.to_owned()
+    }
 }

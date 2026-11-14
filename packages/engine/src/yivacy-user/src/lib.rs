@@ -7,7 +7,6 @@
 //! a flush return an I/O error while events remain pending, and shutdown may
 //! leave those events unpersisted.
 
-mod context;
 mod data;
 mod learning_store;
 mod merge;

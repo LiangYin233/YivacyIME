@@ -1,11 +1,10 @@
 //! Bounded event admission and the single SQLite writer loop.
 
-use super::context::{PublishedContextSnapshot, UserContextSnapshot};
 use super::data::{
     valid_entry, UserDataExport, UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryPage,
 };
 use super::learning_store::QueueCounters;
-use super::overlay::UserOverlay;
+use super::overlay::{PublishedContextSnapshot, UserContextSnapshot, UserOverlay};
 use super::storage::{
     clear_user_rows, delete_dictionary_entry, merge_data, open_connection, overlay_from_export,
     read_dictionary_page, replace_data, write_event,

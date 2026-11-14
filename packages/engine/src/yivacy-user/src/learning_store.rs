@@ -1,7 +1,7 @@
 //! Shared learning store and non-blocking engine sink.
 
-use super::context::PublishedContextSnapshot;
 use super::data::{UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryPage};
+use super::overlay::PublishedContextSnapshot;
 #[cfg(test)]
 use super::overlay::UserOverlay;
 use super::storage::{load_overlay, parse_user_export};

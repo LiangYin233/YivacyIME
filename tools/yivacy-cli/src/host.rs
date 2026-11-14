@@ -6,19 +6,8 @@ pub(super) fn engine_command(command: &str) -> i32 {
     {
         use std::time::Duration;
         use yivacy_ipc::engine::{EngineRequest, EngineResponse};
-        use yivacy_tsf::engine_client::EngineClient;
+        use yivacy_winpipe::engine::{exchange_once, ExchangeError};
 
-        let client = match EngineClient::start("yivacy-cli") {
-            Ok(client) => client,
-            Err(error) => {
-                eprintln!("engine client startup failed ({error})");
-                return 2;
-            }
-        };
-        if !client.wait_connected(Duration::from_millis(500)) {
-            eprintln!("no engine is listening on the Named Pipe");
-            return 5;
-        }
         let request = match command {
             "status" => EngineRequest::Status,
             "stop" => EngineRequest::Shutdown,
@@ -27,7 +16,12 @@ pub(super) fn engine_command(command: &str) -> i32 {
                 return 2;
             }
         };
-        match client.request(&request) {
+        match exchange_once(
+            "yivacy-cli",
+            &request,
+            Duration::from_millis(500),
+            Duration::from_secs(5),
+        ) {
             Ok(EngineResponse::Status(status)) => {
                 match serde_json::to_string_pretty(&status.status) {
                     Ok(json) => {
@@ -43,6 +37,10 @@ pub(super) fn engine_command(command: &str) -> i32 {
             }
             Ok(other) => {
                 eprintln!("unexpected engine response: {other:?}");
+                5
+            }
+            Err(ExchangeError::Connect(_)) => {
+                eprintln!("no engine is listening on the Named Pipe");
                 5
             }
             Err(error) => {

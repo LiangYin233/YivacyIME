@@ -1,10 +1,8 @@
 //! Backup union in the local learning clock. No input text enters diagnostics.
 
 use super::data::{UserDataExport, UserDictionaryLayer};
-use super::overlay::{
-    decayed_effective_count_with_parameters, OverlayEntry, PermanentOverlayEntry, UserOverlay,
-};
-use super::policy::Counters;
+use super::overlay::{OverlayEntry, PermanentOverlayEntry, UserOverlay};
+use super::policy::{decayed_effective_count_with_parameters, Counters};
 use serde::{Deserialize, Serialize};
 use std::collections::{btree_map::Entry, BTreeMap};
 use yivacy_types::{ErrorCode, YivacyError};
@@ -52,12 +50,7 @@ fn merge_count(
     sequence: i64,
     parameters: &yivacy_rules::LearningParameters,
 ) -> bool {
-    let current = decayed_effective_count_with_parameters(
-        parameters,
-        local.effective_frequency,
-        local.last_sequence,
-        sequence,
-    );
+    let current = local.decayed(parameters, sequence);
     let frequency = local.frequency.max(incoming.frequency);
     let effective = current.max(incoming.effective_frequency);
     if frequency == local.frequency && effective == current {
@@ -116,9 +109,7 @@ pub(super) fn prepare_merge(
                 match merged.counts.entry(key) {
                     Entry::Vacant(entry) => {
                         entry.insert(OverlayEntry {
-                            frequency: incoming.frequency,
-                            effective_frequency: incoming.effective_frequency,
-                            last_sequence: sequence,
+                            counters: incoming,
                             source: row.source.unwrap(),
                             reading: row.reading,
                         });
@@ -126,30 +117,17 @@ pub(super) fn prepare_merge(
                     }
                     Entry::Occupied(mut entry) => {
                         let entry = entry.get_mut();
-                        let mut count = Counters {
-                            frequency: entry.frequency,
-                            effective_frequency: entry.effective_frequency,
-                            last_sequence: entry.last_sequence,
-                        };
-                        let count_changed = merge_count(&mut count, incoming, sequence, parameters);
+                        let count_changed =
+                            merge_count(&mut entry.counters, incoming, sequence, parameters);
                         let reading_changed = merge_reading(
                             &mut entry.reading,
                             row.reading,
                             &mut report.reading_conflicts,
                         );
                         if reading_changed && !count_changed {
-                            count.effective_frequency = decayed_effective_count_with_parameters(
-                                parameters,
-                                count.effective_frequency,
-                                count.last_sequence,
-                                sequence,
-                            );
-                            count.last_sequence = sequence;
-                        }
-                        if count_changed || reading_changed {
-                            entry.frequency = count.frequency;
-                            entry.effective_frequency = count.effective_frequency;
-                            entry.last_sequence = count.last_sequence;
+                            entry.counters.effective_frequency =
+                                entry.counters.decayed(parameters, sequence);
+                            entry.counters.last_sequence = sequence;
                         }
                         report
                             .frequency

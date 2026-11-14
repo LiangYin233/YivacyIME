@@ -67,16 +67,15 @@ use windows::Win32::UI::TextServices::{
     TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_FORSESSION, TF_LS_SOLID, TF_SELECTION,
     TF_SELECTIONSTYLE,
 };
+use yivacy_ipc::engine::SessionView;
 #[cfg(test)]
-use yivacy_ipc::engine::KeyEventPhase;
-use yivacy_ipc::engine::{
-    decode_engine_response, encode_engine_request, EngineRequest, EngineResponse, HelloRequest,
-    SessionView, ENGINE_PIPE_NAME,
-};
+use yivacy_ipc::engine::{EngineRequest, EngineResponse, KeyEventPhase, ENGINE_PIPE_NAME};
 use yivacy_ipc::{encode_ui_message, CandidateMessage, UiMessage};
 #[cfg(test)]
 use yivacy_ipc::{CandidateNav, ScreenRect};
-use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeStream};
+#[cfg(test)]
+use yivacy_winpipe::read_frame_timeout;
+use yivacy_winpipe::{write_frame_timeout, PipeStream};
 
 /// Stable CLSID used by the installer, registry, and COM class factory.
 pub const CLSID_YIVACY_IME: GUID = GUID::from_u128(0x81071ad1_bcf4_4ee4_a598_93cc8954dc01);

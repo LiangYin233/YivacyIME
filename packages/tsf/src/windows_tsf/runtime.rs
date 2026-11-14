@@ -82,25 +82,6 @@ pub(super) fn current_module_path() -> Option<PathBuf> {
     )))
 }
 
-fn engine_pipe_ready() -> bool {
-    let Ok(mut stream) = PipeStream::connect(ENGINE_PIPE_NAME, Duration::from_millis(100)) else {
-        return false;
-    };
-    let hello = EngineRequest::Hello(HelloRequest {
-        client_id: "runtime-supervisor".to_owned(),
-    });
-    let Ok(payload) = encode_engine_request(&hello) else {
-        return false;
-    };
-    if write_frame_timeout(&mut stream, &payload, Duration::from_millis(100)).is_err() {
-        return false;
-    }
-    let Ok(Some(frame)) = read_frame_timeout(&mut stream, Duration::from_millis(100)) else {
-        return false;
-    };
-    matches!(decode_engine_response(&frame), Ok(EngineResponse::Hello(_)))
-}
-
 /// Writes startup diagnostics even when opt-in TSF tracing is disabled.
 ///
 /// This path is deliberately separate from the input trace: it records only
@@ -156,7 +137,8 @@ pub(super) fn ensure_runtime_processes() {
     let root = DataRoot::from_path(yivacy_host::default_data_dir())
         .expect("the host data directory should be absolute");
     let _ = root.ensure_layout();
-    let engine_ready = engine_pipe_ready();
+    let engine_ready =
+        yivacy_winpipe::engine::probe_ready("runtime-supervisor", Duration::from_millis(100));
     let server_path = directory.join("yivacy-server.exe");
     runtime_log(&format!(
         "server path={} exists={} endpoint_ready={}",

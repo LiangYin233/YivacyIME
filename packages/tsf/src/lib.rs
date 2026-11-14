@@ -60,7 +60,7 @@ mod bridge;
 mod debug;
 
 #[cfg(windows)]
-pub mod engine_client;
+mod engine_client;
 
 #[cfg(windows)]
 mod notify;

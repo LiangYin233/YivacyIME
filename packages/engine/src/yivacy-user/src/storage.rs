@@ -189,11 +189,12 @@ pub(super) fn overlay_from_export(
                 overlay.counts.insert(
                     (entry.code.clone(), entry.text.clone()),
                     OverlayEntry {
-                        frequency: entry.frequency.unwrap().clamp(0, parameters.count_limit),
-                        effective_frequency: entry
-                            .effective_frequency
-                            .min(parameters.count_limit as f64),
-                        last_sequence: entry.last_sequence.unwrap(),
+                        counters: Counters::from_raw(
+                            entry.frequency.unwrap(),
+                            entry.effective_frequency,
+                            entry.last_sequence.unwrap(),
+                            parameters.as_ref(),
+                        ),
                         source: entry.source.unwrap(),
                         reading: entry.reading.clone(),
                     },
@@ -216,7 +217,7 @@ pub(super) fn overlay_from_export(
     {
         overlay.context_unigrams.insert(
             entry.word.clone(),
-            counter_from(
+            Counters::from_raw(
                 entry.frequency,
                 entry.effective_frequency,
                 entry.last_sequence,
@@ -231,7 +232,7 @@ pub(super) fn overlay_from_export(
     {
         overlay.context_bigrams.insert(
             (entry.previous_word.clone(), entry.next_word.clone()),
-            counter_from(
+            Counters::from_raw(
                 entry.frequency,
                 entry.effective_frequency,
                 entry.last_sequence,
@@ -240,19 +241,6 @@ pub(super) fn overlay_from_export(
         );
     }
     overlay
-}
-
-fn counter_from(
-    frequency: i64,
-    effective_frequency: f64,
-    last_sequence: i64,
-    parameters: &yivacy_rules::LearningParameters,
-) -> Counters {
-    Counters {
-        frequency: frequency.clamp(0, parameters.count_limit),
-        effective_frequency: effective_frequency.min(parameters.count_limit as f64),
-        last_sequence,
-    }
 }
 
 pub(super) fn merge_data(
@@ -268,7 +256,7 @@ pub(super) fn merge_data(
         }
         let reading =
             serde_json::to_string(&row.reading).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
-        transaction.execute("INSERT INTO user_entry(code, text, frequency, effective_frequency, last_sequence, source, reading_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(code, text) DO UPDATE SET frequency=excluded.frequency, effective_frequency=excluded.effective_frequency, last_sequence=excluded.last_sequence, source=excluded.source, reading_json=excluded.reading_json", params![code, text, row.frequency, row.effective_frequency, row.last_sequence, source_value(row.source), reading]).map_err(map_io)?;
+        transaction.execute("INSERT INTO user_entry(code, text, frequency, effective_frequency, last_sequence, source, reading_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(code, text) DO UPDATE SET frequency=excluded.frequency, effective_frequency=excluded.effective_frequency, last_sequence=excluded.last_sequence, source=excluded.source, reading_json=excluded.reading_json", params![code, text, row.counters.frequency, row.counters.effective_frequency, row.counters.last_sequence, source_value(row.source), reading]).map_err(map_io)?;
     }
     for (key, row) in &merged.permanent_entries {
         let (code, text) = key;

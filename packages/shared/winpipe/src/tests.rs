@@ -42,6 +42,94 @@ macro_rules! tests {
                 }
             }
         }
+
+        #[cfg(windows)]
+        #[test]
+        fn one_shot_exchange_and_probe_handle_offline_and_ready_pipes() {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            use std::thread;
+            use yivacy_ipc::engine::{decode_engine_request, encode_engine_response};
+
+            static NEXT_PIPE: AtomicU64 = AtomicU64::new(1);
+            let missing = format!(
+                r"\\.\pipe\YivacyIme.EngineOneShot.Missing.{}.{}",
+                std::process::id(),
+                NEXT_PIPE.fetch_add(1, Ordering::Relaxed)
+            );
+            assert!(!probe_ready_on(&missing, "probe-test", Duration::from_millis(20)));
+            assert!(matches!(
+                exchange_once_on(
+                    &missing,
+                    "oneshot-test",
+                    &EngineRequest::Status,
+                    Duration::from_millis(20),
+                    Duration::from_secs(1),
+                ),
+                Err(ExchangeError::Connect(_))
+            ));
+
+            let ready_name = format!(
+                r"\\.\pipe\YivacyIme.EngineOneShot.Ready.{}.{}",
+                std::process::id(),
+                NEXT_PIPE.fetch_add(1, Ordering::Relaxed)
+            );
+            let probe_server = ready_name.clone();
+            let server = thread::spawn(move || {
+                let mut stream = PipeStream::server_timeout(&probe_server, true, Duration::from_secs(3)).unwrap();
+                let hello = read_frame_timeout(&mut stream, Duration::from_secs(3)).unwrap().unwrap();
+                assert_eq!(
+                    decode_engine_request(&hello).unwrap(),
+                    EngineRequest::Hello(HelloRequest { client_id: "probe-test".into() })
+                );
+                write_frame_timeout(
+                    &mut stream,
+                    &encode_engine_response(&EngineResponse::Hello(HelloResponse { started_ms: 9 })).unwrap(),
+                    Duration::from_secs(3),
+                )
+                .unwrap();
+            });
+            assert!(probe_ready_on(&ready_name, "probe-test", Duration::from_secs(2)));
+            server.join().unwrap();
+
+            let exchange_name = format!(
+                r"\\.\pipe\YivacyIme.EngineOneShot.Exchange.{}.{}",
+                std::process::id(),
+                NEXT_PIPE.fetch_add(1, Ordering::Relaxed)
+            );
+            let exchange_server = exchange_name.clone();
+            let server = thread::spawn(move || {
+                let mut stream = PipeStream::server_timeout(&exchange_server, true, Duration::from_secs(3)).unwrap();
+                let hello = read_frame_timeout(&mut stream, Duration::from_secs(3)).unwrap().unwrap();
+                assert_eq!(
+                    decode_engine_request(&hello).unwrap(),
+                    EngineRequest::Hello(HelloRequest { client_id: "oneshot-test".into() })
+                );
+                write_frame_timeout(
+                    &mut stream,
+                    &encode_engine_response(&EngineResponse::Hello(HelloResponse { started_ms: 11 })).unwrap(),
+                    Duration::from_secs(3),
+                )
+                .unwrap();
+                let req = read_frame_timeout(&mut stream, Duration::from_secs(3)).unwrap().unwrap();
+                assert_eq!(decode_engine_request(&req).unwrap(), EngineRequest::Detach);
+                write_frame_timeout(
+                    &mut stream,
+                    &encode_engine_response(&EngineResponse::Ack).unwrap(),
+                    Duration::from_secs(3),
+                )
+                .unwrap();
+            });
+            let response = exchange_once_on(
+                &exchange_name,
+                "oneshot-test",
+                &EngineRequest::Detach,
+                Duration::from_secs(2),
+                Duration::from_secs(2),
+            )
+            .unwrap();
+            assert_eq!(response, EngineResponse::Ack);
+            server.join().unwrap();
+        }
     };
     (pipe_security) => {
         use super::PipeSecurity;

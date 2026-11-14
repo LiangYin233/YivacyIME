@@ -192,6 +192,7 @@ impl EngineClient {
     }
 
     /// Waits until a greeted connection is published or the deadline passes.
+    #[cfg(test)]
     pub fn wait_connected(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         let Some(mut slot) = self.shared.connection.try_lock_until(deadline) else {
@@ -293,12 +294,6 @@ impl EngineRequestHandle {
             return result.and(Err(EngineClientError::NotConnected));
         }
         result
-    }
-
-    /// Performs one bounded request on the shared main engine connection.
-    pub fn request(&self, request: &EngineRequest) -> Result<EngineResponse, EngineClientError> {
-        let deadline = Instant::now() + self.request_timeout;
-        request_shared(&self.shared, request, deadline)
     }
 }
 
@@ -507,7 +502,8 @@ fn map_exchange_error(error: engine_transport::ExchangeError) -> EngineClientErr
         | engine_transport::ExchangeError::Decode(code) => {
             EngineClientError::Contract(code.as_u32())
         }
-        engine_transport::ExchangeError::Read(error)
+        engine_transport::ExchangeError::Connect(error)
+        | engine_transport::ExchangeError::Read(error)
         | engine_transport::ExchangeError::Write(error) => map_pipe_error(error),
         engine_transport::ExchangeError::Disconnected => closed(),
         engine_transport::ExchangeError::Rejected(code) => EngineClientError::Backend(code),

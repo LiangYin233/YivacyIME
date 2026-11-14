@@ -277,6 +277,9 @@ fn load_extension_resources(
             })),
         )
         .map_err(|error| format!("time mode registration failed: {}", error.code().as_u32()))?;
+    modes
+        .register("num", Arc::new(yivacy_engine::NumModeProvider))
+        .map_err(|error| format!("num mode registration failed: {}", error.code().as_u32()))?;
     Ok(Arc::new(yivacy_engine::ExtensionResources::new(
         table, modes,
     )))

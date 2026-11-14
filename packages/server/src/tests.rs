@@ -956,6 +956,17 @@ fn standalone_engine_configuration_validation_is_read_only() {
             );
             assert!(snapshot.candidates[0].text.contains('T'));
 
+            let mut num_session = engine.new_session();
+            let num_snapshot = num_session
+                .handle(yivacy_engine::Action::InsertText(
+                    "num\\yiqiansanbaisishiwan".to_owned(),
+                ))
+                .unwrap()
+                .snapshot;
+            assert_eq!(num_snapshot.candidates.len(), 1);
+            assert_eq!(num_snapshot.candidates[0].text, "壹仟叁佰肆拾万");
+            assert_eq!(num_snapshot.candidates[0].annotation.as_deref(), Some("大写"));
+
             std::fs::remove_dir_all(root).unwrap();
         }
 

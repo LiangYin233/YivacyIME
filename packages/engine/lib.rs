@@ -18,6 +18,7 @@ mod engine;
 mod extensions;
 mod input;
 mod key_routing;
+mod num_mode;
 mod selection;
 mod session;
 
@@ -31,6 +32,7 @@ pub use key_routing::{
     KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent, KeyRouteOutcome,
     KeyRoutingContext, KeyRoutingDecision, PhysicalKeyStroke,
 };
+pub use num_mode::NumModeProvider;
 pub use session::{EditResult, Session};
 pub use yivacy_types::{
     Action, Candidate, CandidateAttribute, CandidateNav as ConfigCandidateNav, CandidateSource,

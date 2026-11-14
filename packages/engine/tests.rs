@@ -7435,4 +7435,128 @@ mod runtime {
             Some("時間")
         );
     }
+
+    #[test]
+    fn num_mode_provider_converts_uppercase_numerals_ambiguities_colloquials_and_currency() {
+        let provider = crate::NumModeProvider;
+        let cancelled = AtomicBool::new(false);
+        let texts = |query: &str| -> Vec<String> {
+            provider
+                .query(query, &cancelled)
+                .unwrap()
+                .into_iter()
+                .map(|candidate| candidate.text)
+                .collect()
+        };
+
+        assert_eq!(texts("yiqiansanbaisishiwan"), vec!["壹仟叁佰肆拾万"]);
+        assert_eq!(texts("ling"), vec!["零"]);
+        assert_eq!(texts("yibailingwu"), vec!["壹佰零伍"]);
+        assert_eq!(texts("yiqianlingershi"), vec!["壹仟零贰拾"]);
+        assert_eq!(texts("yiqianlingshiwu"), vec!["壹仟零壹拾伍"]);
+        assert_eq!(texts("yiwanlingwu"), vec!["壹万零伍"]);
+        assert_eq!(texts("yiwanlingshiwu"), vec!["壹万零壹拾伍"]);
+        assert_eq!(texts("yiwansanqianerbai"), vec!["壹万叁仟贰佰"]);
+        assert!(texts("yibailingershi").is_empty());
+
+        // Leading `shi` emits both financial `壹拾...` and literal `拾...`.
+        assert_eq!(texts("shi"), vec!["壹拾", "拾"]);
+        assert_eq!(texts("shiwu"), vec!["壹拾伍", "拾伍"]);
+        assert_eq!(texts("shiwan"), vec!["壹拾万", "拾万"]);
+        assert_eq!(texts("yishiwu"), vec!["壹拾伍"]);
+
+        // Ambiguous `yi` (`1` vs `亿`).
+        assert_eq!(texts("yiyi"), vec!["壹亿"]);
+        assert_eq!(texts("yiwanyi"), vec!["壹万壹仟", "壹万亿"]);
+        assert_eq!(texts("shiyi"), vec!["壹拾壹", "拾壹", "壹拾亿", "拾亿"]);
+        assert_eq!(texts("yibaiyi"), vec!["壹佰壹拾", "壹佰亿"]);
+        assert_eq!(texts("yiyierqianwubaiwan"), vec!["壹亿贰仟伍佰万"]);
+        assert_eq!(texts("yiyilingwubaiwan"), vec!["壹亿零伍佰万"]);
+        assert!(texts("yiyiwubaiwan").is_empty());
+
+        // Colloquial trailing-unit omission (`liangwanwu`, `yibaiwu`, `yiqianwu`, `yiyiwu`).
+        assert_eq!(texts("yibaiwu"), vec!["壹佰伍拾"]);
+        assert_eq!(texts("yiqianwu"), vec!["壹仟伍佰"]);
+        assert_eq!(texts("liangwanwu"), vec!["贰万伍仟"]);
+        assert_eq!(texts("yiyiwu"), vec!["壹亿伍仟万"]);
+        assert_eq!(texts("yibaiwuwan"), vec!["壹佰伍拾万"]);
+
+        // Decimals, negative numbers, serial digits, and apostrophe boundaries.
+        assert_eq!(texts("sandianyiwu"), vec!["叁点壹伍"]);
+        assert_eq!(texts("lingdianwu"), vec!["零点伍"]);
+        assert_eq!(texts("sandianwuyi"), vec!["叁点伍壹", "叁点伍亿"]);
+        assert_eq!(texts("fuyibai"), vec!["负壹佰"]);
+        assert_eq!(texts("fulingdianwu"), vec!["负零点伍"]);
+        assert_eq!(texts("erlingerliu"), vec!["贰零贰陆"]);
+        assert_eq!(texts("shi'er"), vec!["壹拾贰", "拾贰"]);
+
+        // Currency forms.
+        assert_eq!(texts("yibaiyuan"), vec!["壹佰元", "壹佰元整"]);
+        assert_eq!(texts("yibaiyuanzheng"), vec!["壹佰元整"]);
+        assert_eq!(
+            texts("shiyuan"),
+            vec!["壹拾元", "拾元", "壹拾元整", "拾元整"]
+        );
+        assert_eq!(texts("yibaiwuyuan"), vec!["壹佰伍拾元", "壹佰伍拾元整"]);
+        assert_eq!(texts("yibaiyuanwujiao"), vec!["壹佰元伍角"]);
+        assert_eq!(texts("yibaiyuanlingwufen"), vec!["壹佰元零伍分"]);
+        assert_eq!(texts("yibaiyuanwujiaoliu"), vec!["壹佰元伍角陆分"]);
+        assert_eq!(
+            texts("yibaiershiyuansanjiaowufen"),
+            vec!["壹佰贰拾元叁角伍分"]
+        );
+        assert_eq!(texts("wujiaoliu"), vec!["伍角陆分"]);
+        assert_eq!(texts("sandianwuyuan"), vec!["叁元伍角"]);
+
+        // Incomplete / empty / invalid / cancelled queries return empty safely.
+        assert!(texts("").is_empty());
+        assert!(texts("yiq").is_empty());
+        assert!(texts("shi'").is_empty());
+        assert!(texts("abc").is_empty());
+
+        let pre_cancelled = AtomicBool::new(true);
+        assert!(provider
+            .query("yiqiansanbaisishiwan", &pre_cancelled)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn num_mode_key_routing_and_opencc_work_end_to_end() {
+        let mut registry = ModeRegistry::new();
+        registry
+            .register("num", Arc::new(crate::NumModeProvider))
+            .unwrap();
+        let resources = ExtensionResources::new(EmojiTable::default(), registry);
+        let engine = Engine::with_dictionary(MemoryDictionary::new([])).with_extension_resources(
+            Arc::new(resources),
+            ExtensionConfig {
+                emoji_enabled: true,
+                opencc_profile: OpenCcProfile::S2t,
+            },
+        );
+        let mut session = engine.new_session();
+        type_code(&mut session, "num");
+        assert!(session.can_enter_extension_mode());
+        session.enter_extension_mode().unwrap();
+        assert_eq!(session.snapshot().preedit, "num\\");
+
+        // Incomplete prefix stays composing with no candidates and ignores Space commit.
+        type_code(&mut session, "yiq");
+        session.refresh_candidates().unwrap();
+        assert!(session.snapshot().candidates.is_empty());
+        let pending = session.handle(Action::Commit).unwrap();
+        assert!(pending.committed.is_none());
+        assert_eq!(pending.snapshot.preedit, "num\\yiq");
+
+        type_code(&mut session, "iansanbaisishiwan");
+        session.refresh_candidates().unwrap();
+        let candidates = &session.snapshot().candidates;
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].text, "壹仟叄佰肆拾萬");
+        assert_eq!(candidates[0].annotation.as_deref(), Some("大寫"));
+
+        let commit = session.handle(Action::Commit).unwrap().committed.unwrap();
+        assert_eq!(commit.text, "壹仟叄佰肆拾萬");
+    }
 }

@@ -7,10 +7,10 @@ use super::{
     Action, CandidateSource, ConfigInputMode, ConfigKeyMapping, ConfigKeyMappingTrigger,
     ConfigKeyModifiers, ConfigKeyOutput, ConfigKeyPattern, EmojiTable, Engine, ErrorCode,
     ExtensionConfig, ExtensionResources, KeyCandidateViewport, KeyDisposition, KeyEffect,
-    KeyEventPhase, KeyInputEvent, KeyRouteOutcome, KeyRoutingContext, KeyRoutingDecision,
-    KeyStroke, LearningEvent, LearningSelectionSignal, LearningSink, LearningStore, LearningToken,
-    LocalDateTime, ModeCandidate, ModeProvider, ModeRegistry, PhysicalKeyStroke, Session,
-    TimeModeProvider, UserDictionaryLayer, YivacyError,
+    KeyEventPhase, KeyInputEvent, KeyRouteContinuation, KeyRouteOutcome, KeyRoutingContext,
+    KeyRoutingDecision, KeyStroke, LearningEvent, LearningSelectionSignal, LearningSink,
+    LearningStore, LearningToken, LocalDateTime, ModeCandidate, ModeProvider, ModeRegistry,
+    PhysicalKeyStroke, Session, TimeModeProvider, UserDictionaryLayer, YivacyError,
 };
 
 static NEXT_LEARNING_FILE: AtomicU64 = AtomicU64::new(1);
@@ -343,27 +343,30 @@ fn tap_candidate_key_up_waits_for_stale_candidates_without_consuming_the_gesture
 
     let context = routing_context();
     let down = key_event(KeyEventPhase::Down, VK_F1, None, 0);
+    let KeyRouteOutcome::Decision(down_decision) = session.route_key_event(down, &context).unwrap()
+    else {
+        panic!("tap key-down should pass through synchronously");
+    };
     assert_eq!(
-        session.route_key_event(down, &context).unwrap(),
-        KeyRouteOutcome::Decision(KeyRoutingDecision {
+        down_decision,
+        KeyRoutingDecision {
             disposition: KeyDisposition::PassThrough,
             effect: None,
             snapshot: None,
             candidates_current: false,
             candidates_changed: false,
-            post_commit: None,
-        })
+        }
     );
 
     let up = key_event(KeyEventPhase::Up, VK_F1, None, 0);
-    assert_eq!(
+    assert!(matches!(
         session.route_key_event(up, &context).unwrap(),
-        KeyRouteOutcome::NeedsCandidates
-    );
-    assert_eq!(
+        KeyRouteOutcome::PendingQuery { .. }
+    ));
+    assert!(matches!(
         session.route_key_event(up, &context).unwrap(),
-        KeyRouteOutcome::NeedsCandidates
-    );
+        KeyRouteOutcome::PendingQuery { .. }
+    ));
     session.refresh_candidates().unwrap();
 
     let KeyRouteOutcome::Decision(committed) = session.route_key_event(up, &context).unwrap()
@@ -600,7 +603,14 @@ fn mapped_punctuation_obeys_commit_limit_and_only_learns_dictionary_text() {
 
 fn deferred_mapped_commit(
     mapped_text: &str,
-) -> (Session, Arc<SignalRecordingSink>, String, String, String) {
+) -> (
+    Session,
+    Arc<SignalRecordingSink>,
+    String,
+    String,
+    super::CandidateQuery,
+    KeyRouteContinuation,
+) {
     let prefix = "你".repeat(253);
     let suffix = "😀".repeat(256);
     let dictionary = MemoryDictionary::new([
@@ -626,22 +636,21 @@ fn deferred_mapped_commit(
         .find(|candidate| candidate.text == prefix && candidate.consumed_code_len == 2)
         .expect("the first word should be selectable");
     let context = viewport_context(vec![partial.id], Some(partial.id));
-    let decision = session
-        .route_decision(
+    let KeyRouteOutcome::PendingQuery {
+        query,
+        continuation,
+    } = session
+        .route_key_event(
             key_event(KeyEventPhase::Down, VK_OEM_COMMA, Some(','), 0),
             &context,
         )
-        .unwrap();
-    assert!(!decision.candidates_current);
-    assert_eq!(
-        decision.snapshot.unwrap().preedit.encode_utf16().count(),
-        256
-    );
-    let post_commit = decision
-        .post_commit
-        .expect("partial selection before punctuation should carry post_commit");
-    assert_eq!(post_commit, mapped_text);
-    (session, learning, prefix, suffix, post_commit)
+        .unwrap()
+    else {
+        panic!("partial selection before punctuation should yield pending suffix query");
+    };
+    assert!(!session.candidates_current());
+    assert_eq!(session.snapshot().preedit.encode_utf16().count(), 256);
+    (session, learning, prefix, suffix, query, continuation)
 }
 
 #[test]
@@ -650,19 +659,20 @@ fn deferred_mapped_punctuation_obeys_commit_limit_and_learning_boundary() {
         (format!("{}，", "😃".repeat(129)), 1024),
         ("😃".repeat(130), 1025),
     ] {
-        let (mut session, learning, prefix, suffix, post_commit) =
+        let (mut session, learning, prefix, suffix, query, continuation) =
             deferred_mapped_commit(&mapped_text);
-        let query = session
-            .prepare_candidate_query(Arc::new(std::sync::atomic::AtomicBool::new(false)))
-            .unwrap();
-        let result = std::thread::spawn(move || query.run().unwrap().unwrap())
+        let result = std::thread::spawn(move || query.run().unwrap())
             .join()
             .unwrap();
         let before_completion = session.snapshot().clone();
 
-        let result = session.apply_candidate_query(result, Some(&post_commit));
+        let KeyRouteOutcome::Decision(decision) =
+            session.resume_key_route(result, continuation).unwrap()
+        else {
+            panic!("completed suffix query should yield a final key routing decision");
+        };
         if expected_commit_length == 1024 {
-            let committed = result.unwrap().unwrap().committed.unwrap();
+            let committed = decision.snapshot.unwrap().committed.unwrap();
             assert_eq!(committed.text, format!("{prefix}{suffix}{mapped_text}"));
             assert_eq!(
                 committed.text.encode_utf16().count(),
@@ -673,8 +683,9 @@ fn deferred_mapped_punctuation_obeys_commit_limit_and_learning_boundary() {
             assert_eq!(events[0].code, "nihao");
             assert_eq!(events[0].text, format!("{prefix}{suffix}"));
         } else {
-            let error = result.unwrap_err();
-            assert_eq!(error.code(), ErrorCode::ResourceLimit);
+            let snapshot = decision.snapshot.expect("partial view should survive");
+            assert_eq!(snapshot, before_completion);
+            assert!(snapshot.committed.is_none());
             assert_eq!(session.snapshot(), &before_completion);
             assert!(!session.candidates_current());
             assert!(session.snapshot().committed.is_none());
@@ -705,20 +716,20 @@ fn deferred_mapped_punctuation_obeys_commit_limit_and_learning_boundary() {
 
 #[test]
 fn stale_candidate_query_does_not_apply_post_commit() {
-    let (mut session, _, prefix, suffix, post_commit) = deferred_mapped_commit("，");
-    let query = session
-        .prepare_candidate_query(Arc::new(std::sync::atomic::AtomicBool::new(false)))
-        .unwrap();
-    let result = std::thread::spawn(move || query.run().unwrap().unwrap())
+    let (mut session, _, prefix, suffix, query, continuation) = deferred_mapped_commit("，");
+    let result = std::thread::spawn(move || query.run().unwrap())
         .join()
         .unwrap();
     session.handle(Action::Backspace).unwrap();
     let before_completion = session.snapshot().clone();
 
-    assert!(session
-        .apply_candidate_query(result, Some(&post_commit))
-        .unwrap()
-        .is_none());
+    let KeyRouteOutcome::Decision(decision) =
+        session.resume_key_route(result, continuation).unwrap()
+    else {
+        panic!("stale suffix query should settle synchronously");
+    };
+    assert_eq!(decision.snapshot.as_ref(), Some(&before_completion));
+    assert!(!decision.candidates_changed);
     assert_eq!(session.snapshot(), &before_completion);
     let committed = session.handle(Action::Commit).unwrap().committed.unwrap();
     assert_eq!(committed.text, format!("{prefix}{suffix}"));
@@ -750,32 +761,89 @@ fn punctuation_commits_the_remaining_composition_after_partial_selection() {
         .expect("the first word should be selectable");
     let context = viewport_context(vec![partial.id], Some(partial.id));
 
-    let decision = session
-        .route_decision(
+    let KeyRouteOutcome::PendingQuery {
+        query,
+        continuation,
+    } = session
+        .route_key_event(
             key_event(KeyEventPhase::Down, VK_OEM_COMMA, Some(','), 0),
             &context,
         )
-        .unwrap();
-    assert!(!decision.candidates_current);
-    assert!(decision.snapshot.unwrap().committed.is_none());
-    let post_commit = decision
-        .post_commit
-        .expect("partial selection before punctuation should carry post_commit");
-    let query = session
-        .prepare_candidate_query(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
-            false,
-        )))
-        .unwrap();
-    let result = std::thread::spawn(move || query.run().unwrap().unwrap())
+        .unwrap()
+    else {
+        panic!("partial selection before punctuation should defer suffix commit");
+    };
+    assert!(!session.candidates_current());
+    assert!(session.snapshot().committed.is_none());
+    let result = std::thread::spawn(move || query.run().unwrap())
         .join()
         .unwrap();
-    let committed = session
-        .apply_candidate_query(result, Some(&post_commit))
-        .unwrap()
-        .unwrap()
-        .committed
-        .unwrap();
+    let KeyRouteOutcome::Decision(decision) =
+        session.resume_key_route(result, continuation).unwrap()
+    else {
+        panic!("resumed suffix query should produce final decision");
+    };
+    let committed = decision.snapshot.unwrap().committed.unwrap();
     assert_eq!(committed.text, "你好吗，");
+}
+
+#[test]
+fn async_key_routing_chains_pending_candidates_into_commit_suffix_via_single_api() {
+    let mapping = symbol_mapping(
+        ConfigKeyModifiers(0),
+        ConfigKeyOutput::CommitTextAfterComposition {
+            text: "，".to_owned(),
+        },
+    );
+    let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::from_syllables(
+        "我们",
+        ["wo", "men"],
+        100,
+    )]));
+    let mut session = engine.new_session_with_key_mappings(vec![mapping]);
+    for ch in "womenni".chars() {
+        session.edit(Action::Key(KeyStroke::text(ch))).unwrap();
+    }
+    assert!(!session.candidates_current());
+
+    let KeyRouteOutcome::PendingQuery {
+        query,
+        continuation,
+    } = session
+        .route_key_event(
+            key_event(KeyEventPhase::Down, VK_OEM_COMMA, Some(','), 0),
+            &routing_context(),
+        )
+        .unwrap()
+    else {
+        panic!("stale candidates should pause key routing");
+    };
+
+    let result = std::thread::spawn(move || query.run().unwrap())
+        .join()
+        .unwrap();
+    let KeyRouteOutcome::PendingQuery {
+        query: suffix_query,
+        continuation: suffix_continuation,
+    } = session.resume_key_route(result, continuation).unwrap()
+    else {
+        panic!("partial selection on replay should chain into suffix commit query");
+    };
+
+    let suffix_result = std::thread::spawn(move || suffix_query.run().unwrap())
+        .join()
+        .unwrap();
+    let KeyRouteOutcome::Decision(decision) = session
+        .resume_key_route(suffix_result, suffix_continuation)
+        .unwrap()
+    else {
+        panic!("suffix query should settle into final decision");
+    };
+    assert_eq!(decision.disposition, KeyDisposition::Consume);
+    assert_eq!(
+        decision.snapshot.unwrap().committed.unwrap().text,
+        "我们ni，"
+    );
 }
 
 #[test]
@@ -1604,8 +1672,8 @@ impl Session {
     ) -> Result<KeyRoutingDecision, YivacyError> {
         match self.route_key_event(event, context)? {
             KeyRouteOutcome::Decision(decision) => Ok(decision),
-            KeyRouteOutcome::NeedsCandidates => {
-                panic!("expected synchronous routing decision, got NeedsCandidates")
+            KeyRouteOutcome::PendingQuery { .. } => {
+                panic!("expected synchronous routing decision, got PendingQuery")
             }
         }
     }
@@ -2332,7 +2400,7 @@ mod runtime {
             .unwrap();
         assert_eq!(
             background
-                .apply_candidate_query(result, None)
+                .apply_candidate_query(result)
                 .unwrap()
                 .unwrap()
                 .snapshot,
@@ -2347,10 +2415,7 @@ mod runtime {
             .unwrap();
         background.edit(Action::Backspace).unwrap();
         let before = background.snapshot().clone();
-        assert!(background
-            .apply_candidate_query(result, None)
-            .unwrap()
-            .is_none());
+        assert!(background.apply_candidate_query(result).unwrap().is_none());
         assert_eq!(*background.snapshot(), before);
 
         let query = background
@@ -2360,7 +2425,7 @@ mod runtime {
             .join()
             .unwrap();
         let mut other = engine.new_session();
-        assert!(other.apply_candidate_query(result, None).unwrap().is_none());
+        assert!(other.apply_candidate_query(result).unwrap().is_none());
     }
 
     #[test]
@@ -2377,18 +2442,12 @@ mod runtime {
             .prepare_candidate_query(Arc::new(AtomicBool::new(false)))
             .unwrap();
         let next_id = session.candidate_learning_for_test().next_id();
-        assert!(session
-            .apply_candidate_query(result, None)
-            .unwrap()
-            .is_none());
+        assert!(session.apply_candidate_query(result).unwrap().is_none());
         assert_eq!(session.candidate_learning_for_test().next_id(), next_id);
         let result = std::thread::spawn(move || current.run().unwrap().unwrap())
             .join()
             .unwrap();
-        assert!(session
-            .apply_candidate_query(result, None)
-            .unwrap()
-            .is_some());
+        assert!(session.apply_candidate_query(result).unwrap().is_some());
     }
 
     fn assert_candidate_state_matches(direct: &crate::Session, background: &crate::Session) {
@@ -2419,10 +2478,7 @@ mod runtime {
         let result = std::thread::spawn(move || query.run().unwrap().unwrap())
             .join()
             .unwrap();
-        session
-            .apply_candidate_query(result, None)
-            .unwrap()
-            .unwrap();
+        session.apply_candidate_query(result).unwrap().unwrap();
     }
 
     #[test]
@@ -2506,10 +2562,7 @@ mod runtime {
         let query = session.prepare_candidate_query(Arc::clone(&token)).unwrap();
         let result = query.run().unwrap().unwrap();
         token.store(true, Ordering::Release);
-        assert!(session
-            .apply_candidate_query(result, Some("，"))
-            .unwrap()
-            .is_none());
+        assert!(session.apply_candidate_query(result).unwrap().is_none());
         assert_eq!(session.snapshot(), &before);
         assert_eq!(session.candidate_learning_for_test().entries(), &paths);
         assert_eq!(session.analysis_cache_for_test(), cache.as_ref());
@@ -2518,6 +2571,10 @@ mod runtime {
 
     #[test]
     fn failed_query_suffix_commit_preserves_live_candidates_and_candidate_ids() {
+        use super::{key_event, key_mapping, viewport_context};
+        use crate::{ConfigKeyMappingTrigger, ConfigKeyOutput, KeyEventPhase, KeyRouteOutcome};
+        use yivacy_types::key_codes::VK_OEM_COMMA;
+
         let sink = Arc::new(RecordingSink::default());
         let prefix = "x".repeat(253);
         let suffix = "😀".repeat(256);
@@ -2527,7 +2584,11 @@ mod runtime {
             DictionaryEntry::from_literal_code(&suffix, "hao", 90),
         ]))
         .with_learning_sink(Arc::clone(&sink));
-        let mut session = engine.new_session();
+        let mut session = engine.new_session_with_key_mappings(vec![key_mapping(
+            VK_OEM_COMMA,
+            ConfigKeyMappingTrigger::Down,
+            ConfigKeyOutput::CommitTextAfterComposition { text: mapped_text },
+        )]);
         type_code(&mut session, "nihao");
         let partial_id = session
             .snapshot()
@@ -2536,26 +2597,38 @@ mod runtime {
             .find(|candidate| candidate.text == prefix && candidate.consumed_code_len == 2)
             .unwrap()
             .id;
-        session.select_candidate_deferred(partial_id).unwrap();
+        let KeyRouteOutcome::PendingQuery {
+            query,
+            continuation,
+        } = session
+            .route_key_event(
+                key_event(KeyEventPhase::Down, VK_OEM_COMMA, Some(','), 0),
+                &viewport_context(vec![partial_id], Some(partial_id)),
+            )
+            .unwrap()
+        else {
+            panic!("partial selection before punctuation should yield pending suffix query");
+        };
 
         let before_snapshot = session.snapshot().clone();
         let before_candidate_paths = session.candidate_learning_for_test().entries().clone();
         let before_next_id = session.candidate_learning_for_test().next_id();
         let before_revision = session.revision_for_test();
-        let query = session
-            .prepare_candidate_query(Arc::new(AtomicBool::new(false)))
-            .unwrap();
-        let result = std::thread::spawn(move || query.run().unwrap().unwrap())
+        let result = std::thread::spawn(move || query.run().unwrap())
             .join()
             .unwrap();
 
-        assert_eq!(
-            session
-                .apply_candidate_query(result, Some(&mapped_text))
-                .unwrap_err()
-                .code(),
-            ErrorCode::ResourceLimit
-        );
+        let KeyRouteOutcome::Decision(decision) =
+            session.resume_key_route(result, continuation).unwrap()
+        else {
+            panic!("overlong suffix commit should settle with preserved partial decision");
+        };
+        assert_eq!(decision.snapshot.as_ref(), Some(&before_snapshot));
+        assert!(decision
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.committed.as_ref())
+            .is_none());
         assert_eq!(*session.snapshot(), before_snapshot);
         assert!(!session.candidates_current());
         assert_eq!(
@@ -7229,7 +7302,7 @@ mod runtime {
             .unwrap();
         let result = query.run().unwrap().unwrap();
         let async_snapshot = asynchronous
-            .apply_candidate_query(result, None)
+            .apply_candidate_query(result)
             .unwrap()
             .unwrap()
             .snapshot;
@@ -7255,10 +7328,7 @@ mod runtime {
             .prepare_candidate_query(Arc::new(AtomicBool::new(false)))
             .unwrap();
         let result = query.run().unwrap().unwrap();
-        let applied = no_results
-            .apply_candidate_query(result, Some("，"))
-            .unwrap()
-            .unwrap();
+        let applied = no_results.apply_candidate_query(result).unwrap().unwrap();
         assert_eq!(applied.snapshot, before);
         assert!(applied.committed.is_none());
         assert_eq!(no_results.candidate_learning_for_test().next_id(), next_id);
@@ -7300,10 +7370,7 @@ mod runtime {
         let stale = query.run().unwrap().unwrap();
 
         session.edit(Action::Key(KeyStroke::text('b'))).unwrap();
-        assert!(session
-            .apply_candidate_query(stale, None)
-            .unwrap()
-            .is_none());
+        assert!(session.apply_candidate_query(stale).unwrap().is_none());
         assert!(session.snapshot().candidates.is_empty());
         session.refresh_candidates().unwrap();
         assert_eq!(session.snapshot().candidates[0].id, expected_next_id);

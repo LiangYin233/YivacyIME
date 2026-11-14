@@ -27,8 +27,9 @@ pub use extensions::{
     ModeRegistry, OpenCcProfile, TeardownPolicy, TimeModeProvider,
 };
 pub use key_routing::{
-    KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent, KeyRouteOutcome,
-    KeyRoutingContext, KeyRoutingDecision, PhysicalKeyStroke,
+    KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent,
+    KeyRouteContinuation, KeyRouteOutcome, KeyRoutingContext, KeyRoutingDecision,
+    PhysicalKeyStroke,
 };
 pub use num_mode::NumModeProvider;
 pub use session::{EditResult, Session};

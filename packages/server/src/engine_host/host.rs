@@ -2,9 +2,9 @@
 //!
 //! One [`EngineHost`] instance owns one active [`Session`] and an optional
 //! [`LearningStore`] at a time. It handles authentication (`HELLO_REQUIRED`),
-//! key-routing query deferral (`NeedsCandidates`), post-commit candidate queries
-//! (`post_commit`), and background refresh arbitration internally, returning
-//! transport-neutral [`HostStep`] instructions for the IPC loop to execute.
+//! deferred key-routing continuations, and background refresh arbitration
+//! internally, returning transport-neutral [`HostStep`] instructions for the IPC
+//! loop to execute.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -16,17 +16,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use yivacy_engine::{
     load_image_file, Action, CandidateQuery, CandidateQueryResult, ConfigKeyMapping, Engine,
     ErrorCode, ExtensionResources, KeyCandidateViewport, KeyDisposition as EngineKeyDisposition,
-    KeyEffect as EngineKeyEffect, KeyInputEvent, KeyRouteOutcome, KeyRoutingContext,
-    KeyRoutingDecision, LearningStore, MemoryDictionary, OctagramModel, Session, Snapshot,
-    UserDictionaryClearScope, UserDictionaryLayer, YivacyError,
+    KeyEffect as EngineKeyEffect, KeyInputEvent, KeyRouteContinuation, KeyRouteOutcome,
+    KeyRoutingContext, KeyRoutingDecision, LearningStore, MemoryDictionary, OctagramModel, Session,
+    Snapshot, UserDictionaryClearScope, UserDictionaryLayer, YivacyError,
 };
 use yivacy_host::{DataRoot, DataTransaction, ExtensionConfig};
 use yivacy_ipc::engine::{
-    error_code, AttachRequest, CandidateUpdateKind, ClientStatus, EditRequest, EngineAction,
-    EngineRequest, EngineResponse, EngineStatus, HelloRequest, HelloResponse, InputRequest,
-    KeyDecisionResponse, KeyDisposition, KeyEffect, KeyRouteRequest, MergeCounts, SessionView,
-    StatusResponse, UpdateResponse, UserDataExportRequest, UserDataMergeReport,
-    UserDataMergeRequest, UserDictionaryEntry, UserDictionaryPageResponse,
+    error_code, AttachRequest, ClientStatus, EditRequest, EngineAction, EngineRequest,
+    EngineResponse, EngineStatus, HelloRequest, HelloResponse, InputRequest, KeyDecisionResponse,
+    KeyDisposition, KeyEffect, KeyRouteRequest, MergeCounts, SessionView, StatusResponse,
+    UpdateResponse, UserDataExportRequest, UserDataMergeReport, UserDataMergeRequest,
+    UserDictionaryEntry, UserDictionaryPageResponse,
 };
 
 use super::{error_response, view};
@@ -174,12 +174,6 @@ impl HostStep {
             shutdown_requested: false,
         }
     }
-
-    fn extend(&mut self, other: HostStep) {
-        self.replies.extend(other.replies);
-        self.work.extend(other.work);
-        self.shutdown_requested |= other.shutdown_requested;
-    }
 }
 
 struct ActiveSession {
@@ -198,27 +192,10 @@ struct Client {
     process_id: u32,
 }
 
-enum PendingKeyKind {
-    Route(KeyRouteRequest),
-    CommitSuffix {
-        decision: KeyDecisionResponse,
-        suffix: String,
-    },
-}
-
 struct PendingKey {
     request_id: RequestId,
     connection: ConnectionId,
-    kind: PendingKeyKind,
-}
-
-impl PendingKey {
-    fn post_commit(&self) -> Option<&str> {
-        match &self.kind {
-            PendingKeyKind::Route(_) => None,
-            PendingKeyKind::CommitSuffix { suffix, .. } => Some(suffix.as_str()),
-        }
-    }
+    continuation: KeyRouteContinuation,
 }
 
 /// Coordinates per-connection background refresh ordering and monotonic query IDs.
@@ -527,44 +504,24 @@ impl EngineHost {
         result: Result<Option<CandidateQueryResult>, YivacyError>,
     ) -> HostStep {
         self.queries.finish_refresh(owner, query_id);
-        let pending_key = self.pending_keys.remove(&query_id);
-        let post_commit = pending_key.as_ref().and_then(PendingKey::post_commit);
-        let response = self.apply_query_result(owner, result, post_commit);
-        let mut step = HostStep::default();
-
-        if let Some(pending) = pending_key {
-            match pending.kind {
-                PendingKeyKind::Route(route) => match &response {
-                    EngineResponse::Update(update)
-                        if update.view.candidate_update == CandidateUpdateKind::Replace
-                            && update.view.candidates_selectable =>
-                    {
-                        step.extend(self.start_route_key(
-                            pending.request_id,
-                            pending.connection,
-                            route,
-                        ));
-                    }
-                    EngineResponse::Error(_) => {
-                        step.replies.push((pending.request_id, response.clone()));
-                    }
-                    _ => {
-                        step.replies
-                            .push((pending.request_id, stale_key_response()));
-                    }
-                },
-                PendingKeyKind::CommitSuffix { decision, .. } => {
-                    step.replies
-                        .push((pending.request_id, commit_suffix_reply(&response, decision)));
+        if let Some(pending) = self.pending_keys.remove(&query_id) {
+            return match result {
+                Ok(query_result) => {
+                    self.drive_key_route(pending.request_id, pending.connection, |session| {
+                        session.resume_key_route(query_result, pending.continuation)
+                    })
                 }
-            }
+                Err(failure) => {
+                    HostStep::reply(pending.request_id, error_response(failure.code().as_u32()))
+                }
+            };
         }
 
-        if let Some(request_id) = reply_to {
-            step.replies.push((request_id, response));
+        let response = self.apply_query_result(owner, result);
+        match reply_to {
+            Some(request_id) => HostStep::reply(request_id, response),
+            None => HostStep::default(),
         }
-
-        step
     }
 
     /// Completes one off-thread user data merge and clears the maintenance lock.
@@ -775,13 +732,12 @@ impl EngineHost {
         &mut self,
         owner: ConnectionId,
         result: Result<Option<CandidateQueryResult>, YivacyError>,
-        post_commit: Option<&str>,
     ) -> EngineResponse {
         let Some(session) = self.active_session(owner) else {
             return error_response(error_code::NO_ACTIVE_SESSION);
         };
         let applied = match result {
-            Ok(Some(result)) => session.apply_candidate_query(result, post_commit),
+            Ok(Some(result)) => session.apply_candidate_query(result),
             Ok(None) => Ok(None),
             Err(failure) => Err(failure),
         };
@@ -810,7 +766,7 @@ impl EngineHost {
             || cancellation.load(Ordering::Acquire)
             || self.queries.is_superseded(owner, refresh_id)
         {
-            return HostStep::reply(request_id, self.apply_query_result(owner, Ok(None), None));
+            return HostStep::reply(request_id, self.apply_query_result(owner, Ok(None)));
         }
         let query = match self.prepare_query(owner, cancellation) {
             Ok(query) => query,
@@ -835,66 +791,51 @@ impl EngineHost {
         connection: ConnectionId,
         route: KeyRouteRequest,
     ) -> HostStep {
-        let Some(session) = self.active_session(connection) else {
-            return HostStep::reply(request_id, error_response(error_code::NO_ACTIVE_SESSION));
-        };
         let (event, context) = key_routing_input(&route);
-        let outcome = match session.route_key_event(event, &context) {
-            Ok(outcome) => outcome,
-            Err(failure) => {
-                return HostStep::reply(request_id, error_response(failure.code().as_u32()));
-            }
-        };
-        match outcome {
-            KeyRouteOutcome::NeedsCandidates => {
-                self.defer_pending_key(request_id, connection, PendingKeyKind::Route(route))
-            }
-            KeyRouteOutcome::Decision(mut decision) => {
-                let post_commit = decision.post_commit.take();
-                let response = key_decision_response(session, decision);
-                match post_commit {
-                    Some(suffix) => self.defer_pending_key(
-                        request_id,
-                        connection,
-                        PendingKeyKind::CommitSuffix {
-                            decision: response,
-                            suffix,
-                        },
-                    ),
-                    None => HostStep::reply(request_id, EngineResponse::KeyDecision(response)),
-                }
-            }
-        }
+        self.drive_key_route(request_id, connection, |session| {
+            session.route_key_event(event, &context)
+        })
     }
 
-    fn defer_pending_key(
+    fn drive_key_route(
         &mut self,
         request_id: RequestId,
         connection: ConnectionId,
-        kind: PendingKeyKind,
+        route: impl FnOnce(&mut Session) -> Result<KeyRouteOutcome, YivacyError>,
     ) -> HostStep {
-        let query = match self.prepare_query(connection, Arc::new(AtomicBool::new(false))) {
-            Ok(query) => query,
-            Err(response) => return HostStep::reply(request_id, response),
+        let Some(session) = self.active_session(connection) else {
+            return HostStep::reply(request_id, error_response(error_code::NO_ACTIVE_SESSION));
         };
-        let query_id = self.queries.allocate_id();
-        self.pending_keys.insert(
-            query_id,
-            PendingKey {
-                request_id,
-                connection,
-                kind,
-            },
-        );
-        HostStep {
-            replies: Vec::new(),
-            work: vec![HostWork::Query {
-                owner: connection,
-                query_id,
-                reply_to: None,
+        match route(session) {
+            Ok(KeyRouteOutcome::Decision(decision)) => {
+                let response = key_decision_response(session, decision);
+                HostStep::reply(request_id, EngineResponse::KeyDecision(response))
+            }
+            Ok(KeyRouteOutcome::PendingQuery {
                 query,
-            }],
-            shutdown_requested: false,
+                continuation,
+            }) => {
+                let query_id = self.queries.allocate_id();
+                self.pending_keys.insert(
+                    query_id,
+                    PendingKey {
+                        request_id,
+                        connection,
+                        continuation,
+                    },
+                );
+                HostStep {
+                    replies: Vec::new(),
+                    work: vec![HostWork::Query {
+                        owner: connection,
+                        query_id,
+                        reply_to: None,
+                        query,
+                    }],
+                    shutdown_requested: false,
+                }
+            }
+            Err(failure) => HostStep::reply(request_id, error_response(failure.code().as_u32())),
         }
     }
 
@@ -1065,32 +1006,6 @@ fn is_management_request(request: &EngineRequest) -> bool {
             | EngineRequest::UserDictionaryClear(_)
             | EngineRequest::Shutdown
     )
-}
-
-/// Shapes a deferred suffix-commit reply once its candidate query settled.
-fn commit_suffix_reply(
-    response: &EngineResponse,
-    mut decision: KeyDecisionResponse,
-) -> EngineResponse {
-    match response {
-        EngineResponse::Update(update) => {
-            decision.view = Some(update.view.clone());
-            EngineResponse::KeyDecision(decision)
-        }
-        // The partial selection was accepted before the suffix failed.
-        EngineResponse::Error(error) if error.code == error_code::RESOURCE_LIMIT => {
-            EngineResponse::KeyDecision(decision)
-        }
-        response => response.clone(),
-    }
-}
-
-fn stale_key_response() -> EngineResponse {
-    EngineResponse::KeyDecision(KeyDecisionResponse {
-        disposition: KeyDisposition::Consume,
-        effect: None,
-        view: None,
-    })
 }
 
 fn key_routing_input(route: &KeyRouteRequest) -> (KeyInputEvent, KeyRoutingContext) {

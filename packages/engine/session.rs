@@ -75,7 +75,7 @@ struct PreparedCommit {
     learning_event: Option<LearningEvent>,
 }
 
-enum BatchTransition {
+pub(super) enum BatchTransition {
     Replace(CandidateComputation),
     Retain {
         segments: Vec<Segment>,
@@ -266,7 +266,7 @@ impl Session {
     }
 
     /// Single state-transition seam: updates batch/cache state and publishes `self.snapshot`.
-    fn publish(
+    pub(super) fn publish(
         &mut self,
         batch: BatchTransition,
         status: Option<SnapshotStatus>,
@@ -410,20 +410,19 @@ impl Session {
     pub fn apply_candidate_query(
         &mut self,
         result: CandidateQueryResult,
-        post_commit: Option<&str>,
     ) -> Result<Option<HandleResult>, YivacyError> {
         self.ensure_owner_thread()?;
         let Some(computation) = self.accept_candidate_query(result) else {
             return Ok(None);
         };
-        let applied = match post_commit {
-            Some(suffix) => self.commit_computed_candidates(computation, suffix)?,
-            None => self.publish(BatchTransition::Replace(computation), None, None),
-        };
-        Ok(Some(applied))
+        Ok(Some(self.publish(
+            BatchTransition::Replace(computation),
+            None,
+            None,
+        )))
     }
 
-    fn accept_candidate_query(
+    pub(super) fn accept_candidate_query(
         &mut self,
         result: CandidateQueryResult,
     ) -> Option<CandidateComputation> {
@@ -487,7 +486,7 @@ impl Session {
         let result = query
             .run()?
             .ok_or_else(|| YivacyError::new(ErrorCode::Internal))?;
-        self.apply_candidate_query(result, None)?
+        self.apply_candidate_query(result)?
             .ok_or_else(|| YivacyError::new(ErrorCode::Internal))
     }
 
@@ -749,7 +748,7 @@ impl Session {
         self.prepare_commit(selection, candidates, learning)
     }
 
-    fn commit_computed_candidates(
+    pub(super) fn commit_computed_candidates(
         &mut self,
         computation: CandidateComputation,
         suffix: &str,
@@ -1038,7 +1037,7 @@ impl Session {
         ))
     }
 
-    fn ensure_owner_thread(&self) -> Result<(), YivacyError> {
+    pub(super) fn ensure_owner_thread(&self) -> Result<(), YivacyError> {
         if thread::current().id() != self.owner_thread {
             return Err(YivacyError::new(ErrorCode::InvalidHandle));
         }

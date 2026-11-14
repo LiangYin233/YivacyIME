@@ -4,63 +4,53 @@
 
 ### Read-only requests
 
-Do not modify code, configuration, documentation, tests, or packaged files when the user is asking a question, requesting an explanation, or explicitly asking for investigation, research, or an audit. Those requests are read-only: inspect and report, then stop.
+Do not modify code, configuration, documentation, tests, or packaged files when the user is asking a question, requesting an explanation, or asking for investigation, research, or an audit. Inspect, report, and stop.
 
-Only edit files when the user explicitly asks to modify, implement, fix, add, remove, or execute a change (修改、实施、执行、修复、添加、删除). If the intent is ambiguous, finish the read-only analysis and ask whether to make the change.
+Only edit files when the user explicitly asks to modify, implement, fix, add, remove, or execute a change (`修改`、`实施`、`执行`、`修复`、`添加`、`删除`). If intent is ambiguous, finish the read-only analysis and ask before editing.
 
 ### README changes
 
-Do not create, modify, rename, or delete any `README` or `README.*` file without explicit user permission for that README change. General requests to implement, fix, refactor, clean up, or update documentation do not grant permission to change README files. If a README change is necessary, ask first.
+Do not create, modify, rename, or delete any `README` or `README.*` file without explicit user permission for that README change. General requests to implement, refactor, clean up, or update docs do not grant permission.
 
 ## Implementation conventions
 
 ### Direct implementation
 
-Unless the user explicitly asks for it, do not add compatibility layers, legacy or migration shims, fallback paths, or defensive guards for inputs and states the current code cannot produce. Implement the requested behavior directly and keep the change to what was asked. If a real caller, stored format, or platform constraint genuinely requires handling, report it and ask before writing that code.
+Unless explicitly requested, do not add compatibility layers, legacy or migration shims, fallback paths, or defensive guards for inputs and states the current code cannot produce. Implement the requested behavior directly; if a real caller, stored format, or platform constraint genuinely requires handling, report and ask first.
 
 ### Rust unit tests
 
-Keep unit tests in the source directory rather than creating a child directory that contains only `tests.rs`. When sibling modules have separate unit test suites, consolidate them into that directory's single `tests.rs` and give each owning module a named macro arm. Each module's `#[cfg(test)] mod tests` should include the shared file and expand its own arm, so the suite remains in the owning module's scope and can access its private implementation. Keep each suite grouped by its owning module.
+Keep unit tests in the source directory rather than creating a child directory containing only `tests.rs`. Consolidate sibling modules' unit tests into that directory's single `tests.rs` with a named `yivacy_tests!` macro arm per owning module, included from each module's `#[cfg(test)] mod tests` so suites stay scoped to their owning module and grouped by module.
 
 ### Format and protocol versions
 
-Do not bump the version number of a format, protocol, or similar artifact unless the user explicitly asks for the version change. If the implementation is upgraded but no version change was requested, keep the existing version value and do not add migration or compatibility code for the previous layout.
+Do not bump format, protocol, or similar artifact version numbers unless explicitly requested. Keep the existing version without adding migration or compatibility code for previous layouts.
 
 ## Concurrency and locking
 
 ### Ownership model
 
-One writer per process. `DataRoot::transaction` returns a process-local write token that holds the writer lock, and every mutation of published state passes through it; `DataRoot::stage_resource` writes only into a private staging directory that no configuration references. Writers in different processes are not mutually excluded, and the data root has no file lock; do not reintroduce one.
+- **Per-process single writer**: All published-state writes go through `DataRoot::transaction`, which holds a process-local write lock; `DataRoot::stage_resource` writes only to an unreferenced staging directory beside the data root, whose dead-PID leftovers are swept on a process's first transaction. Do not add a cross-process file lock on the data root.
+- **Session singletons**: Use named kernel mutexes only—`Local\YivacyIME-EngineServer`, `Local\YivacyIME-UI`, and `Local\YivacyIME-Runtime`—and `ENGINE_PIPE_NAME` with `FILE_FLAG_FIRST_PIPE_INSTANCE` (no configurable endpoint).
+- **Crash consistency**: Rely on atomic single-document replacement and fixed write ordering: publish a resource directory before referencing it, remove the reference before deleting it (unreferenced `import-*` directories are acceptable and never cleaned up).
+- **Dictionaries**: `dictionary/*.dict.yaml` sources merge flatly into `dictionary/build/dictionary.bin` plus `manifest.json` with no per-dictionary enable flag; the builder replaces the image before the manifest, and the engine maps only the image. YAML parsing stays in `tools/yivacy-rime-import` (invoked by the UI or installer), never in the engine.
+- **Settings UI**: Single-instance and the sole command entry. Lifecycle actions (engine restart, dictionary removal, model removal) mark the shell `inert` until settled; recovery renders instead of the app and disables its own controls.
 
-Instance exclusivity uses named kernel mutexes only: `Local\YivacyIME-EngineServer` (one engine per session), `Local\YivacyIME-UI` (one settings window, also probed by TSF), and `Local\YivacyIME-Runtime` (one TSF host launches the engine). The engine pipe always uses `ENGINE_PIPE_NAME` with `FILE_FLAG_FIRST_PIPE_INSTANCE`; there is no configurable endpoint.
+### Accepted assumptions & known exposure
 
-Crash consistency comes from atomic single-document replacement and a fixed write order: publish a resource directory before referencing it, remove the reference before deleting the directory. An unreferenced `import-*` directory is acceptable and is never cleaned up. Staging directories sit next to the data root and hold only unpublished bytes; the first transaction of a process removes the ones whose owning process is gone.
+Do not flag these accepted conditions or triaged windows as missing concurrency protection unless the underlying assumptions change:
 
-Dictionaries are flat `dictionary/*.dict.yaml` sources merged into one `dictionary/build/dictionary.bin` plus `manifest.json`; every source in the directory contributes, and there is no per-dictionary enable flag. The builder replaces the image first and the manifest second, and the engine maps only the image. YAML parsing stays in `tools/yivacy-rime-import`: the settings window and installer run it through the CLI or the compiler before publishing, so the engine never parses YAML.
+- Data directories are per-user; kernel mutexes are session-scoped.
+- The CLI probes the engine pipe without coordination and fails if an engine answers; startup probe races and two concurrent installers are accepted.
+- The installer kills UI/server processes before writing and assumes nobody reopens settings during install; it uses no lease.
+- Recycled PIDs on staging directories only delay cleanup and never remove an active stage.
+- Paused settings writes never touch `user.db`, and `settings_update` / `settings_restore_config` cannot overlap because recovery replaces the app on config load failure.
+- Engine processes load configuration once at startup and project it in memory afterwards.
+- TSF starts the engine on demand without a lease, so a keystroke during install or a paused settings write can start an engine.
 
-The settings window is the only command entry. It is single-instance, and lifecycle operations mark the shell `inert` until they settle: engine restart, dictionary removal, and model removal. Recovery renders instead of the settings app and disables its own controls.
+## Workspaces, versions, and releases
 
-### Accepted assumptions
-
-Do not report the following as missing concurrency protection:
-
-- One user per data root. Data directories are per-user, so sessions never share one; kernel mutexes are session-scoped.
-- The CLI does not coordinate. It probes the engine pipe and fails when an engine answers; a probe that races with engine startup is acceptable.
-- The installer needs no lease; it terminates the UI and server processes before writing.
-- Staging directories carry their owner's process id, and a recycled id reads as a live owner. That only delays a sweep; it never removes an active stage.
-- Nobody reopens the settings window while the installer runs.
-- Paused settings writes touch configuration and resource directories only, never `user.db`.
-- `settings_update` and `settings_restore_config` cannot overlap; the recovery page replaces the settings app when configuration fails to load.
-- Engine processes read configuration only at startup and keep an in-memory projection afterwards.
-
-### Known exposure
-
-These windows follow from the accepted assumptions and are triaged rather than fixed. Do not file them as regressions when reviewing unrelated changes; report them only if the assumptions change:
-
-- Two installers can run at once; nothing serializes them.
-- TSF starts the engine on demand, so a keystroke during an install or a paused settings write can still start one; engine startup is not gated by a lease.
-
-## Workspaces and version ownership
+### Workspaces and version ownership
 
 ENGINE and APP use independent `x.x.x` semantic versions:
 
@@ -69,60 +59,36 @@ ENGINE and APP use independent `x.x.x` semantic versions:
 | ENGINE | `packages/engine`, its child crates, and `packages/server` | `packages/engine/Cargo.toml`: `workspace.package.version` | `engine-vX.Y.Z` |
 | APP | `packages/shared`, `packages/tsf`, `tools`, and `packages/ui` | Root `Cargo.toml`: `workspace.package.version` | `app-vX.Y.Z` |
 
-ENGINE has an independent Cargo workspace in `packages/engine/Cargo.toml`. All nine ENGINE members inherit its version with `version.workspace = true`; `packages/server` explicitly selects that workspace. Root workspace members inherit the APP version; the separate UI Cargo workspace, npm package and lockfile, and Tauri configuration also use APP. Local ENGINE dependencies use paths rather than repeating its semantic version.
+ENGINE uses an independent Cargo workspace in `packages/engine/Cargo.toml`: its members (including `packages/server`) inherit `version.workspace = true`, and internal ENGINE dependencies use paths. Root members, `packages/ui/src-tauri`, npm package/lockfile, and Tauri config track APP. Keep `[workspace.lints]` synchronized across all three Cargo manifests (`Cargo.toml`, `packages/engine/Cargo.toml`, `packages/ui/src-tauri/Cargo.toml`).
 
-The UI workspace repeats `[workspace.lints]` from the root manifest: a Cargo workspace cannot inherit another workspace's lint table, so a lint added to one manifest belongs in all three.
+Use `--manifest-path packages/engine/Cargo.toml --workspace` for ENGINE-wide Cargo commands (target dir `packages/engine/target/`; APP uses `target/`, UI uses `packages/ui/src-tauri/target/`).
 
-Use `--manifest-path packages/engine/Cargo.toml --workspace` for ENGINE-wide Cargo commands. Its build output is under `packages/engine/target/`; APP output remains under `target/`, and UI output under `packages/ui/src-tauri/target/`. Repository-wide xtask checks cover the APP and ENGINE workspaces together and the UI workspace on its own; the UI tests run during `verify`.
+### Version increments & releases
 
-## Validation
+For implementation tasks, autonomously bump the affected group once after the implementation settles (`patch` for fixes and internal refactors, `minor` for backward-compatible features; never `Major` without explicit user confirmation). Honor user-specified versions, and keep current versions on doc-only, test-only, or commit-only tasks unless asked.
 
-### Local checks
+Use `cargo xtask version show|check`, `cargo xtask version <engine|app|both> <patch|minor|major>`, or `cargo xtask version set <engine|app> <x.x.x>` instead of editing versions by hand. Keep semantic versions separate from Git provenance (`EngineStatus.engine_version` tracks `yivacy-engine`, `engine_commit` tracks Git metadata, and `artifacts/manifest.json` records both).
 
-Use `cargo xtask version show` to read current versions and `cargo xtask version check` to check consistency. Both `cargo xtask check` and `cargo xtask package` include the version check. `cargo xtask check` runs formatting, clippy, and the dependency boundaries for all three workspaces; `cargo xtask verify` adds the tests, the packaged UI build, and the harness fixtures.
+To release, commit release changes first and run `cargo xtask release <engine|app|both>` (requires a clean working tree and unused target tags; validates, packages, and creates local annotated tags).
 
-### Decoder evaluation scope
+## Validation and packaging
 
-Run `decoder-1000` only for changes to engine algorithms, such as candidate recall, segmentation, decoding, scoring, ranking, correction, or abbreviation. Editing files in the ENGINE workspace alone does not qualify as an algorithm change.
+### Local checks & evaluation scope
 
-For changes that leave engine algorithms unchanged, do not run `decoder-1000`. This includes behavior-preserving refactors, commit lifecycle cleanup, candidate metadata representation, display, UI, TSF, IPC, packaging, documentation, and tests. Validate the affected behavior with focused unit tests, integration tests, or golden snapshots instead.
+- `cargo xtask check`: Runs formatting, clippy, dependency boundary checks, and `version check` across all three workspaces.
+- `cargo xtask verify`: Runs `check` plus tests (including UI tests), packaged UI build, and harness fixtures.
+- `decoder-1000`: Run **only** when changing engine algorithms (candidate recall, segmentation, decoding, scoring, ranking, correction, abbreviation); ENGINE workspace edits alone do not qualify. For behavior-preserving refactors, display/UI/TSF/IPC/packaging/doc/test changes, validate with focused unit tests, integration tests, or golden snapshots instead.
 
-## Software versions
+### Packaging & runtime resources
 
-### Version increments
+Run `cargo xtask package` once right before committing whenever pending changes touch shipped code or packaged runtime inputs (Rust/frontend source, shipped config, packaging scripts, icons, or packaged assets/manifests)—even if the user only asks to commit. Skip it for read-only, doc-only, or test-only tasks, and during intermediate edits, unless explicitly requested.
 
-For implementation tasks, autonomously assess the completed changes and update the affected ENGINE and/or APP version before committing or handing off the result. Do not wait for a separate version-bump request. Use a patch increment for fixes and internal refactors, and a minor increment for backward-compatible features. Never increase the Major version of ENGINE or APP without the user's explicit confirmation; a breaking change alone does not authorize a Major increase. Honor any version or increment explicitly specified by the user.
+The staged runtime lives in `artifacts/` (never claim a build is complete from `target/` alone). Keep packaged UI and canonical `assets/` icons inside `artifacts/` (`assets/` is where TSF looks them up). Package `assets/dictionary/yivacyime.dict.yaml` and `LICENSES` only; installation and recovery compile them into `dictionary/build/`.
 
-Bump each affected group once per coherent task, after the implementation is settled; do not bump again for intermediate edits, tests, builds, or packaging. Documentation-only, test-only, and commit-only tasks keep current versions unless the user requests a bump.
+## Commit messages
 
-### Version updates
+Follow the repository format `<type>(<scope>): <subject>` (omit `(<scope>)` for repo-wide changes; join multiple scopes with commas, e.g., `fix(tsf,winpipe,installer): ...`):
 
-Use `cargo xtask version <engine|app|both> <patch|minor|major>` to synchronize workspace versions, explicit internal dependency constraints, and all three Cargo lockfiles (APP, ENGINE, and UI). Use `cargo xtask version set <engine|app> <x.x.x>` for an explicitly requested exact version correction. Updating one group keeps the other group's version unchanged. Do not update version fields independently by hand.
-
-### Build provenance
-
-`EngineStatus.engine_version` comes from `yivacy-engine`'s package version; `engine_commit` is build provenance. Keep Git hashes separate from semantic versions. The packaged `artifacts/manifest.json` records `app_version`, `engine_version`, and Git build metadata.
-
-## Packaging and runtime resources
-
-### Required artifact refresh
-
-Before committing changes, run `cargo xtask package` once if the pending commit includes effective changes to shipped code or packaged runtime inputs (Rust or frontend source code, shipped configuration, packaging scripts, icons, or packaged assets and manifests)—even if the user only asks to commit code without separately mentioning packaging.
-
-Do not run `cargo xtask package` when the pending commit includes no effective shipped-code or packaged runtime input changes (such as documentation-only or test-only changes), for read-only tasks, during intermediate edits before committing, or after every individual file edit—unless the user explicitly requests packaging. Finish the related edits and validation first, then refresh the packaged output once right before committing.
-
-```powershell
-cargo xtask package
-```
-
-This rebuilds the engine server (`yivacy-server` plus the engine library `yivacy-engine` it links), TSF bridge, `yivacy-ui`, CLI, installer, and packaged icons, then stages the complete runtime in `artifacts/`.
-
-Do not claim that a build is complete when only a file under `target/` was rebuilt. The runtime is loaded from `artifacts/`.
-
-### Runtime resources
-
-Keep the packaged UI and icon resources inside the staged runtime folder, with the icons in its `assets/` subdirectory, which is where the TSF bridge looks them up. The TSF registration icon and the Tauri application icon must come from the canonical assets under `assets/`. The packaged dictionary is `assets/dictionary/yivacyime.dict.yaml` plus that directory's `LICENSES`; installation and recovery compile the YAML into the data root's `dictionary/build/` rather than shipping a compiled image.
-
-## Releases
-
-When the user requests a release, commit the release changes first, then run `cargo xtask release <engine|app|both>`. This command requires a clean working tree and unused target tags, runs validation and one complete package build, and creates local annotated tags after success. Verification and releases run through local xtask commands.
+- **Types**: `feat`, `fix`, `refactor`, `perf`, `docs`, `test`, `chore`.
+- **Subject**: Concise English imperative mood, lowercase, no trailing period.
+- **Version suffix**: Append `(app X.Y.Z)` and/or `(engine X.Y.Z)` at the end of the subject when that commit updates APP or ENGINE semantic versions.

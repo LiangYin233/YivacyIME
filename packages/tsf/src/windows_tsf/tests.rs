@@ -837,7 +837,8 @@ macro_rules! yivacy_tests {
             assert_eq!(navigation.selection(), None);
         }
     };
-    (input_context) => {
+    (context) => {
+        use super::super::*;
         use super::*;
         use windows::Win32::System::Com::IEnumGUID;
         use windows::Win32::System::Variant::VARIANT;
@@ -1082,7 +1083,6 @@ macro_rules! yivacy_tests {
         use super::edit_session::should_skip_edit_without_composition;
         use super::registration::guid_registry_text;
         use super::*;
-        use crate::TsfKeyEvent;
         use std::sync::atomic::AtomicBool;
         use std::sync::Arc;
         use std::time::{Duration, Instant};
@@ -1248,7 +1248,7 @@ macro_rules! yivacy_tests {
                 assert!(!sink.OnTestKeyUp(&context, backspace, LPARAM(0xc00e0001)).unwrap().as_bool());
                 assert!(!sink.OnKeyUp(&context, backspace, LPARAM(0xc00e0001)).unwrap().as_bool());
             }
-            assert_eq!(state.mode.mode(), crate::InputMode::English);
+            assert_eq!(state.mode.mode(), crate::bridge::InputMode::English);
             assert!(!state.mode.input_open());
             assert!(state.active_context.borrow().is_none());
         }
@@ -1759,12 +1759,6 @@ macro_rules! yivacy_tests {
             });
             state.presenter.set_visible_for_test(true);
 
-            let make_event = |phase| TsfKeyEvent {
-                phase,
-                virtual_key: VK_OEM_COMMA,
-                unicode: Some(','),
-                ..TsfKeyEvent::default()
-            };
             let make_request = |phase| {
                 EngineRequest::RouteKeyEvent(yivacy_ipc::engine::KeyRouteRequest {
                     stroke: yivacy_ipc::engine::KeyStrokeView {
@@ -1785,16 +1779,8 @@ macro_rules! yivacy_tests {
                 })
             };
 
-            assert!(state.route_key_event(
-                key,
-                make_event(KeyEventPhase::Down),
-                make_request(KeyEventPhase::Down),
-            ));
-            assert!(state.route_key_event(
-                key,
-                make_event(KeyEventPhase::Up),
-                make_request(KeyEventPhase::Up),
-            ));
+            assert!(state.route_key_event(key, make_request(KeyEventPhase::Down)));
+            assert!(state.route_key_event(key, make_request(KeyEventPhase::Up)));
 
             {
                 let active = state.active_context.borrow();
@@ -1876,6 +1862,50 @@ macro_rules! yivacy_tests {
                 std::thread::yield_now();
             }
             assert_eq!(DllCanUnloadNow(), S_OK);
+        }
+    };
+    (language_bar) => {
+        use super::{InputMode, LanguageBarState};
+        use windows::Win32::UI::TextServices::{
+            TF_CONVERSIONMODE_ALPHANUMERIC, TF_CONVERSIONMODE_NATIVE,
+        };
+
+        #[test]
+        fn missing_compartment_values_keep_the_chinese_open_defaults() {
+            let state = LanguageBarState::default();
+
+            assert!(!state.update_from_values(None, None));
+            assert_eq!(state.mode(), InputMode::Chinese);
+            assert!(state.input_open());
+            assert_eq!(state.generation(), 0);
+        }
+
+        #[test]
+        fn conversion_and_open_values_refresh_independently() {
+            let state = LanguageBarState::default();
+
+            assert!(state.update_from_values(Some(TF_CONVERSIONMODE_NATIVE as i32), Some(0)));
+            assert_eq!(state.mode(), InputMode::Chinese);
+            assert!(!state.input_open());
+            assert_eq!(state.generation(), 1);
+
+            assert!(state.update_from_values(
+                Some(TF_CONVERSIONMODE_ALPHANUMERIC as i32),
+                Some(1)
+            ));
+            assert_eq!(state.mode(), InputMode::English);
+            assert!(state.input_open());
+            assert_eq!(state.generation(), 2);
+        }
+
+        #[test]
+        fn an_unavailable_compartment_value_preserves_the_last_observed_state() {
+            let state = LanguageBarState::default();
+            state.update_from_values(None, Some(0));
+
+            assert!(!state.update_from_values(None, None));
+            assert_eq!(state.mode(), InputMode::Chinese);
+            assert!(!state.input_open());
         }
     };
 }

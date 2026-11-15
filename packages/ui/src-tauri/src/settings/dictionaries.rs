@@ -13,7 +13,7 @@ use std::path::Path;
 #[cfg(not(test))]
 use std::sync::atomic::{AtomicU64, Ordering};
 use yivacy_host::DataRoot;
-use yivacy_ipc::ui::MAX_DICTIONARY_SOURCE_BYTES;
+use yivacy_ipc::candidate::MAX_DICTIONARY_SOURCE_BYTES;
 
 /// Compiled bytes ready to publish under the data-root transaction.
 pub(crate) struct BuiltDictionary {
@@ -83,23 +83,17 @@ pub(crate) fn build_from_directory(source: &Path) -> Result<BuiltDictionary, UiE
         std::process::id(),
         NEXT_BUILD.fetch_add(1, Ordering::Relaxed)
     ));
-    let mut command = std::process::Command::new(cli);
-    command
-        .arg("dict")
-        .arg("build")
+    let status = yivacy_host::process::hidden_command(&cli)
+        .args(["dict", "build"])
         .arg("--source")
         .arg(source)
         .arg("--out")
-        .arg(&directory);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    let status = command.status().map_err(|_| {
-        let _ = std::fs::remove_dir_all(&directory);
-        UiError::new("dictionary_builder_unavailable")
-    })?;
+        .arg(&directory)
+        .status()
+        .map_err(|_| {
+            let _ = std::fs::remove_dir_all(&directory);
+            UiError::new("dictionary_builder_unavailable")
+        })?;
     if !status.success() {
         let _ = std::fs::remove_dir_all(&directory);
         return Err(if status.code() == Some(3) {

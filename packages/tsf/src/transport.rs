@@ -13,10 +13,10 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use yivacy_ipc::UI_PIPE_NAME;
 use yivacy_ipc::{
-    decode_ui_message, encode_ui_message, CandidateAction, CandidateIntent, CandidateMessage,
-    CandidateSnapshot, CandidateStateUpdate, CandidateViewport, ScreenRect, UiMessage,
+    decode_ui_message, CandidateAction, CandidateIntent, CandidateMessage, CandidateSnapshot,
+    CandidateStateUpdate, CandidateViewport, ScreenRect, UiMessage,
 };
-use yivacy_winpipe::{read_frame, write_frame_timeout, PipeStream};
+use yivacy_winpipe::{read_frame, ui as ui_transport, PipeStream};
 
 const ACTION_QUEUE_CAPACITY: usize = 32;
 const OUTBOUND_QUEUE_CAPACITY: usize = 32;
@@ -392,15 +392,7 @@ fn serve_connection(mut reader: PipeStream, client_id: &str, shared: Arc<Shared>
     *current = Some(reader.clone());
     drop(current);
 
-    let hello = UiMessage::Hello {
-        client_id: client_id.to_owned(),
-    };
-    let Ok(hello) = encode_ui_message(&hello) else {
-        reader.shutdown();
-        clear_active(&shared);
-        return;
-    };
-    if write_frame_timeout(&mut reader, &hello, WRITE_TIMEOUT).is_err()
+    if ui_transport::handshake(&mut reader, client_id, WRITE_TIMEOUT).is_err()
         || shared.stop.load(Ordering::Acquire)
     {
         reader.shutdown();
@@ -511,13 +503,13 @@ fn run_writer(mut stream: PipeStream, shared: Arc<Shared>) {
             OutboundMessage::Anchor(anchor) => vec![CandidateMessage::Anchor { anchor }],
         };
         for message in messages {
-            let encoded = encode_ui_message(&UiMessage::Candidate(message));
-            let Ok(encoded) = encoded else {
-                shared.outbound.disconnect_current();
-                stream.shutdown();
-                return;
-            };
-            if write_frame_timeout(&mut stream, &encoded, WRITE_TIMEOUT).is_err() {
+            if ui_transport::write_message(
+                &mut stream,
+                &UiMessage::Candidate(message),
+                WRITE_TIMEOUT,
+            )
+            .is_err()
+            {
                 shared.outbound.disconnect_current();
                 stream.shutdown();
                 return;

@@ -9,8 +9,6 @@ mod windows_platform {
     use std::ffi::{OsStr, OsString};
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
     use windows::core::{Interface, BSTR, PCWSTR, PWSTR};
@@ -25,9 +23,8 @@ mod windows_platform {
     use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     use windows::Win32::System::Threading::{
         CreateProcessW, GetCurrentProcess, GetCurrentProcessId, GetProcessId, OpenProcess,
-        TerminateProcess, WaitForSingleObject, CREATE_NEW_CONSOLE, CREATE_NO_WINDOW,
-        PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-        PROCESS_TERMINATE, STARTUPINFOW,
+        TerminateProcess, WaitForSingleObject, CREATE_NEW_CONSOLE, PROCESS_INFORMATION,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, STARTUPINFOW,
     };
     use windows::Win32::System::Variant::{
         VariantClear, VARIANT, VARIANT_0, VARIANT_0_0_0, VT_BSTR, VT_I4,
@@ -39,7 +36,7 @@ mod windows_platform {
     };
     use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
     use yivacy_ipc::engine::{EngineRequest, EngineResponse, ENGINE_PIPE_NAME};
-    use yivacy_ipc::{encode_ui_message, UiMessage, UI_PIPE_NAME};
+    use yivacy_ipc::UI_PIPE_NAME;
     use yivacy_winpipe::{
         engine as engine_transport, read_frame_after_idle, read_frame_timeout, write_frame_timeout,
         PipeStream,
@@ -816,24 +813,15 @@ mod windows_platform {
                 continue;
             }
             let executable = directory.join(name);
-            let mut command = Command::new(&executable);
-            command
-                .current_dir(directory)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW.0);
-            if name == SERVER_EXE {
+            let mut command = if name == SERVER_EXE {
                 let data = yivacy_host::DataRoot::from_path(yivacy_host::default_data_dir())
                     .map_err(|error| {
                         io::Error::other(format!("invalid runtime data directory: {error:?}"))
                     })?;
-                command
-                    .arg("--data-dir")
-                    .arg(data.path())
-                    .arg("--log")
-                    .arg(data.logs_dir().join("server.log"));
-            }
+                yivacy_host::process::hidden_engine_server_command(&executable, directory, &data)
+            } else {
+                yivacy_host::process::hidden_null_command(&executable, directory)
+            };
             command.spawn().map_err(|error| {
                 io::Error::new(
                     error.kind(),
@@ -909,17 +897,8 @@ mod windows_platform {
     fn ui_handshake(directory: &Path) -> io::Result<()> {
         let mut pipe = PipeStream::connect(UI_PIPE_NAME, IPC_TIMEOUT).map_err(pipe_error)?;
         verify_pipe_image(&pipe, &directory.join(UI_EXE))?;
-        let hello = UiMessage::Hello {
-            client_id: "installer-verify".to_owned(),
-        };
-        let payload = encode_ui_message(&hello).map_err(|error| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("invalid UI hello: {error:?}"),
-            )
-        })?;
-        write_frame_timeout(&mut pipe, &payload, IPC_TIMEOUT).map_err(pipe_error)?;
-        Ok(())
+        yivacy_winpipe::ui::handshake(&mut pipe, "installer-verify", IPC_TIMEOUT)
+            .map_err(io::Error::from)
     }
 
     fn verify_pipe_image(pipe: &PipeStream, expected: &Path) -> io::Result<()> {
@@ -1225,6 +1204,9 @@ mod windows_platform {
 
     #[cfg(test)]
     mod tests {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+        use windows::Win32::System::Threading::CREATE_NO_WINDOW;
         include!("tests.rs");
         tests!(platform);
     }

@@ -199,38 +199,32 @@ fn accept_connections(
     tx: Sender<HostMessage>,
     logger: Logger,
 ) {
-    let mut first_instance = true;
-    let mut next_connection: ConnectionId = 1;
-    loop {
-        let stream = match PipeStream::server(ENGINE_PIPE_NAME, first_instance) {
-            Ok(stream) => stream,
-            Err(error) => {
-                logger.log(
-                    LogSeverity::Error,
-                    &format!("engine pipe accept failed ({error})"),
-                );
-                thread::sleep(Duration::from_millis(parameters.accept_retry_ms));
-                continue;
-            }
-        };
-        first_instance = false;
-        let connection = next_connection;
-        next_connection = next_connection.wrapping_add(1).max(1);
-        let connection_tx = tx.clone();
-        let connection_logger = logger.clone();
-        let connection_parameters = parameters;
-        let _ = thread::Builder::new()
-            .name("yivacy-server-pipe-client".to_owned())
-            .spawn(move || {
-                serve_connection(
-                    connection_parameters,
-                    stream,
-                    connection,
-                    connection_tx,
-                    connection_logger,
-                )
-            });
-    }
+    yivacy_winpipe::serve_pipe_connections(
+        ENGINE_PIPE_NAME,
+        Duration::from_millis(parameters.accept_retry_ms),
+        |error| {
+            logger.log(
+                LogSeverity::Error,
+                &format!("engine pipe accept failed ({error})"),
+            );
+        },
+        |connection, stream| {
+            let connection_tx = tx.clone();
+            let connection_logger = logger.clone();
+            let connection_parameters = parameters;
+            let _ = thread::Builder::new()
+                .name("yivacy-server-pipe-client".to_owned())
+                .spawn(move || {
+                    serve_connection(
+                        connection_parameters,
+                        stream,
+                        connection,
+                        connection_tx,
+                        connection_logger,
+                    )
+                });
+        },
+    );
 }
 
 fn serve_connection(

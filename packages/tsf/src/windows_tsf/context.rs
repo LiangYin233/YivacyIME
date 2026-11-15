@@ -2,14 +2,42 @@
 
 use super::super::bridge::{connection_changed, InputMode};
 use super::edit_session;
-use super::input_context;
 use super::{tsf_debug, tsf_error, CompositionSlot, ContextState, SharedState};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows::core::Interface;
 use windows::Win32::Foundation::RECT;
-use windows::Win32::UI::TextServices::{ITfContext, ITfDocumentMgr};
+use windows::Win32::System::Variant::VT_I4;
+use windows::Win32::UI::TextServices::{
+    ITfCompartmentMgr, ITfContext, ITfDocumentMgr, GUID_COMPARTMENT_EMPTYCONTEXT,
+    GUID_COMPARTMENT_KEYBOARD_DISABLED,
+};
 use yivacy_ipc::engine::{AttachRequest, EngineRequest, EngineResponse};
+
+pub(super) fn is_disabled(context: &ITfContext) -> bool {
+    context
+        .cast::<ITfCompartmentMgr>()
+        .is_ok_and(|manager| compartments_disable_input(&manager))
+}
+
+fn compartments_disable_input(manager: &ITfCompartmentMgr) -> bool {
+    [
+        GUID_COMPARTMENT_KEYBOARD_DISABLED,
+        GUID_COMPARTMENT_EMPTYCONTEXT,
+    ]
+    .iter()
+    .any(|guid| {
+        let value = unsafe {
+            manager
+                .GetCompartment(guid)
+                .and_then(|item| item.GetValue())
+        };
+        // Missing/unset compartments are normal in desktop editors.
+        value.is_ok_and(|value| {
+            value.vt() == VT_I4 && i32::try_from(&value).is_ok_and(|value| value != 0)
+        })
+    })
+}
 
 impl SharedState {
     pub(super) fn allow_input_context(&self, context: Option<&ITfContext>) -> bool {
@@ -20,7 +48,7 @@ impl SharedState {
             self.cancel_disabled_input();
             return false;
         }
-        if !input_context::is_disabled(context) {
+        if !is_disabled(context) {
             return true;
         }
         self.cancel_disabled_input();
@@ -76,7 +104,7 @@ impl SharedState {
             .borrow()
             .as_ref()
             .map(|state| state._context.clone())
-            .is_some_and(|context| input_context::is_disabled(&context));
+            .is_some_and(|context| is_disabled(&context));
         if self.mode.input_open() && !context_disabled {
             self.degrade_all("input_mode_changed", false);
         } else {
@@ -290,4 +318,10 @@ impl SharedState {
     pub(super) fn detach_all(&self) {
         self.degrade_all("text_service_detached", true);
     }
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(context);
 }

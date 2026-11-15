@@ -23,14 +23,13 @@ use serde::{Deserialize, Serialize};
 
 pub mod candidate;
 pub mod engine;
-pub mod ui;
 
 pub use candidate::{
-    CandidateAction, CandidateIntent, CandidateItem, CandidateMessage, CandidateNav,
-    CandidateSnapshot, CandidateStateUpdate, CandidateViewport, ScreenRect,
-    CANDIDATES_PER_TRANSFER_PAGE, CANDIDATE_SURFACE_MAX_WIDTH_PX, MAX_CANDIDATES, UI_PIPE_NAME,
+    decode_ui_message, encode_ui_message, CandidateAction, CandidateIntent, CandidateItem,
+    CandidateMessage, CandidateNav, CandidateSnapshot, CandidateStateUpdate, CandidateViewport,
+    ScreenRect, UiMessage, CANDIDATES_PER_TRANSFER_PAGE, CANDIDATE_SURFACE_MAX_WIDTH_PX,
+    MAX_CANDIDATES, UI_PIPE_NAME,
 };
-pub use ui::{decode_ui_message, encode_ui_message, UiMessage};
 
 /// Largest accepted single frame on any Yivacy local channel.
 ///

@@ -131,23 +131,8 @@ pub(crate) fn restore(
 pub(crate) fn bundled_resources(
     program_dir: &std::path::Path,
 ) -> Result<yivacy_host::InstalledResources, UiError> {
-    let source_path = program_dir.join(yivacy_host::package::DEFAULT_DICTIONARY_SOURCE_PATH);
-    let source =
-        std::fs::read(&source_path).map_err(|_| UiError::new("config_restore_resources_failed"))?;
-    let source_name = source_path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| UiError::new("config_restore_resources_failed"))?
-        .to_owned();
-    let emoji = std::fs::read(program_dir.join(yivacy_host::package::DEFAULT_EMOJI_PATH))
-        .map_err(|_| UiError::new("config_restore_resources_failed"))?;
-    Ok(yivacy_host::InstalledResources::new(
-        yivacy_host::DictionaryBundle {
-            source_name,
-            source,
-        },
-        emoji,
-    ))
+    yivacy_host::InstalledResources::load_from_package(program_dir)
+        .map_err(|_| UiError::new("config_restore_resources_failed"))
 }
 
 /// Replaces the bundled resources and resets the runtime configuration.

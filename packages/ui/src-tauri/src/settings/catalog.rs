@@ -4,25 +4,9 @@ use crate::error::UiError;
 #[cfg(not(test))]
 use crate::settings::lifecycle::engine_server_path;
 use crate::settings::{DictionaryItem, OctagramMetadata, OctagramModelItem};
-use serde::Deserialize;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
-use yivacy_host::DataRoot;
-
-/// The subset of `build/manifest.json` the settings page needs.
-#[derive(Deserialize)]
-struct BuildManifest {
-    files: Vec<SourceFile>,
-}
-
-#[derive(Deserialize)]
-struct SourceFile {
-    file: String,
-    name: String,
-    rows: usize,
-    bytes: u64,
-    modified_unix_nanos: u64,
-}
+use yivacy_host::{BuildManifest, DataRoot};
 
 pub(crate) fn import_file_name<'a>(
     path: &'a Path,
@@ -179,14 +163,9 @@ pub(crate) fn discover_octagram_models(
 #[cfg(not(test))]
 pub(crate) fn validate_octagram_file(path: &Path) -> Result<(), UiError> {
     let server_path = engine_server_path()?;
-    let mut command = std::process::Command::new(server_path);
-    command.arg("--validate-octagram").arg(path);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    let output = command
+    let output = yivacy_host::process::hidden_command(&server_path)
+        .arg("--validate-octagram")
+        .arg(path)
         .output()
         .map_err(|_| UiError::new("octagram_validator_unavailable"))?;
     if output.status.success() {

@@ -276,12 +276,14 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                 }
             }
             CandidateMessage::State { state } => {
-                let revision = current
-                    .routing
-                    .lock()
-                    .ok()
-                    .and_then(|mut routing| routing.apply_state(&peer, state));
-                if let Some(native_revision) = revision {
+                let state_update = current.routing.lock().ok().and_then(|mut routing| {
+                    let native_revision = routing.apply_state(&peer, state)?;
+                    let empty_selectable = routing.snapshot().is_some_and(|snapshot| {
+                        snapshot.selectable && snapshot.candidates.is_empty()
+                    });
+                    Some((native_revision, !state.visible || empty_selectable))
+                });
+                if let Some((native_revision, should_hide)) = state_update {
                     if state.visible {
                         current.visibility_generation.fetch_add(1, Ordering::SeqCst);
                     }
@@ -292,16 +294,12 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                             native_revision,
                         },
                     );
-                    let empty_selectable = current
-                        .routing
-                        .lock()
-                        .ok()
-                        .and_then(|routing| routing.snapshot().map(|snapshot| {
-                            snapshot.selectable && snapshot.candidates.is_empty()
-                        }))
-                        .unwrap_or(false);
-                    if !state.visible || empty_selectable {
-                        schedule_candidate_window_hide(&target, &current);
+                    if should_hide {
+                        schedule_candidate_window_hide_at_revision(
+                            &target,
+                            &current,
+                            native_revision,
+                        );
                     }
                 }
             }
@@ -394,6 +392,14 @@ pub(crate) fn schedule_candidate_window_hide(app: &AppHandle, state: &CandidateS
         .lock()
         .map(|routing| routing.revision())
         .expect("candidate routing lock");
+    schedule_candidate_window_hide_at_revision(app, state, native_revision);
+}
+
+fn schedule_candidate_window_hide_at_revision(
+    app: &AppHandle,
+    state: &CandidateState,
+    native_revision: u64,
+) {
     let generation = state.visibility_generation.fetch_add(1, Ordering::SeqCst) + 1;
     if let Some(window) = app.get_webview_window("candidate") {
         if let Err(error) = window.emit(

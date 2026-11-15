@@ -2,7 +2,6 @@
 
 use super::super::bridge::ascii_from_virtual_key;
 use super::super::bridge::letter_from_virtual_key;
-use super::super::bridge::TsfKeyEvent;
 use super::{tsf_debug, tsf_error, SharedState, ViewApplyResult};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
@@ -41,7 +40,7 @@ fn key_down(virtual_key: u16) -> bool {
 pub(super) fn normalize_key(
     wparam: windows::Win32::Foundation::WPARAM,
     lparam: windows::Win32::Foundation::LPARAM,
-) -> TsfKeyEvent {
+) -> (KeyStrokeView, KeyEventPhase) {
     let message_bits = lparam.0 as u32;
     let virtual_key = u16::try_from(wparam.0).unwrap_or_default();
     let scan_code = ((message_bits >> 16) & 0xff) as u16;
@@ -73,16 +72,18 @@ pub(super) fn normalize_key(
     if key_down(VK_LWIN.0) || key_down(VK_RWIN.0) {
         modifiers |= KeyModifiers::SUPER;
     }
-    TsfKeyEvent {
+    (
+        KeyStrokeView {
+            virtual_key,
+            scan_code,
+            extended,
+            repeat: phase == KeyEventPhase::Down && message_bits & (1 << 30) != 0,
+            caps_lock: capital,
+            unicode,
+            modifiers: KeyModifiers(modifiers),
+        },
         phase,
-        virtual_key,
-        scan_code,
-        extended,
-        repeat: phase == KeyEventPhase::Down && message_bits & (1 << 30) != 0,
-        unicode,
-        modifiers: KeyModifiers(modifiers),
-        caps_lock: capital,
-    }
+    )
 }
 
 pub(super) fn layout_character(virtual_key: u16, scan_code: u16, extended: bool) -> Option<char> {
@@ -113,10 +114,11 @@ impl SharedState {
         &self,
         context: &ITfContext,
         key: usize,
-        event: TsfKeyEvent,
+        stroke: KeyStrokeView,
+        phase: KeyEventPhase,
     ) -> bool {
         if !self.attach_context_for_key(context, key) {
-            self.fail_key_event_to_host(key, event.phase, "attach_failed");
+            self.fail_key_event_to_host(key, phase, "attach_failed");
             return false;
         }
         let viewport = self
@@ -126,33 +128,23 @@ impl SharedState {
             .filter(|state| state.key == key)
             .and_then(|state| self.presenter.key_context(state.view.as_ref()));
         let input_mode = self.mode.mode();
-        let stroke = KeyStrokeView {
-            virtual_key: event.virtual_key,
-            scan_code: event.scan_code,
-            extended: event.extended,
-            repeat: event.repeat,
-            caps_lock: event.caps_lock,
-            unicode: event.unicode,
-            modifiers: event.modifiers,
-        };
         let request = EngineRequest::RouteKeyEvent(KeyRouteRequest {
             stroke,
-            phase: event.phase,
+            phase,
             context: KeyContext {
                 input_mode,
                 viewport,
                 navigation_pending: false,
             },
         });
-        self.route_key_event(key, event, request)
+        self.route_key_event(key, request)
     }
 
-    pub(super) fn route_key_event(
-        &self,
-        key: usize,
-        event: TsfKeyEvent,
-        request: EngineRequest,
-    ) -> bool {
+    pub(super) fn route_key_event(&self, key: usize, request: EngineRequest) -> bool {
+        let (phase, virtual_key) = match &request {
+            EngineRequest::RouteKeyEvent(route) => (route.phase, route.stroke.virtual_key),
+            _ => (KeyEventPhase::Down, 0),
+        };
         let response = self
             .engine
             .borrow()
@@ -165,38 +157,35 @@ impl SharedState {
             Some(Ok(EngineResponse::Error(error)))
                 if error.code == yivacy_ipc::engine::error_code::RESOURCE_LIMIT =>
             {
-                event.phase == KeyEventPhase::Down
+                phase == KeyEventPhase::Down
             }
             Some(Ok(EngineResponse::Error(error))) => {
                 tsf_debug(&format!(
-                    "key routing rejected context={key:#x} phase={:?} virtual_key={} code={}",
-                    event.phase, event.virtual_key, error.code
+                    "key routing rejected context={key:#x} phase={phase:?} virtual_key={virtual_key} code={}",
+                    error.code
                 ));
-                self.fail_key_event_to_host(key, event.phase, "key_routing_rejected");
+                self.fail_key_event_to_host(key, phase, "key_routing_rejected");
                 false
             }
             Some(Ok(_)) => {
                 tsf_debug(&format!(
-                    "key routing returned unexpected response context={key:#x} phase={:?} virtual_key={}",
-                    event.phase, event.virtual_key
+                    "key routing returned unexpected response context={key:#x} phase={phase:?} virtual_key={virtual_key}"
                 ));
-                self.fail_key_event_to_host(key, event.phase, "key_routing_unexpected_response");
+                self.fail_key_event_to_host(key, phase, "key_routing_unexpected_response");
                 false
             }
             Some(Err(error)) => {
                 tsf_debug(&format!(
-                    "key routing failed context={key:#x} phase={:?} virtual_key={}: {error}",
-                    event.phase, event.virtual_key
+                    "key routing failed context={key:#x} phase={phase:?} virtual_key={virtual_key}: {error}"
                 ));
-                self.fail_key_event_to_host(key, event.phase, "key_routing_transport_failed");
+                self.fail_key_event_to_host(key, phase, "key_routing_transport_failed");
                 false
             }
             None => {
                 tsf_debug(&format!(
-                    "key routing skipped without engine client context={key:#x} phase={:?} virtual_key={}",
-                    event.phase, event.virtual_key
+                    "key routing skipped without engine client context={key:#x} phase={phase:?} virtual_key={virtual_key}"
                 ));
-                self.fail_key_event_to_host(key, event.phase, "engine_client_unavailable");
+                self.fail_key_event_to_host(key, phase, "engine_client_unavailable");
                 false
             }
         }

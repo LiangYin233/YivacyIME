@@ -12,7 +12,7 @@ pub(crate) fn ui_debug(message: &str) {
     if !ui_debug_enabled() {
         return;
     }
-    let path = std::env::var_os("YIVACY_TSF_DEBUG_FILE")
+    let path = std::env::var_os("YIVACY_UI_DEBUG_FILE")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| default_data_root().logs_dir().join("ui.log"));
     if let Some(parent) = path.parent() {

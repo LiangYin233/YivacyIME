@@ -1,51 +1,17 @@
 //! Platform-neutral TSF event and engine-view adaptation.
 //!
 //! The Windows COM adapter owns `ITfContext` and edit-session lifetimes. This
-//! module owns only normalized event values and the projection of one immutable
-//! backend view onto the candidate-window wire value, so the same
-//! `TsfKeyEvent` contract can be exercised without a host application.
+//! module owns virtual-key ASCII helpers and the projection of one immutable
+//! backend view onto the candidate-window wire value.
 //!
 //! This module compiles against `yivacy-ipc` only: the TSF bridge must not link
 //! algorithm crates, otherwise an algorithm change would force a bridge rebuild
 //! and a TSF host restart.
 
-use serde::{Deserialize, Serialize};
 use yivacy_ipc::engine::key_codes::{VK_0, VK_9, VK_A, VK_Z};
 pub use yivacy_ipc::engine::InputMode;
-use yivacy_ipc::engine::{CandidateUpdateKind, KeyEventPhase, KeyModifiers, SessionView};
+use yivacy_ipc::engine::{CandidateUpdateKind, SessionView};
 use yivacy_ipc::{CandidateSnapshot, ScreenRect};
-
-/// One key event normalized by the TSF adapter before engine evaluation.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-pub struct TsfKeyEvent {
-    #[serde(default)]
-    pub phase: KeyEventPhase,
-    pub virtual_key: u16,
-    pub scan_code: u16,
-    pub extended: bool,
-    pub repeat: bool,
-    pub unicode: Option<char>,
-    pub modifiers: KeyModifiers,
-    /// CapsLock toggle state: while it is on, a letter key types English text
-    /// instead of starting a code composition.
-    #[serde(default)]
-    pub caps_lock: bool,
-}
-
-impl TsfKeyEvent {
-    pub const fn text(unicode: char) -> Self {
-        Self {
-            phase: KeyEventPhase::Down,
-            virtual_key: 0,
-            scan_code: 0,
-            extended: false,
-            repeat: false,
-            unicode: Some(unicode),
-            modifiers: KeyModifiers(0),
-            caps_lock: false,
-        }
-    }
-}
 
 /// Returns the ASCII character a virtual key types when the mapping is
 /// one-to-one. Letters are reported lowercased for full-Pinyin input.

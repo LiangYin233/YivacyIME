@@ -1,5 +1,5 @@
+use super::super::bridge::InputMode;
 use super::{request_settings_window, tsf_debug, variant_i4, ObjectLifetime, CLSID_YIVACY_IME};
-use crate::bridge::InputMode;
 use crate::wide;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

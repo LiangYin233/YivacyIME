@@ -1,6 +1,7 @@
 use std::io::{self, Read, Write};
 use std::time::Duration;
 pub mod engine;
+pub mod ui;
 #[cfg(windows)]
 use windows_pipe::InstantDeadline;
 
@@ -10,11 +11,15 @@ pub const FRAME_HEADER_BYTES: usize = 4;
 pub use yivacy_ipc::MAX_REQUEST_BYTES as MAX_FRAME_BYTES;
 const PIPE_BUFFER_BYTES: usize = 64 * 1024;
 
+/// Session-scoped mutex that marks the running engine server.
+pub const ENGINE_SERVER_MUTEX_NAME: &str = "Local\\YivacyIME-EngineServer";
 /// Session-scoped mutex that marks the single settings window.
 ///
 /// The window holds it for its lifetime and the bridge probes it to tell
 /// whether that process is already running.
 pub const UI_MUTEX_NAME: &str = "Local\\YivacyIME-UI";
+/// Session-scoped mutex for the TSF runtime supervisor.
+pub const RUNTIME_SUPERVISOR_MUTEX_NAME: &str = "Local\\YivacyIME-Runtime";
 
 #[derive(Debug)]
 pub enum PipeError {
@@ -988,6 +993,31 @@ impl PipeStream {
     }
 
     pub fn shutdown(&self) {}
+}
+
+/// Accepts pipe clients in a loop with monotonic connection ids and retry backoff.
+pub fn serve_pipe_connections(
+    pipe_name: &str,
+    retry_delay: Duration,
+    mut on_error: impl FnMut(&PipeError),
+    mut on_connection: impl FnMut(u64, PipeStream),
+) {
+    let mut first_instance = true;
+    let mut next_connection = 1u64;
+    loop {
+        match PipeStream::server(pipe_name, first_instance) {
+            Ok(stream) => {
+                first_instance = false;
+                let connection = next_connection;
+                next_connection = next_connection.wrapping_add(1).max(1);
+                on_connection(connection, stream);
+            }
+            Err(error) => {
+                on_error(&error);
+                std::thread::sleep(retry_delay);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

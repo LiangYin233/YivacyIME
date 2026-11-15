@@ -7,8 +7,8 @@ mod composition;
 mod context;
 mod display_attributes;
 mod edit_session;
-mod input_context;
 mod key_routing;
+mod language_bar;
 mod registration;
 mod runtime;
 mod service_interfaces;
@@ -25,17 +25,13 @@ pub use registration::{
 };
 use runtime::{current_module_path, request_settings_window};
 
-#[path = "../language_bar.rs"]
-mod language_bar;
 use super::bridge::ended_view;
 use super::debug;
 use super::engine_client::EngineClient;
 use super::notify::{ThreadNotifier, ThreadWaker};
 use language_bar::{LanguageBarItem, LanguageBarRegistration, LanguageBarState};
 use std::cell::{Cell, RefCell};
-use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
@@ -70,12 +66,12 @@ use windows::Win32::UI::TextServices::{
 use yivacy_ipc::engine::SessionView;
 #[cfg(test)]
 use yivacy_ipc::engine::{EngineRequest, EngineResponse, KeyEventPhase, ENGINE_PIPE_NAME};
-use yivacy_ipc::{encode_ui_message, CandidateMessage, UiMessage};
+use yivacy_ipc::CandidateMessage;
 #[cfg(test)]
 use yivacy_ipc::{CandidateNav, ScreenRect};
+use yivacy_winpipe::PipeStream;
 #[cfg(test)]
-use yivacy_winpipe::read_frame_timeout;
-use yivacy_winpipe::{write_frame_timeout, PipeStream};
+use yivacy_winpipe::{read_frame_timeout, write_frame_timeout};
 
 /// Stable CLSID used by the installer, registry, and COM class factory.
 pub const CLSID_YIVACY_IME: GUID = GUID::from_u128(0x81071ad1_bcf4_4ee4_a598_93cc8954dc01);

@@ -284,7 +284,6 @@ pub fn start_listener(
     pipe_name: impl Into<String>,
     callback: impl Fn(CandidatePipeEvent) + Send + Sync + 'static,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
-    use std::sync::atomic::{AtomicU64, Ordering};
     use std::thread;
 
     let pipe_name = pipe_name.into();
@@ -293,27 +292,23 @@ pub fn start_listener(
     thread::Builder::new()
         .name("yivacy-ui-pipe-listener".to_owned())
         .spawn(move || {
-            let next_connection = AtomicU64::new(1);
-            let mut first_instance = true;
-            loop {
-                match PipeStream::server(&pipe_name, first_instance) {
-                    Ok(stream) => {
-                        first_instance = false;
-                        let connection = next_connection.fetch_add(1, Ordering::Relaxed);
-                        let handler = Arc::clone(&callback);
-                        let registry = Arc::clone(&peers);
-                        if let Err(error) = thread::Builder::new()
-                            .name(format!("yivacy-ui-peer-{connection}"))
-                            .spawn(move || serve_peer(connection, stream, registry, handler))
-                        {
-                            crate::diagnostics::ui_debug(&format!(
-                                "could not start candidate peer {connection}: {error}"
-                            ));
-                        }
+            yivacy_winpipe::serve_pipe_connections(
+                &pipe_name,
+                LISTENER_RETRY,
+                |_| {},
+                |connection, stream| {
+                    let handler = Arc::clone(&callback);
+                    let registry = Arc::clone(&peers);
+                    if let Err(error) = thread::Builder::new()
+                        .name(format!("yivacy-ui-peer-{connection}"))
+                        .spawn(move || serve_peer(connection, stream, registry, handler))
+                    {
+                        crate::diagnostics::ui_debug(&format!(
+                            "could not start candidate peer {connection}: {error}"
+                        ));
                     }
-                    Err(_) => thread::sleep(LISTENER_RETRY),
-                }
-            }
+                },
+            );
         })
 }
 

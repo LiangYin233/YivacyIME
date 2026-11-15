@@ -4,7 +4,6 @@ use crate::engine_client::{is_engine_offline, query_engine_status, request_engin
 use crate::error::UiError;
 use crate::settings::catalog::validate_octagram_file;
 use crate::settings::{default_data_root, ensure_layout};
-use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Child;
 use std::time::{Duration, Instant};
@@ -41,17 +40,10 @@ pub(crate) fn cli_path() -> Result<std::path::PathBuf, UiError> {
 }
 
 fn spawn_engine_server(server_path: &Path, root: &DataRoot) -> Result<Child, UiError> {
-    let log_path = root.logs_dir().join("server.log");
-    yivacy_host::process::logged_command(
+    yivacy_host::process::logged_engine_server_command(
         server_path,
         server_path.parent().unwrap_or_else(|| Path::new(".")),
-        &log_path,
-        &[
-            OsStr::new("--log"),
-            log_path.as_os_str(),
-            OsStr::new("--data-dir"),
-            root.path().as_os_str(),
-        ],
+        root,
     )
     .map_err(|_| UiError::new("engine_log_unavailable"))?
     .spawn()

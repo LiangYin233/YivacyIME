@@ -17,10 +17,10 @@ impl SharedState {
             return Ok(false.into());
         }
         self.apply_pending_candidate_actions();
-        let event = normalize_key(wparam, lparam);
+        let (stroke, phase) = normalize_key(wparam, lparam);
         let context = context.ok()?.clone();
         let key = edit_session::context_key(&context);
-        Ok(self.apply_engine_key(&context, key, event).into())
+        Ok(self.apply_engine_key(&context, key, stroke, phase).into())
     }
 
     /// Re-reads the context stack after the host pushes or pops a context.

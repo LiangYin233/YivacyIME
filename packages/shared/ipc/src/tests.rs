@@ -135,15 +135,15 @@ macro_rules! yivacy_tests {
             let mut received = Vec::new();
             let mut transferred_bytes = 0;
             for message in state.into_messages() {
-                let message = crate::ui::UiMessage::Candidate(message);
-                let encoded = crate::ui::encode_ui_message(&message).unwrap();
+                let message = crate::UiMessage::Candidate(message);
+                let encoded = crate::encode_ui_message(&message).unwrap();
                 assert!(encoded.len() <= crate::MAX_REQUEST_BYTES);
                 transferred_bytes += encoded.len();
-                match crate::ui::decode_ui_message(&encoded).unwrap() {
-                    crate::ui::UiMessage::Candidate(CandidateMessage::CandidatePage {
+                match crate::decode_ui_message(&encoded).unwrap() {
+                    crate::UiMessage::Candidate(CandidateMessage::CandidatePage {
                         candidates,
                     }) => received.extend(candidates),
-                    crate::ui::UiMessage::Candidate(CandidateMessage::Snapshot {
+                    crate::UiMessage::Candidate(CandidateMessage::Snapshot {
                         mut snapshot,
                     }) => {
                         assert_eq!(snapshot.candidates.len(), crate::CANDIDATES_PER_TRANSFER_PAGE);
@@ -181,14 +181,14 @@ macro_rules! yivacy_tests {
             assert_eq!(messages.len(), 2);
             let mut received = Vec::new();
             for message in messages {
-                let bytes = crate::ui::encode_ui_message(&crate::ui::UiMessage::Candidate(message)).unwrap();
+                let bytes = crate::encode_ui_message(&crate::UiMessage::Candidate(message)).unwrap();
                 assert!(bytes.len() <= crate::MAX_REQUEST_BYTES);
-                match crate::ui::decode_ui_message(&bytes).unwrap() {
-                    crate::ui::UiMessage::Candidate(CandidateMessage::Snapshot { snapshot }) => {
+                match crate::decode_ui_message(&bytes).unwrap() {
+                    crate::UiMessage::Candidate(CandidateMessage::Snapshot { snapshot }) => {
                         assert!(snapshot.candidates.len() <= CANDIDATES_PER_TRANSFER_PAGE);
                         received.extend(snapshot.candidates);
                     }
-                    crate::ui::UiMessage::Candidate(CandidateMessage::CandidatePage {
+                    crate::UiMessage::Candidate(CandidateMessage::CandidatePage {
                         candidates,
                     }) => {
                         assert!(candidates.len() <= CANDIDATES_PER_TRANSFER_PAGE);
@@ -202,11 +202,11 @@ macro_rules! yivacy_tests {
             let pages = CandidateSnapshot::candidate_pages(expected.clone().into_iter());
             let mut appended = Vec::new();
             for message in pages {
-                let bytes = crate::ui::encode_ui_message(&crate::ui::UiMessage::Candidate(message)).unwrap();
+                let bytes = crate::encode_ui_message(&crate::UiMessage::Candidate(message)).unwrap();
                 assert!(bytes.len() <= crate::MAX_REQUEST_BYTES);
-                let crate::ui::UiMessage::Candidate(CandidateMessage::CandidatePage {
+                let crate::UiMessage::Candidate(CandidateMessage::CandidatePage {
                     candidates,
-                }) = crate::ui::decode_ui_message(&bytes).unwrap()
+                }) = crate::decode_ui_message(&bytes).unwrap()
                 else {
                     panic!("expected candidate page");
                 };
@@ -221,7 +221,7 @@ macro_rules! yivacy_tests {
             state.candidates[0].text = "x".repeat(crate::MAX_REQUEST_BYTES);
             let messages = state.into_messages();
             assert_eq!(messages.len(), 1);
-            assert_eq!(crate::ui::encode_ui_message(&crate::ui::UiMessage::Candidate(messages[0].clone())), Err(ProtocolErrorCode::RequestTooLarge));
+            assert_eq!(crate::encode_ui_message(&crate::UiMessage::Candidate(messages[0].clone())), Err(ProtocolErrorCode::RequestTooLarge));
         }
 
         #[test]
@@ -954,13 +954,10 @@ macro_rules! yivacy_tests {
                 Err(ProtocolErrorCode::InvalidEngineMessage)
             );
         }
-    };
-    (ui) => {
-        use super::*;
-
         #[test]
         fn protocol_reference_examples_match_the_current_encoders() {
             use crate::engine::{decode_engine_request, decode_engine_response, encode_engine_request, encode_engine_response};
+            use crate::{decode_ui_message, encode_ui_message};
             let references: serde_json::Value = serde_json::from_str(include_str!(
                 "../../../../tests/fixtures/protocol-examples.json"
             )).unwrap();

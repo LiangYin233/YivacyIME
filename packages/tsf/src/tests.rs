@@ -1841,48 +1841,4 @@ macro_rules! yivacy_tests {
         }
 
     };
-    (language_bar) => {
-        use super::{InputMode, LanguageBarState};
-        use windows::Win32::UI::TextServices::{
-            TF_CONVERSIONMODE_ALPHANUMERIC, TF_CONVERSIONMODE_NATIVE,
-        };
-
-        #[test]
-        fn missing_compartment_values_keep_the_chinese_open_defaults() {
-            let state = LanguageBarState::default();
-
-            assert!(!state.update_from_values(None, None));
-            assert_eq!(state.mode(), InputMode::Chinese);
-            assert!(state.input_open());
-            assert_eq!(state.generation(), 0);
-        }
-
-        #[test]
-        fn conversion_and_open_values_refresh_independently() {
-            let state = LanguageBarState::default();
-
-            assert!(state.update_from_values(Some(TF_CONVERSIONMODE_NATIVE as i32), Some(0)));
-            assert_eq!(state.mode(), InputMode::Chinese);
-            assert!(!state.input_open());
-            assert_eq!(state.generation(), 1);
-
-            assert!(state.update_from_values(
-                Some(TF_CONVERSIONMODE_ALPHANUMERIC as i32),
-                Some(1)
-            ));
-            assert_eq!(state.mode(), InputMode::English);
-            assert!(state.input_open());
-            assert_eq!(state.generation(), 2);
-        }
-
-        #[test]
-        fn an_unavailable_compartment_value_preserves_the_last_observed_state() {
-            let state = LanguageBarState::default();
-            state.update_from_values(None, Some(0));
-
-            assert!(!state.update_from_values(None, None));
-            assert_eq!(state.mode(), InputMode::Chinese);
-            assert!(!state.input_open());
-        }
-    };
 }

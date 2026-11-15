@@ -24,7 +24,7 @@ use std::sync::Arc;
 #[cfg(windows)]
 use yivacy_host::DataRoot;
 #[cfg(windows)]
-use yivacy_winpipe::ProcessMutex;
+use yivacy_winpipe::{ProcessMutex, ENGINE_SERVER_MUTEX_NAME};
 
 /// Usage or unsupported platform.
 const EXIT_USAGE: u8 = 2;
@@ -34,8 +34,6 @@ const EXIT_DICTIONARY: u8 = 4;
 const EXIT_SERVER: u8 = 5;
 /// An Octagram grammar could not be validated.
 const EXIT_OCTAGRAM: u8 = 6;
-/// Stable per-user process mutex: all launch paths share one engine server.
-const SERVER_MUTEX_NAME: &str = "Local\\YivacyIME-EngineServer";
 
 struct Options {
     dictionary: Option<PathBuf>,
@@ -57,20 +55,8 @@ fn runtime_settings_error(error: impl std::fmt::Debug) -> ExitCode {
 
 fn main() -> ExitCode {
     let arguments = std::env::args().skip(1).collect::<Vec<_>>();
-    match arguments.first().map(String::as_str) {
-        Some("--validate-engine-config") => {
-            return validate_engine_config_arguments(&arguments[1..]);
-        }
-        Some("--print-default-engine-config") => {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&yivacy_host::EngineConfig::default())
-                    .expect("default parameters serialize")
-            );
-            return ExitCode::SUCCESS;
-        }
-        Some("--validate-octagram") => return validate_octagram_arguments(&arguments[1..]),
-        _ => {}
+    if arguments.first().map(String::as_str) == Some("--validate-octagram") {
+        return validate_octagram_arguments(&arguments[1..]);
     }
     let options = match parse(arguments) {
         Ok(options) => options,
@@ -80,23 +66,6 @@ fn main() -> ExitCode {
         }
     };
     run(options)
-}
-
-fn validate_engine_config_arguments(paths: &[String]) -> ExitCode {
-    if paths.len() != 1 {
-        eprintln!("usage: yivacy-server --validate-engine-config <engine.json>");
-        return ExitCode::from(EXIT_USAGE);
-    }
-    let result = std::fs::read(&paths[0])
-        .map_err(|error| error.to_string())
-        .and_then(|bytes| yivacy_host::EngineConfig::from_json(&bytes));
-    match result {
-        Ok(_) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("{}: {error}", paths[0]);
-            ExitCode::from(EXIT_USAGE)
-        }
-    }
 }
 
 fn validate_octagram_arguments(paths: &[String]) -> ExitCode {
@@ -156,7 +125,7 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
 
 #[cfg(windows)]
 fn run(options: Options) -> ExitCode {
-    let _server_mutex = match ProcessMutex::acquire(SERVER_MUTEX_NAME) {
+    let _server_mutex = match ProcessMutex::acquire(ENGINE_SERVER_MUTEX_NAME) {
         Ok(Some(mutex)) => mutex,
         Ok(None) => {
             report("yivacy-server: another server instance is already running");

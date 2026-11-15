@@ -868,22 +868,6 @@ mod connection_read_tests {
         ));
     }
 }
-
-#[test]
-fn standalone_engine_configuration_validation_is_read_only() {
-    let path = std::env::temp_dir().join(format!(
-        "yivacy-invalid-engine-config-{}.json",
-        std::process::id()
-    ));
-    let bytes = br#"{"decoder":{"beam_width":"wide"}}"#;
-    std::fs::write(&path, bytes).unwrap();
-    assert_eq!(
-        crate::validate_engine_config_arguments(&[path.to_string_lossy().into_owned()]),
-        std::process::ExitCode::from(2)
-    );
-    assert_eq!(std::fs::read(&path).unwrap(), bytes);
-    let _ = std::fs::remove_file(path);
-}
     };
     (main) => {
         use super::{load_extension_resources, validate_octagram_arguments, EXIT_OCTAGRAM, EXIT_USAGE};

@@ -1,7 +1,47 @@
-//! Bundled defaults shared by installation and settings recovery.
+//! Bundled defaults and dictionary build manifests shared across host tools and UI.
 
-use crate::{files, DataTransaction};
+use crate::{files, package, DataTransaction};
+use serde::{Deserialize, Serialize};
 use std::io;
+use std::path::Path;
+
+/// Severity of one build-time import diagnostic.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagnosticSeverity {
+    Warning,
+    Error,
+}
+
+/// A source-location diagnostic. Text values are intentionally omitted.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ImportDiagnostic {
+    pub file: String,
+    pub line: u32,
+    pub severity: DiagnosticSeverity,
+    pub message: String,
+}
+
+/// One merged source file recorded in the dictionary build manifest.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SourceFile {
+    pub file: String,
+    pub name: String,
+    pub rows: usize,
+    /// Byte length of the source at build time.
+    pub bytes: u64,
+    /// Modification time in nanoseconds since the Unix epoch at build time.
+    pub modified_unix_nanos: u64,
+}
+
+/// Build metadata written next to the dictionary image.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct BuildManifest {
+    pub source_digest: String,
+    pub total_rows: usize,
+    pub files: Vec<SourceFile>,
+    pub warnings: Vec<ImportDiagnostic>,
+}
 
 /// A dictionary source prepared by the caller, which owns the parser.
 ///
@@ -21,6 +61,42 @@ pub struct InstalledResources {
 impl InstalledResources {
     pub fn new(dictionary: DictionaryBundle, emoji: Vec<u8>) -> Self {
         Self { dictionary, emoji }
+    }
+
+    /// Loads bundled dictionary and emoji defaults from a staged or installed directory.
+    pub fn load_from_package(program_dir: &Path) -> io::Result<Self> {
+        let source_path = program_dir.join(package::DEFAULT_DICTIONARY_SOURCE_PATH);
+        let source = std::fs::read(&source_path).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "could not read bundled dictionary {}: {error}",
+                    package::DEFAULT_DICTIONARY_SOURCE_PATH
+                ),
+            )
+        })?;
+        let source_name = source_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| io::Error::other("invalid bundled dictionary file name"))?
+            .to_owned();
+        let emoji =
+            std::fs::read(program_dir.join(package::DEFAULT_EMOJI_PATH)).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!(
+                        "could not read bundled emoji overrides {}: {error}",
+                        package::DEFAULT_EMOJI_PATH
+                    ),
+                )
+            })?;
+        Ok(Self::new(
+            DictionaryBundle {
+                source_name,
+                source,
+            },
+            emoji,
+        ))
     }
 
     /// Writes the bundled sources and keeps a usable user configuration.

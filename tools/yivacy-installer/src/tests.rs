@@ -731,7 +731,7 @@ macro_rules! tests {
 
         fn install_bundled_resources(root: &DataRoot, package_root: &Path) {
             let mut transaction = root.transaction();
-            crate::execution::prepare_resources(package_root)
+            yivacy_host::InstalledResources::load_from_package(package_root)
                 .unwrap()
                 .install(&mut transaction)
                 .unwrap();

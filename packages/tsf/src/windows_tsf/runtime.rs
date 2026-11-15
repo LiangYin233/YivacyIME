@@ -1,26 +1,14 @@
 use super::*;
 use yivacy_host::DataRoot;
-use yivacy_winpipe::{ProcessMutex, UI_MUTEX_NAME};
-
-/// Session-scoped marker for the TSF runtime supervisor. The window mutex is
-/// shared with `yivacy-ui`; the engine server guards itself with its own name.
-const RUNTIME_SUPERVISOR_MUTEX_NAME: &str = "Local\\YivacyIME-Runtime";
+use yivacy_winpipe::{ProcessMutex, RUNTIME_SUPERVISOR_MUTEX_NAME, UI_MUTEX_NAME};
 
 pub(super) fn request_settings_window() {
-    let sent = PipeStream::connect(UI_PIPE_NAME, Duration::from_millis(120))
-        .ok()
-        .and_then(|mut stream| {
-            let hello = UiMessage::Hello {
-                client_id: "tsf-control".to_owned(),
-            };
-            let payload = encode_ui_message(&hello).ok()?;
-            write_frame_timeout(&mut stream, &payload, Duration::from_millis(120)).ok()?;
-            let message =
-                encode_ui_message(&UiMessage::Candidate(CandidateMessage::SettingsOpen)).ok()?;
-            write_frame_timeout(&mut stream, &message, Duration::from_millis(120)).ok()?;
-            Some(())
-        })
-        .is_some();
+    let sent = yivacy_winpipe::ui::send_candidate_message(
+        "tsf-control",
+        CandidateMessage::SettingsOpen,
+        Duration::from_millis(120),
+    )
+    .is_ok();
     if sent || crate::is_app_container() {
         return;
     }
@@ -38,13 +26,8 @@ pub(super) fn request_settings_window() {
         tsf_debug("settings launch skipped: UI executable missing");
         return;
     }
-    match Command::new(&window_path)
+    match yivacy_host::process::hidden_null_command(&window_path, directory)
         .arg("--settings")
-        .current_dir(directory)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(0x0800_0000)
         .spawn()
     {
         Ok(child) => tsf_debug(&format!("settings UI started pid={}", child.id())),
@@ -147,22 +130,15 @@ pub(super) fn ensure_runtime_processes() {
         engine_ready
     ));
     if !engine_ready && server_path.is_file() {
-        let log_path = root.logs_dir().join("server.log");
-        let args = [
-            std::ffi::OsStr::new("--log"),
-            log_path.as_os_str(),
-            std::ffi::OsStr::new("--data-dir"),
-            root.path().as_os_str(),
-        ];
         let result =
-            yivacy_host::process::logged_command(&server_path, directory, &log_path, &args)
+            yivacy_host::process::logged_engine_server_command(&server_path, directory, &root)
                 .and_then(|mut command| command.spawn());
         match result {
             Ok(child) => {
                 runtime_log(&format!(
                     "engine started pid={} log={}",
                     child.id(),
-                    log_path.display()
+                    root.logs_dir().join("server.log").display()
                 ));
                 tsf_debug("runtime engine started");
             }
@@ -189,9 +165,8 @@ pub(super) fn ensure_runtime_processes() {
             tsf_debug("runtime UI process exists but its Named Pipe is unavailable");
         } else if window_path.is_file() {
             let log_path = root.logs_dir().join("ui.log");
-            let result =
-                yivacy_host::process::logged_command(&window_path, directory, &log_path, &[])
-                    .and_then(|mut command| command.spawn());
+            let result = yivacy_host::process::logged_command(&window_path, directory, &log_path)
+                .and_then(|mut command| command.spawn());
             match result {
                 Ok(child) => {
                     runtime_log(&format!(

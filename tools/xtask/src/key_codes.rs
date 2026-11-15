@@ -1,6 +1,6 @@
 use std::fmt::Write;
 use std::path::Path;
-use yivacy_ipc::{candidate, engine, ui};
+use yivacy_ipc::{candidate, engine};
 use yivacy_rules::{key_codes::VIRTUAL_KEYS, KeyModifiers};
 
 const OUTPUT: &str = "packages/ui/src/keyCodes.ts";
@@ -66,16 +66,16 @@ fn runtime_contracts_typescript() -> String {
         min_surface_width = candidate::CANDIDATE_SURFACE_MIN_WIDTH_PX,
         max_surface_width = candidate::CANDIDATE_SURFACE_MAX_WIDTH_PX,
         max_window_height = candidate::CANDIDATE_WINDOW_MAX_HEIGHT_PX,
-        min_per_page = ui::MIN_CANDIDATES_PER_PAGE,
-        max_per_page = ui::MAX_CANDIDATES_PER_PAGE,
-        default_per_page = ui::DEFAULT_CANDIDATES_PER_PAGE,
-        max_anim_ms = ui::MAX_CANDIDATE_ANIMATION_MS,
-        max_highlight_ms = ui::MAX_CANDIDATE_HIGHLIGHT_MS,
-        default_enter_ms = ui::DEFAULT_CANDIDATE_ENTER_MS,
-        default_exit_ms = ui::DEFAULT_CANDIDATE_EXIT_MS,
-        default_highlight_ms = ui::DEFAULT_CANDIDATE_HIGHLIGHT_MS,
-        max_dict_mib = ui::MAX_DICTIONARY_SOURCE_MIB,
-        max_dict_bytes = ui::MAX_DICTIONARY_SOURCE_BYTES,
+        min_per_page = candidate::MIN_CANDIDATES_PER_PAGE,
+        max_per_page = candidate::MAX_CANDIDATES_PER_PAGE,
+        default_per_page = candidate::DEFAULT_CANDIDATES_PER_PAGE,
+        max_anim_ms = candidate::MAX_CANDIDATE_ANIMATION_MS,
+        max_highlight_ms = candidate::MAX_CANDIDATE_HIGHLIGHT_MS,
+        default_enter_ms = candidate::DEFAULT_CANDIDATE_ENTER_MS,
+        default_exit_ms = candidate::DEFAULT_CANDIDATE_EXIT_MS,
+        default_highlight_ms = candidate::DEFAULT_CANDIDATE_HIGHLIGHT_MS,
+        max_dict_mib = candidate::MAX_DICTIONARY_SOURCE_MIB,
+        max_dict_bytes = candidate::MAX_DICTIONARY_SOURCE_BYTES,
     )
 }
 

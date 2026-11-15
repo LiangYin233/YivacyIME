@@ -165,7 +165,6 @@ pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
         (VK_OEM_4, KeyModifiers::SHIFT, "『"),
         (VK_OEM_6, 0, "】"),
         (VK_OEM_6, KeyModifiers::SHIFT, "』"),
-        (VK_OEM_5, 0, "、"),
     ] {
         mappings.push(default_key_mapping(
             virtual_key,
@@ -177,6 +176,15 @@ pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
             },
         ));
     }
+    mappings.push(default_key_mapping(
+        VK_OEM_5,
+        0,
+        chinese,
+        Down,
+        EnterExtensionOrCommitText {
+            text: "、".to_owned(),
+        },
+    ));
     for (virtual_key, output) in [
         (VK_BACK, Backspace),
         (VK_DELETE, Delete),

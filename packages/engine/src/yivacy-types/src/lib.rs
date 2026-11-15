@@ -86,12 +86,32 @@ impl fmt::Display for YivacyError {
 
 impl std::error::Error for YivacyError {}
 
+fn is_zero_u16(value: &u16) -> bool {
+    *value == 0
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// One normalized platform key event.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct KeyStroke {
     /// Native virtual-key code when available.
     #[serde(default)]
     pub virtual_key: u16,
+    /// Hardware scan code from the key message.
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub scan_code: u16,
+    /// Extended-key bit from the key message.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub extended: bool,
+    /// True when the OS marked this key-down as an autorepeat.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub repeat: bool,
+    /// CapsLock toggle state observed for this key event.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub caps_lock: bool,
     /// Unicode scalar associated with this key, if it is printable text.
     #[serde(default)]
     pub unicode: Option<char>,
@@ -105,6 +125,10 @@ impl KeyStroke {
     pub const fn text(unicode: char) -> Self {
         Self {
             virtual_key: 0,
+            scan_code: 0,
+            extended: false,
+            repeat: false,
+            caps_lock: false,
             unicode: Some(unicode),
             modifiers: KeyModifiers(0),
         }

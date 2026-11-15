@@ -177,7 +177,7 @@ export type KeyMapping = {
   };
   trigger?: "down" | "tap";
   output:
-    | { type: "insert_code" | "commit_text" | "commit_text_after_composition"; text: string }
+    | { type: "insert_code" | "commit_text" | "commit_text_after_composition" | "enter_extension_or_commit_text"; text: string }
     | { type: "alternate_text_after_composition"; first: string; second: string }
     | { type: "move_cursor"; delta: number }
     | { type: "select_candidate_at"; ordinal: number }

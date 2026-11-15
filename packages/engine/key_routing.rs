@@ -1,37 +1,20 @@
-//! Platform-neutral key decisions attached to one engine session.
+//! Platform-neutral, pure key-routing decisions and gesture state.
 
 use std::collections::HashMap;
-use std::fmt;
-use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
 
-use super::session::BatchTransition;
 use crate::{
-    Action, Candidate, CandidateQuery, CandidateQueryResult, CandidateSource, ConfigCandidateNav,
-    ConfigInputMode, ConfigKeyMapping, ConfigKeyMappingTrigger, ConfigKeyOutput, ConfigKeyPattern,
-    ErrorCode, HandleResult, Session, Snapshot, YivacyError,
+    Action, ConfigCandidateNav, ConfigInputMode, ConfigKeyMapping, ConfigKeyMappingTrigger,
+    ConfigKeyOutput, ConfigKeyPattern, KeyStroke, Snapshot,
 };
 use yivacy_types::key_codes::*;
 use yivacy_types::virtual_key_matches;
 pub use yivacy_types::KeyEventPhase;
 
-/// A normalized physical key stroke, without any operating-system types.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct PhysicalKeyStroke {
-    pub virtual_key: u16,
-    pub scan_code: u16,
-    pub extended: bool,
-    pub repeat: bool,
-    pub caps_lock: bool,
-    pub unicode: Option<char>,
-    pub modifiers: u16,
-}
-
 /// One physical key event sent to the engine session.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct KeyInputEvent {
     pub phase: KeyEventPhase,
-    pub stroke: PhysicalKeyStroke,
+    pub stroke: KeyStroke,
 }
 
 /// Candidate information needed for a route decision.
@@ -74,43 +57,56 @@ pub struct KeyRoutingDecision {
     pub candidates_changed: bool,
 }
 
-/// Opaque continuation for a key route paused on off-thread candidate computation.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct KeyRouteContinuation {
-    kind: KeyRouteContinuationKind,
+/// Read-only session state needed to plan a key event without touching `Session`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct KeySessionState {
+    pub composing: bool,
+    pub extension_mode: bool,
+    pub can_enter_extension: bool,
+    pub candidates_current: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum KeyRouteContinuationKind {
-    AwaitCandidates {
-        event: KeyInputEvent,
-        context: KeyRoutingContext,
-    },
-    CommitSuffix {
-        partial_decision: KeyRoutingDecision,
-        suffix: String,
-    },
+/// Pure routing plan produced by [`KeyRouteState::plan_key_event`].
+#[derive(Clone, Debug)]
+pub(super) enum KeyRoutePlan {
+    AwaitCandidates,
+    Execute(KeyExecution),
 }
 
-/// Result of attempting to route one physical key event.
-pub enum KeyRouteOutcome {
-    Decision(KeyRoutingDecision),
-    PendingQuery {
-        query: CandidateQuery,
-        continuation: KeyRouteContinuation,
-    },
+#[derive(Clone, Debug)]
+pub(super) struct KeyExecution {
+    pub identity: KeyIdentity,
+    pub phase: KeyEventPhase,
+    pub override_disposition: Option<KeyDisposition>,
+    pub alternating_mapping_index: Option<usize>,
+    pub command: KeyCommand,
 }
 
-impl fmt::Debug for KeyRouteOutcome {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Decision(decision) => f.debug_tuple("Decision").field(decision).finish(),
-            Self::PendingQuery { continuation, .. } => f
-                .debug_struct("PendingQuery")
-                .field("continuation", continuation)
-                .finish_non_exhaustive(),
-        }
-    }
+#[derive(Clone, Debug)]
+pub(super) enum KeyCommand {
+    Decision {
+        disposition: KeyDisposition,
+        effect: Option<KeyEffect>,
+    },
+    EnterExtensionMode,
+    Cancel {
+        disposition: KeyDisposition,
+        effect: Option<KeyEffect>,
+    },
+    Edit(Action),
+    Action(Action),
+    CommitActive,
+    MappedText {
+        text: String,
+    },
+    SelectCurrentCandidate,
+    SelectCandidateAt {
+        ordinal: usize,
+        fallback_stroke: KeyStroke,
+    },
+    PassKeyToHost {
+        stroke: KeyStroke,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -124,7 +120,7 @@ enum KeyIntent {
     Unmapped,
 }
 
-/// Pressed-key and alternating-mapping state owned by one [`Session`].
+/// Pressed-key and alternating-mapping state owned by one [`crate::Session`].
 #[derive(Default)]
 pub(super) struct KeyRouteState {
     key_mappings: Vec<ConfigKeyMapping>,
@@ -133,31 +129,15 @@ pub(super) struct KeyRouteState {
     tap_mapping_gesture: TapMappingGesture,
 }
 
-impl KeyRouteState {
-    pub(super) fn new(key_mappings: Vec<ConfigKeyMapping>) -> Self {
-        Self {
-            key_mappings,
-            key_dispositions: HashMap::new(),
-            alternating_mapping_uses_second: HashMap::new(),
-            tap_mapping_gesture: TapMappingGesture::default(),
-        }
-    }
-
-    fn reset(&mut self) {
-        self.key_dispositions.clear();
-        self.tap_mapping_gesture.reset();
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-struct KeyIdentity {
+pub(super) struct KeyIdentity {
     virtual_key: u16,
     scan_code: u16,
     extended: bool,
 }
 
-impl From<PhysicalKeyStroke> for KeyIdentity {
-    fn from(stroke: PhysicalKeyStroke) -> Self {
+impl From<KeyStroke> for KeyIdentity {
+    fn from(stroke: KeyStroke) -> Self {
         Self {
             virtual_key: stroke.virtual_key,
             scan_code: stroke.scan_code,
@@ -175,7 +155,7 @@ struct TapMappingGesture {
 impl TapMappingGesture {
     fn on_key_down(
         &mut self,
-        stroke: PhysicalKeyStroke,
+        stroke: KeyStroke,
         mapping_index: Option<usize>,
         other_keys_down: bool,
     ) {
@@ -194,12 +174,12 @@ impl TapMappingGesture {
         }
     }
 
-    fn mapping_on_key_up(&self, stroke: PhysicalKeyStroke) -> Option<usize> {
+    fn mapping_on_key_up(&self, stroke: KeyStroke) -> Option<usize> {
         let (candidate, mapping_index) = self.tap_candidate?;
         (candidate == KeyIdentity::from(stroke) && !self.chorded).then_some(mapping_index)
     }
 
-    fn on_key_up(&mut self, stroke: PhysicalKeyStroke) -> Option<usize> {
+    fn on_key_up(&mut self, stroke: KeyStroke) -> Option<usize> {
         let identity = KeyIdentity::from(stroke);
         let matched = self.mapping_on_key_up(stroke);
         if self
@@ -217,211 +197,75 @@ impl TapMappingGesture {
     }
 }
 
-impl Session {
-    /// Routes one key event immediately if candidates are ready, or returns a pending candidate query.
-    pub fn route_key_event(
+impl KeyRouteState {
+    pub(super) fn new(key_mappings: Vec<ConfigKeyMapping>) -> Self {
+        Self {
+            key_mappings,
+            key_dispositions: HashMap::new(),
+            alternating_mapping_uses_second: HashMap::new(),
+            tap_mapping_gesture: TapMappingGesture::default(),
+        }
+    }
+
+    /// Clears incomplete physical-key pairs while preserving alternating state.
+    pub(super) fn reset(&mut self) {
+        self.key_dispositions.clear();
+        self.tap_mapping_gesture.reset();
+    }
+
+    /// Plans one key event against the read-only session state without touching `Session`.
+    pub(super) fn plan_key_event(
         &mut self,
         event: KeyInputEvent,
         context: &KeyRoutingContext,
-    ) -> Result<KeyRouteOutcome, YivacyError> {
+        state: KeySessionState,
+    ) -> KeyRoutePlan {
         match event.phase {
-            KeyEventPhase::Down => {
-                let intent = self.resolve_key_down_intent(event.stroke, context);
-                if !context.navigation_pending && self.key_down_intent_requires_candidates(&intent)
-                {
-                    return self.pending_key_query(KeyRouteContinuationKind::AwaitCandidates {
-                        event,
-                        context: context.clone(),
-                    });
-                }
-                self.finish_key_down(event.stroke, context, intent)
-            }
-            KeyEventPhase::Up => {
-                if !context.navigation_pending && self.key_up_requires_candidates(event.stroke) {
-                    return self.pending_key_query(KeyRouteContinuationKind::AwaitCandidates {
-                        event,
-                        context: context.clone(),
-                    });
-                }
-                self.route_key_up(event.stroke, context)
-            }
+            KeyEventPhase::Down => self.plan_key_down(event.stroke, context, state),
+            KeyEventPhase::Up => self.plan_key_up(event.stroke, context, state),
         }
     }
 
-    /// Resumes a deferred key route once its candidate query completes or is cancelled.
-    pub fn resume_key_route(
+    /// Commits post-execution disposition and alternating-quote state.
+    pub(super) fn finish_execution(
         &mut self,
-        result: Option<CandidateQueryResult>,
-        continuation: KeyRouteContinuation,
-    ) -> Result<KeyRouteOutcome, YivacyError> {
-        self.ensure_owner_thread()?;
-        let computation = result.and_then(|query_result| self.accept_candidate_query(query_result));
-        match continuation.kind {
-            KeyRouteContinuationKind::AwaitCandidates { event, context } => {
-                let Some(computation) = computation else {
-                    return Ok(KeyRouteOutcome::Decision(self.decision(
-                        KeyDisposition::Consume,
-                        None,
-                        None,
-                    )));
-                };
-                self.publish(BatchTransition::Replace(computation), None, None);
-                self.route_key_event(event, &context)
-            }
-            KeyRouteContinuationKind::CommitSuffix {
-                mut partial_decision,
-                suffix,
-            } => {
-                let Some(computation) = computation else {
-                    partial_decision.snapshot = Some(self.snapshot().clone());
-                    partial_decision.candidates_current = self.candidates_current();
-                    partial_decision.candidates_changed = false;
-                    return Ok(KeyRouteOutcome::Decision(partial_decision));
-                };
-                match self.commit_computed_candidates(computation, &suffix) {
-                    Ok(result) => Ok(KeyRouteOutcome::Decision(self.decision_from_handle_result(
-                        KeyDisposition::Consume,
-                        None,
-                        result,
-                    ))),
-                    Err(error) if error.code() == ErrorCode::ResourceLimit => {
-                        Ok(KeyRouteOutcome::Decision(partial_decision))
-                    }
-                    Err(error) => Err(error),
-                }
-            }
+        identity: KeyIdentity,
+        phase: KeyEventPhase,
+        disposition: KeyDisposition,
+        alternating_mapping_index: Option<usize>,
+    ) {
+        if let Some(mapping_index) = alternating_mapping_index {
+            let uses_second = self
+                .alternating_mapping_uses_second
+                .get(&mapping_index)
+                .copied()
+                .unwrap_or(false);
+            self.alternating_mapping_uses_second
+                .insert(mapping_index, !uses_second);
+        }
+        if phase == KeyEventPhase::Down {
+            self.key_dispositions.insert(identity, disposition);
         }
     }
 
-    fn pending_key_query(
+    /// Marks a rejected key-down as consumed so its matching key-up stays paired.
+    pub(super) fn record_consume_on_limit(&mut self, identity: KeyIdentity, phase: KeyEventPhase) {
+        if phase == KeyEventPhase::Down {
+            self.key_dispositions
+                .insert(identity, KeyDisposition::Consume);
+        }
+    }
+
+    fn plan_key_down(
         &mut self,
-        kind: KeyRouteContinuationKind,
-    ) -> Result<KeyRouteOutcome, YivacyError> {
-        let query = self.prepare_candidate_query(Arc::new(AtomicBool::new(false)))?;
-        Ok(KeyRouteOutcome::PendingQuery {
-            query,
-            continuation: KeyRouteContinuation { kind },
-        })
-    }
-
-    /// Clears incomplete physical-key pairs while preserving the composition.
-    pub fn reset_key_state(&mut self) {
-        self.key_state_mut().reset();
-    }
-
-    fn key_down_intent_requires_candidates(&self, intent: &KeyIntent) -> bool {
-        match intent {
-            KeyIntent::ExtensionEntry => false,
-            KeyIntent::Mapping {
-                trigger: ConfigKeyMappingTrigger::Down,
-                output,
-                ..
-            } => {
-                self.is_composing()
-                    && !self.candidates_current()
-                    && output_requires_candidates(output)
-            }
-            KeyIntent::Mapping { .. } | KeyIntent::Unmapped => false,
-        }
-    }
-
-    fn key_up_requires_candidates(&self, stroke: PhysicalKeyStroke) -> bool {
-        self.is_composing()
-            && !self.candidates_current()
-            && self
-                .key_state()
-                .tap_mapping_gesture
-                .mapping_on_key_up(stroke)
-                .and_then(|index| self.key_state().key_mappings.get(index))
-                .is_some_and(|mapping| output_requires_candidates(&mapping.output))
-    }
-
-    /// Resolves key-down intent once across preflight and stateful execution.
-    fn resolve_key_down_intent(
-        &self,
-        stroke: PhysicalKeyStroke,
+        stroke: KeyStroke,
         context: &KeyRoutingContext,
-    ) -> KeyIntent {
-        let composing = self.is_composing();
-        let mapping =
-            self.key_state()
-                .key_mappings
-                .iter()
-                .enumerate()
-                .find_map(|(index, mapping)| {
-                    if key_matches(&mapping.key, stroke, context.input_mode, composing) {
-                        Some(KeyIntent::Mapping {
-                            index,
-                            trigger: mapping.trigger,
-                            output: mapping.output.clone(),
-                        })
-                    } else {
-                        None
-                    }
-                });
-
-        if context.input_mode == ConfigInputMode::Chinese
-            && stroke.unicode == Some('\\')
-            && self.can_enter_extension_mode()
-            && self.is_default_separator_mapping(&mapping, stroke)
-        {
-            return KeyIntent::ExtensionEntry;
+        state: KeySessionState,
+    ) -> KeyRoutePlan {
+        let intent = self.resolve_key_down_intent(stroke, context, state);
+        if !context.navigation_pending && key_down_intent_requires_candidates(&intent, state) {
+            return KeyRoutePlan::AwaitCandidates;
         }
-
-        mapping.unwrap_or(KeyIntent::Unmapped)
-    }
-
-    /// Returns whether the resolved mapping is the shipped `\` separator that opens extension mode.
-    fn is_default_separator_mapping(
-        &self,
-        mapping: &Option<KeyIntent>,
-        stroke: PhysicalKeyStroke,
-    ) -> bool {
-        let Some(KeyIntent::Mapping {
-            index,
-            trigger: ConfigKeyMappingTrigger::Down,
-            output: ConfigKeyOutput::CommitTextAfterComposition { text },
-        }) = mapping
-        else {
-            return false;
-        };
-        if text != DEFAULT_SEPARATOR_TEXT || stroke.modifiers != 0 {
-            return false;
-        }
-        let key = &self.key_state().key_mappings[*index].key;
-        key.virtual_key == VK_OEM_5
-            && key.scan_code.is_none()
-            && key.extended.is_none()
-            && key.unicode.is_none()
-            && key.modifiers.0 == 0
-            && key.input_mode == Some(ConfigInputMode::Chinese)
-            && key.when_composing.is_none()
-    }
-
-    fn finish_key_down(
-        &mut self,
-        stroke: PhysicalKeyStroke,
-        context: &KeyRoutingContext,
-        intent: KeyIntent,
-    ) -> Result<KeyRouteOutcome, YivacyError> {
-        let result = self.route_key_down_with_intent(stroke, context, intent);
-        if result
-            .as_ref()
-            .is_err_and(|error| error.code() == ErrorCode::ResourceLimit)
-        {
-            self.key_state_mut()
-                .key_dispositions
-                .insert(KeyIdentity::from(stroke), KeyDisposition::Consume);
-        }
-        result
-    }
-
-    fn route_key_down_with_intent(
-        &mut self,
-        stroke: PhysicalKeyStroke,
-        context: &KeyRoutingContext,
-        intent: KeyIntent,
-    ) -> Result<KeyRouteOutcome, YivacyError> {
         let identity = KeyIdentity::from(stroke);
         let tap_mapping_index = match &intent {
             KeyIntent::Mapping {
@@ -431,421 +275,255 @@ impl Session {
             } => Some(*index),
             _ => None,
         };
-        let key_state = self.key_state_mut();
-        let other_keys_down = key_state
+        let other_keys_down = self
             .key_dispositions
             .keys()
             .any(|pressed| *pressed != identity);
-        key_state
-            .tap_mapping_gesture
+        self.tap_mapping_gesture
             .on_key_down(stroke, tap_mapping_index, other_keys_down);
 
-        let outcome = match intent {
+        let (command, alternating_mapping_index) = match intent {
             KeyIntent::Mapping {
                 index: mapping_index,
                 trigger: ConfigKeyMappingTrigger::Down,
                 output,
-            } => self.apply_key_output(mapping_index, output, context, stroke)?,
-            other => KeyRouteOutcome::Decision(match other {
-                KeyIntent::ExtensionEntry => {
-                    let result = self.enter_extension_mode()?;
-                    self.decision_from_handle_result(KeyDisposition::Consume, None, result)
-                }
-                KeyIntent::Mapping {
-                    trigger: ConfigKeyMappingTrigger::Tap,
-                    output,
-                    ..
-                } if context.navigation_pending
-                    && self.is_composing()
-                    && is_candidate_action(&output) =>
-                {
-                    self.decision(KeyDisposition::Consume, None, None)
-                }
-                KeyIntent::Mapping { .. } => self.pass_through(),
-                KeyIntent::Unmapped if self.is_extension_mode() => self.cancel_for_host()?,
-                KeyIntent::Unmapped => self.pass_through(),
-            }),
-        };
-
-        let disposition = match &outcome {
-            KeyRouteOutcome::Decision(decision) => decision.disposition,
-            KeyRouteOutcome::PendingQuery { .. } => KeyDisposition::Consume,
-        };
-        self.key_state_mut()
-            .key_dispositions
-            .insert(identity, disposition);
-        Ok(outcome)
-    }
-
-    fn route_key_up(
-        &mut self,
-        stroke: PhysicalKeyStroke,
-        context: &KeyRoutingContext,
-    ) -> Result<KeyRouteOutcome, YivacyError> {
-        let disposition = self
-            .key_state_mut()
-            .key_dispositions
-            .remove(&KeyIdentity::from(stroke))
-            .unwrap_or(KeyDisposition::PassThrough);
-        let Some((mapping_index, output)) = self
-            .key_state_mut()
-            .tap_mapping_gesture
-            .on_key_up(stroke)
-            .and_then(|index| {
-                self.key_state()
-                    .key_mappings
-                    .get(index)
-                    .map(|mapping| (index, mapping.output.clone()))
-            })
-        else {
-            return Ok(KeyRouteOutcome::Decision(self.decision(
-                disposition,
-                None,
-                None,
-            )));
-        };
-        let toggle_input_mode = matches!(output, ConfigKeyOutput::ToggleInputMode);
-        let mut outcome = self.apply_key_output(mapping_index, output, context, stroke)?;
-        if toggle_input_mode {
-            if let KeyRouteOutcome::Decision(decision) = &mut outcome {
-                decision.disposition = disposition;
+            } => self.plan_output(mapping_index, output, context, state, stroke),
+            KeyIntent::ExtensionEntry => (KeyCommand::EnterExtensionMode, None),
+            KeyIntent::Mapping {
+                trigger: ConfigKeyMappingTrigger::Tap,
+                output,
+                ..
+            } if context.navigation_pending && state.composing && is_candidate_action(&output) => {
+                (consume_command(), None)
             }
-        }
-        Ok(outcome)
+            KeyIntent::Mapping { .. } => (pass_through_command(), None),
+            KeyIntent::Unmapped if state.extension_mode => (
+                KeyCommand::Cancel {
+                    disposition: KeyDisposition::PassThrough,
+                    effect: None,
+                },
+                None,
+            ),
+            KeyIntent::Unmapped => (pass_through_command(), None),
+        };
+
+        KeyRoutePlan::Execute(KeyExecution {
+            identity,
+            phase: KeyEventPhase::Down,
+            override_disposition: None,
+            alternating_mapping_index,
+            command,
+        })
     }
 
-    fn apply_key_output(
+    fn plan_key_up(
         &mut self,
+        stroke: KeyStroke,
+        context: &KeyRoutingContext,
+        state: KeySessionState,
+    ) -> KeyRoutePlan {
+        if !context.navigation_pending && self.key_up_requires_candidates(stroke, state) {
+            return KeyRoutePlan::AwaitCandidates;
+        }
+        let identity = KeyIdentity::from(stroke);
+        let disposition = self
+            .key_dispositions
+            .remove(&identity)
+            .unwrap_or(KeyDisposition::PassThrough);
+        let Some((mapping_index, output)) =
+            self.tap_mapping_gesture
+                .on_key_up(stroke)
+                .and_then(|index| {
+                    self.key_mappings
+                        .get(index)
+                        .map(|mapping| (index, mapping.output.clone()))
+                })
+        else {
+            return KeyRoutePlan::Execute(KeyExecution {
+                identity,
+                phase: KeyEventPhase::Up,
+                override_disposition: None,
+                alternating_mapping_index: None,
+                command: KeyCommand::Decision {
+                    disposition,
+                    effect: None,
+                },
+            });
+        };
+
+        let override_disposition =
+            matches!(output, ConfigKeyOutput::ToggleInputMode).then_some(disposition);
+        let (command, alternating_mapping_index) =
+            self.plan_output(mapping_index, output, context, state, stroke);
+        KeyRoutePlan::Execute(KeyExecution {
+            identity,
+            phase: KeyEventPhase::Up,
+            override_disposition,
+            alternating_mapping_index,
+            command,
+        })
+    }
+
+    /// Resolves key-down intent once across preflight and stateful execution.
+    fn resolve_key_down_intent(
+        &self,
+        stroke: KeyStroke,
+        context: &KeyRoutingContext,
+        state: KeySessionState,
+    ) -> KeyIntent {
+        let Some((index, mapping)) = self.key_mappings.iter().enumerate().find(|(_, mapping)| {
+            key_matches(&mapping.key, stroke, context.input_mode, state.composing)
+        }) else {
+            return KeyIntent::Unmapped;
+        };
+
+        match &mapping.output {
+            ConfigKeyOutput::EnterExtensionOrCommitText { text }
+                if mapping.trigger == ConfigKeyMappingTrigger::Down =>
+            {
+                if state.can_enter_extension {
+                    KeyIntent::ExtensionEntry
+                } else {
+                    KeyIntent::Mapping {
+                        index,
+                        trigger: mapping.trigger,
+                        output: ConfigKeyOutput::CommitTextAfterComposition { text: text.clone() },
+                    }
+                }
+            }
+            output => KeyIntent::Mapping {
+                index,
+                trigger: mapping.trigger,
+                output: output.clone(),
+            },
+        }
+    }
+
+    fn key_up_requires_candidates(&self, stroke: KeyStroke, state: KeySessionState) -> bool {
+        state.composing
+            && !state.candidates_current
+            && self
+                .tap_mapping_gesture
+                .mapping_on_key_up(stroke)
+                .and_then(|index| self.key_mappings.get(index))
+                .is_some_and(|mapping| output_requires_candidates(&mapping.output))
+    }
+
+    fn plan_output(
+        &self,
         mapping_index: usize,
         output: ConfigKeyOutput,
         context: &KeyRoutingContext,
-        stroke: PhysicalKeyStroke,
-    ) -> Result<KeyRouteOutcome, YivacyError> {
+        state: KeySessionState,
+        stroke: KeyStroke,
+    ) -> (KeyCommand, Option<usize>) {
+        if context.navigation_pending && state.composing && is_candidate_action(&output) {
+            return (consume_command(), None);
+        }
         match output {
-            ConfigKeyOutput::CommitTextAfterComposition { text } => {
-                self.apply_mapped_text(text, context)
+            ConfigKeyOutput::CommitTextAfterComposition { text }
+            | ConfigKeyOutput::EnterExtensionOrCommitText { text } => {
+                (KeyCommand::MappedText { text }, None)
             }
             ConfigKeyOutput::AlternateTextAfterComposition { first, second } => {
                 if stroke.repeat {
-                    return Ok(KeyRouteOutcome::Decision(self.decision(
-                        KeyDisposition::Consume,
-                        None,
-                        None,
-                    )));
+                    return (consume_command(), None);
                 }
                 let uses_second = self
-                    .key_state()
                     .alternating_mapping_uses_second
                     .get(&mapping_index)
                     .copied()
                     .unwrap_or(false);
                 let text = if uses_second { second } else { first };
-                let outcome = self.apply_mapped_text(text, context)?;
-                self.key_state_mut()
-                    .alternating_mapping_uses_second
-                    .insert(mapping_index, !uses_second);
-                Ok(outcome)
+                (KeyCommand::MappedText { text }, Some(mapping_index))
             }
-            other => self
-                .apply_sync_key_output(other, context, stroke)
-                .map(KeyRouteOutcome::Decision),
-        }
-    }
-
-    fn apply_sync_key_output(
-        &mut self,
-        output: ConfigKeyOutput,
-        context: &KeyRoutingContext,
-        stroke: PhysicalKeyStroke,
-    ) -> Result<KeyRoutingDecision, YivacyError> {
-        match output {
-            ConfigKeyOutput::InsertCode { text } => self.apply_edit(Action::InsertText(text)),
-            ConfigKeyOutput::CommitText { text } => self.apply_action(Action::CommitText(text)),
+            ConfigKeyOutput::InsertCode { text } => {
+                (KeyCommand::Edit(Action::InsertText(text)), None)
+            }
+            ConfigKeyOutput::CommitText { text } => {
+                (KeyCommand::Action(Action::CommitText(text)), None)
+            }
             ConfigKeyOutput::Backspace | ConfigKeyOutput::Delete | ConfigKeyOutput::Cancel => {
-                if !self.is_composing() {
-                    return Ok(self.pass_through());
+                if !state.composing {
+                    return (pass_through_command(), None);
                 }
-                match output {
-                    ConfigKeyOutput::Backspace => self.apply_edit(Action::Backspace),
-                    ConfigKeyOutput::Delete => self.apply_edit(Action::Delete),
-                    _ => self.apply_action(Action::Cancel),
-                }
+                let command = match output {
+                    ConfigKeyOutput::Backspace => KeyCommand::Edit(Action::Backspace),
+                    ConfigKeyOutput::Delete => KeyCommand::Edit(Action::Delete),
+                    _ => KeyCommand::Action(Action::Cancel),
+                };
+                (command, None)
             }
-            ConfigKeyOutput::Commit => self.commit_active_with_suffix(context, ""),
-            ConfigKeyOutput::SelectCandidate => self.select_current_candidate(context),
-            ConfigKeyOutput::SelectCandidateAt { ordinal } => {
-                self.select_candidate_at(context, usize::from(ordinal), stroke)
+            ConfigKeyOutput::Commit => (KeyCommand::CommitActive, None),
+            ConfigKeyOutput::SelectCandidate => (KeyCommand::SelectCurrentCandidate, None),
+            ConfigKeyOutput::SelectCandidateAt { ordinal } => (
+                KeyCommand::SelectCandidateAt {
+                    ordinal: usize::from(ordinal),
+                    fallback_stroke: stroke,
+                },
+                None,
+            ),
+            ConfigKeyOutput::MoveCursor { delta } if state.composing => {
+                (KeyCommand::Edit(Action::MoveCursor { delta }), None)
             }
-            ConfigKeyOutput::MoveCursor { delta } if self.is_composing() => {
-                self.apply_edit(Action::MoveCursor { delta })
-            }
-            ConfigKeyOutput::MoveCursor { .. } => Ok(self.pass_through()),
-            ConfigKeyOutput::Navigate { nav } => Ok(self.navigate(nav)),
-            ConfigKeyOutput::ToggleInputMode => {
-                if self.is_extension_mode() {
-                    let result = self.handle(Action::Cancel)?;
-                    Ok(self.decision_from_handle_result(
-                        KeyDisposition::Consume,
-                        Some(KeyEffect::ToggleInputMode),
-                        result,
-                    ))
-                } else {
-                    Ok(self.decision(
-                        KeyDisposition::Consume,
-                        Some(KeyEffect::ToggleInputMode),
-                        None,
-                    ))
-                }
-            }
-            ConfigKeyOutput::PassThrough => self.pass_key_to_host(stroke),
-            ConfigKeyOutput::Consume => Ok(self.decision(KeyDisposition::Consume, None, None)),
-            ConfigKeyOutput::CommitTextAfterComposition { .. }
-            | ConfigKeyOutput::AlternateTextAfterComposition { .. } => {
-                unreachable!("mapped text outputs are handled in apply_key_output")
-            }
+            ConfigKeyOutput::MoveCursor { .. } => (pass_through_command(), None),
+            ConfigKeyOutput::Navigate { .. } if !state.composing => (pass_through_command(), None),
+            ConfigKeyOutput::Navigate { nav } => (
+                KeyCommand::Decision {
+                    disposition: KeyDisposition::Consume,
+                    effect: Some(KeyEffect::Navigate { nav }),
+                },
+                None,
+            ),
+            ConfigKeyOutput::ToggleInputMode if state.extension_mode => (
+                KeyCommand::Cancel {
+                    disposition: KeyDisposition::Consume,
+                    effect: Some(KeyEffect::ToggleInputMode),
+                },
+                None,
+            ),
+            ConfigKeyOutput::ToggleInputMode => (
+                KeyCommand::Decision {
+                    disposition: KeyDisposition::Consume,
+                    effect: Some(KeyEffect::ToggleInputMode),
+                },
+                None,
+            ),
+            ConfigKeyOutput::PassThrough => (KeyCommand::PassKeyToHost { stroke }, None),
+            ConfigKeyOutput::Consume => (consume_command(), None),
         }
     }
+}
 
-    fn apply_mapped_text(
-        &mut self,
-        text: String,
-        context: &KeyRoutingContext,
-    ) -> Result<KeyRouteOutcome, YivacyError> {
-        let decision = if self.is_extension_mode() {
-            self.commit_active_with_suffix(context, &text)?
-        } else if !self.is_composing() {
-            self.apply_action(Action::CommitText(text))?
-        } else if !self.candidates_current() || context.navigation_pending {
-            let raw_preedit = self.snapshot().preedit.clone();
-            self.apply_action(Action::CommitText(format!("{raw_preedit}{text}")))?
-        } else {
-            let decision = self.commit_active_with_suffix(context, &text)?;
-            if self.is_composing() {
-                return self.pending_key_query(KeyRouteContinuationKind::CommitSuffix {
-                    partial_decision: decision,
-                    suffix: text,
-                });
-            }
-            decision
-        };
-        Ok(KeyRouteOutcome::Decision(decision))
+fn consume_command() -> KeyCommand {
+    KeyCommand::Decision {
+        disposition: KeyDisposition::Consume,
+        effect: None,
     }
+}
 
-    fn apply_edit(&mut self, action: Action) -> Result<KeyRoutingDecision, YivacyError> {
-        let outcome = self.edit_with_change(action)?;
-        let mut decision = self.decision(KeyDisposition::Consume, None, Some(outcome.snapshot));
-        decision.candidates_changed = outcome.candidates_changed;
-        Ok(decision)
+fn pass_through_command() -> KeyCommand {
+    KeyCommand::Decision {
+        disposition: KeyDisposition::PassThrough,
+        effect: None,
     }
+}
 
-    fn apply_action(&mut self, action: Action) -> Result<KeyRoutingDecision, YivacyError> {
-        match self.handle(action) {
-            Ok(result) => {
-                Ok(self.decision_from_handle_result(KeyDisposition::Consume, None, result))
-            }
-            Err(failure) if failure.code() == ErrorCode::NoComposition => Ok(self.pass_through()),
-            Err(failure) => Err(failure),
-        }
-    }
-
-    /// Rejects a commit or selection when there is no composition or the view is stale.
-    fn commit_guard(&self, context: &KeyRoutingContext) -> Option<KeyRoutingDecision> {
-        if !self.is_composing() {
-            return Some(self.pass_through());
-        }
-        if context.navigation_pending || !self.candidates_current() {
-            return Some(self.decision(KeyDisposition::Consume, None, None));
-        }
-        None
-    }
-
-    fn commit_active_with_suffix(
-        &mut self,
-        context: &KeyRoutingContext,
-        suffix: &str,
-    ) -> Result<KeyRoutingDecision, YivacyError> {
-        if let Some(rejected) = self.commit_guard(context) {
-            return Ok(rejected);
-        }
-        let extension = self.is_extension_mode();
-        if extension && self.snapshot().candidates.is_empty() {
-            return Ok(self.decision(KeyDisposition::Consume, None, None));
-        }
-        let selected = self.selected_candidate(context).or_else(|| {
-            if extension {
-                None
-            } else {
-                self.first_selectable_candidate(context)
-            }
-        });
-        let result = match selected {
-            Some(id) => self.select_candidate_deferred_with_suffix(id, suffix)?,
-            None => self.commit_with_suffix(suffix)?,
-        };
-        Ok(self.decision_from_handle_result(KeyDisposition::Consume, None, result))
-    }
-
-    fn select_current_candidate(
-        &mut self,
-        context: &KeyRoutingContext,
-    ) -> Result<KeyRoutingDecision, YivacyError> {
-        if let Some(rejected) = self.commit_guard(context) {
-            return Ok(rejected);
-        }
-        let selected = self
-            .selected_candidate(context)
-            .or_else(|| self.first_selectable_candidate(context));
-        match selected {
-            Some(id) => self.commit_selected_candidate(id),
-            None => Ok(self.decision(KeyDisposition::Consume, None, None)),
-        }
-    }
-
-    fn select_candidate_at(
-        &mut self,
-        context: &KeyRoutingContext,
-        ordinal: usize,
-        stroke: PhysicalKeyStroke,
-    ) -> Result<KeyRoutingDecision, YivacyError> {
-        if let Some(rejected) = self.commit_guard(context) {
-            return Ok(rejected);
-        }
-        match self.candidate_at(context, ordinal) {
-            Some(id) => self.commit_selected_candidate(id),
-            None if self.is_extension_mode() => {
-                Ok(self.decision(KeyDisposition::Consume, None, None))
-            }
-            None => self.pass_key_to_host(stroke),
-        }
-    }
-
-    fn candidate_at(&self, context: &KeyRoutingContext, ordinal: usize) -> Option<u32> {
-        if ordinal == 0 {
-            return None;
-        }
-        let candidate_id = match &context.viewport {
-            Some(viewport) => *viewport.visible_ids.get(ordinal - 1)?,
-            None => self.snapshot().candidates.get(ordinal - 1)?.id,
-        };
-        self.snapshot()
-            .candidates
-            .iter()
-            .any(|candidate| candidate.id == candidate_id)
-            .then_some(candidate_id)
-    }
-
-    fn selected_candidate(&self, context: &KeyRoutingContext) -> Option<u32> {
-        if !self.candidates_current() {
-            return None;
-        }
-        let id = context.viewport.as_ref()?.selected_id?;
-        self.snapshot()
-            .candidates
-            .iter()
-            .any(|candidate| candidate.id == id)
-            .then_some(id)
-    }
-
-    fn first_selectable_candidate(&self, context: &KeyRoutingContext) -> Option<u32> {
-        let allow_generated = self.is_extension_mode();
-        let candidates = &self.snapshot().candidates;
-        let selectable = |candidate: &&Candidate| {
-            allow_generated || candidate.source != CandidateSource::Generated
-        };
-        match &context.viewport {
-            Some(viewport) => viewport.visible_ids.iter().find_map(|id| {
-                candidates
-                    .iter()
-                    .find(|candidate| candidate.id == *id)
-                    .filter(selectable)
-                    .map(|candidate| candidate.id)
-            }),
-            None => candidates
-                .iter()
-                .find(selectable)
-                .map(|candidate| candidate.id),
-        }
-    }
-
-    fn commit_selected_candidate(&mut self, id: u32) -> Result<KeyRoutingDecision, YivacyError> {
-        let result = self.select_candidate_deferred(id)?;
-        Ok(self.decision_from_handle_result(KeyDisposition::Consume, None, result))
-    }
-
-    fn navigate(&self, nav: ConfigCandidateNav) -> KeyRoutingDecision {
-        if !self.is_composing() {
-            return self.pass_through();
-        }
-        if self.snapshot().candidates.is_empty() {
-            return if self.is_extension_mode() {
-                self.decision(KeyDisposition::Consume, None, None)
-            } else {
-                self.pass_through()
-            };
-        }
-        self.decision(
-            KeyDisposition::Consume,
-            Some(KeyEffect::Navigate { nav }),
-            None,
-        )
-    }
-
-    fn pass_through(&self) -> KeyRoutingDecision {
-        self.decision(KeyDisposition::PassThrough, None, None)
-    }
-
-    fn pass_key_to_host(
-        &mut self,
-        stroke: PhysicalKeyStroke,
-    ) -> Result<KeyRoutingDecision, YivacyError> {
-        if self.is_extension_mode() {
-            return self.cancel_for_host();
-        }
-        if !self.is_composing() || !is_text_key(stroke) {
-            return Ok(self.pass_through());
-        }
-        let raw = self.snapshot().preedit.clone();
-        let result = self.handle(Action::CommitText(raw))?;
-        Ok(self.decision_from_handle_result(KeyDisposition::PassThrough, None, result))
-    }
-
-    fn cancel_for_host(&mut self) -> Result<KeyRoutingDecision, YivacyError> {
-        let result = self.handle(Action::Cancel)?;
-        Ok(self.decision_from_handle_result(KeyDisposition::PassThrough, None, result))
-    }
-
-    fn decision_from_handle_result(
-        &self,
-        disposition: KeyDisposition,
-        effect: Option<KeyEffect>,
-        result: HandleResult,
-    ) -> KeyRoutingDecision {
-        self.decision(disposition, effect, Some(result.snapshot))
-    }
-
-    fn decision(
-        &self,
-        disposition: KeyDisposition,
-        effect: Option<KeyEffect>,
-        snapshot: Option<Snapshot>,
-    ) -> KeyRoutingDecision {
-        KeyRoutingDecision {
-            candidates_changed: snapshot.is_some(),
-            disposition,
-            effect,
-            snapshot,
-            candidates_current: self.candidates_current(),
-        }
-    }
-
-    fn is_composing(&self) -> bool {
-        !self.snapshot().preedit.is_empty()
+fn key_down_intent_requires_candidates(intent: &KeyIntent, state: KeySessionState) -> bool {
+    match intent {
+        KeyIntent::ExtensionEntry => false,
+        KeyIntent::Mapping {
+            trigger: ConfigKeyMappingTrigger::Down,
+            output,
+            ..
+        } => state.composing && !state.candidates_current && output_requires_candidates(output),
+        KeyIntent::Mapping { .. } | KeyIntent::Unmapped => false,
     }
 }
 
 fn key_matches(
     key: &ConfigKeyPattern,
-    stroke: PhysicalKeyStroke,
+    stroke: KeyStroke,
     mode: ConfigInputMode,
     composing: bool,
 ) -> bool {
@@ -859,19 +537,17 @@ fn key_matches(
         && key
             .unicode
             .is_none_or(|value| Some(value) == stroke.unicode)
-        && key.modifiers.0 == stroke.modifiers
+        && key.modifiers == stroke.modifiers
         && key.input_mode.is_none_or(|value| value == mode)
         && key.when_composing.is_none_or(|value| value == composing)
 }
-
-/// Text committed by the shipped separator mapping that opens extension mode.
-const DEFAULT_SEPARATOR_TEXT: &str = "、";
 
 fn output_requires_candidates(output: &ConfigKeyOutput) -> bool {
     is_candidate_action(output)
         || matches!(
             output,
             ConfigKeyOutput::CommitTextAfterComposition { .. }
+                | ConfigKeyOutput::EnterExtensionOrCommitText { .. }
                 | ConfigKeyOutput::AlternateTextAfterComposition { .. }
         )
 }
@@ -885,7 +561,7 @@ fn is_candidate_action(output: &ConfigKeyOutput) -> bool {
     )
 }
 
-fn is_text_key(stroke: PhysicalKeyStroke) -> bool {
+pub(super) fn is_text_key(stroke: KeyStroke) -> bool {
     stroke
         .unicode
         .is_some_and(|character| !character.is_control())
@@ -895,6 +571,12 @@ fn is_text_key(stroke: PhysicalKeyStroke) -> bool {
 fn is_printable_key(virtual_key: u16) -> bool {
     matches!(
         virtual_key,
-        VK_SPACE | VK_0..=VK_9 | VK_A..=VK_Z | VK_NUMPAD0..=VK_DIVIDE | VK_OEM_1..=VK_OEM_3 | VK_OEM_4..=VK_OEM_7 | VK_OEM_102
+        VK_SPACE
+            | VK_0..=VK_9
+            | VK_A..=VK_Z
+            | VK_NUMPAD0..=VK_DIVIDE
+            | VK_OEM_1..=VK_OEM_3
+            | VK_OEM_4..=VK_OEM_7
+            | VK_OEM_102
     )
 }

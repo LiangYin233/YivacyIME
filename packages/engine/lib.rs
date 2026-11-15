@@ -28,11 +28,10 @@ pub use extensions::{
 };
 pub use key_routing::{
     KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent,
-    KeyRouteContinuation, KeyRouteOutcome, KeyRoutingContext, KeyRoutingDecision,
-    PhysicalKeyStroke,
+    KeyRoutingContext, KeyRoutingDecision,
 };
 pub use num_mode::NumModeProvider;
-pub use session::{EditResult, Session};
+pub use session::{EditResult, KeyRouteContinuation, KeyRouteOutcome, Session};
 pub use yivacy_types::{
     Action, Candidate, CandidateAttribute, CandidateNav as ConfigCandidateNav, CandidateSource,
     CommitResult, ContextScoreSnapshot, ErrorCode, HandleResult, InputMode as ConfigInputMode,

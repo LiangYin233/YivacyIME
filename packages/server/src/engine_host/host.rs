@@ -1012,7 +1012,7 @@ fn key_routing_input(route: &KeyRouteRequest) -> (KeyInputEvent, KeyRoutingConte
     (
         KeyInputEvent {
             phase: route.phase,
-            stroke: view::to_engine_physical_key_stroke(route.stroke),
+            stroke: view::key_stroke(route.stroke),
         },
         KeyRoutingContext {
             input_mode: route.context.input_mode,

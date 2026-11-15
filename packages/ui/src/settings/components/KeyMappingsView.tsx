@@ -92,6 +92,7 @@ function outputDescription(output: KeyMapping["output"]): { title: string; value
     case "insert_code": return { title: "输入编码", value: output.text };
     case "commit_text": return { title: "提交文本", value: output.text };
     case "commit_text_after_composition": return { title: "结束组字并输入", value: output.text };
+    case "enter_extension_or_commit_text": return { title: "进入扩展模式或结束组字并输入", value: output.text };
     case "alternate_text_after_composition": {
       const first = output.first;
       const second = output.second;

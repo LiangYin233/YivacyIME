@@ -577,7 +577,8 @@ pub fn validate_key_mappings(mappings: &[KeyMapping]) -> bool {
         match &mapping.output {
             KeyOutput::InsertCode { text }
             | KeyOutput::CommitText { text }
-            | KeyOutput::CommitTextAfterComposition { text } => {
+            | KeyOutput::CommitTextAfterComposition { text }
+            | KeyOutput::EnterExtensionOrCommitText { text } => {
                 if !valid_mapped_text(text) {
                     return false;
                 }

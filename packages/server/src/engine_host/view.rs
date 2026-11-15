@@ -3,9 +3,7 @@
 //! The bridge consumes `SessionView` directly: it never re-derives UTF-16
 //! lengths or visibility from internal structures.
 
-use yivacy_engine::{
-    Action, Candidate, CandidateAttribute, KeyStroke, PhysicalKeyStroke, Snapshot, SnapshotStatus,
-};
+use yivacy_engine::{Action, Candidate, CandidateAttribute, KeyStroke, Snapshot, SnapshotStatus};
 use yivacy_ipc::engine::{CandidateUpdateKind, EditAction, KeyStrokeView, SessionView};
 
 /// Immutable view of one internal snapshot.
@@ -80,19 +78,11 @@ fn display_annotation(candidate: &Candidate) -> Option<String> {
 pub(super) fn key_stroke(stroke: KeyStrokeView) -> KeyStroke {
     KeyStroke {
         virtual_key: stroke.virtual_key,
-        unicode: stroke.unicode,
-        modifiers: stroke.modifiers,
-    }
-}
-
-pub(super) fn to_engine_physical_key_stroke(stroke: KeyStrokeView) -> PhysicalKeyStroke {
-    PhysicalKeyStroke {
-        virtual_key: stroke.virtual_key,
         scan_code: stroke.scan_code,
         extended: stroke.extended,
         repeat: stroke.repeat,
         caps_lock: stroke.caps_lock,
         unicode: stroke.unicode,
-        modifiers: stroke.modifiers.0,
+        modifiers: stroke.modifiers,
     }
 }

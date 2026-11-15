@@ -10,7 +10,7 @@ use super::{
     KeyEventPhase, KeyInputEvent, KeyRouteContinuation, KeyRouteOutcome, KeyRoutingContext,
     KeyRoutingDecision, KeyStroke, LearningEvent, LearningSelectionSignal, LearningSink,
     LearningStore, LearningToken, LocalDateTime, ModeCandidate, ModeProvider, ModeRegistry,
-    PhysicalKeyStroke, Session, TimeModeProvider, UserDictionaryLayer, YivacyError,
+    Session, TimeModeProvider, UserDictionaryLayer, YivacyError,
 };
 
 static NEXT_LEARNING_FILE: AtomicU64 = AtomicU64::new(1);
@@ -1246,7 +1246,7 @@ fn extension_separator_mapping() -> ConfigKeyMapping {
     key_mapping(
         VK_OEM_5,
         ConfigKeyMappingTrigger::Down,
-        ConfigKeyOutput::CommitTextAfterComposition {
+        ConfigKeyOutput::EnterExtensionOrCommitText {
             text: "、".to_owned(),
         },
     )
@@ -1327,7 +1327,7 @@ fn extension_query_edits_stay_after_the_separator_and_empty_backspace_exits() {
         .route_decision(key_event(KeyEventPhase::Down, VK_BACK, None, 0), &context)
         .unwrap();
     assert_eq!(backspace.snapshot.unwrap(), at_query_start);
-    assert!(session.is_extension_mode());
+    assert!(session.is_extension_mode_for_test());
 
     session
         .route_decision(key_event(KeyEventPhase::Down, VK_RIGHT, None, 0), &context)
@@ -1384,14 +1384,14 @@ fn extension_no_results_consume_confirmation_and_passthrough_cancels_preedit() {
         .unwrap();
     assert_eq!(confirm.disposition, KeyDisposition::Consume);
     assert!(confirm.snapshot.is_none());
-    assert!(session.is_extension_mode());
+    assert!(session.is_extension_mode_for_test());
 
     let pass = session
         .route_decision(key_event(KeyEventPhase::Down, VK_F1, None, 0), &context)
         .unwrap();
     assert_eq!(pass.disposition, KeyDisposition::PassThrough);
     assert_eq!(pass.snapshot.unwrap().preedit, "");
-    assert!(!session.is_extension_mode());
+    assert!(!session.is_extension_mode_for_test());
 }
 
 #[test]
@@ -1422,7 +1422,7 @@ fn custom_separator_mapping_keeps_precedence_over_extension_entry() {
         )
         .unwrap();
     assert_eq!(result.snapshot.unwrap().preedit, "time!");
-    assert!(!session.is_extension_mode());
+    assert!(!session.is_extension_mode_for_test());
 }
 
 const SAMPLE_DATE_TIME: LocalDateTime = LocalDateTime {
@@ -1652,14 +1652,14 @@ fn key_event(
 ) -> KeyInputEvent {
     KeyInputEvent {
         phase,
-        stroke: PhysicalKeyStroke {
+        stroke: KeyStroke {
             virtual_key,
             scan_code: 0,
             extended: false,
             repeat: false,
             caps_lock: false,
             unicode,
-            modifiers,
+            modifiers: ConfigKeyModifiers(modifiers),
         },
     }
 }
@@ -1677,6 +1677,80 @@ impl Session {
             }
         }
     }
+}
+
+#[test]
+fn extension_entry_follows_configured_output_variant() {
+    let mut registry = ModeRegistry::new();
+    registry
+        .register("time", Arc::new(FixedModeProvider))
+        .unwrap();
+    let resources = ExtensionResources::new(EmojiTable::default(), registry);
+    let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::from_syllables(
+        "是",
+        ["shi"],
+        100,
+    )]))
+    .with_extension_resources(Arc::new(resources), ExtensionConfig::default());
+
+    let custom_key = VK_OEM_2;
+    let custom_trigger = key_mapping(
+        custom_key,
+        ConfigKeyMappingTrigger::Down,
+        ConfigKeyOutput::EnterExtensionOrCommitText {
+            text: "|".to_owned(),
+        },
+    );
+    let mut session = engine.new_session_with_key_mappings(vec![custom_trigger]);
+    let context = routing_context();
+
+    session
+        .handle(Action::InsertText("time".to_owned()))
+        .unwrap();
+    let entered = session
+        .route_decision(
+            key_event(KeyEventPhase::Down, custom_key, Some('/'), 0),
+            &context,
+        )
+        .unwrap();
+    assert_eq!(entered.disposition, KeyDisposition::Consume);
+    assert!(session.is_extension_mode_for_test());
+    assert_eq!(entered.snapshot.unwrap().preedit, "time\\");
+
+    session.handle(Action::Cancel).unwrap();
+    session
+        .handle(Action::InsertText("shi".to_owned()))
+        .unwrap();
+    let fallback = session
+        .route_decision(
+            key_event(KeyEventPhase::Down, custom_key, Some('/'), 0),
+            &context,
+        )
+        .unwrap();
+    assert_eq!(fallback.snapshot.unwrap().committed.unwrap().text, "是|");
+
+    let plain_dunhao = key_mapping(
+        VK_OEM_5,
+        ConfigKeyMappingTrigger::Down,
+        ConfigKeyOutput::CommitTextAfterComposition {
+            text: "、".to_owned(),
+        },
+    );
+    let mut mapped_commit = engine.new_session_with_key_mappings(vec![plain_dunhao]);
+    mapped_commit
+        .handle(Action::InsertText("time".to_owned()))
+        .unwrap();
+    let committed = mapped_commit
+        .route_decision(
+            key_event(KeyEventPhase::Down, VK_OEM_5, Some('\\'), 0),
+            &context,
+        )
+        .unwrap();
+    assert!(!mapped_commit.is_extension_mode_for_test());
+    assert_eq!(
+        committed.snapshot.unwrap().committed.unwrap().text,
+        "time、"
+    );
 }
 
 fn arrow_key_mappings() -> Vec<ConfigKeyMapping> {
@@ -4991,10 +5065,10 @@ mod runtime {
                 let next_id = session.candidate_learning_for_test().next_id();
                 let result = if explicit {
                     session
-                        .select_candidate_deferred_with_suffix(id, "😀")
+                        .select_candidate_deferred_with_suffix_for_test(id, "😀")
                         .unwrap()
                 } else {
-                    session.commit_with_suffix("😀").unwrap()
+                    session.commit_with_suffix_for_test("😀").unwrap()
                 };
                 assert_eq!(result.committed.as_ref().unwrap().text, "你好😀");
                 assert!(session.input_for_test().is_empty());
@@ -5061,7 +5135,7 @@ mod runtime {
             assert!(session.snapshot().candidates.is_empty());
             assert_eq!(session.selection_history_len_for_test(), 1);
             let next_id = session.candidate_learning_for_test().next_id();
-            let result = session.commit_with_suffix("，").unwrap();
+            let result = session.commit_with_suffix_for_test("，").unwrap();
             let commit = result.committed.unwrap();
             assert_eq!(commit.text, "你，");
             assert_eq!(commit.source, selected.source);
@@ -5102,10 +5176,10 @@ mod runtime {
             let suffix = "😀".repeat(512);
             let error = if explicit {
                 session
-                    .select_candidate_deferred_with_suffix(id, &suffix)
+                    .select_candidate_deferred_with_suffix_for_test(id, &suffix)
                     .unwrap_err()
             } else {
-                session.commit_with_suffix(&suffix).unwrap_err()
+                session.commit_with_suffix_for_test(&suffix).unwrap_err()
             };
             assert_eq!(error.code(), ErrorCode::ResourceLimit);
             assert_eq!(*session.snapshot(), snapshot);
@@ -7206,12 +7280,12 @@ mod runtime {
             .with_learning_sink(Arc::clone(&sink))
             .new_session();
         type_code(&mut session, "time");
-        assert!(session.can_enter_extension_mode());
+        assert!(session.can_enter_extension_mode_for_test());
         assert_eq!(
             session.teardown_policy(),
             crate::TeardownPolicy::CommitPreedit
         );
-        session.enter_extension_mode().unwrap();
+        session.enter_extension_mode_for_test().unwrap();
         assert_eq!(session.snapshot().preedit, "time\\");
         assert!(session.snapshot().candidates.is_empty());
         assert!(session.candidate_learning_for_test().entries().is_empty());
@@ -7252,7 +7326,7 @@ mod runtime {
     fn extension_query_edits_stay_after_the_command_and_backspace_exits_cleanly() {
         let mut session = mode_test_engine().new_session();
         type_code(&mut session, "time");
-        session.enter_extension_mode().unwrap();
+        session.enter_extension_mode_for_test().unwrap();
         session.handle(Action::Key(KeyStroke::text('🙂'))).unwrap();
         assert_eq!(session.snapshot().preedit, "time\\🙂");
         let candidate = &session.snapshot().candidates[0];
@@ -7343,7 +7417,7 @@ mod runtime {
         session.edit(Action::MoveCursor { delta: 1 }).unwrap();
         assert_eq!(session.snapshot().cursor_utf16, 4);
 
-        session.enter_extension_mode().unwrap();
+        session.enter_extension_mode_for_test().unwrap();
         session.edit(Action::MoveCursor { delta: -99 }).unwrap();
         assert_eq!(
             session.snapshot().cursor_utf16,
@@ -7361,7 +7435,7 @@ mod runtime {
     fn stale_extension_provider_results_cannot_replace_newer_query_metadata_or_ids() {
         let mut session = mode_test_engine().new_session();
         type_code(&mut session, "time");
-        session.enter_extension_mode().unwrap();
+        session.enter_extension_mode_for_test().unwrap();
         session.edit(Action::Key(KeyStroke::text('a'))).unwrap();
         let expected_next_id = session.candidate_learning_for_test().next_id();
         let query = session
@@ -7663,8 +7737,8 @@ mod runtime {
         };
         let mut session = engine.new_session();
         type_code(&mut session, "num");
-        assert!(session.can_enter_extension_mode());
-        session.enter_extension_mode().unwrap();
+        assert!(session.can_enter_extension_mode_for_test());
+        session.enter_extension_mode_for_test().unwrap();
         assert_eq!(session.snapshot().preedit, "num\\");
         session.refresh_candidates().unwrap();
         assert_eq!(

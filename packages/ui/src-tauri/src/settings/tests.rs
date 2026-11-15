@@ -963,10 +963,7 @@ macro_rules! yivacy_tests {
                 transaction.write_ui_document(preferences)
             };
 
-            let prefs = |candidate_ui| UiPreferences {
-                candidate_ui,
-                ..UiPreferences::default()
-            };
+            let prefs = |candidate_ui| UiPreferences { candidate_ui };
             let colors = |background: &str| crate::ui_preferences::CandidateColors {
                 background: background.into(),
                 ..CandidateUiConfig::default().colors

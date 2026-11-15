@@ -1,8 +1,6 @@
 //! Engine greetings and request exchanges over the shared framed transport.
 
-use crate::{
-    read_frame_after_idle, read_frame_timeout, write_frame_timeout, PipeError, PipeStream,
-};
+use crate::{read_frame_timeout, write_frame_timeout, PipeError, PipeStream};
 use std::time::{Duration, Instant};
 use yivacy_ipc::engine::{
     decode_engine_response, encode_engine_request, EngineRequest, EngineResponse, HelloRequest,
@@ -87,14 +85,6 @@ pub fn read_response(
         read_frame_timeout(stream, remaining(deadline).map_err(ExchangeError::Read)?)
             .map_err(ExchangeError::Read)?,
     )
-}
-
-/// Long management operations can wait for the first response byte indefinitely.
-pub fn read_response_after_idle(
-    stream: &mut PipeStream,
-    frame_timeout: Duration,
-) -> Result<EngineResponse, ExchangeError> {
-    decode_response(read_frame_after_idle(stream, frame_timeout).map_err(ExchangeError::Read)?)
 }
 
 /// Both directions use the caller's single absolute deadline.

@@ -55,13 +55,6 @@ impl Default for OverlayEntry {
 }
 
 impl UserOverlay {
-    pub fn with_parameters(parameters: yivacy_rules::LearningParameters) -> Self {
-        Self {
-            parameters: Arc::new(parameters),
-            ..Self::default()
-        }
-    }
-
     pub fn increment(&mut self, event: &LearningEvent) {
         if !valid_entry(&event.code, &event.text) {
             return;

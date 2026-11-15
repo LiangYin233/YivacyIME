@@ -373,6 +373,53 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn pending_empty_snapshot_retains_active_ui_until_completed() {
+            let _guard = COM_TEST_LOCK.lock().unwrap();
+            let owner = presenter();
+            let events = Rc::new(RefCell::new(Vec::new()));
+            let manager: ITfUIElementMgr = Host {
+                draw: false,
+                element: RefCell::new(None),
+                events: events.clone(),
+            }
+            .into();
+            owner.ui_element_mgr.replace(Some(manager));
+
+            let empty_snapshot = |selectable| CandidateSnapshot {
+                revision: 0,
+                selected_id: None,
+                visible: true,
+                selectable,
+                anchor: ScreenRect::default(),
+                candidates: Vec::new(),
+            };
+
+            owner.update_ui(navigation().custom_snapshot(true));
+            assert!(owner.registration.borrow().is_some());
+            assert!(owner.custom_ui.get());
+
+            // Switching to extension mode publishes a pending empty snapshot: keep registration open.
+            owner.update_ui(empty_snapshot(false));
+            assert!(owner.registration.borrow().is_some());
+            assert!(owner.custom_ui.get());
+            assert!(owner.navigation.borrow().custom_snapshot(owner.custom_ui.get()).visible);
+
+            // Subsequent pending Keep state update also preserves registration.
+            owner.update_ui_state(yivacy_ipc::CandidateStateUpdate {
+                visible: true,
+                selectable: false,
+                anchor: ScreenRect::default(),
+            });
+            assert!(owner.registration.borrow().is_some());
+
+            // Completed empty snapshot closes the UI cleanly.
+            owner.update_ui(empty_snapshot(true));
+            assert!(owner.registration.borrow().is_none());
+            assert!(!owner.custom_ui.get());
+            assert_eq!(&*events.borrow(), &["begin", "update", "update", "end"]);
+        }
+
+        #[test]
         fn host_negotiates_queries_selects_and_releases_the_candidate_element() {
             let _guard = COM_TEST_LOCK.lock().unwrap();
             for draw in [true, false] {

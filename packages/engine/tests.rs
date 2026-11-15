@@ -7551,7 +7551,8 @@ mod runtime {
         assert_eq!(texts("yiwanlingwu"), vec!["壹万零伍"]);
         assert_eq!(texts("yiwanlingshiwu"), vec!["壹万零壹拾伍"]);
         assert_eq!(texts("yiwansanqianerbai"), vec!["壹万叁仟贰佰"]);
-        assert!(texts("yibailingershi").is_empty());
+        // Grammar failures fall back to the longest valid prefix instead of emptying candidates.
+        assert_eq!(texts("yibailingershi"), vec!["壹佰零贰"]);
 
         // Leading `shi` emits both financial `壹拾...` and literal `拾...`.
         assert_eq!(texts("shi"), vec!["壹拾", "拾"]);
@@ -7566,7 +7567,7 @@ mod runtime {
         assert_eq!(texts("yibaiyi"), vec!["壹佰壹拾", "壹佰亿"]);
         assert_eq!(texts("yiyierqianwubaiwan"), vec!["壹亿贰仟伍佰万"]);
         assert_eq!(texts("yiyilingwubaiwan"), vec!["壹亿零伍佰万"]);
-        assert!(texts("yiyiwubaiwan").is_empty());
+        assert_eq!(texts("yiyiwubaiwan"), vec!["壹亿伍仟万"]);
 
         // Colloquial trailing-unit omission (`liangwanwu`, `yibaiwu`, `yiqianwu`, `yiyiwu`).
         assert_eq!(texts("yibaiwu"), vec!["壹佰伍拾"]);
@@ -7602,17 +7603,40 @@ mod runtime {
         assert_eq!(texts("wujiaoliu"), vec!["伍角陆分"]);
         assert_eq!(texts("sandianwuyuan"), vec!["叁元伍角"]);
 
-        // Incomplete / empty / invalid / cancelled queries return empty safely.
-        assert!(texts("").is_empty());
-        assert!(texts("yiq").is_empty());
-        assert!(texts("shi'").is_empty());
-        assert!(texts("abc").is_empty());
+        // Empty queries and invalid queries with no valid prefix show default 0-9 numerals.
+        let default_digits = vec!["零", "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖"];
+        assert_eq!(texts(""), default_digits);
+        assert_eq!(texts("'"), default_digits);
+        assert_eq!(texts("abc"), default_digits);
+        assert_eq!(texts("fu"), default_digits);
+
+        // Trailing incomplete syllables infer matching completions (with structural ahead of serial).
+        assert_eq!(texts("y"), vec!["壹"]);
+        assert_eq!(texts("s"), vec!["叁", "壹拾", "拾", "肆"]);
+        assert_eq!(texts("yib"), vec!["壹佰", "壹捌"]);
+        assert_eq!(texts("yiq"), vec!["壹仟", "壹柒"]);
+        assert_eq!(texts("yiqi"), vec!["壹柒", "壹仟"]);
+        assert_eq!(texts("yiqia"), vec!["壹仟"]);
+        assert_eq!(texts("shi'"), vec!["壹拾", "拾"]);
+        assert_eq!(texts("shi'e"), vec!["壹拾贰", "拾贰"]);
+        assert_eq!(texts("fuy"), vec!["负壹"]);
+
+        // Intermediate incomplete syntax & invalid suffixes keep the longest valid prefix.
+        assert_eq!(texts("yidian"), vec!["壹"]);
+        assert_eq!(texts("yidianw"), vec!["壹点伍"]);
+        assert_eq!(texts("yiyuanling"), vec!["壹元", "壹元整"]);
+        assert_eq!(texts("yiyuanlingw"), vec!["壹元", "壹元整"]);
+        assert_eq!(texts("yiyuanlingwuf"), vec!["壹元零伍分"]);
+        assert_eq!(texts("yix"), vec!["壹"]);
+        assert_eq!(texts("yibx"), vec!["壹"]);
+        assert_eq!(texts("yibax"), vec!["壹捌"]);
 
         let pre_cancelled = AtomicBool::new(true);
         assert!(provider
             .query("yiqiansanbaisishiwan", &pre_cancelled)
             .unwrap()
             .is_empty());
+        assert!(provider.query("", &pre_cancelled).unwrap().is_empty());
     }
 
     #[test]
@@ -7629,19 +7653,30 @@ mod runtime {
                 opencc_profile: OpenCcProfile::S2t,
             },
         );
+        let candidate_texts = |session: &crate::session::Session| -> Vec<String> {
+            session
+                .snapshot()
+                .candidates
+                .iter()
+                .map(|candidate| candidate.text.clone())
+                .collect()
+        };
         let mut session = engine.new_session();
         type_code(&mut session, "num");
         assert!(session.can_enter_extension_mode());
         session.enter_extension_mode().unwrap();
         assert_eq!(session.snapshot().preedit, "num\\");
+        session.refresh_candidates().unwrap();
+        assert_eq!(
+            candidate_texts(&session),
+            vec!["零", "壹", "貳", "叄", "肆", "伍", "陸", "柒", "捌", "玖"]
+        );
 
-        // Incomplete prefix stays composing with no candidates and ignores Space commit.
+        // Incomplete prefix keeps inferred candidates visible while composing.
         type_code(&mut session, "yiq");
         session.refresh_candidates().unwrap();
-        assert!(session.snapshot().candidates.is_empty());
-        let pending = session.handle(Action::Commit).unwrap();
-        assert!(pending.committed.is_none());
-        assert_eq!(pending.snapshot.preedit, "num\\yiq");
+        assert_eq!(session.snapshot().preedit, "num\\yiq");
+        assert_eq!(candidate_texts(&session), vec!["壹仟", "壹柒"]);
 
         type_code(&mut session, "iansanbaisishiwan");
         session.refresh_candidates().unwrap();

@@ -492,8 +492,17 @@ impl CandidatePresenter {
         }
     }
 
+    fn ui_active(visible: bool, selectable: bool, count: usize, registered: bool) -> bool {
+        visible && (count != 0 || (!selectable && registered))
+    }
+
     fn update_ui(&self, snapshot: CandidateSnapshot) {
-        let active = snapshot.visible && !snapshot.candidates.is_empty();
+        let active = Self::ui_active(
+            snapshot.visible,
+            snapshot.selectable,
+            snapshot.candidates.len(),
+            self.registration.borrow().is_some(),
+        );
         self.epoch.set(self.epoch.get().wrapping_add(1));
         self.navigation.borrow_mut().update(snapshot);
         if !active {
@@ -508,11 +517,20 @@ impl CandidatePresenter {
     /// Applies visibility and selectability changes while retaining the current
     /// rows, measured pages, host selection, and candidate-window navigation.
     fn update_ui_state(&self, state: CandidateStateUpdate) {
+        let registered = self.registration.borrow().is_some();
+        let nav_active = |navigation: &CandidateNavigationState| {
+            Self::ui_active(
+                navigation.visible(),
+                navigation.selectable(),
+                navigation.count(),
+                registered,
+            )
+        };
         let (changed, was_active, active) = {
             let mut navigation = self.navigation.borrow_mut();
-            let was_active = navigation.visible() && navigation.count() != 0;
+            let was_active = nav_active(&navigation);
             let changed = navigation.update_state(state);
-            let active = navigation.visible() && navigation.count() != 0;
+            let active = nav_active(&navigation);
             (changed, was_active, active)
         };
         if !active {

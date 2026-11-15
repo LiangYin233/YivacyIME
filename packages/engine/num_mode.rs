@@ -40,7 +40,7 @@ struct ParsedExpr {
     rank: u8,
 }
 
-// Closed syllable table; no entry is a prefix of another and concatenation is unambiguous.
+// Closed syllable table ordered with longer prefixes first (`qian` before `qi`, `bai` before `ba`).
 const LEXICON: [(&str, Token); 21] = [
     ("liang", Token::Digit(2)),
     ("zheng", Token::Zheng),
@@ -78,45 +78,137 @@ impl ModeProvider for NumModeProvider {
         if cancelled.load(Ordering::Acquire) {
             return Ok(Vec::new());
         }
-        let Some(tokens) = tokenize_query(query, cancelled) else {
-            return Ok(Vec::new());
-        };
-        if cancelled.load(Ordering::Acquire) {
-            return Ok(Vec::new());
-        }
-        Ok(evaluate_tokens(&tokens, cancelled))
+        Ok(query_candidates(query, cancelled).unwrap_or_default())
     }
 }
 
-fn tokenize_query(query: &str, cancelled: &AtomicBool) -> Option<Vec<Token>> {
-    let trimmed = query.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let normalized = trimmed.to_ascii_lowercase();
-    if !normalized
-        .bytes()
-        .all(|byte| byte.is_ascii_lowercase() || byte == b'\'')
-    {
-        return None;
+fn query_candidates(query: &str, cancelled: &AtomicBool) -> Option<Vec<ModeCandidate>> {
+    let parsed = parse_query(query, cancelled)?;
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+
+    if parsed.exact_complete && !parsed.full_tokens.is_empty() {
+        extend_unique(
+            &mut out,
+            &mut seen,
+            evaluate_tokens(&parsed.full_tokens, cancelled),
+        );
     }
 
-    let mut tokens = Vec::new();
-    for chunk in normalized.split('\'') {
-        if cancelled.load(Ordering::Acquire) || chunk.is_empty() {
+    if !parsed.completions.is_empty() {
+        let mut branch = Vec::new();
+        let mut completion_candidates = Vec::new();
+        for (prefix_len, token) in parsed.completions {
+            if cancelled.load(Ordering::Acquire) {
+                return None;
+            }
+            branch.clear();
+            branch.extend_from_slice(&parsed.full_tokens[..prefix_len]);
+            branch.push(token);
+            completion_candidates.extend(evaluate_tokens(&branch, cancelled));
+        }
+        completion_candidates
+            .sort_by_key(|candidate| candidate.annotation.as_deref() == Some("逐位"));
+        extend_unique(&mut out, &mut seen, completion_candidates);
+    }
+
+    if !out.is_empty() {
+        return (!cancelled.load(Ordering::Acquire)).then_some(out);
+    }
+
+    for end in (1..=parsed.full_tokens.len()).rev() {
+        if cancelled.load(Ordering::Acquire) {
             return None;
         }
+        let candidates = evaluate_tokens(&parsed.full_tokens[..end], cancelled);
+        if !candidates.is_empty() {
+            return Some(candidates);
+        }
+    }
+
+    (!cancelled.load(Ordering::Acquire)).then(default_candidates)
+}
+
+fn extend_unique(
+    out: &mut Vec<ModeCandidate>,
+    seen: &mut BTreeSet<String>,
+    candidates: Vec<ModeCandidate>,
+) {
+    for candidate in candidates {
+        if seen.insert(candidate.text.clone()) {
+            out.push(candidate);
+        }
+    }
+}
+
+fn default_candidates() -> Vec<ModeCandidate> {
+    UPPER_DIGITS
+        .into_iter()
+        .map(|digit| ModeCandidate {
+            text: digit.to_string(),
+            annotation: Some("大写".to_owned()),
+        })
+        .collect()
+}
+
+struct ParsedQuery {
+    full_tokens: Vec<Token>,
+    completions: Vec<(usize, Token)>,
+    exact_complete: bool,
+}
+
+fn parse_query(query: &str, cancelled: &AtomicBool) -> Option<ParsedQuery> {
+    let normalized = query.trim().to_ascii_lowercase();
+    let valid_len = normalized
+        .bytes()
+        .position(|byte| !(byte.is_ascii_lowercase() || byte == b'\''))
+        .unwrap_or(normalized.len());
+    let has_trailing_invalid = valid_len < normalized.len();
+    let chunks: Vec<&str> = normalized[..valid_len]
+        .split('\'')
+        .filter(|chunk| !chunk.is_empty())
+        .collect();
+
+    let mut full_tokens = Vec::new();
+    let mut completions = Vec::new();
+    let mut exact_complete = !has_trailing_invalid && !chunks.is_empty();
+
+    for (chunk_index, chunk) in chunks.iter().enumerate() {
+        let is_last_chunk = !has_trailing_invalid && chunk_index + 1 == chunks.len();
         let mut offset = 0;
         while offset < chunk.len() {
+            if cancelled.load(Ordering::Acquire) {
+                return None;
+            }
             let rest = &chunk[offset..];
-            let (syllable, token) = LEXICON
+            if is_last_chunk {
+                for (syllable, token) in LEXICON {
+                    if syllable != rest && syllable.starts_with(rest) {
+                        completions.push((full_tokens.len(), token));
+                    }
+                }
+            }
+            let Some((syllable, token)) = LEXICON
                 .iter()
-                .find(|(syllable, _)| rest.starts_with(syllable))?;
-            tokens.push(*token);
+                .find(|(syllable, _)| rest.starts_with(syllable))
+            else {
+                exact_complete = false;
+                return Some(ParsedQuery {
+                    full_tokens,
+                    completions,
+                    exact_complete,
+                });
+            };
+            full_tokens.push(*token);
             offset += syllable.len();
         }
     }
-    (!tokens.is_empty()).then_some(tokens)
+
+    Some(ParsedQuery {
+        full_tokens,
+        completions,
+        exact_complete,
+    })
 }
 
 fn evaluate_tokens(tokens: &[Token], cancelled: &AtomicBool) -> Vec<ModeCandidate> {

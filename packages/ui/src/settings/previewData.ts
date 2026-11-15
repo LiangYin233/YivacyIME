@@ -1,13 +1,15 @@
 import { DEFAULT_CANDIDATE_UI } from "../candidate/appearance";
-import type { SettingsState } from "../types";
+import type { CommandArgs, CommandResult, SettingsChange, SettingsCommand } from "../commands";
 import type {
   OctagramModelItem,
+  PagingShortcutId,
+  SettingsState,
   UserDictionaryCounts,
   UserDictionaryLayer,
   UserDictionaryPage,
 } from "../types";
 
-export const PREVIEW_OCTAGRAM_MODELS: OctagramModelItem[] = [
+const PREVIEW_OCTAGRAM_MODELS: OctagramModelItem[] = [
   {
     id: "preview-octagram-daily",
     name: "日常表达搭配",
@@ -22,7 +24,7 @@ export const PREVIEW_OCTAGRAM_MODELS: OctagramModelItem[] = [
   },
 ];
 
-export const PREVIEW_USER_DICTIONARY_COUNTS: UserDictionaryCounts = {
+const PREVIEW_USER_DICTIONARY_COUNTS: UserDictionaryCounts = {
   permanent_count: 5,
   frequency_count: 6,
 };
@@ -45,7 +47,7 @@ const previewUserDictionaryEntries: Record<UserDictionaryLayer, UserDictionaryPa
   ],
 };
 
-export function getPreviewUserDictionaryPage(
+function getPreviewUserDictionaryPage(
   layer: UserDictionaryLayer,
   offset: number,
   pageSize: number,
@@ -89,7 +91,7 @@ function cloneDefault(): SettingsState {
   return structuredClone(defaultSettings);
 }
 
-export function loadPreviewSettings(): SettingsState {
+function loadPreviewSettings(): SettingsState {
   try {
     const stored = localStorage.getItem("yivacy-settings");
     if (stored) {
@@ -110,10 +112,117 @@ export function loadPreviewSettings(): SettingsState {
   return cloneDefault();
 }
 
-export function persistPreviewSettings(settings: SettingsState) {
+function persistPreviewSettings(settings: SettingsState) {
   try {
     localStorage.setItem("yivacy-settings", JSON.stringify({ ...settings, user_dictionary_counts: null }));
   } catch {
     /* optional preview persistence */
+  }
+}
+
+const PAGING_SHORTCUT_ORDER: readonly PagingShortcutId[] = ["page_up_down", "minus_equals"];
+
+let previewSettings: SettingsState | null = null;
+
+function ensurePreviewSettings(): SettingsState {
+  if (!previewSettings) previewSettings = loadPreviewSettings();
+  return previewSettings;
+}
+
+function applyPreviewChange(current: SettingsState, change: SettingsChange): SettingsState {
+  const draft = structuredClone(current);
+  switch (change.type) {
+    case "candidate_ui":
+      draft.candidate_ui = change.config;
+      break;
+    case "learning":
+      draft.learning_enabled = change.enabled;
+      break;
+    case "extensions":
+      draft.extensions = change.extensions;
+      break;
+    case "log_level":
+      draft.log_level = change.level;
+      break;
+    case "toggle_shortcuts":
+      draft.toggle_input_shortcuts = change.keys;
+      break;
+    case "paging_shortcut":
+      draft.paging_shortcuts = PAGING_SHORTCUT_ORDER.filter((id) =>
+        id === change.id ? change.enabled : draft.paging_shortcuts.includes(id),
+      );
+      break;
+    case "abbreviation":
+      if (change.id === "first_letter") draft.first_letter_abbreviation = change.enabled;
+      else draft.retroflex_abbreviation = change.enabled;
+      break;
+    case "reset_key_mappings":
+      draft.key_mappings = structuredClone(defaultSettings.key_mappings);
+      draft.toggle_input_shortcuts = [...defaultSettings.toggle_input_shortcuts];
+      draft.custom_toggle_keys = [...defaultSettings.custom_toggle_keys];
+      draft.paging_shortcuts = [...defaultSettings.paging_shortcuts];
+      break;
+    case "import_dictionary": {
+      const fileName = change.path.split(/[\\/]/).pop() || change.path;
+      const name = fileName.replace(/\.dict\.yaml$/i, "");
+      draft.dictionaries = [
+        ...draft.dictionaries.filter((item) => item.file !== fileName),
+        { file: fileName, name, rows: null, stale: true },
+      ].sort((left, right) => left.file.localeCompare(right.file));
+      break;
+    }
+    case "remove_dictionary":
+      draft.dictionaries = draft.dictionaries.filter((item) => item.file !== change.file);
+      break;
+    case "rebuild_dictionary":
+      draft.dictionaries = draft.dictionaries.map((item) => ({ ...item, stale: false }));
+      break;
+    case "import_octagram_model": {
+      const fileName = change.path.split(/[\\/]/).pop() || change.path;
+      draft.octagram_models = draft.octagram_models.map((model) => ({ ...model, enabled: false }));
+      draft.octagram_models.push({
+        id: `octagram-preview-${Date.now()}`,
+        name: fileName.replace(/\.[^.]+$/, ""),
+        bytes: 0,
+        enabled: true,
+      });
+      break;
+    }
+    case "remove_octagram_model":
+      draft.octagram_models = draft.octagram_models.filter((model) => model.id !== change.id);
+      break;
+    case "octagram_model_enabled":
+      draft.octagram_models = draft.octagram_models.map((model) => ({
+        ...model,
+        enabled: model.id === change.id && change.enabled,
+      }));
+      break;
+  }
+  return draft;
+}
+
+export function invokePreviewSettings<K extends SettingsCommand>(
+  command: K,
+  args: CommandArgs<K>,
+): CommandResult<K> | undefined {
+  switch (command) {
+    case "settings_get_state":
+      return structuredClone(ensurePreviewSettings()) as CommandResult<K>;
+    case "settings_get_engine_status":
+      return null as CommandResult<K>;
+    case "settings_get_user_dictionary_counts":
+      return { ...PREVIEW_USER_DICTIONARY_COUNTS } as CommandResult<K>;
+    case "settings_get_user_dictionary_page": {
+      const pageArgs = args as CommandArgs<"settings_get_user_dictionary_page">;
+      return getPreviewUserDictionaryPage(pageArgs.layer, pageArgs.offset, pageArgs.pageSize) as CommandResult<K>;
+    }
+    case "settings_update": {
+      const updateArgs = args as CommandArgs<"settings_update">;
+      previewSettings = applyPreviewChange(ensurePreviewSettings(), updateArgs.change);
+      persistPreviewSettings(previewSettings);
+      return structuredClone(previewSettings) as CommandResult<K>;
+    }
+    default:
+      return undefined;
   }
 }

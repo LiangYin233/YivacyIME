@@ -16,19 +16,10 @@ export function OctagramPage() {
   );
   const previewModels = settings.octagram_models;
 
-  const applyImportedModel = async (fileName: string, path?: string, bytes = 0) => {
+  const applyImportedModel = async (fileName: string, path?: string) => {
     await withBusyState("正在导入 Octagram 模型", async () => {
       await update(
         { type: "import_octagram_model", path: path ?? fileName },
-        (draft) => {
-          draft.octagram_models = draft.octagram_models.map((model) => ({ ...model, enabled: false }));
-          draft.octagram_models.push({
-            id: `octagram-preview-${Date.now()}`,
-            name: fileName.replace(/\.[^.]+$/, ""),
-            bytes,
-            enabled: true,
-          });
-        },
         "Octagram 模型已导入，请重启引擎后生效",
       );
     });
@@ -46,19 +37,13 @@ export function OctagramPage() {
       showToast("模型文件为空", "error");
       return;
     }
-    void applyImportedModel(file.name, undefined, file.size);
+    void applyImportedModel(file.name);
   };
 
   const setEnabled = async (item: OctagramModelItem, enabled: boolean) => {
     await withBusyState(enabled ? "正在启用 Octagram 模型" : "正在停用 Octagram 模型", async () => {
       await update(
         { type: "octagram_model_enabled", id: item.id, enabled },
-        (draft) => {
-          draft.octagram_models = draft.octagram_models.map((model) => ({
-            ...model,
-            enabled: model.id === item.id && enabled,
-          }));
-        },
         enabled ? "Octagram 模型已启用，请重启引擎后生效" : "Octagram 模型已停用，请重启引擎后生效",
       );
     });
@@ -69,7 +54,6 @@ export function OctagramPage() {
     await withBusyState("正在移除 Octagram 模型", async () => {
       await update(
         { type: "remove_octagram_model", id: item.id },
-        (draft) => { draft.octagram_models = draft.octagram_models.filter((model) => model.id !== item.id); },
         "Octagram 模型已移除，设置已更新",
       );
     });

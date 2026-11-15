@@ -9,6 +9,11 @@ use crate::error::UiError;
 use garde::Validate;
 use serde::{Deserialize, Serialize};
 use yivacy_host::DataRoot;
+use yivacy_ipc::ui::{
+    DEFAULT_CANDIDATES_PER_PAGE, DEFAULT_CANDIDATE_ENTER_MS, DEFAULT_CANDIDATE_EXIT_MS,
+    DEFAULT_CANDIDATE_HIGHLIGHT_MS, MAX_CANDIDATES_PER_PAGE, MAX_CANDIDATE_ANIMATION_MS,
+    MAX_CANDIDATE_HIGHLIGHT_MS, MIN_CANDIDATES_PER_PAGE,
+};
 
 #[derive(Deserialize)]
 struct CandidateTheme {
@@ -21,9 +26,6 @@ static CANDIDATE_THEMES: std::sync::LazyLock<Vec<CandidateTheme>> =
         serde_json::from_str(include_str!("../../candidate-themes.json"))
             .expect("candidate theme catalogue should be valid JSON")
     });
-
-const MAX_ANIMATION_MS: u16 = 2000;
-const MAX_HIGHLIGHT_MS: u16 = 1000;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Validate)]
 #[serde(deny_unknown_fields)]
@@ -56,26 +58,26 @@ impl Default for CandidateColors {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Validate)]
 #[serde(default, deny_unknown_fields)]
 pub struct CandidateUiConfig {
-    #[garde(range(min = 1, max = 9))]
+    #[garde(range(min = MIN_CANDIDATES_PER_PAGE, max = MAX_CANDIDATES_PER_PAGE))]
     pub candidates_per_page: u8,
     #[garde(dive)]
     pub colors: CandidateColors,
-    #[garde(range(max = MAX_ANIMATION_MS))]
+    #[garde(range(max = MAX_CANDIDATE_ANIMATION_MS))]
     pub enter_ms: u16,
-    #[garde(range(max = MAX_ANIMATION_MS))]
+    #[garde(range(max = MAX_CANDIDATE_ANIMATION_MS))]
     pub exit_ms: u16,
-    #[garde(range(max = MAX_HIGHLIGHT_MS))]
+    #[garde(range(max = MAX_CANDIDATE_HIGHLIGHT_MS))]
     pub highlight_ms: u16,
 }
 
 impl Default for CandidateUiConfig {
     fn default() -> Self {
         Self {
-            candidates_per_page: 7,
+            candidates_per_page: DEFAULT_CANDIDATES_PER_PAGE,
             colors: CandidateColors::default(),
-            enter_ms: 100,
-            exit_ms: 100,
-            highlight_ms: 140,
+            enter_ms: DEFAULT_CANDIDATE_ENTER_MS,
+            exit_ms: DEFAULT_CANDIDATE_EXIT_MS,
+            highlight_ms: DEFAULT_CANDIDATE_HIGHLIGHT_MS,
         }
     }
 }

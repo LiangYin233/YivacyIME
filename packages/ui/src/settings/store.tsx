@@ -4,11 +4,6 @@ import { hasTauri, invokeSettings } from "../ipc";
 import type { SettingsChange } from "../commands";
 import { MAX_USER_DICTIONARY_PAGE_SIZE } from "../runtimeContracts";
 import { SettingsRecovery } from "./SettingsRecovery";
-import {
-  getPreviewUserDictionaryPage,
-  loadPreviewSettings,
-  persistPreviewSettings,
-} from "./previewData";
 import type {
   ConfigIssue,
   EngineRuntimeStatus,
@@ -37,11 +32,7 @@ export type SettingsContextValue = {
   refreshEngineStatus: () => Promise<void>;
   restartEngine: () => Promise<void>;
   blocking: BlockingOperation | null;
-  update: (
-    change: SettingsChange,
-    localApply: (draft: SettingsState) => void,
-    message?: string,
-  ) => Promise<void>;
+  update: (change: SettingsChange, message?: string) => Promise<void>;
   getUserDictionaryPage: (layer: UserDictionaryLayer, offset: number) => Promise<UserDictionaryPage | null>;
   deleteUserDictionaryEntry: (layer: UserDictionaryLayer, code: string, text: string) => Promise<boolean>;
   clearUserDictionary: () => Promise<void>;
@@ -53,18 +44,16 @@ export type SettingsContextValue = {
 const SettingsContext = createContext<SettingsContextValue | null>(null);
 
 export function SettingsProvider({ children }: { children: ReactNode }) {
-  const [loadState, setLoadState] = useState<{ kind: "loading" } | { kind: "ready" } | { kind: "error"; message: string; issues: ConfigIssue[] }>(() => ({ kind: hasTauri ? "loading" : "ready" }));
-  const [settings, setSettings] = useState<SettingsState | null>(() => hasTauri ? null : loadPreviewSettings());
+  const [loadState, setLoadState] = useState<{ kind: "loading" } | { kind: "ready" } | { kind: "error"; message: string; issues: ConfigIssue[] }>(() => ({ kind: "loading" }));
+  const [settings, setSettings] = useState<SettingsState | null>(null);
   const [activeSection, setActiveSection] = useState<SettingsSection>("overview");
-  const [engineStatus, setEngineStatus] = useState<EngineRuntimeStatus | null | undefined>(hasTauri ? undefined : null);
+  const [engineStatus, setEngineStatus] = useState<EngineRuntimeStatus | null | undefined>(undefined);
   const [toast, setToast] = useState<{ message: string; tone: ToastTone } | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
   const settingsQueue = useRef(Promise.resolve());
   const statusInFlight = useRef(false);
   const restartInFlight = useRef(false);
   const [blocking, setBlocking] = useState<BlockingOperation | null>(null);
-
-  useEffect(() => { if (!hasTauri && settings) persistPreviewSettings(settings); }, [settings]);
 
   useEffect(() => () => window.clearTimeout(toastTimer.current), []);
 
@@ -86,7 +75,6 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const readSettings = useCallback(async () => {
-    if (!hasTauri) return;
     let failure = "设置读取失败";
     const remote = await invokeSettings("settings_get_state", undefined, (message) => { failure = message; });
     if (remote) {
@@ -101,7 +89,6 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const refresh = useCallback(() => enqueueSettings(readSettings), [enqueueSettings, readSettings]);
 
   const refreshUserDictionaryCounts = useCallback(async () => {
-    if (!hasTauri) return;
     const counts = await invokeSettings(
       "settings_get_user_dictionary_counts",
       undefined,
@@ -116,10 +103,6 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, [activeSection, mutateSettings, refreshUserDictionaryCounts]);
 
   const refreshEngineStatus = useCallback(async () => {
-    if (!hasTauri) {
-      setEngineStatus(null);
-      return;
-    }
     if (statusInFlight.current || restartInFlight.current) return;
     statusInFlight.current = true;
     try {
@@ -162,7 +145,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, [enqueueSettings, readSettings, invalidateUserDictionary, showToast]);
 
   const update = useCallback<SettingsContextValue["update"]>(
-    (change, localApply, message) => {
+    (change, message) => {
       const pauses = PAUSES_ENGINE.has(change.type);
       return enqueueSettings(async () => {
         if (pauses) {
@@ -170,17 +153,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         }
         try {
           const remote = await invokeSettings("settings_update", { change }, (error) => showToast(error, "error"));
-          if (remote) {
-            mutateSettings((current) => ({ ...current, ...remote }));
-          } else if (!hasTauri) {
-            mutateSettings((current) => {
-              const draft = structuredClone(current);
-              localApply(draft);
-              return draft;
-            });
-          } else {
-            return;
-          }
+          if (!remote) return;
+          mutateSettings((current) => ({ ...current, ...remote }));
           if (message) showToast(message);
         } finally {
           if (pauses) setBlocking(null);
@@ -191,7 +165,6 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   );
 
   const getUserDictionaryPage = useCallback(async (layer: UserDictionaryLayer, offset: number) => {
-    if (!hasTauri) return getPreviewUserDictionaryPage(layer, offset, MAX_USER_DICTIONARY_PAGE_SIZE);
     const page = await invokeSettings(
       "settings_get_user_dictionary_page",
       { layer, offset, pageSize: MAX_USER_DICTIONARY_PAGE_SIZE },

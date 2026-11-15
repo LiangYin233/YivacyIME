@@ -146,28 +146,19 @@ export function OverviewPage() {
   const saveExtensions = (
     extensions: typeof settings.extensions,
     message: string,
-  ) => saveInputPreference({ type: "extensions", extensions }, (draft) => {
-    draft.extensions = extensions;
-  }, message);
+  ) => saveInputPreference({ type: "extensions", extensions }, message);
 
   const setPagingShortcut = async (id: PagingShortcutId, enabled: boolean) => {
-    await saveInputPreference({ type: "paging_shortcut", id, enabled }, (draft) => {
-      draft.paging_shortcuts = withToggled(PAGING_SHORTCUTS, draft.paging_shortcuts, id, enabled);
-    }, "翻页快捷键已保存，重启引擎后生效");
+    await saveInputPreference({ type: "paging_shortcut", id, enabled }, "翻页快捷键已保存，重启引擎后生效");
   };
 
   const setAbbreviation = async (id: AbbreviationPresetId, enabled: boolean) => {
-    await saveInputPreference({ type: "abbreviation", id, enabled }, (draft) => {
-      if (id === "first_letter") draft.first_letter_abbreviation = enabled;
-      else draft.retroflex_abbreviation = enabled;
-    }, "简拼设置已保存，重启引擎后生效");
+    await saveInputPreference({ type: "abbreviation", id, enabled }, "简拼设置已保存，重启引擎后生效");
   };
 
   const setToggleShortcut = async (id: ToggleShortcutKeyId, enabled: boolean) => {
     const keys = withToggled(TOGGLE_SHORTCUTS, settings.toggle_input_shortcuts, id, enabled);
-    await saveInputPreference({ type: "toggle_shortcuts", keys }, (draft) => {
-      draft.toggle_input_shortcuts = keys;
-    }, "切换快捷键已保存，重启引擎后生效");
+    await saveInputPreference({ type: "toggle_shortcuts", keys }, "切换快捷键已保存，重启引擎后生效");
   };
 
   return (
@@ -215,7 +206,7 @@ export function OverviewPage() {
               id="learning-toggle"
               label="个性化学习"
               checked={settings.learning_enabled}
-              onChange={(enabled) => void update({ type: "learning", enabled }, (draft) => { draft.learning_enabled = enabled; }, enabled ? "个性化学习已开启，重启引擎后生效" : "个性化学习已关闭，重启引擎后生效")}
+              onChange={(enabled) => void update({ type: "learning", enabled }, enabled ? "个性化学习已开启，重启引擎后生效" : "个性化学习已关闭，重启引擎后生效")}
             />
             <ToggleLine
               id="first-letter-abbreviation"

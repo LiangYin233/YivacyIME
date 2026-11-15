@@ -16,7 +16,7 @@ test('input preference switches serialize saves, preserve failed values, and sur
       custom_toggle_keys: [],
       paging_shortcuts: ['page_up_down'],
     },
-    update: (change, localApply) => new Promise(resolve => pending.push({ change, localApply, resolve })),
+    update: (change) => new Promise(resolve => pending.push({ change, resolve })),
     refresh: () => Promise.resolve(),
     refreshEngineStatus: () => Promise.resolve(),
     setActiveSection: (section) => navigated.push(section),
@@ -114,11 +114,9 @@ test('input preference switches serialize saves, preserve failed values, and sur
     assert.deepEqual(pending[0].change, { type: 'toggle_shortcuts', keys: ['right_shift'] });
     await act(async () => pending.shift().resolve());
 
-    const finishExtensionSave = async () => {
+    const finishExtensionSave = async (patch) => {
       const save = pending.shift();
-      const draft = structuredClone(globalThis.overviewTest.settings);
-      save.localApply(draft);
-      globalThis.overviewTest.settings = draft;
+      globalThis.overviewTest.settings = { ...globalThis.overviewTest.settings, ...patch };
       await act(async () => { save.resolve(); render(); });
     };
     const emoji = document.getElementById('emoji-enabled');
@@ -132,7 +130,7 @@ test('input preference switches serialize saves, preserve failed values, and sur
     });
     assert.equal(emoji.disabled, true);
     assert.equal(profile.disabled, true);
-    await finishExtensionSave();
+    await finishExtensionSave({ extensions: { emoji_enabled: false, opencc_profile: 'unchanged' } });
     assert.equal(emoji.disabled, false);
     assert.equal(profile.disabled, false);
     assert.equal(profile.options.length, 19);
@@ -149,7 +147,7 @@ test('input preference switches serialize saves, preserve failed values, and sur
       assert.equal(emoji.disabled, true);
       assert.equal(profile.disabled, true);
       assert.equal(profile.querySelector(`option[value="${value}"]`).textContent, label);
-      await finishExtensionSave();
+      await finishExtensionSave({ extensions: { emoji_enabled: false, opencc_profile: value } });
       assert.equal(emoji.disabled, false);
       assert.equal(profile.disabled, false);
     }
@@ -165,7 +163,7 @@ test('input preference switches serialize saves, preserve failed values, and sur
     await act(async () => document.getElementById('learning-toggle').click());
     assert.equal(pending.length, 1);
     assert.deepEqual(pending[0].change, { type: 'learning', enabled: false });
-    await finishExtensionSave();
+    await finishExtensionSave({ learning_enabled: false });
     assert.match(privacyCard.textContent, /本机词频学习已关闭/);
 
     const buttons = [...privacyCard.querySelectorAll('.privacy-actions button')];

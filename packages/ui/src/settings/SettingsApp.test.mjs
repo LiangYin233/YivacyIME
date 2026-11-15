@@ -65,7 +65,7 @@ test('key mappings show sided modifiers and US key labels from shared constants'
   const { renderToStaticMarkup } = await import('react-dom/server');
   const mappings = [
     keys.VK_LSHIFT, keys.VK_RSHIFT, keys.VK_LCONTROL, keys.VK_RCONTROL,
-    keys.VK_LMENU, keys.VK_RMENU, keys.VK_OEM_7, keys.VK_OEM_5,
+    keys.VK_LMENU, keys.VK_RMENU, keys.VK_SNAPSHOT, keys.VK_OEM_7, keys.VK_OEM_5,
     keys.VK_A, keys.VK_0, keys.VK_F1, keys.VK_F24,
   ].map(virtual_key => ({
     key: { virtual_key, modifiers: 0, input_mode: 'chinese' },
@@ -77,7 +77,7 @@ test('key mappings show sided modifiers and US key labels from shared constants'
   });
   const html = renderToStaticMarkup(createElement(KeyMappingsView, { mappings }));
   assert.deepEqual([...html.matchAll(/<kbd>(.*?)<\/kbd>/g)].map(([, label]) => label), [
-    '左 Shift', '右 Shift', '左 Ctrl', '右 Ctrl', '左 Alt', '右 Alt', '&#x27;', '\\',
+    '左 Shift', '右 Shift', '左 Ctrl', '右 Ctrl', '左 Alt', '右 Alt', 'Print Screen', '&#x27;', '\\',
     'A', '0', 'F1', 'F24', 'Ctrl', 'Alt', 'Shift', 'Win', 'Space',
   ]);
 });
@@ -212,10 +212,7 @@ test('concurrent settings saves reach the backend in submission order', async ()
     }, import.meta.url);
     const { root, act, createElement, module: { SettingsProvider, SettingsProbe } } = fixture;
     await act(async () => root.render(createElement(SettingsProvider, null, createElement(SettingsProbe))));
-    const save = (level) => globalThis.settingsSaveView.update(
-      { type: 'log_level', level },
-      () => assert.fail('desktop saves use the server response'),
-    );
+    const save = (level) => globalThis.settingsSaveView.update({ type: 'log_level', level });
 
     let first;
     let second;
@@ -268,7 +265,7 @@ test('settings and user counts refresh independently and preserve other state', 
     const { root, act, createElement, module: { SettingsProvider, SettingsProbe } } = fixture;
     await act(async () => root.render(createElement(SettingsProvider, null, createElement(SettingsProbe))));
     const current = () => globalThis.settingsPatchView;
-    const save = () => current().update({ type: 'learning', enabled: false }, () => assert.fail('desktop saves use the server response'));
+    const save = () => current().update({ type: 'learning', enabled: false });
 
     assert.deepEqual(commands, ['settings_get_state']);
     assert.equal(current().settings.user_dictionary_counts, null);
@@ -300,7 +297,7 @@ test('settings and user counts refresh independently and preserve other state', 
     assert.equal(current().settings.user_dictionary_counts, counts);
 
     response = { dictionaries: [], octagram_models: [] };
-    await act(async () => current().update({ type: 'remove_dictionary', file: 'sample.dict.yaml' }, () => assert.fail('desktop saves use the server response')));
+    await act(async () => current().update({ type: 'remove_dictionary', file: 'sample.dict.yaml' }));
     assert.deepEqual(current().settings.dictionaries, []);
     assert.deepEqual(current().settings.octagram_models, []);
     assert.equal(current().settings.learning_enabled, false);
@@ -483,6 +480,42 @@ test('dictionaries page allows removing the last dictionary and renders an empty
   } finally {
     if (fixture) await fixture.close();
     delete globalThis.dictionaryRemoveTest;
+    await dom.restore();
+  }
+});
+
+test('browser preview adapter simulates settings updates', async () => {
+  const dom = installReactDom();
+  let fixture;
+  try {
+    fixture = await mountReactModule({
+      stdin: {
+        contents: 'export { SettingsProvider } from "./src/settings/store"; import { useSettings } from "./src/settings/store"; export function Probe() { globalThis.previewProbe = useSettings(); return null; }',
+        resolveDir: process.cwd(),
+      },
+      plugins: [mockModules([
+        [/^@tauri-apps\/api\/core$/, 'export const invoke = async () => { throw new Error("unexpected tauri invoke"); };'],
+        [/^@tauri-apps\/api\/event$/, 'export const listen = async () => () => {};'],
+      ])],
+    }, import.meta.url);
+    const { root, act, createElement, module: { SettingsProvider, Probe } } = fixture;
+    await act(async () => root.render(createElement(SettingsProvider, null, createElement(Probe))));
+    const current = () => globalThis.previewProbe;
+    await act(async () => current().refreshEngineStatus());
+    assert.equal(current().engineStatus, null);
+    assert.equal(current().settings.learning_enabled, true);
+
+    await act(async () => current().update({ type: 'learning', enabled: false }));
+    assert.equal(current().settings.learning_enabled, false);
+
+    await act(async () => current().update({ type: 'import_dictionary', path: 'C:/custom.dict.yaml' }));
+    assert.ok(current().settings.dictionaries.some(item => item.file === 'custom.dict.yaml' && item.stale));
+
+    await act(async () => current().update({ type: 'rebuild_dictionary' }));
+    assert.equal(current().settings.dictionaries.every(item => !item.stale), true);
+  } finally {
+    if (fixture) await fixture.close();
+    delete globalThis.previewProbe;
     await dom.restore();
   }
 });

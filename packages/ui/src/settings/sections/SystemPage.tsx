@@ -31,7 +31,6 @@ export function SystemPage() {
     }
     await runPending(() => update(
       { type: "reset_key_mappings" },
-      () => {},
       "默认键位已恢复，重启引擎后生效",
     ));
   };
@@ -48,7 +47,7 @@ export function SystemPage() {
             <span><strong>日志级别</strong></span>
             <SettingsSelect id="log-level" width="fill" value={settings.log_level} onChange={(event) => {
               const level = event.target.value;
-              void update({ type: "log_level", level }, (draft) => { draft.log_level = level; }, "日志级别已保存，重启引擎后生效");
+              void update({ type: "log_level", level }, "日志级别已保存，重启引擎后生效");
             }}>
               <option value="error">仅错误</option>
               <option value="warn">警告</option>

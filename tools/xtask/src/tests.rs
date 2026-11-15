@@ -12,7 +12,12 @@ macro_rules! tests {
             .unwrap();
             super::run(&root, false).unwrap();
             super::run(&root, true).unwrap();
-            for output in [super::OUTPUT, super::THEMES_OUTPUT, super::RUNTIME_CONTRACTS_OUTPUT] {
+            for output in [
+                super::OUTPUT,
+                super::THEMES_OUTPUT,
+                super::RUNTIME_CONTRACTS_OUTPUT,
+                super::CANDIDATE_STYLES_OUTPUT,
+            ] {
                 let path = root.join(output);
                 std::fs::write(&path, "outdated").unwrap();
                 assert_eq!(super::run(&root, true).unwrap_err(), format!("{output} is out of date; run cargo xtask key-codes"));

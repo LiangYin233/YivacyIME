@@ -60,6 +60,77 @@ pub use yivacy_rules::{
     KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern, TeardownPolicy,
 };
 
+/// Display labels for named virtual keys shared by settings and key-mapping views.
+pub const VIRTUAL_KEY_LABELS: &[(u16, &str)] = &[
+    (key_codes::VK_BACK, "Backspace"),
+    (key_codes::VK_TAB, "Tab"),
+    (key_codes::VK_RETURN, "Enter"),
+    (key_codes::VK_SHIFT, "Shift"),
+    (key_codes::VK_CONTROL, "Ctrl"),
+    (key_codes::VK_MENU, "Alt"),
+    (key_codes::VK_CAPITAL, "Caps Lock"),
+    (key_codes::VK_ESCAPE, "Esc"),
+    (key_codes::VK_SPACE, "Space"),
+    (key_codes::VK_PRIOR, "Page Up"),
+    (key_codes::VK_NEXT, "Page Down"),
+    (key_codes::VK_END, "End"),
+    (key_codes::VK_HOME, "Home"),
+    (key_codes::VK_LEFT, "←"),
+    (key_codes::VK_UP, "↑"),
+    (key_codes::VK_RIGHT, "→"),
+    (key_codes::VK_DOWN, "↓"),
+    (key_codes::VK_SNAPSHOT, "Print Screen"),
+    (key_codes::VK_INSERT, "Insert"),
+    (key_codes::VK_DELETE, "Delete"),
+    (key_codes::VK_LWIN, "Win"),
+    (key_codes::VK_RWIN, "Win"),
+    (key_codes::VK_LSHIFT, "左 Shift"),
+    (key_codes::VK_RSHIFT, "右 Shift"),
+    (key_codes::VK_LCONTROL, "左 Ctrl"),
+    (key_codes::VK_RCONTROL, "右 Ctrl"),
+    (key_codes::VK_LMENU, "左 Alt"),
+    (key_codes::VK_RMENU, "右 Alt"),
+    (key_codes::VK_OEM_1, ";"),
+    (key_codes::VK_OEM_PLUS, "="),
+    (key_codes::VK_OEM_COMMA, ","),
+    (key_codes::VK_OEM_MINUS, "-"),
+    (key_codes::VK_OEM_PERIOD, "."),
+    (key_codes::VK_OEM_2, "/"),
+    (key_codes::VK_OEM_3, "`"),
+    (key_codes::VK_OEM_4, "["),
+    (key_codes::VK_OEM_5, "\\"),
+    (key_codes::VK_OEM_6, "]"),
+    (key_codes::VK_OEM_7, "'"),
+];
+
+/// Display order and labels for key modifier bits.
+pub const KEY_MODIFIER_LABELS: &[(u16, &str)] = &[
+    (KeyModifiers::CONTROL, "Ctrl"),
+    (KeyModifiers::ALT, "Alt"),
+    (KeyModifiers::SHIFT, "Shift"),
+    (KeyModifiers::SUPER, "Win"),
+];
+
+/// Formats one non-zero virtual-key code using the shared display table.
+pub fn virtual_key_label(virtual_key: u16) -> std::borrow::Cow<'static, str> {
+    if matches!(
+        virtual_key,
+        key_codes::VK_0..=key_codes::VK_9 | key_codes::VK_A..=key_codes::VK_Z
+    ) {
+        return std::borrow::Cow::Owned((virtual_key as u8 as char).to_string());
+    }
+    if matches!(virtual_key, key_codes::VK_F1..=key_codes::VK_F24) {
+        return std::borrow::Cow::Owned(format!("F{}", virtual_key - key_codes::VK_F1 + 1));
+    }
+    if let Some((_, label)) = VIRTUAL_KEY_LABELS
+        .iter()
+        .find(|(code, _)| *code == virtual_key)
+    {
+        return std::borrow::Cow::Borrowed(label);
+    }
+    std::borrow::Cow::Owned(format!("VK {:02X}", virtual_key))
+}
+
 /// One normalized platform key-down event. Key-up remains with the host.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct KeyStrokeView {

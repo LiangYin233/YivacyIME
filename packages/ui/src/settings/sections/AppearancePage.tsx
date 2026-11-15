@@ -1,5 +1,11 @@
 import CheckCircleRoundedIcon from "@mui/icons-material/CheckCircleRounded";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import {
+  MAX_CANDIDATES_PER_PAGE,
+  MAX_CANDIDATE_ANIMATION_MS,
+  MAX_CANDIDATE_HIGHLIGHT_MS,
+  MIN_CANDIDATES_PER_PAGE,
+} from "../../runtimeContracts";
 import type { CandidateUiConfig } from "../../types";
 import {
   candidateAppearanceStyle,
@@ -11,24 +17,34 @@ import { CANDIDATE_THEMES } from "../../themes";
 import { SettingsSelect } from "../components/SettingsSelect";
 import { useSettings } from "../store";
 import { usePendingAction } from "../usePendingAction";
-import { useSettingsDraft } from "../useSettingsDraft";
 
 const durations = [
-  { key: "enter_ms", label: "入场动画", max: 2000 },
-  { key: "exit_ms", label: "退场动画", max: 2000 },
-  { key: "highlight_ms", label: "高亮过渡", max: 1000 },
+  { key: "enter_ms", label: "入场动画", max: MAX_CANDIDATE_ANIMATION_MS },
+  { key: "exit_ms", label: "退场动画", max: MAX_CANDIDATE_ANIMATION_MS },
+  { key: "highlight_ms", label: "高亮过渡", max: MAX_CANDIDATE_HIGHLIGHT_MS },
 ] as const;
+
+function sameCandidateUi(left: CandidateUiConfig, right: CandidateUiConfig): boolean {
+  const keys = Object.keys(left) as (keyof CandidateUiConfig)[];
+  return keys.length === Object.keys(right).length
+    && keys.every((key) => Object.is(left[key], right[key]));
+}
 
 export function AppearancePage() {
   const { settings, update } = useSettings();
-  const { draft, setDraft, changed } = useSettingsDraft<CandidateUiConfig>(settings.candidate_ui);
+  const [draft, setDraft] = useState(settings.candidate_ui);
+  const previousSaved = useRef(settings.candidate_ui);
+  useEffect(() => {
+    const previous = previousSaved.current;
+    previousSaved.current = settings.candidate_ui;
+    setDraft((current) => sameCandidateUi(current, previous) ? settings.candidate_ui : current);
+  }, [settings.candidate_ui]);
+  const changed = !sameCandidateUi(draft, settings.candidate_ui);
   const [saving, runPending] = usePendingAction();
   const [previewKey, setPreviewKey] = useState(0);
   const selectedTheme = candidateThemeForColors(draft.colors);
   const customColors = selectedTheme === undefined;
-  const save = () => runPending(() => update({ type: "candidate_ui", config: draft }, (state) => {
-    state.candidate_ui = draft;
-  }, "候选框外观已保存并生效"));
+  const save = () => runPending(() => update({ type: "candidate_ui", config: draft }, "候选框外观已保存并生效"));
   return <div className="page-stack">
     <section className="panel">
       <div className="panel-heading"><div><h2>候选显示与外观</h2></div>
@@ -74,7 +90,10 @@ export function AppearancePage() {
             <span><strong>每页候选上限</strong><small>窗口宽度不足时提前分页；保存后即时生效</small></span>
             <SettingsSelect id="candidates-per-page" width="compact" value={draft.candidates_per_page}
               onChange={(event) => setDraft({ ...draft, candidates_per_page: Number(event.currentTarget.value) })}>
-              {Array.from({ length: 9 }, (_, index) => index + 1).map((count) => <option key={count} value={count}>{count} 个</option>)}
+              {Array.from(
+                { length: MAX_CANDIDATES_PER_PAGE - MIN_CANDIDATES_PER_PAGE + 1 },
+                (_, index) => index + MIN_CANDIDATES_PER_PAGE,
+              ).map((count) => <option key={count} value={count}>{count} 个</option>)}
             </SettingsSelect>
           </label>
           {durations.map(({ key, label, max }) => <label className="setting-line" key={key}>

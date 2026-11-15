@@ -1,21 +1,19 @@
 use crate::error::UiError;
 use serde::Serialize;
 use tauri::{Monitor, PhysicalPosition, PhysicalSize, WebviewWindow};
+use yivacy_ipc::candidate::{
+    CANDIDATE_SHADOW_PADDING_BOTTOM_PX, CANDIDATE_SHADOW_PADDING_TOP_PX,
+    CANDIDATE_SHADOW_PADDING_X_PX, CANDIDATE_SURFACE_MIN_HEIGHT_PX, CANDIDATE_SURFACE_MIN_WIDTH_PX,
+    CANDIDATE_WINDOW_MAX_HEIGHT_PX,
+};
 use yivacy_ipc::ScreenRect;
 
-// Keep the transparent frame padding in sync with `.candidate-frame` in style.css.
-const CANDIDATE_SHADOW_PADDING_X_PX: u32 = 20;
-const CANDIDATE_SHADOW_PADDING_TOP_PX: u32 = 18;
-const CANDIDATE_SHADOW_PADDING_BOTTOM_PX: u32 = 28;
-const CANDIDATE_SURFACE_MIN_WIDTH_PX: u32 = 280;
 const CANDIDATE_WINDOW_MIN_WIDTH_PX: u32 =
     CANDIDATE_SURFACE_MIN_WIDTH_PX + CANDIDATE_SHADOW_PADDING_X_PX * 2;
-const CANDIDATE_SURFACE_MIN_HEIGHT_PX: u32 = 45;
 const CANDIDATE_WINDOW_MIN_HEIGHT_PX: u32 = CANDIDATE_SURFACE_MIN_HEIGHT_PX
     + CANDIDATE_SHADOW_PADDING_TOP_PX
     + CANDIDATE_SHADOW_PADDING_BOTTOM_PX
     + 1;
-const CANDIDATE_WINDOW_MAX_HEIGHT_PX: u32 = 360;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]

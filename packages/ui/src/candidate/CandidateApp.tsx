@@ -27,12 +27,10 @@ import {
   CandidateRowWidths,
   candidateRowKey,
   candidatePresentation,
-  CANDIDATE_METRICS,
   computePageStarts,
   DEFAULT_WINDOW_MAX_WIDTH,
   extendPageStarts,
   measureRowWidths,
-  MIN_SURFACE_WIDTH,
   pageRange,
   sameCandidateAnchor,
   sameCandidateViewport,
@@ -41,6 +39,11 @@ import {
   type CandidatePageLayout,
   type CandidatePresentation,
 } from "./layout";
+import {
+  CANDIDATE_METRICS,
+  CANDIDATE_SURFACE_MIN_WIDTH_PX,
+  CANDIDATE_WINDOW_MAX_HEIGHT_PX,
+} from "../runtimeContracts";
 import type { CandidateItem, CandidateIntent, CandidateSnapshot, CandidateStateUpdate, CandidateViewport, CandidateWindowLimits } from "../types";
 
 // `visible` permits presentation. The native window opens only after this
@@ -54,14 +57,14 @@ const INITIAL_SNAPSHOT: CandidateSnapshot = {
 };
 const DEFAULT_WINDOW_LIMITS: CandidateWindowLimits = {
   maxWindowWidth: DEFAULT_WINDOW_MAX_WIDTH,
-  maxWindowHeight: 360,
+  maxWindowHeight: CANDIDATE_WINDOW_MAX_HEIGHT_PX,
 };
 // A compact fallback keeps the initial page usable when native display
 // metrics are unavailable. Native geometry still clamps to the
 // actual work area.
 const FALLBACK_WINDOW_LIMITS: CandidateWindowLimits = {
   maxWindowWidth: 320,
-  maxWindowHeight: 360,
+  maxWindowHeight: CANDIDATE_WINDOW_MAX_HEIGHT_PX,
 };
 
 
@@ -99,7 +102,7 @@ function CandidateSurface({ presentation, selectable, onPageChange, animateHighl
   }, [presentation, navigation.selectedId]);
 
   return (
-    <section className="candidate-surface" aria-label="候选窗口" style={{ minWidth: Math.min(MIN_SURFACE_WIDTH, maxWidth), maxWidth }}>
+    <section className="candidate-surface" aria-label="候选窗口" style={{ minWidth: Math.min(CANDIDATE_SURFACE_MIN_WIDTH_PX, maxWidth), maxWidth }}>
       <div className="candidate-toolbar">
         <div ref={listRef} className={`candidate-list-wrap${animateHighlight ? " is-animating-highlight" : ""}`}>
           <span ref={highlightRef} className="candidate-highlight" aria-hidden="true" />

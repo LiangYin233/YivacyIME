@@ -3,54 +3,12 @@ import * as keys from "../../keyCodes";
 
 type MappingKey = KeyMapping["key"];
 
-const virtualKeyNames: Record<number, string> = {
-  [keys.VK_BACK]: "Backspace",
-  [keys.VK_TAB]: "Tab",
-  [keys.VK_RETURN]: "Enter",
-  [keys.VK_SHIFT]: "Shift",
-  [keys.VK_CONTROL]: "Ctrl",
-  [keys.VK_MENU]: "Alt",
-  [keys.VK_CAPITAL]: "Caps Lock",
-  [keys.VK_ESCAPE]: "Esc",
-  [keys.VK_SPACE]: "Space",
-  [keys.VK_PRIOR]: "Page Up",
-  [keys.VK_NEXT]: "Page Down",
-  [keys.VK_END]: "End",
-  [keys.VK_HOME]: "Home",
-  [keys.VK_LEFT]: "←",
-  [keys.VK_UP]: "↑",
-  [keys.VK_RIGHT]: "→",
-  [keys.VK_DOWN]: "↓",
-  [keys.VK_SNAPSHOT]: "Print Screen",
-  [keys.VK_INSERT]: "Insert",
-  [keys.VK_DELETE]: "Delete",
-  [keys.VK_LWIN]: "Win",
-  [keys.VK_RWIN]: "Win",
-  [keys.VK_LSHIFT]: "左 Shift",
-  [keys.VK_RSHIFT]: "右 Shift",
-  [keys.VK_LCONTROL]: "左 Ctrl",
-  [keys.VK_RCONTROL]: "右 Ctrl",
-  [keys.VK_LMENU]: "左 Alt",
-  [keys.VK_RMENU]: "右 Alt",
-  [keys.VK_OEM_1]: ";",
-  [keys.VK_OEM_PLUS]: "=",
-  [keys.VK_OEM_COMMA]: ",",
-  [keys.VK_OEM_MINUS]: "-",
-  [keys.VK_OEM_PERIOD]: ".",
-  [keys.VK_OEM_2]: "/",
-  [keys.VK_OEM_3]: "`",
-  [keys.VK_OEM_4]: "[",
-  [keys.VK_OEM_5]: "\\",
-  [keys.VK_OEM_6]: "]",
-  [keys.VK_OEM_7]: "'",
-};
-
 function keyName(key: MappingKey): string {
   const virtualKey = key.virtual_key;
   if (virtualKey >= keys.VK_A && virtualKey <= keys.VK_Z) return String.fromCharCode(virtualKey);
   if (virtualKey >= keys.VK_0 && virtualKey <= keys.VK_9) return String.fromCharCode(virtualKey);
   if (virtualKey >= keys.VK_F1 && virtualKey <= keys.VK_F24) return `F${virtualKey - keys.VK_F1 + 1}`;
-  return virtualKeyNames[virtualKey] ?? `VK ${virtualKey.toString(16).toUpperCase().padStart(2, "0")}`;
+  return keys.VIRTUAL_KEY_NAMES[virtualKey] ?? `VK ${virtualKey.toString(16).toUpperCase().padStart(2, "0")}`;
 }
 
 function modifierNames(key: MappingKey): string[] {

@@ -11,7 +11,6 @@ import SettingsOutlinedIcon from "@mui/icons-material/SettingsOutlined";
 import logoUrl from "../../../../assets/logoWithBg.svg?no-inline";
 import type { SettingsSection } from "../types";
 import { useSettings } from "./store";
-import { Toast } from "./components/Toast";
 import { ImportOverlay } from "./components/ImportOverlay";
 import { OverviewPage } from "./sections/OverviewPage";
 import { DictionariesPage } from "./sections/DictionariesPage";
@@ -115,7 +114,11 @@ export function SettingsApp() {
             <Page />
           </div>
         </main>
-        {toast ? <Toast message={toast.message} tone={toast.tone} /> : null}
+        {toast ? (
+          <div className={`toast toast-${toast.tone}`} role={toast.tone === "error" ? "alert" : "status"} aria-atomic="true">
+            {toast.message}
+          </div>
+        ) : null}
         <button ref={restartButtonRef} className="engine-restart-button" id="restart-engine" disabled={busy} aria-busy={busy} onClick={() => void restartEngine()}>
           <RestartAltOutlinedIcon fontSize="small" />
           <span>{blocking?.restart ? "正在重启…" : "重启引擎"}</span>

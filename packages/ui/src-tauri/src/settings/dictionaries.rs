@@ -13,8 +13,7 @@ use std::path::Path;
 #[cfg(not(test))]
 use std::sync::atomic::{AtomicU64, Ordering};
 use yivacy_host::DataRoot;
-
-pub(crate) const MAX_DICTIONARY_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
+use yivacy_ipc::ui::MAX_DICTIONARY_SOURCE_BYTES;
 
 /// Compiled bytes ready to publish under the data-root transaction.
 pub(crate) struct BuiltDictionary {

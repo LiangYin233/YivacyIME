@@ -1,13 +1,19 @@
 import type { CSSProperties } from "react";
+import {
+  DEFAULT_CANDIDATES_PER_PAGE,
+  DEFAULT_CANDIDATE_ENTER_MS,
+  DEFAULT_CANDIDATE_EXIT_MS,
+  DEFAULT_CANDIDATE_HIGHLIGHT_MS,
+} from "../runtimeContracts";
 import type { CandidateColors, CandidateUiConfig } from "../types";
 import { CANDIDATE_THEMES } from "../themes";
 
 export const DEFAULT_CANDIDATE_UI: CandidateUiConfig = {
-  candidates_per_page: 7,
+  candidates_per_page: DEFAULT_CANDIDATES_PER_PAGE,
   colors: CANDIDATE_THEMES.find((theme) => theme.id === "green")!.colors,
-  enter_ms: 100,
-  exit_ms: 100,
-  highlight_ms: 140,
+  enter_ms: DEFAULT_CANDIDATE_ENTER_MS,
+  exit_ms: DEFAULT_CANDIDATE_EXIT_MS,
+  highlight_ms: DEFAULT_CANDIDATE_HIGHLIGHT_MS,
 };
 
 const COLOR_FIELDS = ["background", "foreground", "border", "accent", "selection", "muted"] as const;

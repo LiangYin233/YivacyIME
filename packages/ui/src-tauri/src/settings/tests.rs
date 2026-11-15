@@ -1369,6 +1369,7 @@ macro_rules! yivacy_tests {
                 (VK_LSHIFT, "左 Shift"), (VK_RSHIFT, "右 Shift"),
                 (VK_LCONTROL, "左 Ctrl"), (VK_RCONTROL, "右 Ctrl"),
                 (VK_LMENU, "左 Alt"), (VK_RMENU, "右 Alt"),
+                (VK_SNAPSHOT, "Print Screen"),
             ] {
                 let selection = detect_toggle_shortcuts(&[toggle_from_json(key, 0, "tap")]);
                 assert_eq!(selection.custom, [label]);

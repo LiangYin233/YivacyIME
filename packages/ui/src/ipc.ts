@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { CommandArgs, CommandResult, SettingsCommand } from "./commands";
+import { MAX_DICTIONARY_SOURCE_MIB } from "./runtimeContracts";
+import { invokePreviewSettings } from "./settings/previewData";
 import type {
   CandidateAnchorEvent,
   CandidateAppendEvent,
@@ -37,7 +39,7 @@ function friendlyErrorCode(code: string): string {
     dictionary_build_failed: "词库构建失败",
     dictionary_write_failed: "词库写入失败",
     dictionary_builder_unavailable: "找不到词库构建工具",
-    dictionary_file_too_large: "词库文件为空或超过 64 MB",
+    dictionary_file_too_large: `词库文件为空或超过 ${MAX_DICTIONARY_SOURCE_MIB} MB`,
     dictionary_file_unavailable: "无法读取词库文件",
     dictionary_file_read_failed: "无法读取词库文件",
     runtime_dictionary_unavailable: "词库缓存不可用，请重新生成",
@@ -65,7 +67,7 @@ export async function invokeSettings<K extends SettingsCommand>(
   args: NoInfer<CommandArgs<K>>,
   onError?: (message: string) => void,
 ): Promise<CommandResult<K> | undefined> {
-  if (!hasTauri) return undefined;
+  if (!hasTauri) return invokePreviewSettings(command, args);
   try {
     return await invoke<CommandResult<K>>(command, args);
   } catch (error) {

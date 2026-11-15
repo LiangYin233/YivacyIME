@@ -1,10 +1,11 @@
+@use "./candidateContracts" as contracts;
 @use "./tokens" as tokens;
 
 .candidate-frame {
   display: grid;
   justify-items: start;
   width: max-content;
-  padding: 18px 20px 28px;
+  padding: contracts.$candidate-shadow-padding-top contracts.$candidate-shadow-padding-x contracts.$candidate-shadow-padding-bottom;
   background-color: transparent;
 
   &.candidate-entering .candidate-surface { animation: candidate-frame-enter var(--candidate-enter, 100ms) cubic-bezier(.2, .75, .25, 1) both; }
@@ -21,9 +22,9 @@
     &.candidate-exiting .candidate-surface { animation-duration: 1ms; }
   }
 }
-.candidate-surface { display: inline-block; width: max-content; max-width: 100%; min-width: 0; min-height: 45px; padding: 5px 8px 6px; border: 1px solid var(--candidate-border, rgba(177, 215, 193, .8)); border-radius: 12px; color: var(--candidate-fg, #263f35); background: var(--candidate-bg, #fff); box-shadow: 0 8px 18px rgba(36, 96, 65, .13), 0 1px 4px rgba(36, 96, 65, .06); }
-.candidate-toolbar { display: flex; align-items: center; gap: 7px; width: 100%; max-width: 100%; }
-.candidate-page-controls { display: flex; flex: 0 0 72px; align-items: center; gap: 0; }
+.candidate-surface { display: inline-block; width: max-content; max-width: 100%; min-width: 0; min-height: contracts.$candidate-surface-min-height; padding: contracts.$candidate-surface-padding-top contracts.$candidate-surface-padding-x contracts.$candidate-surface-padding-bottom; border: contracts.$candidate-surface-border solid var(--candidate-border, rgba(177, 215, 193, .8)); border-radius: 12px; color: var(--candidate-fg, #263f35); background: var(--candidate-bg, #fff); box-shadow: 0 8px 18px rgba(36, 96, 65, .13), 0 1px 4px rgba(36, 96, 65, .06); }
+.candidate-toolbar { display: flex; align-items: center; gap: contracts.$candidate-toolbar-gap; width: 100%; max-width: 100%; }
+.candidate-page-controls { display: flex; flex: 0 0 contracts.$candidate-page-controls-reserve; align-items: center; gap: 0; }
 .candidate-page-button {
   display: grid;
   flex: 0 0 20px;
@@ -71,7 +72,7 @@
   transition: background var(--candidate-highlight, 140ms), color var(--candidate-highlight, 140ms);
   background: transparent;
 
-  & + & { margin-left: 2px; }
+  & + & { margin-left: contracts.$candidate-row-gap; }
   &:hover, &.selected { color: var(--candidate-accent, #087744); background: var(--candidate-selection, #dcf4e5); }
   &.disabled { cursor: default; }
   &.selected .ordinal { color: var(--candidate-accent, #087744); }

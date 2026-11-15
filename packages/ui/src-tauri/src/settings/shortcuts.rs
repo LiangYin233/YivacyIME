@@ -4,8 +4,10 @@ use serde::{Deserialize, Serialize};
 use yivacy_host::key_mappings::{
     default_paging_mappings, default_toggle_mappings, page_navigation_mapping,
 };
-use yivacy_ipc::engine::key_codes::*;
-use yivacy_ipc::engine::{KeyMapping, KeyModifiers, KeyOutput, KeyPattern};
+use yivacy_ipc::engine::key_codes::{VK_OEM_MINUS, VK_OEM_PLUS};
+use yivacy_ipc::engine::{
+    virtual_key_label, KeyMapping, KeyOutput, KeyPattern, KEY_MODIFIER_LABELS,
+};
 
 pub(crate) const LEFT_SHIFT: &str = "left_shift";
 pub(crate) const RIGHT_SHIFT: &str = "right_shift";
@@ -102,70 +104,22 @@ pub(crate) fn split_toggle_mappings(mappings: &[KeyMapping]) -> ToggleMappingSpl
 
 fn toggle_label(mapping: &KeyMapping) -> String {
     let modifiers = mapping.key.modifiers;
-    let mut parts: Vec<String> = [
-        (KeyModifiers::CONTROL, "Ctrl"),
-        (KeyModifiers::ALT, "Alt"),
-        (KeyModifiers::SHIFT, "Shift"),
-        (KeyModifiers::SUPER, "Win"),
-    ]
-    .iter()
-    .filter(|(bit, _)| modifiers.0 & bit != 0)
-    .map(|(_, name)| (*name).to_owned())
-    .collect();
+    let mut parts: Vec<String> = KEY_MODIFIER_LABELS
+        .iter()
+        .filter(|(bit, _)| modifiers.0 & bit != 0)
+        .map(|(_, name)| (*name).to_owned())
+        .collect();
     parts.push(key_label(&mapping.key));
     parts.join(" + ")
 }
 
 fn key_label(pattern: &KeyPattern) -> String {
-    let virtual_key = pattern.virtual_key;
-    if virtual_key == 0 {
+    if pattern.virtual_key == 0 {
         return pattern
             .unicode
             .map_or_else(|| "未指定按键".to_owned(), |ch| ch.to_string());
     }
-    match virtual_key {
-        VK_BACK => "Backspace",
-        VK_TAB => "Tab",
-        VK_RETURN => "Enter",
-        VK_SHIFT => "Shift",
-        VK_LSHIFT => "左 Shift",
-        VK_RSHIFT => "右 Shift",
-        VK_CONTROL => "Ctrl",
-        VK_LCONTROL => "左 Ctrl",
-        VK_RCONTROL => "右 Ctrl",
-        VK_MENU => "Alt",
-        VK_LMENU => "左 Alt",
-        VK_RMENU => "右 Alt",
-        VK_CAPITAL => "Caps Lock",
-        VK_ESCAPE => "Esc",
-        VK_SPACE => "Space",
-        VK_PRIOR => "Page Up",
-        VK_NEXT => "Page Down",
-        VK_END => "End",
-        VK_HOME => "Home",
-        VK_LEFT => "←",
-        VK_UP => "↑",
-        VK_RIGHT => "→",
-        VK_DOWN => "↓",
-        VK_INSERT => "Insert",
-        VK_DELETE => "Delete",
-        VK_LWIN | VK_RWIN => "Win",
-        VK_0..=VK_9 | VK_A..=VK_Z => return (virtual_key as u8 as char).to_string(),
-        VK_F1..=VK_F24 => return format!("F{}", virtual_key - VK_F1 + 1),
-        VK_OEM_1 => ";",
-        VK_OEM_PLUS => "=",
-        VK_OEM_COMMA => ",",
-        VK_OEM_MINUS => "-",
-        VK_OEM_PERIOD => ".",
-        VK_OEM_2 => "/",
-        VK_OEM_3 => "`",
-        VK_OEM_4 => "[",
-        VK_OEM_5 => "\\",
-        VK_OEM_6 => "]",
-        VK_OEM_7 => "'",
-        _ => return format!("VK {:02X}", virtual_key),
-    }
-    .to_owned()
+    virtual_key_label(pattern.virtual_key).into_owned()
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

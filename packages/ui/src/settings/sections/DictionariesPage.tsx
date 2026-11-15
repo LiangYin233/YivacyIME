@@ -1,6 +1,7 @@
 import type { ChangeEvent } from "react";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import LibraryBooksOutlinedIcon from "@mui/icons-material/LibraryBooksOutlined";
+import { MAX_DICTIONARY_SOURCE_BYTES, MAX_DICTIONARY_SOURCE_MIB } from "../../runtimeContracts";
 import type { DictionaryItem } from "../../types";
 import { useSettings } from "../store";
 import { useResourceImport } from "../useResourceImport";
@@ -25,13 +26,6 @@ export function DictionariesPage() {
     await withBusyState("正在导入词库", async () => {
       await update(
         { type: "import_dictionary", path: path ?? fileName },
-        (draft) => {
-          const name = fileName.replace(/\.dict\.yaml$/i, "");
-          draft.dictionaries = [
-            ...draft.dictionaries.filter((item) => item.file !== fileName),
-            { file: fileName, name, rows: null, stale: true },
-          ].sort((left, right) => left.file.localeCompare(right.file));
-        },
         "词库已导入，词库缓存已重新生成；运行中的引擎会自动重启",
       );
     });
@@ -45,8 +39,8 @@ export function DictionariesPage() {
       showToast("请选择 .dict.yaml 词典文件", "error");
       return;
     }
-    if (!file.size || file.size > 64 * 1024 * 1024) {
-      showToast("词库文件为空或超过 64 MB", "error");
+    if (!file.size || file.size > MAX_DICTIONARY_SOURCE_BYTES) {
+      showToast(`词库文件为空或超过 ${MAX_DICTIONARY_SOURCE_MIB} MB`, "error");
       return;
     }
     void applyImportedDictionary(file.name);
@@ -56,7 +50,6 @@ export function DictionariesPage() {
     if (!window.confirm(`确定移除“${item.name}”吗？词库文件将从本机删除，并重新生成词库缓存；运行中的引擎会自动重启。`)) return;
     await update(
       { type: "remove_dictionary", file: item.file },
-      (draft) => { draft.dictionaries = draft.dictionaries.filter((dictionary) => dictionary.file !== item.file); },
       "词库已移除，词库缓存已重新生成；运行中的引擎会自动重启",
     );
   };
@@ -66,7 +59,6 @@ export function DictionariesPage() {
     await withBusyState("正在重新生成词库", async () => {
       await update(
         { type: "rebuild_dictionary" },
-        (draft) => { draft.dictionaries = draft.dictionaries.map((item) => ({ ...item, stale: false })); },
         "词库已重新生成；运行中的引擎会自动重启",
       );
     });

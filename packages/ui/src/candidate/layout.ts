@@ -4,6 +4,11 @@
  * The window owns pagination: it measures each rendered row and breaks the row
  * into pages that never exceed the surface's maximum width.
  */
+import {
+  CANDIDATE_METRICS,
+  CANDIDATE_SURFACE_MAX_WIDTH_PX,
+  DEFAULT_CANDIDATES_PER_PAGE,
+} from "../runtimeContracts";
 import type {
   CandidateItem,
   CandidateIntent,
@@ -219,31 +224,6 @@ export function applyCandidateIntent(
   return { pageIndex, selectedId: candidates[candidateIndex].id, navigationId: intent.navigation_id };
 }
 
-/**
- * Horizontal metrics the paging budget is measured against.
- *
- * They mirror `styles/_candidate.scss`; `layout.test.mjs` parses the stylesheet
- * and fails when these numbers and the rules disagree, so a padding or gap
- * change cannot silently shift where pages break.
- */
-export const CANDIDATE_METRICS = {
-  /** `.candidate-frame { padding: 18px 20px 28px }` on both sides. */
-  framePaddingX: 40,
-  /** `.candidate-surface { padding: 5px 8px 6px }` horizontal padding. */
-  surfacePaddingX: 16,
-  /** `.candidate-surface { border: 1px }` on both sides. */
-  surfaceBorderX: 2,
-  /** `.candidate-toolbar { gap: 7px }` between the list and the page controls. */
-  toolbarGap: 7,
-  /** `.candidate-page-controls`: two 20px buttons and a 32px indicator. */
-  pageControlsReserve: 72,
-  /** `.candidate-row + .candidate-row { margin-left: 2px }`. */
-  rowGap: 2,
-} as const;
-/** Narrowest surface the candidate window renders, in CSS pixels. */
-export const MIN_SURFACE_WIDTH = 280;
-/** Default window limit used by the browser preview before native bounds exist. */
-const DEFAULT_SURFACE_MAX_WIDTH = 1024;
 /** Widest candidate list that fits the supplied native window width. */
 export function candidateListBudget(maxWindowWidth: number): number {
   const { framePaddingX, surfacePaddingX, surfaceBorderX, toolbarGap, pageControlsReserve } =
@@ -252,7 +232,7 @@ export function candidateListBudget(maxWindowWidth: number): number {
   return Math.max(1, surfaceWidth - surfacePaddingX - surfaceBorderX - toolbarGap - pageControlsReserve);
 }
 
-export const DEFAULT_WINDOW_MAX_WIDTH = DEFAULT_SURFACE_MAX_WIDTH + CANDIDATE_METRICS.framePaddingX;
+export const DEFAULT_WINDOW_MAX_WIDTH = CANDIDATE_SURFACE_MAX_WIDTH_PX + CANDIDATE_METRICS.framePaddingX;
 const LIST_BUDGET = candidateListBudget(DEFAULT_WINDOW_MAX_WIDTH);
 
 /**
@@ -288,7 +268,11 @@ function breakPages(
 }
 
 /** Greedy page breaks over every measured row width. Empty input has no pages. */
-export function computePageStarts(rowWidths: number[], budget = LIST_BUDGET, candidatesPerPage = 7): number[] {
+export function computePageStarts(
+  rowWidths: number[],
+  budget = LIST_BUDGET,
+  candidatesPerPage = DEFAULT_CANDIDATES_PER_PAGE,
+): number[] {
   if (rowWidths.length === 0) return [];
   return breakPages(rowWidths, budget, candidatesPerPage, 0, [0]);
 }
@@ -313,7 +297,7 @@ export function extendPageStarts(
   previousStarts: number[],
   rowWidths: number[],
   budget = LIST_BUDGET,
-  candidatesPerPage = 7,
+  candidatesPerPage = DEFAULT_CANDIDATES_PER_PAGE,
 ): number[] {
   if (previousStarts.length < 2) return computePageStarts(rowWidths, budget, candidatesPerPage);
   return breakPages(

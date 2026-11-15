@@ -351,8 +351,11 @@ mod connection_read_tests {
         host.handle(1, EngineRequest::Hello(HelloRequest { client_id: "merge-test".into() }));
         let merge = yivacy_ipc::engine::UserDataMergeRequest { database_path: database.to_string_lossy().into_owned(), input_path: input.to_string_lossy().into_owned() };
         let mut wrong = merge.clone(); wrong.database_path = root.join("other.db").to_string_lossy().into_owned();
-        assert!(host.prepare_merge_for_test(1, &wrong).is_err());
-        let learning = host.prepare_merge_for_test(1, &merge).unwrap();
+        assert!(matches!(
+            host.handle(1, EngineRequest::UserDataMerge(wrong)),
+            EngineResponse::Error(error) if error.code == yivacy_ipc::engine::error_code::INVALID_INPUT
+        ));
+        let learning = host.learning_store();
         let (pipe, _client) = pipe_pair();
         let (host_tx, host_rx) = mpsc::channel();
         let completion = host_tx.clone();

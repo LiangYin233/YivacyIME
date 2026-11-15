@@ -1,7 +1,7 @@
 //! User dictionary management and import/export value types.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 use yivacy_types::{is_valid_entry_text, CandidateSource, ErrorCode, YivacyError};
 
 /// An explicit user-data export. Export is opt-in and may contain
@@ -97,7 +97,7 @@ impl UserDataExport {
         {
             return Err(YivacyError::new(ErrorCode::Parse));
         }
-        let mut keys = std::collections::HashSet::with_capacity(self.entries.len());
+        let mut keys = HashSet::with_capacity(self.entries.len());
         for entry in &self.entries {
             if !valid_entry(&entry.code, &entry.text)
                 || !valid_reading(&entry.reading)
@@ -127,7 +127,7 @@ impl UserDataExport {
                 return Err(YivacyError::new(ErrorCode::Parse));
             }
         }
-        let mut unigram_keys = BTreeSet::new();
+        let mut unigram_keys = HashSet::with_capacity(self.context_unigrams.len());
         for entry in &self.context_unigrams {
             if !is_valid_entry_text(&entry.word)
                 || !(0..=parameters.count_limit).contains(&entry.frequency)
@@ -138,7 +138,7 @@ impl UserDataExport {
                 return Err(YivacyError::new(ErrorCode::Parse));
             }
         }
-        let mut bigram_keys = BTreeSet::new();
+        let mut bigram_keys = HashSet::with_capacity(self.context_bigrams.len());
         for entry in &self.context_bigrams {
             if !is_valid_entry_text(&entry.previous_word)
                 || !is_valid_entry_text(&entry.next_word)

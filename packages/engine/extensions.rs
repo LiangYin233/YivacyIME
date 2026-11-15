@@ -3,11 +3,11 @@
 use opencc_fmmseg::{OpenCC, OpenccConfig};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_pinyin::flatten_code;
 pub use yivacy_rules::{OpenCcProfile, TeardownPolicy};
-use yivacy_types::{is_valid_entry_text, ErrorCode, YivacyError};
+use yivacy_types::{is_cancelled, is_valid_entry_text, ErrorCode, YivacyError};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EmojiValue {
@@ -166,13 +166,13 @@ impl ModeProvider for TimeModeProvider {
     fn query(
         &self,
         query: &str,
-        cancelled: &AtomicBool,
+        cancelled: Option<&AtomicBool>,
     ) -> Result<Vec<ModeCandidate>, YivacyError> {
-        if cancelled.load(Ordering::Acquire) {
+        if is_cancelled(cancelled) {
             return Ok(Vec::new());
         }
         let now = (self.clock)();
-        if cancelled.load(Ordering::Acquire) {
+        if is_cancelled(cancelled) {
             return Ok(Vec::new());
         }
 
@@ -259,8 +259,11 @@ impl ModeProvider for TimeModeProvider {
 }
 
 pub trait ModeProvider: Send + Sync {
-    fn query(&self, query: &str, cancelled: &AtomicBool)
-        -> Result<Vec<ModeCandidate>, YivacyError>;
+    fn query(
+        &self,
+        query: &str,
+        cancelled: Option<&AtomicBool>,
+    ) -> Result<Vec<ModeCandidate>, YivacyError>;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -306,7 +309,7 @@ impl ModeRegistry {
     pub(super) fn query(
         &self,
         mode: &ModeMatch<'_>,
-        cancelled: &AtomicBool,
+        cancelled: Option<&AtomicBool>,
     ) -> Result<Vec<ModeCandidate>, YivacyError> {
         self.providers
             .get(mode.command)

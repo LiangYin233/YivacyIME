@@ -8,9 +8,7 @@
 /// Semantic version of the engine release group.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-pub use yivacy_dict::{
-    built_in_entries, load_image_file, DictionaryEntry, DictionaryEntryView, MemoryDictionary,
-};
+pub use yivacy_dict::{load_image_file, DictionaryEntry, DictionaryEntryView, MemoryDictionary};
 pub use yivacy_model::{validate_octagram_file, OctagramModel};
 mod candidates;
 mod engine;
@@ -45,4 +43,7 @@ pub use yivacy_user::{LearningStore, MergeCounts, UserDataMergeReport, UserOverl
 pub use yivacy_user::{UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryPage};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests {
+    include!("tests.rs");
+    yivacy_tests!(lib);
+}

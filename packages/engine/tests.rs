@@ -1,3 +1,5 @@
+macro_rules! yivacy_tests {
+    (lib) => {
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
@@ -996,7 +998,7 @@ fn shift_tap_toggle_requires_an_unmodified_release_of_a_configured_shift() {
     );
 }
 
-fn key_mapping(
+pub(crate) fn key_mapping(
     virtual_key: u16,
     trigger: ConfigKeyMappingTrigger,
     output: ConfigKeyOutput,
@@ -1150,9 +1152,9 @@ impl ModeProvider for FixedModeProvider {
     fn query(
         &self,
         query: &str,
-        cancelled: &AtomicBool,
+        cancelled: Option<&AtomicBool>,
     ) -> Result<Vec<ModeCandidate>, YivacyError> {
-        if cancelled.load(Ordering::Acquire) || query == "none" {
+        if yivacy_types::is_cancelled(cancelled) || query == "none" {
             return Ok(Vec::new());
         }
         Ok(vec![ModeCandidate {
@@ -1231,7 +1233,7 @@ fn extension_query_edits_stay_after_the_separator_and_empty_backspace_exits() {
     let at_query_start = session.snapshot().clone();
     let backspace = session.route_key(KeyEventPhase::Down, VK_BACK, None, 0, &context);
     assert_eq!(backspace.snapshot.unwrap(), at_query_start);
-    assert!(session.is_extension_mode_for_test());
+    assert_eq!(session.teardown_policy(), super::TeardownPolicy::CancelComposition);
 
     session.route_key(KeyEventPhase::Down, VK_RIGHT, None, 0, &context);
     session.route_key(KeyEventPhase::Down, VK_BACK, None, 0, &context);
@@ -1272,12 +1274,12 @@ fn extension_no_results_consume_confirmation_and_passthrough_cancels_preedit() {
     let confirm = session.route_key(KeyEventPhase::Down, VK_RETURN, Some('\r'), 0, &context);
     assert_eq!(confirm.disposition, KeyDisposition::Consume);
     assert!(confirm.snapshot.is_none());
-    assert!(session.is_extension_mode_for_test());
+    assert_eq!(session.teardown_policy(), super::TeardownPolicy::CancelComposition);
 
     let pass = session.route_key(KeyEventPhase::Down, VK_F1, None, 0, &context);
     assert_eq!(pass.disposition, KeyDisposition::PassThrough);
     assert_eq!(pass.snapshot.unwrap().preedit, "");
-    assert!(!session.is_extension_mode_for_test());
+    assert_eq!(session.teardown_policy(), super::TeardownPolicy::CommitPreedit);
 }
 
 #[test]
@@ -1309,10 +1311,10 @@ fn custom_separator_mapping_keeps_precedence_over_extension_entry() {
         &routing_context(),
     );
     assert_eq!(result.snapshot.unwrap().preedit, "time!");
-    assert!(!session.is_extension_mode_for_test());
+    assert_eq!(session.teardown_policy(), super::TeardownPolicy::CommitPreedit);
 }
 
-const SAMPLE_DATE_TIME: LocalDateTime = LocalDateTime {
+pub(crate) const SAMPLE_DATE_TIME: LocalDateTime = LocalDateTime {
     year: 2026,
     month: 11,
     day: 14,
@@ -1489,7 +1491,7 @@ fn routing_context() -> KeyRoutingContext {
     }
 }
 
-fn viewport_context(visible_ids: Vec<u32>, selected_id: Option<u32>) -> KeyRoutingContext {
+pub(crate) fn viewport_context(visible_ids: Vec<u32>, selected_id: Option<u32>) -> KeyRoutingContext {
     KeyRoutingContext {
         viewport: Some(KeyCandidateViewport {
             visible_ids,
@@ -1499,7 +1501,7 @@ fn viewport_context(visible_ids: Vec<u32>, selected_id: Option<u32>) -> KeyRouti
     }
 }
 
-fn key_event(
+pub(crate) fn key_event(
     phase: KeyEventPhase,
     virtual_key: u16,
     unicode: Option<char>,
@@ -1576,7 +1578,7 @@ fn extension_entry_follows_configured_output_variant() {
         .unwrap();
     let entered = session.route_key(KeyEventPhase::Down, custom_key, Some('/'), 0, &context);
     assert_eq!(entered.disposition, KeyDisposition::Consume);
-    assert!(session.is_extension_mode_for_test());
+    assert_eq!(session.teardown_policy(), super::TeardownPolicy::CancelComposition);
     assert_eq!(entered.snapshot.unwrap().preedit, "time\\");
 
     session.handle(Action::Cancel).unwrap();
@@ -1598,7 +1600,7 @@ fn extension_entry_follows_configured_output_variant() {
         .handle(Action::InsertText("time".to_owned()))
         .unwrap();
     let committed = mapped_commit.route_key(KeyEventPhase::Down, VK_OEM_5, Some('\\'), 0, &context);
-    assert!(!mapped_commit.is_extension_mode_for_test());
+    assert_eq!(mapped_commit.teardown_policy(), super::TeardownPolicy::CommitPreedit);
     assert_eq!(
         committed.snapshot.unwrap().committed.unwrap().text,
         "time、"
@@ -2142,8 +2144,8 @@ fn configured_score_scale_changes_ranking_scores_and_disabled_caches_preserve_re
     );
     assert_ne!(changed[0].score_q16, original[0].score_q16);
 }
-
-mod runtime {
+    };
+    (session) => {
     use crate::engine::{Engine, EngineParameters};
     use crate::extensions::{CandidateTextConverter, LearningPolicy};
     use crate::input::InputBuffer;
@@ -2238,8 +2240,8 @@ mod runtime {
             session.commit_candidate(id).unwrap();
             if prefix.encode_utf16().count() == 253 {
                 let before = session.snapshot().clone();
-                let revision = session.revision_for_test();
-                let next_id = session.candidate_learning_for_test().next_id();
+                let revision = session.revision;
+                let next_id = session.candidate_learning.next_id();
                 assert_eq!(
                     session
                         .edit(Action::Key(KeyStroke::text('a')))
@@ -2248,8 +2250,8 @@ mod runtime {
                     ErrorCode::ResourceLimit
                 );
                 assert_eq!(*session.snapshot(), before);
-                assert_eq!(session.revision_for_test(), revision);
-                assert_eq!(session.candidate_learning_for_test().next_id(), next_id);
+                assert_eq!(session.revision, revision);
+                assert_eq!(session.candidate_learning.next_id(), next_id);
                 session.edit(Action::Backspace).unwrap();
                 session.edit(Action::Key(KeyStroke::text('o'))).unwrap();
                 assert_eq!(session.snapshot().preedit.encode_utf16().count(), 256);
@@ -2265,8 +2267,8 @@ mod runtime {
         let mut session = Engine::new().new_session();
         type_code(&mut session, "ni");
         let before = session.snapshot().clone();
-        let revision = session.revision_for_test();
-        let next_id = session.candidate_learning_for_test().next_id();
+        let revision = session.revision;
+        let next_id = session.candidate_learning.next_id();
         assert_eq!(
             session
                 .handle(Action::CommitText("x".repeat(1025)))
@@ -2275,8 +2277,8 @@ mod runtime {
             ErrorCode::ResourceLimit
         );
         assert_eq!(*session.snapshot(), before);
-        assert_eq!(session.revision_for_test(), revision);
-        assert_eq!(session.candidate_learning_for_test().next_id(), next_id);
+        assert_eq!(session.revision, revision);
+        assert_eq!(session.candidate_learning.next_id(), next_id);
         for text in ["x".repeat(1023), "😀".repeat(512)] {
             let result = session.handle(Action::CommitText(text.clone())).unwrap();
             assert_eq!(result.committed.unwrap().text, text);
@@ -2344,9 +2346,9 @@ mod runtime {
         let current = session
             .prepare_candidate_query(Arc::new(AtomicBool::new(false)))
             .unwrap();
-        let next_id = session.candidate_learning_for_test().next_id();
+        let next_id = session.candidate_learning.next_id();
         assert!(session.apply_candidate_query(result).unwrap().is_none());
-        assert_eq!(session.candidate_learning_for_test().next_id(), next_id);
+        assert_eq!(session.candidate_learning.next_id(), next_id);
         let result = std::thread::spawn(move || current.run().unwrap().unwrap())
             .join()
             .unwrap();
@@ -2356,21 +2358,21 @@ mod runtime {
     fn assert_candidate_state_matches(direct: &crate::Session, background: &crate::Session) {
         assert_eq!(direct.snapshot(), background.snapshot());
         assert_eq!(
-            direct.candidate_learning_for_test().entries(),
-            background.candidate_learning_for_test().entries()
+            direct.candidate_learning.by_id,
+            background.candidate_learning.by_id
         );
         assert_eq!(
-            direct.candidate_learning_for_test().next_id(),
-            background.candidate_learning_for_test().next_id()
+            direct.candidate_learning.next_id(),
+            background.candidate_learning.next_id()
         );
         assert_eq!(direct.candidates_current(), background.candidates_current());
         assert_eq!(
-            direct.analysis_cache_for_test(),
-            background.analysis_cache_for_test()
+            direct.analysis_cache.as_ref(),
+            background.analysis_cache.as_ref()
         );
         assert_eq!(
-            direct.selected_code_for_test(),
-            background.selected_code_for_test()
+            direct.selected_code,
+            background.selected_code
         );
     }
 
@@ -2436,7 +2438,7 @@ mod runtime {
             background.edit(Action::Backspace).unwrap();
             run_background_refresh(&mut background);
             assert_candidate_state_matches(&direct, &background);
-            assert!(direct.selected_text_for_test().is_empty());
+            assert!(direct.selected_text.is_empty());
 
             for action in [Action::Delete, Action::Backspace] {
                 direct.handle(action.clone()).unwrap();
@@ -2455,9 +2457,9 @@ mod runtime {
         let mut session = dictionary_engine().new_session();
         type_code(&mut session, "shu");
         let before = session.snapshot().clone();
-        let paths = session.candidate_learning_for_test().entries().clone();
-        let cache = session.analysis_cache_for_test().cloned();
-        let next_id = session.candidate_learning_for_test().next_id();
+        let paths = session.candidate_learning.by_id.clone();
+        let cache = session.analysis_cache.clone();
+        let next_id = session.candidate_learning.next_id();
         let token = Arc::new(AtomicBool::new(true));
         let query = session.prepare_candidate_query(Arc::clone(&token)).unwrap();
         assert!(query.run().unwrap().is_none());
@@ -2467,14 +2469,14 @@ mod runtime {
         token.store(true, Ordering::Release);
         assert!(session.apply_candidate_query(result).unwrap().is_none());
         assert_eq!(session.snapshot(), &before);
-        assert_eq!(session.candidate_learning_for_test().entries(), &paths);
-        assert_eq!(session.analysis_cache_for_test(), cache.as_ref());
-        assert_eq!(session.candidate_learning_for_test().next_id(), next_id);
+        assert_eq!(session.candidate_learning.by_id, paths);
+        assert_eq!(session.analysis_cache.as_ref(), cache.as_ref());
+        assert_eq!(session.candidate_learning.next_id(), next_id);
     }
 
     #[test]
     fn failed_query_suffix_commit_preserves_live_candidates_and_candidate_ids() {
-        use super::{key_event, key_mapping, viewport_context};
+        use crate::tests::{key_event, key_mapping, viewport_context};
         use crate::{ConfigKeyMappingTrigger, ConfigKeyOutput, KeyEventPhase, KeyRouteOutcome};
         use yivacy_types::key_codes::VK_OEM_COMMA;
 
@@ -2514,9 +2516,9 @@ mod runtime {
         };
 
         let before_snapshot = session.snapshot().clone();
-        let before_candidate_paths = session.candidate_learning_for_test().entries().clone();
-        let before_next_id = session.candidate_learning_for_test().next_id();
-        let before_revision = session.revision_for_test();
+        let before_candidate_paths = session.candidate_learning.by_id.clone();
+        let before_next_id = session.candidate_learning.next_id();
+        let before_revision = session.revision;
         let result = std::thread::spawn(move || query.run().unwrap())
             .join()
             .unwrap();
@@ -2535,15 +2537,15 @@ mod runtime {
         assert_eq!(*session.snapshot(), before_snapshot);
         assert!(!session.candidates_current());
         assert_eq!(
-            session.candidate_learning_for_test().entries(),
-            &before_candidate_paths
+            session.candidate_learning.by_id,
+            before_candidate_paths
         );
         assert_eq!(
-            session.candidate_learning_for_test().next_id(),
+            session.candidate_learning.next_id(),
             before_next_id
         );
-        assert_eq!(session.revision_for_test(), before_revision);
-        assert!(!session.has_refresh_cancellation_for_test());
+        assert_eq!(session.revision, before_revision);
+        assert!(session.refresh_cancellation.is_none());
         assert!(sink.0.lock().unwrap().is_empty());
 
         session.refresh_candidates().unwrap();
@@ -2668,9 +2670,9 @@ mod runtime {
         fn query(
             &self,
             query: &str,
-            cancelled: &AtomicBool,
+            cancelled: Option<&AtomicBool>,
         ) -> Result<Vec<ModeCandidate>, yivacy_types::YivacyError> {
-            if cancelled.load(Ordering::Acquire) {
+            if yivacy_types::is_cancelled(cancelled) {
                 return Ok(Vec::new());
             }
             if query == "none" {
@@ -2697,7 +2699,7 @@ mod runtime {
         incremental: &mut crate::session::Session,
         cold: &mut crate::session::Session,
     ) {
-        cold.clear_analysis_cache_for_test();
+        cold.analysis_cache = None;
         let incremental_snapshot = incremental
             .refresh_candidates()
             .expect("incremental refresh should complete")
@@ -2847,8 +2849,8 @@ mod runtime {
         let mut session = engine.new_session();
         type_code(&mut session, "shu");
         let before_edit_candidates = session.snapshot().candidates.clone();
-        let cached_analysis_before_edit = session.analysis_cache_for_test().cloned();
-        let next_id_before_edit = session.candidate_learning_for_test().next_id();
+        let cached_analysis_before_edit = session.analysis_cache.clone();
+        let next_id_before_edit = session.candidate_learning.next_id();
         let edited = session
             .edit(Action::Key(KeyStroke::text('a')))
             .expect("edit should preserve the previous candidate snapshot");
@@ -2862,11 +2864,11 @@ mod runtime {
         assert_eq!(session.snapshot(), &edited.snapshot);
         assert_eq!(session.snapshot().candidates, before_edit_candidates);
         assert_eq!(
-            session.candidate_learning_for_test().next_id(),
+            session.candidate_learning.next_id(),
             next_id_before_edit
         );
         assert_eq!(
-            session.analysis_cache_for_test(),
+            session.analysis_cache.as_ref(),
             cached_analysis_before_edit.as_ref()
         );
         assert!(!session.candidates_current());
@@ -2941,9 +2943,9 @@ mod runtime {
         context
             .cancel_on_next_nonempty_history
             .store(true, Ordering::Release);
-        let paths = session.candidate_learning_for_test().entries().clone();
-        let cache = session.analysis_cache_for_test().cloned();
-        let next_id = session.candidate_learning_for_test().next_id();
+        let paths = session.candidate_learning.by_id.clone();
+        let cache = session.analysis_cache.clone();
+        let next_id = session.candidate_learning.next_id();
         let query = session
             .prepare_candidate_query(Arc::clone(&cancellation))
             .unwrap();
@@ -2952,9 +2954,9 @@ mod runtime {
             .unwrap()
             .is_none());
         assert_eq!(session.snapshot(), &before);
-        assert_eq!(session.candidate_learning_for_test().entries(), &paths);
-        assert_eq!(session.analysis_cache_for_test(), cache.as_ref());
-        assert_eq!(session.candidate_learning_for_test().next_id(), next_id);
+        assert_eq!(session.candidate_learning.by_id, paths);
+        assert_eq!(session.analysis_cache.as_ref(), cache.as_ref());
+        assert_eq!(session.candidate_learning.next_id(), next_id);
     }
 
     #[test]
@@ -3026,14 +3028,14 @@ mod runtime {
                 .expect("separator edit should apply");
             assert_incremental_refresh_matches_cold(&mut incremental, &mut cold);
 
-            cold.clear_analysis_cache_for_test();
+            cold.analysis_cache = None;
             let reset_incremental = incremental
                 .handle(Action::Reset)
                 .expect("reset should apply");
             let reset_cold = cold.handle(Action::Reset).expect("reset should apply");
             assert_eq!(reset_incremental.snapshot, reset_cold.snapshot);
             assert!(incremental.snapshot().preedit.is_empty());
-            assert!(incremental.analysis_cache_for_test().is_none());
+            assert!(incremental.analysis_cache.is_none());
         }
     }
 
@@ -4084,12 +4086,12 @@ mod runtime {
         let mut session = engine.new_session();
         type_code(&mut session, "shu");
         let snapshot = session.snapshot().clone();
-        let input = session.input_for_test().clone();
-        let next_id = session.candidate_learning_for_test().next_id();
+        let input = session.input.clone();
+        let next_id = session.candidate_learning.next_id();
         let unchanged = |session: &crate::session::Session| {
             assert_eq!(session.snapshot(), &snapshot);
-            assert_eq!(*session.input_for_test(), input);
-            assert_eq!(session.candidate_learning_for_test().next_id(), next_id);
+            assert_eq!(session.input, input);
+            assert_eq!(session.candidate_learning.next_id(), next_id);
             assert!(sink.0.lock().unwrap().is_empty());
         };
 
@@ -4107,20 +4109,13 @@ mod runtime {
         );
         unchanged(&session);
 
-        session
-            .candidate_learning_mut_for_test()
-            .set_next_id_for_test(u32::MAX - 1);
+        session.candidate_learning.next_id = u32::MAX - 1;
         assert_eq!(
             session.handle(Action::Backspace).unwrap_err().code(),
             ErrorCode::ResourceLimit
         );
-        assert_eq!(
-            session.candidate_learning_for_test().next_id(),
-            u32::MAX - 1
-        );
-        session
-            .candidate_learning_mut_for_test()
-            .set_next_id_for_test(next_id);
+        assert_eq!(session.candidate_learning.next_id(), u32::MAX - 1);
+        session.candidate_learning.next_id = next_id;
         unchanged(&session);
 
         let committed = session.commit_candidate(snapshot.candidates[0].id).unwrap();
@@ -4709,7 +4704,7 @@ mod runtime {
         assert_eq!(session.snapshot().candidates[0].text, "你");
         assert_eq!(
             session.snapshot().candidates[0].consumed_code_len,
-            session.input_for_test().len() as u16
+            session.input.len() as u16
         );
 
         let committed = session.handle(Action::Commit).unwrap();
@@ -4882,7 +4877,7 @@ mod runtime {
                 }
                 let id = crate::candidates::default_commit_candidate(
                     &session.snapshot().candidates,
-                    session.input_for_test().len(),
+                    session.input.len(),
                 )
                 .unwrap()
                 .id;
@@ -4890,27 +4885,27 @@ mod runtime {
                 let _query = session
                     .prepare_candidate_query(Arc::clone(&cancellation))
                     .unwrap();
-                let revision = session.revision_for_test();
-                let next_id = session.candidate_learning_for_test().next_id();
+                let revision = session.revision;
+                let next_id = session.candidate_learning.next_id();
                 let result = if explicit {
                     session
-                        .select_candidate_deferred_with_suffix_for_test(id, "😀")
+                        .select_candidate_deferred_with_suffix(id, "😀")
                         .unwrap()
                 } else {
-                    session.commit_with_suffix_for_test("😀").unwrap()
+                    session.commit_with_suffix("😀").unwrap()
                 };
                 assert_eq!(result.committed.as_ref().unwrap().text, "你好😀");
-                assert!(session.input_for_test().is_empty());
-                assert!(session.selected_text_for_test().is_empty());
-                assert!(session.selected_code_for_test().is_empty());
-                assert!(session.selection_history_len_for_test() == 0);
-                assert!(session.candidate_learning_for_test().entries().is_empty());
-                assert!(session.analysis_cache_for_test().is_none());
+                assert!(session.input.is_empty());
+                assert!(session.selected_text.is_empty());
+                assert!(session.selected_code.is_empty());
+                assert!(session.selection_history.is_empty());
+                assert!(session.candidate_learning.by_id.is_empty());
+                assert!(session.analysis_cache.is_none());
                 assert!(session.candidates_current());
-                assert_eq!(session.revision_for_test(), revision + 1);
-                assert_eq!(session.candidate_learning_for_test().next_id(), next_id);
+                assert_eq!(session.revision, revision + 1);
+                assert_eq!(session.candidate_learning.next_id(), next_id);
                 assert!(cancellation.load(Ordering::Acquire));
-                assert!(!session.has_refresh_cancellation_for_test());
+                assert!(session.refresh_cancellation.is_none());
                 let recorded = sink.0.lock().unwrap();
                 assert_eq!(recorded.len(), 1);
                 assert_eq!(recorded[0].text, "你好");
@@ -4959,19 +4954,19 @@ mod runtime {
                     })
                     .unwrap();
             }
-            assert!(session.input_for_test().is_empty());
+            assert!(session.input.is_empty());
             assert_eq!(session.snapshot().preedit, "你");
             assert!(session.snapshot().candidates.is_empty());
-            assert_eq!(session.selection_history_len_for_test(), 1);
-            let next_id = session.candidate_learning_for_test().next_id();
-            let result = session.commit_with_suffix_for_test("，").unwrap();
+            assert_eq!(session.selection_history.len(), 1);
+            let next_id = session.candidate_learning.next_id();
+            let result = session.commit_with_suffix("，").unwrap();
             let commit = result.committed.unwrap();
             assert_eq!(commit.text, "你，");
             assert_eq!(commit.source, selected.source);
             assert_eq!(commit.candidate_id, selected.id);
-            assert_eq!(session.candidate_learning_for_test().next_id(), next_id);
+            assert_eq!(session.candidate_learning.next_id(), next_id);
             assert_eq!(result.snapshot.status, SnapshotStatus::Idle);
-            assert!(session.selection_history_len_for_test() == 0);
+            assert!(session.selection_history.is_empty());
             let events = sink.0.lock().unwrap();
             assert_eq!(events.len(), 1);
             assert_eq!(events[0].code, "ni");
@@ -4998,27 +4993,27 @@ mod runtime {
                 .prepare_candidate_query(Arc::clone(&cancellation))
                 .unwrap();
             let snapshot = session.snapshot().clone();
-            let input = session.input_for_test().clone();
-            let paths = session.candidate_learning_for_test().entries().clone();
-            let revision = session.revision_for_test();
-            let next_id = session.candidate_learning_for_test().next_id();
+            let input = session.input.clone();
+            let paths = session.candidate_learning.by_id.clone();
+            let revision = session.revision;
+            let next_id = session.candidate_learning.next_id();
             let suffix = "😀".repeat(512);
             let error = if explicit {
                 session
-                    .select_candidate_deferred_with_suffix_for_test(id, &suffix)
+                    .select_candidate_deferred_with_suffix(id, &suffix)
                     .unwrap_err()
             } else {
-                session.commit_with_suffix_for_test(&suffix).unwrap_err()
+                session.commit_with_suffix(&suffix).unwrap_err()
             };
             assert_eq!(error.code(), ErrorCode::ResourceLimit);
             assert_eq!(*session.snapshot(), snapshot);
-            assert_eq!(*session.input_for_test(), input);
-            assert_eq!(session.candidate_learning_for_test().entries(), &paths);
-            assert_eq!(session.revision_for_test(), revision);
-            assert_eq!(session.candidate_learning_for_test().next_id(), next_id);
+            assert_eq!(session.input, input);
+            assert_eq!(session.candidate_learning.by_id, paths);
+            assert_eq!(session.revision, revision);
+            assert_eq!(session.candidate_learning.next_id(), next_id);
             assert!(session.candidates_current());
             assert!(!cancellation.load(Ordering::Acquire));
-            assert!(session.refresh_cancellation_ptr_eq_for_test(&cancellation));
+            assert!(session.refresh_cancellation.as_ref().is_some_and(|current| Arc::ptr_eq(current, &cancellation)));
             assert!(sink.0.lock().unwrap().is_empty());
             session.commit_candidate(id).unwrap();
             assert_eq!(sink.0.lock().unwrap().len(), 1);
@@ -6469,7 +6464,7 @@ mod runtime {
                     usize::from(generated.consumed_code_len),
                     input.chars().count()
                 );
-                let metadata = session.candidate_metadata(generated.id).unwrap();
+                let metadata = session.candidate_learning.metadata(generated.id).unwrap();
                 assert_eq!(metadata.canonical_text, "😊");
                 assert_eq!(metadata.learning_policy, LearningPolicy::Skip);
                 let actual_position = session
@@ -6482,8 +6477,8 @@ mod runtime {
             }
             for candidate in &session.snapshot().candidates {
                 assert!(session
-                    .candidate_learning_for_test()
-                    .entries()
+                    .candidate_learning
+                    .by_id
                     .contains_key(&candidate.id));
             }
         }
@@ -6625,7 +6620,8 @@ mod runtime {
         assert_eq!(generated.text, "😊");
         assert_eq!(
             session
-                .candidate_metadata(generated.id)
+                .candidate_learning
+                .metadata(generated.id)
                 .unwrap()
                 .canonical_text,
             "😊"
@@ -6673,7 +6669,7 @@ mod runtime {
         assert_eq!(candidates[1].score_q16, 0);
         assert_eq!(candidates[2].score_q16, 0);
         for candidate in &candidates[1..] {
-            let metadata = default_commit.candidate_metadata(candidate.id).unwrap();
+            let metadata = default_commit.candidate_learning.metadata(candidate.id).unwrap();
             assert_eq!(metadata.canonical_text, candidate.text);
             assert!(metadata.token_path.is_empty());
             assert_eq!(metadata.learning_policy, LearningPolicy::Skip);
@@ -6795,13 +6791,14 @@ mod runtime {
         assert_eq!(unique_ids.len(), session.snapshot().candidates.len());
         for candidate in &session.snapshot().candidates {
             assert!(session
-                .candidate_learning_for_test()
-                .entries()
+                .candidate_learning
+                .by_id
                 .contains_key(&candidate.id));
         }
         assert_eq!(
             session
-                .candidate_metadata(visible_emoji[0].id)
+                .candidate_learning
+                .metadata(visible_emoji[0].id)
                 .unwrap()
                 .learning_policy,
             LearningPolicy::Skip
@@ -6943,7 +6940,8 @@ mod runtime {
         let emoji_id = emoji_candidate(&explicit).unwrap().id;
         assert_eq!(
             explicit
-                .candidate_metadata(emoji_id)
+                .candidate_learning
+                .metadata(emoji_id)
                 .unwrap()
                 .canonical_text,
             "😊"
@@ -6983,8 +6981,8 @@ mod runtime {
             .find(|candidate| candidate.text == "開心")
             .unwrap();
         let metadata = session
-            .candidate_learning_for_test()
-            .entries()
+            .candidate_learning
+            .by_id
             .get(&candidate.id)
             .unwrap();
         assert_eq!(metadata.canonical_text, "开心");
@@ -7014,8 +7012,8 @@ mod runtime {
             .collect::<Vec<_>>();
         assert_eq!(rendered.len(), 1);
         let metadata = session
-            .candidate_learning_for_test()
-            .entries()
+            .candidate_learning
+            .by_id
             .get(&rendered[0].id)
             .unwrap();
         assert_eq!(metadata.canonical_text, "台");
@@ -7085,8 +7083,9 @@ mod runtime {
             .unwrap()
             .id;
         session
-            .candidate_learning_mut_for_test()
-            .metadata_mut_for_test(head_id)
+            .candidate_learning
+            .by_id
+            .get_mut(&head_id)
             .unwrap()
             .learning_policy = LearningPolicy::Skip;
         session.commit_candidate(head_id).unwrap();
@@ -7109,16 +7108,16 @@ mod runtime {
             .with_learning_sink(Arc::clone(&sink))
             .new_session();
         type_code(&mut session, "time");
-        assert!(session.can_enter_extension_mode_for_test());
+        assert!(session.can_enter_extension_mode());
         assert_eq!(
             session.teardown_policy(),
             crate::TeardownPolicy::CommitPreedit
         );
-        session.enter_extension_mode_for_test().unwrap();
+        session.enter_extension_mode().unwrap();
         assert_eq!(session.snapshot().preedit, "time\\");
         assert!(session.snapshot().candidates.is_empty());
-        assert!(session.candidate_learning_for_test().entries().is_empty());
-        assert!(session.analysis_cache_for_test().is_none());
+        assert!(session.candidate_learning.by_id.is_empty());
+        assert!(session.analysis_cache.is_none());
         assert!(!session.candidates_current());
         let pending_commit = session.handle(Action::Commit).unwrap();
         assert!(pending_commit.committed.is_none());
@@ -7129,7 +7128,7 @@ mod runtime {
             crate::TeardownPolicy::CancelComposition
         );
         let mode = session
-            .engine_for_test()
+            .engine
             .resolve_mode(&session.snapshot().preedit)
             .unwrap();
         assert_eq!(mode.command, "time");
@@ -7143,7 +7142,7 @@ mod runtime {
         );
         let candidate_id = session.snapshot().candidates[0].id;
         assert_eq!(
-            session.candidate_learning_for_test().entries()[&candidate_id].learning_policy,
+            session.candidate_learning.by_id[&candidate_id].learning_policy,
             LearningPolicy::Skip
         );
         let commit = session.handle(Action::Commit).unwrap().committed.unwrap();
@@ -7155,7 +7154,7 @@ mod runtime {
     fn extension_query_edits_stay_after_the_command_and_backspace_exits_cleanly() {
         let mut session = mode_test_engine().new_session();
         type_code(&mut session, "time");
-        session.enter_extension_mode_for_test().unwrap();
+        session.enter_extension_mode().unwrap();
         session.handle(Action::Key(KeyStroke::text('🙂'))).unwrap();
         assert_eq!(session.snapshot().preedit, "time\\🙂");
         let candidate = &session.snapshot().candidates[0];
@@ -7167,18 +7166,18 @@ mod runtime {
 
         session.handle(Action::MoveCursor { delta: -1 }).unwrap();
         let before = session.snapshot().preedit.clone();
-        let revision = session.revision_for_test();
+        let revision = session.revision;
         session.handle(Action::Backspace).unwrap();
         assert_eq!(session.snapshot().preedit, before);
-        assert_eq!(session.revision_for_test(), revision);
+        assert_eq!(session.revision, revision);
         session.handle(Action::MoveCursor { delta: 1 }).unwrap();
         session.handle(Action::Backspace).unwrap();
         assert_eq!(session.snapshot().preedit, "time\\");
         session.handle(Action::Backspace).unwrap();
         assert_eq!(session.snapshot().preedit, "time");
         assert!(session.snapshot().candidates.is_empty());
-        assert!(session.candidate_learning_for_test().entries().is_empty());
-        assert!(session.analysis_cache_for_test().is_none());
+        assert!(session.candidate_learning.by_id.is_empty());
+        assert!(session.analysis_cache.is_none());
         assert!(!session.candidates_current());
         assert_eq!(
             session.teardown_policy(),
@@ -7211,8 +7210,8 @@ mod runtime {
             .snapshot;
         assert_eq!(async_snapshot, sync_snapshot);
         assert_eq!(
-            asynchronous.candidate_learning_for_test().entries(),
-            synchronous.candidate_learning_for_test().entries()
+            asynchronous.candidate_learning.by_id,
+            synchronous.candidate_learning.by_id
         );
         assert_candidate_state_matches(&synchronous, &asynchronous);
 
@@ -7226,7 +7225,7 @@ mod runtime {
         assert!(result.committed.is_none());
         assert_eq!(result.snapshot.preedit, "time\\none");
         let before = no_results.snapshot().clone();
-        let next_id = no_results.candidate_learning_for_test().next_id();
+        let next_id = no_results.candidate_learning.next_id();
         let query = no_results
             .prepare_candidate_query(Arc::new(AtomicBool::new(false)))
             .unwrap();
@@ -7234,7 +7233,7 @@ mod runtime {
         let applied = no_results.apply_candidate_query(result).unwrap().unwrap();
         assert_eq!(applied.snapshot, before);
         assert!(applied.committed.is_none());
-        assert_eq!(no_results.candidate_learning_for_test().next_id(), next_id);
+        assert_eq!(no_results.candidate_learning.next_id(), next_id);
     }
 
     #[test]
@@ -7246,7 +7245,7 @@ mod runtime {
         session.edit(Action::MoveCursor { delta: 1 }).unwrap();
         assert_eq!(session.snapshot().cursor_utf16, 4);
 
-        session.enter_extension_mode_for_test().unwrap();
+        session.enter_extension_mode().unwrap();
         session.edit(Action::MoveCursor { delta: -99 }).unwrap();
         assert_eq!(
             session.snapshot().cursor_utf16,
@@ -7255,8 +7254,8 @@ mod runtime {
         session.edit(Action::Backspace).unwrap();
         assert_eq!(session.snapshot().preedit, "time");
         assert!(session.snapshot().candidates.is_empty());
-        assert!(session.candidate_learning_for_test().entries().is_empty());
-        assert!(session.analysis_cache_for_test().is_none());
+        assert!(session.candidate_learning.by_id.is_empty());
+        assert!(session.analysis_cache.is_none());
         assert!(!session.candidates_current());
     }
 
@@ -7264,9 +7263,9 @@ mod runtime {
     fn stale_extension_provider_results_cannot_replace_newer_query_metadata_or_ids() {
         let mut session = mode_test_engine().new_session();
         type_code(&mut session, "time");
-        session.enter_extension_mode_for_test().unwrap();
+        session.enter_extension_mode().unwrap();
         session.edit(Action::Key(KeyStroke::text('a'))).unwrap();
-        let expected_next_id = session.candidate_learning_for_test().next_id();
+        let expected_next_id = session.candidate_learning.next_id();
         let query = session
             .prepare_candidate_query(Arc::new(AtomicBool::new(false)))
             .unwrap();
@@ -7280,7 +7279,8 @@ mod runtime {
         assert_eq!(session.snapshot().candidates[0].text, "provider:ab");
         assert_eq!(
             session
-                .candidate_metadata(expected_next_id)
+                .candidate_learning
+                .metadata(expected_next_id)
                 .unwrap()
                 .canonical_text,
             "provider:ab"
@@ -7289,10 +7289,9 @@ mod runtime {
 
     #[test]
     fn time_mode_provider_formats_all_candidates_filters_queries_and_honors_cancellation() {
-        let provider = crate::TimeModeProvider::new(|| super::SAMPLE_DATE_TIME);
-        let uncancelled = AtomicBool::new(false);
+        let provider = crate::TimeModeProvider::new(|| crate::tests::SAMPLE_DATE_TIME);
 
-        let all = provider.query("", &uncancelled).unwrap();
+        let all = provider.query("", None).unwrap();
         let texts: Vec<&str> = all.iter().map(|item| item.text.as_str()).collect();
         assert_eq!(
             texts,
@@ -7313,7 +7312,7 @@ mod runtime {
         );
         assert_eq!(all[0].annotation.as_deref(), Some("日期时间"));
 
-        let date_only = provider.query("da", &uncancelled).unwrap();
+        let date_only = provider.query("da", None).unwrap();
         assert_eq!(
             date_only
                 .iter()
@@ -7322,7 +7321,7 @@ mod runtime {
             vec!["2026-11-14", "2026年11月14日", "2026/11/14"]
         );
 
-        let zh = provider.query("ZH", &uncancelled).unwrap();
+        let zh = provider.query("ZH", None).unwrap();
         assert_eq!(
             zh.iter().map(|item| item.text.as_str()).collect::<Vec<_>>(),
             vec![
@@ -7332,14 +7331,14 @@ mod runtime {
             ]
         );
 
-        let ts = provider.query("ts", &uncancelled).unwrap();
+        let ts = provider.query("ts", None).unwrap();
         assert_eq!(ts.len(), 1);
         assert_eq!(ts[0].text, "1794621382");
 
-        assert!(provider.query("unknown", &uncancelled).unwrap().is_empty());
+        assert!(provider.query("unknown", None).unwrap().is_empty());
 
         let cancelled = AtomicBool::new(true);
-        assert!(provider.query("", &cancelled).unwrap().is_empty());
+        assert!(provider.query("", Some(&cancelled)).unwrap().is_empty());
 
         let negative_offset = crate::TimeModeProvider::new(|| crate::LocalDateTime {
             year: 2026,
@@ -7352,7 +7351,7 @@ mod runtime {
             utc_offset_minutes: -330,
             unix_seconds: 1_767_323_045,
         });
-        let iso = negative_offset.query("iso", &uncancelled).unwrap();
+        let iso = negative_offset.query("iso", None).unwrap();
         assert_eq!(iso[0].text, "2026-01-02T03:04:05-05:30");
     }
 
@@ -7362,7 +7361,7 @@ mod runtime {
         registry
             .register(
                 "time",
-                Arc::new(crate::TimeModeProvider::new(|| super::SAMPLE_DATE_TIME)),
+                Arc::new(crate::TimeModeProvider::new(|| crate::tests::SAMPLE_DATE_TIME)),
             )
             .unwrap();
         let resources = ExtensionResources::new(EmojiTable::default(), registry);
@@ -7392,7 +7391,7 @@ mod runtime {
             fn query(
                 &self,
                 _query: &str,
-                _cancelled: &AtomicBool,
+                _cancelled: Option<&AtomicBool>,
             ) -> Result<Vec<ModeCandidate>, crate::YivacyError> {
                 Ok(vec![
                     ModeCandidate {
@@ -7436,10 +7435,9 @@ mod runtime {
     #[test]
     fn num_mode_provider_converts_uppercase_numerals_ambiguities_colloquials_and_currency() {
         let provider = crate::NumModeProvider;
-        let cancelled = AtomicBool::new(false);
         let texts = |query: &str| -> Vec<String> {
             provider
-                .query(query, &cancelled)
+                .query(query, None)
                 .unwrap()
                 .into_iter()
                 .map(|candidate| candidate.text)
@@ -7536,10 +7534,10 @@ mod runtime {
 
         let pre_cancelled = AtomicBool::new(true);
         assert!(provider
-            .query("yiqiansanbaisishiwan", &pre_cancelled)
+            .query("yiqiansanbaisishiwan", Some(&pre_cancelled))
             .unwrap()
             .is_empty());
-        assert!(provider.query("", &pre_cancelled).unwrap().is_empty());
+        assert!(provider.query("", Some(&pre_cancelled)).unwrap().is_empty());
     }
 
     #[test]
@@ -7566,8 +7564,8 @@ mod runtime {
         };
         let mut session = engine.new_session();
         type_code(&mut session, "num");
-        assert!(session.can_enter_extension_mode_for_test());
-        session.enter_extension_mode_for_test().unwrap();
+        assert!(session.can_enter_extension_mode());
+        session.enter_extension_mode().unwrap();
         assert_eq!(session.snapshot().preedit, "num\\");
         session.refresh_candidates().unwrap();
         assert_eq!(
@@ -7591,4 +7589,5 @@ mod runtime {
         let commit = session.handle(Action::Commit).unwrap().committed.unwrap();
         assert_eq!(commit.text, "壹仟叄佰肆拾萬");
     }
+    };
 }

@@ -5,8 +5,6 @@ mod key_execution;
 
 pub use key_execution::{KeyRouteContinuation, KeyRouteOutcome};
 
-#[cfg(test)]
-use super::candidates::CandidateMetadata;
 use super::candidates::{
     CandidateComputation, CandidateInput, CandidateLearning, CandidateQuery, CandidateQueryResult,
 };
@@ -102,6 +100,21 @@ enum BatchTransition {
         candidates_current: bool,
         clear_analysis_cache: bool,
     },
+}
+
+enum ExtensionActionStep {
+    Unchanged,
+    Apply {
+        action: Action,
+        exits_extension_mode: bool,
+    },
+}
+
+struct CompositionDraft {
+    input: InputBuffer,
+    selected_text: String,
+    selected_code: String,
+    selection_history: Vec<PartialSelection>,
 }
 
 fn make_snapshot(
@@ -208,10 +221,8 @@ impl Session {
         if !self.can_enter_extension_mode() {
             return Err(YivacyError::new(ErrorCode::InvalidInput));
         }
-        let mut input = self.input.clone();
-        input.apply(&Action::Key(KeyStroke::text('\\')))?;
-        let query_start = input.len();
-        self.input = input;
+        self.input.apply(&Action::Key(KeyStroke::text('\\')))?;
+        let query_start = self.input.len();
         self.mode = CompositionMode::Extension { query_start };
         self.input_changed();
         Ok(self.publish(
@@ -324,33 +335,18 @@ impl Session {
         status: Option<SnapshotStatus>,
         committed: Option<CommitResult>,
     ) -> HandleResult {
-        let snapshot = match batch {
+        let (segments, candidates, candidates_current, clear_analysis_cache) = match batch {
             BatchTransition::Retain {
                 segments,
                 candidates,
                 candidates_current,
                 clear_analysis_cache,
-            } => {
-                if clear_analysis_cache {
-                    self.analysis_cache = None;
-                }
-                self.candidates_current = candidates_current;
-                let status = status.unwrap_or_else(|| {
-                    derive_status(
-                        self.input.is_empty(),
-                        self.selected_text.is_empty(),
-                        candidates.is_empty(),
-                    )
-                });
-                make_snapshot(
-                    &self.selected_text,
-                    &self.input,
-                    segments,
-                    candidates,
-                    status,
-                    committed.clone(),
-                )
-            }
+            } => (
+                segments,
+                candidates,
+                candidates_current,
+                clear_analysis_cache,
+            ),
             BatchTransition::Clear {
                 next_candidate_id,
                 candidates_current,
@@ -360,23 +356,33 @@ impl Session {
                     Some(next_id) => self.candidate_learning = CandidateLearning::new(next_id),
                     None => self.candidate_learning.clear(),
                 }
-                if clear_analysis_cache {
-                    self.analysis_cache = None;
-                }
-                self.candidates_current = candidates_current;
-                let status = status.unwrap_or_else(|| {
-                    derive_status(self.input.is_empty(), self.selected_text.is_empty(), true)
-                });
-                make_snapshot(
-                    &self.selected_text,
-                    &self.input,
+                (
                     Vec::new(),
                     Vec::new(),
-                    status,
-                    committed.clone(),
+                    candidates_current,
+                    clear_analysis_cache,
                 )
             }
         };
+        if clear_analysis_cache {
+            self.analysis_cache = None;
+        }
+        self.candidates_current = candidates_current;
+        let status = status.unwrap_or_else(|| {
+            derive_status(
+                self.input.is_empty(),
+                self.selected_text.is_empty(),
+                candidates.is_empty(),
+            )
+        });
+        let snapshot = make_snapshot(
+            &self.selected_text,
+            &self.input,
+            segments,
+            candidates,
+            status,
+            committed.clone(),
+        );
         self.finish_publish(snapshot, committed)
     }
 
@@ -554,7 +560,7 @@ impl Session {
     /// A cancelled refresh never publishes its partial candidates or consumes
     /// candidate identifiers.
     #[cfg(test)]
-    pub(super) fn refresh_candidates_cancellable(
+    fn refresh_candidates_cancellable(
         &mut self,
         cancellation: &AtomicBool,
     ) -> Result<Option<HandleResult>, YivacyError> {
@@ -573,7 +579,7 @@ impl Session {
     /// Applies a candidate commit as one state transition.
     fn handle_with_candidate(
         &mut self,
-        mut action: Action,
+        action: Action,
         refresh: CandidateRefresh,
         commit_suffix: &str,
     ) -> Result<(HandleResult, bool), YivacyError> {
@@ -602,9 +608,117 @@ impl Session {
             _ => {}
         }
 
-        let mut exits_extension_mode = false;
         let raw_input = self.input.as_string();
-        if let CompositionMode::Extension { query_start } = previous_mode {
+        let (action, exits_extension_mode) = match self.normalize_extension_action(action)? {
+            ExtensionActionStep::Unchanged => return Ok((self.unchanged(), false)),
+            ExtensionActionStep::Apply {
+                action,
+                exits_extension_mode,
+            } => (action, exits_extension_mode),
+        };
+        let cursor_only = matches!(&action, Action::MoveCursor { .. });
+        let draft = self.build_composition_draft(action)?;
+        let code = draft.input.as_string();
+        let composing = !code.is_empty() || !draft.selected_text.is_empty();
+
+        let (segments, candidates, candidates_current, clear_candidate_learning, computation) =
+            if exits_extension_mode {
+                (Vec::new(), Vec::new(), false, true, None)
+            } else if !composing {
+                (Vec::new(), Vec::new(), true, true, None)
+            } else if cursor_only {
+                (
+                    self.snapshot.segments.clone(),
+                    self.snapshot.candidates.clone(),
+                    self.candidates_current,
+                    false,
+                    None,
+                )
+            } else if refresh == CandidateRefresh::Deferred {
+                // Edits arrive on the foreground key path. Keep that path bounded:
+                // both segmentation and candidate ranking run once the input has
+                // settled in `refresh_candidates`.
+                (
+                    Vec::new(),
+                    self.snapshot.candidates.clone(),
+                    false,
+                    false,
+                    None,
+                )
+            } else if code.is_empty() {
+                (Vec::new(), Vec::new(), true, true, None)
+            } else if code == raw_input
+                && draft.selected_text == self.selected_text
+                && self.candidates_current
+            {
+                let segments = self.snapshot.segments.clone();
+                (
+                    segments,
+                    self.snapshot.candidates.clone(),
+                    true,
+                    false,
+                    None,
+                )
+            } else {
+                let input = self.candidate_input(code.clone(), &draft.selection_history);
+                let computed = self
+                    .engine
+                    .compute(&input, None)?
+                    .ok_or_else(|| YivacyError::new(ErrorCode::Internal))?;
+                (Vec::new(), Vec::new(), true, false, Some(computed))
+            };
+        let next_mode = if exits_extension_mode || code.is_empty() {
+            CompositionMode::Normal
+        } else if cursor_only || code == raw_input {
+            self.mode
+        } else {
+            self.engine
+                .resolve_mode(&code)
+                .map_or(CompositionMode::Normal, |resolved| {
+                    CompositionMode::Extension {
+                        query_start: resolved.command.chars().count() + 1,
+                    }
+                })
+        };
+        let is_extension = next_mode.is_extension();
+        self.set_composition(
+            draft.input,
+            draft.selected_text,
+            draft.selected_code,
+            draft.selection_history,
+            next_mode,
+        );
+        if let Some(result) = computation {
+            return Ok((self.publish_computation(result, None), true));
+        }
+        let clear_analysis_cache = exits_extension_mode
+            || (refresh == CandidateRefresh::Immediate && (code.is_empty() || is_extension));
+        let batch = if clear_candidate_learning {
+            BatchTransition::Clear {
+                next_candidate_id: None,
+                candidates_current,
+                clear_analysis_cache,
+            }
+        } else {
+            BatchTransition::Retain {
+                segments,
+                candidates,
+                candidates_current,
+                clear_analysis_cache,
+            }
+        };
+        let result = self.publish(batch, None, None);
+        let candidates_changed =
+            result.snapshot.preedit.is_empty() || was_extension != is_extension;
+        Ok((result, candidates_changed))
+    }
+
+    fn normalize_extension_action(
+        &self,
+        mut action: Action,
+    ) -> Result<ExtensionActionStep, YivacyError> {
+        let mut exits_extension_mode = false;
+        if let CompositionMode::Extension { query_start } = self.mode {
             match &action {
                 Action::MoveCursor { delta } => {
                     let current = self.input.cursor();
@@ -622,7 +736,7 @@ impl Session {
                     exits_extension_mode = true;
                 }
                 Action::Backspace if self.input.cursor() <= query_start => {
-                    return Ok((self.unchanged(), false));
+                    return Ok(ExtensionActionStep::Unchanged);
                 }
                 Action::Delete if self.input.cursor() < query_start => {
                     action = Action::MoveCursor {
@@ -632,18 +746,23 @@ impl Session {
                 _ => {}
             }
         }
-        let cursor_only = matches!(&action, Action::MoveCursor { .. });
+        Ok(ExtensionActionStep::Apply {
+            action,
+            exits_extension_mode,
+        })
+    }
 
-        let mut draft_input = self.input.clone();
+    fn build_composition_draft(&self, action: Action) -> Result<CompositionDraft, YivacyError> {
+        let mut input = self.input.clone();
         let mut selected_text = self.selected_text.clone();
         let mut selected_code = self.selected_code.clone();
         let mut selection_history = self.selection_history.clone();
 
         match action {
             Action::Key(_) | Action::InsertText(_) | Action::Delete | Action::MoveCursor { .. } => {
-                draft_input.apply(&action)?;
+                input.apply(&action)?;
             }
-            Action::Backspace if draft_input.cursor() == 0 => {
+            Action::Backspace if input.cursor() == 0 => {
                 if let Some(selection) = selection_history.pop() {
                     if selected_text.ends_with(&selection.rendered_text)
                         && selected_code.ends_with(&selection.code)
@@ -655,17 +774,17 @@ impl Session {
                         );
                         selected_code
                             .truncate(selected_code.len().saturating_sub(selection.code.len()));
-                        draft_input.prepend(&selection.code)?;
+                        input.prepend(&selection.code)?;
                     }
                 } else {
-                    draft_input.apply(&Action::Backspace)?;
+                    input.apply(&Action::Backspace)?;
                 }
             }
             Action::Backspace => {
-                draft_input.apply(&Action::Backspace)?;
+                input.apply(&Action::Backspace)?;
             }
             Action::Cancel | Action::Reset => {
-                draft_input.clear();
+                input.clear();
                 selected_text.clear();
                 selected_code.clear();
                 selection_history.clear();
@@ -674,103 +793,23 @@ impl Session {
         }
 
         // Count the locked pinyin prefix with the remaining raw code.
-        if draft_input
-            .len()
-            .saturating_add(selected_code.chars().count())
+        if input.len().saturating_add(selected_code.chars().count())
             > self.engine.parameters.pinyin.max_code_length
         {
             return Err(YivacyError::new(ErrorCode::InputTooLong));
         }
-
-        let code = draft_input.as_string();
-        if selected_text.encode_utf16().count() + code.encode_utf16().count() > MAX_PREEDIT_UTF16 {
+        let preedit_utf16 =
+            selected_text.encode_utf16().count() + input.as_string().encode_utf16().count();
+        if preedit_utf16 > MAX_PREEDIT_UTF16 {
             return Err(YivacyError::new(ErrorCode::ResourceLimit));
         }
-        let composing = !code.is_empty() || !selected_text.is_empty();
-        let mut computation = None;
-        let (segments, candidates, candidates_current, clear_candidate_learning) =
-            if exits_extension_mode {
-                (Vec::new(), Vec::new(), false, true)
-            } else if !composing {
-                (Vec::new(), Vec::new(), true, true)
-            } else if cursor_only {
-                (
-                    self.snapshot.segments.clone(),
-                    self.snapshot.candidates.clone(),
-                    self.candidates_current,
-                    false,
-                )
-            } else if refresh == CandidateRefresh::Deferred {
-                // Edits arrive on the foreground key path. Keep that path bounded:
-                // both segmentation and candidate ranking run once the input has
-                // settled in `refresh_candidates`.
-                (Vec::new(), self.snapshot.candidates.clone(), false, false)
-            } else if code.is_empty() {
-                (Vec::new(), Vec::new(), true, true)
-            } else if code == raw_input
-                && selected_text == self.selected_text
-                && self.candidates_current
-            {
-                let segments = self.snapshot.segments.clone();
-                (segments, self.snapshot.candidates.clone(), true, false)
-            } else {
-                let input = self.candidate_input(code.clone(), &selection_history);
-                computation = Some(
-                    self.engine
-                        .compute(&input, None)?
-                        .ok_or_else(|| YivacyError::new(ErrorCode::Internal))?,
-                );
-                (Vec::new(), Vec::new(), true, false)
-            };
-        let next_mode = if exits_extension_mode || code.is_empty() {
-            CompositionMode::Normal
-        } else if cursor_only || code == raw_input {
-            self.mode
-        } else {
-            self.engine
-                .resolve_mode(&code)
-                .map_or(CompositionMode::Normal, |resolved| {
-                    CompositionMode::Extension {
-                        query_start: resolved.command.chars().count() + 1,
-                    }
-                })
-        };
-        let is_extension = next_mode.is_extension();
-        self.set_composition(
-            draft_input,
+
+        Ok(CompositionDraft {
+            input,
             selected_text,
             selected_code,
             selection_history,
-            next_mode,
-        );
-        if let Some(result) = computation {
-            return Ok((self.publish_computation(result, None), true));
-        }
-        let status = derive_status(
-            code.is_empty(),
-            self.selected_text.is_empty(),
-            candidates.is_empty(),
-        );
-        let clear_analysis_cache = exits_extension_mode
-            || (refresh == CandidateRefresh::Immediate && (code.is_empty() || is_extension));
-        let batch = if clear_candidate_learning {
-            BatchTransition::Clear {
-                next_candidate_id: None,
-                candidates_current,
-                clear_analysis_cache,
-            }
-        } else {
-            BatchTransition::Retain {
-                segments,
-                candidates,
-                candidates_current,
-                clear_analysis_cache,
-            }
-        };
-        let result = self.publish(batch, Some(status), None);
-        let candidates_changed =
-            result.snapshot.preedit.is_empty() || was_extension != is_extension;
-        Ok((result, candidates_changed))
+        })
     }
 
     fn ensure_owner_thread(&self) -> Result<(), YivacyError> {
@@ -779,110 +818,10 @@ impl Session {
         }
         Ok(())
     }
+}
 
-    #[cfg(test)]
-    pub(super) fn is_extension_mode_for_test(&self) -> bool {
-        self.mode.is_extension()
-    }
-
-    #[cfg(test)]
-    pub(super) fn can_enter_extension_mode_for_test(&self) -> bool {
-        self.can_enter_extension_mode()
-    }
-
-    #[cfg(test)]
-    pub(super) fn enter_extension_mode_for_test(&mut self) -> Result<HandleResult, YivacyError> {
-        self.enter_extension_mode()
-    }
-
-    #[cfg(test)]
-    pub(super) fn commit_with_suffix_for_test(
-        &mut self,
-        suffix: &str,
-    ) -> Result<HandleResult, YivacyError> {
-        self.commit_with_suffix(suffix)
-    }
-
-    #[cfg(test)]
-    pub(super) fn select_candidate_deferred_with_suffix_for_test(
-        &mut self,
-        candidate_id: u32,
-        suffix: &str,
-    ) -> Result<HandleResult, YivacyError> {
-        self.select_candidate_deferred_with_suffix(candidate_id, suffix)
-    }
-
-    #[cfg(test)]
-    pub(super) fn candidate_metadata(
-        &self,
-        candidate_id: u32,
-    ) -> Result<&CandidateMetadata, YivacyError> {
-        self.candidate_learning
-            .metadata(candidate_id)
-            .ok_or_else(|| YivacyError::new(ErrorCode::Internal))
-    }
-
-    #[cfg(test)]
-    pub(super) fn revision_for_test(&self) -> u64 {
-        self.revision
-    }
-
-    #[cfg(test)]
-    pub(super) fn has_refresh_cancellation_for_test(&self) -> bool {
-        self.refresh_cancellation.is_some()
-    }
-
-    #[cfg(test)]
-    pub(super) fn refresh_cancellation_ptr_eq_for_test(&self, token: &Arc<AtomicBool>) -> bool {
-        self.refresh_cancellation
-            .as_ref()
-            .is_some_and(|current| Arc::ptr_eq(current, token))
-    }
-
-    #[cfg(test)]
-    pub(super) fn input_for_test(&self) -> &InputBuffer {
-        &self.input
-    }
-
-    #[cfg(test)]
-    pub(super) fn selected_text_for_test(&self) -> &str {
-        &self.selected_text
-    }
-
-    #[cfg(test)]
-    pub(super) fn selected_code_for_test(&self) -> &str {
-        &self.selected_code
-    }
-
-    #[cfg(test)]
-    pub(super) fn selection_history_len_for_test(&self) -> usize {
-        self.selection_history.len()
-    }
-
-    #[cfg(test)]
-    pub(super) fn candidate_learning_for_test(&self) -> &CandidateLearning {
-        &self.candidate_learning
-    }
-
-    #[cfg(test)]
-    pub(super) fn candidate_learning_mut_for_test(&mut self) -> &mut CandidateLearning {
-        &mut self.candidate_learning
-    }
-
-    #[cfg(test)]
-    pub(super) fn analysis_cache_for_test(
-        &self,
-    ) -> Option<&Arc<yivacy_model::SegmentationAnalysis>> {
-        self.analysis_cache.as_ref()
-    }
-
-    #[cfg(test)]
-    pub(super) fn clear_analysis_cache_for_test(&mut self) {
-        self.analysis_cache = None;
-    }
-
-    #[cfg(test)]
-    pub(super) fn engine_for_test(&self) -> &Engine {
-        &self.engine
-    }
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(session);
 }

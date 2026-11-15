@@ -40,7 +40,7 @@ fn is_limit_error(error: &YivacyError) -> bool {
     )
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct KeyCompletion {
     identity: KeyIdentity,
     phase: KeyEventPhase,
@@ -62,9 +62,7 @@ enum KeyRouteContinuationKind {
         context: KeyRoutingContext,
     },
     CommitSuffix {
-        identity: KeyIdentity,
-        phase: KeyEventPhase,
-        alternating_mapping_index: Option<usize>,
+        completion: KeyCompletion,
         suffix: String,
     },
 }
@@ -124,22 +122,11 @@ impl Session {
                 }
                 self.route_key_event(event, &context)
             }
-            KeyRouteContinuationKind::CommitSuffix {
-                identity,
-                phase,
-                alternating_mapping_index,
-                suffix,
-            } => {
+            KeyRouteContinuationKind::CommitSuffix { completion, suffix } => {
                 let Some(computation) =
                     query_result.and_then(|result| self.accept_candidate_query(result))
                 else {
-                    return Ok(self.consume_on_limit(identity, phase));
-                };
-                let completion = KeyCompletion {
-                    identity,
-                    phase,
-                    override_disposition: None,
-                    alternating_mapping_index,
+                    return Ok(self.consume_on_limit(completion.identity, completion.phase));
                 };
                 let result = self.commit_computed_candidates(computation, &suffix);
                 self.finish_handle_on_limit(completion, result, |_| true)
@@ -235,15 +222,7 @@ impl Session {
                     let result = self.handle(Action::CommitText(text));
                     self.finish_handle_on_limit(completion, result, |_| false)
                 } else if !self.candidates_current {
-                    Ok(
-                        self.finish_decision(
-                            completion,
-                            KeyDisposition::Consume,
-                            None,
-                            None,
-                            false,
-                        ),
-                    )
+                    Ok(self.consume_unchanged(completion))
                 } else {
                     self.commit_active_with_suffix(context, &text, completion)
                 }
@@ -263,7 +242,7 @@ impl Session {
         if !self.is_composing() {
             Some(self.finish_decision(completion, KeyDisposition::PassThrough, None, None, false))
         } else if !self.candidates_current {
-            Some(self.finish_decision(completion, KeyDisposition::Consume, None, None, false))
+            Some(self.consume_unchanged(completion))
         } else {
             None
         }
@@ -332,6 +311,22 @@ impl Session {
         ))
     }
 
+    fn consume_unchanged(&mut self, completion: KeyCompletion) -> KeyRouteOutcome {
+        self.finish_decision(completion, KeyDisposition::Consume, None, None, false)
+    }
+
+    fn finish_commit_with_suffix(
+        &mut self,
+        completion: KeyCompletion,
+        suffix: &str,
+        candidates_changed_on_clear: bool,
+    ) -> Result<KeyRouteOutcome, YivacyError> {
+        let result = self.commit_with_suffix(suffix);
+        self.finish_handle_on_limit(completion, result, |handled| {
+            handled.committed.is_some() || candidates_changed_on_clear
+        })
+    }
+
     fn commit_active_with_suffix(
         &mut self,
         context: &KeyRoutingContext,
@@ -340,13 +335,7 @@ impl Session {
     ) -> Result<KeyRouteOutcome, YivacyError> {
         let before_candidates_empty = self.snapshot.candidates.is_empty();
         if self.mode.is_extension() && before_candidates_empty {
-            return Ok(self.finish_decision(
-                completion,
-                KeyDisposition::Consume,
-                None,
-                None,
-                false,
-            ));
+            return Ok(self.consume_unchanged(completion));
         }
         if let Some(candidate_id) = self.active_candidate(context) {
             let outcome = match self.select_candidate_deferred_with_suffix(candidate_id, suffix) {
@@ -356,9 +345,10 @@ impl Session {
                         query,
                         continuation: KeyRouteContinuation {
                             kind: KeyRouteContinuationKind::CommitSuffix {
-                                identity: completion.identity,
-                                phase: completion.phase,
-                                alternating_mapping_index: completion.alternating_mapping_index,
+                                completion: KeyCompletion {
+                                    override_disposition: None,
+                                    ..completion
+                                },
                                 suffix: suffix.to_owned(),
                             },
                         },
@@ -379,10 +369,7 @@ impl Session {
             return self.or_consume_on_limit(completion, outcome);
         }
 
-        let result = self.commit_with_suffix(suffix);
-        self.finish_handle_on_limit(completion, result, |handled| {
-            handled.committed.is_some() || !before_candidates_empty
-        })
+        self.finish_commit_with_suffix(completion, suffix, !before_candidates_empty)
     }
 
     fn select_current_candidate(
@@ -395,17 +382,9 @@ impl Session {
         }
         let Some(candidate_id) = self.active_candidate(context) else {
             if self.mode.is_extension() {
-                return Ok(self.finish_decision(
-                    completion,
-                    KeyDisposition::Consume,
-                    None,
-                    None,
-                    false,
-                ));
+                return Ok(self.consume_unchanged(completion));
             }
-            let result = self.commit_with_suffix("");
-            return self
-                .finish_handle_on_limit(completion, result, |handled| handled.committed.is_some());
+            return self.finish_commit_with_suffix(completion, "", false);
         };
 
         let result = self.select_candidate_deferred(candidate_id);

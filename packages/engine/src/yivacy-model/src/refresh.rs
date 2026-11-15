@@ -7,7 +7,7 @@
 //! Per-stage timings are reported alongside the batch when the
 //! `benchmark-timings` feature is enabled.
 
-use crate::analysis::{best_segments_with_analysis_settings, is_cancelled, SegmentationAnalysis};
+use crate::analysis::{best_segments_with_analysis_settings, SegmentationAnalysis};
 use crate::beam::{BeamLattice, BeamSearchSettings, BeamStageTimings};
 use crate::octagram::OctagramModel;
 use crate::ranking::CandidateRanker;
@@ -25,7 +25,7 @@ use yivacy_pinyin::{
     canonicalize_code, has_multi_syllable_path, is_single_vowel_syllable, split_pinyin,
 };
 use yivacy_rules::EngineParameters;
-use yivacy_types::{LearningSink, LearningToken, Segment, YivacyError};
+use yivacy_types::{is_cancelled, LearningSink, LearningToken, Segment, YivacyError};
 
 /// Everything one refresh needs from its caller.
 pub struct CandidateInput<'a> {

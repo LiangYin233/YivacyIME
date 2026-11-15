@@ -1,13 +1,13 @@
 //! User-learned word edges merged into the decoding graph.
 
-use super::analysis::{edge_order, is_cancelled, SegmentEdge};
+use super::analysis::{edge_order, SegmentEdge};
 use super::scoring::{BeamEntry, PreparedBeamBucket, PreparedEntryMetadata};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_pinyin::PinyinGraph;
 
-use yivacy_types::{LearnedWord, SegmentKind};
+use yivacy_types::{is_cancelled, LearnedWord, SegmentKind};
 
 /// True for an exact single-syllable edge without correction edits.
 fn is_single_syllable_exact(edge: &SegmentEdge) -> bool {

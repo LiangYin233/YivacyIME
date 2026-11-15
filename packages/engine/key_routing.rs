@@ -378,18 +378,11 @@ impl KeyRouteState {
         };
 
         match &mapping.output {
-            ConfigKeyOutput::EnterExtensionOrCommitText { text }
-                if mapping.trigger == ConfigKeyMappingTrigger::Down =>
+            ConfigKeyOutput::EnterExtensionOrCommitText { .. }
+                if mapping.trigger == ConfigKeyMappingTrigger::Down
+                    && state.can_enter_extension =>
             {
-                if state.can_enter_extension {
-                    KeyIntent::ExtensionEntry
-                } else {
-                    KeyIntent::Mapping {
-                        index,
-                        trigger: mapping.trigger,
-                        output: ConfigKeyOutput::CommitTextAfterComposition { text: text.clone() },
-                    }
-                }
+                KeyIntent::ExtensionEntry
             }
             output => KeyIntent::Mapping {
                 index,

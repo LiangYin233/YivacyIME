@@ -483,7 +483,7 @@ impl EngineHost {
             EngineRequest::UserDataExport(export) => {
                 HostStep::reply(request_id, self.export_user_data(export))
             }
-            EngineRequest::UserDataMerge(merge) => self.start_merge(request_id, connection, merge),
+            EngineRequest::UserDataMerge(merge) => self.start_merge(request_id, merge),
             EngineRequest::Shutdown => HostStep {
                 replies: vec![(request_id, EngineResponse::Shutdown)],
                 work: Vec::new(),
@@ -560,12 +560,10 @@ impl EngineHost {
     }
 
     #[cfg(test)]
-    pub(crate) fn prepare_merge_for_test(
-        &self,
-        connection: ConnectionId,
-        request: &UserDataMergeRequest,
-    ) -> Result<Arc<LearningStore>, EngineResponse> {
-        self.prepare_merge(connection, request)
+    pub(crate) fn learning_store(&self) -> Arc<LearningStore> {
+        self.learning
+            .clone()
+            .expect("host opened with learning database")
     }
 
     /// Reports engine identity and health without exposing user text.
@@ -922,13 +920,8 @@ impl EngineHost {
         }
     }
 
-    fn start_merge(
-        &mut self,
-        request_id: RequestId,
-        connection: ConnectionId,
-        merge: UserDataMergeRequest,
-    ) -> HostStep {
-        match self.prepare_merge(connection, &merge) {
+    fn start_merge(&mut self, request_id: RequestId, merge: UserDataMergeRequest) -> HostStep {
+        match self.prepare_merge(&merge) {
             Ok(learning) => {
                 self.maintenance_running = true;
                 HostStep {
@@ -947,12 +940,8 @@ impl EngineHost {
 
     fn prepare_merge(
         &self,
-        connection: ConnectionId,
         request: &UserDataMergeRequest,
     ) -> Result<Arc<LearningStore>, EngineResponse> {
-        if !self.has_client(connection) {
-            return Err(error_response(error_code::HELLO_REQUIRED));
-        }
         let Some(database) = self.database.as_deref() else {
             return Err(error_response(error_code::INTERNAL));
         };

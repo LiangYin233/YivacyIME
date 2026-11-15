@@ -1,6 +1,5 @@
 //! Ranked dictionary buckets and bounded beam-entry selection.
 
-use super::super::analysis::is_cancelled;
 use super::super::learned::BeamEdgeView;
 use super::super::octagram::{OctagramScoringContextKey, PreparedOctagramContext};
 use super::super::scoring::{
@@ -13,6 +12,7 @@ use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_rules::DecoderParameters;
+use yivacy_types::is_cancelled;
 
 #[derive(Clone, Copy)]
 pub(in super::super) struct RelativeScoredBeamEntry<'a> {

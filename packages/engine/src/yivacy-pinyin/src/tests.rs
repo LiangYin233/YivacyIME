@@ -11,7 +11,15 @@ use yivacy_rules::{EngineParameters, RankingParameters};
 #[test]
 fn reading_search_matches_the_frozen_golden_table() {
     type Row = (usize, usize, i32, u8, u8, bool);
-    let cases: &[(&str, &[&str], u8, usize, usize, &[Row])] = &[
+    type GoldenCase = (
+        &'static str,
+        &'static [&'static str],
+        u8,
+        usize,
+        usize,
+        &'static [Row],
+    );
+    let cases: &[GoldenCase] = &[
         (
             "nihaosh",
             &["ni", "hao"],

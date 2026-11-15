@@ -108,9 +108,9 @@ impl ModeProvider for AcceptanceModeProvider {
     fn query(
         &self,
         query: &str,
-        cancelled: &AtomicBool,
+        cancelled: Option<&AtomicBool>,
     ) -> Result<Vec<ModeCandidate>, YivacyError> {
-        if cancelled.load(Ordering::Acquire) {
+        if cancelled.is_some_and(|token| token.load(Ordering::Acquire)) {
             return Ok(Vec::new());
         }
         Ok(vec![ModeCandidate {

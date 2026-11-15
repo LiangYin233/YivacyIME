@@ -7,7 +7,14 @@ use std::sync::OnceLock;
 use serde::{Deserialize, Serialize};
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::Arc;
+
+/// Returns whether a cooperative cancellation token has been signaled.
+#[inline]
+pub fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
+    cancellation.is_some_and(|token| token.load(AtomicOrdering::Acquire))
+}
 
 /// Maximum UTF-16 length of one pre-edit string.
 pub const MAX_PREEDIT_UTF16: usize = 256;

@@ -1,6 +1,6 @@
 //! Deep post-decoding ranking, scoring policy, and candidate finalization.
 
-use crate::analysis::{is_cancelled, CandidateMatchKind, ReadingCache, SegmentationAnalysis};
+use crate::analysis::{CandidateMatchKind, ReadingCache, SegmentationAnalysis};
 use crate::beam::DecodedCandidate;
 use crate::recall::{candidate_order, retain_candidate_budget, PrefixScoreBounds};
 use crate::scoring::{
@@ -15,8 +15,8 @@ use std::sync::atomic::AtomicBool;
 use yivacy_dict::MemoryDictionary;
 use yivacy_rules::EngineParameters;
 use yivacy_types::{
-    Candidate, CandidateAttribute, CandidateSource, ContextScoreSnapshot, LearningToken, Segment,
-    YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
+    is_cancelled, Candidate, CandidateAttribute, CandidateSource, ContextScoreSnapshot,
+    LearningToken, Segment, YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
 };
 
 /// One candidate with the learning data resolved for it.
@@ -616,45 +616,52 @@ impl<'a> CandidateRanker<'a> {
                         has_learning_preference,
                     );
                 }
-                if let Some(target) = self
-                    .exact_candidates
-                    .iter_mut()
-                    .find(|candidate| same_candidate_path(candidate, &decoded_candidate))
-                {
-                    let decoded_order = candidate_order(&decoded_candidate, target);
-                    if decoded_order == Ordering::Less {
-                        *target = decoded_candidate.clone();
-                    }
-                    if decoded_order != Ordering::Greater && !decoded.token_path.is_empty() {
-                        decoded_paths.insert(target, decoded.token_path);
-                    }
-                } else {
-                    if !decoded.token_path.is_empty() {
-                        decoded_paths.insert(&decoded_candidate, decoded.token_path);
-                    }
-                    self.exact_candidates.push(decoded_candidate);
-                }
+                upsert_decoded_candidate(
+                    &mut self.exact_candidates,
+                    &mut decoded_paths,
+                    decoded_candidate,
+                    decoded.token_path,
+                    true,
+                );
             } else {
-                let candidate = decoded.candidate;
-                if let Some(index) = supplemental
-                    .iter()
-                    .position(|existing| same_candidate_path(existing, &candidate))
-                {
-                    if candidate_order(&candidate, &supplemental[index]) == Ordering::Less {
-                        if !decoded.token_path.is_empty() {
-                            decoded_paths.insert(&candidate, decoded.token_path);
-                        }
-                        supplemental[index] = candidate;
-                    }
-                } else {
-                    if !decoded.token_path.is_empty() {
-                        decoded_paths.insert(&candidate, decoded.token_path);
-                    }
-                    supplemental.push(candidate);
-                }
+                upsert_decoded_candidate(
+                    &mut supplemental,
+                    &mut decoded_paths,
+                    decoded.candidate,
+                    decoded.token_path,
+                    false,
+                );
             }
         }
         (decoded_paths, supplemental)
+    }
+}
+
+fn upsert_decoded_candidate(
+    targets: &mut Vec<Candidate>,
+    decoded_paths: &mut DecodedPaths,
+    candidate: Candidate,
+    token_path: Vec<LearningToken>,
+    update_on_equal: bool,
+) {
+    if let Some(target) = targets
+        .iter_mut()
+        .find(|existing| same_candidate_path(existing, &candidate))
+    {
+        let order = candidate_order(&candidate, target);
+        if order == Ordering::Less {
+            *target = candidate;
+            if !token_path.is_empty() {
+                decoded_paths.insert(target, token_path);
+            }
+        } else if update_on_equal && order == Ordering::Equal && !token_path.is_empty() {
+            decoded_paths.insert(target, token_path);
+        }
+    } else {
+        if !token_path.is_empty() {
+            decoded_paths.insert(&candidate, token_path);
+        }
+        targets.push(candidate);
     }
 }
 

@@ -2,9 +2,10 @@
 
 use crate::dictionary::{MemoryDictionary, TrieCursor};
 use std::collections::{BinaryHeap, HashMap};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_pinyin::PinyinGraph;
+use yivacy_types::is_cancelled;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SpellingCodeMatch {
@@ -304,10 +305,6 @@ fn compact_pinyin_match_order(
         .then_with(|| left.is_partial.cmp(&right.is_partial))
 }
 
-fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
-    cancellation.is_some_and(|token| token.load(Ordering::Acquire))
-}
-
 impl MemoryDictionary {
     pub fn codes_matching_spelling(
         &self,
@@ -476,25 +473,23 @@ impl MemoryDictionary {
         previous: Option<&PinyinGraphMatchCache>,
         cancellation: Option<&AtomicBool>,
     ) -> Option<(Vec<PinyinCodeMatch>, PinyinGraphMatchCache)> {
+        let make_cache = |starts| PinyinGraphMatchCache {
+            input: graph.input().to_owned(),
+            dictionary_identity: self.owner_id,
+            spelling_rules: Some(Arc::clone(graph.rules())),
+            graph_correction_edits: graph.max_correction_edits(),
+            max_edits,
+            max_states_per_start,
+            result_limit: limit,
+            starts,
+        };
         if !self.layout.has_readings()
             || graph.input_len() == 0
             || max_edits > graph.rules().correction_edit_limit()
             || max_states_per_start == 0
             || limit == 0
         {
-            return Some((
-                Vec::new(),
-                PinyinGraphMatchCache {
-                    input: graph.input().to_owned(),
-                    dictionary_identity: self.owner_id,
-                    spelling_rules: Some(Arc::clone(graph.rules())),
-                    graph_correction_edits: graph.max_correction_edits(),
-                    max_edits,
-                    max_states_per_start,
-                    result_limit: limit,
-                    starts: Vec::new(),
-                },
-            ));
+            return Some((Vec::new(), make_cache(Vec::new())));
         }
         if is_cancelled(cancellation) {
             return None;
@@ -605,19 +600,7 @@ impl MemoryDictionary {
                 });
             }
         }
-        Some((
-            result,
-            PinyinGraphMatchCache {
-                input: graph.input().to_owned(),
-                dictionary_identity: self.owner_id,
-                spelling_rules: Some(Arc::clone(graph.rules())),
-                graph_correction_edits: graph.max_correction_edits(),
-                max_edits,
-                max_states_per_start,
-                result_limit: limit,
-                starts: cached_starts,
-            },
-        ))
+        Some((result, make_cache(cached_starts)))
     }
 
     fn search_pinyin_graph_start(

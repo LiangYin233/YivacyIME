@@ -5,18 +5,14 @@ use super::engine::CandidateStageTimings;
 use super::engine::Engine;
 use super::extensions::{CandidateTextConverter, LearningPolicy, ModeMatch};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_model::RefreshedCandidate;
 use yivacy_rules::OpenCcProfile;
 use yivacy_types::{
-    Candidate, CandidateAttribute, CandidateSource, ErrorCode, LearningSelectionSignal,
-    LearningToken, Segment, YivacyError, MAX_COMMIT_UTF16,
+    is_cancelled, Candidate, CandidateAttribute, CandidateSource, ErrorCode,
+    LearningSelectionSignal, LearningToken, Segment, YivacyError, MAX_COMMIT_UTF16,
 };
-
-fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
-    cancellation.is_some_and(|token| token.load(Ordering::Acquire))
-}
 
 pub(super) struct CandidateInput {
     pub(super) code: String,
@@ -88,8 +84,8 @@ pub(super) struct CandidateMetadata {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct CandidateLearning {
-    by_id: BTreeMap<u32, CandidateMetadata>,
-    next_id: u32,
+    pub(super) by_id: BTreeMap<u32, CandidateMetadata>,
+    pub(super) next_id: u32,
 }
 
 impl CandidateLearning {
@@ -130,24 +126,6 @@ impl CandidateLearning {
         let signal = candidate_selection_signal(candidates, candidate_id, input_code_len)
             .expect("selected candidate is in the current candidate list");
         Ok((metadata, signal))
-    }
-
-    #[cfg(test)]
-    pub(super) fn entries(&self) -> &BTreeMap<u32, CandidateMetadata> {
-        &self.by_id
-    }
-
-    #[cfg(test)]
-    pub(super) fn metadata_mut_for_test(
-        &mut self,
-        candidate_id: u32,
-    ) -> Option<&mut CandidateMetadata> {
-        self.by_id.get_mut(&candidate_id)
-    }
-
-    #[cfg(test)]
-    pub(super) fn set_next_id_for_test(&mut self, next_id: u32) {
-        self.next_id = next_id;
     }
 }
 
@@ -217,13 +195,11 @@ impl Engine {
         next_candidate_id: u32,
         cancellation: Option<&AtomicBool>,
     ) -> Result<Option<CandidateBatch>, YivacyError> {
-        let uncancelled = AtomicBool::new(false);
-        let cancellation = cancellation.unwrap_or(&uncancelled);
         let results = self
             .extension_resources
             .mode_registry
             .query(mode, cancellation)?;
-        if is_cancelled(Some(cancellation)) {
+        if is_cancelled(cancellation) {
             return Ok(None);
         }
         let consumed_code_len = u16::try_from(code.chars().count())
@@ -234,7 +210,7 @@ impl Engine {
         let profile = self.extension_config.opencc_profile;
         let converter = &self.extension_resources.text_converter;
         for result in results {
-            if is_cancelled(Some(cancellation)) {
+            if is_cancelled(cancellation) {
                 return Ok(None);
             }
             let text = converter.convert(&result.text, profile);

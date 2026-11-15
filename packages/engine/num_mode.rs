@@ -2,8 +2,8 @@
 
 use super::extensions::{ModeCandidate, ModeProvider};
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, Ordering};
-use yivacy_types::YivacyError;
+use std::sync::atomic::AtomicBool;
+use yivacy_types::{is_cancelled, YivacyError};
 
 const UPPER_DIGITS: [char; 10] = ['零', '壹', '贰', '叁', '肆', '伍', '陆', '柒', '捌', '玖'];
 
@@ -73,16 +73,16 @@ impl ModeProvider for NumModeProvider {
     fn query(
         &self,
         query: &str,
-        cancelled: &AtomicBool,
+        cancelled: Option<&AtomicBool>,
     ) -> Result<Vec<ModeCandidate>, YivacyError> {
-        if cancelled.load(Ordering::Acquire) {
+        if is_cancelled(cancelled) {
             return Ok(Vec::new());
         }
         Ok(query_candidates(query, cancelled).unwrap_or_default())
     }
 }
 
-fn query_candidates(query: &str, cancelled: &AtomicBool) -> Option<Vec<ModeCandidate>> {
+fn query_candidates(query: &str, cancelled: Option<&AtomicBool>) -> Option<Vec<ModeCandidate>> {
     let parsed = parse_query(query, cancelled)?;
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
@@ -99,7 +99,7 @@ fn query_candidates(query: &str, cancelled: &AtomicBool) -> Option<Vec<ModeCandi
         let mut branch = Vec::new();
         let mut completion_candidates = Vec::new();
         for (prefix_len, token) in parsed.completions {
-            if cancelled.load(Ordering::Acquire) {
+            if is_cancelled(cancelled) {
                 return None;
             }
             branch.clear();
@@ -113,11 +113,11 @@ fn query_candidates(query: &str, cancelled: &AtomicBool) -> Option<Vec<ModeCandi
     }
 
     if !out.is_empty() {
-        return (!cancelled.load(Ordering::Acquire)).then_some(out);
+        return (!is_cancelled(cancelled)).then_some(out);
     }
 
     for end in (1..=parsed.full_tokens.len()).rev() {
-        if cancelled.load(Ordering::Acquire) {
+        if is_cancelled(cancelled) {
             return None;
         }
         let candidates = evaluate_tokens(&parsed.full_tokens[..end], cancelled);
@@ -126,7 +126,7 @@ fn query_candidates(query: &str, cancelled: &AtomicBool) -> Option<Vec<ModeCandi
         }
     }
 
-    (!cancelled.load(Ordering::Acquire)).then(default_candidates)
+    (!is_cancelled(cancelled)).then(default_candidates)
 }
 
 fn extend_unique(
@@ -157,7 +157,7 @@ struct ParsedQuery {
     exact_complete: bool,
 }
 
-fn parse_query(query: &str, cancelled: &AtomicBool) -> Option<ParsedQuery> {
+fn parse_query(query: &str, cancelled: Option<&AtomicBool>) -> Option<ParsedQuery> {
     let normalized = query.trim().to_ascii_lowercase();
     let valid_len = normalized
         .bytes()
@@ -177,7 +177,7 @@ fn parse_query(query: &str, cancelled: &AtomicBool) -> Option<ParsedQuery> {
         let is_last_chunk = !has_trailing_invalid && chunk_index + 1 == chunks.len();
         let mut offset = 0;
         while offset < chunk.len() {
-            if cancelled.load(Ordering::Acquire) {
+            if is_cancelled(cancelled) {
                 return None;
             }
             let rest = &chunk[offset..];
@@ -211,7 +211,7 @@ fn parse_query(query: &str, cancelled: &AtomicBool) -> Option<ParsedQuery> {
     })
 }
 
-fn evaluate_tokens(tokens: &[Token], cancelled: &AtomicBool) -> Vec<ModeCandidate> {
+fn evaluate_tokens(tokens: &[Token], cancelled: Option<&AtomicBool>) -> Vec<ModeCandidate> {
     let (negative, body) = match tokens.split_first() {
         Some((Token::Fu, rest)) if !rest.is_empty() => (true, rest),
         _ => (false, tokens),
@@ -245,7 +245,7 @@ fn evaluate_tokens(tokens: &[Token], cancelled: &AtomicBool) -> Vec<ModeCandidat
     candidates
 }
 
-fn parse_number_candidates(tokens: &[Token], cancelled: &AtomicBool) -> Vec<ModeCandidate> {
+fn parse_number_candidates(tokens: &[Token], cancelled: Option<&AtomicBool>) -> Vec<ModeCandidate> {
     if let Some(dian_pos) = tokens.iter().position(|token| *token == Token::Dian) {
         if tokens[dian_pos + 1..].contains(&Token::Dian) {
             return Vec::new();
@@ -257,7 +257,7 @@ fn parse_number_candidates(tokens: &[Token], cancelled: &AtomicBool) -> Vec<Mode
     let exprs = parse_positional_integer(tokens, true);
     push_prefixed_candidates(&mut out, &exprs, "", "大写");
 
-    if out.is_empty() && !cancelled.load(Ordering::Acquire) {
+    if out.is_empty() && !is_cancelled(cancelled) {
         if let Some(serial) = parse_serial_digits(tokens) {
             out.push(ModeCandidate {
                 text: serial,

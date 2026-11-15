@@ -3,7 +3,7 @@
 use super::extensions::ExtensionResources;
 use super::session::Session;
 use std::sync::{Arc, LazyLock};
-use yivacy_dict::{built_in_entries, MemoryDictionary};
+use yivacy_dict::MemoryDictionary;
 pub use yivacy_rules::{EngineParameters, ExtensionConfig};
 use yivacy_types::{ErrorCode, KeyMapping as ConfigKeyMapping, LearningSink, YivacyError};
 
@@ -18,12 +18,6 @@ pub struct Engine {
     pub(super) learning_sink: Option<Arc<dyn LearningSink>>,
     pub(super) extension_resources: Arc<ExtensionResources>,
     pub(super) extension_config: ExtensionConfig,
-}
-
-/// Single rule for the effective correction depth: the requested value clamped
-/// by the limit the configuration declares.
-fn clamp_correction_edits(requested: u8, limit: u8) -> u8 {
-    requested.min(limit)
 }
 
 fn default_engine_parameters() -> Arc<EngineParameters> {
@@ -46,7 +40,7 @@ impl Engine {
 
     /// Creates the self-contained M0 engine used by tests and first-run harnesses.
     pub fn new() -> Self {
-        Self::with_dictionary(built_in_entries())
+        Self::with_dictionary(MemoryDictionary::default())
     }
 
     /// Creates an engine backed by the supplied immutable dictionary snapshot.
@@ -56,25 +50,19 @@ impl Engine {
 
     pub fn from_parameters(
         dictionary: MemoryDictionary,
-        mut parameters: EngineParameters,
+        parameters: EngineParameters,
     ) -> Result<Self, YivacyError> {
         parameters
             .validate()
             .map_err(|_| YivacyError::new(ErrorCode::InvalidInput))?;
-        parameters.pinyin.max_correction_edits = clamp_correction_edits(
-            parameters.pinyin.max_correction_edits,
-            parameters.pinyin.correction_edit_limit,
-        );
         Ok(Self::from_parts(dictionary, Arc::new(parameters)))
     }
 
     /// Sets the maximum number of adjacent-key substitutions per input.
     pub fn with_max_correction_edits(mut self, max_correction_edits: u8) -> Self {
         let mut parameters = (*self.parameters).clone();
-        parameters.pinyin.max_correction_edits = clamp_correction_edits(
-            max_correction_edits,
-            parameters.pinyin.correction_edit_limit,
-        );
+        parameters.pinyin.max_correction_edits =
+            max_correction_edits.min(parameters.pinyin.correction_edit_limit);
         self.parameters = Arc::new(parameters);
         self
     }

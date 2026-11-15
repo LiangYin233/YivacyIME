@@ -3,36 +3,32 @@
 use super::weights::entry_score_q16;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, LazyLock};
 use yivacy_dict::{DictionaryEntryView, MemoryDictionary};
 use yivacy_pinyin::{default_spelling_rules, PinyinGraph, SpellingRules};
 use yivacy_rules::EngineParameters;
 
 use yivacy_types::{
-    Candidate, CandidateAttribute, CandidateSource, LearningToken, Segment, SegmentKind,
-    YivacyError,
+    is_cancelled, Candidate, CandidateAttribute, CandidateSource, LearningToken, Segment,
+    SegmentKind, YivacyError,
 };
-
-pub(super) fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
-    cancellation.is_some_and(|token| token.load(AtomicOrdering::Acquire))
-}
 
 /// One bounded edge in the input segmentation DAG.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SegmentEdge {
-    pub start: usize,
-    pub end: usize,
+pub(crate) struct SegmentEdge {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
     /// Resolved dictionary key for graph and spelling edges.
-    pub key_id: Option<u32>,
-    pub code: String,
+    pub(crate) key_id: Option<u32>,
+    pub(crate) code: String,
     /// Canonical syllable path for edges matched through the pinyin graph.
     /// `None` is reserved for literal-code lookup edges.
-    pub reading: Option<Vec<String>>,
-    pub kind: SegmentKind,
-    pub penalty_q16: i32,
-    pub correction_edits: u8,
-    pub correction_syllables: u8,
+    pub(crate) reading: Option<Vec<String>>,
+    pub(crate) kind: SegmentKind,
+    pub(crate) penalty_q16: i32,
+    pub(crate) correction_edits: u8,
+    pub(crate) correction_syllables: u8,
 }
 
 impl SegmentEdge {
@@ -98,11 +94,11 @@ pub(super) fn can_reach_end(
     can_complete
 }
 
-pub(super) fn lookup_edge_entries<'a>(
+pub(super) fn lookup_edge_entries<'a: 'e, 'e>(
     dictionary: &'a MemoryDictionary,
-    edge: &'a SegmentEdge,
+    edge: &'e SegmentEdge,
     limit: usize,
-) -> impl Iterator<Item = DictionaryEntryView<'a>> + 'a {
+) -> impl Iterator<Item = DictionaryEntryView<'a>> + 'e {
     let keyed = edge
         .key_id
         .map(|key_id| dictionary.lookup_key(key_id, limit));
@@ -136,7 +132,7 @@ pub struct SegmentationAnalysis {
 
 /// How a candidate covers the current query, independent of display annotations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CandidateMatchKind {
+pub(crate) enum CandidateMatchKind {
     FullSpelling,
     Abbreviation,
     PrefixCompletion,
@@ -162,7 +158,7 @@ impl SegmentationAnalysis {
     }
 
     /// Builds a refresh analysis, reusing safe graph and dictionary-match prefixes.
-    pub fn new_incremental(
+    pub(crate) fn new_incremental(
         dictionary: &MemoryDictionary,
         code: &str,
         max_correction_edits: u8,
@@ -181,7 +177,7 @@ impl SegmentationAnalysis {
     }
 
     /// Cancellable variant of [`Self::new_incremental`].
-    pub fn new_incremental_cancellable(
+    pub(crate) fn new_incremental_cancellable(
         dictionary: &MemoryDictionary,
         code: &str,
         max_correction_edits: u8,
@@ -276,21 +272,21 @@ impl SegmentationAnalysis {
         })
     }
 
-    pub fn parameters(&self) -> &Arc<EngineParameters> {
+    pub(crate) fn parameters(&self) -> &Arc<EngineParameters> {
         &self.parameters
     }
 
-    pub fn spelling_rules(&self) -> &Arc<SpellingRules> {
+    pub(crate) fn spelling_rules(&self) -> &Arc<SpellingRules> {
         self.pinyin_graph.rules()
     }
 
     /// Original query analyzed by this object.
-    pub fn code(&self) -> &str {
+    pub(crate) fn code(&self) -> &str {
         self.pinyin_graph.input()
     }
 
     /// Classifies the canonical reading before candidates are merged for display.
-    pub fn candidate_match_kind(
+    pub(crate) fn candidate_match_kind(
         &self,
         dictionary: &MemoryDictionary,
         candidate: &Candidate,
@@ -326,7 +322,7 @@ impl SegmentationAnalysis {
     }
 
     /// Classifies a homophone bucket, matching each distinct reading once.
-    pub fn dictionary_match_kinds<'a>(
+    pub(crate) fn dictionary_match_kinds<'a>(
         &self,
         code: &str,
         entries: impl Iterator<Item = DictionaryEntryView<'a>>,
@@ -716,56 +712,64 @@ fn segment_edges_inner_with_graph(
             cancellation,
         )?;
     } else if ranked_edges.len() > non_raw_limit {
-        // Retain a complete zero-penalty full-spelling route before filling the remaining budget.
-        let mut by_start = vec![Vec::new(); chars.len()];
-        for (index, edge) in ranked_edges.iter().enumerate() {
-            if is_zero_penalty_full_spelling_edge(edge) {
-                by_start[edge.start].push(index);
-            }
-        }
-        let can_complete = can_reach_end(
-            chars.len(),
-            &by_start,
-            |index| ranked_edges[index].end,
-            |_| true,
-        );
-        let mut next_edge = vec![None; chars.len()];
-        for start in (0..chars.len()).rev() {
-            if let Some(index) = by_start[start]
-                .iter()
-                .copied()
-                .find(|index| can_complete[ranked_edges[*index].end])
-            {
-                next_edge[start] = Some(index);
-            }
-        }
-        let mut protected = HashSet::new();
-        if can_complete[0] {
-            let mut position = 0;
-            while let Some(index) = next_edge.get(position).copied().flatten() {
-                protected.insert(index);
-                position = ranked_edges[index].end;
-            }
-        }
-        let mut remaining = non_raw_limit.saturating_sub(protected.len());
-        ranked_edges = ranked_edges
-            .into_iter()
-            .enumerate()
-            .filter_map(|(index, edge)| {
-                if protected.contains(&index) {
-                    Some(edge)
-                } else if remaining > 0 {
-                    remaining -= 1;
-                    Some(edge)
-                } else {
-                    None
-                }
-            })
-            .collect();
+        ranked_edges = retain_full_spelling_budget(ranked_edges, chars.len(), non_raw_limit);
     }
     ranked_edges.extend(raw_edges);
     ranked_edges.sort_by(edge_order);
     Some((ranked_edges, pinyin_match_cache))
+}
+
+/// Retains a complete zero-penalty full-spelling route before filling the remaining budget.
+fn retain_full_spelling_budget(
+    ranked_edges: Vec<SegmentEdge>,
+    input_len: usize,
+    non_raw_limit: usize,
+) -> Vec<SegmentEdge> {
+    let mut by_start = vec![Vec::new(); input_len];
+    for (index, edge) in ranked_edges.iter().enumerate() {
+        if is_zero_penalty_full_spelling_edge(edge) {
+            by_start[edge.start].push(index);
+        }
+    }
+    let can_complete = can_reach_end(
+        input_len,
+        &by_start,
+        |index| ranked_edges[index].end,
+        |_| true,
+    );
+    let mut next_edge = vec![None; input_len];
+    for start in (0..input_len).rev() {
+        if let Some(index) = by_start[start]
+            .iter()
+            .copied()
+            .find(|index| can_complete[ranked_edges[*index].end])
+        {
+            next_edge[start] = Some(index);
+        }
+    }
+    let mut protected = HashSet::new();
+    if can_complete[0] {
+        let mut position = 0;
+        while let Some(index) = next_edge.get(position).copied().flatten() {
+            protected.insert(index);
+            position = ranked_edges[index].end;
+        }
+    }
+    let mut remaining = non_raw_limit.saturating_sub(protected.len());
+    ranked_edges
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, edge)| {
+            if protected.contains(&index) {
+                Some(edge)
+            } else if remaining > 0 {
+                remaining -= 1;
+                Some(edge)
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 pub(super) fn prune_mixed_segment_edges(
@@ -925,7 +929,7 @@ fn pinyin_code_edges_with_graph(
 
 /// Selects spelling-valid segments using the same corpus prior and boundary cost
 /// as candidate decoding. Raw tails remain available when no dictionary path covers them.
-pub fn best_segments_with_analysis_settings(
+pub(crate) fn best_segments_with_analysis_settings(
     analysis: &SegmentationAnalysis,
     boundary_penalty_units: u8,
     cancellation: Option<&AtomicBool>,

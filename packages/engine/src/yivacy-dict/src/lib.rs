@@ -68,12 +68,6 @@ pub use dictionary::{
 pub use prefix_index::{PrefixIndexNode, PrefixIndexSummary, PrefixWordBounds};
 pub use search::{PinyinCodeMatch, PinyinGraphMatchCache, SpellingCodeMatch};
 
-/// The product ships without default dictionary rows; users install Rime
-/// dictionary sources through the settings page or the CLI build workflow.
-pub fn built_in_entries() -> MemoryDictionary {
-    MemoryDictionary::new([])
-}
-
 #[cfg(test)]
 mod tests {
     include!("tests.rs");

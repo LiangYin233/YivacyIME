@@ -247,11 +247,8 @@ impl UserOverlay {
     }
 
     pub(super) fn clear(&mut self) {
-        self.event_sequence = 0;
-        self.counts.clear();
+        self.clear_frequency();
         self.permanent_entries.clear();
-        self.context_unigrams.clear();
-        self.context_bigrams.clear();
     }
 
     pub(super) fn clear_frequency(&mut self) {

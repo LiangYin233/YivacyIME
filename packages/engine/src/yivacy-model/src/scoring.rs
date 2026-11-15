@@ -610,20 +610,17 @@ impl<'a> PreparedEntryCache<'a> {
         }
 
         let reading: Arc<[String]> = Arc::from(edge.reading.clone().unwrap_or_default());
-        let mut prepare = |entry| PreparedBeamEntry {
-            entry,
-            metadata: self.get_or_prepare_with_reading(entry, settings, octagram, Some(&reading)),
-        };
-        let entries: Vec<_> = match edge.key_id {
-            Some(key_id) => dictionary
-                .lookup_key(key_id, usize::MAX)
-                .map(&mut prepare)
-                .collect(),
-            None => dictionary
-                .lookup_edge(&edge.code, edge.reading.as_deref(), usize::MAX)
-                .map(&mut prepare)
-                .collect(),
-        };
+        let entries: Vec<_> = crate::analysis::lookup_edge_entries(dictionary, edge, usize::MAX)
+            .map(|entry| PreparedBeamEntry {
+                entry,
+                metadata: self.get_or_prepare_with_reading(
+                    entry,
+                    settings,
+                    octagram,
+                    Some(&reading),
+                ),
+            })
+            .collect();
         let bucket: PreparedBeamBucket<'a> = entries.into();
         self.buckets.insert(key, Arc::clone(&bucket));
         bucket

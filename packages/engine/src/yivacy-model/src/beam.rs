@@ -4,8 +4,8 @@ mod path;
 mod ranking;
 
 use super::analysis::{
-    edge_order, has_zero_penalty_full_spelling_path, is_cancelled,
-    is_zero_penalty_full_spelling_edge, SegmentEdge, SegmentationAnalysis,
+    edge_order, has_zero_penalty_full_spelling_path, is_zero_penalty_full_spelling_edge,
+    SegmentEdge, SegmentationAnalysis,
 };
 use super::learned::{
     add_learned_edges, share_learned_buckets, suppress_redundant_beam_abbreviations, BeamEdge,
@@ -28,7 +28,9 @@ use yivacy_pinyin::PinyinGraph;
 use yivacy_rules::{DecoderParameters, EngineParameters, RankingParameters};
 #[cfg(test)]
 use yivacy_types::ContextScoreSnapshot;
-use yivacy_types::{Candidate, CandidateAttribute, CandidateSource, LearningToken, SegmentKind};
+use yivacy_types::{
+    is_cancelled, Candidate, CandidateAttribute, CandidateSource, LearningToken, SegmentKind,
+};
 
 #[cfg(test)]
 pub(super) use path::{
@@ -46,9 +48,9 @@ pub(super) use ranking::{
 
 /// A decoded candidate paired with its internal word-level path.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DecodedCandidate {
-    pub candidate: Candidate,
-    pub token_path: Vec<LearningToken>,
+pub(crate) struct DecodedCandidate {
+    pub(crate) candidate: Candidate,
+    pub(crate) token_path: Vec<LearningToken>,
 }
 
 /// Nested decode costs and work counts, populated with `benchmark-timings`.
@@ -82,22 +84,22 @@ pub struct BeamStageTimings {
 
 /// Search limits and user-context tuning for one beam decode.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct BeamSearchSettings {
+pub(crate) struct BeamSearchSettings {
     /// Maximum number of partial paths retained at each input position.
-    pub beam_width: usize,
+    pub(crate) beam_width: usize,
     /// Maximum number of complete candidates returned.
-    pub limit: usize,
+    pub(crate) limit: usize,
     /// Percentage of the user-context score added to the path score.
-    pub user_context_weight_percent: u8,
+    pub(crate) user_context_weight_percent: u8,
     /// Penalty applied for each additional word boundary.
-    pub boundary_penalty_units: u8,
+    pub(crate) boundary_penalty_units: u8,
     /// Maximum paths retained for each two-word history.
-    pub paths_per_context: usize,
+    pub(crate) paths_per_context: usize,
 }
 
 impl BeamSearchSettings {
     /// Builds settings with the engine's default context tuning.
-    pub const fn new(beam_width: usize, candidate_limit: usize) -> Self {
+    pub(crate) const fn new(beam_width: usize, candidate_limit: usize) -> Self {
         Self {
             beam_width,
             limit: candidate_limit,
@@ -108,7 +110,7 @@ impl BeamSearchSettings {
     }
 
     /// Sets the user-context weight, word-boundary penalty, and context diversity.
-    pub const fn with_context_settings(
+    pub(crate) const fn with_context_settings(
         mut self,
         user_context_weight_percent: u8,
         boundary_penalty_units: u8,

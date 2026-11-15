@@ -226,15 +226,11 @@ fn configured_shift_mapping_toggles_mode_on_release() {
     let mappings = fixture_key_mappings();
     let mut session = routed_session(mappings);
     let context = routing_context();
-    let down = session
-        .route_decision(key_event(KeyEventPhase::Down, VK_SHIFT, None, 1), &context)
-        .unwrap();
+    let down = session.route_key(KeyEventPhase::Down, VK_SHIFT, None, 1, &context);
     assert_eq!(down.disposition, KeyDisposition::PassThrough);
     assert_eq!(down.effect, None);
 
-    let up = session
-        .route_decision(key_event(KeyEventPhase::Up, VK_SHIFT, None, 0), &context)
-        .unwrap();
+    let up = session.route_key(KeyEventPhase::Up, VK_SHIFT, None, 0, &context);
     assert_eq!(up.disposition, KeyDisposition::PassThrough);
     assert_eq!(up.effect, Some(KeyEffect::ToggleInputMode));
     assert!(up.snapshot.is_none());
@@ -280,15 +276,11 @@ fn configured_tap_mapping_runs_on_release_for_any_key() {
     let mut session = routed_session(vec![mapping]);
     let context = routing_context();
 
-    let down = session
-        .route_decision(key_event(KeyEventPhase::Down, VK_F1, None, 0), &context)
-        .unwrap();
+    let down = session.route_key(KeyEventPhase::Down, VK_F1, None, 0, &context);
     assert_eq!(down.disposition, KeyDisposition::PassThrough);
     assert_eq!(down.effect, None);
 
-    let up = session
-        .route_decision(key_event(KeyEventPhase::Up, VK_F1, None, 0), &context)
-        .unwrap();
+    let up = session.route_key(KeyEventPhase::Up, VK_F1, None, 0, &context);
     assert_eq!(up.disposition, KeyDisposition::PassThrough);
     assert_eq!(up.effect, Some(KeyEffect::ToggleInputMode));
 }
@@ -312,20 +304,14 @@ fn tap_toggle_does_not_consume_key_up_when_another_key_was_already_held() {
     ]);
     let context = routing_context();
 
-    let held = session
-        .route_decision(key_event(KeyEventPhase::Down, VK_F1, None, 0), &context)
-        .unwrap();
+    let held = session.route_key(KeyEventPhase::Down, VK_F1, None, 0, &context);
     assert_eq!(held.disposition, KeyDisposition::PassThrough);
 
-    let down = session
-        .route_decision(key_event(KeyEventPhase::Down, VK_SHIFT, None, 1), &context)
-        .unwrap();
+    let down = session.route_key(KeyEventPhase::Down, VK_SHIFT, None, 1, &context);
     assert_eq!(down.disposition, KeyDisposition::PassThrough);
     assert_eq!(down.effect, None);
 
-    let up = session
-        .route_decision(key_event(KeyEventPhase::Up, VK_SHIFT, None, 0), &context)
-        .unwrap();
+    let up = session.route_key(KeyEventPhase::Up, VK_SHIFT, None, 0, &context);
     assert_eq!(up.disposition, KeyDisposition::PassThrough);
     assert_eq!(up.effect, None);
 }
@@ -389,16 +375,12 @@ fn pending_navigation_suppresses_commit_and_selection_on_both_key_phases() {
                 ..routing_context()
             };
 
-            let down = session
-                .route_decision(key_event(KeyEventPhase::Down, VK_F1, None, 0), &context)
-                .unwrap();
+            let down = session.route_key(KeyEventPhase::Down, VK_F1, None, 0, &context);
             assert_eq!(down.disposition, KeyDisposition::Consume);
             assert!(down.snapshot.is_none());
             assert_eq!(session.snapshot(), &before);
 
-            let up = session
-                .route_decision(key_event(KeyEventPhase::Up, VK_F1, None, 0), &context)
-                .unwrap();
+            let up = session.route_key(KeyEventPhase::Up, VK_F1, None, 0, &context);
             assert_eq!(up.disposition, KeyDisposition::Consume);
             assert!(up.snapshot.is_none());
             assert_eq!(session.snapshot(), &before);
@@ -416,13 +398,9 @@ fn pending_navigation_keeps_empty_composition_commit_mappings_passthrough() {
                 ..routing_context()
             };
 
-            let down = session
-                .route_decision(key_event(KeyEventPhase::Down, VK_F1, None, 0), &context)
-                .unwrap();
+            let down = session.route_key(KeyEventPhase::Down, VK_F1, None, 0, &context);
             assert_eq!(down.disposition, KeyDisposition::PassThrough);
-            let up = session
-                .route_decision(key_event(KeyEventPhase::Up, VK_F1, None, 0), &context)
-                .unwrap();
+            let up = session.route_key(KeyEventPhase::Up, VK_F1, None, 0, &context);
             assert_eq!(up.disposition, KeyDisposition::PassThrough);
         }
     }
@@ -446,22 +424,12 @@ fn tap_selection_after_navigation_ack_uses_the_latest_viewport() {
         navigation_pending: true,
         ..routing_context()
     };
-    let down = session
-        .route_decision(
-            key_event(KeyEventPhase::Down, VK_F1, None, 0),
-            &pending_context,
-        )
-        .unwrap();
+    let down = session.route_key(KeyEventPhase::Down, VK_F1, None, 0, &pending_context);
     assert_eq!(down.disposition, KeyDisposition::Consume);
 
     let selected = session.snapshot().candidates[1].id;
     let acknowledged_context = viewport_context(vec![selected], Some(selected));
-    let up = session
-        .route_decision(
-            key_event(KeyEventPhase::Up, VK_F1, None, 0),
-            &acknowledged_context,
-        )
-        .unwrap();
+    let up = session.route_key(KeyEventPhase::Up, VK_F1, None, 0, &acknowledged_context);
     assert_eq!(up.disposition, KeyDisposition::Consume);
     assert_eq!(up.snapshot.unwrap().committed.unwrap().text, "时");
 }
@@ -482,28 +450,14 @@ fn shifted_symbol_mapping_commits_and_does_not_toggle_mode() {
     }
     let context = routing_context();
 
-    session
-        .route_decision(key_event(KeyEventPhase::Down, VK_SHIFT, None, 1), &context)
-        .unwrap();
-    let symbol = session
-        .route_decision(
-            key_event(KeyEventPhase::Down, VK_OEM_COMMA, Some(','), 1),
-            &context,
-        )
-        .unwrap();
+    session.route_key(KeyEventPhase::Down, VK_SHIFT, None, 1, &context);
+    let symbol = session.route_key(KeyEventPhase::Down, VK_OEM_COMMA, Some(','), 1, &context);
     assert_eq!(symbol.disposition, KeyDisposition::Consume);
     assert_eq!(symbol.snapshot.unwrap().committed.unwrap().text, "是《");
 
-    let symbol_up = session
-        .route_decision(
-            key_event(KeyEventPhase::Up, VK_OEM_COMMA, Some(','), 1),
-            &context,
-        )
-        .unwrap();
+    let symbol_up = session.route_key(KeyEventPhase::Up, VK_OEM_COMMA, Some(','), 1, &context);
     assert_eq!(symbol_up.disposition, KeyDisposition::Consume);
-    let shift_up = session
-        .route_decision(key_event(KeyEventPhase::Up, VK_SHIFT, None, 0), &context)
-        .unwrap();
+    let shift_up = session.route_key(KeyEventPhase::Up, VK_SHIFT, None, 0, &context);
     assert_eq!(shift_up.effect, None);
 }
 
@@ -691,12 +645,13 @@ fn deferred_mapped_punctuation_obeys_commit_limit_and_learning_boundary() {
             assert!(session.snapshot().committed.is_none());
 
             let before_key_up = session.snapshot().clone();
-            let released = session
-                .route_decision(
-                    key_event(KeyEventPhase::Up, VK_OEM_COMMA, Some(','), 0),
-                    &routing_context(),
-                )
-                .unwrap();
+            let released = session.route_key(
+                KeyEventPhase::Up,
+                VK_OEM_COMMA,
+                Some(','),
+                0,
+                &routing_context(),
+            );
             assert_eq!(released.disposition, KeyDisposition::Consume);
             assert!(released.snapshot.is_none());
             assert_eq!(session.snapshot(), &before_key_up);
@@ -861,9 +816,7 @@ fn unmapped_keys_leave_composition_unchanged_on_both_edges() {
             VK_8,
         ] {
             for phase in [KeyEventPhase::Down, KeyEventPhase::Up] {
-                let decision = session
-                    .route_decision(key_event(phase, virtual_key, None, 0), &context)
-                    .unwrap();
+                let decision = session.route_key(phase, virtual_key, None, 0, &context);
                 assert_eq!(decision.disposition, KeyDisposition::PassThrough);
                 assert!(decision.snapshot.is_none());
                 assert!(decision.effect.is_none());
@@ -877,14 +830,10 @@ fn unmapped_keys_leave_composition_unchanged_on_both_edges() {
 fn consumed_key_down_pairs_its_key_up_disposition() {
     let mut session = routed_session(fixture_key_mappings());
     let context = routing_context();
-    let down = session
-        .route_decision(key_event(KeyEventPhase::Down, VK_A, Some('a'), 0), &context)
-        .unwrap();
+    let down = session.route_key(KeyEventPhase::Down, VK_A, Some('a'), 0, &context);
     assert_eq!(down.disposition, KeyDisposition::Consume);
 
-    let up = session
-        .route_decision(key_event(KeyEventPhase::Up, VK_A, Some('a'), 0), &context)
-        .unwrap();
+    let up = session.route_key(KeyEventPhase::Up, VK_A, Some('a'), 0, &context);
     assert_eq!(up.disposition, KeyDisposition::Consume);
     assert!(up.snapshot.is_none());
 }
@@ -941,9 +890,7 @@ fn candidate_digits_route_normally_outside_composition_and_for_shortcuts() {
     for (vk, digit) in digits.chain(extra_digits) {
         let mut session = routed_session(fixture_key_mappings());
         let context = routing_context();
-        let decision = session
-            .route_decision(key_event(KeyEventPhase::Down, vk, Some(digit), 0), &context)
-            .unwrap();
+        let decision = session.route_key(KeyEventPhase::Down, vk, Some(digit), 0, &context);
         assert_eq!(decision.disposition, KeyDisposition::PassThrough);
         session.handle(Action::InsertText("shi".into())).unwrap();
         let before = session.snapshot().clone();
@@ -954,9 +901,7 @@ fn candidate_digits_route_normally_outside_composition_and_for_shortcuts() {
             };
             for modifiers in [2, 4, 8] {
                 for phase in [KeyEventPhase::Down, KeyEventPhase::Up] {
-                    let decision = session
-                        .route_decision(key_event(phase, vk, Some(digit), modifiers), &context)
-                        .unwrap();
+                    let decision = session.route_key(phase, vk, Some(digit), modifiers, &context);
                     assert_eq!(decision.disposition, KeyDisposition::PassThrough);
                     assert!(decision.snapshot.is_none());
                     assert_eq!(session.snapshot(), &before);
@@ -975,12 +920,8 @@ fn candidate_digits_route_normally_outside_composition_and_for_shortcuts() {
             mapping
         }]);
         session.handle(Action::InsertText("shi".into())).unwrap();
-        let decision = session
-            .route_decision(
-                key_event(KeyEventPhase::Down, vk, Some(symbol), 1),
-                &routing_context(),
-            )
-            .unwrap();
+        let decision =
+            session.route_key(KeyEventPhase::Down, vk, Some(symbol), 1, &routing_context());
         assert_eq!(decision.disposition, KeyDisposition::PassThrough);
         assert_eq!(decision.snapshot.unwrap().committed.unwrap().text, "shi");
     }
@@ -1027,50 +968,29 @@ fn shift_tap_toggle_requires_an_unmodified_release_of_a_configured_shift() {
     let context = routing_context();
 
     let mut chord = routed_session(fixture_key_mappings());
-    chord
-        .route_decision(key_event(KeyEventPhase::Down, VK_SHIFT, None, 1), &context)
-        .unwrap();
-    chord
-        .route_decision(key_event(KeyEventPhase::Down, VK_A, Some('A'), 1), &context)
-        .unwrap();
-    chord
-        .route_decision(key_event(KeyEventPhase::Up, VK_A, Some('A'), 1), &context)
-        .unwrap();
+    chord.route_key(KeyEventPhase::Down, VK_SHIFT, None, 1, &context);
+    chord.route_key(KeyEventPhase::Down, VK_A, Some('A'), 1, &context);
+    chord.route_key(KeyEventPhase::Up, VK_A, Some('A'), 1, &context);
     assert_eq!(
         chord
-            .route_decision(key_event(KeyEventPhase::Up, VK_SHIFT, None, 0), &context)
-            .unwrap()
+            .route_key(KeyEventPhase::Up, VK_SHIFT, None, 0, &context)
             .effect,
         None
     );
 
     let mut control = routed_session(fixture_key_mappings());
-    control
-        .route_decision(
-            key_event(KeyEventPhase::Down, VK_CONTROL, None, 2),
-            &context,
-        )
-        .unwrap();
-    control
-        .route_decision(key_event(KeyEventPhase::Down, VK_SHIFT, None, 3), &context)
-        .unwrap();
-    let released = control
-        .route_decision(key_event(KeyEventPhase::Up, VK_SHIFT, None, 2), &context)
-        .unwrap();
+    control.route_key(KeyEventPhase::Down, VK_CONTROL, None, 2, &context);
+    control.route_key(KeyEventPhase::Down, VK_SHIFT, None, 3, &context);
+    let released = control.route_key(KeyEventPhase::Up, VK_SHIFT, None, 2, &context);
     assert_eq!(released.disposition, KeyDisposition::PassThrough);
     assert_eq!(released.effect, None);
-    control
-        .route_decision(key_event(KeyEventPhase::Up, VK_CONTROL, None, 0), &context)
-        .unwrap();
+    control.route_key(KeyEventPhase::Up, VK_CONTROL, None, 0, &context);
 
     let mut unconfigured = routed_session(Vec::new());
-    unconfigured
-        .route_decision(key_event(KeyEventPhase::Down, VK_SHIFT, None, 1), &context)
-        .unwrap();
+    unconfigured.route_key(KeyEventPhase::Down, VK_SHIFT, None, 1, &context);
     assert_eq!(
         unconfigured
-            .route_decision(key_event(KeyEventPhase::Up, VK_SHIFT, None, 0), &context)
-            .unwrap()
+            .route_key(KeyEventPhase::Up, VK_SHIFT, None, 0, &context)
             .effect,
         None
     );
@@ -1289,12 +1209,7 @@ fn extension_entry_is_synchronous_and_the_provider_result_is_selectable() {
 
     session.refresh_candidates().unwrap();
     assert_eq!(session.snapshot().candidates[0].text, "测试结果:");
-    let selected = session
-        .route_decision(
-            key_event(KeyEventPhase::Down, VK_SPACE, Some(' '), 0),
-            &context,
-        )
-        .unwrap();
+    let selected = session.route_key(KeyEventPhase::Down, VK_SPACE, Some(' '), 0, &context);
     assert_eq!(
         selected.snapshot.unwrap().committed.unwrap().text,
         "测试结果:"
@@ -1308,37 +1223,20 @@ fn extension_query_edits_stay_after_the_separator_and_empty_backspace_exits() {
         .handle(Action::InsertText("time".to_owned()))
         .unwrap();
     let context = routing_context();
-    session
-        .route_decision(
-            key_event(KeyEventPhase::Down, VK_OEM_5, Some('\\'), 0),
-            &context,
-        )
-        .unwrap();
+    session.route_key(KeyEventPhase::Down, VK_OEM_5, Some('\\'), 0, &context);
 
-    let inserted = session
-        .route_decision(key_event(KeyEventPhase::Down, VK_A, Some('a'), 0), &context)
-        .unwrap();
+    let inserted = session.route_key(KeyEventPhase::Down, VK_A, Some('a'), 0, &context);
     assert_eq!(inserted.snapshot.unwrap().preedit, "time\\a");
-    session
-        .route_decision(key_event(KeyEventPhase::Down, VK_LEFT, None, 0), &context)
-        .unwrap();
+    session.route_key(KeyEventPhase::Down, VK_LEFT, None, 0, &context);
     let at_query_start = session.snapshot().clone();
-    let backspace = session
-        .route_decision(key_event(KeyEventPhase::Down, VK_BACK, None, 0), &context)
-        .unwrap();
+    let backspace = session.route_key(KeyEventPhase::Down, VK_BACK, None, 0, &context);
     assert_eq!(backspace.snapshot.unwrap(), at_query_start);
     assert!(session.is_extension_mode_for_test());
 
-    session
-        .route_decision(key_event(KeyEventPhase::Down, VK_RIGHT, None, 0), &context)
-        .unwrap();
-    session
-        .route_decision(key_event(KeyEventPhase::Down, VK_BACK, None, 0), &context)
-        .unwrap();
+    session.route_key(KeyEventPhase::Down, VK_RIGHT, None, 0, &context);
+    session.route_key(KeyEventPhase::Down, VK_BACK, None, 0, &context);
     assert_eq!(session.snapshot().preedit, "time\\");
-    session
-        .route_decision(key_event(KeyEventPhase::Down, VK_BACK, None, 0), &context)
-        .unwrap();
+    session.route_key(KeyEventPhase::Down, VK_BACK, None, 0, &context);
     assert_eq!(session.snapshot().preedit, "time");
     assert!(session.snapshot().candidates.is_empty());
     assert_eq!(
@@ -1354,12 +1252,7 @@ fn extension_no_results_consume_confirmation_and_passthrough_cancels_preedit() {
         .handle(Action::InsertText("time".to_owned()))
         .unwrap();
     let context = routing_context();
-    session
-        .route_decision(
-            key_event(KeyEventPhase::Down, VK_OEM_5, Some('\\'), 0),
-            &context,
-        )
-        .unwrap();
+    session.route_key(KeyEventPhase::Down, VK_OEM_5, Some('\\'), 0, &context);
     for letter in "none".chars() {
         session
             .route_decision(
@@ -1376,19 +1269,12 @@ fn extension_no_results_consume_confirmation_and_passthrough_cancels_preedit() {
     session.refresh_candidates().unwrap();
     assert!(session.snapshot().candidates.is_empty());
 
-    let confirm = session
-        .route_decision(
-            key_event(KeyEventPhase::Down, VK_RETURN, Some('\r'), 0),
-            &context,
-        )
-        .unwrap();
+    let confirm = session.route_key(KeyEventPhase::Down, VK_RETURN, Some('\r'), 0, &context);
     assert_eq!(confirm.disposition, KeyDisposition::Consume);
     assert!(confirm.snapshot.is_none());
     assert!(session.is_extension_mode_for_test());
 
-    let pass = session
-        .route_decision(key_event(KeyEventPhase::Down, VK_F1, None, 0), &context)
-        .unwrap();
+    let pass = session.route_key(KeyEventPhase::Down, VK_F1, None, 0, &context);
     assert_eq!(pass.disposition, KeyDisposition::PassThrough);
     assert_eq!(pass.snapshot.unwrap().preedit, "");
     assert!(!session.is_extension_mode_for_test());
@@ -1415,12 +1301,13 @@ fn custom_separator_mapping_keeps_precedence_over_extension_entry() {
     session
         .handle(Action::InsertText("time".to_owned()))
         .unwrap();
-    let result = session
-        .route_decision(
-            key_event(KeyEventPhase::Down, VK_OEM_5, Some('\\'), 0),
-            &routing_context(),
-        )
-        .unwrap();
+    let result = session.route_key(
+        KeyEventPhase::Down,
+        VK_OEM_5,
+        Some('\\'),
+        0,
+        &routing_context(),
+    );
     assert_eq!(result.snapshot.unwrap().preedit, "time!");
     assert!(!session.is_extension_mode_for_test());
 }
@@ -1454,19 +1341,10 @@ fn time_mode_key_routing_supports_default_commit_ordinal_selection_and_subquery(
     default_commit
         .handle(Action::InsertText("time".to_owned()))
         .unwrap();
-    default_commit
-        .route_decision(
-            key_event(KeyEventPhase::Down, VK_OEM_5, Some('\\'), 0),
-            &context,
-        )
-        .unwrap();
+    default_commit.route_key(KeyEventPhase::Down, VK_OEM_5, Some('\\'), 0, &context);
     default_commit.refresh_candidates().unwrap();
-    let space_commit = default_commit
-        .route_decision(
-            key_event(KeyEventPhase::Down, VK_SPACE, Some(' '), 0),
-            &context,
-        )
-        .unwrap();
+    let space_commit =
+        default_commit.route_key(KeyEventPhase::Down, VK_SPACE, Some(' '), 0, &context);
     assert_eq!(
         space_commit.snapshot.unwrap().committed.unwrap().text,
         "2026-11-14 09:56:22"
@@ -1476,22 +1354,10 @@ fn time_mode_key_routing_supports_default_commit_ordinal_selection_and_subquery(
     ordinal_select
         .handle(Action::InsertText("time".to_owned()))
         .unwrap();
-    ordinal_select
-        .route_decision(
-            key_event(KeyEventPhase::Down, VK_OEM_5, Some('\\'), 0),
-            &context,
-        )
-        .unwrap();
-    ordinal_select
-        .route_decision(
-            key_event(KeyEventPhase::Down, u16::from(b'W'), Some('w'), 0),
-            &context,
-        )
-        .unwrap();
+    ordinal_select.route_key(KeyEventPhase::Down, VK_OEM_5, Some('\\'), 0, &context);
+    ordinal_select.route_key(KeyEventPhase::Down, u16::from(b'W'), Some('w'), 0, &context);
     ordinal_select.refresh_candidates().unwrap();
-    let second_choice = ordinal_select
-        .route_decision(key_event(KeyEventPhase::Down, VK_2, Some('2'), 0), &context)
-        .unwrap();
+    let second_choice = ordinal_select.route_key(KeyEventPhase::Down, VK_2, Some('2'), 0, &context);
     assert_eq!(
         second_choice.snapshot.unwrap().committed.unwrap().text,
         "星期六"
@@ -1516,12 +1382,13 @@ fn generated_candidate_is_skipped_by_default_but_commits_when_selected() {
         .candidates
         .iter()
         .any(|candidate| candidate.source == CandidateSource::Generated));
-    let implicit = default_session
-        .route_decision(
-            key_event(KeyEventPhase::Down, VK_SPACE, Some(' '), 0),
-            &routing_context(),
-        )
-        .unwrap();
+    let implicit = default_session.route_key(
+        KeyEventPhase::Down,
+        VK_SPACE,
+        Some(' '),
+        0,
+        &routing_context(),
+    );
     let implicit_snapshot = implicit
         .snapshot
         .expect("implicit confirmation updates the view");
@@ -1540,12 +1407,8 @@ fn generated_candidate_is_skipped_by_default_but_commits_when_selected() {
         .unwrap()
         .id;
     let context = viewport_context(vec![generated_id], Some(generated_id));
-    let selected = explicit_session
-        .route_decision(
-            key_event(KeyEventPhase::Down, VK_SPACE, Some(' '), 0),
-            &context,
-        )
-        .unwrap();
+    let selected =
+        explicit_session.route_key(KeyEventPhase::Down, VK_SPACE, Some(' '), 0, &context);
     assert_eq!(selected.snapshot.unwrap().committed.unwrap().text, "开心");
 }
 
@@ -1560,12 +1423,13 @@ fn implicit_confirmation_keeps_the_existing_partial_first_candidate_behavior() {
     assert_eq!(session.snapshot().candidates[0].text, "书");
     assert_eq!(session.snapshot().candidates[0].consumed_code_len, 3);
 
-    let decision = session
-        .route_decision(
-            key_event(KeyEventPhase::Down, VK_SPACE, Some(' '), 0),
-            &routing_context(),
-        )
-        .unwrap();
+    let decision = session.route_key(
+        KeyEventPhase::Down,
+        VK_SPACE,
+        Some(' '),
+        0,
+        &routing_context(),
+    );
     let snapshot = decision.snapshot.unwrap();
     assert!(snapshot.committed.is_none());
     assert_eq!(snapshot.preedit, "书v");
@@ -1603,23 +1467,14 @@ fn mapped_apostrophe_can_be_inserted_at_the_cursor_and_deleted() {
         .unwrap();
     let context = routing_context();
     for _ in 0..2 {
-        session
-            .route_decision(key_event(KeyEventPhase::Down, VK_LEFT, None, 0), &context)
-            .unwrap();
+        session.route_key(KeyEventPhase::Down, VK_LEFT, None, 0, &context);
     }
-    let inserted = session
-        .route_decision(
-            key_event(KeyEventPhase::Down, VK_OEM_7, Some('\''), 0),
-            &context,
-        )
-        .unwrap();
+    let inserted = session.route_key(KeyEventPhase::Down, VK_OEM_7, Some('\''), 0, &context);
     let snapshot = inserted.snapshot.unwrap();
     assert_eq!(snapshot.preedit, "xi'an");
     assert_eq!(snapshot.cursor_utf16, 3);
     assert!(snapshot.committed.is_none());
-    let deleted = session
-        .route_decision(key_event(KeyEventPhase::Down, VK_BACK, None, 0), &context)
-        .unwrap();
+    let deleted = session.route_key(KeyEventPhase::Down, VK_BACK, None, 0, &context);
     let snapshot = deleted.snapshot.unwrap();
     assert_eq!(snapshot.preedit, "xian");
     assert_eq!(snapshot.cursor_utf16, 2);
@@ -1665,6 +1520,18 @@ fn key_event(
 }
 
 impl Session {
+    fn route_key(
+        &mut self,
+        phase: KeyEventPhase,
+        virtual_key: u16,
+        unicode: Option<char>,
+        modifiers: u16,
+        context: &KeyRoutingContext,
+    ) -> KeyRoutingDecision {
+        self.route_decision(key_event(phase, virtual_key, unicode, modifiers), context)
+            .unwrap()
+    }
+
     fn route_decision(
         &mut self,
         event: KeyInputEvent,
@@ -1707,12 +1574,7 @@ fn extension_entry_follows_configured_output_variant() {
     session
         .handle(Action::InsertText("time".to_owned()))
         .unwrap();
-    let entered = session
-        .route_decision(
-            key_event(KeyEventPhase::Down, custom_key, Some('/'), 0),
-            &context,
-        )
-        .unwrap();
+    let entered = session.route_key(KeyEventPhase::Down, custom_key, Some('/'), 0, &context);
     assert_eq!(entered.disposition, KeyDisposition::Consume);
     assert!(session.is_extension_mode_for_test());
     assert_eq!(entered.snapshot.unwrap().preedit, "time\\");
@@ -1721,12 +1583,7 @@ fn extension_entry_follows_configured_output_variant() {
     session
         .handle(Action::InsertText("shi".to_owned()))
         .unwrap();
-    let fallback = session
-        .route_decision(
-            key_event(KeyEventPhase::Down, custom_key, Some('/'), 0),
-            &context,
-        )
-        .unwrap();
+    let fallback = session.route_key(KeyEventPhase::Down, custom_key, Some('/'), 0, &context);
     assert_eq!(fallback.snapshot.unwrap().committed.unwrap().text, "是|");
 
     let plain_dunhao = key_mapping(
@@ -1740,12 +1597,7 @@ fn extension_entry_follows_configured_output_variant() {
     mapped_commit
         .handle(Action::InsertText("time".to_owned()))
         .unwrap();
-    let committed = mapped_commit
-        .route_decision(
-            key_event(KeyEventPhase::Down, VK_OEM_5, Some('\\'), 0),
-            &context,
-        )
-        .unwrap();
+    let committed = mapped_commit.route_key(KeyEventPhase::Down, VK_OEM_5, Some('\\'), 0, &context);
     assert!(!mapped_commit.is_extension_mode_for_test());
     assert_eq!(
         committed.snapshot.unwrap().committed.unwrap().text,
@@ -1785,12 +1637,13 @@ fn enter_commit_is_selected_by_key_mapping_configuration() {
                 .unwrap();
         }
 
-        let decision = session
-            .route_decision(
-                key_event(KeyEventPhase::Down, VK_RETURN, Some('\r'), modifiers),
-                &routing_context(),
-            )
-            .unwrap();
+        let decision = session.route_key(
+            KeyEventPhase::Down,
+            VK_RETURN,
+            Some('\r'),
+            modifiers,
+            &routing_context(),
+        );
         assert_eq!(decision.disposition, KeyDisposition::Consume);
         assert_eq!(decision.snapshot.unwrap().committed.unwrap().text, "是");
     }
@@ -1837,12 +1690,13 @@ fn configured_space_commits_the_active_candidate() {
             .unwrap();
     }
 
-    let decision = session
-        .route_decision(
-            key_event(KeyEventPhase::Down, VK_SPACE, Some(' '), 0),
-            &routing_context(),
-        )
-        .unwrap();
+    let decision = session.route_key(
+        KeyEventPhase::Down,
+        VK_SPACE,
+        Some(' '),
+        0,
+        &routing_context(),
+    );
     assert_eq!(decision.disposition, KeyDisposition::Consume);
     assert_eq!(decision.snapshot.unwrap().committed.unwrap().text, "是");
 }
@@ -1851,12 +1705,13 @@ fn configured_space_commits_the_active_candidate() {
 fn commit_mappings_pass_through_without_a_configured_mapping_or_composition() {
     for (virtual_key, unicode) in [(VK_RETURN, '\r'), (VK_SPACE, ' ')] {
         let mut idle = routed_session(fixture_key_mappings());
-        let decision = idle
-            .route_decision(
-                key_event(KeyEventPhase::Down, virtual_key, Some(unicode), 0),
-                &routing_context(),
-            )
-            .unwrap();
+        let decision = idle.route_key(
+            KeyEventPhase::Down,
+            virtual_key,
+            Some(unicode),
+            0,
+            &routing_context(),
+        );
         assert_eq!(
             decision.disposition,
             KeyDisposition::PassThrough,
@@ -1870,12 +1725,13 @@ fn commit_mappings_pass_through_without_a_configured_mapping_or_composition() {
                 .handle(Action::Key(KeyStroke::text(character)))
                 .unwrap();
         }
-        let decision = unmapped
-            .route_decision(
-                key_event(KeyEventPhase::Down, virtual_key, Some(unicode), 0),
-                &routing_context(),
-            )
-            .unwrap();
+        let decision = unmapped.route_key(
+            KeyEventPhase::Down,
+            virtual_key,
+            Some(unicode),
+            0,
+            &routing_context(),
+        );
         assert_eq!(
             decision.disposition,
             KeyDisposition::PassThrough,
@@ -1896,37 +1752,24 @@ fn mapped_left_and_right_move_the_preedit_cursor_while_up_and_down_navigate_cand
     }
     let context = routing_context();
 
-    let left = session
-        .route_decision(key_event(KeyEventPhase::Down, VK_LEFT, None, 0), &context)
-        .unwrap();
+    let left = session.route_key(KeyEventPhase::Down, VK_LEFT, None, 0, &context);
     assert_eq!(left.disposition, KeyDisposition::Consume);
     assert_eq!(left.snapshot.unwrap().cursor_utf16, 2);
     assert_eq!(session.snapshot().cursor_utf16, 2);
-    let left_up = session
-        .route_decision(key_event(KeyEventPhase::Up, VK_LEFT, None, 0), &context)
-        .unwrap();
+    let left_up = session.route_key(KeyEventPhase::Up, VK_LEFT, None, 0, &context);
     assert_eq!(left_up.disposition, KeyDisposition::Consume);
 
-    let right = session
-        .route_decision(key_event(KeyEventPhase::Down, VK_RIGHT, None, 0), &context)
-        .unwrap();
+    let right = session.route_key(KeyEventPhase::Down, VK_RIGHT, None, 0, &context);
     assert_eq!(right.disposition, KeyDisposition::Consume);
     assert_eq!(right.snapshot.unwrap().cursor_utf16, 3);
 
     for _ in 0..4 {
-        session
-            .route_decision(key_event(KeyEventPhase::Down, VK_LEFT, None, 0), &context)
-            .unwrap();
+        session.route_key(KeyEventPhase::Down, VK_LEFT, None, 0, &context);
     }
     assert_eq!(session.snapshot().cursor_utf16, 0);
 
     for (virtual_key, delta) in [(VK_UP, -1), (VK_DOWN, 1)] {
-        let decision = session
-            .route_decision(
-                key_event(KeyEventPhase::Down, virtual_key, None, 0),
-                &context,
-            )
-            .unwrap();
+        let decision = session.route_key(KeyEventPhase::Down, virtual_key, None, 0, &context);
         assert_eq!(decision.disposition, KeyDisposition::Consume);
         assert_eq!(decision.snapshot, None);
         assert_eq!(
@@ -1946,12 +1789,7 @@ fn mapped_cursor_move_does_not_rank_when_the_candidate_snapshot_is_stale() {
     let stale_candidates = session.snapshot().candidates.clone();
     assert!(!session.candidates_current());
 
-    let left = session
-        .route_decision(
-            key_event(KeyEventPhase::Down, VK_LEFT, None, 0),
-            &routing_context(),
-        )
-        .unwrap();
+    let left = session.route_key(KeyEventPhase::Down, VK_LEFT, None, 0, &routing_context());
     assert_eq!(left.disposition, KeyDisposition::Consume);
     assert!(!left.candidates_current);
     let snapshot = left.snapshot.expect("cursor move should publish the view");
@@ -1965,12 +1803,7 @@ fn mapped_arrow_keys_pass_through_outside_chinese_composition_and_with_modifiers
     let mut session = routed_session(arrow_key_mappings());
     let context = routing_context();
     for virtual_key in [VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN] {
-        let decision = session
-            .route_decision(
-                key_event(KeyEventPhase::Down, virtual_key, None, 0),
-                &context,
-            )
-            .unwrap();
+        let decision = session.route_key(KeyEventPhase::Down, virtual_key, None, 0, &context);
         assert_eq!(decision.disposition, KeyDisposition::PassThrough);
     }
 
@@ -1979,16 +1812,12 @@ fn mapped_arrow_keys_pass_through_outside_chinese_composition_and_with_modifiers
             .handle(Action::Key(KeyStroke::text(character)))
             .unwrap();
     }
-    let shifted_left = session
-        .route_decision(key_event(KeyEventPhase::Down, VK_LEFT, None, 1), &context)
-        .unwrap();
+    let shifted_left = session.route_key(KeyEventPhase::Down, VK_LEFT, None, 1, &context);
     assert_eq!(shifted_left.disposition, KeyDisposition::PassThrough);
 
     let mut english = context;
     english.input_mode = ConfigInputMode::English;
-    let right_in_english = session
-        .route_decision(key_event(KeyEventPhase::Down, VK_RIGHT, None, 0), &english)
-        .unwrap();
+    let right_in_english = session.route_key(KeyEventPhase::Down, VK_RIGHT, None, 0, &english);
     assert_eq!(right_in_english.disposition, KeyDisposition::PassThrough);
 }
 

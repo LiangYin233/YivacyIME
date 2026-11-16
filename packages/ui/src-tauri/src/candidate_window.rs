@@ -508,6 +508,5 @@ fn render_candidate_snapshot(
 
 #[cfg(test)]
 mod tests {
-    include!("tests.rs");
-    yivacy_tests!(candidate_window);
+    crate::tests::yivacy_tests!(candidate_window);
 }

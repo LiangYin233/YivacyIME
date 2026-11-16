@@ -355,8 +355,8 @@ pub(super) fn apply_candidate_window_geometry(
     }
     Ok(())
 }
+
 #[cfg(test)]
 mod tests {
-    include!("tests.rs");
-    yivacy_tests!(candidate_geometry);
+    crate::tests::yivacy_tests!(candidate_geometry);
 }

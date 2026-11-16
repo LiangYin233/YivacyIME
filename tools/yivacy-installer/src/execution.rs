@@ -376,6 +376,5 @@ impl Session for PlatformSession {
 
 #[cfg(test)]
 mod tests {
-    include!("tests.rs");
-    tests!(execution);
+    crate::tests::yivacy_tests!(execution);
 }

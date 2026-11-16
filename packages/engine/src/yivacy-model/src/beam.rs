@@ -40,10 +40,8 @@ pub(super) use path::{
 #[cfg(test)]
 pub(super) use ranking::{
     beam_rank_cache_key, cached_bucket_prefix_bounds, rank_edge_entries as test_rank_edge_entries,
-    rank_relative_scored_entries_with_limit, rank_scored_entries_with_limit,
     relative_rank_is_exact, BeamRankCache as TestBeamRankCache,
-    EdgeRankRequest as TestEdgeRankRequest, PreparedTextGroups,
-    RankEdgeScratch as TestRankEdgeScratch, RelativeScoredBeamEntry, ScoredBeamEntry,
+    EdgeRankRequest as TestEdgeRankRequest, RankEdgeScratch as TestRankEdgeScratch,
 };
 
 /// A decoded candidate paired with its internal word-level path.
@@ -629,4 +627,10 @@ fn prepare_learned_metadata(
             metadata
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(beam);
 }

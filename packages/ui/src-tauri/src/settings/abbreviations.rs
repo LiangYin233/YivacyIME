@@ -53,3 +53,8 @@ pub(crate) fn apply(
     }
     current != (first_letter, retroflex)
 }
+
+#[cfg(test)]
+mod tests {
+    crate::settings::tests::yivacy_tests!(abbreviations);
+}

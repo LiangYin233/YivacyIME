@@ -1159,3 +1159,9 @@ fn now_ms() -> u64 {
         .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
         .unwrap_or(0)
 }
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(host);
+}

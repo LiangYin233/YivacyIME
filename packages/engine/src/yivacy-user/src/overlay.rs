@@ -455,3 +455,9 @@ impl ContextScoreSnapshot for UserContextSnapshot {
 }
 
 pub(super) type PublishedContextSnapshot = Arc<RwLock<Arc<UserContextSnapshot>>>;
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(overlay);
+}

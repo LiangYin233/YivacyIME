@@ -194,3 +194,8 @@ pub(crate) fn validate_octagram_file(path: &Path) -> Result<(), UiError> {
         Err(UiError::new("invalid_octagram_model"))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    crate::settings::tests::yivacy_tests!(catalog);
+}

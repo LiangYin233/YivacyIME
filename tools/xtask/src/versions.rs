@@ -543,6 +543,5 @@ fn write_toml(path: &Path, document: &Document) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    include!("tests.rs");
-    tests!(versions);
+    crate::tests::yivacy_tests!(versions);
 }

@@ -587,5 +587,5 @@ fn run_host(
 #[cfg(test)]
 mod tests {
     include!("tests.rs");
-    tests!(server);
+    yivacy_tests!(server);
 }

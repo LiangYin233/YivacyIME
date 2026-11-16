@@ -147,3 +147,9 @@ fn valid_key_mappings(value: &[KeyMapping], _: &()) -> garde::Result {
         "invalid or overlapping key mappings",
     )
 }
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(config);
+}

@@ -10,6 +10,9 @@ mod error;
 mod settings;
 mod ui_preferences;
 
+#[cfg(test)]
+mod tests;
+
 use crate::application::{
     acquire_single_instance, configure_settings_backdrop, disable_candidate_dwm_transitions,
 };

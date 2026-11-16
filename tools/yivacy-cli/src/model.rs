@@ -84,6 +84,5 @@ pub(super) fn run_model_extended(args: &[String]) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    include!("tests.rs");
-    tests!(model);
+    crate::tests::yivacy_tests!(model);
 }

@@ -17,6 +17,9 @@ pub(crate) mod recovery;
 pub(crate) mod shortcuts;
 pub(crate) mod store;
 
+#[cfg(test)]
+mod tests;
+
 pub(crate) use store::{default_data_root, ensure_layout, SettingsStateStore};
 
 pub(crate) async fn run_blocking<T: Send + 'static>(
@@ -123,14 +126,4 @@ pub(crate) struct SettingsState {
     /// Display labels of expert-edited toggle mappings from config.json.
     custom_toggle_keys: Vec<String>,
     paging_shortcuts: Vec<PagingShortcut>,
-}
-
-#[cfg(test)]
-mod tests {
-    include!("tests.rs");
-    yivacy_tests!(fixtures);
-    yivacy_tests!(blocking_tasks);
-    yivacy_tests!(system_settings);
-    yivacy_tests!(toggle_shortcut);
-    yivacy_tests!(input_preferences);
 }

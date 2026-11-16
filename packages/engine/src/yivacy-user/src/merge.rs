@@ -188,3 +188,9 @@ fn merge_context_counts<K: Ord>(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(merge);
+}

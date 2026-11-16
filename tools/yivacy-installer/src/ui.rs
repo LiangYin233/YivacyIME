@@ -672,9 +672,3 @@ pub fn finish_move(context: MoveCompletion) -> io::Result<()> {
     let mut app = App::for_move_finish(context);
     ratatui::run(|terminal: &mut DefaultTerminal| app.run_loop(terminal))
 }
-
-#[cfg(test)]
-mod tests {
-    include!("tests.rs");
-    tests!(ui);
-}

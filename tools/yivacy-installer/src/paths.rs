@@ -85,9 +85,3 @@ fn known_program_files_directory() -> io::Result<PathBuf> {
         .map(PathBuf::from)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
-
-#[cfg(test)]
-mod tests {
-    include!("tests.rs");
-    tests!(paths);
-}

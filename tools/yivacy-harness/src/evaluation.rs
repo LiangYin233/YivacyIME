@@ -510,3 +510,8 @@ fn summarize_times(mut values: Vec<f64>) -> StageTimingSummary {
         max_ms: *values.last().unwrap_or(&0.0),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    crate::tests::yivacy_tests!(evaluation);
+}

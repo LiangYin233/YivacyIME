@@ -6,6 +6,9 @@ mod host;
 mod model;
 mod user;
 
+#[cfg(test)]
+mod tests;
+
 use benchmark::benchmark;
 use dictionary::run_dictionary;
 use host::{engine_command, tsf_activate, tsf_registration};
@@ -53,7 +56,6 @@ fn run(args: Vec<String>) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    include!("tests.rs");
-    tests!(main);
+mod main_tests {
+    crate::tests::yivacy_tests!(main);
 }

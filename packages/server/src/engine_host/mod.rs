@@ -10,6 +10,3 @@ use yivacy_ipc::engine::{EngineResponse, ErrorResponse};
 pub(crate) fn error_response(code: u32) -> EngineResponse {
     EngineResponse::Error(ErrorResponse { code })
 }
-
-#[cfg(test)]
-mod tests;

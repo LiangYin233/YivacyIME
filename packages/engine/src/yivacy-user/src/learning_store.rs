@@ -244,3 +244,9 @@ fn queue_stats(stats: &QueueCounters) -> QueueStats {
         pending: stats.pending.load(Ordering::Acquire),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(learning_store);
+}

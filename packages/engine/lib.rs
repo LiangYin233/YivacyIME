@@ -41,9 +41,3 @@ pub use yivacy_types::{
 };
 pub use yivacy_user::{LearningStore, MergeCounts, UserDataMergeReport, UserOverlay};
 pub use yivacy_user::{UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryPage};
-
-#[cfg(test)]
-pub(crate) mod tests {
-    include!("tests.rs");
-    yivacy_tests!(lib);
-}

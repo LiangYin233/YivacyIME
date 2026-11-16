@@ -201,6 +201,5 @@ fn read_source(path: &Path) -> Result<Vec<u8>, UiError> {
 
 #[cfg(test)]
 mod tests {
-    include!("tests.rs");
-    yivacy_tests!(dictionary_management);
+    crate::settings::tests::yivacy_tests!(dictionaries);
 }

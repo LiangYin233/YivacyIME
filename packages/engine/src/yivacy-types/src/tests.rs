@@ -1,132 +1,106 @@
-use super::{Action, ErrorCode, KeyModifiers, KeyStroke, LearnedWord, LearnedWordIndex};
+use super::{
+    Action, Candidate, CandidateAttribute, CandidateSource, ErrorCode, KeyModifiers, KeyStroke,
+    LearnedWord, LearnedWordIndex, MAX_ENTRY_CHARS,
+};
+
+fn learned_word(
+    code: &str,
+    text: &str,
+    reading: &[&str],
+    preference_q16: i32,
+    permanent: bool,
+) -> LearnedWord {
+    LearnedWord {
+        code: code.to_owned(),
+        text: text.to_owned(),
+        reading: reading.iter().map(|s| (*s).to_owned()).collect(),
+        preference_q16,
+        permanent,
+    }
+}
 
 #[test]
-fn learned_word_index_groups_readings_and_sorts_each_bucket() {
+fn error_codes_keep_abi_values() {
+    for (code, expected) in [
+        (ErrorCode::Ok, 0),
+        (ErrorCode::InvalidInput, 1001),
+        (ErrorCode::InputTooLong, 1004),
+        (ErrorCode::CandidateOutOfRange, 1005),
+        (ErrorCode::NoComposition, 2002),
+        (ErrorCode::InvalidHandle, 3002),
+        (ErrorCode::BufferTooSmall, 3003),
+        (ErrorCode::ResourceLimit, 4001),
+        (ErrorCode::CorruptPack, 4002),
+        (ErrorCode::UnsupportedPack, 4003),
+        (ErrorCode::Io, 4004),
+        (ErrorCode::Parse, 4005),
+        (ErrorCode::Internal, 5001),
+    ] {
+        assert_eq!(code.as_u32(), expected, "{code:?}");
+    }
+}
+
+#[test]
+fn learned_word_index_groups_sorts_and_validates_scalar_limits() {
+    let max_text = "😀".repeat(MAX_ENTRY_CHARS);
+    let oversized_text = "😀".repeat(MAX_ENTRY_CHARS + 1);
     let index = LearnedWordIndex::new(vec![
-        LearnedWord {
-            code: "ni".to_owned(),
-            text: "你".to_owned(),
-            reading: vec!["ni".to_owned()],
-            preference_q16: 2,
-            permanent: false,
-        },
-        LearnedWord {
-            code: "nihao".to_owned(),
-            text: "你好".to_owned(),
-            reading: vec!["ni".to_owned(), "hao".to_owned()],
-            preference_q16: 1,
-            permanent: true,
-        },
-        LearnedWord {
-            code: "ni".to_owned(),
-            text: "妮".to_owned(),
-            reading: vec!["ni".to_owned()],
-            preference_q16: 3,
-            permanent: false,
-        },
-        LearnedWord {
-            code: "legacy".to_owned(),
-            text: "旧词".to_owned(),
-            reading: Vec::new(),
-            preference_q16: 4,
-            permanent: true,
-        },
+        learned_word("ni", "你", &["ni"], 10, false),
+        learned_word("ni", "妮", &["ni"], 20, false),
+        learned_word("ni", "泥", &["ni"], 20, false),
+        learned_word("nihao", "你好", &["ni", "hao"], 5, true),
+        learned_word("legacy", "旧词", &[], 50, true),
+        learned_word("", "空码", &["kong"], 100, true),
+        learned_word("ci", "", &["ci"], 100, true),
+        learned_word("ci", &max_text, &["ci"], 1, true),
+        learned_word("ci", &oversized_text, &["ci"], 999, true),
     ]);
 
-    let ni_groups = index.groups_for_first_syllable("ni").collect::<Vec<_>>();
+    let ni_groups: Vec<_> = index.groups_for_first_syllable("ni").collect();
     assert_eq!(ni_groups.len(), 2);
-    let ni = ni_groups
-        .iter()
-        .find(|group| group.reading == ["ni"])
-        .expect("single-syllable group should exist");
-    assert_eq!(ni.words[0].text, "妮");
-    assert_eq!(ni.words[1].text, "你");
-    assert_eq!(
-        index
-            .groups()
-            .iter()
-            .map(|group| group.words.len())
-            .sum::<usize>(),
-        3
-    );
+    let ni_bucket = ni_groups.iter().find(|g| g.reading == ["ni"]).unwrap();
+    let ni_texts: Vec<_> = ni_bucket.words.iter().map(|w| w.text.as_str()).collect();
+    assert_eq!(ni_texts, ["妮", "泥", "你"]);
+
+    assert!(index.is_permanent_phrase("nihao", "你好"));
     assert!(index.is_permanent_phrase("legacy", "旧词"));
+    assert!(index.is_permanent_phrase("ci", &max_text));
+    assert!(!index.is_permanent_phrase("ci", &oversized_text));
+    assert!(!index.is_permanent_phrase("", "空码"));
 }
 
 #[test]
-fn learned_word_index_enforces_the_entry_text_limit() {
-    let allowed = "😀".repeat(256);
-    let oversized = "😀".repeat(257);
-    let index = LearnedWordIndex::new(
-        [&allowed, &oversized]
-            .map(|text| LearnedWord {
-                code: "ci".into(),
-                text: text.clone(),
-                reading: vec!["ci".into()],
-                preference_q16: 1,
-                permanent: true,
-            })
-            .into(),
-    );
-
-    assert_eq!(index.groups()[0].words.len(), 1);
-    assert!(index.is_permanent_phrase("ci", &allowed));
-    assert!(!index.is_permanent_phrase("ci", &oversized));
-}
-
-#[test]
-fn error_codes_remain_stable() {
-    assert_eq!(ErrorCode::NoComposition.as_u32(), 2002);
-    assert_eq!(ErrorCode::CorruptPack.as_u32(), 4002);
-}
-
-#[test]
-fn action_json_is_versionable_and_round_trips() {
-    let action = Action::Key(KeyStroke::text('你'));
-    let json = serde_json::to_string(&action).expect("action JSON should serialize");
-    assert_eq!(
-        json,
-        r#"{"type":"key","value":{"virtual_key":0,"unicode":"你","modifiers":0}}"#
-    );
-    let decoded: Action = serde_json::from_str(&json).expect("action JSON should deserialize");
-    assert_eq!(decoded, action);
-
-    let modifiers: KeyModifiers = KeyModifiers(KeyModifiers::SHIFT | KeyModifiers::CONTROL);
+fn wire_types_round_trip_and_classify_host_shortcuts() {
     let action = Action::Key(KeyStroke {
-        modifiers,
-        ..KeyStroke::text('a')
+        modifiers: KeyModifiers(KeyModifiers::SHIFT | KeyModifiers::CONTROL),
+        ..KeyStroke::text('你')
     });
-    let json = serde_json::to_value(&action).unwrap();
-    assert_eq!(json["value"]["modifiers"], 3);
-    assert_eq!(serde_json::from_value::<Action>(json).unwrap(), action);
-}
+    let encoded = serde_json::to_value(&action).unwrap();
+    assert_eq!(encoded["type"], "key");
+    assert_eq!(encoded["value"]["modifiers"], 3);
+    assert_eq!(serde_json::from_value::<Action>(encoded).unwrap(), action);
 
-#[test]
-fn candidate_json_keeps_properties_separate_from_extension_text() {
-    use super::{Candidate, CandidateAttribute, CandidateSource};
     let candidate = Candidate {
-        id: 1,
+        id: 7,
         text: "你好".into(),
-        consumed_code_len: 2,
-        code: "nh".into(),
+        consumed_code_len: 5,
+        code: "nihao".into(),
         source: CandidateSource::Dictionary,
-        score_q16: 10,
+        score_q16: -1024,
         attributes: vec![CandidateAttribute::Abbreviation, CandidateAttribute::User],
-        annotation: None,
+        annotation: Some("tag".into()),
     };
-    let json = serde_json::to_value(&candidate).unwrap();
-    assert_eq!(
-        json["attributes"],
-        serde_json::json!(["abbreviation", "user"])
-    );
-    assert!(json["annotation"].is_null());
-    assert_eq!(
-        serde_json::from_value::<Candidate>(json).unwrap(),
-        candidate
-    );
-}
+    let round_trip: Candidate =
+        serde_json::from_value(serde_json::to_value(&candidate).unwrap()).unwrap();
+    assert_eq!(round_trip, candidate);
 
-#[test]
-fn shortcut_modifiers_are_not_consumed_by_default() {
+    assert!(!KeyModifiers(0).has_host_shortcut());
     assert!(!KeyModifiers(KeyModifiers::SHIFT).has_host_shortcut());
-    assert!(KeyModifiers(KeyModifiers::CONTROL).has_host_shortcut());
+    for bit in [
+        KeyModifiers::CONTROL,
+        KeyModifiers::ALT,
+        KeyModifiers::SUPER,
+    ] {
+        assert!(KeyModifiers(bit).has_host_shortcut(), "bit {bit:#x}");
+    }
 }

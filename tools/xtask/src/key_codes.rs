@@ -151,6 +151,5 @@ pub(super) fn run(root: &Path, check: bool) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    include!("tests.rs");
-    tests!(key_codes);
+    crate::tests::yivacy_tests!(key_codes);
 }

@@ -181,6 +181,5 @@ fn backup_config(
 
 #[cfg(test)]
 mod tests {
-    include!("tests.rs");
-    yivacy_tests!(config_recovery);
+    crate::settings::tests::yivacy_tests!(recovery);
 }

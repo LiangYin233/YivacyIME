@@ -400,6 +400,5 @@ fn require_present(
 
 #[cfg(test)]
 mod tests {
-    include!("tests.rs");
-    tests!(boundaries);
+    crate::tests::yivacy_tests!(boundaries);
 }

@@ -525,3 +525,9 @@ impl TrieChildIter {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(dictionary);
+}

@@ -124,6 +124,5 @@ fn build(source: &Path, out: &Path) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    include!("tests.rs");
-    tests!(dictionary);
+    crate::tests::yivacy_tests!(dictionary);
 }

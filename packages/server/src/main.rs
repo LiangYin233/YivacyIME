@@ -267,5 +267,5 @@ mod build_metadata;
 #[cfg(test)]
 mod tests {
     include!("tests.rs");
-    tests!(main);
+    yivacy_tests!(main);
 }

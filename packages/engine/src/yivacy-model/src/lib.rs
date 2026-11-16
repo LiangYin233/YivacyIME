@@ -21,9 +21,3 @@ pub use refresh::{
     refresh, CandidateInput, CandidateOutput, CandidateTextProjection, RefreshedCandidate,
 };
 pub use timings::CandidateStageTimings;
-
-#[cfg(test)]
-mod tests {
-    include!("tests.rs");
-    yivacy_tests!(model);
-}

@@ -596,9 +596,3 @@ fn composition_caret_range(
     }
     Ok(caret_range)
 }
-
-#[cfg(test)]
-mod tests {
-    include!("tests.rs");
-    yivacy_tests!(edit_session);
-}

@@ -33,9 +33,3 @@ pub enum DataError {
     Io,
     Parse,
 }
-
-#[cfg(test)]
-mod tests {
-    include!("tests.rs");
-    tests!(host);
-}

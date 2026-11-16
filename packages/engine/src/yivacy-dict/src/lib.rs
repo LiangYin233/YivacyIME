@@ -67,9 +67,3 @@ pub use dictionary::{
 };
 pub use prefix_index::{PrefixIndexNode, PrefixIndexSummary, PrefixWordBounds};
 pub use search::{PinyinCodeMatch, PinyinGraphMatchCache, SpellingCodeMatch};
-
-#[cfg(test)]
-mod tests {
-    include!("tests.rs");
-    dictionary_tests!(dictionary);
-}

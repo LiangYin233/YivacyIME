@@ -4,6 +4,9 @@ mod package;
 mod release;
 mod versions;
 
+#[cfg(test)]
+mod tests;
+
 use boundaries::check_boundaries_inner;
 use package::package;
 use std::path::{Path, PathBuf};
@@ -396,10 +399,4 @@ fn run_in(directory: &Path, program: &str, arguments: &[&str]) -> Result<i32, St
         .status()
         .map_err(|error| format!("could not start {program}: {error}"))?;
     Ok(status.code().unwrap_or(1))
-}
-
-#[cfg(test)]
-mod tests {
-    include!("tests.rs");
-    tests!(main);
 }

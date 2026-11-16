@@ -86,3 +86,9 @@ pub(super) fn key_stroke(stroke: KeyStrokeView) -> KeyStroke {
         modifiers: stroke.modifiers,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(view);
+}

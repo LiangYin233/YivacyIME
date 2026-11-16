@@ -2,6 +2,9 @@
 
 pub mod evaluation;
 
+#[cfg(test)]
+mod tests;
+
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use yivacy_engine::{
@@ -79,4 +82,6 @@ pub fn run_file(path: &Path) -> Result<HarnessReport, Box<dyn std::error::Error>
 }
 
 #[cfg(test)]
-mod tests;
+mod lib_tests {
+    crate::tests::yivacy_tests!(lib);
+}

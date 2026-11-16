@@ -42,3 +42,8 @@ fn parse_sizes(input: &str) -> Option<Vec<(&str, i32)>> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    crate::tests::yivacy_tests!(benchmark);
+}

@@ -470,6 +470,5 @@ fn now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    include!("tests.rs");
-    tests!(package);
+    crate::tests::yivacy_tests!(package);
 }

@@ -269,9 +269,3 @@ impl ITfSource_Impl for LanguageBarItem_Impl {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    include!("tests.rs");
-    yivacy_tests!(language_bar);
-}

@@ -146,6 +146,5 @@ fn release_tags(root: &Path, group: Group) -> Result<Vec<String>, String> {
 
 #[cfg(test)]
 mod tests {
-    include!("tests.rs");
-    tests!(release);
+    crate::tests::yivacy_tests!(release);
 }

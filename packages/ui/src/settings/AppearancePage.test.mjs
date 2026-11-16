@@ -1,67 +1,98 @@
-import assert from 'node:assert/strict';
-import test from 'node:test';
-import { installReactDom, mountReactModule, mockModules } from '../test-support.mjs';
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  clickElement,
+  createSampleSettings,
+  flushUi,
+  installUiDom,
+  loadUiModules,
+  mountReact,
+  setSelectValue,
+} from "../test-support.mjs";
 
-test('candidate page limit previews, saves with appearance, and restores the default', async () => {
-  const { window, restore } = installReactDom();
-  const pending = [];
-  const blueColors = {
-    background: '#FFFFFF', foreground: '#25384F', border: '#B6CCE6',
-    accent: '#185AA5', selection: '#E1EEFF', muted: '#61748B',
-  };
-  globalThis.appearanceTest = {
-    settings: { candidate_ui: { candidates_per_page: 7, colors: blueColors, enter_ms: 0, exit_ms: 200, highlight_ms: 100 } },
-    update: (change) => new Promise(resolve => pending.push({ change, resolve })),
-  };
-  let fixture;
+test("AppearancePage saves theme/page size changes and locks theme cards for custom colors", async () => {
+  let state = createSampleSettings();
+  const dom = installUiDom({
+    tauri: true,
+    invokeHandler: async (cmd, args) => {
+      if (cmd === "settings_get_state") return state;
+      if (cmd === "settings_get_user_dictionary_counts") return state.user_dictionary_counts;
+      if (cmd === "settings_update") {
+        state = { ...state, candidate_ui: args.change.config };
+        return state;
+      }
+      return undefined;
+    },
+  });
+
   try {
-    fixture = await mountReactModule({
-      entryPoints: ['src/settings/sections/AppearancePage.tsx'],
-      plugins: [mockModules([
-        [/^\.\.\/store$/, 'export const useSettings = () => globalThis.appearanceTest;'],
-      ])],
-    }, import.meta.url);
-    const { root, act, createElement, module: { AppearancePage } } = fixture;
-    const render = () => root.render(createElement(AppearancePage));
-    await act(async () => render());
-    const select = () => document.getElementById('candidates-per-page');
-    const save = () => document.querySelector('.appearance-actions button');
-    const change = value => {
-      select().value = String(value);
-      select().dispatchEvent(new window.Event('change', { bubbles: true }));
-    };
-    assert.equal(select().options.length, 9);
-    assert.equal(select().value, '7');
-    assert.equal(save().disabled, true);
-    await act(async () => change(1));
-    assert.equal(document.querySelectorAll('.candidate-row').length, 1);
-    assert.equal(document.querySelector('.page-indicator').textContent, '1 / 3');
-    assert.equal(pending.length, 0);
-    await act(async () => save().click());
-    assert.equal(pending[0].change.type, 'candidate_ui');
-    assert.deepEqual(pending[0].change.config, { candidates_per_page: 1, colors: blueColors, enter_ms: 0, exit_ms: 200, highlight_ms: 100 });
-    assert.equal(document.querySelector('fieldset').disabled, true);
-    // A failed save retains the edited limit for retry.
-    await act(async () => pending.shift().resolve());
-    assert.equal(select().value, '1');
-    assert.equal(save().disabled, false);
-    await act(async () => change(9));
-    await act(async () => save().click());
-    const saved = pending.shift();
-    assert.equal(saved.change.config.candidates_per_page, 9);
-    await act(async () => {
-      globalThis.appearanceTest.settings = { candidate_ui: saved.change.config };
-      saved.resolve();
-      render();
+    const React = await import("react");
+    const {
+      themes: { CANDIDATE_THEMES },
+      store: { SettingsProvider },
+      page: { AppearancePage },
+    } = await loadUiModules({
+      themes: "src/themes.ts",
+      store: "src/settings/store.tsx",
+      page: "src/settings/sections/AppearancePage.tsx",
     });
-    assert.equal(save().disabled, true);
-    await act(async () => document.querySelector('.panel-heading button').click());
-    assert.equal(select().value, '7');
-    assert.equal(save().disabled, false);
-    assert.equal(document.querySelectorAll('.candidate-row').length, 3);
+
+    // 1. Preset theme + candidates_per_page update.
+    const first = await mountReact(
+      React.createElement(SettingsProvider, null, React.createElement(AppearancePage)),
+    );
+    try {
+      await flushUi(3);
+      const saveBtn = () => first.container.querySelector(".primary-button");
+      assert.equal(saveBtn().disabled, true);
+
+      const blueRadio = first.container.querySelector('input[type="radio"][value="blue"]');
+      await clickElement(blueRadio);
+      await setSelectValue(first.container.querySelector("#candidates-per-page"), 5);
+      assert.equal(saveBtn().disabled, false);
+
+      await clickElement(saveBtn());
+      const blueTheme = CANDIDATE_THEMES.find((theme) => theme.id === "blue");
+      const update = dom.bridge.invokeCalls.find((call) => call.cmd === "settings_update");
+      assert.deepEqual(update?.args.change, {
+        type: "candidate_ui",
+        config: {
+          ...state.candidate_ui,
+          colors: blueTheme.colors,
+          candidates_per_page: 5,
+        },
+      });
+      assert.equal(saveBtn().disabled, true);
+    } finally {
+      await first.unmount();
+    }
+
+    // 2. Custom colors lock the theme picker while keeping defaults reset button functional.
+    state = createSampleSettings({
+      candidate_ui: {
+        ...createSampleSettings().candidate_ui,
+        colors: {
+          ...createSampleSettings().candidate_ui.colors,
+          accent: "#112233",
+        },
+      },
+    });
+    const customMount = await mountReact(
+      React.createElement(SettingsProvider, null, React.createElement(AppearancePage)),
+    );
+    try {
+      await flushUi(3);
+      assert.ok(customMount.container.querySelector(".theme-picker.is-locked"));
+      assert.match(customMount.container.textContent, /当前使用自定义配色/);
+      assert.equal(
+        customMount.container.querySelector('input[type="radio"][value="blue"]').disabled,
+        true,
+      );
+      assert.match(customMount.container.textContent, /恢复其他默认项/);
+    } finally {
+      await customMount.unmount();
+    }
   } finally {
-    if (fixture) await fixture.close();
-    delete globalThis.appearanceTest;
-    await restore();
+    await dom.cleanup();
   }
 });

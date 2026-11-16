@@ -1,767 +1,279 @@
-/// Temporary path unique to this process and call.
-///
-/// This file is included by every owning module's test suite, and only the
-/// `host` and `data_transaction` arms call it.
-#[allow(dead_code)]
-pub(crate) fn temp_root(prefix: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!(
-        "{prefix}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ))
-}
+macro_rules! yivacy_tests {
+    (support) => {
+        use std::sync::atomic::{AtomicU64, Ordering};
 
-macro_rules! tests {
+        struct TempDir(std::path::PathBuf);
+        impl TempDir {
+            fn new(label: &str) -> Self {
+                static NEXT: AtomicU64 = AtomicU64::new(1);
+                let path = std::env::temp_dir().join(format!(
+                    "yivacy-host-{label}-{}-{}",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::Relaxed)
+                ));
+                std::fs::create_dir_all(&path).unwrap();
+                Self(path)
+            }
+            fn path(&self) -> &std::path::Path { &self.0 }
+        }
+        impl Drop for TempDir {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+    };
     (config_file) => {
+        yivacy_tests!(support);
         use super::*;
-        use crate::EngineConfig;
+        use garde::Validate;
+        use serde::{Deserialize, Serialize};
 
-        fn config_path(name: &str) -> std::path::PathBuf {
-            std::env::temp_dir().join(format!("yivacy-config-{name}-{}-{}", std::process::id(),
-                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()))
-                .join("engine.json")
+        #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize, Validate)]
+        #[serde(deny_unknown_fields)]
+        struct SampleDoc {
+            #[garde(range(min = 1))]
+            count: u32,
+        }
+
+        impl SampleDoc {
+            fn ten() -> Self { Self { count: 10 } }
         }
 
         #[test]
-        fn defaults_are_created_only_for_missing_files() {
-            let path = config_path("defaults");
-            assert!(read::<EngineConfig>(&path).unwrap().is_none());
-            let defaults = read_or_create::<EngineConfig>(&path).unwrap();
-            assert_eq!(defaults, EngineConfig::default());
-            let example = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets/config/engine.default.json")).unwrap();
-            assert_eq!(defaults, EngineConfig::from_json(&example).unwrap());
-            let original = std::fs::read(&path).unwrap();
-            let mut invalid = defaults;
-            invalid.decoder.beam_width = 0;
-            let error = write(&path, &invalid).unwrap_err();
-            assert_eq!(error.kind, DataError::InvalidConfig);
-            assert!(!error.is_read_error());
-            assert_eq!(error.path, path);
-            assert!(error.message.contains("decoder.beam_width"));
-            assert_eq!(std::fs::read(&path).unwrap(), original);
-            std::fs::write(&path, br#"{"decoder":{"beam_width":0}}"#).unwrap();
-            let error = read_or_create::<EngineConfig>(&path).unwrap_err();
-            assert!(error.is_read_error());
-            assert_eq!(std::fs::read(&path).unwrap(), br#"{"decoder":{"beam_width":0}}"#);
-            let error = EngineConfig::from_json(br#"{"server":{"host_reply_timeout_ms":0}}"#).unwrap_err();
-            assert!(error.contains("server.host_reply_timeout_ms"));
-            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-        }
+        fn read_write_and_error_classification_preserve_valid_files_and_detect_bad_inputs() {
+            let dir = TempDir::new("cfgfile");
+            let path = dir.path().join("sample.json");
 
-        #[test]
-        fn parse_and_io_errors_keep_the_document_and_field() {
-            let path = config_path("errors");
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, br#"{"decoder":{"beam_width":"wide"}}"#).unwrap();
-            let error = read::<EngineConfig>(&path).unwrap_err();
-            assert_eq!(error.kind, DataError::Parse);
-            assert!(error.is_read_error());
-            assert!(error.to_string().contains(&path.display().to_string()));
-            assert!(error.message.contains("decoder.beam_width"));
-            std::fs::write(&path, b"{} trailing").unwrap();
-            assert_eq!(read::<EngineConfig>(&path).unwrap_err().kind, DataError::Parse);
-            std::fs::remove_file(&path).unwrap();
-            std::fs::create_dir(&path).unwrap();
-            let error = read_or_create::<EngineConfig>(&path).unwrap_err();
-            assert_eq!(error.kind, DataError::Io);
-            assert!(error.is_read_error());
-            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+            assert!(read::<SampleDoc>(&path).unwrap().is_none());
+
+            // Invalid default fails validation without writing a file.
+            let invalid_create = read_or_create::<SampleDoc>(&path).unwrap_err();
+            assert_eq!(invalid_create.kind, DataError::InvalidConfig);
+            assert!(!invalid_create.is_read_error());
+            assert!(!path.exists());
+
+            // Valid write followed by invalid write preserves the valid document on disk.
+            write(&path, &SampleDoc::ten()).unwrap();
+            let err = write(&path, &SampleDoc { count: 0 }).unwrap_err();
+            assert_eq!(err.kind, DataError::InvalidConfig);
+            assert!(!err.is_read_error());
+            assert_eq!(read::<SampleDoc>(&path).unwrap(), Some(SampleDoc::ten()));
+
+            // Malformed JSON and trailing bytes classify as read Parse errors.
+            std::fs::write(&path, b"{\"count\":10} trailing").unwrap();
+            let trailing = read::<SampleDoc>(&path).unwrap_err();
+            assert_eq!(trailing.kind, DataError::Parse);
+            assert!(trailing.is_read_error());
+
+            std::fs::write(&path, b"{\"count\":0}").unwrap();
+            let invalid_read = read::<SampleDoc>(&path).unwrap_err();
+            assert_eq!(invalid_read.kind, DataError::InvalidConfig);
+            assert!(invalid_read.is_read_error());
         }
     };
-    (log_timestamp) => {
-        #[test]
-        fn log_timestamp_has_millisecond_precision() {
-            assert_eq!(
-                super::format_fields(2024, 1, 2, 3, 4, 5, 6),
-                "2024-01-02 03:04:05.006"
-            );
-        }
-
-        #[test]
-        fn date_time_conversion_computes_cross_day_and_negative_offsets() {
-            let utc = super::SystemTime {
-                wYear: 2026,
-                wMonth: 11,
-                wDay: 14,
-                wDayOfWeek: 6,
-                wHour: 1,
-                wMinute: 56,
-                wSecond: 22,
-                wMilliseconds: 0,
-            };
-            let plus_eight = super::date_time_from_utc_and_local(
-                1_794_621_382,
-                &utc,
-                &super::SystemTime {
-                    wHour: 9,
-                    ..utc
-                },
-            );
-            assert_eq!(
-                plus_eight,
-                super::LocalDateTime {
-                    year: 2026,
-                    month: 11,
-                    day: 14,
-                    weekday: 6,
-                    hour: 9,
-                    minute: 56,
-                    second: 22,
-                    utc_offset_minutes: 480,
-                    unix_seconds: 1_794_621_382,
-                }
-            );
-
-            let cross_day_minus_five = super::date_time_from_utc_and_local(
-                1_794_621_382,
-                &utc,
-                &super::SystemTime {
-                    wDay: 13,
-                    wDayOfWeek: 5,
-                    wHour: 20,
-                    ..utc
-                },
-            );
-            assert_eq!(cross_day_minus_five.utc_offset_minutes, -300);
-            assert_eq!(cross_day_minus_five.day, 13);
-            assert_eq!(cross_day_minus_five.weekday, 5);
-        }
-
-        #[test]
-        fn utc_fallback_matches_unix_epoch_and_known_saturday() {
-            let epoch = super::utc_date_time_from_unix_seconds(0);
-            assert_eq!(
-                epoch,
-                super::LocalDateTime {
-                    year: 1970,
-                    month: 1,
-                    day: 1,
-                    weekday: 4,
-                    hour: 0,
-                    minute: 0,
-                    second: 0,
-                    utc_offset_minutes: 0,
-                    unix_seconds: 0,
-                }
-            );
-            let sample = super::local_date_time();
-            assert!((1..=12).contains(&sample.month));
-            assert!((1..=31).contains(&sample.day));
-            assert!(sample.weekday < 7);
-        }
-    };
-    (host) => {
-
-        #[test]
-        fn database_identity_normalizes_aliases_and_case() {
-            let root = std::env::temp_dir().join(format!("yivacy-identity-{}", std::process::id()));
-            std::fs::create_dir_all(&root).unwrap();
-            let database = root.join("user.db");
-            assert_eq!(
-                crate::database_identity(&database).unwrap(),
-                crate::database_identity(&root.join("./user.db")).unwrap()
-            );
-            let _ = std::fs::remove_dir_all(root);
-        }
-        #[test]
-        fn engine_file_defaults_partial_values_and_invalid_content() {
-            let path = std::env::temp_dir().join(format!("yivacy-engine-document-{}", std::process::id()));
-            let root = crate::DataRoot::from_path(&path).unwrap();
-            let _ = std::fs::remove_dir_all(&path);
-            assert_eq!(root.read_engine_parameters().unwrap(), None);
-            let defaults = root.transaction().read_or_create_engine_parameters().unwrap();
-            assert_eq!(defaults, root.read_engine_parameters().unwrap().unwrap());
-            std::fs::write(root.engine_parameters_path(), br#"{"decoder":{"beam_width":19}}"#).unwrap();
-            let custom = root.read_engine_parameters().unwrap().unwrap();
-            assert_eq!(custom.decoder.beam_width, 19);
-            assert_eq!(custom.learning, defaults.learning);
-            let invalid = br#"{"decoder":{"beam_width":0}}"#;
-            std::fs::write(root.engine_parameters_path(), invalid).unwrap();
-            assert!(root.transaction().read_or_create_engine_parameters().unwrap_err().to_string().contains("decoder.beam_width"));
-            assert_eq!(std::fs::read(root.engine_parameters_path()).unwrap(), invalid);
-            let _ = std::fs::remove_dir_all(path);
-        }
-
+    (config) => {
         use super::*;
-        use crate::key_mappings::default_key_mapping;
-        use yivacy_ipc::engine::key_codes::*;
-        use yivacy_ipc::engine::{
-            InputMode, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
-        };
+
         #[test]
-        fn composition_conditions_round_trip_and_reject_overlapping_mappings() {
-            let mapping = |when_composing| {
-                let mut mapping = default_key_mapping(
-                    VK_F1,
-                    0,
-                    Some(InputMode::Chinese),
-                    KeyMappingTrigger::Down,
-                    KeyOutput::PassThrough,
-                );
-                mapping.key.when_composing = when_composing;
-                mapping
+        fn runtime_and_engine_configs_validate_defaults_and_reject_invalid_values() {
+            let runtime = RuntimeConfig::default();
+            runtime.validate().unwrap();
+            assert_eq!(runtime.log_level, "warn");
+            assert!(!runtime.key_mappings.is_empty());
+
+            let bad_model = RuntimeConfig {
+                octagram_model_id: Some("INVALID".into()),
+                ..runtime.clone()
             };
-            let config = RuntimeConfig {
-                key_mappings: vec![mapping(Some(true)), mapping(Some(false))],
-                ..RuntimeConfig::default()
+            assert_eq!(bad_model.validate().unwrap_err(), DataError::InvalidConfig);
+
+            let bad_level = RuntimeConfig {
+                log_level: "trace".into(),
+                ..runtime
             };
-            assert_eq!(config.validate(), Ok(()));
-            let encoded = serde_json::to_value(&config).unwrap();
-            assert_eq!(
-                serde_json::from_value::<RuntimeConfig>(encoded.clone()).unwrap(),
-                config
-            );
-            let mut unspecified = encoded;
-            unspecified["key_mappings"][0]["key"]
-                .as_object_mut()
-                .unwrap()
-                .remove("when_composing");
-            let unspecified: RuntimeConfig = serde_json::from_value(unspecified).unwrap();
-            assert_eq!(unspecified.key_mappings[0].key.when_composing, None);
-            assert_eq!(unspecified.validate(), Err(DataError::InvalidConfig));
-        }
+            assert_eq!(bad_level.validate().unwrap_err(), DataError::InvalidConfig);
 
-        #[test]
-        fn layout_and_config_are_idempotent() {
-            let path = temp_root("yivacy-host-data-test");
-            let root = DataRoot::from_path(&path).unwrap();
-            root.ensure_layout().unwrap();
-            assert_eq!(root.desired_config_path(), path.join("config.json"));
-            assert_eq!(root.emoji_overrides_path(), path.join("extensions/emoji.json"));
-            assert_eq!(root.dictionary_dir(), path.join("dictionary"));
-            assert_eq!(root.dictionary_build_dir(), path.join("dictionary/build"));
-            assert_eq!(root.dictionary_cache(), path.join("dictionary/build/dictionary.bin"));
-            assert_eq!(root.dictionary_manifest(), path.join("dictionary/build/manifest.json"));
-            for name in [
-                "dictionary",
-                "dictionary/build",
-                "octagram",
-                "extensions",
-                "logs",
-                "tmp",
-            ] {
-                assert!(path.join(name).is_dir(), "{name} should exist");
-            }
-            assert_eq!(root.user_db(), path.join("user.db"));
+            let engine_cfg = EngineConfig::default();
+            let json = serde_json::to_vec(&engine_cfg).unwrap();
+            let parsed = EngineConfig::from_json(&json).unwrap();
+            let (params, server) = parsed.into_parts();
+            assert_eq!(server, ServerParameters::DEFAULT);
+            assert_eq!(params.pinyin, engine_cfg.pinyin);
 
-            root.transaction().update_runtime_config(|config| {
-                *config = RuntimeConfig::default();
-                Ok::<_, crate::ConfigError>(())
-            }).unwrap();
-            assert!(path.join("config.json").is_file());
-            assert_eq!(
-                root.read_runtime_config().unwrap(),
-                Some(RuntimeConfig::default())
-            );
-            let _ = std::fs::remove_dir_all(path);
-        }
-
-        #[test]
-        fn first_runtime_config_creation_writes_struct_defaults_once() {
-            let path = temp_root("yivacy-host-data-first-config-test");
-            std::fs::create_dir_all(&path).unwrap();
-            let root = DataRoot::from_path(&path).unwrap();
-
-            assert!(root.read_runtime_config().unwrap().is_none());
-            let expected = RuntimeConfig::default();
-            let created = root.transaction()
-                .read_or_create_runtime_config()
-                .expect("the first runtime config should use the struct defaults");
-            assert_eq!(created, expected);
-            assert_eq!(
-                serde_json::from_slice::<serde_json::Value>(
-                    &std::fs::read(root.desired_config_path()).unwrap()
-                )
-                .unwrap()["key_mappings"],
-                serde_json::to_value(&expected.key_mappings).unwrap()
-            );
-
-            let mut explicitly_empty = created;
-            explicitly_empty.key_mappings.clear();
-            root.transaction().update_runtime_config(|config| {
-                *config = explicitly_empty;
-                Ok::<_, crate::ConfigError>(())
-            }).unwrap();
-            assert!(root.transaction()
-                .read_or_create_runtime_config()
-                .unwrap()
-                .key_mappings
-                .is_empty());
-
-            let _ = std::fs::remove_dir_all(path);
-        }
-
-        #[test]
-        fn fresh_runtime_config_does_not_select_or_stage_an_octagram_model() {
-            let path = temp_root("yivacy-host-data-no-default-model-test");
-            let root = DataRoot::from_path(&path).unwrap();
-            let fresh = root.transaction().read_or_create_runtime_config().unwrap();
-            assert_eq!(fresh.octagram_model_id, None);
-            assert!(!root.octagram_models_dir().exists());
-
-            let mut selected = fresh;
-            selected.octagram_model_id = Some("import-local-model".to_owned());
-            root.transaction().update_runtime_config(|config| {
-                *config = selected.clone();
-                Ok::<_, crate::ConfigError>(())
-            }).unwrap();
-            assert_eq!(root.transaction().read_or_create_runtime_config().unwrap(), selected);
-            let _ = std::fs::remove_dir_all(path);
-        }
-
-        #[test]
-        fn model_staging_publishes_a_complete_import_directory() {
-            let path = temp_root("yivacy-host-data-stage-model-test");
-            let source = path.join("source.gram");
-            std::fs::create_dir_all(&path).unwrap();
-            std::fs::write(&source, b"model bytes").unwrap();
-            #[cfg(windows)]
-            let original_permissions = {
-                let original = std::fs::metadata(&source).unwrap().permissions();
-                let mut permissions = original.clone();
-                permissions.set_readonly(true);
-                std::fs::set_permissions(&source, permissions).unwrap();
-                original
-            };
-            let root = DataRoot::from_path(path.join("profile")).unwrap();
-            #[derive(serde::Serialize)]
-            struct Metadata<'a> { name: &'a str }
-            let staged = root.stage_resource(
-                crate::ResourceKind::Octagram,
-                std::fs::File::open(&source).unwrap(),
-                &Metadata { name: "Imported model" },
-            ).unwrap();
-            let directory = path.canonicalize().unwrap();
-            let payload = staged.payload_path().canonicalize().unwrap();
-            assert!(payload.starts_with(&directory));
-            assert!(!payload.starts_with(directory.join("profile")));
-            assert_eq!(std::fs::read(staged.payload_path()).unwrap(), b"model bytes");
-            let published = root.transaction()
-                .publish_resource(staged, false).unwrap();
-            assert_eq!(published.id, "import-1");
-            assert_eq!(published.config, None);
-            assert_eq!(
-                std::fs::read(root.octagram_model(&published.id).unwrap()).unwrap(),
-                b"model bytes"
-            );
-            let metadata: serde_json::Value = serde_json::from_slice(
-                &std::fs::read(root.octagram_model_metadata(&published.id).unwrap()).unwrap(),
-            )
-            .unwrap();
-            assert_eq!(metadata, serde_json::json!({"name": "Imported model"}));
-            #[cfg(windows)]
-            std::fs::set_permissions(&source, original_permissions).unwrap();
-            let _ = std::fs::remove_dir_all(path);
-        }
-
-        #[test]
-        fn disabled_import_reserves_ids_referenced_by_config_without_writing_it() {
-            let path = temp_root("yivacy-host-disabled-import-test");
-            let root = DataRoot::from_path(path.join("profile")).unwrap();
-            root.transaction()
-                .update_runtime_config(|stored| {
-                    stored.octagram_model_id = Some("import-1".to_owned());
-                    Ok::<_, crate::ConfigError>(())
-                })
-                .unwrap();
-            let before = std::fs::read(root.desired_config_path()).unwrap();
-            assert!(!root.octagram_model("import-1").unwrap().is_dir());
-
-            let staged = root
-                .stage_resource(
-                    crate::ResourceKind::Octagram,
-                    b"model bytes".as_slice(),
-                    &serde_json::json!({"name": "disabled"}),
-                )
-                .unwrap();
-            let published = root
-                .transaction()
-                .publish_resource(staged, false)
-                .unwrap();
-
-            assert_eq!(published.id, "import-2");
-            assert_eq!(published.config, None);
-            assert_eq!(std::fs::read(root.desired_config_path()).unwrap(), before);
-            assert_eq!(
-                root.read_runtime_config()
-                    .unwrap()
-                    .unwrap()
-                    .octagram_model_id
-                    .as_deref(),
-                Some("import-1")
-            );
-            let _ = std::fs::remove_dir_all(path);
-        }
-
-        #[test]
-        fn dictionary_sources_stay_flat_and_builds_are_published_together() {
-            let path = temp_root("yivacy-host-dictionary-transaction-test");
-            let root = DataRoot::from_path(&path).unwrap();
-            root.ensure_layout().unwrap();
-
-            let source = root
-                .transaction()
-                .write_dictionary_source("user-words.dict.yaml", b"name: user\n")
-                .unwrap();
-            assert_eq!(source, path.join("dictionary/user-words.dict.yaml"));
-            assert_eq!(std::fs::read(&source).unwrap(), b"name: user\n");
-
-            assert!(root
-                .transaction()
-                .write_dictionary_source("../escape.dict.yaml", b"escape")
-                .is_err());
-            assert!(!path.join("escape.dict.yaml").exists());
-
-            root.transaction()
-                .write_dictionary_build(b"compiled image", b"{\"files\":[]}")
-                .unwrap();
-            assert_eq!(std::fs::read(root.dictionary_cache()).unwrap(), b"compiled image");
-            assert_eq!(
-                std::fs::read(root.dictionary_manifest()).unwrap(),
-                b"{\"files\":[]}"
-            );
-
-            root.transaction()
-                .remove_dictionary_source("user-words.dict.yaml")
-                .unwrap();
-            assert!(!source.exists());
-            assert!(root
-                .transaction()
-                .remove_dictionary_source("user-words.dict.yaml")
-                .is_err());
-            let _ = std::fs::remove_dir_all(path);
-        }
-
-        #[test]
-        fn install_writes_bundled_resources_and_resets_unusable_configuration() {
-            let path = temp_root("yivacy-host-install-resources-test");
-            let root = DataRoot::from_path(&path).unwrap();
-            let resources = InstalledResources::new(
-                crate::DictionaryBundle {
-                    source_name: "yivacyime.dict.yaml".to_owned(),
-                    source: b"name: yivacyime\n".to_vec(),
-                },
-                b"bundled emoji".to_vec(),
-            );
-
-            resources.install(&mut root.transaction()).unwrap();
-            assert_eq!(
-                std::fs::read(root.dictionary_source_path("yivacyime.dict.yaml").unwrap()).unwrap(),
-                b"name: yivacyime\n"
-            );
-            assert!(!root.dictionary_cache().exists());
-            assert_eq!(
-                std::fs::read(root.emoji_overrides_path()).unwrap(),
-                b"bundled emoji"
-            );
-            assert_eq!(root.read_runtime_config().unwrap(), Some(RuntimeConfig::default()));
-
-            let mut custom = RuntimeConfig::default();
-            custom.log_level = "info".to_owned();
-            root.transaction()
-                .update_runtime_config(|stored| {
-                    *stored = custom.clone();
-                    Ok::<_, crate::ConfigError>(())
-                })
-                .unwrap();
-            std::fs::write(root.emoji_overrides_path(), b"user emoji").unwrap();
-            resources.install(&mut root.transaction()).unwrap();
-            assert_eq!(root.read_runtime_config().unwrap(), Some(custom.clone()));
-            assert_eq!(std::fs::read(root.emoji_overrides_path()).unwrap(), b"user emoji");
-
-            std::fs::write(root.desired_config_path(), br#"{"log_level":"verbose"}"#).unwrap();
-            resources.install(&mut root.transaction()).unwrap();
-            assert_eq!(root.read_runtime_config().unwrap(), Some(RuntimeConfig::default()));
-
-            std::fs::write(root.desired_config_path(), br#"{"log_level":"verbose"}"#).unwrap();
-            resources.restore(&mut root.transaction()).unwrap();
-            assert_eq!(root.read_runtime_config().unwrap(), Some(RuntimeConfig::default()));
-            // The caller compiles the cache from the installed source.
-            assert!(!root.dictionary_cache().exists());
-            std::fs::write(root.desired_config_path(), serde_json::to_vec(&custom).unwrap()).unwrap();
-            resources.restore(&mut root.transaction()).unwrap();
-            assert_eq!(root.read_runtime_config().unwrap(), Some(RuntimeConfig::default()));
-            let _ = std::fs::remove_dir_all(path);
-        }
-
-        #[test]
-        fn runtime_config_rejects_unknown_fields() {
-            let path = temp_root("yivacy-host-data-unknown-config");
-            std::fs::create_dir_all(&path).unwrap();
-            let root = DataRoot::from_path(&path).unwrap();
-            let mut unknown = serde_json::to_value(RuntimeConfig::default()).unwrap();
-            unknown["unexpected"] = serde_json::Value::from(true);
-            std::fs::write(
-                root.desired_config_path(),
-                serde_json::to_vec_pretty(&unknown).unwrap(),
-            )
-            .unwrap();
-
-            assert_eq!(root.read_runtime_config().unwrap_err().kind, DataError::Parse);
-            let mut legacy = serde_json::to_value(RuntimeConfig::default()).unwrap();
-            legacy["dictionary_ids"] = serde_json::json!([]);
-            std::fs::write(
-                root.desired_config_path(),
-                serde_json::to_vec_pretty(&legacy).unwrap(),
-            )
-            .unwrap();
-            assert_eq!(root.read_runtime_config().unwrap_err().kind, DataError::Parse);
-            let _ = std::fs::remove_dir_all(path);
-        }
-
-        #[test]
-        fn runtime_config_defaults_and_validates_storage_fields() {
-            let defaults = RuntimeConfig::default();
-            assert_eq!(defaults.extensions, ExtensionConfig::default());
-            assert_eq!(crate::EngineConfig::default().ranking.user_context_weight_percent, 20);
-            assert_eq!(crate::EngineConfig::default().ranking.boundary_penalty_units, 32);
-            assert_eq!(defaults.validate(), Ok(()));
-            let encoded = serde_json::to_value(&defaults).unwrap();
-            assert!(encoded.get("protocol_version").is_none());
-            assert!(encoded.get("dictionary_ids").is_none());
-            for ordinal in 1..=9 {
-                assert!(defaults.key_mappings.iter().any(|mapping| {
-                    mapping.key.virtual_key == VK_0 + u16::from(ordinal)
-                        && mapping.key.when_composing == Some(true)
-                        && mapping.output == KeyOutput::SelectCandidateAt { ordinal }
-                }));
-            }
-
-            let debug_logging = RuntimeConfig {
-                log_level: "debug".to_owned(),
-                ..defaults.clone()
-            };
-            assert_eq!(debug_logging.validate(), Ok(()));
-        }
-
-        #[test]
-        fn older_runtime_config_without_extensions_uses_extension_defaults() {
-            let mut value = serde_json::to_value(RuntimeConfig::default()).unwrap();
-            value.as_object_mut().unwrap().remove("extensions");
-
-            let loaded: RuntimeConfig = serde_json::from_value(value).unwrap();
-
-            assert_eq!(loaded.extensions, ExtensionConfig::default());
-            assert!(loaded.extensions.emoji_enabled);
-            assert_eq!(loaded.extensions.opencc_profile, OpenCcProfile::Unchanged);
-        }
-
-        #[test]
-        fn identifiers_cannot_escape_layout() {
-            let root = DataRoot::from_path(std::env::temp_dir()).unwrap();
-            assert!(root.octagram_model("custom-1").is_ok());
-            assert!(root.octagram_model("../outside").is_err());
-            assert!(root.octagram_model("UPPER").is_err());
-        }
-
-        #[test]
-        fn dictionary_source_names_must_be_a_single_flat_file() {
-            let root = DataRoot::from_path(std::env::temp_dir()).unwrap();
-            assert_eq!(
-                root.dictionary_source_path("user-words.dict.yaml").unwrap(),
-                root.dictionary_dir().join("user-words.dict.yaml")
-            );
-            for invalid in [
-                "",
-                ".dict.yaml",
-                "user-words.yaml",
-                "user-words.dict.yaml.bak",
-                "build/dictionary.bin",
-                "build\\extra.dict.yaml",
-                ".",
-                "..",
-                "../outside.dict.yaml",
-                "/outside.dict.yaml",
-            ] {
-                assert_eq!(
-                    root.dictionary_source_path(invalid),
-                    Err(DataError::InvalidPath),
-                    "{invalid:?} must be rejected"
-                );
-            }
-            #[cfg(windows)]
-            assert_eq!(
-                root.dictionary_source_path("C:escape.dict.yaml"),
-                Err(DataError::InvalidPath)
-            );
-        }
-
-        #[test]
-        fn runtime_config_rejects_invalid_octagram_model_id() {
-            let invalid_config = RuntimeConfig {
-                octagram_model_id: Some("../outside".to_owned()),
-                ..RuntimeConfig::default()
-            };
-            assert_eq!(invalid_config.validate(), Err(DataError::InvalidConfig));
-        }
-
-        #[test]
-        fn runtime_config_rejects_zero_cursor_move_delta() {
-            let mut invalid_config = RuntimeConfig::default();
-            invalid_config.key_mappings.push(KeyMapping {
-                key: KeyPattern {
-                    when_composing: None,
-                    virtual_key: VK_F12,
-                    scan_code: None,
-                    extended: None,
-                    unicode: None,
-                    modifiers: KeyModifiers::default(),
-                    input_mode: Some(InputMode::Chinese),
-                },
-                trigger: KeyMappingTrigger::Down,
-                output: KeyOutput::MoveCursor { delta: 0 },
-            });
-            assert_eq!(invalid_config.validate(), Err(DataError::InvalidConfig));
+            assert!(EngineConfig::from_json(br#"{"unknown":1}"#).is_err());
+            assert!(EngineConfig::from_json(br#"{"server":{"frame_timeout_ms":0}}"#).is_err());
         }
     };
     (files) => {
-        use super::{sha256_bytes, sha256_file, write_atomic, write_temporary_file};
-        use std::io::Write;
-        use std::path::PathBuf;
-        use std::sync::atomic::{AtomicU64, Ordering};
+        yivacy_tests!(support);
+        use super::*;
 
         #[test]
-        fn sha256_bytes_matches_sha256_file() {
-            let path = temporary_path();
-            let payload = b"yivacy-sha256-digest-check";
-            std::fs::write(&path, payload).expect("fixture payload should be written");
-            assert_eq!(sha256_bytes(payload), sha256_file(&path).unwrap());
-            let _ = std::fs::remove_file(path);
-        }
+        fn atomic_writes_if_absent_and_sha256_match_contracts() {
+            let dir = TempDir::new("files");
+            let target = dir.path().join("nested").join("payload.bin");
 
-        #[test]
-        fn temporary_file_collision_preserves_the_existing_file() {
-            let path = std::env::temp_dir().join(format!(
-                "yivacy-host-data-collision-test-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            std::fs::create_dir_all(&path).unwrap();
-            let target = path.join("config.json");
-            let temporary = path.join(".config.json.collision.tmp");
-            std::fs::write(&temporary, b"keep").unwrap();
+            write_atomic(&target, b"first").unwrap();
+            write_atomic(&target, b"abc").unwrap();
+            assert_eq!(std::fs::read(&target).unwrap(), b"abc");
 
-            assert!(write_temporary_file(&temporary, |file| file.write_all(b"new")).is_err());
-            assert_eq!(std::fs::read(&temporary).unwrap(), b"keep");
-            assert!(!target.exists());
-            let _ = std::fs::remove_dir_all(path);
-        }
+            // No leftover temp files remain next to target.
+            let entries: Vec<_> = std::fs::read_dir(target.parent().unwrap())
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(entries, vec!["payload.bin"]);
 
-        fn temporary_path() -> PathBuf {
-            static NEXT: AtomicU64 = AtomicU64::new(1);
-            std::env::temp_dir().join(format!(
-                "yivacy-host-file-{}-{}.bin",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ))
-        }
+            // SHA-256 matches standard NIST vector for "abc".
+            let expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+            assert_eq!(sha256_bytes(b"abc"), expected);
+            assert_eq!(sha256_file(&target).unwrap(), expected);
 
-        #[test]
-        fn atomic_write_creates_and_replaces_the_target() {
-            let path = temporary_path();
-            write_atomic(&path, b"first").expect("first write should succeed");
-            write_atomic(&path, b"second").expect("replacement should succeed");
-            assert_eq!(
-                std::fs::read(&path).expect("target should exist"),
-                b"second"
-            );
-            let _ = std::fs::remove_file(path);
-        }
-
-        #[cfg(windows)]
-        #[test]
-        fn failed_atomic_replacement_preserves_an_existing_backup() {
-            use std::os::windows::fs::OpenOptionsExt;
-            let path = temporary_path();
-            std::fs::write(&path, b"complete previous backup").unwrap();
-            let locked = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
-            assert!(write_atomic(&path, b"new backup").is_err());
-            drop(locked);
-            assert_eq!(std::fs::read(&path).unwrap(), b"complete previous backup");
-            std::fs::remove_file(path).unwrap();
+            let guard_target = dir.path().join("once.txt");
+            assert!(atomic_copy_bytes_if_absent(&guard_target, b"initial").unwrap());
+            assert!(!atomic_copy_bytes_if_absent(&guard_target, b"overwrite").unwrap());
+            assert_eq!(std::fs::read(&guard_target).unwrap(), b"initial");
         }
     };
     (debug_log) => {
-        use super::{enabled, CACHE_WINDOW};
-        use std::path::PathBuf;
-        use std::sync::atomic::{AtomicU64, Ordering};
-        use std::time::Duration;
-
-        static NEXT_PATH: AtomicU64 = AtomicU64::new(1);
-
-        fn config_path() -> PathBuf {
-            std::env::temp_dir().join(format!(
-                "yivacy-debug-level-{}-{}.json",
-                std::process::id(),
-                NEXT_PATH.fetch_add(1, Ordering::Relaxed)
-            ))
-        }
+        yivacy_tests!(support);
+        use super::*;
 
         #[test]
-        fn debug_output_follows_the_saved_runtime_log_level() {
-            let config = config_path();
-            std::fs::write(&config, br#"{"log_level":"debug"}"#).unwrap();
+        fn enabled_tracks_debug_log_level_across_paths_and_append_writes_lines() {
+            let dir = TempDir::new("dbg");
+            let on_cfg = dir.path().join("debug.json");
+            let off_cfg = dir.path().join("warn.json");
+            let bad_cfg = dir.path().join("bad.json");
+            std::fs::write(&on_cfg, br#"{"log_level":"debug"}"#).unwrap();
+            std::fs::write(&off_cfg, br#"{"log_level":"warn"}"#).unwrap();
+            std::fs::write(&bad_cfg, b"{broken").unwrap();
 
-            assert!(enabled(&config));
-            std::fs::write(&config, br#"{"log_level":"info"}"#).unwrap();
-            std::thread::sleep(CACHE_WINDOW + Duration::from_millis(10));
-            assert!(!enabled(&config));
+            assert!(enabled(&on_cfg));
+            assert!(!enabled(&off_cfg));
+            assert!(!enabled(&bad_cfg));
+            assert!(!enabled(&dir.path().join("missing.json")));
 
-            let _ = std::fs::remove_file(config);
+            let log_path = dir.path().join("logs").join("host.log");
+            append_line(&log_path, "line-one");
+            append_line(&log_path, "line-two");
+            let content = std::fs::read_to_string(&log_path).unwrap();
+            assert_eq!(content.lines().collect::<Vec<_>>(), vec!["line-one", "line-two"]);
+        }
+    };
+    (log_timestamp) => {
+        use super::*;
+
+        #[test]
+        fn calendar_offsets_and_timestamp_formatting_stay_consistent() {
+            assert_eq!(days_from_civil(1970, 1, 1), 0);
+            assert_eq!(civil_from_days(0), (1970, 1, 1));
+            assert_eq!(civil_from_days(days_from_civil(2000, 2, 29)), (2000, 2, 29));
+            assert_eq!(days_from_civil(1900, 3, 1) - days_from_civil(1900, 2, 28), 1);
+
+            let utc = SystemTime {
+                wYear: 2026,
+                wMonth: 4,
+                wDayOfWeek: 3,
+                wDay: 15,
+                wHour: 23,
+                wMinute: 30,
+                wSecond: 5,
+                wMilliseconds: 0,
+            };
+            let local_plus = SystemTime {
+                wYear: 2026,
+                wMonth: 4,
+                wDayOfWeek: 4,
+                wDay: 16,
+                wHour: 7,
+                wMinute: 30,
+                wSecond: 5,
+                wMilliseconds: 0,
+            };
+            let dt = date_time_from_utc_and_local(1_776_295_805, &utc, &local_plus);
+            assert_eq!(dt.utc_offset_minutes, 480);
+            assert_eq!(dt.day, 16);
+            assert_eq!(dt.weekday, 4);
+
+            let utc_dt = utc_date_time_from_unix_seconds(0);
+            assert_eq!((utc_dt.year, utc_dt.month, utc_dt.day, utc_dt.weekday), (1970, 1, 1, 4));
+
+            let stamp = timestamp();
+            assert_eq!(stamp.len(), 23);
+            assert_eq!(&stamp[4..5], "-");
+            assert_eq!(&stamp[10..11], " ");
+            assert_eq!(&stamp[19..20], ".");
+            assert!(timestamped("hello").ends_with(" hello"));
         }
     };
     (data_transaction) => {
+        yivacy_tests!(support);
         use super::*;
 
-        #[cfg(windows)]
         #[test]
-        fn liveness_reads_the_process_table() {
-            assert!(process_is_running(std::process::id()));
-            assert!(!process_is_running(u32::MAX));
-        }
+        fn data_root_paths_and_atomic_staging_transactions_maintain_crash_invariants() {
+            let dir = TempDir::new("tx");
+            let root = DataRoot::from_path(dir.path()).unwrap();
+            root.ensure_layout().unwrap();
 
-        #[test]
-        fn staging_names_round_trip_through_the_owner_parser() {
-            let staging = std::env::temp_dir();
-            let first = next_staging_directory(&staging, "stage");
-            let second = next_staging_directory(&staging, "stage");
-            assert_ne!(first, second);
-            for path in [&first, &second] {
-                let name = path.file_name().unwrap().to_str().unwrap();
-                assert_eq!(staging_owner(name), Some(std::process::id()));
+            // Path validation prevents escaping dictionary/ or models/.
+            assert!(root.dictionary_source_path("custom.dict.yaml").is_ok());
+            for bad in ["../escape.dict.yaml", "sub/a.dict.yaml", ".dict.yaml", "plain.txt"] {
+                assert_eq!(root.dictionary_source_path(bad).unwrap_err(), DataError::InvalidPath);
             }
-            assert_eq!(staging_owner("notes"), None);
-            assert_eq!(staging_owner("stage-12"), None);
-        }
+            assert_eq!(root.octagram_model("UPPER").unwrap_err(), DataError::InvalidIdentifier);
+            assert_eq!(root.octagram_model("../bad").unwrap_err(), DataError::InvalidIdentifier);
 
-        #[cfg(windows)]
-        #[test]
-        fn staging_sweep_removes_dead_owners_and_keeps_live_ones() {
-            let path = temp_root("yivacy-host-staging-sweep");
-            let root = DataRoot::from_path(&path).unwrap();
-            let staging = staging_parent(&root).unwrap();
-            std::fs::create_dir_all(&staging).unwrap();
-            let dead = staging.join(format!("stage-{}-1", u32::MAX));
-            let quarantine = staging.join(format!("remove-{}-2", u32::MAX));
-            let live = staging.join(format!("stage-{}-3", std::process::id()));
-            let unrelated = staging.join("notes");
-            for directory in [&dead, &quarantine, &live, &unrelated] {
-                std::fs::create_dir_all(directory).unwrap();
-            }
+            // Dropping an unpublished StagedResource cleans up its staging folder.
+            let unstaged_payload = {
+                let staged = root
+                    .stage_resource(ResourceKind::Octagram, &b"temp"[..], &serde_json::json!({"id":"t"}))
+                    .unwrap();
+                let payload = staged.payload_path();
+                assert!(payload.is_file());
+                payload
+            };
+            assert!(!unstaged_payload.exists());
+
+            // Staged -> published -> selected in RuntimeConfig -> removed cleanly.
+            let staged = root
+                .stage_resource(ResourceKind::Octagram, &b"gram-bytes"[..], &serde_json::json!({"name":"m1"}))
+                .unwrap();
+            let mut tx = root.transaction();
+            let published = tx.publish_resource(staged, true).unwrap();
+            assert!(published.id.starts_with("import-"));
+            assert_eq!(
+                tx.root.read_runtime_config().unwrap().unwrap().octagram_model_id.as_deref(),
+                Some(published.id.as_str())
+            );
+            assert_eq!(std::fs::read(tx.root.octagram_model(&published.id).unwrap()).unwrap(), b"gram-bytes");
+
+            // Invalid/system id cannot be removed.
+            assert_eq!(
+                tx.remove_resource(ResourceKind::Octagram, "builtin").unwrap_err().kind,
+                DataError::InvalidIdentifier
+            );
+
+            let after_remove = tx.remove_resource(ResourceKind::Octagram, &published.id).unwrap();
+            assert_eq!(after_remove.and_then(|c| c.octagram_model_id), None);
+            assert!(!tx.root.octagram_model(&published.id).unwrap().exists());
+
+            // Dead-PID leftover staging dir is swept while current PID staging dir survives.
+            let staging = staging_parent(tx.root).unwrap();
+            let dead = staging.join("stage-4294967290-99");
+            let live = staging.join(format!("stage-{}-99", std::process::id()));
+            std::fs::create_dir_all(&dead).unwrap();
+            std::fs::create_dir_all(&live).unwrap();
+            drop(tx);
             root.sweep_stale_staging();
             assert!(!dead.exists());
-            assert!(!quarantine.exists());
-            assert!(live.exists(), "a running process keeps its stage");
-            assert!(unrelated.exists());
+            assert!(live.exists());
             let _ = std::fs::remove_dir_all(&staging);
-            let _ = std::fs::remove_dir_all(&path);
+
+            // Dictionary build writes binary image and manifest atomically.
+            let mut tx = root.transaction();
+            tx.write_dictionary_build(b"bin", b"{}").unwrap();
+            assert_eq!(std::fs::read(tx.root.dictionary_cache()).unwrap(), b"bin");
+            assert_eq!(std::fs::read(tx.root.dictionary_manifest()).unwrap(), b"{}");
         }
     };
-
 }

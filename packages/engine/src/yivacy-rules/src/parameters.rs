@@ -587,5 +587,5 @@ fn finite_nonnegative(value: &f64, _: &()) -> garde::Result {
 #[cfg(test)]
 mod tests {
     include!("tests.rs");
-    rules_tests!(parameters);
+    yivacy_tests!(parameters);
 }

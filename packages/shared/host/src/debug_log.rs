@@ -66,5 +66,5 @@ pub fn enabled(config_path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     include!("tests.rs");
-    tests!(debug_log);
+    yivacy_tests!(debug_log);
 }

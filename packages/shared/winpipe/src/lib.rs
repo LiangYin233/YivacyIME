@@ -401,12 +401,6 @@ mod pipe_security {
             unsafe { LocalFree(Some(HLOCAL(self.descriptor.0))) };
         }
     }
-
-    #[cfg(test)]
-    mod tests {
-        include!("tests.rs");
-        tests!(pipe_security);
-    }
 }
 
 #[cfg(windows)]
@@ -862,12 +856,6 @@ mod windows_pipe {
             .map_err(|error| PipeError::Io(pipe_io_error(error)))?;
         Ok(wide(&format!("{name}.session-{session_id}")))
     }
-
-    #[cfg(test)]
-    mod tests {
-        include!("tests.rs");
-        tests!(windows_pipe);
-    }
 }
 
 #[cfg(windows)]
@@ -919,12 +907,6 @@ mod process_mutex {
                 Err(_) => false,
             }
         }
-    }
-
-    #[cfg(test)]
-    mod tests {
-        include!("tests.rs");
-        tests!(process_mutex);
     }
 }
 
@@ -1023,5 +1005,5 @@ pub fn serve_pipe_connections(
 #[cfg(test)]
 mod tests {
     include!("tests.rs");
-    tests!(framing);
+    yivacy_tests!(lib);
 }

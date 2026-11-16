@@ -114,6 +114,5 @@ pub fn load(root: &DataRoot) -> UiPreferences {
 
 #[cfg(test)]
 mod tests {
-    include!("tests.rs");
-    yivacy_tests!(ui_preferences);
+    crate::tests::yivacy_tests!(ui_preferences);
 }

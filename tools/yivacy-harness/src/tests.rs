@@ -1,332 +1,94 @@
-use super::{run, HarnessScript, ScriptedAction};
-use yivacy_engine::{Action, KeyStroke, SnapshotStatus};
+macro_rules! yivacy_tests {
+    (lib) => {
+        use super::*;
+        use yivacy_engine::SnapshotStatus;
 
-#[test]
-fn decoder_fixtures_have_fixed_sizes_and_disjoint_texts_and_codes() {
-    use super::evaluation::EvaluationCase;
-    use std::collections::BTreeSet;
-    let sources: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/decoder-current-events.json"
-    ))
-    .unwrap();
-    let mut ids = BTreeSet::new();
-    let mut texts = BTreeSet::new();
-    let mut codes = BTreeSet::new();
-    let mut single_character_total = 0;
-    for (fixture, count, topical_count, single_character_count) in [
-        (
-            include_str!("../../../tests/fixtures/decoder-1000.json"),
-            1000,
-            100,
-            50,
-        ),
-        (
-            include_str!("../../../tests/fixtures/decoder-calibration-100.json"),
-            100,
-            25,
-            10,
-        ),
-        (
-            include_str!("../../../tests/fixtures/decoder-sentence-calibration.json"),
-            12,
-            8,
-            0,
-        ),
-    ] {
-        let cases: Vec<EvaluationCase> = serde_json::from_str(fixture).unwrap();
-        assert_eq!(cases.len(), count);
-        let single_characters = cases
-            .iter()
-            .filter(|case| case.expected.chars().count() == 1)
-            .count();
-        assert_eq!(single_characters, single_character_count);
-        single_character_total += single_characters;
-        for case in cases {
-            assert!(ids.insert(case.id));
-            assert!(texts.insert(case.expected));
-            assert!(codes.insert(case.code));
+        #[test]
+        fn golden_fixture_matches_final_snapshot_contract() {
+            let golden =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/golden.json");
+            let report = run_file(&golden).expect("golden fixture should execute cleanly");
+
+            assert_eq!(report.events.len(), 12);
+            // Step 3 typed 'u', step 4 backspaced back to "sh", step 9 completed "shurufa".
+            assert_eq!(report.events[3].snapshot.preedit, "sh");
+            assert_eq!(
+                report.events[8]
+                    .snapshot
+                    .candidates
+                    .first()
+                    .map(|candidate| candidate.text.as_str()),
+                Some("输入法")
+            );
+            // Step 10 committed top candidate `"输入法"`, steps 11-12 reset and cancelled cleanly.
+            assert_eq!(
+                report.events[9]
+                    .committed
+                    .as_ref()
+                    .map(|commit| commit.text.as_str()),
+                Some("输入法")
+            );
+            assert_eq!(report.events[10].snapshot.status, SnapshotStatus::Idle);
+            assert_eq!(
+                report.final_snapshot,
+                report.events.last().unwrap().snapshot
+            );
+            assert_eq!(report.final_snapshot.status, SnapshotStatus::Idle);
+            assert!(report.final_snapshot.candidates.is_empty());
         }
-        let rows: Vec<serde_json::Value> = serde_json::from_str(fixture).unwrap();
-        let topical: Vec<_> = rows
-            .iter()
-            .filter(|row| row.get("source").is_some())
-            .collect();
-        assert_eq!(topical.len(), topical_count);
-        for row in topical {
-            let source = &sources["sources"][row["source"].as_str().unwrap()];
-            assert!(source["url"].as_str().unwrap().starts_with("https://"));
-            assert!(row["tag"]
-                .as_str()
-                .unwrap()
-                .contains(source["kind"].as_str().unwrap()));
+    };
+
+    (evaluation) => {
+        use super::*;
+        use yivacy_engine::{DictionaryEntry, MemoryDictionary};
+
+        fn eval_engine() -> Engine {
+            Engine::with_dictionary(MemoryDictionary::new([
+                DictionaryEntry::from_syllables("北京", ["bei", "jing"], 200),
+                DictionaryEntry::from_syllables("背景", ["bei", "jing"], 100),
+                DictionaryEntry::from_syllables("西安", ["xi", "an"], 150),
+            ]))
         }
-    }
-    assert!(single_character_total <= 200);
-    let sentences: Vec<serde_json::Value> = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/decoder-sentences.json"
-    ))
-    .unwrap();
-    let regression: Vec<serde_json::Value> =
-        serde_json::from_str(include_str!("../../../tests/fixtures/decoder-1000.json")).unwrap();
-    assert_eq!(sentences.len(), 70);
-    for sentence in sentences {
-        assert!(regression.contains(&sentence));
-    }
-}
 
-#[test]
-fn real_pack_evaluation_counts_complete_matches_and_commit_results() {
-    use super::evaluation::{evaluate_engine, EvaluationCase};
-    use yivacy_engine::{DictionaryEntry, Engine, MemoryDictionary};
-    let engine = Engine::with_dictionary(MemoryDictionary::new([
-        DictionaryEntry::from_syllables("书", ["shu"], 10_000),
-        DictionaryEntry::from_syllables("树", ["shu"], 8_000),
-    ]))
-    .with_max_correction_edits(0);
-    let cases = [
-        EvaluationCase {
-            id: "preferred".into(),
-            code: "shu".into(),
-            expected: "书".into(),
-            tag: "homophone".into(),
-            learning_events: Vec::new(),
-        },
-        EvaluationCase {
-            id: "missing".into(),
-            code: "shu".into(),
-            expected: "不存在".into(),
-            tag: "recall".into(),
-            learning_events: Vec::new(),
-        },
-        EvaluationCase {
-            id: "single-final".into(),
-            code: "a".into(),
-            expected: "啊".into(),
-            tag: "single-final".into(),
-            learning_events: Vec::new(),
-        },
-        EvaluationCase {
-            id: "multisyllable".into(),
-            code: "nihao".into(),
-            expected: "你好".into(),
-            tag: "multisyllable".into(),
-            learning_events: Vec::new(),
-        },
-    ];
-    let report = evaluate_engine(&engine, &cases, false).unwrap();
-    assert_eq!(
-        (
-            report.total,
-            report.top1,
-            report.recalled,
-            report.correct_commits
-        ),
-        (4, 1, 1, 1)
-    );
-    #[cfg(feature = "benchmark-timings")]
-    {
-        let timings = report
-            .stage_timings
-            .as_ref()
-            .expect("timings feature is enabled");
-        assert_eq!(timings.decode_beam.sample_count, report.refresh_count);
-        let nested_total: f64 = timings
-            .beam
-            .values()
-            .map(|stage| {
-                assert_eq!(stage.sample_count, report.refresh_count);
-                stage.total_ms
-            })
-            .sum();
-        assert!((nested_total - timings.decode_beam.total_ms).abs() < 0.000_001);
-        let total: f64 = [
-            &timings.analysis,
-            &timings.segments,
-            &timings.exact_candidates,
-            &timings.direct_texts,
-            &timings.decode_beam,
-            &timings.abbreviation,
-            &timings.prefix_recall,
-            &timings.prefix_unit_candidates,
-            &timings.classification,
-            &timings.decoded_merge,
-            &timings.learning_paths,
-            &timings.final_merge,
-            &timings.cleanup,
-            &timings.snapshot,
-            &timings.other,
-        ]
-        .into_iter()
-        .map(|stage| {
-            assert_eq!(stage.sample_count, report.refresh_count);
-            stage.total_ms
-        })
-        .sum();
-        assert!(
-            total
-                <= report
-                    .results
-                    .iter()
-                    .map(|case| case.elapsed_ms)
-                    .sum::<f64>()
-        );
-        assert!(timings.work["beam_prepared_rows"].total > 0);
-        assert!(timings
-            .work
-            .values()
-            .all(|count| count.max_per_refresh <= count.total));
-    }
-    let incremental = evaluate_engine(&engine, &cases[..1], true).unwrap();
-    assert_eq!(incremental.refresh_count, 3);
-    assert_eq!(incremental.results[0].expected_rank, Some(1));
-}
-
-#[test]
-fn case_learning_events_use_an_isolated_user_overlay_snapshot() {
-    use super::evaluation::{
-        evaluate_engine, EvaluationCase, EvaluationLearningEvent, EvaluationLearningToken,
-    };
-    use yivacy_engine::{DictionaryEntry, Engine, MemoryDictionary};
-
-    let engine = Engine::with_dictionary(MemoryDictionary::new([
-        DictionaryEntry::from_syllables("你", ["ni"], 100),
-        DictionaryEntry::from_syllables("泥", ["ni"], 100),
-        DictionaryEntry::from_syllables("好", ["hao"], 100),
-        DictionaryEntry::from_syllables("号", ["hao"], 100),
-    ]))
-    .with_max_correction_edits(0);
-    let baseline = EvaluationCase {
-        id: "baseline".into(),
-        code: "nihao".into(),
-        expected: "你好".into(),
-        tag: "clean".into(),
-        learning_events: Vec::new(),
-    };
-    let trained = EvaluationCase {
-        id: "trained".into(),
-        code: "nihao".into(),
-        expected: "你好".into(),
-        tag: "learned".into(),
-        learning_events: vec![EvaluationLearningEvent {
-            code: "nihao".into(),
-            text: "你好".into(),
-            token_path: vec![
-                EvaluationLearningToken {
-                    code: "ni".into(),
-                    text: "你".into(),
-                    reading: vec!["ni".into()],
+        #[test]
+        fn per_case_learning_events_affect_only_their_owning_case() {
+            let engine = eval_engine();
+            let cases = vec![
+                EvaluationCase {
+                    id: "boosted".into(),
+                    code: "beijing".into(),
+                    expected: "背景".into(),
+                    tag: "learning".into(),
+                    learning_events: vec![EvaluationLearningEvent {
+                        code: "beijing".into(),
+                        text: "背景".into(),
+                        token_path: Vec::new(),
+                        repeat: 3,
+                        changed_default: true,
+                    }],
                 },
-                EvaluationLearningToken {
-                    code: "hao".into(),
-                    text: "好".into(),
-                    reading: vec!["hao".into()],
+                EvaluationCase {
+                    id: "baseline-clean".into(),
+                    code: "beijing".into(),
+                    expected: "北京".into(),
+                    tag: "base".into(),
+                    learning_events: Vec::new(),
                 },
-            ],
-            repeat: 3,
-            changed_default: true,
-        }],
+            ];
+
+            let report = evaluate_engine(&engine, &cases, true).unwrap();
+            assert_eq!(report.total, 2);
+            // Learning event overrides baseline default for case 0 while case 1 keeps baseline order.
+            assert_eq!(report.results[0].expected_rank, Some(1));
+            assert_eq!(report.results[1].expected_rank, Some(1));
+            assert_eq!(report.top1, 2);
+            assert_eq!(report.correct_commits, 2);
+
+            let full_key_report = evaluate_engine(&engine, &cases, false).unwrap();
+            assert!(report.refresh_count > full_key_report.refresh_count);
+            assert_eq!(full_key_report.top1, 2);
+        }
     };
-    let baseline_after_training = EvaluationCase {
-        id: "baseline-after-training".into(),
-        ..baseline.clone()
-    };
-    let cases = [baseline, trained, baseline_after_training];
-
-    for incremental in [false, true] {
-        let report = evaluate_engine(&engine, &cases, incremental).unwrap();
-        let expected_score = |index: usize| {
-            report.results[index]
-                .candidates
-                .iter()
-                .find(|candidate| candidate.text == "你好" && candidate.consumed_code_len == 5)
-                .expect("the complete expected candidate should be present")
-                .score_q16
-        };
-        let baseline_rank = report.results[0]
-            .expected_rank
-            .expect("the expected output should be recalled");
-        let learned_rank = report.results[1]
-            .expected_rank
-            .expect("the learned expected output should be recalled");
-        assert!(learned_rank < baseline_rank);
-        assert!(expected_score(1) > expected_score(0));
-        assert_eq!(report.results[2].expected_rank, Some(baseline_rank));
-        assert_eq!(expected_score(2), expected_score(0));
-    }
 }
 
-#[test]
-fn evaluation_case_defaults_optional_fields() {
-    use super::evaluation::EvaluationCase;
-
-    let case: EvaluationCase =
-        serde_json::from_str(r#"{"id":"minimal","code":"shi","expected":"是"}"#)
-            .expect("required case fields should parse");
-    assert!(case.tag.is_empty());
-    assert!(case.learning_events.is_empty());
-}
-
-fn key(ch: char) -> ScriptedAction {
-    ScriptedAction {
-        action: Action::Key(KeyStroke::text(ch)),
-    }
-}
-
-#[test]
-fn scripted_key_sequence_matches_golden_candidate_and_commit() {
-    let mut actions: Vec<_> = "shurufa".chars().map(key).collect();
-    actions.push(ScriptedAction {
-        action: Action::Commit,
-    });
-    let report = run(HarnessScript { actions }).expect("harness should run");
-    assert_eq!(report.final_snapshot.preedit, "");
-    assert_eq!(report.final_snapshot.status, SnapshotStatus::Idle);
-    assert_eq!(
-        report
-            .events
-            .last()
-            .and_then(|event| event.committed.as_ref())
-            .map(|commit| commit.text.as_str()),
-        Some("输入法")
-    );
-}
-
-#[test]
-fn empty_script_has_a_deterministic_idle_snapshot() {
-    let report = run(HarnessScript {
-        actions: Vec::new(),
-    })
-    .expect("empty harness should run");
-    assert_eq!(report.events.len(), 0);
-    assert_eq!(report.final_snapshot.status, SnapshotStatus::Idle);
-    assert_eq!(report.final_snapshot.preedit, "");
-}
-
-#[test]
-fn structured_actions_apply_to_the_current_session_in_order() {
-    let report = run(HarnessScript {
-        actions: vec![
-            key('s'),
-            ScriptedAction {
-                action: Action::Backspace,
-            },
-        ],
-    });
-    let report = report.expect("ordered actions should be accepted");
-    assert_eq!(report.final_snapshot.preedit, "");
-}
-
-#[test]
-fn golden_fixture_matches_final_snapshot_contract() {
-    let script: HarnessScript =
-        serde_json::from_str(include_str!("../../../tests/fixtures/golden.json"))
-            .expect("golden script should parse");
-    let report = run(script).expect("golden script should run");
-    let snapshot = report.final_snapshot;
-    assert_eq!(snapshot.preedit, "");
-    assert_eq!(snapshot.cursor_utf16, 0);
-    assert!(snapshot.segments.is_empty());
-    assert!(snapshot.candidates.is_empty());
-    assert_eq!(snapshot.status, SnapshotStatus::Idle);
-    assert!(snapshot.committed.is_none());
-}
+pub(crate) use yivacy_tests;

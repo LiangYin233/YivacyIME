@@ -345,3 +345,9 @@ impl Default for ExtensionResources {
         Self::new(EmojiTable::builtin(), ModeRegistry::new())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(extensions);
+}

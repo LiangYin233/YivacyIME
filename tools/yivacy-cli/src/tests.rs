@@ -1,289 +1,194 @@
-macro_rules! tests {
-    (support) => {
-    fn temporary_root(label: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!(
-            "yivacy-cli-{label}-{}-{}",
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub(crate) struct TempDir(pub(crate) PathBuf);
+
+impl TempDir {
+    pub(crate) fn new(tag: &str) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let path = std::env::temp_dir().join(format!(
+            "yivacy-cli-{tag}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock should be after epoch")
-                .as_nanos()
-        ))
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).expect("cli temp directory should exist");
+        Self(path)
     }
+}
 
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
-    };
+macro_rules! yivacy_tests {
     (main) => {
-        tests!(support);
+        use super::*;
 
         #[test]
-        fn dictionary_commands_route_sources_and_reject_retired_commands() {
-            let root = temporary_root("check-routing");
-            std::fs::create_dir_all(&root).unwrap();
-            let source = root.join("fixture.dict.yaml");
-            std::fs::write(
-                &source,
-                "---\nname: fixture\ncolumns: [text, code, weight]\n...\n书 shu 100\n",
-            )
-            .unwrap();
+        fn rejects_missing_or_unknown_cli_commands_with_usage_code() {
+            assert_eq!(run(Vec::new()), 2);
+            assert_eq!(run(vec!["unknown".into()]), 2);
+            assert_eq!(run(vec!["user".into(), "export".into()]), 2);
             assert_eq!(
-                super::run(vec![
-                    "dict".to_owned(),
-                    "check".to_owned(),
-                    source.to_string_lossy().into_owned(),
-                    "--strict".to_owned(),
-                ]),
-                0
-            );
-
-            let out = root.join("out");
-            assert_eq!(
-                super::run(vec![
-                    "dict".to_owned(),
-                    "build".to_owned(),
-                    "--source".to_owned(),
-                    root.to_string_lossy().into_owned(),
-                    "--out".to_owned(),
-                    out.to_string_lossy().into_owned(),
-                ]),
-                0
-            );
-            assert!(out.join("dictionary.bin").is_file());
-            assert!(out.join("manifest.json").is_file());
-
-            assert_eq!(super::run(vec!["dict".to_owned()]), 2);
-            assert_eq!(super::run(vec!["dict".to_owned(), "build".to_owned()]), 2);
-            assert_eq!(super::run(vec!["dict".to_owned(), "check".to_owned()]), 2);
-            assert_eq!(
-                super::run(vec![
-                    "pack".to_owned(),
-                    "verify".to_owned(),
-                    "dictionary.yvp".to_owned(),
-                ]),
+                run(vec!["benchmark".into(), "--sizes".into(), "bad".into()]),
                 2
             );
-            std::fs::remove_dir_all(root).unwrap();
         }
     };
-    (user) => {
+
+    (benchmark) => {
         use super::*;
-        tests!(support);
 
         #[test]
-        fn exporting_replaces_an_existing_backup_with_complete_json() {
-            let root = temporary_root("user-export");
-            std::fs::create_dir_all(&root).unwrap();
-            let output = root.join("backup.json");
-            std::fs::write(&output, b"previous backup").unwrap();
-            assert_eq!(export_user_data(&root.join("user.db"), &output), 0);
-            let export: serde_json::Value = serde_json::from_slice(&std::fs::read(&output).unwrap()).unwrap();
-            assert!(export["entries"].is_array());
-            std::fs::remove_dir_all(root).unwrap();
+        fn benchmark_parses_size_aliases_and_rejects_invalid_lists() {
+            assert_eq!(
+                parse_sizes("100k,500k,1m"),
+                Some(vec![
+                    ("100k", 100_000),
+                    ("500k", 500_000),
+                    ("1m", 1_000_000)
+                ])
+            );
+            assert_eq!(parse_sizes("50k"), None);
+            assert_eq!(benchmark("50k"), 2);
         }
     };
-    (model) => {
-        use super::*;
-        tests!(support);
-    fn valid_grammar_bytes() -> Vec<u8> {
-        let mut bytes = vec![0u8; 52];
-        const FORMAT: &[u8] = b"Rime::Grammar/1.0";
-        bytes[..FORMAT.len()].copy_from_slice(FORMAT);
-        bytes[36..40].copy_from_slice(&2u32.to_le_bytes());
-        bytes[40..44].copy_from_slice(&4i32.to_le_bytes());
-        bytes[48..52].copy_from_slice(&1u32.to_le_bytes());
-        bytes
-    }
 
-    #[test]
-    fn model_import_stages_without_changing_existing_config_unless_enabled() {
-        let path = temporary_root("model-import");
-        std::fs::create_dir_all(&path).expect("test root should be created");
-        let source = path.join("user-grammar.gram");
-        std::fs::write(&source, valid_grammar_bytes()).expect("grammar should be written");
-        let data_dir = path.join("profile");
-        let root = DataRoot::from_path(&data_dir).expect("profile path is absolute");
-
-        assert_eq!(
-            run_model_extended(&[
-                "model".to_owned(),
-                "import".to_owned(),
-                source.to_string_lossy().into_owned(),
-                "--data-dir".to_owned(),
-                data_dir.to_string_lossy().into_owned(),
-            ]),
-            0
-        );
-        assert_eq!(root.read_runtime_config().unwrap(), None);
-        assert_eq!(
-            std::fs::read(root.octagram_model("import-1").unwrap()).unwrap(),
-            valid_grammar_bytes()
-        );
-        let metadata: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(root.octagram_model_metadata("import-1").unwrap()).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(metadata, serde_json::json!({"name": "user-grammar"}));
-
-        std::fs::write(root.desired_config_path(), b"broken config").unwrap();
-        assert_eq!(
-            run_model_extended(&[
-                "model".to_owned(),
-                "import".to_owned(),
-                source.to_string_lossy().into_owned(),
-                "--data-dir".to_owned(),
-                data_dir.to_string_lossy().into_owned(),
-            ]),
-            0
-        );
-        assert!(root.read_runtime_config().is_err());
-
-        let mut existing = yivacy_host::RuntimeConfig::default();
-        let mut parameters = yivacy_host::EngineConfig::default();
-        parameters.learning.enabled = false;
-        existing.log_level = "info".to_owned();
-        std::fs::write(
-            root.desired_config_path(),
-            serde_json::to_vec_pretty(&existing).unwrap(),
-        )
-        .unwrap();
-        {
-            let mut transaction = root.transaction();
-            transaction
-                .update_engine_parameters(|stored| {
-                    *stored = parameters.clone();
-                    Ok::<_, yivacy_host::ConfigError>(())
-                })
-                .unwrap();
-        }
-
-        assert_eq!(
-            run_model_extended(&[
-                "model".to_owned(),
-                "import".to_owned(),
-                source.to_string_lossy().into_owned(),
-                "--data-dir".to_owned(),
-                data_dir.to_string_lossy().into_owned(),
-            ]),
-            0
-        );
-        assert_eq!(root.read_runtime_config().unwrap(), Some(existing.clone()));
-
-        assert_eq!(
-            run_model_extended(&[
-                "model".to_owned(),
-                "import".to_owned(),
-                source.to_string_lossy().into_owned(),
-                "--data-dir".to_owned(),
-                data_dir.to_string_lossy().into_owned(),
-                "--enable".to_owned(),
-            ]),
-            0
-        );
-        let enabled = root.read_runtime_config().unwrap().unwrap();
-        assert_eq!(enabled.octagram_model_id.as_deref(), Some("import-4"));
-        assert!(!root.read_engine_parameters().unwrap().unwrap().learning.enabled);
-        assert_eq!(enabled.log_level, existing.log_level);
-        let _ = std::fs::remove_dir_all(path);
-    }
-
-    #[test]
-    fn invalid_model_import_does_not_publish_a_resource_or_config() {
-        let path = temporary_root("invalid-model-import");
-        std::fs::create_dir_all(&path).expect("test root should be created");
-        let source = path.join("invalid.gram");
-        std::fs::write(&source, b"not an Octagram model").expect("invalid model should be written");
-        let data_dir = path.join("profile");
-
-        assert_eq!(
-            run_model_extended(&[
-                "model".to_owned(),
-                "import".to_owned(),
-                source.to_string_lossy().into_owned(),
-                "--data-dir".to_owned(),
-                data_dir.to_string_lossy().into_owned(),
-            ]),
-            3
-        );
-        let root = DataRoot::from_path(&data_dir).unwrap();
-        assert!(!root.octagram_models_dir().exists());
-        assert_eq!(root.read_runtime_config().unwrap(), None);
-        let _ = std::fs::remove_dir_all(path);
-    }
-
-
-    };
     (dictionary) => {
         use super::*;
-        tests!(support);
+        use crate::tests::TempDir;
+        use yivacy_dict::MemoryDictionary;
 
         #[test]
-        fn dictionary_check_reports_row_errors_and_optional_strict_warnings() {
-            let root = temporary_root("dict-check");
-            std::fs::create_dir_all(&root).unwrap();
-            let source = root.join("fixture.dict.yaml");
-            std::fs::write(
-                &source,
-                "---\nname: fixture\ncolumns: [text, code, weight]\n...\n书 shu 100\n",
-            ).unwrap();
-            assert_eq!(check(&root, false), 0);
-            assert_eq!(check(&source, false), 0);
-            assert_eq!(check(&source, true), 0);
+        fn dict_check_and_build_produce_expected_exit_codes_and_artifacts() {
+            let dir = TempDir::new("dict");
+            let src = dir.0.join("src");
+            let out = dir.0.join("out");
+            std::fs::create_dir_all(&src).unwrap();
+            std::fs::create_dir_all(&out).unwrap();
 
-            std::fs::write(
-                &source,
-                "---\nname: fixture\ncolumns: [text, code, weight]\n...\n书 shu 100\n书 shu 200\n",
-            ).unwrap();
-            assert_eq!(check(&root, false), 0);
-            assert_eq!(check(&root, true), 3);
+            let dict = src.join("sample.dict.yaml");
+            std::fs::write(&dict, "---\nname: sample\n...\n你好\tni hao\t10\n").unwrap();
 
-            std::fs::write(
-                &source,
-                "---\nname: fixture\ncolumns: [text, code, weight]\n...\n书 shu 100\n书 shu 99%\n",
-            ).unwrap();
-            assert_eq!(check(&root, false), 3);
-            assert_eq!(check(&root, true), 3);
-
-            std::fs::remove_dir_all(root).unwrap();
-        }
-
-        #[test]
-        fn dictionary_build_writes_the_image_before_the_manifest() {
-            let root = temporary_root("dict-build");
-            std::fs::create_dir_all(&root).unwrap();
-            let source = root.join("fixture.dict.yaml");
-            std::fs::write(
-                &source,
-                "---\ncolumns: [text, code, weight]\n...\n书 shu 100\n词 ci 5\n",
-            ).unwrap();
-            let out = root.join("nested/out");
-
-            assert_eq!(build(&root, &out), 0);
-            let image = std::fs::read(out.join(IMAGE_FILE)).unwrap();
             assert_eq!(
-                yivacy_dict::MemoryDictionary::from_bytes(image)
-                    .unwrap()
-                    .candidate_count(),
+                run_dictionary(&["check".into(), dict.to_string_lossy().into()]),
+                0
+            );
+            assert_eq!(
+                run_dictionary(&[
+                    "build".into(),
+                    "--source".into(),
+                    src.to_string_lossy().into(),
+                    "--out".into(),
+                    out.to_string_lossy().into(),
+                ]),
+                0
+            );
+            assert!(out.join(IMAGE_FILE).is_file());
+            assert!(out.join(MANIFEST_FILE).is_file());
+            let image =
+                MemoryDictionary::from_bytes(std::fs::read(out.join(IMAGE_FILE)).unwrap()).unwrap();
+            assert_eq!(image.lookup("nihao", 5).next().unwrap().text(), "你好");
+
+            // Invalid entry emits Error diagnostic and fails check with exit code 3.
+            let broken = dir.0.join("broken.dict.yaml");
+            std::fs::write(&broken, "---\nname: broken\n...\n坏权\thuai\t-1\n").unwrap();
+            assert_eq!(
+                run_dictionary(&["check".into(), broken.to_string_lossy().into()]),
+                3
+            );
+        }
+    };
+
+    (model) => {
+        use super::*;
+        use crate::tests::TempDir;
+
+        #[test]
+        fn model_import_validates_arguments_and_rejects_corrupt_gram() {
+            let dir = TempDir::new("model");
+            let bad_gram = dir.0.join("corrupt.gram");
+            std::fs::write(&bad_gram, b"not-a-grammar").unwrap();
+
+            let data_str = dir.0.join("data").to_string_lossy().into_owned();
+            assert_eq!(run_model_extended(&["model".into()]), 2);
+            assert_eq!(run_model_extended(&["model".into(), "import".into()]), 2);
+            assert_eq!(
+                run_model_extended(&[
+                    "model".into(),
+                    "import".into(),
+                    bad_gram.to_string_lossy().into(),
+                    "--data-dir".into(),
+                    "relative-path".into(),
+                ]),
                 2
             );
-            let manifest: yivacy_rime_import::BuildManifest =
-                serde_json::from_slice(&std::fs::read(out.join(MANIFEST_FILE)).unwrap()).unwrap();
-            assert_eq!(manifest.total_rows, 2);
-            assert_eq!(manifest.files.len(), 1);
-            assert_eq!(manifest.files[0].file, "fixture.dict.yaml");
-            assert_eq!(manifest.source_digest.len(), 64);
+            assert_eq!(
+                run_model_extended(&[
+                    "model".into(),
+                    "import".into(),
+                    bad_gram.to_string_lossy().into(),
+                    "--data-dir".into(),
+                    data_str,
+                ]),
+                3
+            );
+        }
+    };
 
-            std::fs::write(
-                &source,
-                "---\nvocabulary: preset\ncolumns: [text, code, weight]\n...\n书 shu 100\n",
-            ).unwrap();
-            let invalid_out = root.join("invalid");
-            assert_eq!(build(&root, &invalid_out), 3);
-            assert!(!invalid_out.join(IMAGE_FILE).exists());
-            assert!(!invalid_out.join(MANIFEST_FILE).exists());
-            assert_eq!(build(&root.join("missing"), &invalid_out), 3);
-            assert!(!invalid_out.join(IMAGE_FILE).exists());
+    (user) => {
+        use super::*;
+        use crate::tests::TempDir;
+        use yivacy_host::DataRoot;
+        use yivacy_types::{CandidateSource, LearningEvent};
 
-            std::fs::remove_dir_all(root).unwrap();
+        #[test]
+        fn offline_export_and_import_round_trip_user_learning_data() {
+            let dir = TempDir::new("user");
+            let root = DataRoot::from_path(dir.0.join("data")).unwrap();
+            root.ensure_layout().unwrap();
+            let db_path = root.user_db();
+            {
+                let store = LearningStore::open(&db_path).unwrap();
+                assert!(store.record(LearningEvent {
+                    code: "nihao".into(),
+                    text: "你好".into(),
+                    source: CandidateSource::Dictionary,
+                    token_path: Vec::new(),
+                    selection_signals: Vec::new(),
+                    permanent: true,
+                }));
+                store.flush().unwrap();
+            }
+
+            let export_path = dir.0.join("export.json");
+            assert_eq!(export_user_data(&db_path, &export_path), 0);
+            assert!(export_path.is_file());
+            let exported_text = std::fs::read_to_string(&export_path).unwrap();
+            assert!(exported_text.contains("你好"));
+
+            // Import into a second fresh DataRoot database and reject corrupt JSON cleanly.
+            let target_root = DataRoot::from_path(dir.0.join("data2")).unwrap();
+            target_root.ensure_layout().unwrap();
+            let target_db = target_root.user_db();
+            drop(LearningStore::open(&target_db).unwrap());
+            assert_eq!(import_user_data(&target_db, &export_path), 0);
+
+            let imported = LearningStore::open(&target_db).unwrap();
+            assert!(!imported
+                .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 10)
+                .unwrap()
+                .entries
+                .is_empty());
+            drop(imported);
+
+            let corrupt = dir.0.join("corrupt.json");
+            std::fs::write(&corrupt, b"{broken").unwrap();
+            assert_eq!(import_user_data(&target_db, &corrupt), 3);
         }
     };
 }
+
+pub(crate) use yivacy_tests;

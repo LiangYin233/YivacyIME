@@ -82,5 +82,5 @@ pub enum TeardownPolicy {
 #[cfg(test)]
 mod tests {
     include!("tests.rs");
-    rules_tests!(extensions);
+    yivacy_tests!(extensions);
 }

@@ -181,5 +181,5 @@ fn probe_ready_on(pipe_name: &str, client_id: &str, timeout: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     include!("tests.rs");
-    tests!(engine);
+    yivacy_tests!(engine);
 }

@@ -536,6 +536,5 @@ fn invalid_path(path: &Path, reason: &str) -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    include!("tests.rs");
-    tests!(payload);
+    crate::tests::yivacy_tests!(payload);
 }

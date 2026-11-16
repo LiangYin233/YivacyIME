@@ -1201,15 +1201,6 @@ mod windows_platform {
             error.code().0 as u32
         ))
     }
-
-    #[cfg(test)]
-    mod tests {
-        use std::os::windows::process::CommandExt;
-        use std::process::Command;
-        use windows::Win32::System::Threading::CREATE_NO_WINDOW;
-        include!("tests.rs");
-        tests!(platform);
-    }
 }
 
 #[cfg(windows)]

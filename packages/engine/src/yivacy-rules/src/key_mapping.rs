@@ -167,5 +167,5 @@ impl CandidateNav {
 #[cfg(test)]
 mod tests {
     include!("tests.rs");
-    rules_tests!(key_mapping);
+    yivacy_tests!(key_mapping);
 }

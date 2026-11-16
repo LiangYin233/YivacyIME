@@ -319,9 +319,3 @@ impl SharedState {
         self.degrade_all("text_service_detached", true);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    include!("tests.rs");
-    yivacy_tests!(context);
-}

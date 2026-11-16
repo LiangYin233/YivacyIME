@@ -437,8 +437,7 @@ fn serve_peer(
     });
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
-    include!("tests.rs");
-    yivacy_tests!(candidate_pipe);
+    crate::tests::yivacy_tests!(candidate_pipe);
 }

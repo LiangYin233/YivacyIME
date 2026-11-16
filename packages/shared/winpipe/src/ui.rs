@@ -40,3 +40,9 @@ pub fn send_candidate_message(
     handshake(&mut stream, client_id, timeout)?;
     write_message(&mut stream, &UiMessage::Candidate(message), timeout)
 }
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(ui);
+}

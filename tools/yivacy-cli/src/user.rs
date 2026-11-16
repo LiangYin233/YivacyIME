@@ -96,6 +96,5 @@ fn open_offline_store(database: &Path) -> Result<LearningStore, yivacy_types::Yi
 
 #[cfg(test)]
 mod tests {
-    include!("tests.rs");
-    tests!(user);
+    crate::tests::yivacy_tests!(user);
 }

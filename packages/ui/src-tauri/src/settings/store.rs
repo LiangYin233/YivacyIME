@@ -340,3 +340,8 @@ fn map_update_error(error: UpdateError, document: &str) -> UiError {
         UpdateError::Config(error) => crate::error::config_access_error(error, document),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    crate::settings::tests::yivacy_tests!(store);
+}

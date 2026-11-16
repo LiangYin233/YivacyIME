@@ -210,6 +210,5 @@ pub(crate) async fn settings_export_user_data(path: String) -> Result<bool, UiEr
 
 #[cfg(test)]
 mod tests {
-    include!("tests.rs");
-    yivacy_tests!(recovery_command);
+    crate::settings::tests::yivacy_tests!(commands);
 }

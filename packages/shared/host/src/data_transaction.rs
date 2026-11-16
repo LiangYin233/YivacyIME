@@ -445,5 +445,5 @@ fn process_is_running(_pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     include!("tests.rs");
-    tests!(data_transaction);
+    yivacy_tests!(data_transaction);
 }

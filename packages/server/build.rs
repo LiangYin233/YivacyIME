@@ -77,7 +77,5 @@ fn git_storage_path(working_dir: &Path, name: &str) -> Option<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    include!("tests.rs");
-}
+#[path = "tests.rs"]
+mod tests;

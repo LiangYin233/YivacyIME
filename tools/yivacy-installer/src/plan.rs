@@ -142,6 +142,5 @@ pub struct InstallationPlan {
 
 #[cfg(test)]
 mod tests {
-    include!("tests.rs");
-    tests!(plan);
+    crate::tests::yivacy_tests!(plan);
 }

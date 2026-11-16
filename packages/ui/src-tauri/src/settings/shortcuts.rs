@@ -176,3 +176,8 @@ pub(crate) fn apply_paging_shortcut(
         }));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    crate::settings::tests::yivacy_tests!(shortcuts);
+}

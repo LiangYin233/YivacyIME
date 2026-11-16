@@ -24,6 +24,3 @@ pub use data::{
 pub use learning_store::{LearningStore, QueueStats};
 pub use merge::{MergeCounts, UserDataMergeReport};
 pub use overlay::UserOverlay;
-
-#[cfg(test)]
-mod tests;

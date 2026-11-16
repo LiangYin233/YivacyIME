@@ -1,57 +1,287 @@
-import { Window } from 'happy-dom';
-import { build } from 'esbuild';
-import { writeFile, unlink } from 'node:fs/promises';
-import { defaultRuntimeConfig } from '../default-config.mjs';
+import { createRequire } from "node:module";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import * as esbuild from "esbuild";
+import { Window } from "happy-dom";
 
-export function installReactDom() {
-  const window = new Window();
-  const previous = new Map();
-  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'Element']) {
-    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
-    Object.defineProperty(globalThis, name, { configurable: true, value: name === 'window' ? window : window[name] });
+const uiRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const require = createRequire(import.meta.url);
+
+const REACT_EXTERNALS = new Map(
+  ["react", "react-dom", "react-dom/client", "react/jsx-runtime"].map((specifier) => [
+    specifier,
+    pathToFileURL(require.resolve(specifier)).href,
+  ]),
+);
+
+let moduleSeq = 0;
+
+class FallbackResizeObserver {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+
+export function createDefaultCandidateUi() {
+  return {
+    candidates_per_page: 7,
+    colors: {
+      background: "#FFFFFF",
+      foreground: "#263F35",
+      border: "#B1D7C1CC",
+      accent: "#087744",
+      selection: "#DCF4E5",
+      muted: "#89968F",
+    },
+    enter_ms: 100,
+    exit_ms: 100,
+    highlight_ms: 140,
+  };
+}
+
+export function createSampleSettings(overrides = {}) {
+  return {
+    candidate_ui: createDefaultCandidateUi(),
+    extensions: { emoji_enabled: true, opencc_profile: "unchanged" },
+    learning_enabled: true,
+    first_letter_abbreviation: true,
+    retroflex_abbreviation: true,
+    data_dir: "C:\\Users\\test\\AppData\\Local\\YivacyIME",
+    log_level: "warn",
+    dictionaries: [
+      { file: "yivacyime.dict.yaml", name: "Yivacy 默认词典", rows: 1000, stale: false },
+    ],
+    octagram_models: [],
+    user_dictionary_counts: { frequency_count: 3, permanent_count: 2 },
+    key_mappings: [],
+    toggle_input_shortcuts: ["left_shift", "right_shift"],
+    custom_toggle_keys: [],
+    paging_shortcuts: ["page_up_down"],
+    ...overrides,
+  };
+}
+
+export function installUiDom({ tauri = true, invokeHandler } = {}) {
+  const win = new Window({ url: "http://localhost/" });
+  const listeners = new Map();
+  const invokeCalls = [];
+
+  if (tauri) {
+    win.__TAURI_INTERNALS__ = {};
   }
-  const previousAct = Object.getOwnPropertyDescriptor(globalThis, 'IS_REACT_ACT_ENVIRONMENT');
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  return { window, async restore() {
-    for (const [name, descriptor] of previous) {
-      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
-      else delete globalThis[name];
-    }
-    if (previousAct) Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', previousAct);
-    else delete globalThis.IS_REACT_ACT_ENVIRONMENT;
-    await window.happyDOM.close();
-  } };
+  win.confirm = () => true;
+
+  const bridge = {
+    invokeCalls,
+    async invoke(cmd, args) {
+      invokeCalls.push({ cmd, args });
+      return invokeHandler ? invokeHandler(cmd, args) : undefined;
+    },
+    listen(eventName, handler) {
+      let set = listeners.get(eventName);
+      if (!set) {
+        set = new Set();
+        listeners.set(eventName, set);
+      }
+      set.add(handler);
+      return () => set.delete(handler);
+    },
+    emit(eventName, payload) {
+      const set = listeners.get(eventName);
+      if (!set) return;
+      for (const handler of [...set]) {
+        handler({ event: eventName, payload });
+      }
+    },
+  };
+
+  const replacements = {
+    IS_REACT_ACT_ENVIRONMENT: true,
+    window: win,
+    document: win.document,
+    navigator: win.navigator,
+    HTMLElement: win.HTMLElement,
+    HTMLSelectElement: win.HTMLSelectElement,
+    Element: win.Element,
+    Node: win.Node,
+    Event: win.Event,
+    MessageEvent: win.MessageEvent,
+    KeyboardEvent: win.KeyboardEvent,
+    MouseEvent: win.MouseEvent,
+    getComputedStyle: win.getComputedStyle.bind(win),
+    requestAnimationFrame: win.requestAnimationFrame?.bind(win)
+      ?? ((cb) => win.setTimeout(() => cb(Date.now()), 0)),
+    cancelAnimationFrame: win.cancelAnimationFrame?.bind(win)
+      ?? ((id) => win.clearTimeout(id)),
+    ResizeObserver: win.ResizeObserver ?? FallbackResizeObserver,
+    MutationObserver: win.MutationObserver,
+    localStorage: win.localStorage,
+    __YIVACY_TEST_BRIDGE__: bridge,
+  };
+  const globalKeys = Object.keys(replacements);
+  const previousDescriptors = new Map(
+    globalKeys.map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]),
+  );
+
+  for (const [key, value] of Object.entries(replacements)) {
+    Object.defineProperty(globalThis, key, {
+      value,
+      configurable: true,
+      writable: true,
+      enumerable: true,
+    });
+  }
+
+  return {
+    window: win,
+    document: win.document,
+    bridge,
+    async cleanup() {
+      await win.happyDOM.close();
+      for (const key of globalKeys) {
+        const previous = previousDescriptors.get(key);
+        if (previous === undefined) {
+          delete globalThis[key];
+        } else {
+          Object.defineProperty(globalThis, key, previous);
+        }
+      }
+    },
+  };
 }
 
-let moduleSerial = 0;
+const uiTestPlugin = {
+  name: "yivacy-ui-test",
+  setup(build) {
+    build.onResolve({ filter: /^(react|react-dom|react-dom\/client|react\/jsx-runtime)$/ }, (args) => ({
+      path: REACT_EXTERNALS.get(args.path),
+      external: true,
+    }));
 
-export function mockModules(modules) {
-  return { name: 'test-modules', setup(builder) {
-    for (const [index, [filter, contents]] of modules.entries()) {
-      const namespace = `test-module-${index}`;
-      builder.onResolve({ filter }, ({ path }) => ({ path, namespace }));
-      builder.onLoad({ filter: /.*/, namespace }, ({ path }) => ({
-        contents: typeof contents === 'function' ? contents(path) : contents,
-      }));
-    }
-  } };
+    build.onResolve({ filter: /^@tauri-apps\// }, (args) => ({
+      path: args.path,
+      namespace: "yivacy-tauri-shim",
+    }));
+    build.onLoad({ filter: /.*/, namespace: "yivacy-tauri-shim" }, (args) => {
+      if (args.path === "@tauri-apps/api/core") {
+        return {
+          contents: "export function invoke(cmd, args) { return globalThis.__YIVACY_TEST_BRIDGE__.invoke(cmd, args); }",
+          loader: "js",
+        };
+      }
+      if (args.path === "@tauri-apps/api/event") {
+        return {
+          contents: "export function listen(name, handler) { return Promise.resolve(globalThis.__YIVACY_TEST_BRIDGE__.listen(name, handler)); }",
+          loader: "js",
+        };
+      }
+      return {
+        contents: [
+          "export async function open() { return null; }",
+          "export async function save() { return null; }",
+        ].join("\n"),
+        loader: "js",
+      };
+    });
+
+    build.onResolve({ filter: /^@mui\/icons-material\// }, (args) => ({
+      path: args.path,
+      namespace: "yivacy-mui-icon-stub",
+    }));
+    build.onLoad({ filter: /.*/, namespace: "yivacy-mui-icon-stub" }, () => ({
+      contents: "export default function MockIcon() { return null; }",
+      loader: "js",
+    }));
+
+    build.onResolve({ filter: /\.(svg|png|scss|css)(\?.*)?$/ }, (args) => ({
+      path: args.path,
+      namespace: "yivacy-asset-stub",
+    }));
+    build.onLoad({ filter: /.*/, namespace: "yivacy-asset-stub" }, (args) => ({
+      contents: args.path.includes(".svg") || args.path.includes(".png")
+        ? 'export default "data:image/svg+xml,";'
+        : 'export default "";',
+      loader: "js",
+    }));
+  },
+};
+
+export async function loadUiModules(entries) {
+  const names = Object.keys(entries);
+  const imports = names
+    .map((key, index) => `import * as m${index} from ${JSON.stringify(resolve(uiRoot, entries[key]))};`)
+    .join("\n");
+  const exportsList = names.map((key, index) => `${JSON.stringify(key)}: m${index}`).join(", ");
+  const result = await esbuild.build({
+    stdin: {
+      contents: `${imports}\nexport const modules = { ${exportsList} };\n`,
+      resolveDir: uiRoot,
+      loader: "ts",
+    },
+    bundle: true,
+    write: false,
+    format: "esm",
+    platform: "browser",
+    jsx: "automatic",
+    plugins: [uiTestPlugin],
+    define: {
+      __APP_VERSION__: '"0.17.11"',
+      __YIVACY_DEFAULT_KEY_MAPPINGS__: "[]",
+      __YIVACY_PREVIEW_DATA_DIR__: '""',
+    },
+  });
+  const code = `${result.outputFiles[0].text}\n// yivacy-test-seq=${++moduleSeq}\n`;
+  const mod = await import(`data:text/javascript;base64,${Buffer.from(code, "utf8").toString("base64")}`);
+  return mod.modules;
 }
 
-export async function loadTestModule(options, baseUrl) {
-  const bundled = await build({ bundle: true, write: false, format: 'esm', platform: 'node', jsx: 'automatic', packages: 'external', define: { __YIVACY_DEFAULT_KEY_MAPPINGS__: JSON.stringify(defaultRuntimeConfig.key_mappings) }, ...options });
-  const modulePath = new URL(`./.react-test-${process.pid}-${moduleSerial++}.mjs`, baseUrl);
-  await writeFile(modulePath, bundled.outputFiles[0].text);
-  try {
-    return await import(modulePath.href);
-  } finally {
-    await unlink(modulePath);
+export async function loadUiModule(relPath) {
+  const { entry } = await loadUiModules({ entry: relPath });
+  return entry;
+}
+
+export async function flushUi(rounds = 3) {
+  for (let i = 0; i < rounds; i += 1) {
+    await act(async () => {
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 0));
+    });
   }
 }
 
-export async function mountReactModule(options, baseUrl) {
-  const module = await loadTestModule(options, baseUrl);
-  const { act, createElement } = await import('react');
-  const { createRoot } = await import('react-dom/client');
-  const root = createRoot(document.body);
-  return { module, root, act, createElement, close: () => act(async () => root.unmount()) };
+export async function mountReact(element) {
+  const container = document.createElement("div");
+  container.id = "app-root";
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(element);
+  });
+  await flushUi();
+  return {
+    container,
+    async unmount() {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    },
+  };
+}
+
+export async function clickElement(element) {
+  await act(async () => {
+    element.click();
+  });
+  await flushUi(2);
+}
+
+export async function setSelectValue(select, value) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
+  await act(async () => {
+    setter?.call(select, String(value));
+    select.dispatchEvent(new window.Event("change", { bubbles: true }));
+  });
+  await flushUi(2);
 }

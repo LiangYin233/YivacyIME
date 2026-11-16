@@ -144,5 +144,5 @@ fn replace_file(source: &Path, target: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     include!("tests.rs");
-    tests!(files);
+    yivacy_tests!(files);
 }

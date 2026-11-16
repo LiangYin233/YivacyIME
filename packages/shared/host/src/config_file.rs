@@ -90,5 +90,5 @@ pub fn write<T: Serialize + Validate<Context = ()>>(
 #[cfg(test)]
 mod tests {
     include!("tests.rs");
-    tests!(config_file);
+    yivacy_tests!(config_file);
 }

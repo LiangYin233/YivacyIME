@@ -1,17 +1,45 @@
 import { invokeSettings } from "./ipc";
-import type { EngineRuntimeStatus } from "./types";
 
-/** Checked by tsc; this module is not imported by either application entry. */
-export async function checkCommandTypes() {
-  const status: EngineRuntimeStatus | null | undefined = await invokeSettings("settings_get_engine_status", undefined);
-  await invokeSettings("settings_update", { change: { type: "learning", enabled: true } });
-  // @ts-expect-error The command name must exist.
-  await invokeSettings("settings_get_engine_stats", undefined);
-  // @ts-expect-error Correction edits are configured in engine.json.
-  await invokeSettings("settings_update", { change: { type: "max_correction_edits", maxCorrectionEdits: 1 } });
-  // @ts-expect-error Import commands require their path.
-  await invokeSettings("settings_update", { change: { type: "import_dictionary" } });
-  // @ts-expect-error The result type follows the selected command.
-  const path: string | undefined = await invokeSettings("settings_get_engine_status", undefined);
-  return { status, path };
+// Valid typed calls compile cleanly.
+async function verifyValidCommands() {
+  const state = await invokeSettings("settings_get_state", undefined);
+  if (state) {
+    const _dictCount: number = state.dictionaries.length;
+    void _dictCount;
+  }
+
+  const updated = await invokeSettings("settings_update", {
+    change: { type: "learning", enabled: false },
+  });
+  // `settings_update` omits resource lists unless rebuilt or octagram-changed; optional property access is required.
+  if (updated) {
+    // @ts-expect-error dictionaries is optional on SettingsUpdate
+    const _mustCheckOptional: number = updated.dictionaries.length;
+    void _mustCheckOptional;
+  }
+
+  const page = await invokeSettings("settings_get_user_dictionary_page", {
+    layer: "frequency",
+    offset: 0,
+    pageSize: 8,
+  });
+  void page;
 }
+
+// Negative type assertions catch command/arg drift at compile time.
+async function verifyInvalidCommands() {
+  // @ts-expect-error unknown command name must fail
+  await invokeSettings("settings_nonexistent", undefined);
+
+  // @ts-expect-error missing required `change` payload
+  await invokeSettings("settings_update", {});
+
+  // @ts-expect-error invalid SettingsChange discriminant
+  await invokeSettings("settings_update", { change: { type: "invalid_change" } });
+
+  // @ts-expect-error wrong type for pageSize
+  await invokeSettings("settings_get_user_dictionary_page", { layer: "frequency", offset: 0, pageSize: "8" });
+}
+
+void verifyValidCommands;
+void verifyInvalidCommands;

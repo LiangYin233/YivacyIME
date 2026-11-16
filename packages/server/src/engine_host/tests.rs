@@ -371,13 +371,11 @@ macro_rules! yivacy_tests {
             assert_eq!(view.commit_utf16.as_deref(), Some("😀".encode_utf16().collect::<Vec<_>>().as_slice()));
             assert_eq!(view.candidate_update, CandidateUpdateKind::Replace);
             assert_eq!(view.candidates[0].annotation.as_deref(), Some("纠错 · gram · user · hint"));
-            view.validate().unwrap();
 
             let retained = retained_session_view(&snapshot, false, TeardownPolicy::CancelComposition);
             assert_eq!(retained.candidate_update, CandidateUpdateKind::Keep);
             assert!(retained.candidates.is_empty());
             assert_eq!(retained.teardown_policy, TeardownPolicy::CancelComposition);
-            retained.validate().unwrap();
 
             assert_eq!(edit_action(EditAction::Backspace), Action::Backspace);
             assert_eq!(edit_action(EditAction::Delete), Action::Delete);

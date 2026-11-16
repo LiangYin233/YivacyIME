@@ -182,9 +182,6 @@ pub(crate) fn candidate_viewport(
     state: State<'_, CandidateState>,
     viewport: CandidateViewport,
 ) -> Result<(), UiError> {
-    viewport
-        .validate()
-        .map_err(|error| UiError::new(format!("{error:?}")))?;
     state
         .routing
         .lock()

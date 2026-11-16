@@ -425,7 +425,7 @@ impl Connection {
 }
 
 fn invalid_engine_response() -> EngineClientError {
-    EngineClientError::Contract(yivacy_ipc::ProtocolErrorCode::InvalidEngineMessage.as_u32())
+    EngineClientError::Contract(yivacy_ipc::ProtocolErrorCode::InvalidPayload.as_u32())
 }
 
 fn response_view_mut(
@@ -554,7 +554,7 @@ fn validate_response(
         Ok(response)
     } else {
         Err(EngineClientError::Contract(
-            yivacy_ipc::ProtocolErrorCode::InvalidEngineMessage.as_u32(),
+            yivacy_ipc::ProtocolErrorCode::InvalidPayload.as_u32(),
         ))
     }
 }

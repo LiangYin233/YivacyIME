@@ -1396,7 +1396,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.17.11"
+version = "0.17.12"
 dependencies = [
  "semver",
  "serde_json",
@@ -1410,7 +1410,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-cli"
-version = "0.17.11"
+version = "0.17.12"
 dependencies = [
  "serde_json",
  "yivacy-dict",
@@ -1450,7 +1450,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-harness"
-version = "0.17.11"
+version = "0.17.12"
 dependencies = [
  "serde",
  "serde_json",
@@ -1459,7 +1459,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-host"
-version = "0.17.11"
+version = "0.17.12"
 dependencies = [
  "garde",
  "serde",
@@ -1473,7 +1473,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-installer"
-version = "0.17.11"
+version = "0.17.12"
 dependencies = [
  "crossterm",
  "ratatui",
@@ -1490,7 +1490,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-ipc"
-version = "0.17.11"
+version = "0.17.12"
 dependencies = [
  "serde",
  "serde_json",
@@ -1517,7 +1517,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-rime-import"
-version = "0.17.11"
+version = "0.17.12"
 dependencies = [
  "serde_yaml",
  "sha2",
@@ -1539,7 +1539,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-tsf"
-version = "0.17.11"
+version = "0.17.12"
 dependencies = [
  "parking_lot",
  "serde",
@@ -1572,7 +1572,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-winpipe"
-version = "0.17.11"
+version = "0.17.12"
 dependencies = [
  "windows",
  "yivacy-ipc",

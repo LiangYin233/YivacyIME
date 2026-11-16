@@ -206,80 +206,12 @@ impl CandidateIntent {
     }
 }
 
-/// Checks the selection rules shared by the viewports that carry visible
-/// candidate ids and one optional highlighted id.
-pub(crate) fn validate_visible_selection(
-    ids: &[u32],
-    selected: Option<u32>,
-) -> Result<(), ProtocolErrorCode> {
-    if ids.len() > MAX_CANDIDATES || selected.is_some_and(|id| !ids.contains(&id)) {
-        return Err(ProtocolErrorCode::InvalidCandidateViewport);
-    }
-    Ok(())
-}
-
-impl CandidateViewport {
-    pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
-        validate_visible_selection(&self.visible_ids, self.selected_id)?;
-        if self.page_starts.first().is_some_and(|start| *start != 0)
-            || self.page_starts.windows(2).any(|pair| pair[0] >= pair[1])
-            || self.page_starts.is_empty() != self.visible_ids.is_empty()
-            || (!self.page_starts.is_empty()
-                && usize::from(self.page_index) >= self.page_starts.len())
-        {
-            return Err(ProtocolErrorCode::InvalidCandidateViewport);
-        }
-        Ok(())
-    }
-}
-
-impl CandidateMessage {
-    pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
-        match self {
-            // Snapshot candidate fields are carried as supplied; frame size and
-            // JSON field types are still checked by the codec.
-            Self::Snapshot { .. } | Self::State { .. } | Self::Anchor { .. } => Ok(()),
-            Self::CandidatePage { candidates } => {
-                if candidates.is_empty() || candidates.len() > CANDIDATES_PER_TRANSFER_PAGE {
-                    return Err(ProtocolErrorCode::InvalidCandidateMessage);
-                }
-                Ok(())
-            }
-            Self::Intent { intent } => {
-                if intent.navigation_id == 0 || !intent.nav.is_valid() {
-                    return Err(ProtocolErrorCode::InvalidCandidateMessage);
-                }
-                Ok(())
-            }
-            Self::SettingsOpen | Self::Action { .. } => Ok(()),
-            Self::Viewport { viewport } => viewport.validate(),
-        }
-    }
-}
-
 /// Top-level frame carried on [`UI_PIPE_NAME`].
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "channel", content = "payload", rename_all = "snake_case")]
 pub enum UiMessage {
     Hello { client_id: String },
     Candidate(CandidateMessage),
-}
-
-impl crate::WireMessage for UiMessage {
-    const INVALID_MESSAGE: ProtocolErrorCode = ProtocolErrorCode::InvalidJson;
-    const FRAME_LIMIT: usize = crate::MAX_REQUEST_BYTES;
-
-    fn validate(&self) -> Result<(), ProtocolErrorCode> {
-        match self {
-            Self::Hello { client_id } => {
-                if !crate::validate_identifier(client_id) {
-                    return Err(ProtocolErrorCode::InvalidRequest);
-                }
-                Ok(())
-            }
-            Self::Candidate(message) => message.validate(),
-        }
-    }
 }
 
 pub fn encode_ui_message(message: &UiMessage) -> Result<Vec<u8>, ProtocolErrorCode> {

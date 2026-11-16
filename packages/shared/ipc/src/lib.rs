@@ -1,9 +1,9 @@
-//! Bounded cross-process wire contracts.
+//! Cross-process wire contracts.
 //!
 //! This contract is compiled by the Windows TSF bridge (`yivacy-tsf`), the
 //! engine server (`yivacy-server`), and the Tauri candidate window. Transport
 //! implementations live in `yivacy-winpipe`. This layer owns wire values and
-//! payload validation.
+//! the frame-size bound shared by every channel.
 //!
 //! Channels:
 //!
@@ -19,7 +19,7 @@
 //! one coordinated runtime when changing a message shape.
 
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 pub mod candidate;
 pub mod engine;
@@ -33,27 +33,22 @@ pub use candidate::{
 
 /// Largest accepted single frame on any Yivacy local channel.
 ///
-/// This is the single definition of the cap; [`engine::MAX_ENGINE_FRAME_BYTES`]
-/// and `yivacy_winpipe`'s `MAX_FRAME_BYTES` are aliases of this value.
+/// This is the single definition of the cap; `yivacy_winpipe`'s
+/// `MAX_FRAME_BYTES` is an alias of this value.
 pub const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 /// Maximum length of a bounded request identifier.
 pub const MAX_REQUEST_ID_BYTES: usize = 64;
 
-/// Stable numeric error code shared by every channel envelope.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+/// Stable numeric error code reported by both channels.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u32)]
 pub enum ProtocolErrorCode {
-    InvalidJson = 4101,
-    InvalidRequest = 4103,
+    InvalidPayload = 4110,
     RequestTooLarge = 4104,
-    CandidatePayloadTooLarge = 4108,
-    InvalidEngineMessage = 4110,
-    InvalidCandidateViewport = 4111,
-    InvalidCandidateMessage = 4112,
 }
 
 impl ProtocolErrorCode {
-    /// Returns the stable numeric value carried on the wire.
+    /// Returns the stable numeric value reported with contract failures.
     pub const fn as_u32(self) -> u32 {
         self as u32
     }
@@ -68,37 +63,15 @@ pub fn validate_identifier(value: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_-".contains(&byte))
 }
 
-/// One validated JSON payload carried inside a length-prefixed frame.
-///
-/// Every channel converts the same way — validate, encode or decode, bound the
-/// payload — so the sequence lives here. A channel supplies only the error it
-/// reports for an unusable payload and the limit it accepts.
-pub(crate) trait WireMessage: Sized + Serialize + DeserializeOwned {
-    /// Reported when the payload cannot be represented or parsed.
-    const INVALID_MESSAGE: ProtocolErrorCode;
-    /// Largest accepted payload on this channel.
-    const FRAME_LIMIT: usize;
-
-    fn validate(&self) -> Result<(), ProtocolErrorCode>;
+/// Encodes one JSON payload without its length prefix.
+pub(crate) fn encode_message<M: Serialize>(message: &M) -> Result<Vec<u8>, ProtocolErrorCode> {
+    serde_json::to_vec(message).map_err(|_| ProtocolErrorCode::InvalidPayload)
 }
 
-pub(crate) fn encode_message<M: WireMessage>(message: &M) -> Result<Vec<u8>, ProtocolErrorCode> {
-    message.validate()?;
-    let bytes = serde_json::to_vec(message).map_err(|_| M::INVALID_MESSAGE)?;
-    check_frame_size::<M>(&bytes)?;
-    Ok(bytes)
-}
-
-pub(crate) fn decode_message<M: WireMessage>(bytes: &[u8]) -> Result<M, ProtocolErrorCode> {
-    check_frame_size::<M>(bytes)?;
-    let message: M = serde_json::from_slice(bytes).map_err(|_| M::INVALID_MESSAGE)?;
-    message.validate()?;
-    Ok(message)
-}
-
-fn check_frame_size<M: WireMessage>(bytes: &[u8]) -> Result<(), ProtocolErrorCode> {
-    if bytes.len() > M::FRAME_LIMIT {
+/// Decodes one JSON payload inside the shared frame bound.
+pub(crate) fn decode_message<M: DeserializeOwned>(bytes: &[u8]) -> Result<M, ProtocolErrorCode> {
+    if bytes.len() > MAX_REQUEST_BYTES {
         return Err(ProtocolErrorCode::RequestTooLarge);
     }
-    Ok(())
+    serde_json::from_slice(bytes).map_err(|_| ProtocolErrorCode::InvalidPayload)
 }

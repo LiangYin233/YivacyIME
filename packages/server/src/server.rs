@@ -351,7 +351,6 @@ fn serve_connection(
 fn encode_response_frames(
     mut response: EngineResponse,
 ) -> Result<Vec<Vec<u8>>, yivacy_ipc::ProtocolErrorCode> {
-    response.validate()?;
     let selectable_preview = matches!(
         &response,
         EngineResponse::Update(update)

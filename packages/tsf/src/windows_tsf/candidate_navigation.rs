@@ -120,10 +120,11 @@ impl CandidateNavigationState {
         Some((navigation_id, selected_id))
     }
 
-    /// Accepts only a valid viewport for the latest projected navigation and
-    /// updates the model's measured page and selection as one transition.
+    /// Accepts the viewport measured for the latest projected navigation,
+    /// provided its pages and highlight still describe rows the model holds.
+    /// Updates the model's measured page and selection as one transition.
     pub(super) fn accept_custom_viewport(&mut self, viewport: CandidateViewport) -> bool {
-        if viewport.navigation_id != self.navigation_id || viewport.validate().is_err() {
+        if viewport.navigation_id != self.navigation_id {
             return false;
         }
         let page = usize::from(viewport.page_index);

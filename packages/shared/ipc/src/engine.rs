@@ -1,7 +1,7 @@
 //! Engine channel: the only path between the Windows TSF bridge and the
 //! algorithm backend process, also used directly by the settings UI.
 //!
-//! Frames are length-prefixed JSON and bounded by [`MAX_ENGINE_FRAME_BYTES`].
+//! Frames are length-prefixed JSON and bounded by [`crate::MAX_REQUEST_BYTES`].
 //! A connection starts with [`EngineRequest::Hello`]; the backend answers with
 //! [`EngineResponse::Hello`]. A session-view response can be preceded by bounded
 //! candidate pages; clients assemble them under the same request lock and see
@@ -16,22 +16,11 @@ use crate::ProtocolErrorCode;
 use serde::{Deserialize, Serialize};
 
 pub const ENGINE_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Engine";
-/// Largest accepted JSON frame on the engine Named Pipe. This is an alias for
-/// [`crate::MAX_REQUEST_BYTES`], the single definition of the 1 MiB cap.
-pub use crate::MAX_REQUEST_BYTES as MAX_ENGINE_FRAME_BYTES;
-/// Maximum length of a client identifier.
-pub const MAX_CLIENT_ID_BYTES: usize = 64;
-/// Maximum UTF-16 length of one pre-edit string.
-pub const MAX_PREEDIT_UTF16: usize = 256;
-/// Maximum UTF-16 length of one committed string.
-pub const MAX_COMMIT_UTF16: usize = 1024;
 /// Maximum encoded key mappings carried in a runtime configuration.
 pub const MAX_KEY_MAPPINGS_JSON_BYTES: usize = 32 * 1024;
 /// Maximum entries returned by one user-dictionary page, keeping responses
 /// comfortably below the engine frame limit.
 pub const MAX_USER_DICTIONARY_PAGE_SIZE: u8 = 8;
-/// Longest accepted caller-selected export or merge path, in bytes.
-const MAX_PATH_BYTES: usize = 32 * 1024;
 
 /// Stable runtime error codes carried by [`EngineResponse::Error`].
 ///
@@ -217,12 +206,6 @@ pub struct KeyCandidateViewport {
     pub selected_id: Option<u32>,
 }
 
-impl KeyCandidateViewport {
-    pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
-        crate::candidate::validate_visible_selection(&self.visible_ids, self.selected_id)
-    }
-}
-
 /// One independently managed layer of the user's dictionary.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -334,7 +317,6 @@ pub struct HelloRequest {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct AttachRequest {}
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -497,133 +479,6 @@ pub struct ClientStatus {
     pub client_id: String,
 }
 
-impl SessionView {
-    /// Validates pre-edit and commit bounds and the cursor position before a bridge uses it.
-    pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
-        if self.preedit_utf16.len() > MAX_PREEDIT_UTF16
-            || self
-                .commit_utf16
-                .as_ref()
-                .is_some_and(|commit| commit.len() > MAX_COMMIT_UTF16)
-            || self.cursor_utf16 as usize > self.preedit_utf16.len()
-        {
-            return Err(ProtocolErrorCode::InvalidEngineMessage);
-        }
-        Ok(())
-    }
-}
-
-/// Returns true when a caller-selected export or merge path is bounded and
-/// contains no interior NUL.
-fn valid_transfer_path(path: &str) -> bool {
-    !path.is_empty() && path.len() <= MAX_PATH_BYTES && !path.contains('\0')
-}
-
-impl crate::WireMessage for EngineRequest {
-    const INVALID_MESSAGE: ProtocolErrorCode = ProtocolErrorCode::InvalidEngineMessage;
-    const FRAME_LIMIT: usize = MAX_ENGINE_FRAME_BYTES;
-
-    /// Validates field bounds before the backend acts on a decoded request.
-    fn validate(&self) -> Result<(), ProtocolErrorCode> {
-        match self {
-            Self::Probe { client_id } => {
-                if validate_client_id(client_id) {
-                    Ok(())
-                } else {
-                    Err(ProtocolErrorCode::InvalidEngineMessage)
-                }
-            }
-            Self::Hello(hello) => {
-                if !validate_client_id(&hello.client_id) {
-                    return Err(ProtocolErrorCode::InvalidEngineMessage);
-                }
-                Ok(())
-            }
-            Self::Attach(_) => Ok(()),
-            Self::Input(input) => {
-                if matches!(input.action, EngineAction::Key(stroke) if !stroke.modifiers.is_valid())
-                {
-                    return Err(ProtocolErrorCode::InvalidEngineMessage);
-                }
-                Ok(())
-            }
-            Self::RouteKeyEvent(route) => {
-                if !route.stroke.modifiers.is_valid()
-                    || route.stroke.virtual_key > 0xff
-                    || route.stroke.scan_code > 0xff
-                    || (route.stroke.virtual_key == 0 && route.stroke.unicode.is_none())
-                    || route
-                        .context
-                        .viewport
-                        .as_ref()
-                        .is_some_and(|viewport| viewport.validate().is_err())
-                {
-                    return Err(ProtocolErrorCode::InvalidEngineMessage);
-                }
-                Ok(())
-            }
-            Self::Edit(edit) => {
-                if matches!(edit.action, EditAction::Key(stroke) if !stroke.modifiers.is_valid()) {
-                    return Err(ProtocolErrorCode::InvalidEngineMessage);
-                }
-                Ok(())
-            }
-            Self::RefreshCandidates { refresh_id } => {
-                if *refresh_id == 0 {
-                    Err(ProtocolErrorCode::InvalidEngineMessage)
-                } else {
-                    Ok(())
-                }
-            }
-            Self::QueryCandidates {
-                client_id,
-                refresh_id,
-            } => {
-                if !validate_client_id(client_id) || *refresh_id == 0 {
-                    Err(ProtocolErrorCode::InvalidEngineMessage)
-                } else {
-                    Ok(())
-                }
-            }
-            Self::UserDictionaryPage(page) => {
-                if page.page_size == 0 || page.page_size > MAX_USER_DICTIONARY_PAGE_SIZE {
-                    Err(ProtocolErrorCode::InvalidEngineMessage)
-                } else {
-                    Ok(())
-                }
-            }
-            Self::UserDictionaryDelete(delete) => {
-                if delete.code.is_empty() || delete.text.is_empty() {
-                    Err(ProtocolErrorCode::InvalidEngineMessage)
-                } else {
-                    Ok(())
-                }
-            }
-            Self::UserDataExport(export) => {
-                if !valid_transfer_path(&export.path) {
-                    Err(ProtocolErrorCode::InvalidEngineMessage)
-                } else {
-                    Ok(())
-                }
-            }
-            Self::UserDataMerge(merge) => {
-                if !valid_transfer_path(&merge.database_path)
-                    || !valid_transfer_path(&merge.input_path)
-                {
-                    Err(ProtocolErrorCode::InvalidEngineMessage)
-                } else {
-                    Ok(())
-                }
-            }
-            Self::UserDictionaryClear(_)
-            | Self::Detach
-            | Self::ResetKeyState
-            | Self::Status
-            | Self::Shutdown => Ok(()),
-        }
-    }
-}
-
 /// Validates bounded key mappings and rejects patterns that can overlap.
 pub fn validate_key_mappings(mappings: &[KeyMapping]) -> bool {
     if mappings.len() > 256
@@ -729,26 +584,6 @@ fn identical_modifier_alias_mappings(left: &KeyMapping, right: &KeyMapping) -> b
         && left.output == right.output
 }
 
-/// Returns true when a client identifier is bounded and path-safe.
-pub fn validate_client_id(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= MAX_CLIENT_ID_BYTES
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
-}
-
-impl crate::WireMessage for EngineResponse {
-    const INVALID_MESSAGE: ProtocolErrorCode = ProtocolErrorCode::InvalidEngineMessage;
-    const FRAME_LIMIT: usize = MAX_ENGINE_FRAME_BYTES;
-
-    // The inherent `validate` stays for cross-crate callers such as
-    // `yivacy-server`; this trait impl only serves in-crate encode/decode.
-    fn validate(&self) -> Result<(), ProtocolErrorCode> {
-        EngineResponse::validate(self)
-    }
-}
-
 /// Encodes one JSON payload without its length prefix.
 pub fn encode_engine_request(request: &EngineRequest) -> Result<Vec<u8>, ProtocolErrorCode> {
     crate::encode_message(request)
@@ -759,55 +594,14 @@ pub fn encode_engine_response(response: &EngineResponse) -> Result<Vec<u8>, Prot
     crate::encode_message(response)
 }
 
-/// Decodes and validates one request frame.
+/// Decodes one request frame.
 pub fn decode_engine_request(bytes: &[u8]) -> Result<EngineRequest, ProtocolErrorCode> {
     crate::decode_message(bytes)
 }
 
-/// Decodes and validates one response frame.
+/// Decodes one response frame.
 pub fn decode_engine_response(bytes: &[u8]) -> Result<EngineResponse, ProtocolErrorCode> {
     crate::decode_message(bytes)
-}
-
-impl EngineResponse {
-    /// Validates one response before it is sent or consumed.
-    pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
-        match self {
-            EngineResponse::CandidatePage(page)
-                if page.candidates.is_empty()
-                    || page.candidates.len() > crate::CANDIDATES_PER_TRANSFER_PAGE =>
-            {
-                return Err(ProtocolErrorCode::InvalidEngineMessage);
-            }
-            EngineResponse::CandidatePreview(update) => {
-                update.view.validate()?;
-                if update.view.candidates.is_empty()
-                    || update.view.candidates.len() > crate::CANDIDATES_PER_TRANSFER_PAGE
-                    || !update.view.candidates_selectable
-                    || update.view.commit_utf16.is_some()
-                {
-                    return Err(ProtocolErrorCode::InvalidEngineMessage);
-                }
-            }
-            EngineResponse::Update(update) => update.view.validate()?,
-            EngineResponse::KeyDecision(decision) => {
-                if let Some(view) = &decision.view {
-                    view.validate()?;
-                }
-                if matches!(
-                    decision.effect,
-                    Some(KeyEffect::Navigate {
-                        nav: crate::CandidateNav::Move { delta: 0 }
-                            | crate::CandidateNav::Page { delta: 0 }
-                    })
-                ) {
-                    return Err(ProtocolErrorCode::InvalidEngineMessage);
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
 }
 
 #[cfg(test)]

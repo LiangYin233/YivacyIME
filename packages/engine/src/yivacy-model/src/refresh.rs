@@ -289,7 +289,7 @@ fn rank_candidates(
                 prefix_unit_candidates_with_ranking(
                     dictionary,
                     analysis,
-                    parameters.decoder.max_word_candidates,
+                    parameters.decoder.max_partial_word_candidates,
                     |candidate| {
                         ranker.score_dictionary_candidate(
                             &mut prepared_entries,

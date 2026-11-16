@@ -10,7 +10,7 @@ use crate::scoring::{
 use crate::timings::CandidateStageTimings;
 use std::cmp::Ordering;
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::MemoryDictionary;
 use yivacy_rules::EngineParameters;
@@ -89,6 +89,7 @@ pub(crate) struct CandidateRanker<'a> {
     supplemental_candidates: Vec<Candidate>,
     decoded_paths: DecodedPaths,
     abbreviation_codes: HashMap<u16, HashMap<String, String>>,
+    prefix_completion_keys: HashMap<u16, HashSet<String>>,
     canonical_code: &'a str,
     input_code_len: usize,
     flattened_code_len: usize,
@@ -124,6 +125,7 @@ impl<'a> CandidateRanker<'a> {
             supplemental_candidates: Vec::new(),
             decoded_paths: DecodedPaths::default(),
             abbreviation_codes: HashMap::new(),
+            prefix_completion_keys: HashMap::new(),
             canonical_code,
             input_code_len,
             flattened_code_len,
@@ -245,6 +247,13 @@ impl<'a> CandidateRanker<'a> {
         self.cap_supplemental_score(candidate, None, None);
     }
 
+    fn record_prefix_completion_key(&mut self, consumed_code_len: u16, text: &str) {
+        self.prefix_completion_keys
+            .entry(consumed_code_len)
+            .or_default()
+            .insert(text.to_owned());
+    }
+
     pub(crate) fn record_abbreviations(&mut self, abbreviations: Vec<Candidate>) {
         let code = self.analysis.code();
         for candidate in &abbreviations {
@@ -317,6 +326,19 @@ impl<'a> CandidateRanker<'a> {
     }
 
     pub(crate) fn record_prefixes(&mut self, prefixes: Vec<Candidate>) {
+        for candidate in &prefixes {
+            let keep = usize::from(candidate.consumed_code_len) != self.input_code_len
+                || !self.direct_texts.contains(candidate.text.as_str());
+            if keep
+                && candidate.code.chars().count() > self.flattened_code_len
+                && !self
+                    .exact_candidates
+                    .iter()
+                    .any(|existing| same_candidate_path(existing, candidate))
+            {
+                self.record_prefix_completion_key(candidate.consumed_code_len, &candidate.text);
+            }
+        }
         self.supplemental_candidates.extend(prefixes);
         self.supplemental_candidates.retain(|candidate| {
             usize::from(candidate.consumed_code_len) != self.input_code_len
@@ -378,7 +400,14 @@ impl<'a> CandidateRanker<'a> {
         let ranked = yivacy_rules::measure_stage!(timings, final_merge_ns, {
             let mut all_candidates = std::mem::take(&mut self.exact_candidates);
             all_candidates.extend(std::mem::take(&mut self.supplemental_candidates));
-            rank_final_candidates(all_candidates, self.canonical_code, parameters)
+            let merged = merge_regular_and_corrections(
+                all_candidates,
+                self.canonical_code,
+                parameters,
+                None,
+            );
+            let tagged = self.apply_bucket_quotas(merged, parameters);
+            self.arrange_candidate_sections(tagged, parameters)
         });
         let ranked = yivacy_rules::measure_stage!(timings, learning_paths_ns, {
             let mut final_candidates = Vec::with_capacity(ranked.len());
@@ -615,6 +644,10 @@ impl<'a> CandidateRanker<'a> {
                         self.best_complete_score,
                         has_learning_preference,
                     );
+                    self.record_prefix_completion_key(
+                        decoded_candidate.consumed_code_len,
+                        &decoded_candidate.text,
+                    );
                 }
                 upsert_decoded_candidate(
                     &mut self.exact_candidates,
@@ -634,6 +667,229 @@ impl<'a> CandidateRanker<'a> {
             }
         }
         (decoded_paths, supplemental)
+    }
+
+    fn is_composed_sentence(&self, candidate: &Candidate) -> bool {
+        usize::from(candidate.consumed_code_len) == self.input_code_len
+            && !self.direct_texts.contains(candidate.text.as_str())
+            && self
+                .decoded_paths
+                .get(candidate.consumed_code_len, &candidate.text)
+                .is_some_and(|path| path.len() > 1)
+    }
+
+    fn classify_candidate(&self, candidate: &Candidate) -> CandidateRole {
+        if candidate.text.chars().count() == 1 {
+            return CandidateRole::SingleChar;
+        }
+        if candidate
+            .attributes
+            .contains(&CandidateAttribute::Correction)
+        {
+            return CandidateRole::Correction;
+        }
+        if usize::from(candidate.consumed_code_len) < self.input_code_len {
+            return CandidateRole::PartialWord;
+        }
+        if self.is_composed_sentence(candidate) {
+            return CandidateRole::ComposedSentence;
+        }
+        let is_prefix_completion = !candidate
+            .attributes
+            .contains(&CandidateAttribute::Abbreviation)
+            && self
+                .prefix_completion_keys
+                .get(&candidate.consumed_code_len)
+                .is_some_and(|keys| keys.contains(candidate.text.as_str()));
+        if is_prefix_completion {
+            return CandidateRole::PrefixCompletion;
+        }
+        CandidateRole::ExactWord
+    }
+
+    /// Classifies candidates once and retains each role within its own quota.
+    fn apply_bucket_quotas(
+        &self,
+        candidates: Vec<Candidate>,
+        parameters: &EngineParameters,
+    ) -> Vec<(Candidate, CandidateRole)> {
+        let decoder = &parameters.decoder;
+        let mut tagged: Vec<_> = candidates
+            .into_iter()
+            .map(|candidate| {
+                let role = self.classify_candidate(&candidate);
+                (candidate, role)
+            })
+            .collect();
+        let has_complete_non_prefix = tagged.iter().any(|(_, role)| {
+            matches!(
+                role,
+                CandidateRole::ExactWord | CandidateRole::ComposedSentence
+            )
+        });
+        let prefix_limit = if has_complete_non_prefix {
+            decoder.max_prefix_candidates
+        } else {
+            decoder
+                .max_prefix_entries
+                .max(decoder.max_prefix_candidates)
+        };
+        let mut counts = BucketCounts::default();
+        tagged.retain(|(_, role)| counts.accept(*role, decoder, prefix_limit));
+        tagged
+    }
+
+    fn select_front_indices(
+        &self,
+        tagged: &[(Candidate, CandidateRole)],
+        decoder: &yivacy_rules::DecoderParameters,
+    ) -> Vec<usize> {
+        let max_front = decoder.words_before_single_chars;
+        let top_is_exact_full_word = tagged.first().is_some_and(|(first, role)| {
+            *role == CandidateRole::ExactWord
+                && !first.attributes.contains(&CandidateAttribute::Abbreviation)
+        });
+        let front_sentence_cap = if top_is_exact_full_word {
+            1.min(decoder.max_front_sentence_candidates)
+        } else {
+            decoder.max_front_sentence_candidates
+        };
+
+        let mut front_indices = Vec::with_capacity(max_front);
+        let mut front_sentences = 0usize;
+        for (index, (candidate, role)) in tagged.iter().enumerate() {
+            if front_indices.len() == max_front {
+                break;
+            }
+            if matches!(role, CandidateRole::SingleChar | CandidateRole::PartialWord) {
+                continue;
+            }
+            if *role == CandidateRole::ComposedSentence
+                || (*role == CandidateRole::Correction && self.is_composed_sentence(candidate))
+            {
+                if front_sentences >= front_sentence_cap {
+                    continue;
+                }
+                front_sentences += 1;
+            }
+            front_indices.push(index);
+        }
+
+        let mut front_partials = 0usize;
+        if front_indices.len() < max_front && decoder.max_front_partial_words > 0 {
+            for (index, (candidate, role)) in tagged.iter().enumerate() {
+                if front_indices.len() == max_front
+                    || front_partials == decoder.max_front_partial_words
+                {
+                    break;
+                }
+                if *role != CandidateRole::PartialWord
+                    || front_indices
+                        .iter()
+                        .any(|&taken| tagged[taken].0.text == candidate.text)
+                {
+                    continue;
+                }
+                front_indices.push(index);
+                front_partials += 1;
+            }
+        }
+        front_indices
+    }
+
+    /// Bounds front sentences and places high-frequency single characters on the
+    /// first page while preserving score order for single-syllable queries.
+    fn arrange_candidate_sections(
+        &self,
+        tagged: Vec<(Candidate, CandidateRole)>,
+        parameters: &EngineParameters,
+    ) -> Vec<Candidate> {
+        let max_front = parameters.decoder.words_before_single_chars;
+        let Some(first_single) = tagged
+            .iter()
+            .position(|(_, role)| *role == CandidateRole::SingleChar)
+        else {
+            return tagged.into_iter().map(|(candidate, _)| candidate).collect();
+        };
+        if first_single < max_front {
+            return tagged.into_iter().map(|(candidate, _)| candidate).collect();
+        }
+
+        let front_indices = self.select_front_indices(&tagged, &parameters.decoder);
+        let single_burst = parameters.decoder.single_chars_before_more_words;
+        let mut slots: Vec<Option<(Candidate, CandidateRole)>> =
+            tagged.into_iter().map(Some).collect();
+        let mut result = Vec::with_capacity(slots.len());
+        for index in front_indices {
+            let (candidate, _) = slots[index].take().expect("front index selected once");
+            result.push(candidate);
+        }
+
+        let mut initial_singles = Vec::with_capacity(single_burst);
+        let mut middle_words = Vec::new();
+        let mut tail_singles = Vec::new();
+        for (candidate, role) in slots.into_iter().flatten() {
+            if role == CandidateRole::SingleChar {
+                if initial_singles.len() < single_burst {
+                    initial_singles.push(candidate);
+                } else {
+                    tail_singles.push(candidate);
+                }
+            } else {
+                middle_words.push(candidate);
+            }
+        }
+
+        result.extend(initial_singles);
+        result.extend(middle_words);
+        result.extend(tail_singles);
+        result
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CandidateRole {
+    SingleChar,
+    Correction,
+    ComposedSentence,
+    PartialWord,
+    PrefixCompletion,
+    ExactWord,
+}
+
+#[derive(Default)]
+struct BucketCounts {
+    exact_words: usize,
+    sentences: usize,
+    partial_words: usize,
+    prefixes: usize,
+    corrections: usize,
+}
+
+impl BucketCounts {
+    fn accept(
+        &mut self,
+        role: CandidateRole,
+        decoder: &yivacy_rules::DecoderParameters,
+        prefix_limit: usize,
+    ) -> bool {
+        let (count, limit) = match role {
+            CandidateRole::SingleChar => return true,
+            CandidateRole::ExactWord => (&mut self.exact_words, decoder.max_word_candidates),
+            CandidateRole::ComposedSentence => {
+                (&mut self.sentences, decoder.max_sentence_candidates)
+            }
+            CandidateRole::PartialWord => {
+                (&mut self.partial_words, decoder.max_partial_word_candidates)
+            }
+            CandidateRole::PrefixCompletion => (&mut self.prefixes, prefix_limit),
+            CandidateRole::Correction => (&mut self.corrections, decoder.max_correction_candidates),
+        };
+        if *count >= limit {
+            return false;
+        }
+        *count += 1;
+        true
     }
 }
 
@@ -733,7 +989,11 @@ fn apply_prefix_penalties(
     extends_input
 }
 
-fn merge_candidates(candidates: Vec<Candidate>, input_code: &str, limit: usize) -> Vec<Candidate> {
+fn merge_candidates(
+    candidates: Vec<Candidate>,
+    input_code: &str,
+    limit: Option<usize>,
+) -> Vec<Candidate> {
     let mut merged = BTreeMap::<(u16, String), (Candidate, bool, Option<i32>)>::new();
     for candidate in candidates {
         let committable = candidate.code == input_code
@@ -778,7 +1038,9 @@ fn merge_candidates(candidates: Vec<Candidate>, input_code: &str, limit: usize) 
         })
         .collect();
     result.sort_by(candidate_order);
-    retain_candidate_budget(&mut result, limit);
+    if let Some(limit) = limit {
+        retain_candidate_budget(&mut result, limit);
+    }
     result
 }
 
@@ -796,7 +1058,7 @@ fn append_attribute(attributes: &mut Vec<CandidateAttribute>, attribute: Candida
 fn append_correction_candidates(
     mut ranked: Vec<Candidate>,
     corrections: Vec<Candidate>,
-    limit: usize,
+    limit: Option<usize>,
     parameters: &EngineParameters,
 ) -> Vec<Candidate> {
     let (ordinary_floor, ordinary_best) =
@@ -851,8 +1113,30 @@ fn append_correction_candidates(
     }
     ranked.extend(corrected);
     ranked.sort_by(candidate_order);
-    retain_candidate_budget(&mut ranked, limit);
+    if let Some(limit) = limit {
+        retain_candidate_budget(&mut ranked, limit);
+    }
     ranked
+}
+
+fn merge_regular_and_corrections(
+    candidates: Vec<Candidate>,
+    input_code: &str,
+    parameters: &EngineParameters,
+    budget_limit: Option<usize>,
+) -> Vec<Candidate> {
+    let (corrections, regular): (Vec<_>, Vec<_>) = candidates.into_iter().partition(|candidate| {
+        candidate
+            .attributes
+            .contains(&CandidateAttribute::Correction)
+    });
+    let regular = merge_candidates(regular, input_code, budget_limit);
+    let corrections = merge_candidates(
+        corrections,
+        input_code,
+        Some(parameters.decoder.max_correction_candidates),
+    );
+    append_correction_candidates(regular, corrections, budget_limit, parameters)
 }
 
 /// Merges each recall source with the same score cutoffs and word budgets.
@@ -861,22 +1145,11 @@ pub fn rank_final_candidates(
     input_code: &str,
     parameters: &EngineParameters,
 ) -> Vec<Candidate> {
-    let (corrections, regular): (Vec<_>, Vec<_>) = candidates.into_iter().partition(|candidate| {
-        candidate
-            .attributes
-            .contains(&CandidateAttribute::Correction)
-    });
-    let regular = merge_candidates(regular, input_code, parameters.decoder.max_word_candidates);
-    let corrections = merge_candidates(
-        corrections,
+    merge_regular_and_corrections(
+        candidates,
         input_code,
-        parameters.decoder.max_correction_candidates,
-    );
-    append_correction_candidates(
-        regular,
-        corrections,
-        parameters.decoder.max_word_candidates,
         parameters,
+        Some(parameters.decoder.max_word_candidates),
     )
 }
 

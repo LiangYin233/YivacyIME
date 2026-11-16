@@ -559,7 +559,7 @@ pub(crate) fn prefix_unit_candidates_with_ranking(
     }
     let parameters = analysis.parameters();
     let code_len = code.chars().count();
-    let limit = limit.min(parameters.decoder.max_word_candidates);
+    let limit = limit.min(parameters.decoder.max_partial_word_candidates);
     let mut collector = RecallCollector::new(dictionary, parameters, rank);
     let edges = &analysis.edges;
     for edge in edges

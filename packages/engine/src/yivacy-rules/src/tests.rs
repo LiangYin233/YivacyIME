@@ -72,12 +72,16 @@ macro_rules! yivacy_tests {
 
             let partial = EngineParameters::from_json(
                 br#"{
+                    "decoder": {"max_sentence_candidates": 6, "words_before_single_chars": 4},
                     "learning": {"enabled": false, "sqlite_busy_timeout_ms": 2147483647},
                     "pinyin": {"max_correction_edits": 0},
                     "ranking": {"user_context_weight_percent": 37, "boundary_penalty_units": 0}
                 }"#,
             )
             .unwrap();
+            assert_eq!(partial.decoder.max_sentence_candidates, 6);
+            assert_eq!(partial.decoder.words_before_single_chars, 4);
+            assert_eq!(partial.decoder.max_partial_word_candidates, DecoderParameters::DEFAULT.max_partial_word_candidates);
             assert!(!partial.learning.enabled);
             assert_eq!(partial.learning.sqlite_busy_timeout_ms, i32::MAX as u64);
             assert_eq!(partial.pinyin.max_correction_edits, 0);
@@ -98,6 +102,8 @@ macro_rules! yivacy_tests {
         fn validation_enforces_cross_field_ranges_and_finite_weights() {
             let mut params = EngineParameters::default();
             params.decoder.beam_width = 0;
+            params.decoder.max_sentence_candidates = 0;
+            params.decoder.words_before_single_chars = 0;
             params.pinyin.max_correction_edits = params.pinyin.correction_edit_limit + 1;
             params.ranking.user_context_weight_percent =
                 params.ranking.max_user_context_weight_percent + 1;
@@ -112,6 +118,8 @@ macro_rules! yivacy_tests {
             let err = params.validate().unwrap_err();
             for field in [
                 "decoder.beam_width",
+                "decoder.max_sentence_candidates",
+                "decoder.words_before_single_chars",
                 "pinyin.max_correction_edits",
                 "ranking.user_context_weight_percent",
                 "learning.retry_max_ms",

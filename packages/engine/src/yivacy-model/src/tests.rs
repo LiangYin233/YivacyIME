@@ -758,6 +758,146 @@ macro_rules! yivacy_tests {
             .unwrap()
             .is_none());
         }
+
+        #[test]
+        fn refresh_separates_sentence_partial_and_single_char_quotas_for_first_page_visibility() {
+            let dict = make_dict(&[
+                ("ni", "你", 9_000, &["ni"]),
+                ("ni", "泥", 8_000, &["ni"]),
+                ("ni", "拟", 7_000, &["ni"]),
+                ("ni", "逆", 6_000, &["ni"]),
+                ("ni", "妮", 5_000, &["ni"]),
+                ("ni", "尼", 4_000, &["ni"]),
+                ("ni", "霓", 3_000, &["ni"]),
+                ("hao", "好", 9_000, &["hao"]),
+                ("hao", "号", 8_000, &["hao"]),
+                ("hao", "毫", 7_000, &["hao"]),
+                ("ma", "吗", 9_000, &["ma"]),
+                ("ma", "马", 8_000, &["ma"]),
+                ("ma", "妈", 7_000, &["ma"]),
+                ("nihao", "你好", 10_000, &["ni", "hao"]),
+                ("nihao", "泥好", 8_000, &["ni", "hao"]),
+                ("nihao", "拟好", 6_000, &["ni", "hao"]),
+                ("nihao", "尼好", 4_000, &["ni", "hao"]),
+            ]);
+            let mut params = EngineParameters::default();
+            params.decoder.max_sentence_candidates = 4;
+            params.decoder.max_front_sentence_candidates = 2;
+            params.decoder.max_partial_word_candidates = 3;
+            params.decoder.max_front_partial_words = 2;
+            params.decoder.words_before_single_chars = 4;
+            params.decoder.single_chars_before_more_words = 3;
+            let params = Arc::new(params);
+
+            let out = refresh(
+                &dict,
+                None,
+                None,
+                &CandidateInput {
+                    code: "nihaoma",
+                    context: &[],
+                    prior_utf16_len: 0,
+                    prior_char_len: 0,
+                    parameters: &params,
+                    previous_analysis: None,
+                    cancellation: None,
+                },
+                &IdentityProjection,
+            )
+            .unwrap()
+            .unwrap();
+
+            let texts: Vec<_> = out.candidates.iter().map(|c| c.candidate.text.as_str()).collect();
+            let sentence_count = out
+                .candidates
+                .iter()
+                .filter(|c| c.candidate.consumed_code_len == 7 && c.candidate.text.chars().count() == 3)
+                .count();
+            let partial_count = out
+                .candidates
+                .iter()
+                .filter(|c| c.candidate.consumed_code_len < 7 && c.candidate.text.chars().count() > 1)
+                .count();
+            let single_count = out
+                .candidates
+                .iter()
+                .filter(|c| c.candidate.text.chars().count() == 1 && c.candidate.consumed_code_len == 2)
+                .count();
+
+            assert_eq!(sentence_count, 4);
+            assert_eq!(partial_count, 3);
+            assert_eq!(single_count, 7);
+            // Front slots: 2 sentences + 2 partial words, then 3 single chars before runner-up sentences.
+            assert_eq!(texts[0].chars().count(), 3);
+            assert_eq!(texts[1].chars().count(), 3);
+            assert_eq!(texts[2], "你好");
+            assert_eq!(texts[3], "泥好");
+            assert!(texts[4..7].iter().all(|t| t.chars().count() == 1), "got {texts:?}");
+            assert_eq!(texts[7..9].iter().filter(|t| t.chars().count() == 3).count(), 2);
+            assert_eq!(texts[9], "拟好");
+            assert!(texts[10..].iter().all(|t| t.chars().count() == 1));
+
+            // Single-syllable queries keep exact single characters leading in score order.
+            let single_syllable = refresh(
+                &dict,
+                None,
+                None,
+                &CandidateInput {
+                    code: "ni",
+                    context: &[],
+                    prior_utf16_len: 0,
+                    prior_char_len: 0,
+                    parameters: &params,
+                    previous_analysis: None,
+                    cancellation: None,
+                },
+                &IdentityProjection,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(single_syllable.candidates[0].candidate.text, "你");
+            assert!(single_syllable.candidates[..7]
+                .iter()
+                .all(|c| c.candidate.text.chars().count() == 1));
+
+            // An exact full-input word leading at rank 0 limits front composed sentences to 1.
+            let exact_dict = make_dict(&[
+                ("ni", "你", 9_000, &["ni"]),
+                ("ni", "泥", 8_000, &["ni"]),
+                ("hao", "好", 9_000, &["hao"]),
+                ("hao", "号", 8_000, &["hao"]),
+                ("ma", "吗", 9_000, &["ma"]),
+                ("ma", "马", 8_000, &["ma"]),
+                ("nihao", "你好", 10_000, &["ni", "hao"]),
+                ("nihaoma", "你好吗", 50_000, &["ni", "hao", "ma"]),
+            ]);
+            let exact_out = refresh(
+                &exact_dict,
+                None,
+                None,
+                &CandidateInput {
+                    code: "nihaoma",
+                    context: &[],
+                    prior_utf16_len: 0,
+                    prior_char_len: 0,
+                    parameters: &params,
+                    previous_analysis: None,
+                    cancellation: None,
+                },
+                &IdentityProjection,
+            )
+            .unwrap()
+            .unwrap();
+            let exact_texts: Vec<_> = exact_out
+                .candidates
+                .iter()
+                .map(|c| c.candidate.text.as_str())
+                .collect();
+            assert_eq!(exact_texts[0], "你好吗");
+            assert_eq!(exact_texts[1].chars().count(), 3);
+            assert_eq!(exact_texts[2], "你好");
+            assert!(exact_texts[3..5].iter().all(|t| t.chars().count() == 1), "got {exact_texts:?}");
+        }
     };
     (octagram) => {
         use super::*;

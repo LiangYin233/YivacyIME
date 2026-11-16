@@ -4463,7 +4463,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-dict"
-version = "0.14.10"
+version = "0.15.0"
 dependencies = [
  "memmap2",
  "yivacy-pinyin",
@@ -4495,7 +4495,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-pinyin"
-version = "0.14.10"
+version = "0.15.0"
 dependencies = [
  "yivacy-rules",
 ]
@@ -4514,7 +4514,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-rules"
-version = "0.14.10"
+version = "0.15.0"
 dependencies = [
  "garde",
  "serde",
@@ -4524,7 +4524,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-types"
-version = "0.14.10"
+version = "0.15.0"
 dependencies = [
  "serde",
  "yivacy-rules",

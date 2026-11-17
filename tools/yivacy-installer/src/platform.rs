@@ -26,9 +26,7 @@ mod windows_platform {
         TerminateProcess, WaitForSingleObject, CREATE_NEW_CONSOLE, PROCESS_INFORMATION,
         PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, STARTUPINFOW,
     };
-    use windows::Win32::System::Variant::{
-        VariantClear, VARIANT, VARIANT_0, VARIANT_0_0_0, VT_BSTR, VT_I4,
-    };
+    use windows::Win32::System::Variant::VARIANT;
     use windows::Win32::UI::Shell::{
         IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellWindows, SID_STopLevelBrowser,
         ShellExecuteExW, ShellWindows, SHELLEXECUTEINFOW, SVGIO_BACKGROUND, SWC_DESKTOP,
@@ -183,8 +181,8 @@ mod windows_platform {
         Ok(())
     }
 
-    /// Relaunches an elevated installer through the interactive user's Explorer
-    /// instance. Returns `true` when the elevated instance should exit.
+    /// Relaunches an elevated installer through a non-elevated Explorer when possible.
+    /// Returns `true` when the elevated instance should exit.
     pub fn ensure_normal_launch(args: &[OsString]) -> io::Result<bool> {
         if !is_elevated()? {
             return Ok(false);
@@ -196,8 +194,7 @@ mod windows_platform {
         // SAFETY: OpenProcess returned an owned process handle.
         let shell = unsafe { OwnedHandle::from_raw_handle(shell.0) };
         if process_is_elevated(raw_handle(&shell))? {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied,
-                "当前桌面进程具有管理员权限，无法启动普通权限安装器。请在启用 UAC 的普通用户桌面运行安装器。"));
+            return Ok(false);
         }
         launch_from_explorer(&std::env::current_exe()?, args)?;
         Ok(true)
@@ -371,15 +368,8 @@ mod windows_platform {
             check_resources(files, roots)
         }
 
-        /// Requests UAC once and keeps the privileged worker alive until finish.
+        /// Starts a privileged worker and keeps it alive until finish.
         pub fn authorize() -> io::Result<Self> {
-            if is_elevated()? {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "the interactive installer must run unelevated before authorizing its worker",
-                ));
-            }
-
             let parent_pid = unsafe { GetCurrentProcessId() };
             let session_id = process_session_id(parent_pid)?;
             let pipe_name = unique_worker_pipe_name(parent_pid);
@@ -652,14 +642,10 @@ mod windows_platform {
             let shell: IShellDispatch2 = application.cast().map_err(win_error)?;
 
             let file = BSTR::from(executable.to_string_lossy().as_ref());
-            let mut arguments = bstr_variant(BSTR::from(parameters.to_string_lossy().as_ref()));
-            let show = integer_variant(1);
-            let launch_result =
-                unsafe { shell.ShellExecute(&file, &arguments, &empty, &empty, &show) }
-                    .map_err(win_error);
-            let clear_result = unsafe { VariantClear(&mut arguments) }.map_err(win_error);
-            launch_result?;
-            clear_result
+            let arguments = VARIANT::from(parameters.to_string_lossy().as_ref());
+            let show = VARIANT::from(1);
+            unsafe { shell.ShellExecute(&file, &arguments, &empty, &empty, &show) }
+                .map_err(win_error)
         })();
         unsafe { OleUninitialize() };
         result
@@ -1147,40 +1133,6 @@ mod windows_platform {
 
     fn wide_os(value: &OsStr) -> Vec<u16> {
         value.encode_wide().chain(Some(0)).collect()
-    }
-
-    fn bstr_variant(value: BSTR) -> VARIANT {
-        VARIANT {
-            Anonymous: VARIANT_0 {
-                Anonymous: std::mem::ManuallyDrop::new(
-                    windows::Win32::System::Variant::VARIANT_0_0 {
-                        vt: VT_BSTR,
-                        wReserved1: 0,
-                        wReserved2: 0,
-                        wReserved3: 0,
-                        Anonymous: VARIANT_0_0_0 {
-                            bstrVal: std::mem::ManuallyDrop::new(value),
-                        },
-                    },
-                ),
-            },
-        }
-    }
-
-    fn integer_variant(value: i32) -> VARIANT {
-        VARIANT {
-            Anonymous: VARIANT_0 {
-                Anonymous: std::mem::ManuallyDrop::new(
-                    windows::Win32::System::Variant::VARIANT_0_0 {
-                        vt: VT_I4,
-                        wReserved1: 0,
-                        wReserved2: 0,
-                        wReserved3: 0,
-                        Anonymous: VARIANT_0_0_0 { lVal: value },
-                    },
-                ),
-            },
-        }
     }
 
     fn raw_handle(handle: &OwnedHandle) -> HANDLE {

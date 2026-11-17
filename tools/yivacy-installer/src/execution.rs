@@ -102,7 +102,7 @@ fn execute_inner<S: Session>(
     let mut session = perform(
         progress,
         PlanStep::RequestPermission,
-        "请在 UAC 对话框中授权输入法注册操作",
+        "正在启动管理员工作进程",
         authorize,
     )?;
     if selection.operation == Operation::Install {

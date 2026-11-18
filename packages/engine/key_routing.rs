@@ -73,13 +73,18 @@ pub(super) enum KeyRoutePlan {
     Execute(KeyExecution),
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct KeyCompletion {
+    pub(super) identity: KeyIdentity,
+    pub(super) phase: KeyEventPhase,
+    pub(super) override_disposition: Option<KeyDisposition>,
+    pub(super) alternating_mapping_index: Option<usize>,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct KeyExecution {
-    pub identity: KeyIdentity,
-    pub phase: KeyEventPhase,
-    pub override_disposition: Option<KeyDisposition>,
-    pub alternating_mapping_index: Option<usize>,
-    pub command: KeyCommand,
+    pub(super) completion: KeyCompletion,
+    pub(super) command: KeyCommand,
 }
 
 #[derive(Clone, Debug)]
@@ -308,10 +313,12 @@ impl KeyRouteState {
         };
 
         KeyRoutePlan::Execute(KeyExecution {
-            identity,
-            phase: KeyEventPhase::Down,
-            override_disposition: None,
-            alternating_mapping_index,
+            completion: KeyCompletion {
+                identity,
+                phase: KeyEventPhase::Down,
+                override_disposition: None,
+                alternating_mapping_index,
+            },
             command,
         })
     }
@@ -340,10 +347,12 @@ impl KeyRouteState {
                 })
         else {
             return KeyRoutePlan::Execute(KeyExecution {
-                identity,
-                phase: KeyEventPhase::Up,
-                override_disposition: None,
-                alternating_mapping_index: None,
+                completion: KeyCompletion {
+                    identity,
+                    phase: KeyEventPhase::Up,
+                    override_disposition: None,
+                    alternating_mapping_index: None,
+                },
                 command: KeyCommand::Decision {
                     disposition,
                     effect: None,
@@ -356,10 +365,12 @@ impl KeyRouteState {
         let (command, alternating_mapping_index) =
             self.plan_output(mapping_index, output, context, state, stroke);
         KeyRoutePlan::Execute(KeyExecution {
-            identity,
-            phase: KeyEventPhase::Up,
-            override_disposition,
-            alternating_mapping_index,
+            completion: KeyCompletion {
+                identity,
+                phase: KeyEventPhase::Up,
+                override_disposition,
+                alternating_mapping_index,
+            },
             command,
         })
     }

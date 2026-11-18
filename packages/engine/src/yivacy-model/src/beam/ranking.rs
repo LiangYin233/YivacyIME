@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_rules::DecoderParameters;
-use yivacy_types::is_cancelled;
+use yivacy_types::{is_cancelled, retain_top_sorted};
 
 #[derive(Clone, Copy)]
 pub(in super::super) struct RelativeScoredBeamEntry<'a> {
@@ -292,17 +292,6 @@ fn relative_scored_entry_order(
         .then_with(|| left.entry.code().cmp(right.entry.code()))
 }
 
-pub(in super::super) fn rank_relative_scored_entries_with_limit(
-    entries: &mut Vec<RelativeScoredBeamEntry<'_>>,
-    limit: usize,
-) {
-    if entries.len() > limit {
-        entries.select_nth_unstable_by(limit - 1, relative_scored_entry_order);
-        entries.truncate(limit);
-    }
-    entries.sort_unstable_by(relative_scored_entry_order);
-}
-
 pub(in super::super) fn relative_rank_is_exact(
     path_score: i32,
     minimum_prefix: i64,
@@ -443,9 +432,10 @@ where
     );
     if relative_rank_is_exact(path.score_q16, minimum_prefix, maximum_prefix) {
         text_groups.select_relative(all_parts, relative_entries);
-        rank_relative_scored_entries_with_limit(
+        retain_top_sorted(
             relative_entries,
             settings.parameters.decoder.max_edge_entries,
+            relative_scored_entry_order,
         );
         if let Some(key) = key {
             if rank_cache.buckets.len() < settings.parameters.cache.max_beam_ranks {
@@ -475,9 +465,10 @@ where
     } else {
         status.saturation_fallback = true;
         text_groups.select_scored(all_parts, path, ranked_entries);
-        rank_scored_entries_with_limit(
+        retain_top_sorted(
             ranked_entries,
             settings.parameters.decoder.max_edge_entries,
+            scored_entry_order,
         );
     }
     Some(status)
@@ -490,15 +481,4 @@ fn scored_entry_order(left: &ScoredBeamEntry<'_>, right: &ScoredBeamEntry<'_>) -
         .cmp(&left.scores.0)
         .then_with(|| left.entry.text().cmp(right.entry.text()))
         .then_with(|| left.entry.code().cmp(right.entry.code()))
-}
-
-pub(in super::super) fn rank_scored_entries_with_limit(
-    entries: &mut Vec<ScoredBeamEntry<'_>>,
-    limit: usize,
-) {
-    if entries.len() > limit {
-        entries.select_nth_unstable_by(limit - 1, scored_entry_order);
-        entries.truncate(limit);
-    }
-    entries.sort_unstable_by(scored_entry_order);
 }

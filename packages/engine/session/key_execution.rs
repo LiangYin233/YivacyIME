@@ -4,8 +4,9 @@ use super::commit::CommitSelection;
 use super::Session;
 use crate::candidates::{CandidateQuery, CandidateQueryResult};
 use crate::key_routing::{
-    is_text_key, KeyCommand, KeyDisposition, KeyEffect, KeyEventPhase, KeyExecution, KeyIdentity,
-    KeyInputEvent, KeyRoutePlan, KeyRoutingContext, KeyRoutingDecision, KeySessionState,
+    is_text_key, KeyCommand, KeyCompletion, KeyDisposition, KeyEffect, KeyEventPhase, KeyExecution,
+    KeyIdentity, KeyInputEvent, KeyRoutePlan, KeyRoutingContext, KeyRoutingDecision,
+    KeySessionState,
 };
 use std::fmt;
 use std::sync::atomic::AtomicBool;
@@ -38,14 +39,6 @@ fn is_limit_error(error: &YivacyError) -> bool {
         error.code(),
         ErrorCode::InputTooLong | ErrorCode::ResourceLimit
     )
-}
-
-#[derive(Clone, Copy, Debug)]
-struct KeyCompletion {
-    identity: KeyIdentity,
-    phase: KeyEventPhase,
-    override_disposition: Option<KeyDisposition>,
-    alternating_mapping_index: Option<usize>,
 }
 
 /// Deferred routing work resumed once its background candidate query completes.
@@ -154,18 +147,9 @@ impl Session {
         context: &KeyRoutingContext,
     ) -> Result<KeyRouteOutcome, YivacyError> {
         let KeyExecution {
-            identity,
-            phase,
-            override_disposition,
-            alternating_mapping_index,
+            completion,
             command,
         } = execution;
-        let completion = KeyCompletion {
-            identity,
-            phase,
-            override_disposition,
-            alternating_mapping_index,
-        };
         match command {
             KeyCommand::Decision {
                 disposition,
@@ -387,8 +371,7 @@ impl Session {
             return self.finish_commit_with_suffix(completion, "", false);
         };
 
-        let result = self.select_candidate_deferred(candidate_id);
-        self.finish_handle_on_limit(completion, result, |_| true)
+        self.apply_deferred_candidate_selection(candidate_id, completion)
     }
 
     fn select_candidate_at(
@@ -404,6 +387,14 @@ impl Session {
         let Some(candidate_id) = self.candidate_at(context, ordinal) else {
             return self.pass_key_to_host(fallback_stroke, completion);
         };
+        self.apply_deferred_candidate_selection(candidate_id, completion)
+    }
+
+    fn apply_deferred_candidate_selection(
+        &mut self,
+        candidate_id: u32,
+        completion: KeyCompletion,
+    ) -> Result<KeyRouteOutcome, YivacyError> {
         let result = self.select_candidate_deferred(candidate_id);
         self.finish_handle_on_limit(completion, result, |_| true)
     }

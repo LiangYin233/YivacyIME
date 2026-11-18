@@ -28,9 +28,7 @@ use yivacy_pinyin::PinyinGraph;
 use yivacy_rules::{DecoderParameters, EngineParameters, RankingParameters};
 #[cfg(test)]
 use yivacy_types::ContextScoreSnapshot;
-use yivacy_types::{
-    is_cancelled, Candidate, CandidateAttribute, CandidateSource, LearningToken, SegmentKind,
-};
+use yivacy_types::{is_cancelled, Candidate, CandidateAttribute, CandidateSource, LearningToken};
 
 #[cfg(test)]
 pub(super) use path::{
@@ -296,8 +294,8 @@ impl BeamLattice {
         let mut prepared_iter = prepared_by_position.iter_mut();
         let mut learned_prepared = HashMap::<usize, Arc<PreparedEntryMetadata>>::new();
         let mut score_cache = BeamScoreCache::from_cache(&settings.parameters.cache);
-        let mut rank_scratch = RankEdgeScratch::new();
         let mut rank_cache = BeamRankCache::default();
+        let mut rank_scratch = RankEdgeScratch::new();
 
         for (position, search_edges) in edges_by_start
             .iter()
@@ -369,15 +367,14 @@ impl BeamLattice {
                     {
                         continue;
                     }
-                    let edge_view = BeamEdgeView {
-                        beam_edge: search_edge,
-                        dictionary_entries: &prepared_data.dictionary_entries,
-                        learned_metadata: &prepared_data.learned_metadata,
-                    };
                     let request = EdgeRankRequest {
                         scoring,
                         path: &path,
-                        edge: edge_view,
+                        edge: BeamEdgeView {
+                            beam_edge: search_edge,
+                            dictionary_entries: &prepared_data.dictionary_entries,
+                            learned_metadata: &prepared_data.learned_metadata,
+                        },
                         ends_input: search_edge.edge.end == code_len,
                         settings,
                         prepared_context: prepared_context.as_ref(),
@@ -400,31 +397,42 @@ impl BeamLattice {
                     }
                     #[cfg(not(feature = "benchmark-timings"))]
                     let _ = rank_status;
-                    yivacy_rules::measure_stage!(timings, expand_prune_ns, {
-                        let end = search_edge.edge.end;
-                        for scored in rank_scratch.drain_ranked() {
-                            // A full destination beam already has enough eligible
-                            // paths ahead of this entry and the rest of this edge.
-                            if !self.accepts_score(end, scored.scores.0) {
-                                break;
-                            }
-                            #[cfg(feature = "benchmark-timings")]
-                            {
-                                timings.expanded_paths += 1;
-                            }
-                            let next_path = path.extend_edge(
-                                &search_edge.edge,
-                                &search_edge.shared_code,
-                                scored.metadata,
-                                scored.scores,
-                            );
-                            self.push_and_maybe_prune(end, next_path);
-                        }
-                    });
+                    self.push_ranked_edge_paths(&path, search_edge, &mut rank_scratch, timings);
                 }
             }
         }
         Some(())
+    }
+
+    fn push_ranked_edge_paths(
+        &mut self,
+        path: &PartialPath,
+        search_edge: &BeamEdge<'_>,
+        rank_scratch: &mut RankEdgeScratch<'_>,
+        #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
+        timings: &mut BeamStageTimings,
+    ) {
+        yivacy_rules::measure_stage!(timings, expand_prune_ns, {
+            let end = search_edge.edge.end;
+            for scored in rank_scratch.drain_ranked() {
+                // A full destination beam already has enough eligible
+                // paths ahead of this entry and the rest of this edge.
+                if !self.accepts_score(end, scored.scores.0) {
+                    break;
+                }
+                #[cfg(feature = "benchmark-timings")]
+                {
+                    timings.expanded_paths += 1;
+                }
+                let next_path = path.extend_edge(
+                    &search_edge.edge,
+                    &search_edge.shared_code,
+                    scored.metadata,
+                    scored.scores,
+                );
+                self.push_and_maybe_prune(end, next_path);
+            }
+        });
     }
 
     /// Turns the paths that reached the end of the input into candidates.
@@ -540,11 +548,11 @@ fn build_beam_edges<'user>(
         }
         if full_spelling_coverage
             && !is_zero_penalty_full_spelling_edge(&edge)
-            && !ends_input_with_reading(&edge, code_len)
+            && !edge.ends_input_with_reading(code_len)
         {
             continue;
         }
-        if is_search_edge(&edge, code_len) {
+        if edge.is_search_edge(code_len) {
             let start = edge.start;
             drafts_by_start[start].push(beam_edge_draft(edge));
         }
@@ -553,7 +561,7 @@ fn build_beam_edges<'user>(
         let mut correction_edges = analysis
             .correction_edges
             .iter()
-            .filter(|edge| is_search_edge(edge, code_len))
+            .filter(|edge| edge.is_search_edge(code_len))
             .cloned()
             .collect::<Vec<_>>();
         correction_edges.sort_by(edge_order);
@@ -579,18 +587,6 @@ fn build_beam_edges<'user>(
         edges.sort_by(|left, right| edge_order(&left.edge, &right.edge));
     }
     Some(edges_by_start)
-}
-
-/// True when a partial edge ends this input and carries a reading, so the
-/// decoded path can stop there.
-fn ends_input_with_reading(edge: &SegmentEdge, code_len: usize) -> bool {
-    edge.kind == SegmentKind::Partial && edge.reading.is_some() && edge.end == code_len
-}
-
-/// True when the edge may start a search path from its own start position.
-fn is_search_edge(edge: &SegmentEdge, code_len: usize) -> bool {
-    (edge.kind == SegmentKind::Exact || ends_input_with_reading(edge, code_len))
-        && edge.start < code_len
 }
 
 /// Wraps one analysis edge in a staging draft before learned buckets are shared.

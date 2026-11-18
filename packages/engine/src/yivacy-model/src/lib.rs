@@ -15,8 +15,6 @@ mod weights;
 pub use analysis::SegmentationAnalysis;
 pub use beam::BeamStageTimings;
 pub use octagram::{validate_octagram_file, OctagramModel};
-pub use ranking::rank_final_candidates;
-pub use recall::{candidate_order, exact_candidates_with_analysis};
 pub use refresh::{
     refresh, CandidateInput, CandidateOutput, CandidateTextProjection, RefreshedCandidate,
 };

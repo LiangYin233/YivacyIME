@@ -88,29 +88,16 @@ pub fn refresh(
         max_correction_edits
     };
     let mut timings = CandidateStageTimings::default();
-    let analysis = if let Some(cancellation) = input.cancellation {
-        yivacy_rules::measure_stage!(&mut timings, analysis_ns, {
-            SegmentationAnalysis::new_incremental_cancellable(
-                dictionary,
-                code,
-                correction_edits,
-                input.previous_analysis,
-                Arc::clone(input.parameters),
-                cancellation,
-            )
-        })
-    } else {
-        Some(yivacy_rules::measure_stage!(&mut timings, analysis_ns, {
-            SegmentationAnalysis::new_incremental(
-                dictionary,
-                code,
-                correction_edits,
-                input.previous_analysis,
-                Arc::clone(input.parameters),
-            )
-        }))
-    };
-    let Some(analysis) = analysis else {
+    let Some(analysis) = yivacy_rules::measure_stage!(&mut timings, analysis_ns, {
+        SegmentationAnalysis::new_incremental(
+            dictionary,
+            code,
+            correction_edits,
+            input.previous_analysis,
+            Arc::clone(input.parameters),
+            input.cancellation,
+        )
+    }) else {
         return Ok(None);
     };
     let Some(ranked) = rank_candidates(

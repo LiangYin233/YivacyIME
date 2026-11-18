@@ -179,7 +179,7 @@ pub(super) fn overlay_from_export(
     parameters: std::sync::Arc<yivacy_rules::LearningParameters>,
 ) -> UserOverlay {
     let mut overlay = UserOverlay {
-        parameters: parameters.clone(),
+        parameters: std::sync::Arc::clone(&parameters),
         event_sequence: export.event_sequence,
         ..UserOverlay::default()
     };
@@ -243,42 +243,108 @@ pub(super) fn overlay_from_export(
     overlay
 }
 
+const UPSERT_CONTEXT_UNIGRAM_SQL: &str = "\
+    INSERT INTO user_context_unigram(word, frequency, effective_frequency, last_sequence) \
+    VALUES (?1, ?2, ?3, ?4) \
+    ON CONFLICT(word) DO UPDATE SET \
+      frequency = excluded.frequency, effective_frequency = excluded.effective_frequency, \
+      last_sequence = excluded.last_sequence";
+
+const UPSERT_CONTEXT_BIGRAM_SQL: &str = "\
+    INSERT INTO user_context_bigram(previous_word, next_word, frequency, effective_frequency, last_sequence) \
+    VALUES (?1, ?2, ?3, ?4, ?5) \
+    ON CONFLICT(previous_word, next_word) DO UPDATE SET \
+      frequency = excluded.frequency, effective_frequency = excluded.effective_frequency, \
+      last_sequence = excluded.last_sequence";
+
 pub(super) fn merge_data(
     connection: &mut Connection,
     local: &UserOverlay,
     merged: &UserOverlay,
 ) -> Result<(), YivacyError> {
     let transaction = connection.transaction().map_err(map_io)?;
-    for (key, row) in &merged.counts {
-        let (code, text) = key;
-        if local.counts.get(key) == Some(row) {
-            continue;
+    {
+        let mut entry_stmt = transaction
+            .prepare_cached(
+                "INSERT INTO user_entry(code, text, frequency, effective_frequency, last_sequence, source, reading_json) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+                 ON CONFLICT(code, text) DO UPDATE SET \
+                   frequency = excluded.frequency, effective_frequency = excluded.effective_frequency, \
+                   last_sequence = excluded.last_sequence, source = excluded.source, \
+                   reading_json = excluded.reading_json",
+            )
+            .map_err(map_io)?;
+        for (key, row) in &merged.counts {
+            let (code, text) = key;
+            if local.counts.get(key) == Some(row) {
+                continue;
+            }
+            let reading = serde_json::to_string(&row.reading)
+                .map_err(|_| YivacyError::new(ErrorCode::Parse))?;
+            entry_stmt
+                .execute(params![
+                    code,
+                    text,
+                    row.counters.frequency,
+                    row.counters.effective_frequency,
+                    row.counters.last_sequence,
+                    source_value(row.source),
+                    reading
+                ])
+                .map_err(map_io)?;
         }
-        let reading =
-            serde_json::to_string(&row.reading).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
-        transaction.execute("INSERT INTO user_entry(code, text, frequency, effective_frequency, last_sequence, source, reading_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(code, text) DO UPDATE SET frequency=excluded.frequency, effective_frequency=excluded.effective_frequency, last_sequence=excluded.last_sequence, source=excluded.source, reading_json=excluded.reading_json", params![code, text, row.counters.frequency, row.counters.effective_frequency, row.counters.last_sequence, source_value(row.source), reading]).map_err(map_io)?;
-    }
-    for (key, row) in &merged.permanent_entries {
-        let (code, text) = key;
-        if local.permanent_entries.get(key) == Some(row) {
-            continue;
+        let mut permanent_stmt = transaction
+            .prepare_cached(
+                "INSERT INTO user_permanent_entry(code, text, reading_json) \
+                 VALUES (?1, ?2, ?3) \
+                 ON CONFLICT(code, text) DO UPDATE SET reading_json = excluded.reading_json",
+            )
+            .map_err(map_io)?;
+        for (key, row) in &merged.permanent_entries {
+            let (code, text) = key;
+            if local.permanent_entries.get(key) == Some(row) {
+                continue;
+            }
+            let reading = serde_json::to_string(&row.reading)
+                .map_err(|_| YivacyError::new(ErrorCode::Parse))?;
+            permanent_stmt
+                .execute(params![code, text, reading])
+                .map_err(map_io)?;
         }
-        let reading =
-            serde_json::to_string(&row.reading).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
-        transaction.execute("INSERT INTO user_permanent_entry(code, text, reading_json) VALUES (?1, ?2, ?3) ON CONFLICT(code, text) DO UPDATE SET reading_json=excluded.reading_json", params![code, text, reading]).map_err(map_io)?;
-    }
-    for (word, row) in &merged.context_unigrams {
-        if local.context_unigrams.get(word) == Some(row) {
-            continue;
+        let mut unigram_stmt = transaction
+            .prepare_cached(UPSERT_CONTEXT_UNIGRAM_SQL)
+            .map_err(map_io)?;
+        for (word, row) in &merged.context_unigrams {
+            if local.context_unigrams.get(word) == Some(row) {
+                continue;
+            }
+            unigram_stmt
+                .execute(params![
+                    word,
+                    row.frequency,
+                    row.effective_frequency,
+                    row.last_sequence
+                ])
+                .map_err(map_io)?;
         }
-        transaction.execute("INSERT INTO user_context_unigram(word, frequency, effective_frequency, last_sequence) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(word) DO UPDATE SET frequency=excluded.frequency, effective_frequency=excluded.effective_frequency, last_sequence=excluded.last_sequence", params![word, row.frequency, row.effective_frequency, row.last_sequence]).map_err(map_io)?;
-    }
-    for (key, row) in &merged.context_bigrams {
-        let (previous, next) = key;
-        if local.context_bigrams.get(key) == Some(row) {
-            continue;
+        let mut bigram_stmt = transaction
+            .prepare_cached(UPSERT_CONTEXT_BIGRAM_SQL)
+            .map_err(map_io)?;
+        for (key, row) in &merged.context_bigrams {
+            let (previous, next) = key;
+            if local.context_bigrams.get(key) == Some(row) {
+                continue;
+            }
+            bigram_stmt
+                .execute(params![
+                    previous,
+                    next,
+                    row.frequency,
+                    row.effective_frequency,
+                    row.last_sequence
+                ])
+                .map_err(map_io)?;
         }
-        transaction.execute("INSERT INTO user_context_bigram(previous_word, next_word, frequency, effective_frequency, last_sequence) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(previous_word, next_word) DO UPDATE SET frequency=excluded.frequency, effective_frequency=excluded.effective_frequency, last_sequence=excluded.last_sequence", params![previous, next, row.frequency, row.effective_frequency, row.last_sequence]).map_err(map_io)?;
     }
     transaction.commit().map_err(map_io)
 }
@@ -288,18 +354,7 @@ pub(super) fn replace_data(
     export: &UserDataExport,
 ) -> Result<(), YivacyError> {
     let transaction = connection.transaction().map_err(map_io)?;
-    transaction
-        .execute("DELETE FROM user_entry", [])
-        .map_err(map_io)?;
-    transaction
-        .execute("DELETE FROM user_permanent_entry", [])
-        .map_err(map_io)?;
-    transaction
-        .execute("DELETE FROM user_context_unigram", [])
-        .map_err(map_io)?;
-    transaction
-        .execute("DELETE FROM user_context_bigram", [])
-        .map_err(map_io)?;
+    clear_tables(&transaction, &ALL_TABLES)?;
     for entry in &export.entries {
         let reading_json = serde_json::to_string(&entry.reading)
             .map_err(|_| YivacyError::new(ErrorCode::Parse))?;
@@ -370,6 +425,14 @@ const ALL_TABLES: [&str; 4] = [
     "user_context_bigram",
 ];
 
+fn clear_tables(transaction: &Transaction<'_>, tables: &[&str]) -> Result<(), YivacyError> {
+    for table in tables {
+        let statement = format!("DELETE FROM {table}");
+        transaction.execute(&statement, []).map_err(map_io)?;
+    }
+    Ok(())
+}
+
 pub(super) fn clear_user_rows(
     connection: &mut Connection,
     scope: UserDictionaryClearScope,
@@ -380,10 +443,7 @@ pub(super) fn clear_user_rows(
         UserDictionaryClearScope::Permanent => (&PERMANENT_TABLES, false),
         UserDictionaryClearScope::All => (&ALL_TABLES, true),
     };
-    for table in tables {
-        let statement = format!("DELETE FROM {table}");
-        transaction.execute(&statement, []).map_err(map_io)?;
-    }
+    clear_tables(&transaction, tables)?;
     if reset_sequence {
         transaction
             .execute(
@@ -584,20 +644,8 @@ impl LearningTarget for SqlTarget<'_, '_> {
     ) -> Result<(), YivacyError> {
         let transaction = self.transaction;
         let sql = match key {
-            ContextKey::Unigram(_) => {
-                "INSERT INTO user_context_unigram(word, frequency, effective_frequency, last_sequence) \
-                 VALUES (?1, ?2, ?3, ?4) \
-                 ON CONFLICT(word) DO UPDATE SET \
-                   frequency = excluded.frequency, effective_frequency = excluded.effective_frequency, \
-                   last_sequence = excluded.last_sequence"
-            }
-            ContextKey::Bigram(_, _) => {
-                "INSERT INTO user_context_bigram(previous_word, next_word, frequency, effective_frequency, last_sequence) \
-                 VALUES (?1, ?2, ?3, ?4, ?5) \
-                 ON CONFLICT(previous_word, next_word) DO UPDATE SET \
-                   frequency = excluded.frequency, effective_frequency = excluded.effective_frequency, \
-                   last_sequence = excluded.last_sequence"
-            }
+            ContextKey::Unigram(_) => UPSERT_CONTEXT_UNIGRAM_SQL,
+            ContextKey::Bigram(_, _) => UPSERT_CONTEXT_BIGRAM_SQL,
         };
         let mut statement = transaction.prepare_cached(sql).map_err(map_io)?;
         match key {

@@ -240,17 +240,6 @@ fn extend_text_hash(mut hash: u64, text: &str) -> u64 {
     hash
 }
 
-fn path_has_permanent_user_entry(
-    model: Option<&dyn ContextScoreSnapshot>,
-    token_path: &[LearningToken],
-) -> bool {
-    model.is_some_and(|model| {
-        token_path
-            .iter()
-            .any(|token| model.is_permanent_phrase(&token.code, &token.text))
-    })
-}
-
 pub(super) fn candidate_has_permanent_user_entry(
     model: Option<&dyn ContextScoreSnapshot>,
     candidate_code: &str,
@@ -270,7 +259,9 @@ pub(super) fn candidate_has_permanent_user_entry(
         model.is_permanent_phrase(candidate_code, candidate_text)
             || (!canonical_reading_code.is_empty()
                 && model.is_permanent_phrase(&canonical_reading_code, candidate_text))
-            || path_has_permanent_user_entry(Some(model), token_path)
+            || token_path
+                .iter()
+                .any(|token| model.is_permanent_phrase(&token.code, &token.text))
     })
 }
 

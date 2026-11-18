@@ -16,6 +16,23 @@ pub fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
     cancellation.is_some_and(|token| token.load(AtomicOrdering::Acquire))
 }
 
+/// Retains at most `limit` smallest items ordered by `compare`, sorted ascending.
+pub fn retain_top_sorted<T>(
+    items: &mut Vec<T>,
+    limit: usize,
+    mut compare: impl FnMut(&T, &T) -> Ordering,
+) {
+    if limit == 0 {
+        items.clear();
+        return;
+    }
+    if items.len() > limit {
+        items.select_nth_unstable_by(limit, &mut compare);
+        items.truncate(limit);
+    }
+    items.sort_unstable_by(compare);
+}
+
 /// Maximum UTF-16 length of one pre-edit string.
 pub const MAX_PREEDIT_UTF16: usize = 256;
 /// Maximum UTF-16 length of one committed string.

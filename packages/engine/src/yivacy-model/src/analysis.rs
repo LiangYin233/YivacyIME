@@ -52,6 +52,18 @@ impl SegmentEdge {
             correction_syllables: 0,
         }
     }
+
+    /// True when a partial edge ends this input and carries a reading, so a
+    /// decoded path can stop there.
+    pub(super) fn ends_input_with_reading(&self, code_len: usize) -> bool {
+        self.kind == SegmentKind::Partial && self.reading.is_some() && self.end == code_len
+    }
+
+    /// True when this edge can participate in a decoded path across `code_len`.
+    pub(super) fn is_search_edge(&self, code_len: usize) -> bool {
+        (self.kind == SegmentKind::Exact || self.ends_input_with_reading(code_len))
+            && self.start < code_len
+    }
 }
 
 /// Marks the positions the input start reaches, walking the edges grouped by
@@ -154,48 +166,13 @@ impl SegmentationAnalysis {
             max_correction_edits,
             None,
             default_engine_parameters(),
-        )
-    }
-
-    /// Builds a refresh analysis, reusing safe graph and dictionary-match prefixes.
-    pub(crate) fn new_incremental(
-        dictionary: &MemoryDictionary,
-        code: &str,
-        max_correction_edits: u8,
-        previous: Option<&Self>,
-        parameters: Arc<EngineParameters>,
-    ) -> Self {
-        Self::new_incremental_inner(
-            dictionary,
-            code,
-            max_correction_edits,
-            previous,
-            parameters,
             None,
         )
         .expect("analysis without cancellation always completes")
     }
 
-    /// Cancellable variant of [`Self::new_incremental`].
-    pub(crate) fn new_incremental_cancellable(
-        dictionary: &MemoryDictionary,
-        code: &str,
-        max_correction_edits: u8,
-        previous: Option<&Self>,
-        parameters: Arc<EngineParameters>,
-        cancellation: &AtomicBool,
-    ) -> Option<Self> {
-        Self::new_incremental_inner(
-            dictionary,
-            code,
-            max_correction_edits,
-            previous,
-            parameters,
-            Some(cancellation),
-        )
-    }
-
-    fn new_incremental_inner(
+    /// Builds a refresh analysis, reusing safe graph and dictionary-match prefixes.
+    pub(crate) fn new_incremental(
         dictionary: &MemoryDictionary,
         code: &str,
         max_correction_edits: u8,
@@ -328,7 +305,7 @@ impl SegmentationAnalysis {
         entries: impl Iterator<Item = DictionaryEntryView<'a>>,
     ) -> BTreeMap<String, CandidateMatchKind> {
         let fallback = self.code_match_kind(code);
-        let bucket = scan_homophone_bucket(entries, Some(self), code, None, || {})
+        let bucket = scan_homophone_bucket(entries, Some(self), code, None)
             .expect("uncancellable bucket scan completes");
         bucket
             .rows
@@ -389,6 +366,8 @@ struct ReadingBucket<'a> {
     distinct_readings: Vec<Arc<[String]>>,
     rows: HashMap<&'a str, BucketRowState>,
     has_match_kinds: bool,
+    #[cfg(feature = "benchmark-timings")]
+    row_count: u64,
 }
 
 fn scan_homophone_bucket<'a>(
@@ -396,17 +375,21 @@ fn scan_homophone_bucket<'a>(
     analysis: Option<&SegmentationAnalysis>,
     code: &str,
     cancellation: Option<&AtomicBool>,
-    mut on_row: impl FnMut(),
 ) -> Option<ReadingBucket<'a>> {
     let fallback = analysis.map(|analysis| analysis.code_match_kind(code));
     let mut distinct_readings: Vec<Arc<[String]>> = Vec::new();
     let mut last_reading: Option<(u32, Option<CandidateMatchKind>)> = None;
     let mut rows = HashMap::<&'a str, BucketRowState>::new();
+    #[cfg(feature = "benchmark-timings")]
+    let mut row_count = 0_u64;
     for entry in entries {
         if is_cancelled(cancellation) {
             return None;
         }
-        on_row();
+        #[cfg(feature = "benchmark-timings")]
+        {
+            row_count += 1;
+        }
         let (reading_idx, kind) = if entry.reading_is_authoritative() {
             let (idx, kind) = match last_reading {
                 Some((prev_idx, prev_kind))
@@ -469,6 +452,8 @@ fn scan_homophone_bucket<'a>(
         distinct_readings,
         rows,
         has_match_kinds: analysis.is_some(),
+        #[cfg(feature = "benchmark-timings")]
+        row_count,
     })
 }
 
@@ -510,25 +495,16 @@ impl<'a> ReadingCache<'a> {
             {
                 self.bucket_scans += 1;
             }
-            #[cfg(feature = "benchmark-timings")]
-            let mut rows_scanned = 0_u64;
             let bucket = scan_homophone_bucket(
                 self.dictionary.lookup(code, usize::MAX),
                 analysis,
                 code,
                 cancellation,
-                || {
-                    #[cfg(feature = "benchmark-timings")]
-                    {
-                        rows_scanned += 1;
-                    }
-                },
-            );
+            )?;
             #[cfg(feature = "benchmark-timings")]
             {
-                self.rows_scanned += rows_scanned;
+                self.rows_scanned += bucket.row_count;
             }
-            let bucket = bucket?;
             self.buckets.insert(code.to_owned(), bucket);
         }
         self.buckets.get(code)
@@ -802,28 +778,24 @@ pub(super) fn prune_mixed_segment_edges(
                 .unwrap_or(i32::MIN),
         );
     }
-    let usable = |edge: &SegmentEdge| {
-        edge.kind == SegmentKind::Exact
-            || (edge.kind == SegmentKind::Partial
-                && edge.reading.is_some()
-                && edge.end == input_len)
-    };
     let reachable = reachable_from_start(
         input_len,
         &by_start,
         |index| edges[index].end,
-        |index| usable(&edges[index]),
+        |index| edges[index].is_search_edge(input_len),
     );
     let can_complete = can_reach_end(
         input_len,
         &by_start,
         |index| edges[index].end,
-        |index| usable(&edges[index]),
+        |index| edges[index].is_search_edge(input_len),
     );
     for (start, bucket) in by_start.iter_mut().enumerate() {
         if can_complete[0] {
             bucket.retain(|index| {
-                reachable[start] && usable(&edges[*index]) && can_complete[edges[*index].end]
+                reachable[start]
+                    && edges[*index].is_search_edge(input_len)
+                    && can_complete[edges[*index].end]
             });
         }
         bucket.sort_by(|left, right| {
@@ -987,10 +959,10 @@ fn best_segments_from_edges(
     if is_cancelled(cancellation) {
         return Ok(None);
     }
-    let chars: Vec<char> = code.chars().collect();
-    let mut by_start = vec![Vec::new(); chars.len()];
+    let code_len = code.chars().count();
+    let mut by_start = vec![Vec::new(); code_len];
     for (edge, score) in edges.iter().cloned().zip(edge_scores_q16.iter().copied()) {
-        if edge.start < chars.len() {
+        if edge.start < code_len {
             by_start[edge.start].push((edge, score));
         }
     }
@@ -1007,13 +979,13 @@ fn best_segments_from_edges(
         score_q16: i32,
         edge_indexes: Vec<(usize, usize)>,
     }
-    let mut states: Vec<Option<State>> = vec![None; chars.len() + 1];
+    let mut states: Vec<Option<State>> = vec![None; code_len + 1];
     states[0] = Some(State {
         cost: 0,
         score_q16: 0,
         edge_indexes: Vec::new(),
     });
-    for start in 0..chars.len() {
+    for start in 0..code_len {
         if is_cancelled(cancellation) {
             return Ok(None);
         }
@@ -1025,9 +997,11 @@ fn best_segments_from_edges(
                 return Ok(None);
             }
             let next = edge.end;
-            if next > chars.len() {
+            if next > code_len {
                 continue;
             }
+            let mut edge_indexes = state.edge_indexes.clone();
+            edge_indexes.push((start, edge_index));
             let candidate = State {
                 cost: state.cost.saturating_add(edge.penalty_q16),
                 score_q16: state.score_q16.saturating_add(*score).saturating_sub(
@@ -1037,12 +1011,7 @@ fn best_segments_from_edges(
                         boundary_penalty_q16
                     },
                 ),
-                edge_indexes: state
-                    .edge_indexes
-                    .iter()
-                    .copied()
-                    .chain(std::iter::once((start, edge_index)))
-                    .collect(),
+                edge_indexes,
             };
             let replace = states[next].as_ref().is_none_or(|current| {
                 candidate.cost < current.cost
@@ -1057,7 +1026,7 @@ fn best_segments_from_edges(
         }
     }
 
-    let Some(state) = states[chars.len()].as_ref() else {
+    let Some(state) = states[code_len].as_ref() else {
         return Ok(Some(Vec::new()));
     };
     let mut segments = Vec::with_capacity(state.edge_indexes.len());

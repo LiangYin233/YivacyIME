@@ -58,15 +58,6 @@ impl Engine {
         Ok(Self::from_parts(dictionary, Arc::new(parameters)))
     }
 
-    /// Sets the maximum number of adjacent-key substitutions per input.
-    pub fn with_max_correction_edits(mut self, max_correction_edits: u8) -> Self {
-        let mut parameters = (*self.parameters).clone();
-        parameters.pinyin.max_correction_edits =
-            max_correction_edits.min(parameters.pinyin.correction_edit_limit);
-        self.parameters = Arc::new(parameters);
-        self
-    }
-
     /// Attaches shared immutable extension resources and their runtime options.
     pub fn with_extension_resources(
         mut self,

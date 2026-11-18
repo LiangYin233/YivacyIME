@@ -5,7 +5,7 @@ use yivacy_types::{Action, ErrorCode, KeyStroke, YivacyError};
 
 /// Mutable session-local code buffer. It never stores dictionary text.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct InputBuffer {
+pub(super) struct InputBuffer {
     symbols: Vec<char>,
     cursor: usize,
     limit: usize,
@@ -17,7 +17,7 @@ impl Default for InputBuffer {
     }
 }
 impl InputBuffer {
-    pub fn with_limit(limit: usize) -> Self {
+    pub(super) fn with_limit(limit: usize) -> Self {
         Self {
             symbols: Vec::new(),
             cursor: 0,
@@ -26,17 +26,17 @@ impl InputBuffer {
     }
 
     /// Returns the user-visible raw code without its cursor metadata.
-    pub fn as_string(&self) -> String {
+    pub(super) fn as_string(&self) -> String {
         self.symbols.iter().collect()
     }
 
     /// Returns the number of Unicode scalars in the code buffer.
-    pub fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         self.symbols.len()
     }
 
     /// Removes and returns a leading run of raw code scalars.
-    pub fn consume_prefix(&mut self, count: usize) -> Option<String> {
+    pub(super) fn consume_prefix(&mut self, count: usize) -> Option<String> {
         if count > self.symbols.len() {
             return None;
         }
@@ -47,7 +47,7 @@ impl InputBuffer {
 
     /// Restores raw code before the current buffer and shifts the cursor with it.
     /// Returns `InputTooLong` without mutation when the restored code exceeds the limit.
-    pub fn prepend(&mut self, prefix: &str) -> Result<(), YivacyError> {
+    pub(super) fn prepend(&mut self, prefix: &str) -> Result<(), YivacyError> {
         let count = prefix.chars().count();
         if self.symbols.len().saturating_add(count) > self.limit {
             return Err(YivacyError::new(ErrorCode::InputTooLong));
@@ -58,17 +58,17 @@ impl InputBuffer {
     }
 
     /// Returns true when the buffer has no input.
-    pub fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         self.symbols.is_empty()
     }
 
     /// Returns the cursor in Unicode-scalar positions.
-    pub fn cursor(&self) -> usize {
+    pub(super) fn cursor(&self) -> usize {
         self.cursor
     }
 
     /// Returns the UTF-16 code-unit cursor required by Windows text services.
-    pub fn cursor_utf16(&self) -> u32 {
+    pub(super) fn cursor_utf16(&self) -> u32 {
         self.symbols[..self.cursor]
             .iter()
             .map(|ch| ch.len_utf16() as u32)
@@ -76,7 +76,7 @@ impl InputBuffer {
     }
 
     /// Applies a textual key or one cursor/edit operation to a draft buffer.
-    pub fn apply(&mut self, action: &Action) -> Result<bool, YivacyError> {
+    pub(super) fn apply(&mut self, action: &Action) -> Result<bool, YivacyError> {
         match action {
             Action::Key(stroke) => self.insert_key(*stroke),
             Action::InsertText(text) => self.insert_text(text),
@@ -89,7 +89,7 @@ impl InputBuffer {
     }
 
     /// Deletes the scalar immediately preceding the cursor, when present.
-    pub fn backspace(&mut self) -> bool {
+    fn backspace(&mut self) -> bool {
         if self.cursor == 0 {
             return false;
         }
@@ -99,7 +99,7 @@ impl InputBuffer {
     }
 
     /// Deletes the scalar immediately at the cursor, when present.
-    pub fn delete(&mut self) -> bool {
+    fn delete(&mut self) -> bool {
         if self.cursor >= self.symbols.len() {
             return false;
         }
@@ -108,7 +108,7 @@ impl InputBuffer {
     }
 
     /// Moves the cursor by scalar boundaries and clamps it to the buffer.
-    pub fn move_cursor(&mut self, delta: i32) -> bool {
+    fn move_cursor(&mut self, delta: i32) -> bool {
         let old = self.cursor;
         let next = (self.cursor as i64 + i64::from(delta)).clamp(0, self.symbols.len() as i64);
         self.cursor = next as usize;
@@ -116,7 +116,7 @@ impl InputBuffer {
     }
 
     /// Clears input and cursor state.
-    pub fn clear(&mut self) -> bool {
+    pub(super) fn clear(&mut self) -> bool {
         if self.is_empty() && self.cursor == 0 {
             return false;
         }

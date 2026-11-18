@@ -16,7 +16,8 @@ use yivacy_types::{is_cancelled, Candidate, CandidateAttribute, CandidateSource,
 
 /// Scores exact whole-input rows from the refresh graph, retaining authoritative
 /// syllable distinctions and each row's spelling penalty.
-pub fn exact_candidates_with_analysis(
+#[cfg(test)]
+pub(crate) fn exact_candidates_with_analysis(
     dictionary: &MemoryDictionary,
     analysis: &SegmentationAnalysis,
     limit: usize,
@@ -739,7 +740,7 @@ impl RecallSelection {
 }
 
 /// Orders candidates by descending score, then by the shared tie-breakers.
-pub fn candidate_order(left: &Candidate, right: &Candidate) -> Ordering {
+pub(crate) fn candidate_order(left: &Candidate, right: &Candidate) -> Ordering {
     right
         .score_q16
         .cmp(&left.score_q16)

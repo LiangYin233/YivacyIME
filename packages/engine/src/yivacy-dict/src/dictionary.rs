@@ -440,15 +440,11 @@ impl MemoryDictionary {
             {
                 return None;
             }
-            let next_step = state.step + 1;
-            return Some(TrieCursor {
-                node_index: state.node_index,
-                step: if usize::from(next_step) == node.label_len {
-                    0
-                } else {
-                    next_step
-                },
-            });
+            return Some(advance_label_cursor(
+                state.node_index,
+                state.step,
+                node.label_len,
+            ));
         }
         let child = node.child_start
             + partition_point(node.child_count, |offset| {
@@ -489,6 +485,18 @@ impl MemoryDictionary {
     }
 }
 
+fn advance_label_cursor(node_index: u32, step: u8, label_len: usize) -> TrieCursor {
+    let next_step = step + 1;
+    TrieCursor {
+        node_index,
+        step: if usize::from(next_step) == label_len {
+            0
+        } else {
+            next_step
+        },
+    }
+}
+
 pub(crate) enum TrieChildIter {
     Internal(Option<TrieCursor>),
     Children(Range<usize>),
@@ -506,16 +514,10 @@ impl TrieChildIter {
                     return None;
                 }
                 let symbol = dictionary.trie_symbol(node_index, step);
-                let next_step = state.step + 1;
-                let next = TrieCursor {
-                    node_index: state.node_index,
-                    step: if usize::from(next_step) == node.label_len {
-                        0
-                    } else {
-                        next_step
-                    },
-                };
-                Some((symbol, next))
+                Some((
+                    symbol,
+                    advance_label_cursor(state.node_index, state.step, node.label_len),
+                ))
             }
             Self::Children(range) => {
                 let child = range.next()?;

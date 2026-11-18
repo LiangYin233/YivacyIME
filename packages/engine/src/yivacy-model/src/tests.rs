@@ -611,18 +611,27 @@ macro_rules! yivacy_tests {
             ]);
             let cold = SegmentationAnalysis::new(&dict, "nihao", 0);
             let prefix = SegmentationAnalysis::new(&dict, "ni", 0);
-            let inc = SegmentationAnalysis::new_incremental(&dict, "nihao", 0, Some(&prefix), Arc::new(EngineParameters::default()));
+            let inc = SegmentationAnalysis::new_incremental(
+                &dict,
+                "nihao",
+                0,
+                Some(&prefix),
+                Arc::new(EngineParameters::default()),
+                None,
+            )
+            .expect("analysis without cancellation should complete");
             assert_eq!(cold.edges.len(), inc.edges.len());
 
             let cancelled = AtomicBool::new(true);
-            assert!(SegmentationAnalysis::new_incremental_cancellable(
+            assert!(SegmentationAnalysis::new_incremental(
                 &dict,
                 "nihao",
                 0,
                 None,
                 Arc::new(EngineParameters::default()),
-                &cancelled,
-            ).is_none());
+                Some(&cancelled),
+            )
+            .is_none());
 
             let ctx = TestUserContext {
                 active: true,

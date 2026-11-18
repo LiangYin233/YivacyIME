@@ -304,113 +304,22 @@ impl PinyinGraph {
             return Vec::new();
         }
 
-        let mut matches = BTreeMap::<(usize, usize, bool), (i32, u8, u8)>::new();
-        let mut pending = std::collections::BinaryHeap::new();
-        let mut best_seen = HashMap::new();
+        let mut scratch = ReadingSearchScratch::default();
         for start in 0..self.input_len {
-            let has_viable_first_edge = self.matching_edges_from(start).any(|edge| {
-                if edge.correction_edits > max_edits {
-                    return false;
-                }
-                let Some(syllable) = edge.syllable.as_deref() else {
-                    return true;
-                };
-                syllable == reading[0]
-                    && (!edge.is_partial || (reading.len() == 1 && edge.end == self.input_len))
-            });
-            if !has_viable_first_edge {
+            if !self.has_viable_reading_start(start, reading, max_edits) {
                 continue;
             }
-
-            pending.clear();
-            pending.push(std::cmp::Reverse((0i32, 0u8, 0u8, start, 0usize)));
-            best_seen.clear();
-            best_seen.insert((start, 0usize, 0u8), (0i32, 0u8));
-            let mut scheduled = 1usize;
-            let mut visited = 0usize;
-
-            while let Some(std::cmp::Reverse((
-                penalty,
-                edits,
-                corrected_syllables,
-                position,
-                reading_index,
-            ))) = pending.pop()
-            {
-                if best_seen
-                    .get(&(position, reading_index, corrected_syllables))
-                    .is_some_and(|best| *best < (penalty, edits))
-                {
-                    continue;
-                }
-                if visited >= max_states_per_start {
-                    break;
-                }
-                visited += 1;
-
-                if reading_index == reading.len() {
-                    record_best(
-                        &mut matches,
-                        (start, position, false),
-                        (penalty, edits, corrected_syllables),
-                    );
-                }
-
-                for edge in self.matching_edges_from(position) {
-                    let next_edits = edits.saturating_add(edge.correction_edits);
-                    let next_corrected_syllables =
-                        corrected_syllables.saturating_add(edge.correction_syllables);
-                    if next_edits > max_edits {
-                        continue;
-                    }
-                    let next_penalty = penalty.saturating_add(edge.match_penalty);
-                    let Some(syllable) = edge.syllable.as_deref() else {
-                        if reading_index == reading.len() {
-                            record_best(
-                                &mut matches,
-                                (start, edge.end, false),
-                                (next_penalty, next_edits, next_corrected_syllables),
-                            );
-                        }
-                        schedule_reading_state(
-                            &mut pending,
-                            &mut best_seen,
-                            &mut scheduled,
-                            (edge.end, reading_index, next_corrected_syllables),
-                            next_penalty,
-                            next_edits,
-                            max_states_per_start,
-                        );
-                        continue;
-                    };
-
-                    if reading_index == reading.len() || reading[reading_index] != syllable {
-                        continue;
-                    }
-                    if edge.is_partial {
-                        if reading_index + 1 == reading.len() && edge.end == self.input_len {
-                            record_best(
-                                &mut matches,
-                                (start, edge.end, true),
-                                (next_penalty, next_edits, next_corrected_syllables),
-                            );
-                        }
-                        continue;
-                    }
-                    schedule_reading_state(
-                        &mut pending,
-                        &mut best_seen,
-                        &mut scheduled,
-                        (edge.end, reading_index + 1, next_corrected_syllables),
-                        next_penalty,
-                        next_edits,
-                        max_states_per_start,
-                    );
-                }
-            }
+            self.search_reading_from_start(
+                start,
+                reading,
+                max_edits,
+                max_states_per_start,
+                &mut scratch,
+            );
         }
 
-        let mut result: Vec<_> = matches
+        let mut result: Vec<_> = scratch
+            .matches
             .into_iter()
             .map(
                 |(
@@ -436,6 +345,111 @@ impl PinyinGraph {
         });
         result.truncate(limit);
         result
+    }
+
+    fn has_viable_reading_start(&self, start: usize, reading: &[String], max_edits: u8) -> bool {
+        self.matching_edges_from(start).any(|edge| {
+            if edge.correction_edits > max_edits {
+                return false;
+            }
+            let Some(syllable) = edge.syllable.as_deref() else {
+                return true;
+            };
+            syllable == reading[0]
+                && (!edge.is_partial || (reading.len() == 1 && edge.end == self.input_len))
+        })
+    }
+
+    fn search_reading_from_start(
+        &self,
+        start: usize,
+        reading: &[String],
+        max_edits: u8,
+        max_states_per_start: usize,
+        scratch: &mut ReadingSearchScratch,
+    ) {
+        scratch.pending.clear();
+        scratch
+            .pending
+            .push(std::cmp::Reverse((0i32, 0u8, 0u8, start, 0usize)));
+        scratch.best_seen.clear();
+        scratch.best_seen.insert((start, 0usize, 0u8), (0i32, 0u8));
+        let mut scheduled = 1usize;
+        let mut visited = 0usize;
+
+        while let Some(std::cmp::Reverse((
+            penalty,
+            edits,
+            corrected_syllables,
+            position,
+            reading_index,
+        ))) = scratch.pending.pop()
+        {
+            if scratch
+                .best_seen
+                .get(&(position, reading_index, corrected_syllables))
+                .is_some_and(|best| *best < (penalty, edits))
+            {
+                continue;
+            }
+            if visited >= max_states_per_start {
+                break;
+            }
+            visited += 1;
+
+            if reading_index == reading.len() {
+                scratch.record_best(
+                    (start, position, false),
+                    (penalty, edits, corrected_syllables),
+                );
+            }
+
+            for edge in self.matching_edges_from(position) {
+                let next_edits = edits.saturating_add(edge.correction_edits);
+                if next_edits > max_edits {
+                    continue;
+                }
+                let next_corrected_syllables =
+                    corrected_syllables.saturating_add(edge.correction_syllables);
+                let next_penalty = penalty.saturating_add(edge.match_penalty);
+                let Some(syllable) = edge.syllable.as_deref() else {
+                    if reading_index == reading.len() {
+                        scratch.record_best(
+                            (start, edge.end, false),
+                            (next_penalty, next_edits, next_corrected_syllables),
+                        );
+                    }
+                    scratch.schedule(
+                        &mut scheduled,
+                        (edge.end, reading_index, next_corrected_syllables),
+                        next_penalty,
+                        next_edits,
+                        max_states_per_start,
+                    );
+                    continue;
+                };
+
+                if reading_index == reading.len() || reading[reading_index] != syllable {
+                    continue;
+                }
+                if edge.is_partial {
+                    if reading_index + 1 == reading.len() && edge.end == self.input_len {
+                        scratch.record_best(
+                            (start, edge.end, true),
+                            (next_penalty, next_edits, next_corrected_syllables),
+                        );
+                    }
+                    continue;
+                }
+                scratch.schedule(
+                    &mut scheduled,
+                    (edge.end, reading_index + 1, next_corrected_syllables),
+                    next_penalty,
+                    next_edits,
+                    max_states_per_start,
+                );
+            }
+        }
     }
 
     /// Matches a reading and keeps at most `per_start` matches for each start.
@@ -466,17 +480,6 @@ impl PinyinGraph {
         });
         matches
     }
-}
-
-fn record_best(
-    matches: &mut BTreeMap<(usize, usize, bool), (i32, u8, u8)>,
-    key: (usize, usize, bool),
-    value: (i32, u8, u8),
-) {
-    matches
-        .entry(key)
-        .and_modify(|best| *best = (*best).min(value))
-        .or_insert(value);
 }
 
 fn build_graph_edges_for_start(
@@ -571,31 +574,46 @@ fn build_graph_edges_for_start(
 type ReadingSearchQueue =
     std::collections::BinaryHeap<std::cmp::Reverse<(i32, u8, u8, usize, usize)>>;
 
-fn schedule_reading_state(
-    pending: &mut ReadingSearchQueue,
-    best_seen: &mut HashMap<(usize, usize, u8), (i32, u8)>,
-    scheduled: &mut usize,
-    state: (usize, usize, u8),
-    penalty: i32,
-    edits: u8,
-    max_states: usize,
-) {
-    let score = (penalty, edits);
-    if let Some(best) = best_seen.get_mut(&state) {
-        if *best <= score {
-            return;
-        }
-        *best = score;
-    } else {
-        if *scheduled >= max_states {
-            return;
-        }
-        best_seen.insert(state, score);
-        *scheduled += 1;
+#[derive(Default)]
+struct ReadingSearchScratch {
+    matches: BTreeMap<(usize, usize, bool), (i32, u8, u8)>,
+    pending: ReadingSearchQueue,
+    best_seen: HashMap<(usize, usize, u8), (i32, u8)>,
+}
+
+impl ReadingSearchScratch {
+    fn record_best(&mut self, key: (usize, usize, bool), value: (i32, u8, u8)) {
+        self.matches
+            .entry(key)
+            .and_modify(|best| *best = (*best).min(value))
+            .or_insert(value);
     }
-    pending.push(std::cmp::Reverse((
-        penalty, edits, state.2, state.0, state.1,
-    )));
+
+    fn schedule(
+        &mut self,
+        scheduled: &mut usize,
+        state: (usize, usize, u8),
+        penalty: i32,
+        edits: u8,
+        max_states: usize,
+    ) {
+        let score = (penalty, edits);
+        if let Some(best) = self.best_seen.get_mut(&state) {
+            if *best <= score {
+                return;
+            }
+            *best = score;
+        } else {
+            if *scheduled >= max_states {
+                return;
+            }
+            self.best_seen.insert(state, score);
+            *scheduled += 1;
+        }
+        self.pending.push(std::cmp::Reverse((
+            penalty, edits, state.2, state.0, state.1,
+        )));
+    }
 }
 
 fn build_syllable_variants_with_rules(
@@ -637,50 +655,46 @@ fn build_syllable_variants_with_rules(
                 enqueue_spelling_variant(candidate, edits + 1, &mut best_edits, &mut pending);
             }
         }
-
-        let initial = pinyin_initial(&spelling);
-        let body = &spelling[initial.len()..];
-        let mut derived = Vec::new();
-        for rule in &rules.final_spelling_derivations {
-            if !rule.initials.iter().any(|value| value == initial) {
-                continue;
-            }
-            for misspelling in &rule.misspellings {
-                if body == misspelling {
-                    derived.push(format!("{initial}{}", rule.canonical_suffix));
-                }
-            }
+        for candidate in collect_spelling_derivations(&spelling, rules) {
+            enqueue_spelling_variant(candidate, edits + 1, &mut best_edits, &mut pending);
         }
+    }
 
-        for rule in &rules.initial_spelling_derivations {
-            let Some(final_part) = spelling.strip_prefix(rule.typed_initial.as_str()) else {
-                continue;
-            };
-            if rule.finals.iter().any(|value| value == final_part) {
-                derived.push(format!("{}{final_part}", rule.canonical_initial));
-            }
+    best_edits.into_iter().collect()
+}
+
+fn collect_spelling_derivations(spelling: &str, rules: &SpellingRules) -> Vec<String> {
+    let initial = pinyin_initial(spelling);
+    let body = &spelling[initial.len()..];
+    let mut derived = Vec::new();
+    for rule in &rules.final_spelling_derivations {
+        if rule.initials.iter().any(|value| value == initial)
+            && rule
+                .misspellings
+                .iter()
+                .any(|misspelling| body == misspelling)
+        {
+            derived.push(format!("{initial}{}", rule.canonical_suffix));
         }
-
-        for rule in &rules.missing_vowel_derivations {
-            if initial.len() != 1
-                || !rule.initials.contains(initial)
-                || body != rule.misspelled_final
-            {
-                continue;
-            }
+    }
+    for rule in &rules.initial_spelling_derivations {
+        let Some(final_part) = spelling.strip_prefix(rule.typed_initial.as_str()) else {
+            continue;
+        };
+        if rule.finals.iter().any(|value| value == final_part) {
+            derived.push(format!("{}{final_part}", rule.canonical_initial));
+        }
+    }
+    for rule in &rules.missing_vowel_derivations {
+        if initial.len() == 1 && rule.initials.contains(initial) && body == rule.misspelled_final {
             derived.extend(
                 rule.canonical_finals
                     .iter()
                     .map(|final_part| format!("{initial}{final_part}")),
             );
         }
-
-        for candidate in derived {
-            enqueue_spelling_variant(candidate, edits + 1, &mut best_edits, &mut pending);
-        }
     }
-
-    best_edits.into_iter().collect()
+    derived
 }
 
 fn enqueue_spelling_variant(
@@ -752,6 +766,36 @@ pub fn split_pinyin(code: &str) -> Option<Vec<String>> {
     }
     let mut memo = vec![None; code.len() + 1];
     split_from(code, 0, &mut memo)
+}
+
+fn split_from(
+    code: &str,
+    offset: usize,
+    memo: &mut [Option<Option<Vec<String>>>],
+) -> Option<Vec<String>> {
+    if offset == code.len() {
+        return Some(Vec::new());
+    }
+    if let Some(result) = &memo[offset] {
+        return result.clone();
+    }
+    let mut best = None;
+    let max_end = (offset + MAX_PINYIN_SYLLABLE_LENGTH).min(code.len());
+    for end in (offset + 1..=max_end).rev() {
+        let syllable = &code[offset..end];
+        if !PINYIN_SYLLABLES.contains(syllable) {
+            continue;
+        }
+        let Some(mut rest) = split_from(code, end, memo) else {
+            continue;
+        };
+        let mut result = vec![syllable.to_owned()];
+        result.append(&mut rest);
+        best = Some(result);
+        break;
+    }
+    memo[offset] = Some(best.clone());
+    best
 }
 
 /// Enumerates bounded valid syllable paths for an unseparated dictionary code.
@@ -919,36 +963,6 @@ static PINYIN_STRICT_PREFIXES: LazyLock<BTreeMap<String, Vec<String>>> = LazyLoc
 /// Returns whether `syllable` is one complete canonical full-Pinyin syllable.
 pub fn is_pinyin_syllable(syllable: &str) -> bool {
     PINYIN_SYLLABLES.contains(syllable)
-}
-
-fn split_from(
-    code: &str,
-    offset: usize,
-    memo: &mut [Option<Option<Vec<String>>>],
-) -> Option<Vec<String>> {
-    if offset == code.len() {
-        return Some(Vec::new());
-    }
-    if let Some(result) = &memo[offset] {
-        return result.clone();
-    }
-    let mut best = None;
-    let max_end = (offset + MAX_PINYIN_SYLLABLE_LENGTH).min(code.len());
-    for end in (offset + 1..=max_end).rev() {
-        let syllable = &code[offset..end];
-        if !PINYIN_SYLLABLES.contains(syllable) {
-            continue;
-        }
-        let Some(mut rest) = split_from(code, end, memo) else {
-            continue;
-        };
-        let mut result = vec![syllable.to_owned()];
-        result.append(&mut rest);
-        best = Some(result);
-        break;
-    }
-    memo[offset] = Some(best.clone());
-    best
 }
 
 #[cfg(test)]

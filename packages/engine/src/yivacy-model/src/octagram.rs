@@ -288,20 +288,6 @@ impl OctagramScoreCache {
         }
         score
     }
-
-    /// Scores a word using a context prepared once per model and Unicode suffix.
-    pub(crate) fn score_parts(
-        &mut self,
-        model: &OctagramModel,
-        previous_word: &str,
-        last_word: &str,
-        word: &PreparedOctagramWord,
-        is_rear: bool,
-        parameters: &yivacy_rules::OctagramParameters,
-    ) -> f64 {
-        let context = self.prepare_parts_cached(model, previous_word, last_word);
-        self.score_prepared_cached(model, &context, word, is_rear, parameters)
-    }
 }
 
 /// A validated Rime `Rime::Grammar/1.0` image backed by a read-only mmap.
@@ -445,8 +431,9 @@ impl OctagramModel {
     }
 
     fn rear_value(&self, word_query: &[u8]) -> Option<u32> {
+        let node = self.query_node_after_prefix(word_query)?;
         let mut rear_value = None;
-        self.for_each_common_prefix_search(word_query, b"$", 1, |value, _| {
+        self.for_each_common_prefix_search_from_node(node, b"$", 1, |value, _| {
             rear_value = Some(value);
         });
         rear_value
@@ -464,35 +451,6 @@ impl OctagramModel {
         let end = start + DARTS_UNIT_SIZE;
         let raw: [u8; DARTS_UNIT_SIZE] = self.mapping.get(start..end)?.try_into().ok()?;
         Some(u32::from_le_bytes(raw))
-    }
-
-    fn for_each_common_prefix_search(
-        &self,
-        prefix: &[u8],
-        query: &[u8],
-        max_results: usize,
-        visit: impl FnMut(u32, usize),
-    ) {
-        let mut node = 0u32;
-        for &byte in prefix {
-            let Some(unit) = self.unit(node) else {
-                return;
-            };
-            let next = node ^ darts_offset(unit) ^ u32::from(byte);
-            let Some(next_unit) = self.unit(next) else {
-                return;
-            };
-            if darts_label(next_unit) != u32::from(byte) {
-                return;
-            }
-            node = next;
-        }
-
-        let Some(unit) = self.unit(node) else {
-            return;
-        };
-        node ^= darts_offset(unit);
-        self.for_each_common_prefix_search_from_node(node, query, max_results, visit);
     }
 
     fn for_each_common_prefix_search_from_node(
@@ -548,57 +506,56 @@ pub fn validate_octagram_file(path: impl AsRef<Path>) -> Result<(), YivacyError>
     OctagramModel::open(path).map(|_| ())
 }
 
+fn corrupt() -> YivacyError {
+    YivacyError::new(ErrorCode::CorruptPack)
+}
+
 fn parse_metadata(bytes: &[u8]) -> Result<(usize, usize), YivacyError> {
     if bytes.len() < METADATA_SIZE {
-        return Err(YivacyError::new(ErrorCode::CorruptPack));
+        return Err(corrupt());
     }
 
-    let format_field = bytes
-        .get(..FORMAT_FIELD_SIZE)
-        .ok_or_else(|| YivacyError::new(ErrorCode::CorruptPack))?;
+    let format_field = bytes.get(..FORMAT_FIELD_SIZE).ok_or_else(corrupt)?;
     let nul = format_field
         .iter()
         .position(|byte| *byte == 0)
-        .ok_or_else(|| YivacyError::new(ErrorCode::CorruptPack))?;
+        .ok_or_else(corrupt)?;
     let format = &format_field[..nul];
     if format != FORMAT {
         return Err(YivacyError::new(ErrorCode::UnsupportedPack));
     }
     if format_field[nul + 1..].iter().any(|byte| *byte != 0) {
-        return Err(YivacyError::new(ErrorCode::CorruptPack));
+        return Err(corrupt());
     }
 
     let array_units = read_u32(bytes, ARRAY_SIZE_OFFSET)? as usize;
     if array_units == 0 {
-        return Err(YivacyError::new(ErrorCode::CorruptPack));
+        return Err(corrupt());
     }
     let relative_offset = i32::from_le_bytes(
         bytes
             .get(ARRAY_POINTER_OFFSET..ARRAY_POINTER_OFFSET + 4)
-            .ok_or_else(|| YivacyError::new(ErrorCode::CorruptPack))?
+            .ok_or_else(corrupt)?
             .try_into()
-            .map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?,
+            .map_err(|_| corrupt())?,
     );
     if relative_offset == 0 {
-        return Err(YivacyError::new(ErrorCode::CorruptPack));
+        return Err(corrupt());
     }
     let target = i64::try_from(ARRAY_POINTER_OFFSET)
-        .map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?
+        .map_err(|_| corrupt())?
         .checked_add(i64::from(relative_offset))
-        .ok_or_else(|| YivacyError::new(ErrorCode::CorruptPack))?;
-    let array_offset =
-        usize::try_from(target).map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?;
+        .ok_or_else(corrupt)?;
+    let array_offset = usize::try_from(target).map_err(|_| corrupt())?;
     let array_bytes = array_units
         .checked_mul(DARTS_UNIT_SIZE)
-        .ok_or_else(|| YivacyError::new(ErrorCode::CorruptPack))?;
-    let array_end = array_offset
-        .checked_add(array_bytes)
-        .ok_or_else(|| YivacyError::new(ErrorCode::CorruptPack))?;
+        .ok_or_else(corrupt)?;
+    let array_end = array_offset.checked_add(array_bytes).ok_or_else(corrupt)?;
     if array_offset < METADATA_SIZE
         || array_offset % DARTS_UNIT_SIZE != 0
         || array_end > bytes.len()
     {
-        return Err(YivacyError::new(ErrorCode::CorruptPack));
+        return Err(corrupt());
     }
     validate_darts_root(bytes, array_offset, array_units)?;
     Ok((array_offset, array_units))
@@ -611,7 +568,7 @@ fn validate_darts_root(
 ) -> Result<(), YivacyError> {
     let root = read_array_unit(bytes, array_offset, 0, array_units)?;
     if darts_label(root) != 0 || darts_has_leaf(root) {
-        return Err(YivacyError::new(ErrorCode::CorruptPack));
+        return Err(corrupt());
     }
 
     let offset = darts_offset(root);
@@ -624,7 +581,7 @@ fn validate_darts_root(
             .is_ok_and(|unit| darts_label(unit) == label)
     });
     if !has_child {
-        return Err(YivacyError::new(ErrorCode::CorruptPack));
+        return Err(corrupt());
     }
     Ok(())
 }
@@ -636,29 +593,20 @@ fn read_array_unit(
     array_units: usize,
 ) -> Result<u32, YivacyError> {
     if index >= array_units {
-        return Err(YivacyError::new(ErrorCode::CorruptPack));
+        return Err(corrupt());
     }
     let start = array_offset
-        .checked_add(
-            index
-                .checked_mul(DARTS_UNIT_SIZE)
-                .ok_or_else(|| YivacyError::new(ErrorCode::CorruptPack))?,
-        )
-        .ok_or_else(|| YivacyError::new(ErrorCode::CorruptPack))?;
+        .checked_add(index.checked_mul(DARTS_UNIT_SIZE).ok_or_else(corrupt)?)
+        .ok_or_else(corrupt)?;
     read_u32(bytes, start)
 }
 
 fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, YivacyError> {
     let value: [u8; 4] = bytes
-        .get(
-            offset
-                ..offset
-                    .checked_add(4)
-                    .ok_or_else(|| YivacyError::new(ErrorCode::CorruptPack))?,
-        )
-        .ok_or_else(|| YivacyError::new(ErrorCode::CorruptPack))?
+        .get(offset..offset.checked_add(4).ok_or_else(corrupt)?)
+        .ok_or_else(corrupt)?
         .try_into()
-        .map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?;
+        .map_err(|_| corrupt())?;
     Ok(u32::from_le_bytes(value))
 }
 

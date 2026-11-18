@@ -729,29 +729,31 @@ impl<'model> BeamScoringContext<'model> {
                 }
             };
             let octagram_parameters = &settings.parameters.octagram;
-            let raw_score = match (score_cache.as_deref_mut(), input.prepared_context) {
-                (Some(cache), Some(context)) => cache.octagram_scores.score_prepared_cached(
+            let prepared;
+            let context = match input.prepared_context {
+                Some(context) => context,
+                None => {
+                    prepared = match score_cache.as_deref_mut() {
+                        Some(cache) => cache.prepare_octagram_parts(
+                            model,
+                            path.previous_word(),
+                            path.last_word(),
+                        ),
+                        None => model.prepare_context_parts(path.previous_word(), path.last_word()),
+                    };
+                    &prepared
+                }
+            };
+            let raw_score = match score_cache.as_deref_mut() {
+                Some(cache) => cache.octagram_scores.score_prepared_cached(
                     model,
                     context,
                     word,
                     input.ends_input,
                     octagram_parameters,
                 ),
-                (Some(cache), None) => cache.octagram_scores.score_parts(
-                    model,
-                    path.previous_word(),
-                    path.last_word(),
-                    word,
-                    input.ends_input,
-                    octagram_parameters,
-                ),
-                (None, Some(context)) => {
+                None => {
                     model.score_prepared_word(context, word, input.ends_input, octagram_parameters)
-                }
-                (None, None) => {
-                    let context =
-                        model.prepare_context_parts(path.previous_word(), path.last_word());
-                    model.score_prepared_word(&context, word, input.ends_input, octagram_parameters)
                 }
             };
             octagram_score_q16_with_scale(raw_score, settings.octagram_q16_per_score_point)

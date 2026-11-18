@@ -55,48 +55,12 @@ macro_rules! yivacy_tests {
 
         fn make_engine<S: LearningSink + 'static>(sink: Arc<S>, config: ExtensionConfig) -> Engine {
             let dict = MemoryDictionary::new([
-                DictionaryEntry {
-                    text: "你".into(),
-                    code: "ni".into(),
-                    syllables: vec!["ni".into()],
-                    reading_is_authoritative: true,
-                    weight: 1_000,
-                },
-                DictionaryEntry {
-                    text: "好".into(),
-                    code: "hao".into(),
-                    syllables: vec!["hao".into()],
-                    reading_is_authoritative: true,
-                    weight: 1_000,
-                },
-                DictionaryEntry {
-                    text: "泥嚎".into(),
-                    code: "nihao".into(),
-                    syllables: vec!["ni".into(), "hao".into()],
-                    reading_is_authoritative: true,
-                    weight: 100,
-                },
-                DictionaryEntry {
-                    text: "你好".into(),
-                    code: "nihao".into(),
-                    syllables: vec!["ni".into(), "hao".into()],
-                    reading_is_authoritative: true,
-                    weight: 200,
-                },
-                DictionaryEntry {
-                    text: "汉语".into(),
-                    code: "hanyu".into(),
-                    syllables: vec!["han".into(), "yu".into()],
-                    reading_is_authoritative: true,
-                    weight: 2_000,
-                },
-                DictionaryEntry {
-                    text: "开心".into(),
-                    code: "kaixin".into(),
-                    syllables: vec!["kai".into(), "xin".into()],
-                    reading_is_authoritative: true,
-                    weight: 1_000,
-                },
+                DictionaryEntry::from_syllables("你", ["ni"], 1_000),
+                DictionaryEntry::from_syllables("好", ["hao"], 1_000),
+                DictionaryEntry::from_syllables("泥嚎", ["ni", "hao"], 100),
+                DictionaryEntry::from_syllables("你好", ["ni", "hao"], 200),
+                DictionaryEntry::from_syllables("汉语", ["han", "yu"], 2_000),
+                DictionaryEntry::from_syllables("开心", ["kai", "xin"], 1_000),
             ]);
             let resources = Arc::new(ExtensionResources::builtin_with_clock(|| LocalDateTime {
                 year: 2026,
@@ -459,11 +423,10 @@ macro_rules! yivacy_tests {
             assert_eq!(missing_err.error.code(), ErrorCode::Io);
 
             let dict_path = dir.0.join("dict.bin");
-            let dict = MemoryDictionary::new([DictionaryEntry::from_syllables(
-                "你好",
-                ["ni", "hao"],
-                1_000,
-            )]);
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("你好", ["ni", "hao"], 1_000),
+                DictionaryEntry::from_syllables("鼻塞", ["bi", "sai"], 500).with_annotation("鼻塞(sè)"),
+            ]);
             std::fs::write(&dict_path, dict.to_image_bytes()).unwrap();
 
             let bad_gram = dir.0.join("bad.gram");
@@ -484,10 +447,18 @@ macro_rules! yivacy_tests {
             assert_eq!(param_err.error.code(), ErrorCode::InvalidInput);
 
             let engine = Engine::open(EngineOpenOptions::new(&dict_path)).unwrap();
-            assert_eq!(engine.dictionary_size(), 1);
+            assert_eq!(engine.dictionary_size(), 2);
             let mut session = engine.new_session();
             let result = session.handle(Action::InsertText("nihao".into())).unwrap();
             assert_eq!(result.snapshot.candidates[0].text, "你好");
+            assert_eq!(result.snapshot.candidates[0].annotation, None);
+            session.handle(Action::Cancel).unwrap();
+            let annotated = session.handle(Action::InsertText("bisai".into())).unwrap();
+            assert_eq!(annotated.snapshot.candidates[0].text, "鼻塞");
+            assert_eq!(
+                annotated.snapshot.candidates[0].annotation.as_deref(),
+                Some("鼻塞(sè)")
+            );
             let num = session.handle(Action::Cancel).unwrap();
             assert!(num.snapshot.candidates.is_empty());
             let num_res = session.handle(Action::InsertText("num\\yi".into())).unwrap();

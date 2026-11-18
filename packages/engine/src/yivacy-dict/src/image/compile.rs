@@ -1,6 +1,7 @@
-//! Compiles normalized dictionary rows into the 12-section image layout.
+//! Compiles normalized dictionary rows into the 14-section image layout.
 
 use super::*;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use yivacy_pinyin::{flatten_code, is_erased_spelling, is_pinyin_syllable};
 use yivacy_types::{ErrorCode, YivacyError};
@@ -38,6 +39,8 @@ pub(crate) fn compile_image(
     let mut code_pool = Vec::new();
     let mut row_text_offsets = vec![0u32];
     let mut text_pool = Vec::new();
+    let mut row_annotation_offsets = vec![0u32];
+    let mut annotation_pool = Vec::new();
     let mut row_weights = Vec::new();
     let mut row_count = 0usize;
     let mut spelling_builder = SyllableTrieBuilder::new();
@@ -66,13 +69,13 @@ pub(crate) fn compile_image(
         code_pool.extend_from_slice(key.code.as_bytes());
         key_code_offsets.push(u32::try_from(code_end).map_err(|_| corrupt())?);
 
-        for (text, weight) in &key.rows {
-            let text_end = text_pool
-                .len()
-                .checked_add(text.len())
-                .ok_or_else(corrupt)?;
-            text_pool.extend_from_slice(text.as_bytes());
-            row_text_offsets.push(u32::try_from(text_end).map_err(|_| corrupt())?);
+        for (text, weight, annotation) in &key.rows {
+            append_pool_bytes(&mut text_pool, &mut row_text_offsets, text.as_bytes())?;
+            append_pool_bytes(
+                &mut annotation_pool,
+                &mut row_annotation_offsets,
+                annotation.as_deref().unwrap_or("").as_bytes(),
+            )?;
             row_weights.push(*weight);
             row_count += 1;
         }
@@ -151,21 +154,39 @@ pub(crate) fn compile_image(
         &spelling_trie.labels,
         u16::to_le_bytes,
     )?;
+    write_le_section(
+        &mut output,
+        section::ROW_ANNOTATION_OFFSETS,
+        &row_annotation_offsets,
+        u32::to_le_bytes,
+    )?;
+    write_section_bytes(&mut output, section::ANNOTATION_POOL, &annotation_pool)?;
 
     Ok(output)
 }
 
+type RowBucket = BTreeMap<String, (i32, Option<String>)>;
+
 fn canonicalize(
     entries: impl IntoIterator<Item = DictionaryEntry>,
 ) -> Result<Vec<CompiledKey>, YivacyError> {
-    let mut readings = BTreeMap::<Vec<String>, BTreeMap<String, i32>>::new();
-    let mut literals = BTreeMap::<String, BTreeMap<String, i32>>::new();
+    let mut readings = BTreeMap::<Vec<String>, RowBucket>::new();
+    let mut literals = BTreeMap::<String, RowBucket>::new();
     for mut entry in entries {
         if entry.text.is_empty() {
             continue;
         }
         if !yivacy_types::is_valid_entry_text(&entry.text) {
             return Err(YivacyError::new(ErrorCode::Parse));
+        }
+        let annotation = entry
+            .annotation
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty());
+        if let Some(annotation) = &annotation {
+            if !yivacy_types::is_valid_entry_text(annotation) {
+                return Err(YivacyError::new(ErrorCode::Parse));
+            }
         }
         entry.weight = entry.weight.max(0);
         if entry.reading_is_authoritative {
@@ -190,13 +211,19 @@ fn canonicalize(
                 readings.entry(entry.syllables).or_default(),
                 entry.text,
                 entry.weight,
+                annotation,
             );
         } else {
             let code = flatten_code(&entry.code);
             if code.is_empty() || is_erased_spelling(&code) {
                 continue;
             }
-            record_row_max(literals.entry(code).or_default(), entry.text, entry.weight);
+            record_row_max(
+                literals.entry(code).or_default(),
+                entry.text,
+                entry.weight,
+                annotation,
+            );
         }
     }
 
@@ -224,27 +251,59 @@ fn canonicalize(
     Ok(keys)
 }
 
-fn record_row_max(rows: &mut BTreeMap<String, i32>, text: String, weight: i32) {
-    rows.entry(text)
-        .and_modify(|current| *current = (*current).max(weight))
-        .or_insert(weight);
+fn append_pool_bytes(
+    pool: &mut Vec<u8>,
+    offsets: &mut Vec<u32>,
+    bytes: &[u8],
+) -> Result<(), YivacyError> {
+    let end = pool.len().checked_add(bytes.len()).ok_or_else(corrupt)?;
+    pool.extend_from_slice(bytes);
+    offsets.push(u32::try_from(end).map_err(|_| corrupt())?);
+    Ok(())
 }
 
-fn sorted_rows(rows: BTreeMap<String, i32>) -> Vec<(String, i32)> {
-    let mut rows: Vec<_> = rows.into_iter().collect();
-    rows.sort_by(|(left_text, left_weight), (right_text, right_weight)| {
-        row_order(
-            (*left_weight, left_text.as_bytes()),
-            (*right_weight, right_text.as_bytes()),
-        )
-    });
+fn record_row_max(rows: &mut RowBucket, text: String, weight: i32, annotation: Option<String>) {
+    match rows.entry(text) {
+        Entry::Occupied(mut entry) => {
+            let (current_weight, current_annotation) = entry.get_mut();
+            if weight > *current_weight {
+                *current_weight = weight;
+                if annotation.is_some() {
+                    *current_annotation = annotation;
+                }
+            } else if weight == *current_weight {
+                *current_annotation = match (current_annotation.take(), annotation) {
+                    (Some(left), Some(right)) => Some(left.min(right)),
+                    (left, right) => left.or(right),
+                };
+            }
+        }
+        Entry::Vacant(entry) => {
+            entry.insert((weight, annotation));
+        }
+    }
+}
+
+fn sorted_rows(rows: RowBucket) -> Vec<(String, i32, Option<String>)> {
+    let mut rows: Vec<_> = rows
+        .into_iter()
+        .map(|(text, (weight, annotation))| (text, weight, annotation))
+        .collect();
+    rows.sort_by(
+        |(left_text, left_weight, _), (right_text, right_weight, _)| {
+            row_order(
+                (*left_weight, left_text.as_bytes()),
+                (*right_weight, right_text.as_bytes()),
+            )
+        },
+    );
     rows
 }
 
 struct CompiledKey {
     syllables: Vec<String>,
     code: String,
-    rows: Vec<(String, i32)>,
+    rows: Vec<(String, i32, Option<String>)>,
 }
 
 struct RawNode {

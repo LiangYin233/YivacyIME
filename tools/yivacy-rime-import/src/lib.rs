@@ -285,7 +285,7 @@ impl BuildState {
         if columns.is_empty()
             || columns
                 .iter()
-                .any(|column| !matches!(column.as_str(), "text" | "code" | "weight"))
+                .any(|column| !matches!(column.as_str(), "text" | "code" | "weight" | "annotation"))
         {
             self.diagnostics
                 .error(file, 1, "columns_contain_unknown_field");
@@ -330,6 +330,7 @@ impl BuildState {
             .position(|column| column == "code")
             .expect("header validation requires a code column");
         let weight_index = columns.iter().position(|column| column == "weight");
+        let annotation_index = columns.iter().position(|column| column == "annotation");
         for (offset, line) in rows.iter().enumerate() {
             let line_number = (row_start + offset) as u32;
             let trimmed = line.trim();
@@ -344,7 +345,11 @@ impl BuildState {
             }
             let text = fields[text_index].trim();
             let raw_code = fields[code_index].trim();
-            let normalized_raw_code: String = raw_code.chars().map(normalize_code_char).collect();
+            let normalized_raw_code = if header.literal_codes {
+                raw_code.chars().map(normalize_code_char).collect()
+            } else {
+                normalize_pinyin_source_code(raw_code)
+            };
             let has_explicit_boundaries = normalized_raw_code
                 .chars()
                 .any(|ch| ch.is_whitespace() || ch == '\'');
@@ -374,12 +379,22 @@ impl BuildState {
                     Some(weight) => weight,
                     None => {
                         self.diagnostics
-                            .error(file, line_number, "weight_is_invalid");
+                            .warn(file, line_number, "weight_is_invalid");
                         continue;
                     }
                 },
                 None => 0,
             };
+            let raw_annotation = annotation_index
+                .or_else(|| (columns.len() < fields.len()).then_some(columns.len()))
+                .and_then(|index| fields.get(index))
+                .map(|value| value.trim())
+                .filter(|value| !value.is_empty());
+            if raw_annotation.is_some_and(|annotation| !is_valid_entry_text(annotation)) {
+                self.diagnostics
+                    .error(file, line_number, "annotation_is_too_long");
+                continue;
+            }
             let syllables = if header.literal_codes {
                 None
             } else if has_explicit_boundaries {
@@ -391,13 +406,16 @@ impl BuildState {
             } else {
                 infer_reading(text, &code)
             };
-            let entry = if header.literal_codes {
+            let mut entry = if header.literal_codes {
                 DictionaryEntry::from_literal_code(text, code, weight)
             } else if let Some(syllables) = syllables {
                 DictionaryEntry::from_syllables(text, syllables, weight)
             } else {
                 DictionaryEntry::from_literal_code(text, code, weight)
             };
+            if let Some(annotation) = raw_annotation {
+                entry = entry.with_annotation(annotation);
+            }
             let key = (
                 entry.code.clone(),
                 entry.syllables.clone(),
@@ -453,14 +471,17 @@ fn default_name(file: &str) -> String {
 fn parse_rime_row(line: &str, columns: &[String]) -> Vec<String> {
     if line.contains('\t') {
         let mut fields: Vec<String> = line.split('\t').map(str::trim).map(str::to_owned).collect();
-        if fields.len() == columns.len().saturating_sub(1)
-            && columns.iter().any(|column| column == "weight")
-        {
-            let weight_index = columns
-                .iter()
-                .position(|column| column == "weight")
-                .unwrap();
-            fields.insert(weight_index, String::new());
+        let missing = columns.len().saturating_sub(fields.len());
+        let weight_index = columns.iter().position(|column| column == "weight");
+        let trailing_annotation = columns.last().is_some_and(|column| column == "annotation");
+        match (missing, weight_index, trailing_annotation) {
+            (1, _, true) => fields.push(String::new()),
+            (1, Some(weight_index), false) => fields.insert(weight_index, String::new()),
+            (2, Some(weight_index), true) => {
+                fields.insert(weight_index, String::new());
+                fields.push(String::new());
+            }
+            _ => {}
         }
         return fields;
     }
@@ -509,6 +530,40 @@ fn parse_rime_row(line: &str, columns: &[String]) -> Vec<String> {
 /// weight is reported as such instead of being folded into the code column.
 fn token_looks_like_weight(token: &str) -> bool {
     token.ends_with('%') || token.parse::<f64>().is_ok()
+}
+
+fn normalize_pinyin_source_code(raw_code: &str) -> String {
+    let mut normalized = String::with_capacity(raw_code.len());
+    let mut chars = raw_code.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if matches!(ch, 'u' | 'U') && chars.peek() == Some(&'\u{0308}') {
+            chars.next();
+            normalized.push('v');
+            continue;
+        }
+        if matches!(
+            ch,
+            '\u{0300}' | '\u{0301}' | '\u{0302}' | '\u{0304}' | '\u{030C}'
+        ) {
+            continue;
+        }
+        normalized.push(normalize_pinyin_tone_char(ch));
+    }
+    normalized
+}
+
+fn normalize_pinyin_tone_char(ch: char) -> char {
+    match ch {
+        'ā' | 'á' | 'ǎ' | 'à' | 'Ā' | 'Á' | 'Ǎ' | 'À' => 'a',
+        'ē' | 'é' | 'ě' | 'è' | 'ê' | 'Ē' | 'É' | 'Ě' | 'È' | 'Ê' => 'e',
+        'ī' | 'í' | 'ǐ' | 'ì' | 'Ī' | 'Í' | 'Ǐ' | 'Ì' => 'i',
+        'ō' | 'ó' | 'ǒ' | 'ò' | 'Ō' | 'Ó' | 'Ǒ' | 'Ò' => 'o',
+        'ū' | 'ú' | 'ǔ' | 'ù' | 'Ū' | 'Ú' | 'Ǔ' | 'Ù' => 'u',
+        'ü' | 'ǖ' | 'ǘ' | 'ǚ' | 'ǜ' | 'Ü' | 'Ǖ' | 'Ǘ' | 'Ǚ' | 'Ǜ' => 'v',
+        'ń' | 'ň' | 'ǹ' | 'Ń' | 'Ň' | 'Ǹ' => 'n',
+        'ḿ' | 'Ḿ' => 'm',
+        _ => normalize_code_char(ch),
+    }
 }
 
 fn parse_weight(value: &str) -> Option<i32> {

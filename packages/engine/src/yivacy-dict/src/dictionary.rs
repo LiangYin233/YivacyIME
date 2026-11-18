@@ -95,6 +95,11 @@ impl<'a> DictionaryEntryView<'a> {
         self.dictionary.row_weight(self.row_id as usize)
     }
 
+    pub fn annotation(self) -> Option<&'a str> {
+        let annotation = self.dictionary.row_annotation(self.row_id as usize);
+        (!annotation.is_empty()).then_some(annotation)
+    }
+
     pub fn reading_is_authoritative(self) -> bool {
         self.dictionary.key_is_authoritative(self.key_id)
     }
@@ -353,6 +358,11 @@ impl MemoryDictionary {
     pub(crate) fn row_weight(&self, row_id: usize) -> i32 {
         self.layout
             .i32_at(self.bytes(), section::ROW_WEIGHTS, row_id)
+    }
+
+    pub(crate) fn row_annotation(&self, row_id: usize) -> &str {
+        self.layout
+            .table_str(self.bytes(), table::ROW_ANNOTATIONS, row_id)
     }
 
     pub(crate) fn key_rows(&self, key_id: u32) -> Range<usize> {

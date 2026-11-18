@@ -438,6 +438,9 @@ impl<'a> CandidateRanker<'a> {
             let canonical_text = candidate.text.clone();
             if candidate.source == CandidateSource::Dictionary {
                 candidate.text = projection.project(&candidate.text);
+                candidate.annotation = candidate
+                    .annotation
+                    .map(|annotation| projection.project(&annotation));
             }
             let consumed = usize::from(candidate.consumed_code_len);
             let display_utf16 = prior_utf16_len + candidate.text.encode_utf16().count();
@@ -898,6 +901,19 @@ impl BucketCounts {
     }
 }
 
+fn merge_candidate_winner(target: &mut Candidate, mut candidate: Candidate) -> bool {
+    let replaces = candidate_order(&candidate, target) == Ordering::Less;
+    if replaces {
+        if candidate.annotation.is_none() {
+            candidate.annotation = target.annotation.take();
+        }
+        *target = candidate;
+    } else if target.annotation.is_none() {
+        target.annotation = candidate.annotation;
+    }
+    replaces
+}
+
 fn upsert_decoded_candidate(
     targets: &mut Vec<Candidate>,
     decoded_paths: &mut DecodedPaths,
@@ -909,13 +925,9 @@ fn upsert_decoded_candidate(
         .iter_mut()
         .find(|existing| same_candidate_path(existing, &candidate))
     {
-        let order = candidate_order(&candidate, target);
-        if order == Ordering::Less {
-            *target = candidate;
-            if !token_path.is_empty() {
-                decoded_paths.insert(target, token_path);
-            }
-        } else if update_on_equal && order == Ordering::Equal && !token_path.is_empty() {
+        let equal_order = candidate_order(&candidate, target) == Ordering::Equal;
+        let replaced = merge_candidate_winner(target, candidate);
+        if (replaced || (update_on_equal && equal_order)) && !token_path.is_empty() {
             decoded_paths.insert(target, token_path);
         }
     } else {
@@ -1018,9 +1030,7 @@ fn merge_candidates(
                             .map_or(candidate.score_q16, |score| score.max(candidate.score_q16)),
                     );
                 }
-                if candidate_order(&candidate, current) == Ordering::Less {
-                    *current = candidate;
-                }
+                merge_candidate_winner(current, candidate);
             }
             Entry::Vacant(entry) => {
                 let gram_score = candidate

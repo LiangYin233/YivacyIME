@@ -20,6 +20,8 @@ pub struct DictionaryEntry {
     pub reading_is_authoritative: bool,
     /// Non-negative source frequency or rank, normalized against the loaded corpus.
     pub weight: i32,
+    /// Optional candidate display annotation carried from the source dictionary.
+    pub annotation: Option<String>,
 }
 
 impl DictionaryEntry {
@@ -40,6 +42,7 @@ impl DictionaryEntry {
             syllables,
             reading_is_authoritative: true,
             weight,
+            annotation: None,
         }
     }
 
@@ -58,7 +61,16 @@ impl DictionaryEntry {
             syllables: Vec::new(),
             reading_is_authoritative: false,
             weight,
+            annotation: None,
         }
+    }
+
+    /// Attaches a non-empty display annotation to this entry.
+    pub fn with_annotation(mut self, annotation: impl Into<String>) -> Self {
+        let annotation = annotation.into();
+        let trimmed = annotation.trim();
+        self.annotation = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        self
     }
 }
 

@@ -658,7 +658,7 @@ fn recall_candidate(
         source: CandidateSource::Dictionary,
         score_q16,
         attributes,
-        annotation: None,
+        annotation: entry.annotation().map(str::to_owned),
     }
 }
 

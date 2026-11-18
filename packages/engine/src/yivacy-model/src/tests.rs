@@ -13,6 +13,7 @@ macro_rules! yivacy_tests {
                     syllables: reading.iter().map(|s| (*s).to_owned()).collect(),
                     reading_is_authoritative: !reading.is_empty(),
                     weight: *weight,
+                    annotation: None,
                 }
             }))
         }
@@ -353,6 +354,7 @@ macro_rules! yivacy_tests {
                     syllables: Vec::new(),
                     reading_is_authoritative: false,
                     weight: (1 + (i % 10)) as i32,
+                    annotation: None,
                 })
                 .collect();
             entries.push(DictionaryEntry {
@@ -361,6 +363,7 @@ macro_rules! yivacy_tests {
                 syllables: vec!["ni".into(), "hao".into()],
                 reading_is_authoritative: true,
                 weight: 10_000,
+                annotation: None,
             });
             let dict = MemoryDictionary::new(entries);
             let params = EngineParameters::default();
@@ -485,6 +488,7 @@ macro_rules! yivacy_tests {
                 shared = SharedPathNode::extend(
                     &shared,
                     Arc::from(*word),
+                    None,
                     Some(SharedLearningToken {
                         code: Arc::from("code"),
                         reading: Arc::from([]),

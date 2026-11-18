@@ -1,6 +1,6 @@
-//! Compiled dictionary image: 12-section binary layout, structural validation, and compiler.
+//! Compiled dictionary image: 14-section binary layout, structural validation, and compiler.
 //!
-//! An image is the 4-byte magic (`YVDI`), a fixed-order directory of 12 section
+//! An image is the 4-byte magic (`YVDI`), a fixed-order directory of 14 section
 //! lengths (`u32` each), zero padding up to an 8-byte boundary, and the 8-byte
 //! aligned section payloads. Keys are sorted globally by `(code, syllables)`,
 //! so lexical position and `key_id` coincide, and empty `KEY_SYLLABLES` ranges
@@ -16,7 +16,7 @@ use yivacy_types::{ErrorCode, YivacyError};
 pub(crate) const MAGIC: &[u8; 4] = b"YVDI";
 pub(crate) const HEADER_SIZE: usize = MAGIC.len();
 pub(crate) const SECTION_ENTRY_SIZE: usize = 4;
-pub(crate) const SECTION_COUNT: usize = 12;
+pub(crate) const SECTION_COUNT: usize = 14;
 pub(crate) const DATA_START: usize =
     align_to_eight(HEADER_SIZE + SECTION_COUNT * SECTION_ENTRY_SIZE);
 
@@ -44,6 +44,8 @@ pub(crate) mod section {
     pub const ROW_WEIGHTS: usize = 9;
     pub const SPELLING_NODES: usize = 10;
     pub const SPELLING_LABELS: usize = 11;
+    pub const ROW_ANNOTATION_OFFSETS: usize = 12;
+    pub const ANNOTATION_POOL: usize = 13;
 }
 
 /// A `u32` offset table and the section whose items it partitions.
@@ -55,7 +57,7 @@ pub(crate) struct Table {
     pub is_text: bool,
 }
 
-/// The five offset tables of an image.
+/// The six offset tables of an image.
 pub(crate) mod table {
     use super::{section, Table};
 
@@ -86,6 +88,12 @@ pub(crate) mod table {
     pub const ROW_TEXTS: Table = Table {
         offsets: section::ROW_TEXT_OFFSETS,
         items: section::TEXT_POOL,
+        item_width: 1,
+        is_text: true,
+    };
+    pub const ROW_ANNOTATIONS: Table = Table {
+        offsets: section::ROW_ANNOTATION_OFFSETS,
+        items: section::ANNOTATION_POOL,
         item_width: 1,
         is_text: true,
     };
@@ -199,6 +207,7 @@ impl ImageLayout {
         check_len(section::KEY_SYLLABLE_OFFSETS, key_count + 1, 4)?;
         check_len(section::KEY_CODE_OFFSETS, key_count + 1, 4)?;
         check_len(section::ROW_TEXT_OFFSETS, candidate_count + 1, 4)?;
+        check_len(section::ROW_ANNOTATION_OFFSETS, candidate_count + 1, 4)?;
         if !sections[section::KEY_SYLLABLE_IDS].length.is_multiple_of(2)
             || !sections[section::SPELLING_LABELS].length.is_multiple_of(2)
         {
@@ -224,6 +233,7 @@ impl ImageLayout {
             table::SYLLABLES,
             table::KEY_CODES,
             table::ROW_TEXTS,
+            table::ROW_ANNOTATIONS,
         ] {
             let entries = self.item_count(table.offsets, 4);
             let limit = self.item_count(table.items, table.item_width);
@@ -281,6 +291,14 @@ impl ImageLayout {
         for row in 0..self.candidate_count {
             let text_len = self.table_str(bytes, table::ROW_TEXTS, row).chars().count();
             if !(1..=yivacy_types::MAX_ENTRY_CHARS).contains(&text_len) {
+                return Err(corrupt());
+            }
+            if self
+                .table_str(bytes, table::ROW_ANNOTATIONS, row)
+                .chars()
+                .nth(yivacy_types::MAX_ENTRY_CHARS)
+                .is_some()
+            {
                 return Err(corrupt());
             }
             row_lengths.push(u16::try_from(text_len).map_err(|_| corrupt())?);

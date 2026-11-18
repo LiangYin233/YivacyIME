@@ -63,7 +63,11 @@ impl PartialPath {
             code: Arc::clone(shared_code),
             reading: Arc::clone(&metadata.reading),
         });
-        let shared = SharedPathNode::extend(&self.shared, Arc::clone(&metadata.word), token);
+        let annotation = (self.shared.token_count == 0)
+            .then(|| metadata.annotation.clone())
+            .flatten();
+        let shared =
+            SharedPathNode::extend(&self.shared, Arc::clone(&metadata.word), annotation, token);
         let (score_q16, octagram_score_q16, user_score_q16) = scores;
         Self {
             shared,
@@ -129,6 +133,7 @@ impl ScoredPathContext for PartialPath {
 pub(in super::super) struct SharedPathNode {
     parent: Option<Arc<SharedPathNode>>,
     word: Arc<str>,
+    pub(in super::super) annotation: Option<Arc<str>>,
     token: Option<SharedLearningToken>,
     pub(in super::super) token_count: usize,
     full_text: OnceLock<String>,
@@ -161,6 +166,7 @@ impl SharedPathNode {
         Arc::new(Self {
             parent: None,
             word: Arc::from(""),
+            annotation: None,
             token: None,
             token_count: 0,
             full_text: OnceLock::new(),
@@ -173,6 +179,7 @@ impl SharedPathNode {
     pub(in super::super) fn extend(
         parent: &Arc<Self>,
         word: Arc<str>,
+        annotation: Option<Arc<str>>,
         token: Option<SharedLearningToken>,
     ) -> Arc<Self> {
         let text_hash = extend_text_hash(parent.text_hash, &word);
@@ -180,6 +187,7 @@ impl SharedPathNode {
         Arc::new(Self {
             parent: Some(Arc::clone(parent)),
             word,
+            annotation,
             token_count: parent.token_count + usize::from(token.is_some()),
             token,
             full_text: OnceLock::new(),

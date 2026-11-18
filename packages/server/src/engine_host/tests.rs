@@ -5,27 +5,9 @@ macro_rules! yivacy_tests {
 
         fn test_dict() -> MemoryDictionary {
             MemoryDictionary::new([
-                DictionaryEntry {
-                    text: "你".into(),
-                    code: "ni".into(),
-                    syllables: vec!["ni".into()],
-                    reading_is_authoritative: true,
-                    weight: 1_000,
-                },
-                DictionaryEntry {
-                    text: "好".into(),
-                    code: "hao".into(),
-                    syllables: vec!["hao".into()],
-                    reading_is_authoritative: true,
-                    weight: 1_000,
-                },
-                DictionaryEntry {
-                    text: "你好".into(),
-                    code: "nihao".into(),
-                    syllables: vec!["ni".into(), "hao".into()],
-                    reading_is_authoritative: true,
-                    weight: 2_000,
-                },
+                DictionaryEntry::from_syllables("你", ["ni"], 1_000),
+                DictionaryEntry::from_syllables("好", ["hao"], 1_000),
+                DictionaryEntry::from_syllables("你好", ["ni", "hao"], 2_000),
             ])
         }
 

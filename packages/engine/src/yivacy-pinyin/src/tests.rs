@@ -33,7 +33,7 @@ fn canonicalization_and_splitting_preserve_boundaries_and_aliases() {
     );
 
     for syllable in [
-        "cei", "den", "dia", "fiao", "hng", "kei", "nun", "shei", "wong",
+        "biang", "cei", "den", "dia", "fiao", "hng", "kei", "nun", "rua", "shei", "wong",
     ] {
         assert!(is_pinyin_syllable(syllable), "{syllable}");
         assert_eq!(split_pinyin(syllable), Some(vec![syllable.to_owned()]));

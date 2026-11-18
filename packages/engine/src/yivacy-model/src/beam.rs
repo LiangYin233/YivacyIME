@@ -490,7 +490,9 @@ impl BeamLattice {
                         }
                         attributes
                     },
-                    annotation: None,
+                    annotation: (path.shared.token_count == 1)
+                        .then(|| path.shared.annotation.as_deref().map(str::to_owned))
+                        .flatten(),
                 },
                 token_path,
             });

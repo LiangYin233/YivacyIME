@@ -43,6 +43,13 @@ impl<'a> BeamEntry<'a> {
         }
     }
 
+    fn annotation(self) -> Option<&'a str> {
+        match self {
+            Self::Image(entry) => entry.annotation(),
+            Self::Learned(_) => None,
+        }
+    }
+
     fn reading(self) -> Arc<[String]> {
         match self {
             Self::Image(entry) => {
@@ -315,6 +322,7 @@ pub(super) struct PreparedEntryMetadata {
     score_q16: i32,
     octagram_word: Option<PreparedOctagramWord>,
     pub(super) word: Arc<str>,
+    pub(super) annotation: Option<Arc<str>>,
     code_text_hash: u64,
     pub(super) text_id: usize,
     pub(super) reading: Arc<[String]>,
@@ -358,6 +366,7 @@ impl PreparedEntryMetadata {
             ),
             octagram_word: octagram.map(|model| model.prepare_word(entry.text())),
             word: Arc::from(entry.text()),
+            annotation: entry.annotation().map(Arc::from),
             code_text_hash: hasher.finish(),
             text_id,
             reading,

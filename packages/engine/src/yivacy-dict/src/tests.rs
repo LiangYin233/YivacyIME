@@ -33,7 +33,7 @@ macro_rules! yivacy_tests {
         fn sample_dictionary() -> MemoryDictionary {
             MemoryDictionary::new([
                 DictionaryEntry::from_syllables("你", ["ni"], 20),
-                DictionaryEntry::from_syllables("你好", ["ni", "hao"], 10),
+                DictionaryEntry::from_syllables("你好", ["ni", "hao"], 10).with_annotation("问候"),
                 DictionaryEntry::from_literal_code("快捷", "@shortcut", 2),
             ])
         }
@@ -256,6 +256,11 @@ macro_rules! yivacy_tests {
             let parsed = MemoryDictionary::from_bytes(bytes.clone()).unwrap();
             assert_eq!(parsed, dict);
             assert_ne!(parsed.owner_id(), dict.owner_id());
+            assert_eq!(parsed.lookup("ni", 8).next().unwrap().annotation(), None);
+            assert_eq!(
+                parsed.lookup("nihao", 8).next().unwrap().annotation(),
+                Some("问候")
+            );
 
             let temp = TempFile::new("mapped");
             std::fs::write(&temp.0, &bytes).unwrap();
@@ -279,6 +284,7 @@ macro_rules! yivacy_tests {
                 section::SYLLABLE_OFFSETS,
                 section::KEY_CODE_OFFSETS,
                 section::ROW_TEXT_OFFSETS,
+                section::ROW_ANNOTATION_OFFSETS,
             ] {
                 let mut m = bytes.clone();
                 let (start, _) = section_range(&bytes, sec);

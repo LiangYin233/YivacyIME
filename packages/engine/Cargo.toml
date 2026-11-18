@@ -12,14 +12,14 @@ path = "lib.rs"
 benchmark-timings = ["yivacy-model/benchmark-timings"]
 
 [dependencies]
-opencc-fmmseg.workspace = true
-serde.workspace = true
-serde_json.workspace = true
 yivacy-dict.workspace = true
+yivacy-extensions.workspace = true
 yivacy-model.workspace = true
 yivacy-pinyin.workspace = true
 yivacy-rules.workspace = true
 yivacy-types.workspace = true
+
+[dev-dependencies]
 yivacy-user.workspace = true
 
 [lints]
@@ -33,13 +33,14 @@ members = [
     "src/yivacy-user",
     "src/yivacy-pinyin",
     "src/yivacy-dict",
+    "src/yivacy-extensions",
     "src/yivacy-model",
     "../server",
 ]
 exclude = ["../shared/host", "../shared/ipc", "../shared/winpipe"]
 
 [workspace.package]
-version = "0.15.1"
+version = "0.15.2"
 edition = "2021"
 rust-version = "1.96"
 license = "MIT"
@@ -49,6 +50,7 @@ yivacy-types = { path = "src/yivacy-types" }
 yivacy-rules = { path = "src/yivacy-rules" }
 yivacy-pinyin = { path = "src/yivacy-pinyin" }
 yivacy-dict = { path = "src/yivacy-dict" }
+yivacy-extensions = { path = "src/yivacy-extensions" }
 yivacy-model = { path = "src/yivacy-model" }
 yivacy-user = { path = "src/yivacy-user" }
 opencc-fmmseg = "=0.13.0"

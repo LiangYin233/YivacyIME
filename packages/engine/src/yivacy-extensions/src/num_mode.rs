@@ -1,6 +1,6 @@
 //! Built-in `num\` extension provider converting Chinese number pinyin to uppercase numerals.
 
-use super::extensions::{ModeCandidate, ModeProvider};
+use crate::mode::{ModeCandidate, ModeProvider};
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
 use yivacy_types::{is_cancelled, YivacyError};
@@ -756,4 +756,10 @@ fn single_digit(token: Token) -> Option<u8> {
 
 fn single_nonzero_digit(token: Token) -> Option<u8> {
     single_digit(token).filter(|digit| *digit > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(num_mode);
 }

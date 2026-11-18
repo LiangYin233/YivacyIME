@@ -2,60 +2,13 @@
 
 use std::collections::HashMap;
 
-use crate::{
-    Action, ConfigCandidateNav, ConfigInputMode, ConfigKeyMapping, ConfigKeyMappingTrigger,
-    ConfigKeyOutput, ConfigKeyPattern, KeyStroke, Snapshot,
-};
 use yivacy_types::key_codes::*;
 use yivacy_types::virtual_key_matches;
-pub use yivacy_types::KeyEventPhase;
-
-/// One physical key event sent to the engine session.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct KeyInputEvent {
-    pub phase: KeyEventPhase,
-    pub stroke: KeyStroke,
-}
-
-/// Candidate information needed for a route decision.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct KeyCandidateViewport {
-    pub visible_ids: Vec<u32>,
-    pub selected_id: Option<u32>,
-}
-
-/// Non-text state supplied by the host when asking the engine to route a key.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct KeyRoutingContext {
-    pub input_mode: ConfigInputMode,
-    pub viewport: Option<KeyCandidateViewport>,
-    pub navigation_pending: bool,
-}
-
-/// Whether the host should consume the physical key after applying its result.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum KeyDisposition {
-    Consume,
-    PassThrough,
-}
-
-/// An action the host executes after applying the optional session snapshot.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum KeyEffect {
-    ToggleInputMode,
-    Navigate { nav: ConfigCandidateNav },
-}
-
-/// Engine's decision for one key event.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct KeyRoutingDecision {
-    pub disposition: KeyDisposition,
-    pub effect: Option<KeyEffect>,
-    pub snapshot: Option<Snapshot>,
-    pub candidates_current: bool,
-    /// True when this decision replaces the published candidate contents.
-    pub candidates_changed: bool,
-}
+use yivacy_types::{
+    Action, InputMode as ConfigInputMode, KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent,
+    KeyMapping as ConfigKeyMapping, KeyMappingTrigger as ConfigKeyMappingTrigger,
+    KeyOutput as ConfigKeyOutput, KeyPattern as ConfigKeyPattern, KeyRoutingContext, KeyStroke,
+};
 
 /// Read-only session state needed to plan a key event without touching `Session`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

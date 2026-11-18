@@ -36,6 +36,7 @@ const HOST_COMPONENTS: &[&str] = &[
 const BRIDGE_FORBIDDEN: &[&str] = &[
     "yivacy-types",
     "yivacy-dict",
+    "yivacy-extensions",
     "yivacy-model",
     "yivacy-pinyin",
     "yivacy-user",
@@ -47,27 +48,36 @@ const BRIDGE_FORBIDDEN: &[&str] = &[
 /// Bridge crates that must never enter the engine server.
 const SERVER_FORBIDDEN: &[&str] = &["yivacy-tsf", "yivacy-harness"];
 
-/// Crates the engine server links directly for runtime, transport, and storage.
+/// Crates the engine server links directly for runtime orchestration, persistence, transport, and host services.
 const SERVER_ALLOWED: &[&str] = &[
     "serde",
     "serde_json",
     "yivacy-engine",
     "yivacy-ipc",
     "yivacy-host",
+    "yivacy-user",
     "yivacy-winpipe",
 ];
 
-/// Portable crates the engine facade exposes to its hosts.
+/// Portable crates the engine orchestration facade links directly.
 const CORE_ALLOWED: &[&str] = &[
-    "opencc-fmmseg",
-    "serde",
-    "serde_json",
     "yivacy-dict",
+    "yivacy-extensions",
     "yivacy-model",
     "yivacy-pinyin",
     "yivacy-rules",
     "yivacy-types",
-    "yivacy-user",
+];
+
+/// Extension subsystem manifest and its allowed dependencies.
+const EXTENSIONS_MANIFEST: &str = "packages/engine/src/yivacy-extensions/Cargo.toml";
+const EXTENSIONS_ALLOWED: &[&str] = &[
+    "opencc-fmmseg",
+    "serde",
+    "serde_json",
+    "yivacy-pinyin",
+    "yivacy-rules",
+    "yivacy-types",
 ];
 
 /// Verifies the dependency seams before anything is built.
@@ -115,6 +125,12 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
         ));
     }
     check_manifest_dependencies(&library_manifest, CORE_ALLOWED, "the engine facade")?;
+    let extensions_manifest = read_manifest(root, EXTENSIONS_MANIFEST)?;
+    check_manifest_dependencies(
+        &extensions_manifest,
+        EXTENSIONS_ALLOWED,
+        "the engine extensions crate",
+    )?;
     check_engine_platform_neutral(root)?;
 
     // The window uses the wire contract and shared host services. Dictionary

@@ -171,11 +171,12 @@ fn run(options: Options) -> ExitCode {
         }
         Err(error) => return runtime_settings_error(error),
     }
-    host_options.extension_resources =
-        match load_extension_resources(BUILTIN_EMOJI_JSON, &root.emoji_overrides_path()) {
+    host_options.extension_resources = Some(
+        match load_extension_resources(&root.emoji_overrides_path()) {
             Ok(resources) => resources,
             Err(error) => return runtime_settings_error(error),
-        };
+        },
+    );
     let (engine_parameters, server_parameters) =
         match transaction.read_or_create_engine_parameters() {
             Ok(config) => config.into_parts(),
@@ -213,45 +214,25 @@ fn run(options: Options) -> ExitCode {
     }
 }
 
-const BUILTIN_EMOJI_JSON: &str = include_str!("../../../assets/extensions/emoji.json");
-
 fn load_extension_resources(
-    builtin_json: &str,
     user_path: &Path,
 ) -> Result<Arc<yivacy_engine::ExtensionResources>, String> {
-    let user_json = match std::fs::read_to_string(user_path) {
-        Ok(contents) => Some(contents),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(format!("{}: {error}", user_path.display())),
-    };
-    let table = yivacy_engine::EmojiTable::from_json(builtin_json, user_json.as_deref())
-        .map_err(|error| format!("{}: {}", user_path.display(), error.code().as_u32()))?;
-    let mut modes = yivacy_engine::ModeRegistry::new();
-    modes
-        .register(
-            "time",
-            Arc::new(yivacy_engine::TimeModeProvider::new(|| {
-                let now = log_timestamp::local_date_time();
-                yivacy_engine::LocalDateTime {
-                    year: now.year,
-                    month: now.month,
-                    day: now.day,
-                    weekday: now.weekday,
-                    hour: now.hour,
-                    minute: now.minute,
-                    second: now.second,
-                    utc_offset_minutes: now.utc_offset_minutes,
-                    unix_seconds: now.unix_seconds,
-                }
-            })),
-        )
-        .map_err(|error| format!("time mode registration failed: {}", error.code().as_u32()))?;
-    modes
-        .register("num", Arc::new(yivacy_engine::NumModeProvider))
-        .map_err(|error| format!("num mode registration failed: {}", error.code().as_u32()))?;
-    Ok(Arc::new(yivacy_engine::ExtensionResources::new(
-        table, modes,
-    )))
+    yivacy_engine::ExtensionResources::load_with_clock(user_path, || {
+        let now = log_timestamp::local_date_time();
+        yivacy_engine::LocalDateTime {
+            year: now.year,
+            month: now.month,
+            day: now.day,
+            weekday: now.weekday,
+            hour: now.hour,
+            minute: now.minute,
+            second: now.second,
+            utc_offset_minutes: now.utc_offset_minutes,
+            unix_seconds: now.unix_seconds,
+        }
+    })
+    .map(Arc::new)
+    .map_err(|error| format!("{}: {}", user_path.display(), error.code().as_u32()))
 }
 
 #[cfg(not(windows))]

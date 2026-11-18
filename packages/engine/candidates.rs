@@ -1,18 +1,24 @@
-//! Pure candidate computation, batch bookkeeping, and presentation supplements.
+//! Pure candidate computation orchestration and session candidate bookkeeping.
 
 #[cfg(feature = "benchmark-timings")]
 use super::engine::CandidateStageTimings;
 use super::engine::Engine;
-use super::extensions::{CandidateTextConverter, LearningPolicy, ModeMatch};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use yivacy_extensions::{ExtensionResources, ModeMatch};
 use yivacy_model::RefreshedCandidate;
 use yivacy_rules::OpenCcProfile;
 use yivacy_types::{
     is_cancelled, Candidate, CandidateAttribute, CandidateSource, ErrorCode,
-    LearningSelectionSignal, LearningToken, Segment, YivacyError, MAX_COMMIT_UTF16,
+    LearningSelectionSignal, LearningToken, Segment, YivacyError,
 };
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum LearningPolicy {
+    Learn,
+    Skip,
+}
 
 pub(super) struct CandidateInput {
     pub(super) code: String,
@@ -62,6 +68,11 @@ impl CandidateQuery {
         }
     }
 
+    /// Executes this candidate query on the calling thread unless cancelled.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`YivacyError`] if dictionary, model, or extension evaluation fails.
     pub fn run(self) -> Result<Option<CandidateQueryResult>, YivacyError> {
         let Some(computation) = self.engine.compute(&self.input, Some(&self.cancellation))? else {
             return Ok(None);
@@ -108,6 +119,28 @@ impl CandidateLearning {
         let candidate_id = take_candidate_id(&mut self.next_id)?;
         self.by_id.insert(candidate_id, metadata);
         Ok(candidate_id)
+    }
+
+    fn finalize_candidates(
+        next_id: u32,
+        pending: Vec<(Candidate, CandidateMetadata)>,
+        cancellation: Option<&AtomicBool>,
+    ) -> Result<Option<(Vec<Candidate>, Self)>, YivacyError> {
+        let mut learning = Self::new(next_id);
+        let mut candidates = Vec::with_capacity(pending.len());
+        for (mut candidate, metadata) in pending {
+            if is_cancelled(cancellation) {
+                return Ok(None);
+            }
+            candidate.id = learning.assign(metadata)?;
+            candidates.push(candidate);
+        }
+        // A refresh cancelled after identifier assignment must not publish its
+        // batch either, so the final observation sits after the last mutation.
+        if is_cancelled(cancellation) {
+            return Ok(None);
+        }
+        Ok(Some((candidates, learning)))
     }
 
     pub(super) fn clear(&mut self) {
@@ -185,7 +218,7 @@ pub(super) fn candidate_selection_signal(
 
 impl Engine {
     pub(super) fn resolve_mode<'a>(&self, raw_input: &'a str) -> Option<ModeMatch<'a>> {
-        self.extension_resources.mode_registry.resolve(raw_input)
+        self.extension_resources.resolve_mode(raw_input)
     }
 
     fn rank_extension_candidates(
@@ -195,51 +228,34 @@ impl Engine {
         next_candidate_id: u32,
         cancellation: Option<&AtomicBool>,
     ) -> Result<Option<CandidateBatch>, YivacyError> {
-        let results = self
-            .extension_resources
-            .mode_registry
-            .query(mode, cancellation)?;
-        if is_cancelled(cancellation) {
+        let Some(generated) = self.extension_resources.query_mode_candidates(
+            mode,
+            code,
+            self.extension_config.opencc_profile,
+            cancellation,
+        )?
+        else {
             return Ok(None);
-        }
-        let consumed_code_len = u16::try_from(code.chars().count())
-            .map_err(|_| YivacyError::new(ErrorCode::ResourceLimit))?;
-        let mut seen = BTreeSet::new();
-        let mut candidates = Vec::new();
-        let mut learning = CandidateLearning::new(next_candidate_id);
-        let profile = self.extension_config.opencc_profile;
-        let converter = &self.extension_resources.text_converter;
-        for result in results {
-            if is_cancelled(cancellation) {
-                return Ok(None);
-            }
-            let text = converter.convert(&result.text, profile);
-            if text.is_empty()
-                || text.encode_utf16().count() > MAX_COMMIT_UTF16
-                || !seen.insert(text.clone())
-            {
-                continue;
-            }
-            let annotation = result
-                .annotation
-                .map(|annotation| converter.convert(&annotation, profile));
-            let candidate_id = learning.assign(CandidateMetadata {
-                canonical_text: text.clone(),
-                token_path: Vec::new(),
-                learning_policy: LearningPolicy::Skip,
-            })?;
-            let candidate = Candidate {
-                id: candidate_id,
-                text,
-                consumed_code_len,
-                code: code.to_owned(),
-                source: CandidateSource::Generated,
-                score_q16: 0,
-                attributes: Vec::new(),
-                annotation,
-            };
-            candidates.push(candidate);
-        }
+        };
+        let pending = generated
+            .into_iter()
+            .map(|candidate| {
+                let canonical_text = candidate.text.clone();
+                (
+                    candidate,
+                    CandidateMetadata {
+                        canonical_text,
+                        token_path: Vec::new(),
+                        learning_policy: LearningPolicy::Skip,
+                    },
+                )
+            })
+            .collect();
+        let Some((candidates, learning)) =
+            CandidateLearning::finalize_candidates(next_candidate_id, pending, cancellation)?
+        else {
+            return Ok(None);
+        };
         Ok(Some(CandidateBatch {
             #[cfg(feature = "benchmark-timings")]
             timings: CandidateStageTimings::default(),
@@ -285,7 +301,7 @@ impl Engine {
             }));
         }
         let projection = OpenCcProjection {
-            converter: &self.extension_resources.text_converter,
+            resources: &self.extension_resources,
             profile: self.extension_config.opencc_profile,
         };
         let refresh_input = yivacy_model::CandidateInput {
@@ -335,17 +351,11 @@ impl Engine {
         )? {
             return Ok(None);
         }
-        let mut learning = CandidateLearning::new(input.next_candidate_id);
-        let mut candidates = Vec::with_capacity(pending.len());
-        for (mut candidate, metadata) in pending {
-            candidate.id = learning.assign(metadata)?;
-            candidates.push(candidate);
-        }
-        // A refresh cancelled after identifier assignment must not publish its
-        // batch either, so the final observation sits after the last mutation.
-        if is_cancelled(cancellation) {
+        let Some((candidates, learning)) =
+            CandidateLearning::finalize_candidates(input.next_candidate_id, pending, cancellation)?
+        else {
             return Ok(None);
-        }
+        };
         Ok(Some(CandidateComputation {
             batch: CandidateBatch {
                 #[cfg(feature = "benchmark-timings")]
@@ -366,62 +376,53 @@ impl Engine {
         selected_utf16: usize,
         cancellation: Option<&AtomicBool>,
     ) -> Result<bool, YivacyError> {
-        if !self.extension_config.emoji_enabled {
+        let Some(emojis) = self.extension_resources.emoji_candidates(
+            code,
+            selected_utf16,
+            self.extension_config,
+            cancellation,
+        )?
+        else {
+            return Ok(false);
+        };
+        if emojis.is_empty() {
             return Ok(true);
         }
         let input_code_len = code.chars().count();
-        let mut emoji_candidates = Vec::new();
-        for value in self
-            .extension_resources
-            .emoji_table
-            .lookup(code)
-            .iter()
-            .filter(|value| selected_utf16 + value.emoji.encode_utf16().count() <= MAX_COMMIT_UTF16)
-        {
-            if is_cancelled(cancellation) {
-                return Ok(false);
-            }
-            emoji_candidates.push((
-                Candidate {
-                    id: 0,
-                    text: value.emoji.clone(),
-                    consumed_code_len: u16::try_from(input_code_len)
-                        .map_err(|_| YivacyError::new(ErrorCode::ResourceLimit))?,
-                    code: code.to_owned(),
-                    source: CandidateSource::Generated,
-                    score_q16: 0,
-                    attributes: Vec::new(),
-                    annotation: value.label.clone(),
-                },
-                CandidateMetadata {
-                    canonical_text: value.emoji.clone(),
-                    token_path: Vec::new(),
-                    learning_policy: LearningPolicy::Skip,
-                },
-            ));
-        }
-        if !emoji_candidates.is_empty() {
-            pending.retain(|(candidate, _)| {
-                usize::from(candidate.consumed_code_len) != input_code_len
-                    || !emoji_candidates
-                        .iter()
-                        .any(|(emoji, _)| emoji.text == candidate.text)
-            });
-            let position = pending.len().min(2);
-            pending.splice(position..position, emoji_candidates);
-        }
+        let emoji_candidates: Vec<_> = emojis
+            .into_iter()
+            .map(|candidate| {
+                let canonical_text = candidate.text.clone();
+                (
+                    candidate,
+                    CandidateMetadata {
+                        canonical_text,
+                        token_path: Vec::new(),
+                        learning_policy: LearningPolicy::Skip,
+                    },
+                )
+            })
+            .collect();
+        pending.retain(|(candidate, _)| {
+            usize::from(candidate.consumed_code_len) != input_code_len
+                || !emoji_candidates
+                    .iter()
+                    .any(|(emoji, _)| emoji.text == candidate.text)
+        });
+        let position = pending.len().min(2);
+        pending.splice(position..position, emoji_candidates);
         Ok(true)
     }
 }
 
 /// Projects dictionary text through the host's configured conversion profile.
 struct OpenCcProjection<'a> {
-    converter: &'a CandidateTextConverter,
+    resources: &'a ExtensionResources,
     profile: OpenCcProfile,
 }
 
 impl yivacy_model::CandidateTextProjection for OpenCcProjection<'_> {
     fn project(&self, text: &str) -> String {
-        self.converter.convert(text, self.profile)
+        self.resources.convert_text(text, self.profile)
     }
 }

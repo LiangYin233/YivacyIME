@@ -59,17 +59,17 @@ macro_rules! yivacy_tests {
 
             // Extension resources: missing user overrides still load builtin; user override merges; bad JSON fails.
             let missing_emoji = dir.path().join("no_emoji.json");
-            let loaded = load_extension_resources(BUILTIN_EMOJI_JSON, &missing_emoji).unwrap();
+            let loaded = load_extension_resources(&missing_emoji).unwrap();
             assert!(!loaded.emoji_table.lookup("kaixin").is_empty());
 
             let user_emoji = dir.path().join("emoji.json");
             std::fs::write(&user_emoji, r#"[{"codes":["tagtest"],"emoji":"✨","label":null}]"#.as_bytes()).unwrap();
-            let with_override = load_extension_resources(BUILTIN_EMOJI_JSON, &user_emoji).unwrap();
+            let with_override = load_extension_resources(&user_emoji).unwrap();
             assert_eq!(with_override.emoji_table.lookup("tagtest")[0].emoji, "✨");
 
             let bad_emoji = dir.path().join("bad.json");
             std::fs::write(&bad_emoji, b"{not json").unwrap();
-            assert!(load_extension_resources(BUILTIN_EMOJI_JSON, &bad_emoji).is_err());
+            assert!(load_extension_resources(&bad_emoji).is_err());
         }
     };
     (server) => {

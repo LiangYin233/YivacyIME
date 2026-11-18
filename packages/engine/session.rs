@@ -1,23 +1,25 @@
 //! Thread-owned composition state, selection transitions, and foreground input edits.
 
 mod commit;
+mod input;
 mod key_execution;
 
 pub use key_execution::{KeyRouteContinuation, KeyRouteOutcome};
 
 use super::candidates::{
     CandidateComputation, CandidateInput, CandidateLearning, CandidateQuery, CandidateQueryResult,
+    LearningPolicy,
 };
 #[cfg(feature = "benchmark-timings")]
 use super::engine::CandidateStageTimings;
 use super::engine::Engine;
-use super::extensions::{LearningPolicy, TeardownPolicy};
-use super::input::InputBuffer;
 use super::key_routing::KeyRouteState;
+use input::InputBuffer;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::Arc;
 use std::thread;
 use std::thread::ThreadId;
+use yivacy_extensions::TeardownPolicy;
 use yivacy_types::{
     Action, Candidate, CandidateSource, CommitResult, ErrorCode, HandleResult,
     KeyMapping as ConfigKeyMapping, KeyStroke, LearningSelectionSignal, LearningToken, Segment,
@@ -216,8 +218,7 @@ impl Session {
             && self
                 .engine
                 .extension_resources
-                .mode_registry
-                .contains_command(&self.input.as_string())
+                .contains_mode_command(&self.input.as_string())
     }
 
     /// Appends the mode separator once and invalidates the old ordinary query.

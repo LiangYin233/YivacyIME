@@ -11,8 +11,9 @@ use yivacy_engine::CandidateStageTimings;
 use yivacy_engine::{
     load_image_file, Action, Candidate, CandidateSource, ContextScoreSnapshot, Engine,
     ExtensionConfig, LearningEvent, LearningSelectionSignal, LearningSink, LearningToken,
-    OctagramModel, UserOverlay,
+    OctagramModel,
 };
+use yivacy_user::UserOverlay;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct EvaluationCase {

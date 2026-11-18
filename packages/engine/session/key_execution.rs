@@ -4,15 +4,15 @@ use super::commit::CommitSelection;
 use super::Session;
 use crate::candidates::{CandidateQuery, CandidateQueryResult};
 use crate::key_routing::{
-    is_text_key, KeyCommand, KeyCompletion, KeyDisposition, KeyEffect, KeyEventPhase, KeyExecution,
-    KeyIdentity, KeyInputEvent, KeyRoutePlan, KeyRoutingContext, KeyRoutingDecision,
+    is_text_key, KeyCommand, KeyCompletion, KeyExecution, KeyIdentity, KeyRoutePlan,
     KeySessionState,
 };
 use std::fmt;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_types::{
-    Action, CandidateSource, ErrorCode, HandleResult, KeyStroke, Snapshot, YivacyError,
+    Action, CandidateSource, ErrorCode, HandleResult, KeyDisposition, KeyEffect, KeyEventPhase,
+    KeyInputEvent, KeyRoutingContext, KeyRoutingDecision, KeyStroke, Snapshot, YivacyError,
 };
 
 /// Result of routing one key event on a [`Session`].

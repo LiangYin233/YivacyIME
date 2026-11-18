@@ -3,8 +3,8 @@
 use super::{BatchTransition, CandidateRefresh, CompositionMode, PartialSelection, Session};
 use crate::candidates::{
     default_commit_candidate, take_candidate_id, CandidateComputation, CandidateLearning,
+    LearningPolicy,
 };
-use crate::extensions::LearningPolicy;
 use yivacy_types::{
     Candidate, CandidateAttribute, CandidateSource, CommitResult, ErrorCode, HandleResult,
     LearningEvent, LearningToken, SnapshotStatus, YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,

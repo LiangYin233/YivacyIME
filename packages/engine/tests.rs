@@ -1,80 +1,18 @@
 macro_rules! yivacy_tests {
-    (extensions) => {
-        use super::*;
-        use crate::num_mode::NumModeProvider;
-        use std::sync::atomic::AtomicBool;
-        use std::sync::Arc;
-        use yivacy_types::ErrorCode;
-
-        #[test]
-        fn emoji_table_builtin_overrides_and_validation_work() {
-            let builtin = EmojiTable::builtin();
-            assert!(builtin.codes().any(|(code, vals)| code == "kaixin" && vals.iter().any(|v| v.emoji == "😊")));
-
-            let user_json = r#"[{"codes":["custom"],"emoji":"🎯","label":"target"}]"#;
-            let merged = EmojiTable::from_json(r#"[{"codes":["base"],"emoji":"🌟","label":null}]"#, Some(user_json)).unwrap();
-            assert_eq!(merged.lookup("custom")[0].emoji, "🎯");
-            assert_eq!(merged.lookup("base")[0].emoji, "🌟");
-
-            assert!(EmojiTable::from_json("not json", None).is_err());
-        }
-
-        #[test]
-        fn mode_registry_time_and_num_providers_format_and_respect_cancellation() {
-            let mut registry = ModeRegistry::new();
-            let time = Arc::new(TimeModeProvider::new(|| LocalDateTime {
-                year: 2026,
-                month: 4,
-                day: 15,
-                weekday: 3,
-                hour: 14,
-                minute: 5,
-                second: 9,
-                utc_offset_minutes: 480,
-                unix_seconds: 1_776_233_109,
-            }));
-            registry.register("time", Arc::clone(&time) as Arc<dyn ModeProvider>).unwrap();
-            registry.register("num", Arc::new(NumModeProvider)).unwrap();
-
-            assert_eq!(registry.register("", Arc::new(NumModeProvider)).unwrap_err().code(), ErrorCode::InvalidInput);
-            assert_eq!(registry.register("bad\\cmd", Arc::new(NumModeProvider)).unwrap_err().code(), ErrorCode::InvalidInput);
-            assert_eq!(registry.register("num", Arc::new(NumModeProvider)).unwrap_err().code(), ErrorCode::InvalidInput);
-
-            let time_hits = time.query("", None).unwrap();
-            assert!(time_hits.iter().any(|c| c.text.contains("2026")));
-            assert!(time_hits.iter().any(|c| c.text.contains("14:05")));
-
-            let num_hits = NumModeProvider.query("yibaiershisanyuan", None).unwrap();
-            assert!(num_hits.iter().any(|c| c.text == "壹佰贰拾叁元整"));
-            let dec_hits = NumModeProvider.query("ershi'dian'wu", None).unwrap();
-            assert!(dec_hits.iter().any(|c| c.text == "贰拾点伍"));
-
-            let cancelled = AtomicBool::new(true);
-            assert!(NumModeProvider.query("123", Some(&cancelled)).unwrap().is_empty());
-            assert!(time.query("", Some(&cancelled)).unwrap().is_empty());
-        }
-    };
     (session) => {
         use super::*;
-        use crate::extensions::{
-            EmojiTable, ExtensionResources, LocalDateTime, ModeRegistry,
-            OpenCcProfile, TeardownPolicy, TimeModeProvider,
-        };
-        use crate::key_routing::{
-            KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent,
-            KeyRoutingContext,
-        };
-        use crate::num_mode::NumModeProvider;
         use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
         use std::sync::{Arc, Mutex};
         use yivacy_dict::{DictionaryEntry, MemoryDictionary};
+        use yivacy_extensions::{ExtensionResources, LocalDateTime, OpenCcProfile, TeardownPolicy};
         use yivacy_rules::{
-            CandidateNav, EngineParameters, ExtensionConfig, InputMode, KeyMapping,
-            KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern, LearningParameters, key_codes,
+            key_codes, CandidateNav, EngineParameters, ExtensionConfig, InputMode, KeyMapping,
+            KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern, LearningParameters,
         };
         use yivacy_types::{
-            Action, CandidateSource, ErrorCode, KeyStroke, LearningEvent, LearningSink,
-            SnapshotStatus, MAX_PREEDIT_UTF16,
+            Action, CandidateSource, ErrorCode, KeyCandidateViewport, KeyDisposition, KeyEffect,
+            KeyEventPhase, KeyInputEvent, KeyRoutingContext, KeyStroke, LearningEvent,
+            LearningSink, SnapshotStatus, MAX_PREEDIT_UTF16,
         };
         use yivacy_user::LearningStore;
 
@@ -160,25 +98,17 @@ macro_rules! yivacy_tests {
                     weight: 1_000,
                 },
             ]);
-            let mut registry = ModeRegistry::new();
-            registry
-                .register(
-                    "time",
-                    Arc::new(TimeModeProvider::new(|| LocalDateTime {
-                        year: 2026,
-                        month: 4,
-                        day: 15,
-                        weekday: 3,
-                        hour: 9,
-                        minute: 30,
-                        second: 0,
-                        utc_offset_minutes: 480,
-                        unix_seconds: 1_776_216_600,
-                    })),
-                )
-                .unwrap();
-            registry.register("num", Arc::new(NumModeProvider)).unwrap();
-            let resources = Arc::new(ExtensionResources::new(EmojiTable::builtin(), registry));
+            let resources = Arc::new(ExtensionResources::builtin_with_clock(|| LocalDateTime {
+                year: 2026,
+                month: 4,
+                day: 15,
+                weekday: 3,
+                hour: 9,
+                minute: 30,
+                second: 0,
+                utc_offset_minutes: 480,
+                unix_seconds: 1_776_216_600,
+            }));
             Engine::from_parameters(dict, EngineParameters::default())
                 .unwrap()
                 .with_extension_resources(resources, config)
@@ -491,6 +421,77 @@ macro_rules! yivacy_tests {
             let mut disabled_session = disabled_engine.new_session();
             let plain = disabled_session.handle(Action::InsertText("kaixin".into())).unwrap();
             assert!(!plain.snapshot.candidates.iter().any(|c| c.text == "😊"));
+        }
+    };
+    (engine) => {
+        use super::*;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use yivacy_dict::{DictionaryEntry, MemoryDictionary};
+        use yivacy_types::{Action, ErrorCode};
+
+        struct TempDir(std::path::PathBuf);
+        impl TempDir {
+            fn new(label: &str) -> Self {
+                static NEXT: AtomicU64 = AtomicU64::new(1);
+                let path = std::env::temp_dir().join(format!(
+                    "yivacy-engine-open-{label}-{}-{}",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::Relaxed)
+                ));
+                std::fs::create_dir_all(&path).unwrap();
+                Self(path)
+            }
+        }
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        #[test]
+        fn engine_open_loads_resources_and_reports_failing_stage() {
+            let dir = TempDir::new("stages");
+            let missing_dict = dir.0.join("missing.bin");
+            let missing_err = Engine::open(EngineOpenOptions::new(&missing_dict))
+                .err()
+                .expect("missing dictionary should fail");
+            assert_eq!(missing_err.stage, EngineOpenStage::Dictionary);
+            assert_eq!(missing_err.error.code(), ErrorCode::Io);
+
+            let dict_path = dir.0.join("dict.bin");
+            let dict = MemoryDictionary::new([DictionaryEntry::from_syllables(
+                "你好",
+                ["ni", "hao"],
+                1_000,
+            )]);
+            std::fs::write(&dict_path, dict.to_image_bytes()).unwrap();
+
+            let bad_gram = dir.0.join("bad.gram");
+            std::fs::write(&bad_gram, b"corrupt").unwrap();
+            let mut gram_opts = EngineOpenOptions::new(&dict_path);
+            gram_opts.octagram_path = Some(bad_gram);
+            let gram_err = Engine::open(gram_opts)
+                .err()
+                .expect("invalid octagram should fail");
+            assert_eq!(gram_err.stage, EngineOpenStage::Octagram);
+
+            let mut param_opts = EngineOpenOptions::new(&dict_path);
+            param_opts.parameters.decoder.beam_width = 0;
+            let param_err = Engine::open(param_opts)
+                .err()
+                .expect("invalid parameters should fail");
+            assert_eq!(param_err.stage, EngineOpenStage::Parameters);
+            assert_eq!(param_err.error.code(), ErrorCode::InvalidInput);
+
+            let engine = Engine::open(EngineOpenOptions::new(&dict_path)).unwrap();
+            assert_eq!(engine.dictionary_size(), 1);
+            let mut session = engine.new_session();
+            let result = session.handle(Action::InsertText("nihao".into())).unwrap();
+            assert_eq!(result.snapshot.candidates[0].text, "你好");
+            let num = session.handle(Action::Cancel).unwrap();
+            assert!(num.snapshot.candidates.is_empty());
+            let num_res = session.handle(Action::InsertText("num\\yi".into())).unwrap();
+            assert!(num_res.snapshot.candidates.iter().any(|c| c.text == "壹"));
         }
     };
 }

@@ -532,6 +532,53 @@ pub struct HandleResult {
     pub committed: Option<CommitResult>,
 }
 
+/// One physical key event sent to an engine session.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct KeyInputEvent {
+    pub phase: KeyEventPhase,
+    pub stroke: KeyStroke,
+}
+
+/// Candidate viewport state needed for a key routing decision.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct KeyCandidateViewport {
+    pub visible_ids: Vec<u32>,
+    pub selected_id: Option<u32>,
+}
+
+/// Non-text state supplied by the host when routing a physical key.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct KeyRoutingContext {
+    pub input_mode: InputMode,
+    pub viewport: Option<KeyCandidateViewport>,
+    pub navigation_pending: bool,
+}
+
+/// Whether the host should consume the physical key after applying its result.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KeyDisposition {
+    Consume,
+    PassThrough,
+}
+
+/// An action the host executes after applying the optional session snapshot.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum KeyEffect {
+    ToggleInputMode,
+    Navigate { nav: CandidateNav },
+}
+
+/// Engine decision produced for one routed key event.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct KeyRoutingDecision {
+    pub disposition: KeyDisposition,
+    pub effect: Option<KeyEffect>,
+    pub snapshot: Option<Snapshot>,
+    pub candidates_current: bool,
+    /// True when this decision replaces the published candidate contents.
+    pub candidates_changed: bool,
+}
+
 pub use yivacy_rules::{
     key_codes, virtual_key_matches, CandidateNav, InputMode, KeyEventPhase, KeyMapping,
     KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,

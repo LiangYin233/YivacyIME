@@ -14,11 +14,11 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use yivacy_engine::{
-    load_image_file, Action, CandidateQuery, CandidateQueryResult, ConfigKeyMapping, Engine,
-    ErrorCode, ExtensionResources, KeyCandidateViewport, KeyDisposition as EngineKeyDisposition,
-    KeyEffect as EngineKeyEffect, KeyInputEvent, KeyRouteContinuation, KeyRouteOutcome,
-    KeyRoutingContext, KeyRoutingDecision, LearningStore, MemoryDictionary, OctagramModel, Session,
-    Snapshot, UserDictionaryClearScope, UserDictionaryLayer, YivacyError,
+    Action, CandidateQuery, CandidateQueryResult, ConfigKeyMapping, Engine, EngineOpenOptions,
+    EngineOpenStage, ErrorCode, ExtensionResources, KeyCandidateViewport,
+    KeyDisposition as EngineKeyDisposition, KeyEffect as EngineKeyEffect, KeyInputEvent,
+    KeyRouteContinuation, KeyRouteOutcome, KeyRoutingContext, KeyRoutingDecision, LearningSink,
+    Session, Snapshot, YivacyError,
 };
 use yivacy_host::{DataRoot, DataTransaction, ExtensionConfig};
 use yivacy_ipc::engine::{
@@ -27,6 +27,9 @@ use yivacy_ipc::engine::{
     KeyDisposition, KeyEffect, KeyRouteRequest, MergeCounts, SessionView, StatusResponse,
     UpdateResponse, UserDataExportRequest, UserDataMergeReport, UserDataMergeRequest,
     UserDictionaryEntry, UserDictionaryPageResponse,
+};
+use yivacy_user::{
+    LearningStore, MergeCounts as UserMergeCounts, UserDictionaryClearScope, UserDictionaryLayer,
 };
 
 use super::{error_response, view};
@@ -58,7 +61,7 @@ pub struct HostOptions {
     /// Persisted options for candidate extensions.
     pub extensions: ExtensionConfig,
     /// Immutable extension data shared by the engine's sessions.
-    pub extension_resources: Arc<ExtensionResources>,
+    pub extension_resources: Option<Arc<ExtensionResources>>,
     /// Git commit embedded when the engine server was built.
     pub engine_commit: String,
 }
@@ -73,7 +76,7 @@ impl Default for HostOptions {
             parameters: Arc::new(yivacy_engine::EngineParameters::default()),
             key_mappings: Vec::new(),
             extensions: ExtensionConfig::default(),
-            extension_resources: Arc::new(ExtensionResources::default()),
+            extension_resources: None,
             engine_commit: env!("YIVACY_ENGINE_COMMIT").to_owned(),
         }
     }
@@ -307,13 +310,40 @@ impl EngineHost {
         options: HostOptions,
         transaction: &DataTransaction<'_>,
     ) -> Result<Self, HostError> {
-        let dictionary = load_dictionary(&options, transaction)?;
-        let octagram_model = load_octagram_model(&options, transaction)?;
+        let octagram_path = match &options.octagram_model_id {
+            Some(model_id) => Some(
+                transaction
+                    .octagram_model(model_id)
+                    .map_err(|_| HostError::Octagram(ErrorCode::InvalidInput.as_u32()))?,
+            ),
+            None => None,
+        };
         // The host keeps its own handle on the sink so teardown can drain it.
         let learning = open_learning(transaction, &options.parameters);
-        let engine = build_engine(&options, dictionary, octagram_model, learning.as_ref())
-            .map_err(|failure| HostError::EngineConfiguration(failure.code().as_u32()))?;
-        let pack_id = loaded_pack_id(&options, transaction);
+        let dictionary_path = options
+            .dictionary
+            .unwrap_or_else(|| transaction.dictionary_cache());
+        let pack_id = dictionary_path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned());
+        let mut open_options = EngineOpenOptions::new(dictionary_path);
+        open_options.octagram_path = octagram_path;
+        open_options.parameters = (*options.parameters).clone();
+        open_options.extension_config = options.extensions;
+        open_options.extension_resources = options.extension_resources;
+        if options.parameters.learning.enabled {
+            open_options.learning_sink = learning
+                .as_ref()
+                .map(|store| Arc::clone(store) as Arc<dyn LearningSink>);
+        }
+        let engine = Engine::open(open_options).map_err(|failure| {
+            let code = failure.error.code().as_u32();
+            match failure.stage {
+                EngineOpenStage::Dictionary => HostError::Dictionary(code),
+                EngineOpenStage::Octagram => HostError::Octagram(code),
+                EngineOpenStage::Parameters => HostError::EngineConfiguration(code),
+            }
+        })?;
         Ok(Self {
             engine,
             pack_id,
@@ -968,7 +998,7 @@ pub(crate) fn run_merge(learning: &LearningStore, input_path: &str) -> EngineRes
         .and_then(|bytes| learning.merge_json(&bytes));
     match result {
         Ok(report) => {
-            let counts = |value: yivacy_engine::MergeCounts| MergeCounts {
+            let counts = |value: UserMergeCounts| MergeCounts {
                 added: value.added,
                 updated: value.updated,
                 unchanged: value.unchanged,
@@ -1070,26 +1100,6 @@ fn retain_candidates(session: &Session, snapshot: &Snapshot) -> EngineResponse {
     })
 }
 
-fn build_engine(
-    options: &HostOptions,
-    dictionary: MemoryDictionary,
-    octagram_model: Option<OctagramModel>,
-    learning: Option<&Arc<LearningStore>>,
-) -> Result<Engine, YivacyError> {
-    let mut engine = Engine::from_parameters(dictionary, (*options.parameters).clone())?;
-    engine = engine
-        .with_extension_resources(Arc::clone(&options.extension_resources), options.extensions);
-    if let Some(model) = octagram_model {
-        engine = engine.with_octagram_model(Arc::new(model));
-    }
-    if options.parameters.learning.enabled {
-        if let Some(sink) = learning {
-            engine = engine.with_learning_sink(Arc::clone(sink));
-        }
-    }
-    Ok(engine)
-}
-
 fn engine_layer(layer: yivacy_ipc::engine::UserDictionaryLayer) -> UserDictionaryLayer {
     match layer {
         yivacy_ipc::engine::UserDictionaryLayer::Frequency => UserDictionaryLayer::Frequency,
@@ -1107,42 +1117,6 @@ fn engine_scope(scope: yivacy_ipc::engine::UserDictionaryClearScope) -> UserDict
         }
         yivacy_ipc::engine::UserDictionaryClearScope::All => UserDictionaryClearScope::All,
     }
-}
-
-fn dictionary_image_path(options: &HostOptions, root: &DataRoot) -> PathBuf {
-    options
-        .dictionary
-        .clone()
-        .unwrap_or_else(|| root.dictionary_cache())
-}
-
-fn load_dictionary(options: &HostOptions, root: &DataRoot) -> Result<MemoryDictionary, HostError> {
-    load_image_file(&dictionary_image_path(options, root)).map_err(dictionary_error)
-}
-
-fn loaded_pack_id(options: &HostOptions, root: &DataRoot) -> Option<String> {
-    dictionary_image_path(options, root)
-        .file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
-}
-
-fn dictionary_error(failure: YivacyError) -> HostError {
-    HostError::Dictionary(failure.code().as_u32())
-}
-
-fn load_octagram_model(
-    options: &HostOptions,
-    root: &DataRoot,
-) -> Result<Option<OctagramModel>, HostError> {
-    let Some(model_id) = &options.octagram_model_id else {
-        return Ok(None);
-    };
-    let path = root
-        .octagram_model(model_id)
-        .map_err(|_| HostError::Octagram(ErrorCode::InvalidInput.as_u32()))?;
-    OctagramModel::open(path)
-        .map(Some)
-        .map_err(|failure| HostError::Octagram(failure.code().as_u32()))
 }
 
 fn open_learning(

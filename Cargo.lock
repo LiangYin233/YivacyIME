@@ -1396,7 +1396,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.17.13"
+version = "0.17.14"
 dependencies = [
  "semver",
  "serde_json",
@@ -1410,13 +1410,13 @@ dependencies = [
 
 [[package]]
 name = "yivacy-cli"
-version = "0.17.13"
+version = "0.17.14"
 dependencies = [
  "serde_json",
  "yivacy-dict",
- "yivacy-engine",
  "yivacy-host",
  "yivacy-ipc",
+ "yivacy-model",
  "yivacy-rime-import",
  "yivacy-tsf",
  "yivacy-types",
@@ -1426,7 +1426,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-dict"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
  "memmap2",
  "yivacy-pinyin",
@@ -1435,31 +1435,41 @@ dependencies = [
 
 [[package]]
 name = "yivacy-engine"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
- "opencc-fmmseg",
- "serde",
- "serde_json",
  "yivacy-dict",
+ "yivacy-extensions",
  "yivacy-model",
  "yivacy-pinyin",
  "yivacy-rules",
  "yivacy-types",
- "yivacy-user",
+]
+
+[[package]]
+name = "yivacy-extensions"
+version = "0.15.2"
+dependencies = [
+ "opencc-fmmseg",
+ "serde",
+ "serde_json",
+ "yivacy-pinyin",
+ "yivacy-rules",
+ "yivacy-types",
 ]
 
 [[package]]
 name = "yivacy-harness"
-version = "0.17.13"
+version = "0.17.14"
 dependencies = [
  "serde",
  "serde_json",
  "yivacy-engine",
+ "yivacy-user",
 ]
 
 [[package]]
 name = "yivacy-host"
-version = "0.17.13"
+version = "0.17.14"
 dependencies = [
  "garde",
  "serde",
@@ -1473,7 +1483,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-installer"
-version = "0.17.13"
+version = "0.17.14"
 dependencies = [
  "crossterm",
  "ratatui",
@@ -1490,7 +1500,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-ipc"
-version = "0.17.13"
+version = "0.17.14"
 dependencies = [
  "serde",
  "serde_json",
@@ -1499,7 +1509,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-model"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
  "memmap2",
  "yivacy-dict",
@@ -1510,14 +1520,14 @@ dependencies = [
 
 [[package]]
 name = "yivacy-pinyin"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
  "yivacy-rules",
 ]
 
 [[package]]
 name = "yivacy-rime-import"
-version = "0.17.13"
+version = "0.17.14"
 dependencies = [
  "serde_yaml",
  "sha2",
@@ -1529,7 +1539,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-rules"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
  "garde",
  "serde",
@@ -1539,7 +1549,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-tsf"
-version = "0.17.13"
+version = "0.17.14"
 dependencies = [
  "parking_lot",
  "serde",
@@ -1553,7 +1563,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-types"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
  "serde",
  "yivacy-rules",
@@ -1561,7 +1571,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-user"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
  "rusqlite",
  "serde",
@@ -1572,7 +1582,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-winpipe"
-version = "0.17.13"
+version = "0.17.14"
 dependencies = [
  "windows",
  "yivacy-ipc",

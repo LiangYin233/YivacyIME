@@ -1,20 +1,76 @@
 //! Immutable engine resources, configuration, and session creation.
 
-use super::extensions::ExtensionResources;
 use super::session::Session;
+use std::fmt;
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
-use yivacy_dict::MemoryDictionary;
+use yivacy_dict::{load_image_file, MemoryDictionary};
+use yivacy_extensions::ExtensionResources;
+pub use yivacy_model::CandidateStageTimings;
+use yivacy_model::OctagramModel;
 pub use yivacy_rules::{EngineParameters, ExtensionConfig};
 use yivacy_types::{ErrorCode, KeyMapping as ConfigKeyMapping, LearningSink, YivacyError};
 
-pub use yivacy_model::CandidateStageTimings;
+/// Resource stage at which [`Engine::open`] failed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EngineOpenStage {
+    Dictionary,
+    Octagram,
+    Parameters,
+}
+
+/// Failure returned by [`Engine::open`], preserving the failing resource stage.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EngineOpenError {
+    pub stage: EngineOpenStage,
+    pub error: YivacyError,
+}
+
+impl fmt::Display for EngineOpenError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let stage = match self.stage {
+            EngineOpenStage::Dictionary => "dictionary",
+            EngineOpenStage::Octagram => "octagram",
+            EngineOpenStage::Parameters => "parameters",
+        };
+        write!(formatter, "engine {stage} open failed ({})", self.error)
+    }
+}
+
+impl std::error::Error for EngineOpenError {}
+
+/// File paths, parameters, and shared runtime services used to open an [`Engine`].
+#[derive(Clone)]
+pub struct EngineOpenOptions {
+    pub dictionary_path: PathBuf,
+    pub octagram_path: Option<PathBuf>,
+    pub parameters: EngineParameters,
+    pub extension_config: ExtensionConfig,
+    pub extension_resources: Option<Arc<ExtensionResources>>,
+    pub learning_sink: Option<Arc<dyn LearningSink>>,
+}
+
+impl EngineOpenOptions {
+    /// Creates default open options targeting a compiled dictionary image path.
+    #[must_use]
+    pub fn new(dictionary_path: impl Into<PathBuf>) -> Self {
+        Self {
+            dictionary_path: dictionary_path.into(),
+            octagram_path: None,
+            parameters: EngineParameters::default(),
+            extension_config: ExtensionConfig::default(),
+            extension_resources: None,
+            learning_sink: None,
+        }
+    }
+}
 
 /// Process-shared immutable dictionary and full-Pinyin engine settings.
 #[derive(Clone)]
 pub struct Engine {
     pub(super) dictionary: Arc<MemoryDictionary>,
     pub(super) parameters: Arc<EngineParameters>,
-    pub(super) octagram_model: Option<Arc<yivacy_model::OctagramModel>>,
+    pub(super) octagram_model: Option<Arc<OctagramModel>>,
     pub(super) learning_sink: Option<Arc<dyn LearningSink>>,
     pub(super) extension_resources: Arc<ExtensionResources>,
     pub(super) extension_config: ExtensionConfig,
@@ -33,21 +89,67 @@ impl Engine {
             parameters,
             octagram_model: None,
             learning_sink: None,
-            extension_resources: Arc::new(ExtensionResources::default()),
+            extension_resources: Arc::new(ExtensionResources::builtin()),
             extension_config: ExtensionConfig::default(),
         }
     }
 
     /// Creates the self-contained M0 engine used by tests and first-run harnesses.
+    #[must_use]
     pub fn new() -> Self {
         Self::with_dictionary(MemoryDictionary::default())
     }
 
     /// Creates an engine backed by the supplied immutable dictionary snapshot.
+    #[must_use]
     pub fn with_dictionary(dictionary: MemoryDictionary) -> Self {
         Self::from_parts(dictionary, default_engine_parameters())
     }
 
+    /// Opens an engine from disk-backed dictionary/octagram resources and validated settings.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineOpenError`] identifying whether dictionary loading, optional
+    /// Octagram opening, or parameter validation failed.
+    pub fn open(options: EngineOpenOptions) -> Result<Self, EngineOpenError> {
+        options.parameters.validate().map_err(|_| EngineOpenError {
+            stage: EngineOpenStage::Parameters,
+            error: YivacyError::new(ErrorCode::InvalidInput),
+        })?;
+        let dictionary =
+            load_image_file(&options.dictionary_path).map_err(|error| EngineOpenError {
+                stage: EngineOpenStage::Dictionary,
+                error,
+            })?;
+        let octagram_model = options
+            .octagram_path
+            .as_deref()
+            .map(OctagramModel::open)
+            .transpose()
+            .map_err(|error| EngineOpenError {
+                stage: EngineOpenStage::Octagram,
+                error,
+            })?
+            .map(Arc::new);
+        let extension_resources = options
+            .extension_resources
+            .unwrap_or_else(|| Arc::new(ExtensionResources::builtin()));
+        Ok(Self {
+            dictionary: Arc::new(dictionary),
+            parameters: Arc::new(options.parameters),
+            octagram_model,
+            learning_sink: options.learning_sink,
+            extension_resources,
+            extension_config: options.extension_config,
+        })
+    }
+
+    /// Creates an engine backed by the supplied dictionary and validated parameters.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`YivacyError`] with [`ErrorCode::InvalidInput`] if `parameters` fail validation.
     pub fn from_parameters(
         dictionary: MemoryDictionary,
         parameters: EngineParameters,
@@ -59,6 +161,7 @@ impl Engine {
     }
 
     /// Attaches shared immutable extension resources and their runtime options.
+    #[must_use]
     pub fn with_extension_resources(
         mut self,
         resources: Arc<ExtensionResources>,
@@ -70,18 +173,21 @@ impl Engine {
     }
 
     /// Changes extension options while retaining the engine's shared resources.
+    #[must_use]
     pub fn with_extension_config(mut self, config: ExtensionConfig) -> Self {
         self.extension_config = config;
         self
     }
 
     /// Attaches an immutable Octagram model used to rerank multi-word paths.
-    pub fn with_octagram_model(mut self, model: Arc<yivacy_model::OctagramModel>) -> Self {
+    #[must_use]
+    pub fn with_octagram_model(mut self, model: Arc<OctagramModel>) -> Self {
         self.octagram_model = Some(model);
         self
     }
 
     /// Attaches a non-blocking commit sink used by local learning storage.
+    #[must_use]
     pub fn with_learning_sink<S>(mut self, sink: Arc<S>) -> Self
     where
         S: LearningSink + 'static,
@@ -91,20 +197,24 @@ impl Engine {
     }
 
     /// Opens one session pinned to the caller thread without host key mappings.
+    #[must_use]
     pub fn new_session(&self) -> Session {
         self.new_session_with_key_mappings(Vec::new())
     }
 
     /// Opens one session pinned to the caller thread with host key mappings attached.
+    #[must_use]
     pub fn new_session_with_key_mappings(&self, key_mappings: Vec<ConfigKeyMapping>) -> Session {
         Session::new(self.clone(), key_mappings)
     }
 
     /// Returns the number of distinct built-in candidate rows.
+    #[must_use]
     pub fn dictionary_size(&self) -> usize {
         self.dictionary.candidate_count()
     }
 
+    #[must_use]
     pub fn extension_config(&self) -> ExtensionConfig {
         self.extension_config
     }
@@ -114,4 +224,10 @@ impl Default for Engine {
     fn default() -> Self {
         Self::new()
     }
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(engine);
 }

@@ -1,6 +1,6 @@
 use std::path::Path;
-use yivacy_engine::validate_octagram_file;
 use yivacy_host::{DataRoot, ResourceKind};
+use yivacy_model::validate_octagram_file;
 use yivacy_types::ErrorCode;
 
 pub(super) fn run_model_extended(args: &[String]) -> i32 {

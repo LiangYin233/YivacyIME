@@ -3,8 +3,10 @@
 use super::analysis::SegmentEdge;
 use super::octagram::{
     OctagramModel, OctagramScoreCache, PreparedOctagramContext, PreparedOctagramWord,
+    OCTAGRAM_CONTEXT_CHARS,
 };
 use super::weights::{entry_score_q16_with_length_bonus, DictionaryWeightScale};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
@@ -177,24 +179,45 @@ pub(super) trait ScoredPathContext {
     fn history_snapshot(&self, initial_context: &[LearningToken]) -> &HistorySnapshot;
 }
 
-/// Zero-edge context derived only from the committed `initial_context`.
+/// Resolves the two trailing Octagram context words from earlier committed
+/// session text followed by partially selected tokens in the current composition.
+pub(super) fn resolve_initial_octagram_words<'a>(
+    initial_context: &'a [LearningToken],
+    octagram_context: &'a str,
+) -> (Cow<'a, str>, Cow<'a, str>) {
+    match initial_context {
+        [] => (Cow::Borrowed(""), Cow::Borrowed(octagram_context)),
+        [last] => (
+            Cow::Borrowed(octagram_context),
+            Cow::Borrowed(last.text.as_str()),
+        ),
+        [.., previous, last] => {
+            let suffix_chars = previous.text.chars().count() + last.text.chars().count();
+            let previous_word =
+                if !octagram_context.is_empty() && suffix_chars < OCTAGRAM_CONTEXT_CHARS {
+                    Cow::Owned(format!("{octagram_context}{}", previous.text))
+                } else {
+                    Cow::Borrowed(previous.text.as_str())
+                };
+            (previous_word, Cow::Borrowed(last.text.as_str()))
+        }
+    }
+}
+
+/// Zero-edge context derived from committed session text and `initial_context`.
 pub(super) struct RootScoringPath<'a> {
-    previous_word: &'a str,
-    last_word: &'a str,
+    previous_word: Cow<'a, str>,
+    last_word: Cow<'a, str>,
     history_cache: OnceLock<HistorySnapshot>,
 }
 
 impl<'a> RootScoringPath<'a> {
-    pub(super) fn new(initial_context: &'a [LearningToken]) -> Self {
+    pub(super) fn new(initial_context: &'a [LearningToken], octagram_context: &'a str) -> Self {
+        let (previous_word, last_word) =
+            resolve_initial_octagram_words(initial_context, octagram_context);
         Self {
-            previous_word: initial_context
-                .iter()
-                .rev()
-                .nth(1)
-                .map_or("", |token| token.text.as_str()),
-            last_word: initial_context
-                .last()
-                .map_or("", |token| token.text.as_str()),
+            previous_word,
+            last_word,
             history_cache: OnceLock::new(),
         }
     }
@@ -218,11 +241,11 @@ impl ScoredPathContext for RootScoringPath<'_> {
     }
 
     fn previous_word(&self) -> &str {
-        self.previous_word
+        self.previous_word.as_ref()
     }
 
     fn last_word(&self) -> &str {
-        self.last_word
+        self.last_word.as_ref()
     }
 
     fn history_snapshot(&self, initial_context: &[LearningToken]) -> &HistorySnapshot {
@@ -241,6 +264,7 @@ impl ScoredPathContext for RootScoringPath<'_> {
 pub(super) struct BeamScoringContext<'a> {
     pub(super) octagram: Option<&'a OctagramModel>,
     pub(super) initial_context: &'a [LearningToken],
+    pub(super) octagram_context: &'a str,
     pub(super) user_context: Option<&'a dyn ContextScoreSnapshot>,
 }
 
@@ -694,10 +718,14 @@ pub(super) struct ExtensionScoreInput<'a> {
 }
 
 impl<'model> BeamScoringContext<'model> {
+    pub(super) fn has_initial_octagram_context(&self) -> bool {
+        !self.initial_context.is_empty() || !self.octagram_context.is_empty()
+    }
+
     /// Octagram model for paths that already carry context.
     fn octagram_for(&self, path: &impl ScoredPathContext) -> Option<&'model OctagramModel> {
         self.octagram
-            .filter(|_| path.edge_count() > 0 || !self.initial_context.is_empty())
+            .filter(|_| path.edge_count() > 0 || self.has_initial_octagram_context())
     }
 
     pub(super) fn prepared_octagram_context(

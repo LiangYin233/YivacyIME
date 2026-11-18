@@ -102,6 +102,31 @@ export function OctagramPage() {
           )}
         </section>
 
+        <section className="panel settings-card" aria-label="搭配上下文设置">
+          <div className="setting-list">
+            <div className="setting-line">
+              <span>
+                <strong>会话内连续上屏上下文</strong>
+                <small>保留同会话已上屏文字作搭配前文；重启引擎后生效</small>
+              </span>
+              <Toggle
+                id="octagram-context-toggle"
+                ariaLabel="会话内连续上屏上下文"
+                checked={settings.octagram_context_enabled}
+                disabled={busyLabel !== null}
+                onChange={(enabled) => {
+                  void update(
+                    { type: "octagram_context", enabled },
+                    enabled
+                      ? "会话内连续上屏上下文已开启，重启引擎后生效"
+                      : "会话内连续上屏上下文已关闭，重启引擎后生效",
+                  );
+                }}
+              />
+            </div>
+          </div>
+        </section>
+
         <section className="callout octagram-callout">
           <span className="callout-icon"><InfoOutlinedIcon fontSize="inherit" /></span>
           <div><strong>Octagram 会帮你调整词组候选顺序</strong><p>输入一串拼音时，它会参考前面词语和候选词之间的搭配，把更连贯的组合排在前面。它只调整候选顺序，不会修改词典内容。切换模型后重启引擎使设置生效；删除模型时引擎会自动重启。</p></div>

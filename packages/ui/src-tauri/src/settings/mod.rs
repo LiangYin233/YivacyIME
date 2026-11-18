@@ -104,6 +104,9 @@ pub(crate) enum SettingsChange {
         id: String,
         enabled: bool,
     },
+    OctagramContext {
+        enabled: bool,
+    },
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -111,6 +114,7 @@ pub(crate) struct SettingsState {
     pub(crate) candidate_ui: CandidateUiConfig,
     extensions: ExtensionConfig,
     learning_enabled: bool,
+    octagram_context_enabled: bool,
     first_letter_abbreviation: bool,
     retroflex_abbreviation: bool,
     data_dir: String,

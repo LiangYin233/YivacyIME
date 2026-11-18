@@ -4,15 +4,15 @@ use super::commit::CommitSelection;
 use super::Session;
 use crate::candidates::{CandidateQuery, CandidateQueryResult};
 use crate::key_routing::{
-    is_text_key, KeyCommand, KeyCompletion, KeyExecution, KeyIdentity, KeyRoutePlan,
-    KeySessionState,
+    is_non_editing_key, is_text_key, KeyCommand, KeyCompletion, KeyExecution, KeyIdentity,
+    KeyRoutePlan, KeySessionState,
 };
 use std::fmt;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_types::{
-    Action, CandidateSource, ErrorCode, HandleResult, KeyDisposition, KeyEffect, KeyInputEvent,
-    KeyRoutingContext, KeyRoutingDecision, KeyStroke, Snapshot, YivacyError,
+    Action, CandidateSource, ErrorCode, HandleResult, KeyDisposition, KeyEffect, KeyEventPhase,
+    KeyInputEvent, KeyRoutingContext, KeyRoutingDecision, KeyStroke, Snapshot, YivacyError,
 };
 
 /// Result of routing one key event on a [`Session`].
@@ -87,7 +87,18 @@ impl Session {
                     },
                 })
             }
-            KeyRoutePlan::Execute(execution) => self.execute_key(execution, context),
+            KeyRoutePlan::Execute(execution) => {
+                let outcome = self.execute_key(execution, context)?;
+                if let KeyRouteOutcome::Decision(ref decision) = outcome {
+                    if decision.disposition == KeyDisposition::PassThrough
+                        && event.phase == KeyEventPhase::Down
+                        && !is_non_editing_key(event.stroke.virtual_key)
+                    {
+                        self.clear_committed_gram_context();
+                    }
+                }
+                Ok(outcome)
+            }
         }
     }
 

@@ -581,6 +581,7 @@
     "max_boundary_penalty_units": 64
   },
   "octagram": {
+    "context_enabled": true,
     "q16_per_score_point": 2048.0,
     "collocation_penalty": -12.0,
     "non_collocation_penalty": -12.0,

@@ -14,7 +14,7 @@ mod weights;
 
 pub use analysis::SegmentationAnalysis;
 pub use beam::BeamStageTimings;
-pub use octagram::{validate_octagram_file, OctagramModel};
+pub use octagram::{validate_octagram_file, OctagramModel, OCTAGRAM_CONTEXT_CHARS};
 pub use refresh::{
     refresh, CandidateInput, CandidateOutput, CandidateTextProjection, RefreshedCandidate,
 };

@@ -505,6 +505,25 @@ fn is_candidate_action(output: &ConfigKeyOutput) -> bool {
     )
 }
 
+pub(super) fn is_non_editing_key(virtual_key: u16) -> bool {
+    matches!(
+        virtual_key,
+        VK_SHIFT
+            | VK_LSHIFT
+            | VK_RSHIFT
+            | VK_CONTROL
+            | VK_LCONTROL
+            | VK_RCONTROL
+            | VK_MENU
+            | VK_LMENU
+            | VK_RMENU
+            | VK_LWIN
+            | VK_RWIN
+            | VK_CAPITAL
+            | VK_SNAPSHOT
+    )
+}
+
 pub(super) fn is_text_key(stroke: KeyStroke) -> bool {
     stroke
         .unicode

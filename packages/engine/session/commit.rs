@@ -19,6 +19,7 @@ pub(super) enum CommitSelection<'a> {
 
 struct PreparedCommit {
     commit: CommitResult,
+    gram_text: String,
     next_candidate_id: u32,
     learning_event: Option<LearningEvent>,
 }
@@ -190,7 +191,7 @@ impl Session {
                 let code = format!("{}{}", self.selected_code, self.input.as_string());
                 Some(LearningEvent {
                     code,
-                    text: canonical_text,
+                    text: canonical_text.clone(),
                     source: commit.source,
                     token_path,
                     selection_signals,
@@ -199,8 +200,14 @@ impl Session {
             } else {
                 None
             };
+        let gram_text = if commit.source == CandidateSource::Dictionary {
+            canonical_text
+        } else {
+            String::new()
+        };
         Ok(PreparedCommit {
             commit,
+            gram_text,
             next_candidate_id,
             learning_event,
         })
@@ -223,6 +230,7 @@ impl Session {
         self.selection_history.clear();
         self.mode = CompositionMode::Normal;
         self.input_changed();
+        self.record_committed_gram_context(prepared.commit.source, &prepared.gram_text, suffix);
         let result = self.publish(
             BatchTransition::Clear {
                 next_candidate_id: Some(prepared.next_candidate_id),

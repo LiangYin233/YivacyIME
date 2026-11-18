@@ -32,6 +32,8 @@ pub struct CandidateInput<'a> {
     pub code: &'a str,
     /// Up to two committed learning tokens, most recent last.
     pub context: &'a [LearningToken],
+    /// Trailing committed text from earlier commits in this session, fed only to Octagram.
+    pub octagram_context: &'a str,
     /// Display width already consumed by committed selections, in UTF-16 units.
     pub prior_utf16_len: usize,
     /// Character count already consumed by committed selections.
@@ -171,6 +173,7 @@ fn rank_candidates(
     let scoring = BeamScoringContext {
         octagram,
         initial_context: input.context,
+        octagram_context: input.octagram_context,
         user_context: user_context_for_ranking,
     };
     let mut prepared_entries = PreparedEntryCache::default();

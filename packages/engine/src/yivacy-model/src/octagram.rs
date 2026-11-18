@@ -25,6 +25,8 @@ const MAX_CONTEXT_CHARS: usize = if MAX_ENCODED_UNICODE < COLLOCATION_MAX_LENGTH
 } else {
     COLLOCATION_MAX_LENGTH - 1
 };
+/// Maximum trailing Unicode scalars read from preceding context by Octagram.
+pub const OCTAGRAM_CONTEXT_CHARS: usize = MAX_CONTEXT_CHARS;
 const STORED_VALUE_SCALE: f64 = 10_000.0;
 
 /// A canonical, allocation-free representation of up to three Unicode scalars.

@@ -23,6 +23,7 @@ pub(super) enum LearningPolicy {
 pub(super) struct CandidateInput {
     pub(super) code: String,
     pub(super) context: Vec<LearningToken>,
+    pub(super) octagram_context: String,
     pub(super) prior_utf16_len: usize,
     pub(super) prior_char_len: usize,
     pub(super) analysis_cache: Option<Arc<yivacy_model::SegmentationAnalysis>>,
@@ -307,6 +308,7 @@ impl Engine {
         let refresh_input = yivacy_model::CandidateInput {
             code: &input.code,
             context: &input.context,
+            octagram_context: &input.octagram_context,
             prior_utf16_len: input.prior_utf16_len,
             prior_char_len: input.prior_char_len,
             parameters: &self.parameters,

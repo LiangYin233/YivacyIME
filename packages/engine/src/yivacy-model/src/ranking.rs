@@ -267,7 +267,7 @@ impl<'a> CandidateRanker<'a> {
         let parameters = self.analysis.parameters();
         let initial_context = self.scoring.initial_context;
         let context_adjustment_upper = if self.input_code_len <= 1
-            || (!initial_context.is_empty() && self.scoring.octagram.is_some())
+            || (self.scoring.has_initial_octagram_context() && self.scoring.octagram.is_some())
         {
             None
         } else if let Some(snapshot) = self.scoring.user_context {
@@ -568,7 +568,7 @@ impl<'a> CandidateRanker<'a> {
         cancellation: Option<&AtomicBool>,
     ) {
         if self.scoring.user_context.is_none()
-            && (self.scoring.initial_context.is_empty() || self.scoring.octagram.is_none())
+            && (!self.scoring.has_initial_octagram_context() || self.scoring.octagram.is_none())
         {
             return;
         }
@@ -579,7 +579,10 @@ impl<'a> CandidateRanker<'a> {
         let ranks = self
             .context_ranks
             .bucket(ends_input, candidate.code.as_str(), || {
-                let path = RootScoringPath::new(self.scoring.initial_context);
+                let path = RootScoringPath::new(
+                    self.scoring.initial_context,
+                    self.scoring.octagram_context,
+                );
                 let prepared_context = self.scoring.prepared_octagram_context(&path, None);
                 let mut ranks = BucketRanks::new();
                 for entry in self.dictionary.lookup(&candidate.code, usize::MAX) {

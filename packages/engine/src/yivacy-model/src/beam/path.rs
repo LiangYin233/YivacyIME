@@ -1,7 +1,9 @@
 //! Shared beam paths, text history, and path pruning.
 
 use super::super::analysis::SegmentEdge;
-use super::super::scoring::{HistorySnapshot, PreparedEntryMetadata, ScoredPathContext};
+use super::super::scoring::{
+    resolve_initial_octagram_words, HistorySnapshot, PreparedEntryMetadata, ScoredPathContext,
+};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -25,16 +27,13 @@ pub(in super::super) struct PartialPath {
 impl PartialPath {
     pub(in super::super) fn root(
         initial_context: &[LearningToken],
+        octagram_context: &str,
         intern_text_id: &mut impl FnMut(&str) -> usize,
     ) -> Self {
-        let last_word: Arc<str> = initial_context
-            .last()
-            .map_or_else(|| Arc::from(""), |token| Arc::from(token.text.as_str()));
-        let previous_word: Arc<str> = initial_context
-            .iter()
-            .rev()
-            .nth(1)
-            .map_or_else(|| Arc::from(""), |token| Arc::from(token.text.as_str()));
+        let (previous_word, last_word) =
+            resolve_initial_octagram_words(initial_context, octagram_context);
+        let last_word: Arc<str> = Arc::from(last_word.as_ref());
+        let previous_word: Arc<str> = Arc::from(previous_word.as_ref());
         let last_word_id = intern_text_id(&last_word);
         let previous_word_id = intern_text_id(&previous_word);
         Self {

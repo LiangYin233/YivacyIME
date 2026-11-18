@@ -46,6 +46,7 @@ export function createSampleSettings(overrides = {}) {
     candidate_ui: createDefaultCandidateUi(),
     extensions: { emoji_enabled: true, opencc_profile: "unchanged" },
     learning_enabled: true,
+    octagram_context_enabled: true,
     first_letter_abbreviation: true,
     retroflex_abbreviation: true,
     data_dir: "C:\\Users\\test\\AppData\\Local\\YivacyIME",

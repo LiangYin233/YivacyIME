@@ -73,6 +73,10 @@ impl SettingsStateStore {
             OctagramModelEnabled { id, enabled } => {
                 octagram::set_octagram_model_enabled(self.root(), &id, enabled)
             }
+            OctagramContext { enabled } => self.update_engine_parameters(|engine| {
+                engine.octagram.context_enabled = enabled;
+                Ok(())
+            }),
         }
     }
 
@@ -299,6 +303,7 @@ fn settings_from_parts(
         candidate_ui,
         extensions: config.extensions,
         learning_enabled: engine.learning.enabled,
+        octagram_context_enabled: engine.octagram.context_enabled,
         first_letter_abbreviation,
         retroflex_abbreviation,
         data_dir: root.path().to_string_lossy().into_owned(),

@@ -228,6 +228,7 @@ macro_rules! yivacy_tests {
             let windowed = BeamScoringContext {
                 octagram: None,
                 initial_context: &[],
+                octagram_context: "",
                 user_context: Some(&ctx),
             };
             let score_a = windowed.extension_score_parts_q16(
@@ -276,6 +277,7 @@ macro_rules! yivacy_tests {
             let unwindowed = BeamScoringContext {
                 octagram: None,
                 initial_context: &[],
+                octagram_context: "",
                 user_context: Some(&unwindowed_ctx),
             };
             let path_a2 = StubPath {
@@ -317,6 +319,49 @@ macro_rules! yivacy_tests {
                 Some(&mut cache),
             );
             assert_eq!(cache.cached_user_score_count, 3);
+        }
+
+        #[test]
+        fn octagram_context_merges_into_root_words_without_entering_user_history() {
+            let one = [yivacy_types::LearningToken {
+                code: "chi".into(),
+                text: "吃".into(),
+                reading: vec!["chi".into()],
+            }];
+            let two_short = [
+                yivacy_types::LearningToken {
+                    code: "zhen".into(),
+                    text: "真".into(),
+                    reading: vec!["zhen".into()],
+                },
+                yivacy_types::LearningToken {
+                    code: "hao".into(),
+                    text: "好".into(),
+                    reading: vec!["hao".into()],
+                },
+            ];
+            let two_long = [
+                yivacy_types::LearningToken {
+                    code: "jintian".into(),
+                    text: "今天".into(),
+                    reading: vec!["jin".into(), "tian".into()],
+                },
+                yivacy_types::LearningToken {
+                    code: "tianqi".into(),
+                    text: "天气".into(),
+                    reading: vec!["tian".into(), "qi".into()],
+                },
+            ];
+
+            assert_eq!(resolve_initial_octagram_words(&[], "喜欢"), ("".into(), "喜欢".into()));
+            assert_eq!(resolve_initial_octagram_words(&one, "喜欢"), ("喜欢".into(), "吃".into()));
+            assert_eq!(resolve_initial_octagram_words(&two_short, "今天"), ("今天真".into(), "好".into()));
+            assert_eq!(resolve_initial_octagram_words(&two_long, "前文"), ("今天".into(), "天气".into()));
+
+            let root = RootScoringPath::new(&[], "喜欢");
+            assert_eq!(root.previous_word(), "");
+            assert_eq!(root.last_word(), "喜欢");
+            assert!(root.history_snapshot(&[]).tokens.is_empty());
         }
     };
     (recall) => {
@@ -556,6 +601,7 @@ macro_rules! yivacy_tests {
             let scoring = BeamScoringContext {
                 octagram: None,
                 initial_context: &[],
+                octagram_context: "",
                 user_context: Some(&ctx),
             };
             let mut score_cache = BeamScoreCache::default();
@@ -716,6 +762,7 @@ macro_rules! yivacy_tests {
                 &CandidateInput {
                     code: "nihao",
                     context: &[],
+                    octagram_context: "",
                     prior_utf16_len: 0,
                     prior_char_len: 0,
                     parameters: &params,
@@ -739,6 +786,7 @@ macro_rules! yivacy_tests {
                 &CandidateInput {
                     code: "zzz",
                     context: &[],
+                    octagram_context: "",
                     prior_utf16_len: 0,
                     prior_char_len: 0,
                     parameters: &params,
@@ -760,6 +808,7 @@ macro_rules! yivacy_tests {
                 &CandidateInput {
                     code: "nihao",
                     context: &[],
+                    octagram_context: "",
                     prior_utf16_len: 0,
                     prior_char_len: 0,
                     parameters: &params,
@@ -809,6 +858,7 @@ macro_rules! yivacy_tests {
                 &CandidateInput {
                     code: "nihaoma",
                     context: &[],
+                    octagram_context: "",
                     prior_utf16_len: 0,
                     prior_char_len: 0,
                     parameters: &params,
@@ -858,6 +908,7 @@ macro_rules! yivacy_tests {
                 &CandidateInput {
                     code: "ni",
                     context: &[],
+                    octagram_context: "",
                     prior_utf16_len: 0,
                     prior_char_len: 0,
                     parameters: &params,
@@ -891,6 +942,7 @@ macro_rules! yivacy_tests {
                 &CandidateInput {
                     code: "nihaoma",
                     context: &[],
+                    octagram_context: "",
                     prior_utf16_len: 0,
                     prior_char_len: 0,
                     parameters: &params,
@@ -913,11 +965,13 @@ macro_rules! yivacy_tests {
         }
     };
     (octagram) => {
+        yivacy_tests!(support);
         use super::*;
-        use std::collections::{BTreeMap, HashSet};
+        use std::collections::HashSet;
         use std::sync::atomic::{AtomicU64, Ordering};
-        use yivacy_rules::OctagramParameters;
-        use yivacy_types::ErrorCode;
+        use std::sync::Arc;
+        use yivacy_rules::{EngineParameters, OctagramParameters};
+        use yivacy_types::{CandidateAttribute, ErrorCode};
 
         struct TempGram(std::path::PathBuf);
         impl TempGram {
@@ -1095,6 +1149,86 @@ macro_rules! yivacy_tests {
             let rear_score = model.score_prepared_word(&rear_ctx, &rear_word, true, &params);
             assert!((rear_score - (10.0 + params.rear_penalty)).abs() < 1e-9);
             assert!((model.score_prepared_word(&rear_ctx, &rear_word, false, &params) - params.non_collocation_penalty).abs() < 1e-9);
+        }
+
+        #[test]
+        fn octagram_context_reranks_without_triggering_user_context_scores() {
+            struct IdentityProjection;
+            impl crate::refresh::CandidateTextProjection for IdentityProjection {
+                fn project(&self, text: &str) -> String {
+                    text.to_owned()
+                }
+            }
+            struct Sink(Arc<dyn ContextScoreSnapshot>);
+            impl yivacy_types::LearningSink for Sink {
+                fn record(&self, _event: yivacy_types::LearningEvent) -> bool { false }
+                fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {
+                    Some(Arc::clone(&self.0))
+                }
+            }
+
+            let mut ab_key = encode_unicode("今天");
+            ab_key.extend_from_slice(&encode_unicode("天气"));
+            let gram = TempGram::write(&build_gram_bytes(&[(&ab_key, 200_000)]));
+            let model = OctagramModel::open(gram.path()).unwrap();
+
+            let dict = make_dict(&[
+                ("tianqi", "添气", 10_000, &["tian", "qi"]),
+                ("tianqi", "天气", 1_000, &["tian", "qi"]),
+            ]);
+            let params = Arc::new(EngineParameters::default());
+
+            // Give "添气" a huge user bigram bonus if "今天" were treated as user history.
+            let mut user = TestUserContext {
+                active: true,
+                ..Default::default()
+            };
+            user.bigrams.insert(("今天".into(), "添气".into()), 200_000);
+            let sink = Sink(Arc::new(user));
+
+            let baseline = crate::refresh::refresh(
+                &dict,
+                Some(&model),
+                Some(&sink),
+                &crate::refresh::CandidateInput {
+                    code: "tianqi",
+                    context: &[],
+                    octagram_context: "",
+                    prior_utf16_len: 0,
+                    prior_char_len: 0,
+                    parameters: &params,
+                    previous_analysis: None,
+                    cancellation: None,
+                },
+                &IdentityProjection,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(baseline.candidates[0].candidate.text, "添气");
+
+            let reranked = crate::refresh::refresh(
+                &dict,
+                Some(&model),
+                Some(&sink),
+                &crate::refresh::CandidateInput {
+                    code: "tianqi",
+                    context: &[],
+                    octagram_context: "今天",
+                    prior_utf16_len: 0,
+                    prior_char_len: 0,
+                    parameters: &params,
+                    previous_analysis: None,
+                    cancellation: None,
+                },
+                &IdentityProjection,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(reranked.candidates[0].candidate.text, "天气");
+            assert!(reranked.candidates[0]
+                .candidate
+                .attributes
+                .contains(&CandidateAttribute::Gram));
         }
     };
 }

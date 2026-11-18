@@ -189,6 +189,7 @@ export type SettingsState = {
   candidate_ui: CandidateUiConfig;
   extensions: ExtensionConfig;
   learning_enabled: boolean;
+  octagram_context_enabled: boolean;
   first_letter_abbreviation: boolean;
   retroflex_abbreviation: boolean;
   data_dir: string;

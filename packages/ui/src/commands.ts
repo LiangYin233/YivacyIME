@@ -23,7 +23,8 @@ export type SettingsChange =
   | { type: "rebuild_dictionary" }
   | { type: "import_octagram_model"; path: string }
   | { type: "remove_octagram_model"; id: string }
-  | { type: "octagram_model_enabled"; id: string; enabled: boolean };
+  | { type: "octagram_model_enabled"; id: string; enabled: boolean }
+  | { type: "octagram_context"; enabled: boolean };
 
 export type SettingsCommands = {
   settings_get_state: Command<undefined, SettingsSnapshot>;

@@ -74,6 +74,7 @@ macro_rules! yivacy_tests {
                 br#"{
                     "decoder": {"max_sentence_candidates": 6, "words_before_single_chars": 4},
                     "learning": {"enabled": false, "sqlite_busy_timeout_ms": 2147483647},
+                    "octagram": {"context_enabled": false},
                     "pinyin": {"max_correction_edits": 0},
                     "ranking": {"user_context_weight_percent": 37, "boundary_penalty_units": 0}
                 }"#,
@@ -83,6 +84,7 @@ macro_rules! yivacy_tests {
             assert_eq!(partial.decoder.words_before_single_chars, 4);
             assert_eq!(partial.decoder.max_partial_word_candidates, DecoderParameters::DEFAULT.max_partial_word_candidates);
             assert!(!partial.learning.enabled);
+            assert!(!partial.octagram.context_enabled);
             assert_eq!(partial.learning.sqlite_busy_timeout_ms, i32::MAX as u64);
             assert_eq!(partial.pinyin.max_correction_edits, 0);
             assert_eq!(partial.ranking.user_context_weight_percent, 37);

@@ -69,6 +69,7 @@ const defaultSettings: SettingsState = {
   candidate_ui: DEFAULT_CANDIDATE_UI,
   extensions: { emoji_enabled: true, opencc_profile: "unchanged" },
   learning_enabled: true,
+  octagram_context_enabled: true,
   first_letter_abbreviation: true,
   retroflex_abbreviation: true,
   data_dir: previewDataDirectory,
@@ -196,6 +197,9 @@ function applyPreviewChange(current: SettingsState, change: SettingsChange): Set
         ...model,
         enabled: model.id === change.id && change.enabled,
       }));
+      break;
+    case "octagram_context":
+      draft.octagram_context_enabled = change.enabled;
       break;
   }
   return draft;

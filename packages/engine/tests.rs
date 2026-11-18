@@ -401,6 +401,148 @@ macro_rules! yivacy_tests {
             let plain = disabled_session.handle(Action::InsertText("kaixin".into())).unwrap();
             assert!(!plain.snapshot.candidates.iter().any(|c| c.text == "😊"));
         }
+
+        #[test]
+        fn committed_gram_context_tracks_text_filters_non_text_and_respects_toggle() {
+            let sink = Arc::new(RecordingSink::default());
+            let engine = make_engine(
+                Arc::clone(&sink),
+                ExtensionConfig {
+                    emoji_enabled: true,
+                    opencc_profile: OpenCcProfile::S2t,
+                },
+            );
+            let mut session = engine.new_session();
+            assert_eq!(session.gram_context(), "");
+
+            // OpenCC projects "汉语" -> "漢語", but gram context keeps canonical Simplified text.
+            session.handle(Action::InsertText("hanyu".into())).unwrap();
+            let s2t_id = session
+                .snapshot()
+                .candidates
+                .iter()
+                .find(|c| c.text == "漢語")
+                .unwrap()
+                .id;
+            session.commit_candidate(s2t_id).unwrap();
+            assert_eq!(session.gram_context(), "汉语");
+
+            // Subsequent dictionary commits append and keep the trailing 3 characters.
+            session.handle(Action::InsertText("kaixin".into())).unwrap();
+            let kaixin_id = session
+                .snapshot()
+                .candidates
+                .iter()
+                .find(|c| c.text == "開心")
+                .unwrap()
+                .id;
+            session.commit_candidate(kaixin_id).unwrap();
+            assert_eq!(session.gram_context(), "语开心");
+
+            // Action::Cancel preserves committed context; pure modifier PassThrough preserves it.
+            session.handle(Action::InsertText("ni".into())).unwrap();
+            session.handle(Action::Cancel).unwrap();
+            assert_eq!(session.gram_context(), "语开心");
+
+            let routing_ctx = KeyRoutingContext {
+                input_mode: InputMode::Chinese,
+                viewport: None,
+                navigation_pending: false,
+            };
+            let shift_down = KeyInputEvent {
+                phase: KeyEventPhase::Down,
+                stroke: KeyStroke {
+                    virtual_key: key_codes::VK_SHIFT,
+                    modifiers: KeyModifiers(KeyModifiers::SHIFT),
+                    ..KeyStroke::default()
+                },
+            };
+            let shift_res = session.route_key_event(shift_down, &routing_ctx).unwrap();
+            assert!(matches!(
+                shift_res,
+                KeyRouteOutcome::Decision(d) if d.disposition == KeyDisposition::PassThrough
+            ));
+            assert_eq!(session.gram_context(), "语开心");
+
+            let backspace_up = KeyInputEvent {
+                phase: KeyEventPhase::Up,
+                stroke: KeyStroke {
+                    virtual_key: key_codes::VK_BACK,
+                    ..KeyStroke::default()
+                },
+            };
+            let _ = session.route_key_event(backspace_up, &routing_ctx).unwrap();
+            assert_eq!(session.gram_context(), "语开心");
+
+            // Non-modifier editing PassThrough (e.g. Backspace when idle) clears context.
+            let backspace_down = KeyInputEvent {
+                phase: KeyEventPhase::Down,
+                stroke: KeyStroke {
+                    virtual_key: key_codes::VK_BACK,
+                    ..KeyStroke::default()
+                },
+            };
+            let back_res = session.route_key_event(backspace_down, &routing_ctx).unwrap();
+            assert!(matches!(
+                back_res,
+                KeyRouteOutcome::Decision(d) if d.disposition == KeyDisposition::PassThrough
+            ));
+            assert_eq!(session.gram_context(), "");
+
+            // Punctuation commit (LiteralText) and punctuation suffix clear context.
+            session.handle(Action::InsertText("nihao".into())).unwrap();
+            session.handle(Action::Commit).unwrap();
+            assert_eq!(session.gram_context(), "你好");
+            session.handle(Action::CommitText("，".into())).unwrap();
+            assert_eq!(session.gram_context(), "");
+
+            session.handle(Action::InsertText("nihao".into())).unwrap();
+            let nihao_id = session
+                .snapshot()
+                .candidates
+                .iter()
+                .find(|c| c.text == "你好")
+                .unwrap()
+                .id;
+            session
+                .select_candidate_deferred_with_suffix(nihao_id, "。")
+                .unwrap();
+            assert_eq!(session.gram_context(), "");
+
+            // Generated candidates (e.g. emoji) and Action::Reset clear context.
+            session.handle(Action::InsertText("nihao".into())).unwrap();
+            session.handle(Action::Commit).unwrap();
+            assert_eq!(session.gram_context(), "你好");
+            session.handle(Action::InsertText("kaixin".into())).unwrap();
+            let emoji_id = session
+                .snapshot()
+                .candidates
+                .iter()
+                .find(|c| c.source == CandidateSource::Generated)
+                .unwrap()
+                .id;
+            session.commit_candidate(emoji_id).unwrap();
+            assert_eq!(session.gram_context(), "");
+
+            session.handle(Action::InsertText("nihao".into())).unwrap();
+            session.handle(Action::Commit).unwrap();
+            assert_eq!(session.gram_context(), "你好");
+            session.handle(Action::Reset).unwrap();
+            assert_eq!(session.gram_context(), "");
+
+            // Disabling octagram.context_enabled turns off committed context propagation.
+            let mut disabled_params = EngineParameters::default();
+            disabled_params.octagram.context_enabled = false;
+            let disabled_engine = Engine::from_parameters(
+                MemoryDictionary::new([DictionaryEntry::from_syllables("你好", ["ni", "hao"], 1_000)]),
+                disabled_params,
+            )
+            .unwrap();
+            let mut disabled_session = disabled_engine.new_session();
+            disabled_session.handle(Action::InsertText("nihao".into())).unwrap();
+            disabled_session.handle(Action::Commit).unwrap();
+            assert_eq!(disabled_session.gram_context(), "");
+        }
     };
     (engine) => {
         use super::*;

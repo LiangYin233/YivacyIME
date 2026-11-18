@@ -365,6 +365,8 @@ impl Default for RankingParameters {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(default, deny_unknown_fields)]
 pub struct OctagramParameters {
+    #[garde(skip)]
+    pub context_enabled: bool,
     #[garde(custom(finite_nonnegative))]
     pub q16_per_score_point: f64,
     #[garde(custom(finite))]
@@ -380,6 +382,7 @@ pub struct OctagramParameters {
 }
 impl OctagramParameters {
     pub const DEFAULT: Self = Self {
+        context_enabled: true,
         q16_per_score_point: 2_048.0,
         collocation_penalty: -12.0,
         non_collocation_penalty: -12.0,

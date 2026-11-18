@@ -59,6 +59,7 @@ pub struct Session {
     selected_text: String,
     selected_code: String,
     selection_history: Vec<PartialSelection>,
+    committed_gram_context: String,
     candidate_learning: CandidateLearning,
     analysis_cache: Option<Arc<yivacy_model::SegmentationAnalysis>>,
     candidates_current: bool,
@@ -186,6 +187,7 @@ impl Session {
             selected_text: String::new(),
             selected_code: String::new(),
             selection_history: Vec::new(),
+            committed_gram_context: String::new(),
             candidate_learning: CandidateLearning::new(1),
             analysis_cache: None,
             candidates_current: true,
@@ -412,6 +414,57 @@ impl Session {
         }
     }
 
+    pub(super) fn gram_context(&self) -> &str {
+        &self.committed_gram_context
+    }
+
+    pub(super) fn clear_committed_gram_context(&mut self) {
+        self.committed_gram_context.clear();
+    }
+
+    pub(super) fn record_committed_gram_context(
+        &mut self,
+        source: CandidateSource,
+        canonical_text: &str,
+        suffix: &str,
+    ) {
+        if !self.engine.parameters.octagram.context_enabled
+            || matches!(
+                source,
+                CandidateSource::Fallback | CandidateSource::Generated
+            )
+        {
+            self.committed_gram_context.clear();
+            return;
+        }
+        self.push_gram_context_text(canonical_text);
+        self.push_gram_context_text(suffix);
+    }
+
+    fn push_gram_context_text(&mut self, text: &str) {
+        let tail = match text.char_indices().rfind(|(_, ch)| !ch.is_alphanumeric()) {
+            Some((idx, ch)) => {
+                self.committed_gram_context.clear();
+                &text[idx + ch.len_utf8()..]
+            }
+            None => text,
+        };
+        if tail.is_empty() {
+            return;
+        }
+        self.committed_gram_context.push_str(tail);
+        if let Some((start_byte, _)) = self
+            .committed_gram_context
+            .char_indices()
+            .rev()
+            .nth(yivacy_model::OCTAGRAM_CONTEXT_CHARS - 1)
+        {
+            if start_byte > 0 {
+                self.committed_gram_context.drain(..start_byte);
+            }
+        }
+    }
+
     fn candidate_input(
         &self,
         code: String,
@@ -420,6 +473,7 @@ impl Session {
         CandidateInput {
             code,
             context: selected_token_context(selection_history),
+            octagram_context: self.gram_context().to_owned(),
             prior_utf16_len: selection_history
                 .iter()
                 .map(|selection| selection.rendered_text.encode_utf16().count())
@@ -623,6 +677,7 @@ impl Session {
             } => (action, exits_extension_mode),
         };
         let cursor_only = matches!(&action, Action::MoveCursor { .. });
+        let resets_session = matches!(&action, Action::Reset);
         let draft = self.build_composition_draft(action)?;
         let code = draft.input.as_string();
         let next_mode = if exits_extension_mode || code.is_empty() {
@@ -702,6 +757,9 @@ impl Session {
             draft.selection_history,
             next_mode,
         );
+        if resets_session {
+            self.clear_committed_gram_context();
+        }
         match transition {
             TransitionCandidates::Computed(result) => {
                 Ok((self.publish_computation(*result, None), true))

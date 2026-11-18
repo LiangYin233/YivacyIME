@@ -241,9 +241,11 @@ impl BeamLattice {
             )?
         });
 
-        let root = PartialPath::root(scoring.initial_context, &mut |text| {
-            prepared_entries.intern_text_id(text)
-        });
+        let root = PartialPath::root(
+            scoring.initial_context,
+            scoring.octagram_context,
+            &mut |text| prepared_entries.intern_text_id(text),
+        );
         let mut lattice = Self::new(
             code_len,
             search,
@@ -516,6 +518,7 @@ pub(crate) fn beam_candidates_with_analysis(
     let scoring = BeamScoringContext {
         octagram,
         initial_context,
+        octagram_context: "",
         user_context,
     };
     let mut prepared_entries = PreparedEntryCache::default();

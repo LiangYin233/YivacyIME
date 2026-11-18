@@ -193,4 +193,26 @@ macro_rules! yivacy_tests {
             assert!(!state.presenter.is_visible());
         }
     };
+    (runtime) => {
+        use super::*;
+
+        #[test]
+        fn runtime_launch_gate_enforces_single_flight_and_cooldown() {
+            let mut gate = RuntimeLaunchGate::new();
+            let t0 = Instant::now();
+            let cooldown = Some(RUNTIME_RETRY_COOLDOWN);
+
+            assert!(gate.try_begin(t0, None));
+            assert!(!gate.try_begin(t0, None));
+            assert!(!gate.try_begin(t0, cooldown));
+
+            gate.finish(t0 + Duration::from_millis(50));
+            assert!(!gate.try_begin(t0 + Duration::from_millis(500), cooldown));
+            assert!(gate.try_begin(t0 + Duration::from_millis(500), None));
+
+            gate.cancel_spawn();
+            assert!(!gate.try_begin(t0 + Duration::from_secs(1), cooldown));
+            assert!(gate.try_begin(t0 + Duration::from_secs(3), cooldown));
+        }
+    };
 }

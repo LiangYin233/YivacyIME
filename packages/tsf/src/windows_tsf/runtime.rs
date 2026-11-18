@@ -1,6 +1,94 @@
 use super::*;
+use std::sync::Mutex;
+use std::time::Instant;
 use yivacy_host::DataRoot;
-use yivacy_winpipe::{ProcessMutex, RUNTIME_SUPERVISOR_MUTEX_NAME, UI_MUTEX_NAME};
+use yivacy_winpipe::{
+    ProcessMutex, ENGINE_SERVER_MUTEX_NAME, RUNTIME_SUPERVISOR_MUTEX_NAME, UI_MUTEX_NAME,
+};
+
+const RUNTIME_RETRY_COOLDOWN: Duration = Duration::from_secs(2);
+
+struct RuntimeLaunchGate {
+    in_flight: bool,
+    last_attempt: Option<Instant>,
+}
+
+impl RuntimeLaunchGate {
+    const fn new() -> Self {
+        Self {
+            in_flight: false,
+            last_attempt: None,
+        }
+    }
+
+    fn try_begin(&mut self, now: Instant, cooldown: Option<Duration>) -> bool {
+        if self.in_flight {
+            return false;
+        }
+        if let (Some(cooldown), Some(last_attempt)) = (cooldown, self.last_attempt) {
+            if now.saturating_duration_since(last_attempt) < cooldown {
+                return false;
+            }
+        }
+        self.in_flight = true;
+        self.last_attempt = Some(now);
+        true
+    }
+
+    fn finish(&mut self, now: Instant) {
+        self.in_flight = false;
+        self.last_attempt = Some(now);
+    }
+
+    fn cancel_spawn(&mut self) {
+        self.in_flight = false;
+    }
+}
+
+static RUNTIME_LAUNCH_GATE: Mutex<RuntimeLaunchGate> = Mutex::new(RuntimeLaunchGate::new());
+
+fn launch_gate() -> std::sync::MutexGuard<'static, RuntimeLaunchGate> {
+    RUNTIME_LAUNCH_GATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+struct RuntimeLaunchGuard;
+
+impl Drop for RuntimeLaunchGuard {
+    fn drop(&mut self) {
+        launch_gate().finish(Instant::now());
+    }
+}
+
+fn schedule_runtime_start_with_cooldown(cooldown: Option<Duration>) -> std::io::Result<()> {
+    if crate::is_app_container() {
+        return Ok(());
+    }
+    if !launch_gate().try_begin(Instant::now(), cooldown) {
+        return Ok(());
+    }
+    if let Err(error) = spawn_background_task("yivacy-runtime-start", || {
+        let _guard = RuntimeLaunchGuard;
+        ensure_runtime_processes();
+    }) {
+        launch_gate().cancel_spawn();
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Schedules an initial runtime launch during TSF activation.
+pub(super) fn schedule_runtime_start() -> std::io::Result<()> {
+    schedule_runtime_start_with_cooldown(None)
+}
+
+/// Schedules an asynchronous runtime launch during key input with cooldown throttling.
+pub(super) fn schedule_runtime_start_on_demand() {
+    if let Err(error) = schedule_runtime_start_with_cooldown(Some(RUNTIME_RETRY_COOLDOWN)) {
+        tsf_debug(&format!("on-demand runtime start failed: {error}"));
+    }
+}
 
 pub(super) fn request_settings_window() {
     let sent = yivacy_winpipe::ui::send_candidate_message(
@@ -86,7 +174,7 @@ pub(super) fn runtime_log(message: &str) {
     );
 }
 
-pub(super) fn ensure_runtime_processes() {
+fn ensure_runtime_processes() {
     let Some(module_path) = current_module_path() else {
         runtime_log("launch skipped: module path unavailable");
         tsf_debug("runtime launch skipped: module path unavailable");
@@ -129,26 +217,31 @@ pub(super) fn ensure_runtime_processes() {
         server_path.is_file(),
         engine_ready
     ));
-    if !engine_ready && server_path.is_file() {
-        let result =
-            yivacy_host::process::logged_engine_server_command(&server_path, directory, &root)
-                .and_then(|mut command| command.spawn());
-        match result {
-            Ok(child) => {
-                runtime_log(&format!(
-                    "engine started pid={} log={}",
-                    child.id(),
-                    root.logs_dir().join("server.log").display()
-                ));
-                tsf_debug("runtime engine started");
+    if !engine_ready {
+        if ProcessMutex::exists(ENGINE_SERVER_MUTEX_NAME) {
+            runtime_log("engine endpoint unavailable while server process is running");
+            tsf_debug("runtime engine process exists but its Named Pipe is unavailable");
+        } else if server_path.is_file() {
+            let result =
+                yivacy_host::process::logged_engine_server_command(&server_path, directory, &root)
+                    .and_then(|mut command| command.spawn());
+            match result {
+                Ok(child) => {
+                    runtime_log(&format!(
+                        "engine started pid={} log={}",
+                        child.id(),
+                        root.logs_dir().join("server.log").display()
+                    ));
+                    tsf_debug("runtime engine started");
+                }
+                Err(error) => {
+                    runtime_log(&format!("engine start failed error={error}"));
+                    tsf_debug(&format!("runtime engine start failed: {error}"));
+                }
             }
-            Err(error) => {
-                runtime_log(&format!("engine start failed error={error}"));
-                tsf_debug(&format!("runtime engine start failed: {error}"));
-            }
+        } else {
+            runtime_log("engine start skipped: executable missing");
         }
-    } else if !engine_ready {
-        runtime_log("engine start skipped: executable missing");
     }
 
     let candidate_ready = PipeStream::connect(UI_PIPE_NAME, Duration::from_millis(50)).is_ok();
@@ -186,4 +279,10 @@ pub(super) fn ensure_runtime_processes() {
             tsf_debug("runtime UI start skipped: executable missing");
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(runtime);
 }

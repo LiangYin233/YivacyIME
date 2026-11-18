@@ -51,10 +51,8 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         self.thread_id.set(thread_id);
         self.busy.set(false);
         self.thread_manager_event_cookie.set(None);
-        if !crate::is_app_container() {
-            spawn_background_task("yivacy-runtime-start", runtime::ensure_runtime_processes)
-                .map_err(|_| windows::core::Error::from_hresult(E_FAIL))?;
-        }
+        runtime::schedule_runtime_start()
+            .map_err(|_| windows::core::Error::from_hresult(E_FAIL))?;
 
         let manager = thread_manager.ok()?.clone();
         let event_source: ITfSource = manager.cast()?;

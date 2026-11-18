@@ -252,7 +252,17 @@ impl SharedState {
             "key event fallback reason={reason} phase={phase:?} context={key:#x}"
         ));
         match phase {
-            KeyEventPhase::Down => self.fail_key_to_host(key, reason),
+            KeyEventPhase::Down => {
+                self.fail_key_to_host(key, reason);
+                if self
+                    .engine
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|client| !client.health().connected)
+                {
+                    super::runtime::schedule_runtime_start_on_demand();
+                }
+            }
             KeyEventPhase::Up => {
                 if let Some(client) = self.engine.borrow().as_ref() {
                     match client

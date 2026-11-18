@@ -273,11 +273,11 @@ macro_rules! yivacy_tests {
             let down = session
                 .route_key_event(KeyInputEvent { phase: KeyEventPhase::Down, stroke: shift_down }, &ctx)
                 .unwrap();
-            assert!(matches!(down, KeyRouteOutcome::Decision(ref d) if d.disposition == KeyDisposition::PassThrough && d.effect.is_none()));
+            assert!(matches!(down, KeyRouteOutcome::Decision(ref d) if d.disposition == KeyDisposition::PassThrough && d.effect.is_none() && d.awaits_release));
             let up = session
                 .route_key_event(KeyInputEvent { phase: KeyEventPhase::Up, stroke: shift_down }, &ctx)
                 .unwrap();
-            assert!(matches!(up, KeyRouteOutcome::Decision(ref d) if d.effect == Some(KeyEffect::ToggleInputMode)));
+            assert!(matches!(up, KeyRouteOutcome::Decision(ref d) if d.effect == Some(KeyEffect::ToggleInputMode) && d.disposition == KeyDisposition::PassThrough && !d.awaits_release));
 
             // Chorded Shift + A cancels tap gesture.
             let _ = session.route_key_event(KeyInputEvent { phase: KeyEventPhase::Down, stroke: shift_down }, &ctx).unwrap();
@@ -287,11 +287,26 @@ macro_rules! yivacy_tests {
                 modifiers: KeyModifiers(KeyModifiers::SHIFT),
                 ..KeyStroke::text('A')
             };
-            let _ = session.route_key_event(KeyInputEvent { phase: KeyEventPhase::Down, stroke: chord_a }, &ctx).unwrap();
+            let chord = session.route_key_event(KeyInputEvent { phase: KeyEventPhase::Down, stroke: chord_a }, &ctx).unwrap();
+            assert!(matches!(chord, KeyRouteOutcome::Decision(ref d) if !d.awaits_release));
             let shift_up = session
                 .route_key_event(KeyInputEvent { phase: KeyEventPhase::Up, stroke: shift_down }, &ctx)
                 .unwrap();
             assert!(matches!(shift_up, KeyRouteOutcome::Decision(ref d) if d.effect.is_none()));
+
+            // Shift pressed while Ctrl is held is a chord, not a tap.
+            let ctrl_shift = KeyStroke { modifiers: KeyModifiers(KeyModifiers::SHIFT | KeyModifiers::CONTROL), ..shift_down };
+            let _ = session.route_key_event(KeyInputEvent { phase: KeyEventPhase::Down, stroke: ctrl_shift }, &ctx).unwrap();
+            let held = session
+                .route_key_event(KeyInputEvent { phase: KeyEventPhase::Up, stroke: ctrl_shift }, &ctx)
+                .unwrap();
+            assert!(matches!(held, KeyRouteOutcome::Decision(ref d) if d.effect.is_none()));
+
+            // The release of a key without a tap mapping passes through.
+            let a_up = session
+                .route_key_event(KeyInputEvent { phase: KeyEventPhase::Up, stroke: chord_a }, &ctx)
+                .unwrap();
+            assert!(matches!(a_up, KeyRouteOutcome::Decision(ref d) if d.disposition == KeyDisposition::PassThrough && d.effect.is_none()));
 
             // Alternating quotes emit “ then ” cleanly.
             let quote = KeyStroke { virtual_key: key_codes::VK_OEM_7, unicode: Some('\''), ..KeyStroke::text('\'') };

@@ -539,10 +539,7 @@ fn validate_response(
                 EngineRequest::QueryCandidates { .. },
                 EngineResponse::Update(_)
             )
-            | (
-                EngineRequest::Detach | EngineRequest::ResetKeyState,
-                EngineResponse::Ack
-            )
+            | (EngineRequest::Detach, EngineResponse::Ack)
             | (EngineRequest::Status, EngineResponse::Status(_))
             | (
                 EngineRequest::RouteKeyEvent(_),

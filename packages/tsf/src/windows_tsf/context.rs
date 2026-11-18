@@ -62,6 +62,7 @@ impl SharedState {
 
     /// Cancels rather than committing pre-edit when the host disables input.
     pub(super) fn cancel_disabled_input(&self) {
+        self.tap_release.set(None);
         // Forget ownership before any COM/IPC call can dispatch a callback.
         let active = self.active_context.borrow_mut().take();
         self.refresh.cancel(self.engine.borrow().as_ref());

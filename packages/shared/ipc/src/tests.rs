@@ -161,6 +161,15 @@ macro_rules! yivacy_tests {
             let bytes = encode_engine_response(&response).unwrap();
             assert_eq!(decode_engine_response(&bytes).unwrap(), response);
 
+            let tap_decision = EngineResponse::KeyDecision(KeyDecisionResponse {
+                disposition: KeyDisposition::PassThrough,
+                effect: None,
+                view: None,
+                awaits_release: true,
+            });
+            let tap_bytes = encode_engine_response(&tap_decision).unwrap();
+            assert_eq!(decode_engine_response(&tap_bytes).unwrap(), tap_decision);
+
             assert_eq!(
                 decode_engine_request(b"{\"kind\":\"unknown\"}").unwrap_err(),
                 ProtocolErrorCode::InvalidPayload

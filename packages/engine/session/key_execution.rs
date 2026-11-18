@@ -11,8 +11,8 @@ use std::fmt;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_types::{
-    Action, CandidateSource, ErrorCode, HandleResult, KeyDisposition, KeyEffect, KeyEventPhase,
-    KeyInputEvent, KeyRoutingContext, KeyRoutingDecision, KeyStroke, Snapshot, YivacyError,
+    Action, CandidateSource, ErrorCode, HandleResult, KeyDisposition, KeyEffect, KeyInputEvent,
+    KeyRoutingContext, KeyRoutingDecision, KeyStroke, Snapshot, YivacyError,
 };
 
 /// Result of routing one key event on a [`Session`].
@@ -111,7 +111,7 @@ impl Session {
                     .flatten()
                     .is_none()
                 {
-                    return Ok(self.consume_on_limit(KeyIdentity::from(event.stroke), event.phase));
+                    return Ok(self.consume_on_limit(KeyIdentity::from(event.stroke)));
                 }
                 self.route_key_event(event, &context)
             }
@@ -119,17 +119,12 @@ impl Session {
                 let Some(computation) =
                     query_result.and_then(|result| self.accept_candidate_query(result))
                 else {
-                    return Ok(self.consume_on_limit(completion.identity, completion.phase));
+                    return Ok(self.consume_on_limit(completion.identity));
                 };
                 let result = self.commit_computed_candidates(computation, &suffix);
                 self.finish_handle_on_limit(completion, result, |_| true)
             }
         }
-    }
-
-    /// Clears incomplete physical-key pairs while preserving alternating state.
-    pub fn reset_key_state(&mut self) {
-        self.key_state.reset();
     }
 
     fn key_session_state(&self) -> KeySessionState {
@@ -240,16 +235,18 @@ impl Session {
         snapshot: Option<Snapshot>,
         candidates_changed: bool,
     ) -> KeyRouteOutcome {
-        let mut decision = self.decision(disposition, effect, snapshot, candidates_changed);
+        let mut decision = self.decision(
+            completion.identity,
+            disposition,
+            effect,
+            snapshot,
+            candidates_changed,
+        );
         if let Some(override_disposition) = completion.override_disposition {
             decision.disposition = override_disposition;
         }
-        self.key_state.finish_execution(
-            completion.identity,
-            completion.phase,
-            decision.disposition,
-            completion.alternating_mapping_index,
-        );
+        self.key_state
+            .finish_execution(completion.alternating_mapping_index);
         KeyRouteOutcome::Decision(decision)
     }
 
@@ -259,9 +256,7 @@ impl Session {
         outcome: Result<KeyRouteOutcome, YivacyError>,
     ) -> Result<KeyRouteOutcome, YivacyError> {
         match outcome {
-            Err(error) if is_limit_error(&error) => {
-                Ok(self.consume_on_limit(completion.identity, completion.phase))
-            }
+            Err(error) if is_limit_error(&error) => Ok(self.consume_on_limit(completion.identity)),
             other => other,
         }
     }
@@ -285,9 +280,9 @@ impl Session {
         self.or_consume_on_limit(completion, outcome)
     }
 
-    fn consume_on_limit(&mut self, identity: KeyIdentity, phase: KeyEventPhase) -> KeyRouteOutcome {
-        self.key_state.record_consume_on_limit(identity, phase);
+    fn consume_on_limit(&mut self, identity: KeyIdentity) -> KeyRouteOutcome {
         KeyRouteOutcome::Decision(self.decision(
+            identity,
             KeyDisposition::Consume,
             None,
             Some(self.snapshot.clone()),
@@ -470,6 +465,7 @@ impl Session {
 
     fn decision(
         &self,
+        identity: KeyIdentity,
         disposition: KeyDisposition,
         effect: Option<KeyEffect>,
         snapshot: Option<Snapshot>,
@@ -481,6 +477,7 @@ impl Session {
             snapshot,
             candidates_current: self.candidates_current,
             candidates_changed,
+            awaits_release: self.key_state.awaits_release(identity),
         }
     }
 }

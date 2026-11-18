@@ -7,10 +7,17 @@ use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardState;
 use windows::Win32::UI::Input::KeyboardAndMouse::ToUnicodeEx;
+use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_CAPITAL;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_LCONTROL;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_LMENU;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_LSHIFT;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_LWIN;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_MENU;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_RCONTROL;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_RMENU;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_RSHIFT;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_RWIN;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
 use windows::Win32::UI::TextServices::ITfContext;
@@ -37,14 +44,64 @@ fn key_down(virtual_key: u16) -> bool {
     unsafe { GetKeyState(virtual_key as i32) < 0 }
 }
 
+/// The physical key a key-down and its key-up have in common.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct KeyIdentity {
+    virtual_key: u16,
+    scan_code: u16,
+    extended: bool,
+}
+
+impl From<&KeyStrokeView> for KeyIdentity {
+    fn from(stroke: &KeyStrokeView) -> Self {
+        Self {
+            virtual_key: stroke.virtual_key,
+            scan_code: stroke.scan_code,
+            extended: stroke.extended,
+        }
+    }
+}
+
+pub(super) fn key_identity(
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+) -> KeyIdentity {
+    let message_bits = lparam.0 as u32;
+    KeyIdentity {
+        virtual_key: u16::try_from(wparam.0).unwrap_or_default(),
+        scan_code: ((message_bits >> 16) & 0xff) as u16,
+        extended: message_bits & (1 << 24) != 0,
+    }
+}
+
+/// Modifier keys type no character, so they skip the layout translation.
+fn is_modifier_key(virtual_key: u16) -> bool {
+    matches!(
+        VIRTUAL_KEY(virtual_key),
+        VK_SHIFT
+            | VK_LSHIFT
+            | VK_RSHIFT
+            | VK_CONTROL
+            | VK_LCONTROL
+            | VK_RCONTROL
+            | VK_MENU
+            | VK_LMENU
+            | VK_RMENU
+            | VK_LWIN
+            | VK_RWIN
+    )
+}
+
 pub(super) fn normalize_key(
     wparam: windows::Win32::Foundation::WPARAM,
     lparam: windows::Win32::Foundation::LPARAM,
 ) -> (KeyStrokeView, KeyEventPhase) {
     let message_bits = lparam.0 as u32;
-    let virtual_key = u16::try_from(wparam.0).unwrap_or_default();
-    let scan_code = ((message_bits >> 16) & 0xff) as u16;
-    let extended = message_bits & (1 << 24) != 0;
+    let KeyIdentity {
+        virtual_key,
+        scan_code,
+        extended,
+    } = key_identity(wparam, lparam);
     let phase = if message_bits & (1 << 31) == 0 {
         KeyEventPhase::Down
     } else {
@@ -56,9 +113,13 @@ pub(super) fn normalize_key(
     // The event reports the character the key actually types: only a
     // lowercase letter is a code character, and CapsLock alone decides
     // whether a letter starts a composition at all.
-    let unicode = layout_character(virtual_key, scan_code, extended)
-        .or_else(|| letter_from_virtual_key(virtual_key, shift, capital))
-        .or_else(|| ascii_from_virtual_key(virtual_key));
+    let unicode = if is_modifier_key(virtual_key) {
+        None
+    } else {
+        layout_character(virtual_key, scan_code, extended)
+            .or_else(|| letter_from_virtual_key(virtual_key, shift, capital))
+            .or_else(|| ascii_from_virtual_key(virtual_key))
+    };
     let mut modifiers = 0u16;
     if shift {
         modifiers |= KeyModifiers::SHIFT;
@@ -128,67 +189,57 @@ impl SharedState {
             .filter(|state| state.key == key)
             .and_then(|state| self.presenter.key_context(state.view.as_ref()));
         let input_mode = self.mode.mode();
-        let request = EngineRequest::RouteKeyEvent(KeyRouteRequest {
-            stroke,
-            phase,
-            context: KeyContext {
-                input_mode,
-                viewport,
-                navigation_pending: false,
+        self.route_key_event(
+            key,
+            KeyRouteRequest {
+                stroke,
+                phase,
+                context: KeyContext {
+                    input_mode,
+                    viewport,
+                    navigation_pending: false,
+                },
             },
-        });
-        self.route_key_event(key, request)
+        )
     }
 
-    pub(super) fn route_key_event(&self, key: usize, request: EngineRequest) -> bool {
-        let (phase, virtual_key) = match &request {
-            EngineRequest::RouteKeyEvent(route) => (route.phase, route.stroke.virtual_key),
-            _ => (KeyEventPhase::Down, 0),
-        };
+    pub(super) fn route_key_event(&self, key: usize, route: KeyRouteRequest) -> bool {
+        let phase = route.phase;
+        let identity = KeyIdentity::from(&route.stroke);
+        let virtual_key = route.stroke.virtual_key;
+        let request = EngineRequest::RouteKeyEvent(route);
         let response = self
             .engine
             .borrow()
             .as_ref()
             .map(|client| client.request_until(&request, self.key_request_deadline()));
-        match response {
+        let (reason, detail) = match response {
             Some(Ok(EngineResponse::KeyDecision(decision))) => {
-                self.apply_key_decision(key, decision)
+                if phase == KeyEventPhase::Down && decision.awaits_release {
+                    self.tap_release.set(Some(identity));
+                }
+                return self.apply_key_decision(key, decision);
             }
             Some(Ok(EngineResponse::Error(error)))
                 if error.code == yivacy_ipc::engine::error_code::RESOURCE_LIMIT =>
             {
-                phase == KeyEventPhase::Down
+                return phase == KeyEventPhase::Down;
             }
             Some(Ok(EngineResponse::Error(error))) => {
-                tsf_debug(&format!(
-                    "key routing rejected context={key:#x} phase={phase:?} virtual_key={virtual_key} code={}",
-                    error.code
-                ));
-                self.fail_key_event_to_host(key, phase, "key_routing_rejected");
-                false
+                ("key_routing_rejected", Some(format!("code={}", error.code)))
             }
-            Some(Ok(_)) => {
-                tsf_debug(&format!(
-                    "key routing returned unexpected response context={key:#x} phase={phase:?} virtual_key={virtual_key}"
-                ));
-                self.fail_key_event_to_host(key, phase, "key_routing_unexpected_response");
-                false
-            }
-            Some(Err(error)) => {
-                tsf_debug(&format!(
-                    "key routing failed context={key:#x} phase={phase:?} virtual_key={virtual_key}: {error}"
-                ));
-                self.fail_key_event_to_host(key, phase, "key_routing_transport_failed");
-                false
-            }
-            None => {
-                tsf_debug(&format!(
-                    "key routing skipped without engine client context={key:#x} phase={phase:?} virtual_key={virtual_key}"
-                ));
-                self.fail_key_event_to_host(key, phase, "engine_client_unavailable");
-                false
-            }
-        }
+            Some(Ok(_)) => ("key_routing_unexpected_response", None),
+            Some(Err(error)) => ("key_routing_transport_failed", Some(error.to_string())),
+            None => ("engine_client_unavailable", None),
+        };
+        let suffix = detail
+            .as_deref()
+            .map_or(String::new(), |text| format!(" {text}"));
+        tsf_debug(&format!(
+            "key routing failed reason={reason} context={key:#x} phase={phase:?} virtual_key={virtual_key}{suffix}"
+        ));
+        self.fail_key_event_to_host(key, phase, reason);
+        false
     }
 
     pub(super) fn apply_key_decision(&self, key: usize, decision: KeyDecisionResponse) -> bool {
@@ -226,6 +277,7 @@ impl SharedState {
     }
 
     pub(super) fn fail_key_to_host(&self, key: usize, reason: &'static str) {
+        self.tap_release.set(None);
         let composing = self.composing(key);
         let preedit_utf16_len = self
             .active_context
@@ -242,41 +294,25 @@ impl SharedState {
         self.detach_context_for_key(key);
     }
 
+    /// Falls back to the host after a failed key route. A release changed
+    /// nothing in the session, so only a key-down tears the composition down.
     pub(super) fn fail_key_event_to_host(
         &self,
         key: usize,
         phase: KeyEventPhase,
         reason: &'static str,
     ) {
-        tsf_debug(&format!(
-            "key event fallback reason={reason} phase={phase:?} context={key:#x}"
-        ));
-        match phase {
-            KeyEventPhase::Down => {
-                self.fail_key_to_host(key, reason);
-                if self
-                    .engine
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|client| !client.health().connected)
-                {
-                    super::runtime::schedule_runtime_start_on_demand();
-                }
-            }
-            KeyEventPhase::Up => {
-                if let Some(client) = self.engine.borrow().as_ref() {
-                    match client
-                        .request_until(&EngineRequest::ResetKeyState, self.key_request_deadline())
-                    {
-                        Ok(EngineResponse::Ack) => {}
-                        Ok(EngineResponse::Error(error)) => {
-                            tsf_debug(&format!("key state reset rejected ({})", error.code))
-                        }
-                        Ok(_) => tsf_debug("key state reset returned an unexpected response"),
-                        Err(error) => tsf_debug(&format!("key state reset failed: {error}")),
-                    }
-                }
-            }
+        if phase == KeyEventPhase::Up {
+            return;
+        }
+        self.fail_key_to_host(key, reason);
+        if self
+            .engine
+            .borrow()
+            .as_ref()
+            .is_some_and(|client| !client.health().connected)
+        {
+            super::runtime::schedule_runtime_start_on_demand();
         }
     }
 }

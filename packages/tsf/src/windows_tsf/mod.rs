@@ -17,7 +17,7 @@ use candidate_presenter::CandidatePresenter;
 use candidate_refresh::CandidateRefreshCoordinator;
 use com_server::spawn_background_task;
 pub use com_server::{DllCanUnloadNow, DllGetClassObject};
-use key_routing::normalize_key;
+use key_routing::{key_identity, normalize_key, KeyIdentity};
 pub use registration::{
     activate_current_user, disable_current_user, enable_current_user, register_current_user,
     register_current_user_at, register_privileged, registered_dll, unregister_current_user,
@@ -190,6 +190,8 @@ struct SharedState {
     /// edit session.
     busy: Cell<bool>,
     key_deadline: Cell<Option<std::time::Instant>>,
+    /// The key whose release the engine awaits to finish a tap gesture.
+    tap_release: Cell<Option<KeyIdentity>>,
     /// Number of asynchronous edit sessions still ordered ahead of new writes.
     pending_edit_sessions: Cell<u32>,
 }
@@ -264,6 +266,7 @@ impl SharedState {
             language_bar: RefCell::new(None),
             busy: Cell::new(false),
             key_deadline: Cell::new(None),
+            tap_release: Cell::new(None),
             pending_edit_sessions: Cell::new(0),
         })
     }

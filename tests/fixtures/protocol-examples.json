@@ -705,14 +705,6 @@
       }
     },
     {
-      "label": "reset-key-state",
-      "channel": "engine",
-      "direction": "TSF -> server",
-      "message": {
-        "kind": "reset_key_state"
-      }
-    },
-    {
       "label": "key-decision-tap-commit",
       "channel": "engine",
       "direction": "server -> TSF",

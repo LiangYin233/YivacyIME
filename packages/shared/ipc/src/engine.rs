@@ -120,7 +120,7 @@ pub fn virtual_key_label(virtual_key: u16) -> std::borrow::Cow<'static, str> {
     std::borrow::Cow::Owned(format!("VK {:02X}", virtual_key))
 }
 
-/// One normalized platform key-down event. Key-up remains with the host.
+/// One normalized platform key-down event; key-up is routed only for a key whose release the engine awaits.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct KeyStrokeView {
     /// Native virtual-key code when available.
@@ -288,8 +288,6 @@ pub enum EngineRequest {
     Edit(EditRequest),
     /// A complete key-down or key-up event for engine-side routing.
     RouteKeyEvent(KeyRouteRequest),
-    /// Clears pressed-key routing state while preserving the active composition.
-    ResetKeyState,
     RefreshCandidates {
         refresh_id: u64,
     },
@@ -400,6 +398,10 @@ pub struct KeyDecisionResponse {
     pub effect: Option<KeyEffect>,
     #[serde(default)]
     pub view: Option<SessionView>,
+    /// True when the engine waits for this key's release (a tap mapping), so
+    /// the host routes that release with `KeyEventPhase::Up`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaits_release: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

@@ -75,6 +75,28 @@ macro_rules! yivacy_tests {
             assert!(up_stroke.extended);
             assert!(!up_stroke.repeat);
         }
+
+        #[test]
+        fn key_up_shares_the_identity_of_its_key_down() {
+            let down = LPARAM((0x2au32 << 16) as isize);
+            let up = LPARAM(((0x2au32 << 16) | (1u32 << 30) | (1u32 << 31)) as isize);
+            assert_eq!(
+                key_identity(WPARAM(0xA0), down),
+                key_identity(WPARAM(0xA0), up)
+            );
+            let right = LPARAM(((0x2au32 << 16) | (1u32 << 24)) as isize);
+            assert_ne!(
+                key_identity(WPARAM(0xA0), down),
+                key_identity(WPARAM(0xA0), right)
+            );
+        }
+
+        #[test]
+        fn modifier_keys_carry_no_character() {
+            let shift_down = LPARAM((0x2au32 << 16) as isize);
+            let (stroke, _) = normalize_key(WPARAM(0xA0), shift_down);
+            assert_eq!(stroke.unicode, None);
+        }
     };
     (candidate_refresh) => {
         use super::*;

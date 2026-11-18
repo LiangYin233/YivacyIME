@@ -106,6 +106,7 @@ macro_rules! yivacy_tests {
                         disposition: KeyDisposition::PassThrough,
                         effect: None,
                         view: None,
+                        awaits_release: false,
                     }));
 
                     // Auxiliary query connection: no Hello handshake; sends QueryCandidates directly.

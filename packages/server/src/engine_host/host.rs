@@ -468,9 +468,6 @@ impl EngineHost {
                 HostStep::reply(request_id, self.attach(connection, attach))
             }
             EngineRequest::Detach => HostStep::reply(request_id, self.detach(connection)),
-            EngineRequest::ResetKeyState => {
-                HostStep::reply(request_id, self.reset_key_state(connection))
-            }
             EngineRequest::Input(input) => {
                 HostStep::reply(request_id, self.input(connection, input))
             }
@@ -687,13 +684,6 @@ impl EngineHost {
         self.release_session(connection);
         // Detach is idempotent. A delayed request from an old owner must not
         // clear a session that a different connection has since attached.
-        EngineResponse::Ack
-    }
-
-    fn reset_key_state(&mut self, connection: ConnectionId) -> EngineResponse {
-        if let Some(session) = self.active_session(connection) {
-            session.reset_key_state();
-        }
         EngineResponse::Ack
     }
 
@@ -1069,6 +1059,7 @@ fn key_decision_response(session: &Session, decision: KeyRoutingDecision) -> Key
                 decision.candidates_changed,
             )
         }),
+        awaits_release: decision.awaits_release,
     }
 }
 

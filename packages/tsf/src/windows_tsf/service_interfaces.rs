@@ -2,20 +2,37 @@ use super::*;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 
 impl SharedState {
+    /// Common entry of every key callback; `None` when the context takes no
+    /// input. A routed callback bounds its engine requests by one deadline.
+    fn enter_key_callback(
+        &self,
+        context: &Ref<ITfContext>,
+        routed: bool,
+    ) -> Option<CallbackGuard<'_>> {
+        let busy = self.enter_callback();
+        if routed {
+            self.key_deadline.set(Some(
+                std::time::Instant::now() + super::super::engine_client::KEY_ROUTE_TIMEOUT,
+            ));
+        }
+        self.reconcile();
+        self.allow_input_context(context.ok().ok()).then_some(busy)
+    }
+
+    /// True when the engine waits for the release of this key.
+    fn awaits_release(&self, wparam: WPARAM, lparam: LPARAM) -> bool {
+        self.tap_release.get() == Some(key_identity(wparam, lparam))
+    }
+
     fn route_key_message(
         &self,
         context: Ref<ITfContext>,
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> windows::core::Result<windows::core::BOOL> {
-        let _busy = self.enter_callback();
-        self.key_deadline.set(Some(
-            std::time::Instant::now() + super::super::engine_client::KEY_ROUTE_TIMEOUT,
-        ));
-        self.reconcile();
-        if !self.allow_input_context(context.ok().ok()) {
+        let Some(_busy) = self.enter_key_callback(&context, true) else {
             return Ok(false.into());
-        }
+        };
         self.apply_pending_candidate_actions();
         let (stroke, phase) = normalize_key(wparam, lparam);
         let context = context.ok()?.clone();
@@ -47,6 +64,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         self.engine.borrow_mut().take();
         self.thread_manager.borrow_mut().take();
         self.active_context.borrow_mut().take();
+        self.tap_release.set(None);
         self.generation.set(0);
         self.thread_id.set(thread_id);
         self.busy.set(false);
@@ -190,24 +208,24 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         lparam: windows::Win32::Foundation::LPARAM,
     ) -> windows::core::Result<windows::core::BOOL> {
         // Route enabled-context keys in OnKeyDown without probing the engine here.
-        let _busy = self.enter_callback();
-        self.reconcile();
-        if !self.allow_input_context(context.ok().ok()) {
+        let Some(_busy) = self.enter_key_callback(&context, false) else {
             return Ok(false.into());
-        }
+        };
         let _ = (wparam, lparam);
         Ok(true.into())
     }
 
+    /// Only the release of a key the engine awaits is offered to `OnKeyUp`.
     fn OnTestKeyUp(
         &self,
         context: Ref<ITfContext>,
-        _wparam: windows::Win32::Foundation::WPARAM,
-        _lparam: windows::Win32::Foundation::LPARAM,
+        wparam: windows::Win32::Foundation::WPARAM,
+        lparam: windows::Win32::Foundation::LPARAM,
     ) -> windows::core::Result<windows::core::BOOL> {
-        let _busy = self.enter_callback();
-        self.reconcile();
-        Ok(self.allow_input_context(context.ok().ok()).into())
+        let Some(_busy) = self.enter_key_callback(&context, false) else {
+            return Ok(false.into());
+        };
+        Ok(self.awaits_release(wparam, lparam).into())
     }
 
     fn OnKeyDown(
@@ -225,6 +243,10 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         wparam: windows::Win32::Foundation::WPARAM,
         lparam: windows::Win32::Foundation::LPARAM,
     ) -> windows::core::Result<windows::core::BOOL> {
+        if !self.awaits_release(wparam, lparam) {
+            return Ok(false.into());
+        }
+        self.tap_release.set(None);
         self.route_key_message(context, wparam, lparam)
     }
 

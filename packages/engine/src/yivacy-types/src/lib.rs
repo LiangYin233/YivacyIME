@@ -577,6 +577,9 @@ pub struct KeyRoutingDecision {
     pub candidates_current: bool,
     /// True when this decision replaces the published candidate contents.
     pub candidates_changed: bool,
+    /// True when the host must route the release of this key: a tap mapping is
+    /// waiting for it.
+    pub awaits_release: bool,
 }
 
 pub use yivacy_rules::{

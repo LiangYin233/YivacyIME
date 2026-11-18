@@ -6,7 +6,7 @@ use yivacy_types::key_codes::*;
 use yivacy_types::virtual_key_matches;
 use yivacy_types::{
     Action, InputMode as ConfigInputMode, KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent,
-    KeyMapping as ConfigKeyMapping, KeyMappingTrigger as ConfigKeyMappingTrigger,
+    KeyMapping as ConfigKeyMapping, KeyMappingTrigger as ConfigKeyMappingTrigger, KeyModifiers,
     KeyOutput as ConfigKeyOutput, KeyPattern as ConfigKeyPattern, KeyRoutingContext, KeyStroke,
 };
 
@@ -29,7 +29,6 @@ pub(super) enum KeyRoutePlan {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct KeyCompletion {
     pub(super) identity: KeyIdentity,
-    pub(super) phase: KeyEventPhase,
     pub(super) override_disposition: Option<KeyDisposition>,
     pub(super) alternating_mapping_index: Option<usize>,
 }
@@ -78,11 +77,10 @@ enum KeyIntent {
     Unmapped,
 }
 
-/// Pressed-key and alternating-mapping state owned by one [`crate::Session`].
+/// Tap-gesture and alternating-mapping state owned by one [`crate::Session`].
 #[derive(Default)]
 pub(super) struct KeyRouteState {
     key_mappings: Vec<ConfigKeyMapping>,
-    key_dispositions: HashMap<KeyIdentity, KeyDisposition>,
     alternating_mapping_uses_second: HashMap<usize, bool>,
     tap_mapping_gesture: TapMappingGesture,
 }
@@ -132,6 +130,12 @@ impl TapMappingGesture {
         }
     }
 
+    /// True while `identity` is the key whose release the gesture waits for.
+    fn awaits_release(&self, identity: KeyIdentity) -> bool {
+        self.tap_candidate
+            .is_some_and(|(candidate, _)| candidate == identity)
+    }
+
     fn mapping_on_key_up(&self, stroke: KeyStroke) -> Option<usize> {
         let (candidate, mapping_index) = self.tap_candidate?;
         (candidate == KeyIdentity::from(stroke) && !self.chorded).then_some(mapping_index)
@@ -159,16 +163,9 @@ impl KeyRouteState {
     pub(super) fn new(key_mappings: Vec<ConfigKeyMapping>) -> Self {
         Self {
             key_mappings,
-            key_dispositions: HashMap::new(),
             alternating_mapping_uses_second: HashMap::new(),
             tap_mapping_gesture: TapMappingGesture::default(),
         }
-    }
-
-    /// Clears incomplete physical-key pairs while preserving alternating state.
-    pub(super) fn reset(&mut self) {
-        self.key_dispositions.clear();
-        self.tap_mapping_gesture.reset();
     }
 
     /// Plans one key event against the read-only session state without touching `Session`.
@@ -184,14 +181,8 @@ impl KeyRouteState {
         }
     }
 
-    /// Commits post-execution disposition and alternating-quote state.
-    pub(super) fn finish_execution(
-        &mut self,
-        identity: KeyIdentity,
-        phase: KeyEventPhase,
-        disposition: KeyDisposition,
-        alternating_mapping_index: Option<usize>,
-    ) {
+    /// Commits alternating-quote state after a key executed.
+    pub(super) fn finish_execution(&mut self, alternating_mapping_index: Option<usize>) {
         if let Some(mapping_index) = alternating_mapping_index {
             let uses_second = self
                 .alternating_mapping_uses_second
@@ -201,17 +192,11 @@ impl KeyRouteState {
             self.alternating_mapping_uses_second
                 .insert(mapping_index, !uses_second);
         }
-        if phase == KeyEventPhase::Down {
-            self.key_dispositions.insert(identity, disposition);
-        }
     }
 
-    /// Marks a rejected key-down as consumed so its matching key-up stays paired.
-    pub(super) fn record_consume_on_limit(&mut self, identity: KeyIdentity, phase: KeyEventPhase) {
-        if phase == KeyEventPhase::Down {
-            self.key_dispositions
-                .insert(identity, KeyDisposition::Consume);
-        }
+    /// True when the host must report the release of the key `identity`.
+    pub(super) fn awaits_release(&self, identity: KeyIdentity) -> bool {
+        self.tap_mapping_gesture.awaits_release(identity)
     }
 
     fn plan_key_down(
@@ -233,10 +218,9 @@ impl KeyRouteState {
             } => Some(*index),
             _ => None,
         };
-        let other_keys_down = self
-            .key_dispositions
-            .keys()
-            .any(|pressed| *pressed != identity);
+        // Releases of ordinary keys never reach the engine, so a key held
+        // before this one is only visible through the held modifiers.
+        let other_keys_down = stroke.modifiers.0 & !own_modifier(stroke.virtual_key) != 0;
         self.tap_mapping_gesture
             .on_key_down(stroke, tap_mapping_index, other_keys_down);
 
@@ -268,7 +252,6 @@ impl KeyRouteState {
         KeyRoutePlan::Execute(KeyExecution {
             completion: KeyCompletion {
                 identity,
-                phase: KeyEventPhase::Down,
                 override_disposition: None,
                 alternating_mapping_index,
             },
@@ -276,6 +259,7 @@ impl KeyRouteState {
         })
     }
 
+    /// Plans a key release; only the release that ends a tap gesture does anything.
     fn plan_key_up(
         &mut self,
         stroke: KeyStroke,
@@ -286,10 +270,6 @@ impl KeyRouteState {
             return KeyRoutePlan::AwaitCandidates;
         }
         let identity = KeyIdentity::from(stroke);
-        let disposition = self
-            .key_dispositions
-            .remove(&identity)
-            .unwrap_or(KeyDisposition::PassThrough);
         let Some((mapping_index, output)) =
             self.tap_mapping_gesture
                 .on_key_up(stroke)
@@ -302,25 +282,21 @@ impl KeyRouteState {
             return KeyRoutePlan::Execute(KeyExecution {
                 completion: KeyCompletion {
                     identity,
-                    phase: KeyEventPhase::Up,
                     override_disposition: None,
                     alternating_mapping_index: None,
                 },
-                command: KeyCommand::Decision {
-                    disposition,
-                    effect: None,
-                },
+                command: pass_through_command(),
             });
         };
 
-        let override_disposition =
-            matches!(output, ConfigKeyOutput::ToggleInputMode).then_some(disposition);
+        // The host keeps seeing the modifier release that toggles the mode.
+        let override_disposition = matches!(output, ConfigKeyOutput::ToggleInputMode)
+            .then_some(KeyDisposition::PassThrough);
         let (command, alternating_mapping_index) =
             self.plan_output(mapping_index, output, context, state, stroke);
         KeyRoutePlan::Execute(KeyExecution {
             completion: KeyCompletion {
                 identity,
-                phase: KeyEventPhase::Up,
                 override_disposition,
                 alternating_mapping_index,
             },
@@ -456,6 +432,17 @@ fn consume_command() -> KeyCommand {
     KeyCommand::Decision {
         disposition: KeyDisposition::Consume,
         effect: None,
+    }
+}
+
+/// The modifier bit a modifier key sets in its own key-down.
+fn own_modifier(virtual_key: u16) -> u16 {
+    match virtual_key {
+        VK_SHIFT | VK_LSHIFT | VK_RSHIFT => KeyModifiers::SHIFT,
+        VK_CONTROL | VK_LCONTROL | VK_RCONTROL => KeyModifiers::CONTROL,
+        VK_MENU | VK_LMENU | VK_RMENU => KeyModifiers::ALT,
+        VK_LWIN | VK_RWIN => KeyModifiers::SUPER,
+        _ => 0,
     }
 }
 

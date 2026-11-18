@@ -592,7 +592,6 @@
     "enabled": true,
     "count_limit": 1000000,
     "max_context_entries": 65536,
-    "half_life_events": 1440.0,
     "context_q16_per_log2_point": 4096.0,
     "default_selection_weight": 1.0,
     "changed_default_selection_weight": 2.0,

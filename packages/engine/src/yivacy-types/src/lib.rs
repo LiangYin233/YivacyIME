@@ -316,7 +316,7 @@ pub struct LearnedWord {
     pub code: String,
     pub text: String,
     pub reading: Vec<String>,
-    /// Decayed preference for this learned phrase at the current snapshot.
+    /// Weighted user preference for this learned phrase at the current snapshot.
     pub preference_q16: i32,
     /// True when this phrase is retained as a permanent user dictionary entry.
     /// Frequency-only learning must leave this false.
@@ -456,12 +456,12 @@ pub trait ContextScoreSnapshot: Send + Sync {
             .map_or(0, |previous_word| self.score_q16(previous_word, next_word))
     }
 
-    /// Returns the decayed user preference for a word used as one decode edge.
+    /// Returns the weighted user preference for a word used as one decode edge.
     fn word_preference_q16(&self, _word: &str) -> i32 {
         0
     }
 
-    /// Returns the decayed preference for a complete learned phrase.
+    /// Returns the weighted preference for a complete learned phrase.
     fn phrase_bonus_q16(&self, _code: &str, _text: &str) -> i32 {
         0
     }

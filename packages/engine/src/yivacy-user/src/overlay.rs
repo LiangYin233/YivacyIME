@@ -18,7 +18,6 @@ use yivacy_types::{
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UserOverlay {
     pub(super) parameters: Arc<yivacy_rules::LearningParameters>,
-    pub(super) event_sequence: i64,
     pub(super) counts: BTreeMap<EntryKey, OverlayEntry>,
     pub(super) permanent_entries: BTreeMap<EntryKey, PermanentOverlayEntry>,
     pub(super) context_unigrams: BTreeMap<String, Counters>,
@@ -32,8 +31,9 @@ pub(super) struct OverlayEntry {
     pub(super) reading: Vec<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct PermanentOverlayEntry {
+    pub(super) counters: Counters,
     pub(super) reading: Vec<String>,
 }
 
@@ -59,28 +59,34 @@ impl UserOverlay {
         if !valid_entry(&event.code, &event.text) {
             return;
         }
-        self.event_sequence = self.event_sequence.saturating_add(1);
-        let sequence = self.event_sequence;
         let parameters = Arc::clone(&self.parameters);
-        super::policy::apply_event(&mut OverlayTarget(self), &parameters, event, sequence)
+        super::policy::apply_event(&mut OverlayTarget(self), &parameters, event)
             .expect("in-memory learning cannot fail");
     }
 
-    pub fn frequency(&self, code: &str, text: &str) -> i64 {
-        self.counts
-            .get(&(code.to_owned(), text.to_owned()))
-            .map_or(0, |entry| entry.counters.frequency)
+    fn entry_counters(&self, code: &str, text: &str) -> impl Iterator<Item = Counters> {
+        let key = (code.to_owned(), text.to_owned());
+        [
+            self.permanent_entries.get(&key).map(|entry| entry.counters),
+            self.counts.get(&key).map(|entry| entry.counters),
+        ]
+        .into_iter()
+        .flatten()
     }
 
-    /// Returns the frequency weighted by later accepted learning events.
+    pub fn frequency(&self, code: &str, text: &str) -> i64 {
+        self.entry_counters(code, text)
+            .map(|counters| counters.frequency)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Returns the weighted observation count including selection signals.
     #[cfg(test)]
     pub(crate) fn ranked_frequency(&self, code: &str, text: &str) -> f64 {
-        let Some(entry) = self.counts.get(&(code.to_owned(), text.to_owned())) else {
-            return 0.0;
-        };
-        entry
-            .counters
-            .decayed(&self.parameters, self.event_sequence)
+        self.entry_counters(code, text)
+            .map(|counters| counters.effective_frequency)
+            .fold(0.0, f64::max)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -100,8 +106,7 @@ impl UserOverlay {
                 text: text.clone(),
                 reading: entry.reading.clone(),
                 effective_frequency: entry.counters.effective_frequency,
-                frequency: Some(entry.counters.frequency),
-                last_sequence: Some(entry.counters.last_sequence),
+                frequency: entry.counters.frequency,
                 source: Some(entry.source),
             })
             .collect();
@@ -113,9 +118,8 @@ impl UserOverlay {
                     code: code.clone(),
                     text: text.clone(),
                     reading: entry.reading.clone(),
-                    effective_frequency: 0.0,
-                    frequency: None,
-                    last_sequence: None,
+                    effective_frequency: entry.counters.effective_frequency,
+                    frequency: entry.counters.frequency,
                     source: None,
                 }),
         );
@@ -129,7 +133,6 @@ impl UserOverlay {
                 word: word.clone(),
                 frequency: count.frequency,
                 effective_frequency: count.effective_frequency,
-                last_sequence: count.last_sequence,
             })
             .collect()
     }
@@ -142,21 +145,20 @@ impl UserOverlay {
                 next_word: next_word.clone(),
                 frequency: count.frequency,
                 effective_frequency: count.effective_frequency,
-                last_sequence: count.last_sequence,
             })
             .collect()
     }
 
     pub(super) fn context_snapshot(&self) -> UserContextSnapshot {
-        // Fold each source map's derived tables into one pass so every decayed
-        // count and preference is computed once instead of once per table.
+        // Fold each source map's derived tables into one pass so every count
+        // and preference is computed once instead of once per table.
         let mut unigram = BTreeMap::<String, f64>::new();
         let mut word_preference = BTreeMap::<String, i32>::new();
         let mut max_word_preference_q16 = 0;
         for (word, count) in &self.context_unigrams {
-            let decayed = count.decayed(&self.parameters, self.event_sequence);
-            unigram.insert(word.clone(), decayed);
-            let preference = preference_q16_with_parameters(&self.parameters, decayed);
+            let effective = count.effective_frequency.max(0.0);
+            unigram.insert(word.clone(), effective);
+            let preference = preference_q16_with_parameters(&self.parameters, effective);
             max_word_preference_q16 = max_word_preference_q16.max(preference);
             word_preference.insert(word.clone(), preference);
         }
@@ -165,10 +167,10 @@ impl UserOverlay {
 
         let mut outgoing = BTreeMap::<String, OutgoingContext>::new();
         for ((previous, next), count) in &self.context_bigrams {
-            let decayed = count.decayed(&self.parameters, self.event_sequence);
+            let effective = count.effective_frequency.max(0.0);
             let context = outgoing.entry(previous.clone()).or_default();
-            context.transitions.insert(next.clone(), decayed);
-            context.count += decayed;
+            context.transitions.insert(next.clone(), effective);
+            context.count += effective;
         }
         for outgoing_context in outgoing.values_mut() {
             outgoing_context.missing_transition_and_unigram_score_q16 =
@@ -187,46 +189,33 @@ impl UserOverlay {
         for ((code, text), entry) in &self.counts {
             let preference = preference_q16_with_parameters(
                 &self.parameters,
-                entry
-                    .counters
-                    .decayed(&self.parameters, self.event_sequence),
+                entry.counters.effective_frequency,
             );
-            phrase_preference
-                .entry(code.clone())
-                .or_default()
-                .insert(text.clone(), preference);
-            learned.insert(
-                (code.clone(), text.clone()),
-                LearnedWord {
-                    code: code.clone(),
-                    text: text.clone(),
-                    reading: entry.reading.clone(),
-                    preference_q16: preference,
-                    permanent: false,
-                },
+            record_learned_phrase(
+                &mut phrase_preference,
+                &mut learned,
+                code,
+                text,
+                &entry.reading,
+                preference,
+                false,
             );
         }
         for ((code, text), entry) in &self.permanent_entries {
-            let preference = phrase_preference
-                .entry(code.clone())
-                .or_default()
-                .entry(text.clone())
-                .or_default();
-            *preference = (*preference).max(self.parameters.permanent_preference_q16);
-            let phrase = learned
-                .entry((code.clone(), text.clone()))
-                .or_insert_with(|| LearnedWord {
-                    code: code.clone(),
-                    text: text.clone(),
-                    reading: entry.reading.clone(),
-                    preference_q16: self.parameters.permanent_preference_q16,
-                    permanent: true,
-                });
-            if phrase.reading.is_empty() {
-                phrase.reading = entry.reading.clone();
-            }
-            phrase.preference_q16 = *preference;
-            phrase.permanent = true;
+            let perm_preference = preference_q16_with_parameters(
+                &self.parameters,
+                entry.counters.effective_frequency,
+            )
+            .max(self.parameters.permanent_preference_q16);
+            record_learned_phrase(
+                &mut phrase_preference,
+                &mut learned,
+                code,
+                text,
+                &entry.reading,
+                perm_preference,
+                true,
+            );
         }
         let learned_word_index = LearnedWordIndex::new(learned.into_values().collect());
         UserContextSnapshot {
@@ -252,7 +241,6 @@ impl UserOverlay {
     }
 
     pub(super) fn clear_frequency(&mut self) {
-        self.event_sequence = 0;
         self.counts.clear();
         self.context_unigrams.clear();
         self.context_bigrams.clear();
@@ -269,6 +257,37 @@ impl UserOverlay {
             }
         }
     }
+}
+
+fn record_learned_phrase(
+    phrase_preference: &mut BTreeMap<String, BTreeMap<String, i32>>,
+    learned: &mut BTreeMap<(String, String), LearnedWord>,
+    code: &str,
+    text: &str,
+    reading: &[String],
+    preference_q16: i32,
+    permanent: bool,
+) {
+    let preference = phrase_preference
+        .entry(code.to_owned())
+        .or_default()
+        .entry(text.to_owned())
+        .or_default();
+    *preference = (*preference).max(preference_q16);
+    let phrase = learned
+        .entry((code.to_owned(), text.to_owned()))
+        .or_insert_with(|| LearnedWord {
+            code: code.to_owned(),
+            text: text.to_owned(),
+            reading: reading.to_vec(),
+            preference_q16: *preference,
+            permanent,
+        });
+    if phrase.reading.is_empty() && !reading.is_empty() {
+        phrase.reading = reading.to_vec();
+    }
+    phrase.preference_q16 = *preference;
+    phrase.permanent |= permanent;
 }
 
 /// Applies the shared learning policy to the in-memory overlay.
@@ -298,13 +317,25 @@ impl LearningTarget for OverlayTarget<'_> {
         Ok(())
     }
 
-    fn store_permanent(&mut self, key: &EntryKey, plan: &EventPlan<'_>) -> Result<(), YivacyError> {
-        self.0
+    fn permanent_entry(&self, key: &EntryKey) -> Result<Option<Counters>, YivacyError> {
+        Ok(self
+            .0
             .permanent_entries
-            .entry(key.clone())
-            .or_insert_with(|| PermanentOverlayEntry {
-                reading: plan.reading.clone(),
-            });
+            .get(key)
+            .map(|entry| entry.counters))
+    }
+
+    fn store_permanent(
+        &mut self,
+        key: &EntryKey,
+        plan: &EventPlan<'_>,
+        counters: Counters,
+    ) -> Result<(), YivacyError> {
+        let entry = self.0.permanent_entries.entry(key.clone()).or_default();
+        entry.counters = counters;
+        if !plan.reading.is_empty() {
+            entry.reading.clone_from(&plan.reading);
+        }
         Ok(())
     }
 

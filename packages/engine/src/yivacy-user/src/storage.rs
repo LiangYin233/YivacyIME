@@ -42,28 +42,24 @@ fn create_user_tables(connection: &Connection) -> Result<(), YivacyError> {
             "CREATE TABLE IF NOT EXISTS user_entry (\
                code TEXT NOT NULL, text TEXT NOT NULL, frequency INTEGER NOT NULL,\
                effective_frequency REAL NOT NULL DEFAULT 0.0,\
-               last_sequence INTEGER NOT NULL, source INTEGER NOT NULL,\
+               source INTEGER NOT NULL,\
                reading_json TEXT NOT NULL DEFAULT '[]', PRIMARY KEY(code, text)\
              );\
              CREATE TABLE IF NOT EXISTS user_permanent_entry (\
-               code TEXT NOT NULL, text TEXT NOT NULL, reading_json TEXT NOT NULL,\
+               code TEXT NOT NULL, text TEXT NOT NULL, frequency INTEGER NOT NULL,\
+               effective_frequency REAL NOT NULL DEFAULT 0.0,\
+               reading_json TEXT NOT NULL,\
                PRIMARY KEY(code, text)\
              );\
              CREATE TABLE IF NOT EXISTS user_context_unigram (\
                word TEXT PRIMARY KEY, frequency INTEGER NOT NULL,\
-               effective_frequency REAL NOT NULL DEFAULT 0.0, last_sequence INTEGER NOT NULL\
+               effective_frequency REAL NOT NULL DEFAULT 0.0\
              );\
              CREATE TABLE IF NOT EXISTS user_context_bigram (\
                previous_word TEXT NOT NULL, next_word TEXT NOT NULL,\
                frequency INTEGER NOT NULL, effective_frequency REAL NOT NULL DEFAULT 0.0,\
-               last_sequence INTEGER NOT NULL,\
                PRIMARY KEY(previous_word, next_word)\
-             );\
-             CREATE TABLE IF NOT EXISTS learning_state (\
-               singleton INTEGER PRIMARY KEY CHECK(singleton = 1),\
-               event_sequence INTEGER NOT NULL\
-             );\
-             INSERT OR IGNORE INTO learning_state(singleton, event_sequence) VALUES (1, 0);",
+             );",
         )
         .map_err(map_io)
 }
@@ -78,7 +74,6 @@ pub(super) fn load_overlay(
     entries.retain(|entry| valid_entry(&entry.code, &entry.text));
     Ok(overlay_from_export(
         &UserDataExport {
-            event_sequence: read_event_sequence(&connection)?,
             entries,
             context_unigrams: read_context_unigrams(&connection)?,
             context_bigrams: read_context_bigrams(&connection)?,
@@ -90,10 +85,10 @@ pub(super) fn load_overlay(
 fn read_entries(connection: &Connection) -> Result<Vec<UserDataEntry>, YivacyError> {
     let mut statement = connection
         .prepare(
-            "SELECT layer, code, text, frequency, effective_frequency, last_sequence, source, reading_json FROM ( \
-               SELECT 0 AS layer, code, text, frequency, effective_frequency, last_sequence, source, reading_json FROM user_entry \
+            "SELECT layer, code, text, frequency, effective_frequency, source, reading_json FROM ( \
+               SELECT 0 AS layer, code, text, frequency, effective_frequency, source, reading_json FROM user_entry \
                UNION ALL \
-               SELECT 1 AS layer, code, text, NULL, 0.0, NULL, NULL, reading_json FROM user_permanent_entry \
+               SELECT 1 AS layer, code, text, frequency, effective_frequency, NULL, reading_json FROM user_permanent_entry \
              ) ORDER BY layer, code, text",
         )
         .map_err(map_io)?;
@@ -104,14 +99,14 @@ fn read_entries(connection: &Connection) -> Result<Vec<UserDataEntry>, YivacyErr
                 1 => UserDictionaryLayer::Permanent,
                 _ => return Err(rusqlite::Error::InvalidQuery),
             };
-            let source = match row.get::<_, Option<i64>>(6)? {
+            let source = match row.get::<_, Option<i64>>(5)? {
                 Some(1) => Some(CandidateSource::Dictionary),
                 Some(2) => Some(CandidateSource::Fallback),
                 Some(3) => Some(CandidateSource::Generated),
                 Some(_) => return Err(rusqlite::Error::InvalidQuery),
                 None => None,
             };
-            let reading_json = row.get::<_, String>(7)?;
+            let reading_json = row.get::<_, String>(6)?;
             let reading =
                 serde_json::from_str(&reading_json).map_err(|_| rusqlite::Error::InvalidQuery)?;
             Ok(UserDataEntry {
@@ -121,7 +116,6 @@ fn read_entries(connection: &Connection) -> Result<Vec<UserDataEntry>, YivacyErr
                 reading,
                 frequency: row.get(3)?,
                 effective_frequency: row.get::<_, f64>(4)?,
-                last_sequence: row.get(5)?,
                 source,
             })
         })
@@ -131,7 +125,9 @@ fn read_entries(connection: &Connection) -> Result<Vec<UserDataEntry>, YivacyErr
 
 fn read_context_unigrams(connection: &Connection) -> Result<Vec<UserContextUnigram>, YivacyError> {
     let mut statement = connection
-        .prepare("SELECT word, frequency, effective_frequency, last_sequence FROM user_context_unigram ORDER BY word")
+        .prepare(
+            "SELECT word, frequency, effective_frequency FROM user_context_unigram ORDER BY word",
+        )
         .map_err(map_io)?;
     let rows = statement
         .query_map([], |row| {
@@ -139,7 +135,6 @@ fn read_context_unigrams(connection: &Connection) -> Result<Vec<UserContextUnigr
                 word: row.get(0)?,
                 frequency: row.get(1)?,
                 effective_frequency: row.get::<_, f64>(2)?,
-                last_sequence: row.get(3)?,
             })
         })
         .map_err(map_io)?;
@@ -148,7 +143,7 @@ fn read_context_unigrams(connection: &Connection) -> Result<Vec<UserContextUnigr
 
 fn read_context_bigrams(connection: &Connection) -> Result<Vec<UserContextBigram>, YivacyError> {
     let mut statement = connection
-        .prepare("SELECT previous_word, next_word, frequency, effective_frequency, last_sequence FROM user_context_bigram ORDER BY previous_word, next_word")
+        .prepare("SELECT previous_word, next_word, frequency, effective_frequency FROM user_context_bigram ORDER BY previous_word, next_word")
         .map_err(map_io)?;
     let rows = statement
         .query_map([], |row| {
@@ -157,21 +152,10 @@ fn read_context_bigrams(connection: &Connection) -> Result<Vec<UserContextBigram
                 next_word: row.get(1)?,
                 frequency: row.get(2)?,
                 effective_frequency: row.get::<_, f64>(3)?,
-                last_sequence: row.get(4)?,
             })
         })
         .map_err(map_io)?;
     rows.map(|row| row.map_err(map_io)).collect()
-}
-
-fn read_event_sequence(connection: &Connection) -> Result<i64, YivacyError> {
-    connection
-        .query_row(
-            "SELECT event_sequence FROM learning_state WHERE singleton = 1",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(map_io)
 }
 
 pub(super) fn overlay_from_export(
@@ -180,21 +164,20 @@ pub(super) fn overlay_from_export(
 ) -> UserOverlay {
     let mut overlay = UserOverlay {
         parameters: std::sync::Arc::clone(&parameters),
-        event_sequence: export.event_sequence,
         ..UserOverlay::default()
     };
     for entry in &export.entries {
+        let counters = Counters::from_raw(
+            entry.frequency,
+            entry.effective_frequency,
+            parameters.as_ref(),
+        );
         match entry.layer {
             UserDictionaryLayer::Frequency => {
                 overlay.counts.insert(
                     (entry.code.clone(), entry.text.clone()),
                     OverlayEntry {
-                        counters: Counters::from_raw(
-                            entry.frequency.unwrap(),
-                            entry.effective_frequency,
-                            entry.last_sequence.unwrap(),
-                            parameters.as_ref(),
-                        ),
+                        counters,
                         source: entry.source.unwrap(),
                         reading: entry.reading.clone(),
                     },
@@ -204,6 +187,7 @@ pub(super) fn overlay_from_export(
                 overlay.permanent_entries.insert(
                     (entry.code.clone(), entry.text.clone()),
                     PermanentOverlayEntry {
+                        counters,
                         reading: entry.reading.clone(),
                     },
                 );
@@ -220,7 +204,6 @@ pub(super) fn overlay_from_export(
             Counters::from_raw(
                 entry.frequency,
                 entry.effective_frequency,
-                entry.last_sequence,
                 parameters.as_ref(),
             ),
         );
@@ -235,7 +218,6 @@ pub(super) fn overlay_from_export(
             Counters::from_raw(
                 entry.frequency,
                 entry.effective_frequency,
-                entry.last_sequence,
                 parameters.as_ref(),
             ),
         );
@@ -244,18 +226,16 @@ pub(super) fn overlay_from_export(
 }
 
 const UPSERT_CONTEXT_UNIGRAM_SQL: &str = "\
-    INSERT INTO user_context_unigram(word, frequency, effective_frequency, last_sequence) \
-    VALUES (?1, ?2, ?3, ?4) \
+    INSERT INTO user_context_unigram(word, frequency, effective_frequency) \
+    VALUES (?1, ?2, ?3) \
     ON CONFLICT(word) DO UPDATE SET \
-      frequency = excluded.frequency, effective_frequency = excluded.effective_frequency, \
-      last_sequence = excluded.last_sequence";
+      frequency = excluded.frequency, effective_frequency = excluded.effective_frequency";
 
 const UPSERT_CONTEXT_BIGRAM_SQL: &str = "\
-    INSERT INTO user_context_bigram(previous_word, next_word, frequency, effective_frequency, last_sequence) \
-    VALUES (?1, ?2, ?3, ?4, ?5) \
+    INSERT INTO user_context_bigram(previous_word, next_word, frequency, effective_frequency) \
+    VALUES (?1, ?2, ?3, ?4) \
     ON CONFLICT(previous_word, next_word) DO UPDATE SET \
-      frequency = excluded.frequency, effective_frequency = excluded.effective_frequency, \
-      last_sequence = excluded.last_sequence";
+      frequency = excluded.frequency, effective_frequency = excluded.effective_frequency";
 
 pub(super) fn merge_data(
     connection: &mut Connection,
@@ -266,12 +246,11 @@ pub(super) fn merge_data(
     {
         let mut entry_stmt = transaction
             .prepare_cached(
-                "INSERT INTO user_entry(code, text, frequency, effective_frequency, last_sequence, source, reading_json) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+                "INSERT INTO user_entry(code, text, frequency, effective_frequency, source, reading_json) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
                  ON CONFLICT(code, text) DO UPDATE SET \
                    frequency = excluded.frequency, effective_frequency = excluded.effective_frequency, \
-                   last_sequence = excluded.last_sequence, source = excluded.source, \
-                   reading_json = excluded.reading_json",
+                   source = excluded.source, reading_json = excluded.reading_json",
             )
             .map_err(map_io)?;
         for (key, row) in &merged.counts {
@@ -287,7 +266,6 @@ pub(super) fn merge_data(
                     text,
                     row.counters.frequency,
                     row.counters.effective_frequency,
-                    row.counters.last_sequence,
                     source_value(row.source),
                     reading
                 ])
@@ -295,9 +273,11 @@ pub(super) fn merge_data(
         }
         let mut permanent_stmt = transaction
             .prepare_cached(
-                "INSERT INTO user_permanent_entry(code, text, reading_json) \
-                 VALUES (?1, ?2, ?3) \
-                 ON CONFLICT(code, text) DO UPDATE SET reading_json = excluded.reading_json",
+                "INSERT INTO user_permanent_entry(code, text, frequency, effective_frequency, reading_json) \
+                 VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(code, text) DO UPDATE SET \
+                   frequency = excluded.frequency, effective_frequency = excluded.effective_frequency, \
+                   reading_json = excluded.reading_json",
             )
             .map_err(map_io)?;
         for (key, row) in &merged.permanent_entries {
@@ -308,7 +288,13 @@ pub(super) fn merge_data(
             let reading = serde_json::to_string(&row.reading)
                 .map_err(|_| YivacyError::new(ErrorCode::Parse))?;
             permanent_stmt
-                .execute(params![code, text, reading])
+                .execute(params![
+                    code,
+                    text,
+                    row.counters.frequency,
+                    row.counters.effective_frequency,
+                    reading
+                ])
                 .map_err(map_io)?;
         }
         let mut unigram_stmt = transaction
@@ -319,12 +305,7 @@ pub(super) fn merge_data(
                 continue;
             }
             unigram_stmt
-                .execute(params![
-                    word,
-                    row.frequency,
-                    row.effective_frequency,
-                    row.last_sequence
-                ])
+                .execute(params![word, row.frequency, row.effective_frequency])
                 .map_err(map_io)?;
         }
         let mut bigram_stmt = transaction
@@ -340,8 +321,7 @@ pub(super) fn merge_data(
                     previous,
                     next,
                     row.frequency,
-                    row.effective_frequency,
-                    row.last_sequence
+                    row.effective_frequency
                 ])
                 .map_err(map_io)?;
         }
@@ -362,13 +342,12 @@ pub(super) fn replace_data(
             UserDictionaryLayer::Frequency => {
                 transaction
                     .execute(
-                        "INSERT INTO user_entry(code, text, frequency, effective_frequency, last_sequence, source, reading_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                        "INSERT INTO user_entry(code, text, frequency, effective_frequency, source, reading_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                         params![
                             entry.code,
                             entry.text,
-                            entry.frequency.unwrap(),
+                            entry.frequency,
                             entry.effective_frequency,
-                            entry.last_sequence.unwrap(),
                             source_value(entry.source.unwrap()),
                             reading_json,
                         ],
@@ -378,8 +357,14 @@ pub(super) fn replace_data(
             UserDictionaryLayer::Permanent => {
                 transaction
                     .execute(
-                        "INSERT INTO user_permanent_entry(code, text, reading_json) VALUES (?1, ?2, ?3)",
-                        params![entry.code, entry.text, reading_json],
+                        "INSERT INTO user_permanent_entry(code, text, frequency, effective_frequency, reading_json) VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![
+                            entry.code,
+                            entry.text,
+                            entry.frequency,
+                            entry.effective_frequency,
+                            reading_json
+                        ],
                     )
                     .map_err(map_io)?;
             }
@@ -388,31 +373,24 @@ pub(super) fn replace_data(
     for entry in &export.context_unigrams {
         transaction
             .execute(
-                "INSERT INTO user_context_unigram(word, frequency, effective_frequency, last_sequence) VALUES (?1, ?2, ?3, ?4)",
-                params![entry.word, entry.frequency, entry.effective_frequency, entry.last_sequence],
+                "INSERT INTO user_context_unigram(word, frequency, effective_frequency) VALUES (?1, ?2, ?3)",
+                params![entry.word, entry.frequency, entry.effective_frequency],
             )
             .map_err(map_io)?;
     }
     for entry in &export.context_bigrams {
         transaction
             .execute(
-                "INSERT INTO user_context_bigram(previous_word, next_word, frequency, effective_frequency, last_sequence) VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO user_context_bigram(previous_word, next_word, frequency, effective_frequency) VALUES (?1, ?2, ?3, ?4)",
                 params![
                     entry.previous_word,
                     entry.next_word,
                     entry.frequency,
                     entry.effective_frequency,
-                    entry.last_sequence,
                 ],
             )
             .map_err(map_io)?;
     }
-    transaction
-        .execute(
-            "UPDATE learning_state SET event_sequence = ?1 WHERE singleton = 1",
-            params![export.event_sequence],
-        )
-        .map_err(map_io)?;
     transaction.commit().map_err(map_io)
 }
 
@@ -438,20 +416,12 @@ pub(super) fn clear_user_rows(
     scope: UserDictionaryClearScope,
 ) -> Result<(), YivacyError> {
     let transaction = connection.transaction().map_err(map_io)?;
-    let (tables, reset_sequence): (&[&str], bool) = match scope {
-        UserDictionaryClearScope::Frequency => (&FREQUENCY_TABLES, true),
-        UserDictionaryClearScope::Permanent => (&PERMANENT_TABLES, false),
-        UserDictionaryClearScope::All => (&ALL_TABLES, true),
+    let tables: &[&str] = match scope {
+        UserDictionaryClearScope::Frequency => &FREQUENCY_TABLES,
+        UserDictionaryClearScope::Permanent => &PERMANENT_TABLES,
+        UserDictionaryClearScope::All => &ALL_TABLES,
     };
     clear_tables(&transaction, tables)?;
-    if reset_sequence {
-        transaction
-            .execute(
-                "UPDATE learning_state SET event_sequence = 0 WHERE singleton = 1",
-                [],
-            )
-            .map_err(map_io)?;
-    }
     transaction.commit().map_err(map_io)
 }
 
@@ -462,9 +432,9 @@ pub(super) fn read_dictionary_page(
     page_size: u8,
 ) -> Result<UserDictionaryPage, YivacyError> {
     let offset = i64::try_from(offset).map_err(|_| YivacyError::new(ErrorCode::InvalidInput))?;
-    let (table, columns) = match layer {
-        UserDictionaryLayer::Frequency => ("user_entry", "code, text, frequency"),
-        UserDictionaryLayer::Permanent => ("user_permanent_entry", "code, text, NULL"),
+    let table = match layer {
+        UserDictionaryLayer::Frequency => "user_entry",
+        UserDictionaryLayer::Permanent => "user_permanent_entry",
     };
     let total_count: i64 = connection
         .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
@@ -473,7 +443,7 @@ pub(super) fn read_dictionary_page(
         .map_err(map_io)?;
     let mut statement = connection
         .prepare(&format!(
-            "SELECT {columns} FROM {table} ORDER BY code, text LIMIT ?1 OFFSET ?2"
+            "SELECT code, text, frequency FROM {table} ORDER BY code, text LIMIT ?1 OFFSET ?2"
         ))
         .map_err(map_io)?;
     let rows = statement
@@ -527,7 +497,6 @@ pub(super) fn write_event(
     parameters: &yivacy_rules::LearningParameters,
     connection: &mut Connection,
     event: &LearningEvent,
-    event_sequence: i64,
 ) -> Result<(), YivacyError> {
     let transaction = connection.transaction().map_err(map_io)?;
     super::policy::apply_event(
@@ -537,14 +506,7 @@ pub(super) fn write_event(
         },
         parameters,
         event,
-        event_sequence,
     )?;
-    transaction
-        .execute(
-            "UPDATE learning_state SET event_sequence = ?1 WHERE singleton = 1",
-            params![event_sequence],
-        )
-        .map_err(map_io)?;
     transaction.commit().map_err(map_io)
 }
 
@@ -558,7 +520,7 @@ impl LearningTarget for SqlTarget<'_, '_> {
     fn entry(&self, key: &EntryKey) -> Result<Counters, YivacyError> {
         self.transaction
             .query_row(
-                "SELECT frequency, effective_frequency, last_sequence FROM user_entry WHERE code = ?1 AND text = ?2",
+                "SELECT frequency, effective_frequency FROM user_entry WHERE code = ?1 AND text = ?2",
                 params![key.0, key.1],
                 counters_from_row,
             )
@@ -576,11 +538,11 @@ impl LearningTarget for SqlTarget<'_, '_> {
         let reading_json = reading_json(plan)?;
         self.transaction
             .execute(
-                "INSERT INTO user_entry(code, text, frequency, effective_frequency, last_sequence, source, reading_json) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+                "INSERT INTO user_entry(code, text, frequency, effective_frequency, source, reading_json) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
                  ON CONFLICT(code, text) DO UPDATE SET \
                    frequency = excluded.frequency, effective_frequency = excluded.effective_frequency, \
-                   last_sequence = excluded.last_sequence, source = excluded.source, \
+                   source = excluded.source, \
                    reading_json = CASE WHEN excluded.reading_json != '[]' \
                                        THEN excluded.reading_json ELSE user_entry.reading_json END",
                 params![
@@ -588,7 +550,6 @@ impl LearningTarget for SqlTarget<'_, '_> {
                     key.1,
                     counters.frequency,
                     counters.effective_frequency,
-                    counters.last_sequence,
                     source_value(plan.source),
                     reading_json,
                 ],
@@ -597,12 +558,39 @@ impl LearningTarget for SqlTarget<'_, '_> {
             .map_err(map_io)
     }
 
-    fn store_permanent(&mut self, key: &EntryKey, plan: &EventPlan<'_>) -> Result<(), YivacyError> {
+    fn permanent_entry(&self, key: &EntryKey) -> Result<Option<Counters>, YivacyError> {
+        self.transaction
+            .query_row(
+                "SELECT frequency, effective_frequency FROM user_permanent_entry WHERE code = ?1 AND text = ?2",
+                params![key.0, key.1],
+                counters_from_row,
+            )
+            .optional()
+            .map_err(map_io)
+    }
+
+    fn store_permanent(
+        &mut self,
+        key: &EntryKey,
+        plan: &EventPlan<'_>,
+        counters: Counters,
+    ) -> Result<(), YivacyError> {
+        let reading_json = reading_json(plan)?;
         self.transaction
             .execute(
-                "INSERT INTO user_permanent_entry(code, text, reading_json) \
-                 VALUES (?1, ?2, ?3) ON CONFLICT(code, text) DO NOTHING",
-                params![key.0, key.1, reading_json(plan)?],
+                "INSERT INTO user_permanent_entry(code, text, frequency, effective_frequency, reading_json) \
+                 VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(code, text) DO UPDATE SET \
+                   frequency = excluded.frequency, effective_frequency = excluded.effective_frequency, \
+                   reading_json = CASE WHEN excluded.reading_json != '[]' \
+                                       THEN excluded.reading_json ELSE user_permanent_entry.reading_json END",
+                params![
+                    key.0,
+                    key.1,
+                    counters.frequency,
+                    counters.effective_frequency,
+                    reading_json,
+                ],
             )
             .map(|_| ())
             .map_err(map_io)
@@ -614,7 +602,7 @@ impl LearningTarget for SqlTarget<'_, '_> {
                 let previous = self
                     .transaction
                     .query_row(
-                        "SELECT frequency, effective_frequency, last_sequence FROM user_context_unigram WHERE word = ?1",
+                        "SELECT frequency, effective_frequency FROM user_context_unigram WHERE word = ?1",
                         params![word],
                         counters_from_row,
                     )
@@ -626,7 +614,7 @@ impl LearningTarget for SqlTarget<'_, '_> {
                 let previous = self
                     .transaction
                     .query_row(
-                        "SELECT frequency, effective_frequency, last_sequence FROM user_context_bigram WHERE previous_word = ?1 AND next_word = ?2",
+                        "SELECT frequency, effective_frequency FROM user_context_bigram WHERE previous_word = ?1 AND next_word = ?2",
                         params![previous_word, next_word],
                         counters_from_row,
                     )
@@ -654,7 +642,6 @@ impl LearningTarget for SqlTarget<'_, '_> {
                     word,
                     counters.frequency,
                     counters.effective_frequency,
-                    counters.last_sequence
                 ])
                 .map(|_| ()),
             ContextKey::Bigram(previous_word, next_word) => statement
@@ -663,7 +650,6 @@ impl LearningTarget for SqlTarget<'_, '_> {
                     next_word,
                     counters.frequency,
                     counters.effective_frequency,
-                    counters.last_sequence
                 ])
                 .map(|_| ()),
         }
@@ -697,7 +683,6 @@ fn counters_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Counters> {
     Ok(Counters {
         frequency: row.get(0)?,
         effective_frequency: row.get(1)?,
-        last_sequence: row.get(2)?,
     })
 }
 

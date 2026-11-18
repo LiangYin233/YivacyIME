@@ -1,8 +1,8 @@
-//! Backup union in the local learning clock. No input text enters diagnostics.
+//! Backup union. No input text enters diagnostics.
 
 use super::data::{UserDataExport, UserDictionaryLayer};
 use super::overlay::{OverlayEntry, PermanentOverlayEntry, UserOverlay};
-use super::policy::{decayed_effective_count_with_parameters, Counters};
+use super::policy::Counters;
 use serde::{Deserialize, Serialize};
 use std::collections::{btree_map::Entry, BTreeMap};
 use yivacy_types::{ErrorCode, YivacyError};
@@ -44,24 +44,30 @@ fn merge_reading(local: &mut Vec<String>, backup: Vec<String>, conflicts: &mut u
     true
 }
 
-fn merge_count(
-    local: &mut Counters,
-    incoming: Counters,
-    sequence: i64,
-    parameters: &yivacy_rules::LearningParameters,
-) -> bool {
-    let current = local.decayed(parameters, sequence);
+fn merge_count(local: &mut Counters, incoming: Counters) -> bool {
     let frequency = local.frequency.max(incoming.frequency);
-    let effective = current.max(incoming.effective_frequency);
-    if frequency == local.frequency && effective == current {
+    let effective = local.effective_frequency.max(incoming.effective_frequency);
+    if frequency == local.frequency && effective == local.effective_frequency {
         return false;
     }
     *local = Counters {
         frequency,
         effective_frequency: effective,
-        last_sequence: sequence,
     };
     true
+}
+
+fn merge_occupied_entry(
+    local_counters: &mut Counters,
+    local_reading: &mut Vec<String>,
+    incoming_counters: Counters,
+    incoming_reading: Vec<String>,
+    report: &mut MergeCounts,
+    reading_conflicts: &mut u64,
+) {
+    let count_changed = merge_count(local_counters, incoming_counters);
+    let reading_changed = merge_reading(local_reading, incoming_reading, reading_conflicts);
+    report.record_update(count_changed || reading_changed);
 }
 
 pub(super) fn prepare_merge(
@@ -70,71 +76,52 @@ pub(super) fn prepare_merge(
 ) -> Result<(UserOverlay, UserDataMergeReport), YivacyError> {
     let mut merged = local.clone();
     let mut report = UserDataMergeReport::default();
-    let sequence = local.event_sequence;
     let parameters = &local.parameters;
-    let incoming_count = |frequency, effective, last| Counters {
-        frequency,
-        effective_frequency: decayed_effective_count_with_parameters(
-            parameters,
-            effective,
-            last,
-            backup.event_sequence,
-        ),
-        last_sequence: sequence,
-    };
     for row in backup.entries {
         let key = (row.code, row.text);
+        let incoming = Counters::from_raw(row.frequency, row.effective_frequency, parameters);
         match row.layer {
             UserDictionaryLayer::Permanent => match merged.permanent_entries.entry(key) {
                 Entry::Vacant(entry) => {
                     entry.insert(PermanentOverlayEntry {
+                        counters: incoming,
                         reading: row.reading,
                     });
                     report.permanent.added += 1;
                 }
                 Entry::Occupied(mut entry) => {
-                    report.permanent.record_update(merge_reading(
-                        &mut entry.get_mut().reading,
+                    let entry = entry.get_mut();
+                    merge_occupied_entry(
+                        &mut entry.counters,
+                        &mut entry.reading,
+                        incoming,
                         row.reading,
+                        &mut report.permanent,
                         &mut report.reading_conflicts,
-                    ));
+                    );
                 }
             },
-            UserDictionaryLayer::Frequency => {
-                let incoming = incoming_count(
-                    row.frequency.unwrap(),
-                    row.effective_frequency,
-                    row.last_sequence.unwrap(),
-                );
-                match merged.counts.entry(key) {
-                    Entry::Vacant(entry) => {
-                        entry.insert(OverlayEntry {
-                            counters: incoming,
-                            source: row.source.unwrap(),
-                            reading: row.reading,
-                        });
-                        report.frequency.added += 1;
-                    }
-                    Entry::Occupied(mut entry) => {
-                        let entry = entry.get_mut();
-                        let count_changed =
-                            merge_count(&mut entry.counters, incoming, sequence, parameters);
-                        let reading_changed = merge_reading(
-                            &mut entry.reading,
-                            row.reading,
-                            &mut report.reading_conflicts,
-                        );
-                        if reading_changed && !count_changed {
-                            entry.counters.effective_frequency =
-                                entry.counters.decayed(parameters, sequence);
-                            entry.counters.last_sequence = sequence;
-                        }
-                        report
-                            .frequency
-                            .record_update(count_changed || reading_changed);
-                    }
+            UserDictionaryLayer::Frequency => match merged.counts.entry(key) {
+                Entry::Vacant(entry) => {
+                    entry.insert(OverlayEntry {
+                        counters: incoming,
+                        source: row.source.unwrap(),
+                        reading: row.reading,
+                    });
+                    report.frequency.added += 1;
                 }
-            }
+                Entry::Occupied(mut entry) => {
+                    let entry = entry.get_mut();
+                    merge_occupied_entry(
+                        &mut entry.counters,
+                        &mut entry.reading,
+                        incoming,
+                        row.reading,
+                        &mut report.frequency,
+                        &mut report.reading_conflicts,
+                    );
+                }
+            },
         }
     }
     merge_context_counts(
@@ -142,24 +129,20 @@ pub(super) fn prepare_merge(
         backup.context_unigrams.into_iter().map(|row| {
             (
                 row.word,
-                incoming_count(row.frequency, row.effective_frequency, row.last_sequence),
+                Counters::from_raw(row.frequency, row.effective_frequency, parameters),
             )
         }),
         &mut report.context_unigrams,
-        sequence,
-        parameters,
     );
     merge_context_counts(
         &mut merged.context_bigrams,
         backup.context_bigrams.into_iter().map(|row| {
             (
                 (row.previous_word, row.next_word),
-                incoming_count(row.frequency, row.effective_frequency, row.last_sequence),
+                Counters::from_raw(row.frequency, row.effective_frequency, parameters),
             )
         }),
         &mut report.context_bigrams,
-        sequence,
-        parameters,
     );
     if merged.context_unigrams.len() > parameters.max_context_entries
         || merged.context_bigrams.len() > parameters.max_context_entries
@@ -173,8 +156,6 @@ fn merge_context_counts<K: Ord>(
     counts: &mut BTreeMap<K, Counters>,
     incoming: impl Iterator<Item = (K, Counters)>,
     report: &mut MergeCounts,
-    sequence: i64,
-    parameters: &yivacy_rules::LearningParameters,
 ) {
     for (key, incoming) in incoming {
         match counts.entry(key) {
@@ -183,7 +164,7 @@ fn merge_context_counts<K: Ord>(
                 report.added += 1;
             }
             Entry::Occupied(mut entry) => {
-                report.record_update(merge_count(entry.get_mut(), incoming, sequence, parameters))
+                report.record_update(merge_count(entry.get_mut(), incoming))
             }
         }
     }

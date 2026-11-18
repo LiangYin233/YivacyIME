@@ -403,8 +403,6 @@ pub struct LearningParameters {
     pub count_limit: i64,
     #[garde(range(min = 1, max = i64::MAX as usize))]
     pub max_context_entries: usize,
-    #[garde(custom(finite_positive))]
-    pub half_life_events: f64,
     #[garde(custom(finite_nonnegative))]
     pub context_q16_per_log2_point: f64,
     #[garde(custom(finite_nonnegative))]
@@ -433,7 +431,6 @@ impl LearningParameters {
         enabled: true,
         count_limit: 1_000_000,
         max_context_entries: 65_536,
-        half_life_events: 1440.0,
         context_q16_per_log2_point: 4096.0,
         default_selection_weight: 1.0,
         changed_default_selection_weight: 2.0,

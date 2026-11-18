@@ -1,8 +1,8 @@
 //! One definition of how a learning event advances the stored counters, plus
-//! shared decay, preference, and context scoring rules.
+//! shared preference and context scoring rules.
 //!
 //! The in-memory overlay and the SQLite writer run the same sequence — derive
-//! the phrase, advance the entry counters, record the permanent layer, then
+//! the phrase, advance either the permanent layer or the frequency layer, then
 //! touch every context key — and differ only in how they read and record it.
 //! Keeping the sequence and scoring math here means a policy change cannot
 //! land on one side only.
@@ -18,57 +18,33 @@ pub(super) type EntryKey = (String, String);
 pub(super) struct Counters {
     pub(super) frequency: i64,
     pub(super) effective_frequency: f64,
-    pub(super) last_sequence: i64,
 }
 
 impl Counters {
     pub(super) fn from_raw(
         frequency: i64,
         effective_frequency: f64,
-        last_sequence: i64,
         parameters: &yivacy_rules::LearningParameters,
     ) -> Self {
         Self {
             frequency: frequency.clamp(0, parameters.count_limit),
-            effective_frequency: effective_frequency.min(parameters.count_limit as f64),
-            last_sequence,
+            effective_frequency: effective_frequency.clamp(0.0, parameters.count_limit as f64),
         }
-    }
-
-    pub(super) fn decayed(
-        self,
-        parameters: &yivacy_rules::LearningParameters,
-        current_sequence: i64,
-    ) -> f64 {
-        decayed_effective_count_with_parameters(
-            parameters,
-            self.effective_frequency,
-            self.last_sequence,
-            current_sequence,
-        )
     }
 
     /// Advances the counters by one event.
     ///
-    /// A key that was never stored starts from [`Self::default`]: its decayed
-    /// weight is zero, so it contributes exactly this event's observation
-    /// weight, capped by the configured count limit.
+    /// A key that was never stored starts from [`Self::default`]: it contributes
+    /// exactly this event's observation weight, capped by the configured count limit.
     pub(super) fn advanced(
         self,
         parameters: &yivacy_rules::LearningParameters,
-        sequence: i64,
         weight: f64,
     ) -> Self {
         Self {
             frequency: self.frequency.saturating_add(1).min(parameters.count_limit),
-            effective_frequency: updated_effective_count(
-                parameters,
-                self.effective_frequency,
-                self.last_sequence,
-                sequence,
-                weight,
-            ),
-            last_sequence: sequence,
+            effective_frequency: (self.effective_frequency.max(0.0) + weight)
+                .min(parameters.count_limit as f64),
         }
     }
 }
@@ -143,7 +119,14 @@ pub(super) trait LearningTarget {
         counters: Counters,
     ) -> Result<(), YivacyError>;
 
-    fn store_permanent(&mut self, key: &EntryKey, plan: &EventPlan<'_>) -> Result<(), YivacyError>;
+    fn permanent_entry(&self, key: &EntryKey) -> Result<Option<Counters>, YivacyError>;
+
+    fn store_permanent(
+        &mut self,
+        key: &EntryKey,
+        plan: &EventPlan<'_>,
+        counters: Counters,
+    ) -> Result<(), YivacyError>;
 
     fn context_slot(&self, key: ContextKey<'_>) -> Result<ContextSlot, YivacyError>;
 
@@ -156,54 +139,27 @@ pub(super) fn apply_event<T: LearningTarget>(
     target: &mut T,
     parameters: &yivacy_rules::LearningParameters,
     event: &LearningEvent,
-    sequence: i64,
 ) -> Result<(), YivacyError> {
     let plan = EventPlan::new(parameters, event);
     let key = (plan.code.clone(), plan.text.to_owned());
-    let counters = target
-        .entry(&key)?
-        .advanced(parameters, sequence, plan.weight);
-    target.store_entry(&key, &plan, counters)?;
-    if plan.permanent {
-        target.store_permanent(&key, &plan)?;
+    if let Some(previous) = target.permanent_entry(&key)? {
+        let counters = previous.advanced(parameters, plan.weight);
+        target.store_permanent(&key, &plan, counters)?;
+    } else if plan.permanent {
+        let counters = Counters::default().advanced(parameters, plan.weight);
+        target.store_permanent(&key, &plan, counters)?;
+    } else {
+        let counters = target.entry(&key)?.advanced(parameters, plan.weight);
+        target.store_entry(&key, &plan, counters)?;
     }
     for context in plan.context_keys() {
         let ContextSlot::Writable(previous) = target.context_slot(context)? else {
             continue;
         };
-        let counters = previous.advanced(parameters, sequence, plan.weight);
+        let counters = previous.advanced(parameters, plan.weight);
         target.store_context(context, counters)?;
     }
     Ok(())
-}
-
-pub(super) fn decayed_effective_count_with_parameters(
-    parameters: &yivacy_rules::LearningParameters,
-    effective: f64,
-    last_sequence: i64,
-    current_sequence: i64,
-) -> f64 {
-    if current_sequence <= last_sequence {
-        return effective.max(0.0);
-    }
-    let elapsed = current_sequence.saturating_sub(last_sequence) as f64;
-    effective.max(0.0) * 2.0_f64.powf(-elapsed / parameters.half_life_events)
-}
-
-pub(super) fn updated_effective_count(
-    parameters: &yivacy_rules::LearningParameters,
-    effective: f64,
-    last_sequence: i64,
-    current_sequence: i64,
-    observation_weight: f64,
-) -> f64 {
-    (decayed_effective_count_with_parameters(
-        parameters,
-        effective,
-        last_sequence,
-        current_sequence,
-    ) + observation_weight)
-        .min(parameters.count_limit as f64)
 }
 
 pub(super) fn event_observation_weight(

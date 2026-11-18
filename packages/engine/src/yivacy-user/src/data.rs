@@ -9,7 +9,6 @@ use yivacy_types::{is_valid_entry_text, CandidateSource, ErrorCode, YivacyError}
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct UserDataExport {
-    pub event_sequence: i64,
     pub entries: Vec<UserDataEntry>,
     pub context_unigrams: Vec<UserContextUnigram>,
     pub context_bigrams: Vec<UserContextBigram>,
@@ -24,10 +23,9 @@ pub struct UserDataEntry {
     pub text: String,
     /// Canonical syllables of the selected token path, when known.
     pub reading: Vec<String>,
-    pub frequency: Option<i64>,
-    /// Decayed effective observations at `last_sequence`.
+    pub frequency: i64,
+    /// Weighted observation count including selection signals.
     pub effective_frequency: f64,
-    pub last_sequence: Option<i64>,
     pub source: Option<CandidateSource>,
 }
 
@@ -69,9 +67,8 @@ pub struct UserDictionaryPage {
 pub struct UserContextUnigram {
     pub word: String,
     pub frequency: i64,
-    /// Decayed effective observations at `last_sequence`.
+    /// Weighted observation count including selection signals.
     pub effective_frequency: f64,
-    pub last_sequence: i64,
 }
 
 /// One persisted adjacent-word transition used by the contextual ranker.
@@ -81,9 +78,8 @@ pub struct UserContextBigram {
     pub previous_word: String,
     pub next_word: String,
     pub frequency: i64,
-    /// Decayed effective observations at `last_sequence`.
+    /// Weighted observation count including selection signals.
     pub effective_frequency: f64,
-    pub last_sequence: i64,
 }
 
 impl UserDataExport {
@@ -91,8 +87,7 @@ impl UserDataExport {
         &self,
         parameters: &yivacy_rules::LearningParameters,
     ) -> Result<(), YivacyError> {
-        if self.event_sequence < 0
-            || self.context_unigrams.len() > parameters.max_context_entries
+        if self.context_unigrams.len() > parameters.max_context_entries
             || self.context_bigrams.len() > parameters.max_context_entries
         {
             return Err(YivacyError::new(ErrorCode::Parse));
@@ -101,23 +96,11 @@ impl UserDataExport {
         for entry in &self.entries {
             if !valid_entry(&entry.code, &entry.text)
                 || !valid_reading(&entry.reading)
+                || !(0..=parameters.count_limit).contains(&entry.frequency)
+                || !valid_effective_frequency(parameters, entry.effective_frequency)
                 || match entry.layer {
-                    UserDictionaryLayer::Frequency => {
-                        !entry
-                            .frequency
-                            .is_some_and(|value| (0..=parameters.count_limit).contains(&value))
-                            || !entry
-                                .last_sequence
-                                .is_some_and(|value| (0..=self.event_sequence).contains(&value))
-                            || entry.source.is_none()
-                            || !valid_effective_frequency(parameters, entry.effective_frequency)
-                    }
-                    UserDictionaryLayer::Permanent => {
-                        entry.frequency.is_some()
-                            || entry.last_sequence.is_some()
-                            || entry.source.is_some()
-                            || entry.effective_frequency != 0.0
-                    }
+                    UserDictionaryLayer::Frequency => entry.source.is_none(),
+                    UserDictionaryLayer::Permanent => entry.source.is_some(),
                 }
             {
                 return Err(YivacyError::new(ErrorCode::Parse));
@@ -131,7 +114,6 @@ impl UserDataExport {
         for entry in &self.context_unigrams {
             if !is_valid_entry_text(&entry.word)
                 || !(0..=parameters.count_limit).contains(&entry.frequency)
-                || !(0..=self.event_sequence).contains(&entry.last_sequence)
                 || !valid_effective_frequency(parameters, entry.effective_frequency)
                 || !unigram_keys.insert(&entry.word)
             {
@@ -143,7 +125,6 @@ impl UserDataExport {
             if !is_valid_entry_text(&entry.previous_word)
                 || !is_valid_entry_text(&entry.next_word)
                 || !(0..=parameters.count_limit).contains(&entry.frequency)
-                || !(0..=self.event_sequence).contains(&entry.last_sequence)
                 || !valid_effective_frequency(parameters, entry.effective_frequency)
                 || !bigram_keys.insert((&entry.previous_word, &entry.next_word))
             {

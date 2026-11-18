@@ -349,8 +349,7 @@ pub enum EngineResponse {
     Shutdown,
 }
 
-/// One word in a user dictionary page. Frequency is absent for permanent
-/// entries because that layer does not maintain a count.
+/// One word in a user dictionary page.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct UserDictionaryEntry {
     pub code: String,

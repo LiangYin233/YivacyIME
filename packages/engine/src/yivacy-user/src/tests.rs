@@ -23,7 +23,7 @@ macro_rules! yivacy_tests {
     (overlay) => {
         yivacy_tests!(support);
         use super::*;
-        use crate::policy::{decayed_effective_count_with_parameters, Counters};
+        use crate::policy::{preference_q16_with_parameters, Counters};
         use yivacy_rules::LearningParameters;
         use yivacy_types::{ContextScoreSnapshot, LearningSelectionSignal};
 
@@ -40,7 +40,7 @@ macro_rules! yivacy_tests {
                 .context_bigrams
                 .iter()
                 .filter(|((p, _), _)| p == previous)
-                .map(|(_, c)| c.decayed(&overlay.parameters, overlay.event_sequence))
+                .map(|(_, c)| c.effective_frequency)
                 .sum();
             if !overlay
                 .context_bigrams
@@ -53,7 +53,7 @@ macro_rules! yivacy_tests {
             let transition = overlay
                 .context_bigrams
                 .get(&(previous.to_owned(), next.to_owned()))
-                .map_or(0.0, |c| c.decayed(&overlay.parameters, overlay.event_sequence));
+                .map_or(0.0, |c| c.effective_frequency);
             let unigram = snapshot.unigram.get(next).copied().unwrap_or(0.0);
             let p_cond = (transition + 1.0) / (outgoing + vocab);
             let p_uni = (unigram + 1.0) / (snapshot.total_unigrams + vocab);
@@ -65,16 +65,13 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn decay_and_changed_default_weights_follow_event_sequence() {
-            let half_life = LearningParameters::DEFAULT.half_life_events as i64;
+        fn selection_weights_and_permanent_layer_frequency_accumulate_without_decay() {
             let mut overlay = UserOverlay::default();
             let ev = path_event("shu", "数", &[]);
             overlay.increment(&ev);
             overlay.increment(&ev);
-            let expected_two = 1.0 + 2.0_f64.powf(-1.0 / half_life as f64);
-            assert!((overlay.ranked_frequency("shu", "数") - expected_two).abs() < 1e-12);
+            assert!((overlay.ranked_frequency("shu", "数") - 2.0).abs() < 1e-12);
 
-            overlay.event_sequence += half_life - 1;
             let mut changed = path_event("shu", "数", &[("a", "甲", &[]), ("b", "乙", &[])]);
             changed.selection_signals.push(LearningSelectionSignal {
                 rank: 2,
@@ -82,11 +79,49 @@ macro_rules! yivacy_tests {
             });
             overlay.increment(&changed);
             assert_eq!(overlay.frequency("shu", "数"), 3);
-            assert!((overlay.ranked_frequency("shu", "数") - (expected_two * 0.5 + 2.0)).abs() < 1e-12);
+            assert!((overlay.ranked_frequency("shu", "数") - 4.0).abs() < 1e-12);
+
+            // Permanent phrase writes only to permanent_entries, not counts, and
+            // subsequent non-permanent commits keep incrementing permanent_entries.
+            let mut perm = path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]);
+            perm.permanent = true;
+            overlay.increment(&perm);
+            assert_eq!(overlay.frequency("jiayi", "甲乙"), 1);
+            assert!(!overlay.counts.contains_key(&("jiayi".into(), "甲乙".into())));
+
+            let mut follow_up = path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]);
+            follow_up.permanent = false;
+            overlay.increment(&follow_up);
+            assert_eq!(overlay.frequency("jiayi", "甲乙"), 2);
+            assert!(!overlay.counts.contains_key(&("jiayi".into(), "甲乙".into())));
+
+            // Zero-effective permanent entries still honor permanent_preference_q16 floor.
+            overlay.permanent_entries.insert(
+                ("baodi".into(), "保底".into()),
+                PermanentOverlayEntry {
+                    counters: Counters {
+                        frequency: 0,
+                        effective_frequency: 0.0,
+                    },
+                    reading: vec!["bao".into(), "di".into()],
+                },
+            );
 
             let snapshot = overlay.context_score_snapshot();
             assert!(snapshot.has_ranking_data());
             assert!(snapshot.score_q16("甲", "乙") > 0);
+            assert_eq!(
+                snapshot.phrase_bonus_q16("jiayi", "甲乙"),
+                preference_q16_with_parameters(&LearningParameters::DEFAULT, 2.0)
+            );
+            assert!(
+                snapshot.phrase_bonus_q16("jiayi", "甲乙")
+                    > LearningParameters::DEFAULT.permanent_preference_q16
+            );
+            assert_eq!(
+                snapshot.phrase_bonus_q16("baodi", "保底"),
+                LearningParameters::DEFAULT.permanent_preference_q16
+            );
             overlay.clear();
             assert!(!overlay.context_score_snapshot().has_ranking_data());
             assert!(snapshot.has_ranking_data());
@@ -94,18 +129,15 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn precomputed_context_scores_and_prefix_upper_bounds_remain_exact() {
-            let mut overlay = UserOverlay {
-                event_sequence: 10,
-                ..UserOverlay::default()
-            };
+            let mut overlay = UserOverlay::default();
             overlay.context_bigrams.extend([
-                (("甲".into(), "乙".into()), Counters { frequency: 7, effective_frequency: 7.0, last_sequence: 10 }),
-                (("甲".into(), "丙".into()), Counters { frequency: 3, effective_frequency: 3.0, last_sequence: 5 }),
-                (("乙".into(), "甲".into()), Counters { frequency: 4, effective_frequency: 4.0, last_sequence: 8 }),
+                (("甲".into(), "乙".into()), Counters { frequency: 7, effective_frequency: 7.0 }),
+                (("甲".into(), "丙".into()), Counters { frequency: 3, effective_frequency: 3.0 }),
+                (("乙".into(), "甲".into()), Counters { frequency: 4, effective_frequency: 4.0 }),
             ]);
             overlay.context_unigrams.extend([
-                ("甲".into(), Counters { frequency: 6, effective_frequency: 6.0, last_sequence: 10 }),
-                ("已知".into(), Counters { frequency: 3, effective_frequency: 3.0, last_sequence: 7 }),
+                ("甲".into(), Counters { frequency: 6, effective_frequency: 6.0 }),
+                ("已知".into(), Counters { frequency: 3, effective_frequency: 3.0 }),
             ]);
             let snapshot = overlay.context_snapshot();
             for (prev, next) in [
@@ -149,10 +181,6 @@ macro_rules! yivacy_tests {
                     }
                 }
             }
-            assert_eq!(
-                decayed_effective_count_with_parameters(&LearningParameters::DEFAULT, 2.0, 10, 10 + LearningParameters::DEFAULT.half_life_events as i64),
-                1.0
-            );
         }
     };
     (merge) => {
@@ -163,40 +191,61 @@ macro_rules! yivacy_tests {
         use yivacy_types::ErrorCode;
 
         #[test]
-        fn prepare_merge_rebases_counts_detects_reading_conflicts_and_enforces_capacity() {
+        fn prepare_merge_merges_both_layers_detects_reading_conflicts_and_enforces_capacity() {
             let mut local = UserOverlay::default();
             local.parameters = std::sync::Arc::new(LearningParameters {
                 max_context_entries: 1,
                 ..Default::default()
             });
             local.increment(&path_event("shu", "数", &[("shu", "数", &["shu"])]));
+            let mut perm = path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]);
+            perm.permanent = true;
+            local.increment(&perm);
 
             let mut backup = UserDataExport {
-                event_sequence: 1_000,
                 entries: local.to_entries(),
                 context_unigrams: local.to_context_unigrams(),
                 context_bigrams: Vec::new(),
             };
-            backup.entries[0].frequency = Some(10);
-            backup.entries[0].effective_frequency = 5.0;
-            backup.entries[0].last_sequence = Some(1_000);
-            backup.entries[0].reading = vec!["zi".into()]; // conflicts with local ["shu"]
+            let freq_entry = backup
+                .entries
+                .iter_mut()
+                .find(|e| e.layer == UserDictionaryLayer::Frequency)
+                .unwrap();
+            freq_entry.frequency = 10;
+            freq_entry.effective_frequency = 5.0;
+            freq_entry.reading = vec!["zi".into()]; // conflicts with local ["shu"]
+
+            let perm_entry = backup
+                .entries
+                .iter_mut()
+                .find(|e| e.layer == UserDictionaryLayer::Permanent)
+                .unwrap();
+            perm_entry.frequency = 7;
+            perm_entry.effective_frequency = 9.0;
 
             let (merged, report) = prepare_merge(&local, backup.clone()).unwrap();
             assert_eq!(report.frequency.updated, 1);
+            assert_eq!(report.permanent.updated, 1);
             assert_eq!(report.reading_conflicts, 1);
-            assert_eq!(merged.event_sequence, 1);
             assert_eq!(merged.counts[&("shu".into(), "数".into())].reading, ["shu"]);
+            assert_eq!(
+                merged.permanent_entries[&("jiayi".into(), "甲乙".into())]
+                    .counters
+                    .frequency,
+                7
+            );
 
             // Idempotent re-merge reports unchanged.
             let (_, second) = prepare_merge(&merged, UserDataExport {
-                event_sequence: merged.event_sequence,
                 entries: merged.to_entries(),
                 context_unigrams: merged.to_context_unigrams(),
                 context_bigrams: merged.to_context_bigrams(),
             }).unwrap();
             assert_eq!(second.frequency.unchanged, 1);
             assert_eq!(second.frequency.updated, 0);
+            assert_eq!(second.permanent.unchanged, 1);
+            assert_eq!(second.permanent.updated, 0);
 
             // Exceeding max_context_entries fails with ResourceLimit.
             backup.context_unigrams[0].word = "字".into();
@@ -278,11 +327,14 @@ macro_rules! yivacy_tests {
             assert!(snap.is_permanent_phrase("jiayi", "甲乙"));
             assert!(
                 snap.phrase_bonus_q16("jiayi", "甲乙")
-                    >= LearningParameters::DEFAULT.permanent_preference_q16
+                    > LearningParameters::DEFAULT.permanent_preference_q16
             );
             assert_eq!(store.overlay().frequency("jiayi", "甲乙"), 3);
+            let freq_page = store.dictionary_page(UserDictionaryLayer::Frequency, 0, 8).unwrap();
+            assert_eq!(freq_page.total_count, 0);
             let export: UserDataExport = serde_json::from_slice(&store.export_json().unwrap()).unwrap();
             assert_eq!(export.entries[0].reading, ["jia", "yi"]);
+            assert_eq!(export.entries[0].frequency, 3);
             drop(store);
 
             // Reopening with tighter count_limit clamps loaded overlay and preserves data.
@@ -294,7 +346,22 @@ macro_rules! yivacy_tests {
             assert_eq!(reopened.overlay().frequency("jiayi", "甲乙"), 1);
             let page = reopened.dictionary_page(UserDictionaryLayer::Permanent, 0, 8).unwrap();
             assert_eq!(page.total_count, 1);
-            assert_eq!(page.entries[0].frequency, None);
+            assert_eq!(page.entries[0].frequency, Some(3));
+            drop(reopened);
+
+            // Follow-up non-permanent commit increments permanent frequency without writing to user_entry,
+            // and clearing Frequency preserves permanent frequency.
+            let reopened = LearningStore::open_with_parameters(db.path(), fast_retry_params()).unwrap();
+            let mut follow_up = path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]);
+            follow_up.permanent = false;
+            assert!(reopened.record(follow_up));
+            assert!(reopened.record(plain_event("shu", "数")));
+            reopened.flush().unwrap();
+            let page = reopened.dictionary_page(UserDictionaryLayer::Permanent, 0, 8).unwrap();
+            assert_eq!(page.entries[0].frequency, Some(4));
+            assert_eq!(reopened.dictionary_page(UserDictionaryLayer::Frequency, 0, 8).unwrap().total_count, 1);
+            reopened.clear_dictionary(UserDictionaryClearScope::Frequency).unwrap();
+            assert_eq!(reopened.dictionary_page(UserDictionaryLayer::Permanent, 0, 8).unwrap().entries[0].frequency, Some(4));
         }
 
         #[test]
@@ -316,7 +383,7 @@ macro_rules! yivacy_tests {
             assert!(after_record.is_permanent_phrase("perm", "永久"));
 
             // Malformed import JSON (unknown field) fails cleanly without mutating state.
-            let bad_json = r#"{"event_sequence":1,"entries":[{"layer":"frequency","code":"ci","text":"词","reading":[],"frequency":1,"effective_frequency":1.0,"last_sequence":1,"source":"dictionary","extra":1}],"context_unigrams":[],"context_bigrams":[]}"#.as_bytes();
+            let bad_json = r#"{"entries":[{"layer":"frequency","code":"ci","text":"词","reading":[],"frequency":1,"effective_frequency":1.0,"source":"dictionary","extra":1}],"context_unigrams":[],"context_bigrams":[]}"#.as_bytes();
             assert_eq!(store.import_json(bad_json).unwrap_err().code(), ErrorCode::Parse);
             assert_eq!(store.overlay().frequency("shu", "数"), 1);
 
@@ -364,9 +431,12 @@ macro_rules! yivacy_tests {
             );
 
             // Admission stays strictly bounded at max_pending_events.
-            for _ in texts.len()..params.max_pending_events {
+            for _ in texts.len()..params.max_pending_events - 1 {
                 assert!(store.record(plain_event("shu", "丁")));
             }
+            let mut last_jia = plain_event("shu", "甲");
+            last_jia.source = CandidateSource::Fallback;
+            assert!(store.record(last_jia));
             assert!(!store.record(plain_event("shu", "溢出")));
 
             // Dropping the blocker drains queued retries in FIFO order.
@@ -380,10 +450,9 @@ macro_rules! yivacy_tests {
             assert_eq!(store.stats().persisted, params.max_pending_events as u64);
 
             let export: UserDataExport = serde_json::from_slice(&store.export_json().unwrap()).unwrap();
-            for (idx, t) in texts.iter().enumerate() {
-                let row = export.entries.iter().find(|e| e.text == *t).unwrap();
-                assert_eq!(row.last_sequence, Some((idx + 1) as i64));
-            }
+            let jia = export.entries.iter().find(|e| e.text == "甲").unwrap();
+            assert_eq!(jia.frequency, 2);
+            assert_eq!(jia.source, Some(CandidateSource::Fallback));
         }
 
         #[test]
@@ -401,7 +470,7 @@ macro_rules! yivacy_tests {
             )
             .unwrap();
             let mut incoming: UserDataExport = serde_json::from_slice(&before).unwrap();
-            incoming.entries[0].frequency = Some(99);
+            incoming.entries[0].frequency = 99;
             assert!(store.merge_json(&serde_json::to_vec(&incoming).unwrap()).is_err());
             assert_eq!(store.export_json().unwrap(), before);
             conn.execute_batch("DROP TRIGGER reject_merge;").unwrap();

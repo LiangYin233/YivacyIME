@@ -71,16 +71,16 @@ pub(super) fn writer_loop(
             return;
         }
     };
-    let mut pending = VecDeque::<(LearningEvent, i64)>::new();
+    let mut pending = VecDeque::<LearningEvent>::new();
     let mut retry_delay = Duration::from_millis(parameters.retry_initial_ms);
     let mut retry_at = Instant::now();
     let mut deferred_message = None;
     publish_context_snapshot(&overlay, &context_snapshot);
     let _ = ready_sender.send(Ok(()));
     loop {
-        if let Some((event, sequence)) = pending.front() {
+        if let Some(event) = pending.front() {
             if Instant::now() >= retry_at {
-                match write_event(&parameters, &mut connection, event, *sequence) {
+                match write_event(&parameters, &mut connection, event) {
                     Ok(()) => {
                         pending.pop_front();
                         available.store(true, Ordering::Release);
@@ -136,7 +136,7 @@ pub(super) fn writer_loop(
                 }
                 for event in events {
                     overlay.increment(&event);
-                    pending.push_back((event, overlay.event_sequence));
+                    pending.push_back(event);
                 }
                 publish_context_snapshot(&overlay, &context_snapshot);
             }
@@ -246,7 +246,6 @@ fn publish_snapshot(
 
 fn export_overlay(overlay: &UserOverlay) -> Result<Vec<u8>, YivacyError> {
     let export = UserDataExport {
-        event_sequence: overlay.event_sequence,
         entries: overlay.to_entries(),
         context_unigrams: overlay.to_context_unigrams(),
         context_bigrams: overlay.to_context_bigrams(),

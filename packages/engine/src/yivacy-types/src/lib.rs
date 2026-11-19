@@ -595,11 +595,12 @@ pub struct KeyCandidateViewport {
 }
 
 /// Non-text state supplied by the host when routing a physical key.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct KeyRoutingContext {
     pub input_mode: InputMode,
     pub viewport: Option<KeyCandidateViewport>,
     pub navigation_pending: bool,
+    pub tap_chorded: bool,
 }
 
 /// Whether the host should consume the physical key after applying its result.
@@ -631,8 +632,8 @@ pub struct KeyRoutingDecision {
 }
 
 pub use yivacy_rules::{
-    key_codes, virtual_key_matches, CandidateNav, InputMode, KeyEventPhase, KeyMapping,
-    KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
+    key_codes, CandidateNav, InputMode, KeyEventPhase, KeyMapping, KeyMappingTrigger, KeyModifiers,
+    KeyOutput, KeyPattern, KeyStrokeMatch,
 };
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 use super::*;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
+use yivacy_ipc::engine::{KeyEventPhase, KeyStrokeView, TeardownPolicy};
 
 impl SharedState {
     /// Common entry of every key callback; `None` when the context takes no
@@ -11,24 +12,95 @@ impl SharedState {
     }
 
     /// True when the engine waits for the release of this key.
-    fn awaits_release(&self, wparam: WPARAM, lparam: LPARAM) -> bool {
-        self.tap_release.get() == Some(key_identity(wparam, lparam))
+    pub(super) fn awaits_release(&self, wparam: WPARAM, lparam: LPARAM) -> bool {
+        self.tap_release
+            .get()
+            .is_some_and(|tap| tap.identity == key_identity(wparam, lparam))
     }
 
-    fn route_key_message(
+    /// Consumes the awaited tap state if this release matches it.
+    pub(super) fn take_awaited_release(
         &self,
-        context: Ref<ITfContext>,
         wparam: WPARAM,
         lparam: LPARAM,
+    ) -> Option<TapRelease> {
+        let tap = self.tap_release.get()?;
+        if tap.identity == key_identity(wparam, lparam) {
+            self.tap_release.set(None);
+            Some(tap)
+        } else {
+            None
+        }
+    }
+
+    /// Records that another key press intervened while awaiting a tap release.
+    pub(super) fn mark_tap_chorded(&self, identity: KeyIdentity, repeat: bool) {
+        if let Some(mut tap) = self.tap_release.get() {
+            if tap.identity != identity || repeat {
+                tap.chorded = true;
+                self.tap_release.set(Some(tap));
+            }
+        }
+    }
+
+    /// Classifies a key-down with the local preflight without IPC.
+    fn test_key_down(
+        &self,
+        context: &Ref<ITfContext>,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> Option<PreparedKey> {
+        let _busy = self.enter_key_callback(context)?;
+        let (stroke, phase) = normalize_key(wparam, lparam);
+        let identity = KeyIdentity::from(&stroke);
+        let offer = context
+            .ok()
+            .is_ok_and(|context| self.offers_key_to_engine(context, &stroke));
+        if !offer {
+            self.mark_tap_chorded(identity, stroke.repeat);
+        }
+        Some(PreparedKey {
+            identity,
+            stroke: offer.then_some((stroke, phase)),
+        })
+    }
+
+    /// The key-down half of the engine decision, answered without IPC.
+    fn offers_key_to_engine(&self, context: &ITfContext, stroke: &KeyStrokeView) -> bool {
+        let key = edit_session::context_key(context);
+        // The engine only cancels unmatched keys in an extension mode, so
+        // those keys stay claimed to keep the mode cancellable.
+        let extension_mode = self
+            .active_context
+            .borrow()
+            .as_ref()
+            .filter(|state| state.key == key)
+            .and_then(|state| state.view.as_ref())
+            .is_some_and(|view| view.teardown_policy == TeardownPolicy::CancelComposition);
+        self.preflight.borrow().eats(
+            stroke,
+            self.mode.mode(),
+            self.composing(key),
+            extension_mode,
+        )
+    }
+
+    fn route_key_stroke(
+        &self,
+        context: Ref<ITfContext>,
+        stroke: KeyStrokeView,
+        phase: KeyEventPhase,
+        tap_chorded: bool,
     ) -> windows::core::Result<windows::core::BOOL> {
         let Some(_busy) = self.enter_key_callback(&context) else {
             return Ok(false.into());
         };
         self.apply_pending_candidate_actions();
-        let (stroke, phase) = normalize_key(wparam, lparam);
         let context = context.ok()?.clone();
         let key = edit_session::context_key(&context);
-        Ok(self.apply_engine_key(&context, key, stroke, phase).into())
+        Ok(self
+            .apply_engine_key(&context, key, stroke, phase, tap_chorded)
+            .into())
     }
 
     /// Re-reads the context stack after the host pushes or pops a context.
@@ -56,6 +128,8 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         self.thread_manager.borrow_mut().take();
         self.active_context.borrow_mut().take();
         self.tap_release.set(None);
+        self.prepared_key.set(None);
+        self.preflight.replace(KeyPreflight::load());
         self.generation.set(0);
         self.thread_id.set(thread_id);
         self.busy.set(false);
@@ -142,6 +216,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         self.notifier.borrow_mut().take();
         self.set_action_waker(None);
         self.busy.set(false);
+        self.prepared_key.set(None);
         self.detach_all();
         self.presenter.deactivate();
         self.remove_language_bar();
@@ -198,12 +273,15 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         wparam: windows::Win32::Foundation::WPARAM,
         lparam: windows::Win32::Foundation::LPARAM,
     ) -> windows::core::Result<windows::core::BOOL> {
-        // Route enabled-context keys in OnKeyDown without probing the engine here.
-        let Some(_busy) = self.enter_key_callback(&context) else {
+        // Claim only the keys the engine consumes: a host that took a claimed
+        // key does not reliably hand it back when OnKeyDown declines it.
+        self.prepared_key.set(None);
+        let Some(prepared) = self.test_key_down(&context, wparam, lparam) else {
             return Ok(false.into());
         };
-        let _ = (wparam, lparam);
-        Ok(true.into())
+        let offer = prepared.stroke.is_some();
+        self.prepared_key.set(Some(prepared));
+        Ok(offer.into())
     }
 
     /// Only the release of a key the engine awaits is offered to `OnKeyUp`.
@@ -225,7 +303,17 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         wparam: windows::Win32::Foundation::WPARAM,
         lparam: windows::Win32::Foundation::LPARAM,
     ) -> windows::core::Result<windows::core::BOOL> {
-        self.route_key_message(context, wparam, lparam)
+        let identity = key_identity(wparam, lparam);
+        let prepared = self
+            .prepared_key
+            .take()
+            .filter(|prepared| prepared.identity == identity)
+            // Some hosts deliver a key without testing it first.
+            .or_else(|| self.test_key_down(&context, wparam, lparam));
+        let Some((stroke, phase)) = prepared.and_then(|prepared| prepared.stroke) else {
+            return Ok(false.into());
+        };
+        self.route_key_stroke(context, stroke, phase, false)
     }
 
     fn OnKeyUp(
@@ -234,11 +322,11 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         wparam: windows::Win32::Foundation::WPARAM,
         lparam: windows::Win32::Foundation::LPARAM,
     ) -> windows::core::Result<windows::core::BOOL> {
-        if !self.awaits_release(wparam, lparam) {
+        let Some(tap) = self.take_awaited_release(wparam, lparam) else {
             return Ok(false.into());
-        }
-        self.tap_release.set(None);
-        self.route_key_message(context, wparam, lparam)
+        };
+        let (stroke, phase) = normalize_key(wparam, lparam);
+        self.route_key_stroke(context, stroke, phase, tap.chorded)
     }
 
     fn OnPreservedKey(

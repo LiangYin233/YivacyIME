@@ -204,6 +204,7 @@ macro_rules! yivacy_tests {
     };
     (mod) => {
         use super::*;
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
 
         #[test]
         fn shared_state_tracks_teardown_and_focus_cleanup() {
@@ -213,6 +214,37 @@ macro_rules! yivacy_tests {
             state.presenter.set_visible_for_test(true);
             state.presenter.on_document_focus(false);
             assert!(!state.presenter.is_visible());
+
+            let shift_lparam = LPARAM((0x2au32 << 16) as isize);
+            let shift_id = key_identity(WPARAM(0x10), shift_lparam);
+            let a_id = key_identity(WPARAM(0x41), LPARAM((0x1eu32 << 16) as isize));
+
+            state.tap_release.set(Some(TapRelease {
+                identity: shift_id,
+                chorded: false,
+            }));
+            state.mark_tap_chorded(a_id, false);
+            assert!(state.awaits_release(WPARAM(0x10), shift_lparam));
+            assert_eq!(
+                state.take_awaited_release(WPARAM(0x10), shift_lparam),
+                Some(TapRelease {
+                    identity: shift_id,
+                    chorded: true,
+                })
+            );
+            assert!(!state.awaits_release(WPARAM(0x10), shift_lparam));
+
+            state.tap_release.set(Some(TapRelease {
+                identity: shift_id,
+                chorded: false,
+            }));
+            state.prepared_key.set(Some(PreparedKey {
+                identity: a_id,
+                stroke: None,
+            }));
+            state.degrade_all("test", false);
+            assert!(state.tap_release.get().is_none());
+            assert!(state.prepared_key.get().is_none());
         }
     };
     (runtime) => {
@@ -235,6 +267,262 @@ macro_rules! yivacy_tests {
             gate.cancel_spawn();
             assert!(!gate.try_begin(t0 + Duration::from_secs(1), cooldown));
             assert!(gate.try_begin(t0 + Duration::from_secs(3), cooldown));
+        }
+    };
+    (key_preflight) => {
+        use super::*;
+        use yivacy_ipc::engine::{KeyModifiers, KeyPattern};
+        use yivacy_ipc::engine::key_codes::{
+            VK_0, VK_1, VK_A, VK_BACK, VK_OEM_COMMA, VK_RETURN, VK_SHIFT, VK_SPACE,
+        };
+
+        fn pattern(
+            virtual_key: u16,
+            modifiers: u16,
+            unicode: Option<char>,
+            input_mode: Option<InputMode>,
+            when_composing: Option<bool>,
+        ) -> KeyPattern {
+            KeyPattern {
+                virtual_key,
+                scan_code: None,
+                extended: None,
+                unicode,
+                modifiers: KeyModifiers(modifiers),
+                input_mode,
+                when_composing,
+            }
+        }
+
+        fn mapping(
+            key: KeyPattern,
+            trigger: KeyMappingTrigger,
+            output: KeyOutput,
+        ) -> KeyMapping {
+            KeyMapping {
+                key,
+                trigger,
+                output,
+            }
+        }
+
+        fn down(key: KeyPattern, output: KeyOutput) -> KeyMapping {
+            mapping(key, KeyMappingTrigger::Down, output)
+        }
+
+        fn stroke(
+            virtual_key: u16,
+            unicode: Option<char>,
+            modifiers: u16,
+        ) -> KeyStrokeView {
+            KeyStrokeView {
+                virtual_key,
+                scan_code: 0,
+                extended: false,
+                repeat: false,
+                caps_lock: false,
+                unicode,
+                modifiers: KeyModifiers(modifiers),
+            }
+        }
+
+        fn letters() -> Vec<KeyMapping> {
+            vec![
+                down(
+                    pattern(VK_A, 0, Some('a'), Some(InputMode::Chinese), Some(false)),
+                    KeyOutput::InsertCode {
+                        text: "a".to_owned(),
+                    },
+                ),
+                down(
+                    pattern(VK_A, 0, None, Some(InputMode::Chinese), Some(true)),
+                    KeyOutput::InsertCode {
+                        text: "a".to_owned(),
+                    },
+                ),
+                down(
+                    pattern(VK_A, KeyModifiers::SHIFT, None, Some(InputMode::Chinese), Some(true)),
+                    KeyOutput::InsertCode {
+                        text: "a".to_owned(),
+                    },
+                ),
+            ]
+        }
+
+        #[test]
+        fn chinese_letters_are_eaten_only_unshifted_and_without_caps() {
+            let preflight = KeyPreflight::new(letters());
+            let chinese = InputMode::Chinese;
+
+            assert!(preflight.eats(&stroke(VK_A, Some('a'), 0), chinese, false, false));
+            // Shift produces an uppercase scalar and only composing rules match it.
+            assert!(!preflight.eats(
+                &stroke(VK_A, Some('A'), KeyModifiers::SHIFT),
+                chinese,
+                false,
+                false
+            ));
+            // Caps Lock is a pass-through uppercase scalar outside a composition.
+            assert!(!preflight.eats(&stroke(VK_A, Some('A'), 0), chinese, false, false));
+            assert!(preflight.eats(
+                &stroke(VK_A, Some('A'), KeyModifiers::SHIFT),
+                chinese,
+                true,
+                false
+            ));
+        }
+
+        #[test]
+        fn digits_are_eaten_only_while_composing() {
+            let preflight = KeyPreflight::new(vec![
+                down(
+                    pattern(VK_1, 0, None, Some(InputMode::Chinese), Some(true)),
+                    KeyOutput::SelectCandidateAt { ordinal: 1 },
+                ),
+                down(
+                    pattern(VK_0, 0, None, Some(InputMode::Chinese), Some(true)),
+                    KeyOutput::Consume,
+                ),
+            ]);
+            let chinese = InputMode::Chinese;
+
+            assert!(!preflight.eats(&stroke(VK_1, Some('1'), 0), chinese, false, false));
+            assert!(!preflight.eats(&stroke(VK_0, Some('0'), 0), chinese, false, false));
+            assert!(preflight.eats(&stroke(VK_1, Some('1'), 0), chinese, true, false));
+            assert!(preflight.eats(&stroke(VK_0, Some('0'), 0), chinese, true, false));
+        }
+
+        #[test]
+        fn english_mode_and_command_modifiers_pass_through() {
+            let preflight = KeyPreflight::new(letters());
+            let stroke_a = stroke(VK_A, Some('a'), 0);
+
+            assert!(!preflight.eats(&stroke_a, InputMode::English, false, false));
+            assert!(!preflight.eats(
+                &stroke(VK_A, Some('a'), KeyModifiers::CONTROL),
+                InputMode::Chinese,
+                false,
+                false
+            ));
+            assert!(!preflight.eats(
+                &stroke(VK_A, Some('a'), KeyModifiers::ALT),
+                InputMode::Chinese,
+                false,
+                false
+            ));
+        }
+
+        #[test]
+        fn editing_outputs_follow_the_composition_state() {
+            let preflight = KeyPreflight::new(vec![
+                down(
+                    pattern(VK_OEM_COMMA, 0, None, Some(InputMode::Chinese), None),
+                    KeyOutput::CommitTextAfterComposition {
+                        text: "，".to_owned(),
+                    },
+                ),
+                down(
+                    pattern(VK_BACK, 0, None, Some(InputMode::Chinese), Some(true)),
+                    KeyOutput::Backspace,
+                ),
+                down(
+                    pattern(VK_SPACE, 0, None, Some(InputMode::Chinese), None),
+                    KeyOutput::Commit,
+                ),
+                down(
+                    pattern(VK_RETURN, 0, None, Some(InputMode::Chinese), None),
+                    KeyOutput::Commit,
+                ),
+            ]);
+            let chinese = InputMode::Chinese;
+
+            assert!(preflight.eats(&stroke(VK_OEM_COMMA, Some(','), 0), chinese, false, false));
+            assert!(!preflight.eats(&stroke(VK_BACK, None, 0), chinese, false, false));
+            assert!(preflight.eats(&stroke(VK_BACK, None, 0), chinese, true, false));
+            assert!(!preflight.eats(&stroke(VK_SPACE, Some(' '), 0), chinese, false, false));
+            assert!(preflight.eats(&stroke(VK_SPACE, Some(' '), 0), chinese, true, false));
+            assert!(!preflight.eats(&stroke(VK_RETURN, None, 0), chinese, false, false));
+            assert!(preflight.eats(&stroke(VK_RETURN, None, 0), chinese, true, false));
+        }
+
+        #[test]
+        fn tap_mappings_stay_claimed_and_extension_mode_claims_every_key() {
+            let preflight = KeyPreflight::new(vec![mapping(
+                pattern(VK_SHIFT, KeyModifiers::SHIFT, None, None, None),
+                KeyMappingTrigger::Tap,
+                KeyOutput::ToggleInputMode,
+            )]);
+
+            assert!(preflight.eats(
+                &stroke(VK_SHIFT, None, KeyModifiers::SHIFT),
+                InputMode::Chinese,
+                false,
+                false
+            ));
+            // An unmapped key still reaches the engine to cancel an extension mode.
+            assert!(preflight.eats(&stroke(VK_A, Some('a'), 0), InputMode::Chinese, false, true));
+        }
+
+        #[test]
+        fn explicit_passthrough_outputs_are_claimed_only_while_composing() {
+            let preflight = KeyPreflight::new(vec![down(
+                pattern(VK_1, 0, None, Some(InputMode::Chinese), Some(true)),
+                KeyOutput::PassThrough,
+            )]);
+            // Composing claims the key so the engine commits the raw input
+            // before releasing it to the host.
+            assert!(preflight.eats(
+                &stroke(VK_1, Some('1'), 0),
+                InputMode::Chinese,
+                true,
+                false
+            ));
+            assert!(!preflight.eats(
+                &stroke(VK_1, Some('1'), 0),
+                InputMode::Chinese,
+                false,
+                false
+            ));
+        }
+
+        #[test]
+        fn default_mappings_keep_the_common_paths() {
+            let preflight = KeyPreflight::new(RuntimeConfig::default().key_mappings);
+            let chinese = InputMode::Chinese;
+
+            assert!(preflight.eats(&stroke(VK_A, Some('a'), 0), chinese, false, false));
+            assert!(!preflight.eats(&stroke(VK_A, Some('a'), 0), InputMode::English, false, false));
+            assert!(!preflight.eats(&stroke(VK_1, Some('1'), 0), chinese, false, false));
+            assert!(preflight.eats(&stroke(VK_1, Some('1'), 0), chinese, true, false));
+            assert!(!preflight.eats(
+                &stroke(VK_A, Some('a'), KeyModifiers::CONTROL),
+                chinese,
+                false,
+                false
+            ));
+            assert!(!preflight.eats(&stroke(VK_SPACE, Some(' '), 0), chinese, false, false));
+            assert!(preflight.eats(&stroke(VK_SPACE, Some(' '), 0), chinese, true, false));
+        }
+
+        #[test]
+        fn first_matching_rule_determines_consumption() {
+            let preflight = KeyPreflight::new(vec![
+                down(
+                    pattern(VK_SPACE, 0, None, Some(InputMode::Chinese), None),
+                    KeyOutput::Commit,
+                ),
+                down(
+                    pattern(VK_SPACE, 0, None, Some(InputMode::Chinese), None),
+                    KeyOutput::Consume,
+                ),
+            ]);
+            // While idle, Commit passes through even if a later duplicate rule would Consume.
+            assert!(!preflight.eats(
+                &stroke(VK_SPACE, Some(' '), 0),
+                InputMode::Chinese,
+                false,
+                false
+            ));
         }
     };
 }

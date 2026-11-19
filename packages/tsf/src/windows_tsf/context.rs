@@ -2,7 +2,7 @@
 
 use super::super::bridge::{connection_changed, InputMode};
 use super::edit_session;
-use super::{tsf_debug, tsf_error, CompositionSlot, ContextState, SharedState};
+use super::{tsf_debug, tsf_error, CompositionSlot, ContextState, KeyPreflight, SharedState};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows::core::Interface;
@@ -63,6 +63,7 @@ impl SharedState {
     /// Cancels rather than committing pre-edit when the host disables input.
     pub(super) fn cancel_disabled_input(&self) {
         self.tap_release.set(None);
+        self.prepared_key.set(None);
         // Forget ownership before any COM/IPC call can dispatch a callback.
         let active = self.active_context.borrow_mut().take();
         self.refresh.cancel(self.engine.borrow().as_ref());
@@ -135,6 +136,7 @@ impl SharedState {
                     self.generation.get(),
                     health.generation
                 ));
+                self.preflight.replace(KeyPreflight::load());
             }
             self.degrade_all("engine_connection_changed", false);
             self.generation.set(health.generation);

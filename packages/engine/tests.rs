@@ -260,6 +260,7 @@ macro_rules! yivacy_tests {
                 input_mode: InputMode::Chinese,
                 viewport: None,
                 navigation_pending: false,
+                tap_chorded: false,
             };
 
             let shift = KeyStroke {
@@ -298,6 +299,34 @@ macro_rules! yivacy_tests {
                 .unwrap();
             assert!(shift_up.effect.is_none());
 
+            // Host-reported tap_chorded cancels the tap gesture on KeyUp and resets it for later taps.
+            let _ = session.route_key_event(KeyInputEvent { phase: KeyEventPhase::Down, stroke: shift_down }, &ctx).unwrap();
+            let chorded_up = session
+                .route_key_event(
+                    KeyInputEvent { phase: KeyEventPhase::Up, stroke: shift_down },
+                    &KeyRoutingContext {
+                        tap_chorded: true,
+                        ..ctx.clone()
+                    },
+                )
+                .unwrap();
+            assert!(chorded_up.effect.is_none());
+            assert_eq!(chorded_up.disposition, KeyDisposition::PassThrough);
+
+            // Subsequent tap on the opposite Shift still triggers ToggleInputMode cleanly.
+            let rshift = KeyStroke {
+                scan_code: key_codes::SC_RSHIFT,
+                ..shift_down
+            };
+            let rdown = session
+                .route_key_event(KeyInputEvent { phase: KeyEventPhase::Down, stroke: rshift }, &ctx)
+                .unwrap();
+            assert!(rdown.awaits_release);
+            let rup = session
+                .route_key_event(KeyInputEvent { phase: KeyEventPhase::Up, stroke: rshift }, &ctx)
+                .unwrap();
+            assert_eq!(rup.effect, Some(KeyEffect::ToggleInputMode));
+
             // Shift pressed while Ctrl is held is a chord, not a tap.
             let ctrl_shift = KeyStroke { modifiers: KeyModifiers(KeyModifiers::SHIFT | KeyModifiers::CONTROL), ..shift_down };
             let _ = session.route_key_event(KeyInputEvent { phase: KeyEventPhase::Down, stroke: ctrl_shift }, &ctx).unwrap();
@@ -332,6 +361,7 @@ macro_rules! yivacy_tests {
                     input_mode: InputMode::Chinese,
                     viewport: Some(KeyCandidateViewport { visible_ids: vec![], selected_id: None }),
                     navigation_pending: false,
+                    tap_chorded: false,
                 },
             ).unwrap();
             assert_eq!(nav_res.disposition, KeyDisposition::Consume);
@@ -347,6 +377,7 @@ macro_rules! yivacy_tests {
                     input_mode: InputMode::Chinese,
                     viewport: None,
                     navigation_pending: true,
+                    tap_chorded: false,
                 },
             ).unwrap();
             assert_eq!(suppressed.disposition, KeyDisposition::Consume);
@@ -360,6 +391,7 @@ macro_rules! yivacy_tests {
                     input_mode: InputMode::Chinese,
                     viewport: None,
                     navigation_pending: false,
+                    tap_chorded: false,
                 },
             ).unwrap();
             assert_eq!(committed.disposition, KeyDisposition::Consume);
@@ -447,6 +479,7 @@ macro_rules! yivacy_tests {
                 input_mode: InputMode::Chinese,
                 viewport: None,
                 navigation_pending: false,
+                tap_chorded: false,
             };
             let shift_down = KeyInputEvent {
                 phase: KeyEventPhase::Down,
@@ -562,6 +595,7 @@ macro_rules! yivacy_tests {
                 input_mode: InputMode::Chinese,
                 viewport: None,
                 navigation_pending: false,
+                tap_chorded: false,
             };
             let shift_a = KeyStroke {
                 virtual_key: key_codes::VK_A,

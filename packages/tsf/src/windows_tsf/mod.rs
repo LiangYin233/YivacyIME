@@ -7,6 +7,7 @@ mod composition;
 mod context;
 mod display_attributes;
 mod edit_session;
+mod key_preflight;
 mod key_routing;
 mod language_bar;
 mod registration;
@@ -17,6 +18,7 @@ use candidate_presenter::CandidatePresenter;
 use candidate_refresh::CandidateRefreshCoordinator;
 use com_server::spawn_background_task;
 pub use com_server::{DllCanUnloadNow, DllGetClassObject};
+use key_preflight::KeyPreflight;
 use key_routing::{key_identity, normalize_key, KeyIdentity};
 pub use registration::{
     activate_current_user, disable_current_user, enable_current_user, register_current_user,
@@ -139,6 +141,21 @@ impl Drop for ObjectLifetime {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct PreparedKey {
+    identity: KeyIdentity,
+    stroke: Option<(
+        yivacy_ipc::engine::KeyStrokeView,
+        yivacy_ipc::engine::KeyEventPhase,
+    )>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct TapRelease {
+    identity: KeyIdentity,
+    chorded: bool,
+}
+
 #[derive(Default)]
 struct CompositionSlot {
     composition: Option<ITfComposition>,
@@ -189,8 +206,13 @@ struct SharedState {
     /// the host dispatches from inside a key callback cannot start a second
     /// edit session.
     busy: Cell<bool>,
+    /// Local key-down preflight answering whether the engine consumes a key.
+    preflight: RefCell<KeyPreflight>,
+    /// Key-down already classified by `OnTestKeyDown`, so `OnKeyDown` reuses
+    /// the decision and normalized stroke instead of routing a key the host kept.
+    prepared_key: Cell<Option<PreparedKey>>,
     /// The key whose release the engine awaits to finish a tap gesture.
-    tap_release: Cell<Option<KeyIdentity>>,
+    tap_release: Cell<Option<TapRelease>>,
     /// Number of asynchronous edit sessions still ordered ahead of new writes.
     pending_edit_sessions: Cell<u32>,
 }
@@ -262,6 +284,8 @@ impl SharedState {
             observed_mode_generation: Cell::new(0),
             language_bar: RefCell::new(None),
             busy: Cell::new(false),
+            preflight: RefCell::new(KeyPreflight::default()),
+            prepared_key: Cell::new(None),
             tap_release: Cell::new(None),
             pending_edit_sessions: Cell::new(0),
         })

@@ -57,6 +57,37 @@ macro_rules! yivacy_tests {
             assert!(!CandidateNav::Move { delta: 0 }.is_valid());
             assert!(!CandidateNav::Page { delta: 0 }.is_valid());
         }
+
+        #[test]
+        fn key_pattern_matches_checks_modifiers_unicode_mode_and_composing() {
+            let pattern = KeyPattern {
+                virtual_key: VK_A,
+                scan_code: None,
+                extended: None,
+                unicode: Some('a'),
+                modifiers: KeyModifiers(0),
+                input_mode: Some(InputMode::Chinese),
+                when_composing: Some(false),
+            };
+            let stroke = KeyStrokeMatch {
+                virtual_key: VK_A,
+                scan_code: 0x1e,
+                extended: false,
+                unicode: Some('a'),
+                modifiers: KeyModifiers(0),
+            };
+            assert!(pattern.matches(stroke, InputMode::Chinese, false));
+            assert!(!pattern.matches(stroke, InputMode::English, false));
+            assert!(!pattern.matches(stroke, InputMode::Chinese, true));
+            assert!(!pattern.matches(
+                KeyStrokeMatch {
+                    unicode: Some('A'),
+                    ..stroke
+                },
+                InputMode::Chinese,
+                false
+            ));
+        }
     };
     (parameters) => {
         use super::*;

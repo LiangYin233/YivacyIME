@@ -24,6 +24,16 @@ pub enum KeyEventPhase {
 #[serde(transparent)]
 pub struct KeyModifiers(pub u16);
 
+/// Physical-key fields evaluated against a [`KeyPattern`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct KeyStrokeMatch {
+    pub virtual_key: u16,
+    pub scan_code: u16,
+    pub extended: bool,
+    pub unicode: Option<char>,
+    pub modifiers: KeyModifiers,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct KeyPattern {
     pub virtual_key: u16,
@@ -40,6 +50,25 @@ pub struct KeyPattern {
     /// Limits this mapping to an active or idle preedit; None matches both.
     #[serde(default)]
     pub when_composing: Option<bool>,
+}
+
+impl KeyPattern {
+    /// Returns true when this pattern matches the stroke and session state.
+    pub fn matches(&self, stroke: KeyStrokeMatch, input_mode: InputMode, composing: bool) -> bool {
+        virtual_key_matches(
+            self.virtual_key,
+            stroke.virtual_key,
+            stroke.scan_code,
+            stroke.extended,
+        ) && self.scan_code.is_none_or(|value| value == stroke.scan_code)
+            && self.extended.is_none_or(|value| value == stroke.extended)
+            && self
+                .unicode
+                .is_none_or(|value| Some(value) == stroke.unicode)
+            && self.modifiers == stroke.modifiers
+            && self.input_mode.is_none_or(|value| value == input_mode)
+            && self.when_composing.is_none_or(|value| value == composing)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]

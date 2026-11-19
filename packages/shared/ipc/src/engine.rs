@@ -46,7 +46,7 @@ pub mod error_code {
 
 pub use yivacy_rules::{
     key_codes, with_virtual_keys, ExtensionConfig, InputMode, KeyEventPhase, KeyMapping,
-    KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern, TeardownPolicy,
+    KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern, KeyStrokeMatch, TeardownPolicy,
 };
 
 /// Display labels for named virtual keys shared by settings and key-mapping views.
@@ -189,6 +189,9 @@ pub struct KeyContext {
     #[serde(default)]
     pub viewport: Option<KeyCandidateViewport>,
     pub navigation_pending: bool,
+    /// True when the host saw another key press while awaiting this tap release.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tap_chorded: bool,
 }
 
 /// One synchronous physical key event routing request from the TSF callback.

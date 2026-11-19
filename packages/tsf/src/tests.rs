@@ -156,6 +156,7 @@ macro_rules! yivacy_tests {
                     input_mode: yivacy_ipc::engine::InputMode::Chinese,
                     viewport: None,
                     navigation_pending: false,
+                    tap_chorded: false,
                 },
             });
             assert!(matches!(client.request(&key_req).unwrap(), EngineResponse::KeyDecision(_)));

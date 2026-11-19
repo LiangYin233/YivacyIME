@@ -951,6 +951,7 @@ fn key_routing_input(route: &KeyRouteRequest) -> (KeyInputEvent, KeyRoutingConte
                     selected_id: viewport.selected_id,
                 }),
             navigation_pending: route.context.navigation_pending,
+            tap_chorded: route.context.tap_chorded,
         },
     )
 }

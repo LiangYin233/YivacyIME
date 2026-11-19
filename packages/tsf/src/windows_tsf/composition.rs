@@ -64,6 +64,7 @@ impl SharedState {
     /// forgets the backend sessions, so the next key starts cleanly.
     pub(super) fn degrade_all(&self, reason: &'static str, clear_context: bool) {
         self.tap_release.set(None);
+        self.prepared_key.set(None);
         let (key, attached, composing, preedit_utf16_len, refresh_id) = self
             .active_context
             .borrow()

@@ -3,11 +3,11 @@
 use std::collections::HashMap;
 
 use yivacy_types::key_codes::*;
-use yivacy_types::virtual_key_matches;
 use yivacy_types::{
     Action, InputMode as ConfigInputMode, KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent,
     KeyMapping as ConfigKeyMapping, KeyMappingTrigger as ConfigKeyMappingTrigger, KeyModifiers,
     KeyOutput as ConfigKeyOutput, KeyPattern as ConfigKeyPattern, KeyRoutingContext, KeyStroke,
+    KeyStrokeMatch,
 };
 
 /// Read-only session state needed to plan a key event without touching `Session`.
@@ -141,9 +141,11 @@ impl TapMappingGesture {
         (candidate == KeyIdentity::from(stroke) && !self.chorded).then_some(mapping_index)
     }
 
-    fn on_key_up(&mut self, stroke: KeyStroke) -> Option<usize> {
+    fn on_key_up(&mut self, stroke: KeyStroke, tap_chorded: bool) -> Option<usize> {
         let identity = KeyIdentity::from(stroke);
-        let matched = self.mapping_on_key_up(stroke);
+        let matched = (!tap_chorded)
+            .then(|| self.mapping_on_key_up(stroke))
+            .flatten();
         if self
             .tap_candidate
             .is_some_and(|(candidate, _)| candidate == identity)
@@ -266,18 +268,21 @@ impl KeyRouteState {
         context: &KeyRoutingContext,
         state: KeySessionState,
     ) -> KeyRoutePlan {
-        if !context.navigation_pending && self.key_up_requires_candidates(stroke, state) {
+        if !context.tap_chorded
+            && !context.navigation_pending
+            && self.key_up_requires_candidates(stroke, state)
+        {
             return KeyRoutePlan::CandidatesRequired;
         }
         let identity = KeyIdentity::from(stroke);
-        let Some((mapping_index, output)) =
-            self.tap_mapping_gesture
-                .on_key_up(stroke)
-                .and_then(|index| {
-                    self.key_mappings
-                        .get(index)
-                        .map(|mapping| (index, mapping.output.clone()))
-                })
+        let Some((mapping_index, output)) = self
+            .tap_mapping_gesture
+            .on_key_up(stroke, context.tap_chorded)
+            .and_then(|index| {
+                self.key_mappings
+                    .get(index)
+                    .map(|mapping| (index, mapping.output.clone()))
+            })
         else {
             return KeyRoutePlan::Execute(KeyExecution {
                 completion: KeyCompletion {
@@ -471,19 +476,17 @@ fn key_matches(
     mode: ConfigInputMode,
     composing: bool,
 ) -> bool {
-    virtual_key_matches(
-        key.virtual_key,
-        stroke.virtual_key,
-        stroke.scan_code,
-        stroke.extended,
-    ) && key.scan_code.is_none_or(|value| value == stroke.scan_code)
-        && key.extended.is_none_or(|value| value == stroke.extended)
-        && key
-            .unicode
-            .is_none_or(|value| Some(value) == stroke.unicode)
-        && key.modifiers == stroke.modifiers
-        && key.input_mode.is_none_or(|value| value == mode)
-        && key.when_composing.is_none_or(|value| value == composing)
+    key.matches(
+        KeyStrokeMatch {
+            virtual_key: stroke.virtual_key,
+            scan_code: stroke.scan_code,
+            extended: stroke.extended,
+            unicode: stroke.unicode,
+            modifiers: stroke.modifiers,
+        },
+        mode,
+        composing,
+    )
 }
 
 fn output_requires_candidates(output: &ConfigKeyOutput) -> bool {

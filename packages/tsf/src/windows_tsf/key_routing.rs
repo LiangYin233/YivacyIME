@@ -2,7 +2,7 @@
 
 use super::super::bridge::ascii_from_virtual_key;
 use super::super::bridge::letter_from_virtual_key;
-use super::{tsf_debug, tsf_error, SharedState, ViewApplyResult};
+use super::{tsf_debug, tsf_error, SharedState, TapRelease, ViewApplyResult};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardState;
@@ -177,6 +177,7 @@ impl SharedState {
         key: usize,
         stroke: KeyStrokeView,
         phase: KeyEventPhase,
+        tap_chorded: bool,
     ) -> bool {
         if !self.attach_context_for_key(context, key) {
             self.fail_key_event_to_host(key, phase, "attach_failed");
@@ -198,6 +199,7 @@ impl SharedState {
                     input_mode,
                     viewport,
                     navigation_pending: false,
+                    tap_chorded,
                 },
             },
         )
@@ -216,7 +218,10 @@ impl SharedState {
         let (reason, detail) = match response {
             Some(Ok(EngineResponse::KeyDecision(decision))) => {
                 if phase == KeyEventPhase::Down && decision.awaits_release {
-                    self.tap_release.set(Some(identity));
+                    self.tap_release.set(Some(TapRelease {
+                        identity,
+                        chorded: false,
+                    }));
                 }
                 return self.apply_key_decision(key, decision);
             }

@@ -294,6 +294,7 @@ macro_rules! yivacy_tests {
                         input_mode: InputMode::Chinese,
                         viewport: None,
                         navigation_pending: false,
+                        tap_chorded: false,
                     },
                 }),
                 None,

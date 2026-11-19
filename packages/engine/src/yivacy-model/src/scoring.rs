@@ -58,7 +58,7 @@ impl<'a> BeamEntry<'a> {
                 if entry.reading_is_authoritative() {
                     Arc::from(entry.syllables().map(str::to_owned).collect::<Vec<_>>())
                 } else {
-                    Arc::from([])
+                    Arc::from([entry.code().to_owned()])
                 }
             }
             Self::Learned(word) => Arc::from(word.reading.as_slice()),
@@ -642,7 +642,10 @@ impl<'a> PreparedEntryCache<'a> {
             return Arc::clone(bucket);
         }
 
-        let reading: Arc<[String]> = Arc::from(edge.reading.clone().unwrap_or_default());
+        let reading: Arc<[String]> = match &edge.reading {
+            Some(syllables) => Arc::from(syllables.as_slice()),
+            None => Arc::from([edge.code.clone()]),
+        };
         let entries: Vec<_> = crate::analysis::lookup_edge_entries(dictionary, edge, usize::MAX)
             .map(|entry| PreparedBeamEntry {
                 entry,

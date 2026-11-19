@@ -14,6 +14,12 @@ use yivacy_rules::EngineParameters;
 
 use yivacy_types::{is_cancelled, Candidate, CandidateAttribute, CandidateSource, SegmentKind};
 
+pub(crate) const MAX_RESERVED_FRONT_ASCII_WORDS: usize = 2;
+
+pub(crate) fn is_ascii_word_text(text: &str) -> bool {
+    text.bytes().any(|byte| byte.is_ascii_alphabetic())
+}
+
 /// Scores exact whole-input rows from the refresh graph, retaining authoritative
 /// syllable distinctions and each row's spelling penalty.
 #[cfg(test)]
@@ -98,7 +104,11 @@ fn exact_candidates_inner(
         }
     }
     if limit > 0 {
-        sort_dedup_and_limit_candidates(&mut collector.candidates, limit);
+        sort_dedup_and_limit_candidates(
+            &mut collector.candidates,
+            limit,
+            MAX_RESERVED_FRONT_ASCII_WORDS,
+        );
         for (index, candidate) in collector.candidates.iter_mut().enumerate() {
             candidate.id = (index as u32).saturating_add(1);
         }
@@ -148,7 +158,7 @@ pub(crate) fn abbreviation_candidates(
                     if is_cancelled(cancellation) {
                         return None;
                     }
-                    if entry.text().chars().count() != 1 {
+                    if !yivacy_types::is_single_candidate_char(entry.text()) {
                         continue;
                     }
                     collector.push_entry(
@@ -181,7 +191,7 @@ pub(crate) fn abbreviation_candidates(
             if is_cancelled(cancellation) {
                 return None;
             }
-            if single_initial && entry.text().chars().count() != 1 {
+            if single_initial && !yivacy_types::is_single_candidate_char(entry.text()) {
                 continue;
             }
             collector.push_entry(
@@ -193,14 +203,14 @@ pub(crate) fn abbreviation_candidates(
             );
         }
     }
-    sort_dedup_and_limit_candidates(&mut collector.candidates, limit);
+    sort_dedup_and_limit_candidates(&mut collector.candidates, limit, 0);
     (!is_cancelled(cancellation)).then_some(collector.candidates)
 }
 
 struct PrefixBaseScore<'a> {
     parameters: &'a EngineParameters,
     weight_scale: DictionaryWeightScale,
-    input_len: usize,
+    stripped_len: usize,
     consumed_code_len: u16,
 }
 
@@ -213,7 +223,7 @@ impl<'a> PrefixBaseScore<'a> {
         Self {
             parameters,
             weight_scale: DictionaryWeightScale::new(dictionary, &parameters.ranking),
-            input_len,
+            stripped_len: input_len,
             consumed_code_len: u16::try_from(input_len).unwrap_or(u16::MAX),
         }
     }
@@ -223,7 +233,8 @@ impl<'a> PrefixBaseScore<'a> {
     }
 
     fn score(&self, weight_score: i32, text_len: usize, code_len: usize) -> i32 {
-        let remaining = i32::try_from(code_len.saturating_sub(self.input_len)).unwrap_or(i32::MAX);
+        let remaining =
+            i32::try_from(code_len.saturating_sub(self.stripped_len)).unwrap_or(i32::MAX);
         self.weight_scale
             .add_length_bonus(
                 weight_score,
@@ -309,9 +320,27 @@ pub(crate) fn prefix_candidates(
     let Some(root) = dictionary.prefix_index_root() else {
         return Some(Vec::new());
     };
+    let mut stripped_code = String::with_capacity(code.len());
+    let mut boundary_offsets = Vec::new();
+    for ch in code.chars() {
+        if ch == '\'' {
+            if !stripped_code.is_empty()
+                && boundary_offsets.last().copied() != Some(stripped_code.len())
+            {
+                boundary_offsets.push(stripped_code.len());
+            }
+        } else {
+            stripped_code.push(ch);
+        }
+    }
+    if stripped_code.is_empty() {
+        return Some(Vec::new());
+    }
     let input_len = code.chars().count();
+    let stripped_len = stripped_code.chars().count();
     let mut recall =
-        PrefixRecall::new(dictionary, parameters, input_len, limit, rank, cancellation);
+        PrefixRecall::new(dictionary, parameters, input_len, limit, rank, cancellation)
+            .with_stripped_query(stripped_len, &boundary_offsets);
     if input_len == 1 {
         for full_code in dictionary
             .single_syllable_codes_for_initial(code.chars().next().expect("single char exists"))
@@ -324,7 +353,7 @@ pub(crate) fn prefix_candidates(
             )?;
         }
     } else {
-        let keys = dictionary.prefix_code_range(code);
+        let keys = dictionary.prefix_code_range(&stripped_code);
         if let Some(bounds) = bounds.filter(|bounds| bounds.supports(parameters)) {
             recall.collect(root, &keys, PrefixRowClass::Single)?;
             recall.search_words(root, &keys, &bounds)?;
@@ -352,16 +381,44 @@ impl PrefixRowClass {
         }
     }
 
-    fn matches(self, text_len: usize) -> bool {
+    fn matches(self, is_single_char: bool) -> bool {
         match self {
             Self::Any => true,
-            Self::Single => text_len == 1,
+            Self::Single => is_single_char,
         }
     }
 }
 
+fn entry_respects_boundaries(entry: DictionaryEntryView<'_>, boundary_offsets: &[usize]) -> bool {
+    if boundary_offsets.is_empty() || !entry.reading_is_authoritative() {
+        return true;
+    }
+    let mut boundary_idx = 0usize;
+    let mut offset = 0usize;
+    for syllable in entry.syllables() {
+        offset += syllable.len();
+        if boundary_offsets
+            .get(boundary_idx)
+            .is_some_and(|&boundary| boundary < offset)
+        {
+            return false;
+        }
+        if boundary_offsets
+            .get(boundary_idx)
+            .is_some_and(|&boundary| boundary == offset)
+        {
+            boundary_idx += 1;
+            if boundary_idx == boundary_offsets.len() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 struct PrefixRecall<'a, Rank> {
     scoring: PrefixBaseScore<'a>,
+    boundary_offsets: &'a [usize],
     selection: RecallSelection,
     rank: Rank,
     cancellation: Option<&'a AtomicBool>,
@@ -380,12 +437,19 @@ impl<'a, Rank: FnMut(&mut Candidate)> PrefixRecall<'a, Rank> {
     ) -> Self {
         Self {
             scoring: PrefixBaseScore::new(dictionary, parameters, input_len),
+            boundary_offsets: &[],
             selection: RecallSelection::new(limit),
             rank,
             cancellation,
             #[cfg(test)]
             visited_word_rows: 0,
         }
+    }
+
+    fn with_stripped_query(mut self, stripped_len: usize, boundary_offsets: &'a [usize]) -> Self {
+        self.scoring.stripped_len = stripped_len;
+        self.boundary_offsets = boundary_offsets;
+        self
     }
 
     fn collect(
@@ -409,11 +473,15 @@ impl<'a, Rank: FnMut(&mut Candidate)> PrefixRecall<'a, Rank> {
                 if is_cancelled(self.cancellation) {
                     return None;
                 }
-                let text_len = entry.text().chars().count();
-                if class.matches(text_len) {
+                if !entry_respects_boundaries(entry, self.boundary_offsets) {
+                    continue;
+                }
+                let is_single = yivacy_types::is_single_candidate_char(entry.text());
+                if class.matches(is_single) {
+                    let unit_len = yivacy_types::text_unit_len(entry.text());
                     let score = self.scoring.row_score(
                         entry.weight(),
-                        text_len,
+                        unit_len,
                         entry.code().chars().count(),
                     );
                     self.insert(entry, score);
@@ -466,13 +534,15 @@ impl<'a, Rank: FnMut(&mut Candidate)> PrefixRecall<'a, Rank> {
                 if is_cancelled(self.cancellation) {
                     return None;
                 }
-                let text_len = entry.text().chars().count();
-                if text_len == 1 {
+                if yivacy_types::is_single_candidate_char(entry.text())
+                    || !entry_respects_boundaries(entry, self.boundary_offsets)
+                {
                     continue;
                 }
+                let unit_len = yivacy_types::text_unit_len(entry.text());
                 let code_len = entry.code().chars().count();
-                let score = self.scoring.row_score(entry.weight(), text_len, code_len);
-                let upper_score = bounds.apply(score, text_len, code_len, self.scoring.parameters);
+                let score = self.scoring.row_score(entry.weight(), unit_len, code_len);
+                let upper_score = bounds.apply(score, unit_len, code_len, self.scoring.parameters);
                 if self
                     .selection
                     .word_floor()
@@ -584,19 +654,38 @@ pub(crate) fn prefix_unit_candidates_with_ranking(
             );
         }
     }
-    sort_dedup_and_limit_candidates(&mut collector.candidates, limit);
+    sort_dedup_and_limit_candidates(&mut collector.candidates, limit, 0);
     (!is_cancelled(cancellation)).then_some(collector.candidates)
 }
 
 /// Keeps every single-character candidate and up to `limit` word or phrase candidates.
 /// The input must already be in the desired display order.
 pub(crate) fn retain_candidate_budget(candidates: &mut Vec<Candidate>, limit: usize) {
-    let mut retained_words = 0;
+    retain_budget_reserving_ascii(candidates, limit, 0);
+}
+
+/// Keeps every single character and the first `limit` words. Up to
+/// `reserved_ascii` further non-abbreviated ASCII words survive the cap.
+fn retain_budget_reserving_ascii(
+    candidates: &mut Vec<Candidate>,
+    limit: usize,
+    reserved_ascii: usize,
+) {
+    let mut retained_words = 0usize;
+    let mut reserved = 0usize;
     candidates.retain(|candidate| {
-        if candidate.text.chars().count() == 1 {
+        if yivacy_types::is_single_candidate_char(&candidate.text) {
             true
         } else if retained_words < limit {
             retained_words += 1;
+            true
+        } else if reserved < reserved_ascii
+            && !candidate
+                .attributes
+                .contains(&CandidateAttribute::Abbreviation)
+            && is_ascii_word_text(&candidate.text)
+        {
+            reserved += 1;
             true
         } else {
             false
@@ -662,13 +751,17 @@ fn recall_candidate(
     }
 }
 
-fn sort_dedup_and_limit_candidates(candidates: &mut Vec<Candidate>, limit: usize) {
+fn sort_dedup_and_limit_candidates(
+    candidates: &mut Vec<Candidate>,
+    limit: usize,
+    reserved_ascii: usize,
+) {
     candidates.sort_by(recall_order);
     let mut identities = HashSet::new();
     candidates.retain(|candidate| {
         identities.insert((candidate.text.clone(), candidate.consumed_code_len))
     });
-    retain_candidate_budget(candidates, limit);
+    retain_budget_reserving_ascii(candidates, limit, reserved_ascii);
 }
 
 fn recall_order(left: &Candidate, right: &Candidate) -> Ordering {
@@ -692,7 +785,7 @@ impl RecallSelection {
     }
 
     pub(super) fn insert(&mut self, candidate: Candidate) {
-        if candidate.text.chars().count() == 1 {
+        if yivacy_types::is_single_candidate_char(&candidate.text) {
             let identity = (candidate.text.clone(), candidate.consumed_code_len);
             match self.singles.entry(identity) {
                 Entry::Occupied(mut entry) => {

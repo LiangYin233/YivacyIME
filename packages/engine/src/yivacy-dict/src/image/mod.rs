@@ -116,6 +116,12 @@ pub(crate) struct Section {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub(crate) struct PrefixRowMetric {
+    pub(crate) unit_len: u16,
+    pub(crate) is_single_char: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct ImageLayout {
     pub candidate_count: usize,
     pub key_count: usize,
@@ -130,9 +136,9 @@ pub(crate) struct ImageLayout {
 impl ImageLayout {
     /// Parses and structurally validates an image.
     ///
-    /// Returns the layout together with the character length of every row,
-    /// which structural validation measures once and the prefix index reuses.
-    pub(crate) fn parse(bytes: &[u8]) -> Result<(Self, Vec<u16>), YivacyError> {
+    /// Returns the layout together with per-row scoring metrics, which
+    /// structural validation measures once and the prefix index reuses.
+    pub(crate) fn parse(bytes: &[u8]) -> Result<(Self, Vec<PrefixRowMetric>), YivacyError> {
         if bytes.len() < DATA_START || bytes.get(..HEADER_SIZE) != Some(MAGIC.as_slice()) {
             return Err(corrupt());
         }
@@ -268,7 +274,10 @@ impl ImageLayout {
         Ok(())
     }
 
-    fn validate_keys_and_rows(&mut self, bytes: &[u8]) -> Result<Vec<u16>, YivacyError> {
+    fn validate_keys_and_rows(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<Vec<PrefixRowMetric>, YivacyError> {
         for key in 0..self.key_count {
             if self.table_range(bytes, table::KEY_ROWS, key).is_empty()
                 || self.table_bytes(bytes, table::KEY_CODES, key).is_empty()
@@ -287,9 +296,10 @@ impl ImageLayout {
         }
 
         let mut weights = WeightStats::new();
-        let mut row_lengths = Vec::with_capacity(self.candidate_count);
+        let mut row_metrics = Vec::with_capacity(self.candidate_count);
         for row in 0..self.candidate_count {
-            let text_len = self.table_str(bytes, table::ROW_TEXTS, row).chars().count();
+            let text = self.table_str(bytes, table::ROW_TEXTS, row);
+            let text_len = text.chars().count();
             if !(1..=yivacy_types::MAX_ENTRY_CHARS).contains(&text_len) {
                 return Err(corrupt());
             }
@@ -301,7 +311,11 @@ impl ImageLayout {
             {
                 return Err(corrupt());
             }
-            row_lengths.push(u16::try_from(text_len).map_err(|_| corrupt())?);
+            row_metrics.push(PrefixRowMetric {
+                unit_len: u16::try_from(yivacy_types::text_unit_len(text))
+                    .map_err(|_| corrupt())?,
+                is_single_char: yivacy_types::is_single_candidate_char(text),
+            });
             let weight = self.i32_at(bytes, section::ROW_WEIGHTS, row);
             if weight < 0 {
                 return Err(corrupt());
@@ -311,7 +325,7 @@ impl ImageLayout {
         self.total_weight = weights.total();
         self.minimum_positive_weight = weights.minimum_positive();
         self.zero_weight_count = weights.zero_count();
-        Ok(row_lengths)
+        Ok(row_metrics)
     }
 
     fn validate_trie(&self, bytes: &[u8]) -> Result<(), YivacyError> {

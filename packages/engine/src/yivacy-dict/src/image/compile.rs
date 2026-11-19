@@ -3,7 +3,9 @@
 use super::*;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use yivacy_pinyin::{flatten_code, is_erased_spelling, is_pinyin_syllable};
+use yivacy_pinyin::{
+    canonicalize_syllable, is_erased_spelling, is_pinyin_syllable, strip_code_separators,
+};
 use yivacy_types::{ErrorCode, YivacyError};
 
 use crate::DictionaryEntry;
@@ -193,13 +195,16 @@ fn canonicalize(
             entry.syllables = entry
                 .syllables
                 .iter()
-                .map(|syllable| flatten_code(syllable))
+                .map(|syllable| canonicalize_syllable(syllable))
                 .collect();
             if entry.syllables.is_empty()
-                || entry
+                || entry.syllables.iter().any(|syllable| {
+                    syllable.is_empty() || !syllable.bytes().all(|byte| byte.is_ascii_lowercase())
+                })
+                || !entry
                     .syllables
                     .iter()
-                    .any(|syllable| syllable.is_empty() || !is_pinyin_syllable(syllable))
+                    .any(|syllable| is_pinyin_syllable(syllable))
             {
                 continue;
             }
@@ -214,7 +219,7 @@ fn canonicalize(
                 annotation,
             );
         } else {
-            let code = flatten_code(&entry.code);
+            let code = strip_code_separators(&entry.code);
             if code.is_empty() || is_erased_spelling(&code) {
                 continue;
             }

@@ -1,6 +1,7 @@
 use super::{
-    Action, Candidate, CandidateAttribute, CandidateSource, ErrorCode, KeyModifiers, KeyStroke,
-    LearnedWord, LearnedWordIndex, MAX_ENTRY_CHARS,
+    is_single_candidate_char, text_unit_len, Action, Candidate, CandidateAttribute,
+    CandidateSource, ErrorCode, KeyModifiers, KeyStroke, LearnedWord, LearnedWordIndex,
+    MAX_ENTRY_CHARS,
 };
 
 fn learned_word(
@@ -103,4 +104,45 @@ fn wire_types_round_trip_and_classify_host_shortcuts() {
     ] {
         assert!(KeyModifiers(bit).has_host_shortcut(), "bit {bit:#x}");
     }
+}
+
+#[test]
+fn candidate_text_metrics_and_non_pinyin_learned_tokens_match_contract() {
+    assert!(yivacy_rules::PINYIN_RULES
+        .syllables
+        .windows(2)
+        .all(|pair| pair[0] < pair[1]));
+
+    assert!(is_single_candidate_char("你"));
+    assert!(is_single_candidate_char("😀"));
+    assert!(!is_single_candidate_char("A"));
+    assert!(!is_single_candidate_char("1"));
+    assert!(!is_single_candidate_char("你好"));
+    assert!(!is_single_candidate_char(""));
+
+    assert_eq!(text_unit_len(""), 0);
+    assert_eq!(text_unit_len("你"), 1);
+    assert_eq!(text_unit_len("你好"), 2);
+    assert_eq!(text_unit_len("make"), 1);
+    assert_eq!(text_unit_len("5G"), 1);
+    assert_eq!(text_unit_len("5G手机"), 3);
+    assert_eq!(text_unit_len("AD钙奶"), 3);
+    assert_eq!(text_unit_len("Bluetooth耳机"), 3);
+    assert_eq!(text_unit_len("哆啦A梦"), 4);
+    assert_eq!(text_unit_len("Model S"), 2);
+
+    let pure_chinese = LearnedWordIndex::new(vec![
+        learned_word("ni", "你", &["ni"], 10, false),
+        learned_word("nihao", "你好", &["ni", "hao"], 20, true),
+    ]);
+    assert!(pure_chinese.non_pinyin_first_tokens().is_empty());
+
+    let mixed = LearnedWordIndex::new(vec![
+        learned_word("nihao", "你好", &["ni", "hao"], 20, true),
+        learned_word("adgainai", "AD钙奶", &["ad", "gai", "nai"], 30, false),
+        learned_word("adben", "AD本", &["ad", "ben"], 15, false),
+        learned_word("bluetooth", "bluetooth", &["bluetooth"], 10, false),
+        learned_word("agux", "A股好", &["a", "gu", "hao"], 10, false),
+    ]);
+    assert_eq!(mixed.non_pinyin_first_tokens(), &["ad", "bluetooth"]);
 }

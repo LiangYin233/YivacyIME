@@ -233,6 +233,14 @@ fn collect_matched_learned_words<'a>(
             );
         }
     }
+    for token in learned_index.non_pinyin_first_tokens() {
+        if is_cancelled(cancellation) {
+            return None;
+        }
+        if graph.has_literal_token_match(token) {
+            possible_first_syllables.insert(token.as_str());
+        }
+    }
     let mut matched_learned_words = Vec::<MatchedLearnedWord<'a>>::with_capacity(
         parameters.decoder.max_learned_words_per_search,
     );

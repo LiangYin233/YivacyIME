@@ -65,6 +65,22 @@ fn is_single_final_query(code: &str, canonical_code: &str) -> bool {
         })
 }
 
+/// Rewrites u/v aliases per apostrophe-separated segment, only where the
+/// result is a valid pinyin spelling (so `bluetooth` is never altered).
+fn canonicalize_query_code(code: &str) -> String {
+    code.split('\'')
+        .map(|segment| {
+            let candidate = canonicalize_code(segment);
+            if candidate != segment && split_pinyin(&candidate).is_some() {
+                candidate
+            } else {
+                segment.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("'")
+}
+
 /// Runs one complete candidate refresh.
 pub fn refresh(
     dictionary: &MemoryDictionary,
@@ -77,7 +93,7 @@ pub fn refresh(
         return Ok(None);
     }
     let code = input.code;
-    let canonical_code = canonicalize_code(code);
+    let canonical_code = canonicalize_query_code(code);
     let single_final_query = is_single_final_query(code, &canonical_code);
     let max_correction_edits = input
         .parameters

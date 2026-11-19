@@ -543,6 +543,97 @@ macro_rules! yivacy_tests {
             disabled_session.handle(Action::Commit).unwrap();
             assert_eq!(disabled_session.gram_context(), "");
         }
+
+        #[test]
+        fn mixed_input_session_supports_case_insensitive_typing_idle_shift_passthrough_and_learning() {
+            let db = TempDb::new("mixed-session");
+            let store = Arc::new(
+                LearningStore::open_with_parameters(db.path(), LearningParameters::DEFAULT).unwrap(),
+            );
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("我", ["wo"], 1_000),
+                DictionaryEntry::from_syllables("要", ["yao"], 1_000),
+                DictionaryEntry::from_syllables("喝", ["he"], 1_000),
+                DictionaryEntry::from_syllables("AD钙奶", ["ad", "gai", "nai"], 0),
+                DictionaryEntry::from_syllables("5G手机", ["wu", "g", "shou", "ji"], 0),
+                DictionaryEntry::from_syllables("A股", ["a", "gu"], 0),
+                DictionaryEntry::from_syllables("啊鼓", ["a", "gu"], 1_000),
+                DictionaryEntry::from_literal_code("make", "make", 0),
+                DictionaryEntry::from_literal_code("麻科", "make", 1_000),
+            ]);
+            let engine = Engine::with_dictionary(dict).with_learning_sink(Arc::clone(&store));
+            let mut session = engine.new_session();
+
+            // Idle Shift+A still passes through untouched.
+            let ctx = KeyRoutingContext {
+                input_mode: InputMode::Chinese,
+                viewport: None,
+                navigation_pending: false,
+            };
+            let shift_a = KeyStroke {
+                virtual_key: key_codes::VK_A,
+                unicode: Some('A'),
+                modifiers: KeyModifiers(KeyModifiers::SHIFT),
+                ..KeyStroke::text('A')
+            };
+            let idle_route = session
+                .route_key_event(KeyInputEvent { phase: KeyEventPhase::Down, stroke: shift_a }, &ctx)
+                .unwrap();
+            assert!(matches!(
+                idle_route,
+                KeyRouteOutcome::Decision(ref d) if d.disposition == KeyDisposition::PassThrough
+            ));
+
+            // Case-insensitive composition recalls mixed word cleanly.
+            let ad = session.handle(Action::InsertText("ADGaiNai".into())).unwrap();
+            assert_eq!(ad.snapshot.candidates[0].text, "AD钙奶");
+            session.handle(Action::Cancel).unwrap();
+
+            // Chinese stays #1 while exact zero-weight mixed/English words land on page 1.
+            let agu = session.handle(Action::InsertText("agu".into())).unwrap();
+            assert_eq!(agu.snapshot.candidates[0].text, "啊鼓");
+            assert!(agu
+                .snapshot
+                .candidates
+                .iter()
+                .take(5)
+                .any(|c| c.text == "A股"));
+            session.handle(Action::Cancel).unwrap();
+
+            let make_res = session.handle(Action::InsertText("make".into())).unwrap();
+            assert_eq!(make_res.snapshot.candidates[0].text, "麻科");
+            let make_id = make_res
+                .snapshot
+                .candidates
+                .iter()
+                .take(5)
+                .find(|c| c.text == "make")
+                .expect("exact English candidate `make` reserved on page 1")
+                .id;
+            session.commit_candidate(make_id).unwrap();
+            store.flush().unwrap();
+
+            // Repeated preference promotion can elevate learned literal English word.
+            for _ in 0..3 {
+                let res = session.handle(Action::InsertText("make".into())).unwrap();
+                let id = res
+                    .snapshot
+                    .candidates
+                    .iter()
+                    .find(|c| c.text == "make")
+                    .unwrap()
+                    .id;
+                session.commit_candidate(id).unwrap();
+            }
+            store.flush().unwrap();
+            let learned_make = session.handle(Action::InsertText("make".into())).unwrap();
+            assert_eq!(learned_make.snapshot.candidates[0].text, "make");
+            session.handle(Action::Cancel).unwrap();
+
+            // Mixed sentence composition with Chinese words + mixed dictionary word.
+            let sentence = session.handle(Action::InsertText("woyaoheadgainai".into())).unwrap();
+            assert!(sentence.snapshot.candidates.iter().any(|c| c.text == "我要喝AD钙奶"));
+        }
     };
     (engine) => {
         use super::*;

@@ -92,7 +92,7 @@ macro_rules! yivacy_tests {
                 MemoryDictionary::from_bytes(std::fs::read(out.join(IMAGE_FILE)).unwrap()).unwrap();
             assert_eq!(image.lookup("nihao", 5).next().unwrap().text(), "你好");
 
-            // Invalid weight warns and skips, failing only under --strict; invalid code fails with exit code 3.
+            // Invalid weight or unsupported-char code warns and skips, failing only under --strict; empty code fails with exit code 3.
             let warn_only = dir.0.join("warn.dict.yaml");
             std::fs::write(&warn_only, "---\nname: warn\n...\n坏权\thuai\t-1\n").unwrap();
             assert_eq!(
@@ -108,8 +108,27 @@ macro_rules! yivacy_tests {
                 3
             );
 
+            let unsupported_code = dir.0.join("unsupported_code.dict.yaml");
+            std::fs::write(
+                &unsupported_code,
+                "---\nname: unsupported_code\n...\n坏码\thuai1\t10\n",
+            )
+            .unwrap();
+            assert_eq!(
+                run_dictionary(&["check".into(), unsupported_code.to_string_lossy().into()]),
+                0
+            );
+            assert_eq!(
+                run_dictionary(&[
+                    "check".into(),
+                    unsupported_code.to_string_lossy().into(),
+                    "--strict".into(),
+                ]),
+                3
+            );
+
             let broken = dir.0.join("broken.dict.yaml");
-            std::fs::write(&broken, "---\nname: broken\n...\n坏码\thuai1\t10\n").unwrap();
+            std::fs::write(&broken, "---\nname: broken\n...\n坏码\t\t10\n").unwrap();
             assert_eq!(
                 run_dictionary(&["check".into(), broken.to_string_lossy().into()]),
                 3

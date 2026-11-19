@@ -45,6 +45,34 @@ pub fn is_valid_entry_text(text: &str) -> bool {
     !text.is_empty() && text.chars().nth(MAX_ENTRY_CHARS).is_none()
 }
 
+/// Returns whether `text` is a single non-ASCII candidate character.
+#[must_use]
+pub fn is_single_candidate_char(text: &str) -> bool {
+    let mut chars = text.chars();
+    matches!((chars.next(), chars.next()), (Some(ch), None) if !ch.is_ascii())
+}
+
+/// Counts linguistic units in `text`, collapsing ASCII alphanumeric runs to one unit.
+#[must_use]
+pub fn text_unit_len(text: &str) -> usize {
+    let mut units = 0usize;
+    let mut in_ascii_run = false;
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if !in_ascii_run {
+                units += 1;
+                in_ascii_run = true;
+            }
+        } else {
+            in_ascii_run = false;
+            if !ch.is_ascii_whitespace() {
+                units += 1;
+            }
+        }
+    }
+    units.max(usize::from(!text.is_empty()))
+}
+
 /// Stable, machine-readable error codes. Values are part of the C ABI contract.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[repr(u32)]
@@ -340,6 +368,7 @@ impl LearnedWord {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct LearnedWordIndex {
     groups: Vec<LearnedWordGroup>,
+    non_pinyin_first_tokens: Vec<String>,
     permanent_phrases: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -372,15 +401,28 @@ impl LearnedWordIndex {
                 grouped.entry(word.reading.clone()).or_default().push(word);
             }
         }
+        let mut non_pinyin_first_tokens = Vec::<String>::new();
         let groups = grouped
             .into_iter()
             .map(|(reading, mut words)| {
+                if let Some(first) = reading.first() {
+                    if yivacy_rules::PINYIN_RULES
+                        .syllables
+                        .binary_search(&first.as_str())
+                        .is_err()
+                        && non_pinyin_first_tokens.last().map(String::as_str)
+                            != Some(first.as_str())
+                    {
+                        non_pinyin_first_tokens.push(first.clone());
+                    }
+                }
                 words.sort_by(LearnedWord::preference_order);
                 LearnedWordGroup { reading, words }
             })
             .collect();
         Self {
             groups,
+            non_pinyin_first_tokens,
             permanent_phrases,
         }
     }
@@ -388,6 +430,12 @@ impl LearnedWordIndex {
     /// All known-reading groups, in stable reading order.
     pub fn groups(&self) -> &[LearnedWordGroup] {
         &self.groups
+    }
+
+    /// Distinct non-pinyin leading reading tokens, in lexicographical order.
+    #[must_use]
+    pub fn non_pinyin_first_tokens(&self) -> &[String] {
+        &self.non_pinyin_first_tokens
     }
 
     /// Groups whose first syllable equals the supplied syllable.

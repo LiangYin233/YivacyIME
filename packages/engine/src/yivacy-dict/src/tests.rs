@@ -7,7 +7,7 @@ macro_rules! yivacy_tests {
         };
         use crate::DictionaryEntry;
         use std::sync::atomic::{AtomicU64, Ordering};
-        use yivacy_pinyin::{flatten_code, is_erased_spelling, is_pinyin_syllable};
+        use yivacy_pinyin::{is_erased_spelling, is_pinyin_syllable, strip_code_separators};
         use yivacy_types::{ErrorCode, MAX_ENTRY_CHARS};
 
         struct TempFile(std::path::PathBuf);
@@ -105,6 +105,12 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_literal_code("字", "ci", 10),
                 DictionaryEntry::from_literal_code("词", "ci", 10),
                 DictionaryEntry::from_syllables("你好", ["ni", "hao"], 100),
+                DictionaryEntry::from_syllables("AD钙奶", ["ad", "gai", "nai"], 50),
+                DictionaryEntry::from_syllables("Bluetooth耳机", ["bluetooth", "er", "ji"], 40),
+                DictionaryEntry::from_syllables("B站", ["b", "zhan"], 30),
+                DictionaryEntry::from_syllables("三无Marblue", ["san", "wu", "marblue"], 20),
+                DictionaryEntry::from_literal_code("blue", "blue", 10),
+                DictionaryEntry::from_literal_code("bluetooth", "bluetooth", 10),
             ]);
             let layout = dict.layout;
             let bytes = dict.bytes();
@@ -112,7 +118,10 @@ macro_rules! yivacy_tests {
             let mut prev_syl: Option<&str> = None;
             for idx in 0..layout.syllable_count {
                 let syl = dict.syllable_text(idx);
-                assert!(is_pinyin_syllable(syl), "invalid syllable {syl}");
+                assert!(
+                    !syl.is_empty() && syl.bytes().all(|b| b.is_ascii_lowercase()),
+                    "invalid syllable {syl}"
+                );
                 if let Some(prev) = prev_syl {
                     assert!(prev < syl, "unsorted syllables: {prev} >= {syl}");
                 }
@@ -125,11 +134,15 @@ macro_rules! yivacy_tests {
             for key_id in 0..dict.key_count() {
                 let key = key_id as u32;
                 let code = dict.key_code(key);
-                assert_eq!(flatten_code(code), code);
+                assert_eq!(strip_code_separators(code), code);
                 assert!(!is_erased_spelling(code));
                 let syls: Vec<_> = dict.key_syllables(key).collect();
                 if dict.key_is_authoritative(key) {
                     assert_eq!(syls.concat(), code);
+                    assert!(
+                        syls.iter().any(|s| is_pinyin_syllable(s)),
+                        "authoritative key {code} missing pinyin syllable: {syls:?}"
+                    );
                     reading_keys.push(key_id);
                     max_reading_weight = max_reading_weight.max(dict.key_max_weight(key));
                 } else {
@@ -325,6 +338,49 @@ macro_rules! yivacy_tests {
                 );
             }
         }
+
+        #[test]
+        fn mixed_syllables_and_literal_aliases_preserve_casing_and_metrics() {
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_literal_code("blue", "blue", 50),
+                DictionaryEntry::from_literal_code("bluetooth", "bluetooth", 40),
+                DictionaryEntry::from_literal_code("A", "a", 30),
+                DictionaryEntry::from_syllables("AD钙奶", ["AD", "gai", "nai"], 20),
+                DictionaryEntry::from_syllables(
+                    "Bluetooth耳机",
+                    ["Bluetooth", "er", "ji"],
+                    15,
+                ),
+                DictionaryEntry::from_syllables("三无Marblue", ["san", "wu", "Marblue"], 10),
+                DictionaryEntry::from_syllables("A股", ["a", "gu"], 5),
+                // Pure non-pinyin multi-token authoritative input is skipped at compile time.
+                DictionaryEntry::from_syllables("Model S", ["model", "s"], 100),
+            ]);
+
+            assert_eq!(dict.lookup("blue", 8).next().unwrap().text(), "blue");
+            assert_eq!(dict.lookup("blve", 8).count(), 0);
+            assert_eq!(
+                dict.lookup("bluetooth", 8).next().unwrap().text(),
+                "bluetooth"
+            );
+            assert_eq!(
+                dict.lookup("sanwumarblue", 8).next().unwrap().text(),
+                "三无Marblue"
+            );
+            assert_eq!(dict.lookup("models", 8).count(), 0);
+
+            // `single_syllable_codes_for_initial` returns pinyin syllables only.
+            let m_codes: Vec<_> = dict.single_syllable_codes_for_initial('m').collect();
+            assert!(!m_codes.iter().any(|c| c == "marblue"));
+
+            // Prefix index treats ASCII 'A' as a word (not SingleChar) and uses unit lengths.
+            let a_range = dict.exact_code_range("a");
+            assert_eq!(a_range.len(), 1);
+            let root = dict.prefix_index_root().unwrap();
+            assert!(!root.summary().contains_single);
+            assert_eq!(root.summary().words.unwrap().min_text_len, 1);
+            assert_eq!(root.summary().words.unwrap().max_text_len, 3);
+        }
     };
     (search) => {
         use super::*;
@@ -499,6 +555,60 @@ macro_rules! yivacy_tests {
             assert_eq!(old_matches[0].code, "ni");
             assert_eq!(inc[0].code, "hao");
             assert!(old_cache.shares_start_with(&new_cache, 0));
+        }
+
+        #[test]
+        fn mixed_entry_search_supports_abbreviations_partials_and_long_token_cache() {
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("AD钙奶", ["ad", "gai", "nai"], 500),
+                DictionaryEntry::from_syllables("B站", ["b", "zhan"], 400),
+                DictionaryEntry::from_syllables("Bluetooth耳机", ["bluetooth", "er", "ji"], 300),
+                DictionaryEntry::from_syllables("三无Marblue", ["san", "wu", "marblue"], 200),
+            ]);
+            let rules = SpellingRules::default();
+
+            let adgn = dict.codes_matching_spelling("adgn", &rules, 4_096, 64, None).unwrap();
+            assert!(adgn.iter().any(|m| dict.key_code(m.key_id) == "adgainai"));
+            let agn = dict.codes_matching_spelling("agn", &rules, 4_096, 64, None).unwrap();
+            assert!(!agn.iter().any(|m| dict.key_code(m.key_id) == "adgainai"));
+
+            let bzh = dict.codes_matching_spelling("bzh", &rules, 4_096, 64, None).unwrap();
+            assert!(bzh.iter().any(|m| dict.key_code(m.key_id) == "bzhan"));
+
+            let partial = dict
+                .codes_matching_pinyin_graph(&PinyinGraph::new("sanwumarb", 0), 0, 128, 16, None, None)
+                .unwrap()
+                .0;
+            assert!(partial
+                .iter()
+                .any(|m| m.code == "sanwumarblue" && m.is_partial && m.end == 9));
+
+            // Incremental cache must invalidate back past 9-char non-pinyin token `bluetooth`.
+            let before = "bluetoot";
+            let after = "bluetootherji";
+            let old_graph = PinyinGraph::new(before, 0);
+            let (_, old_cache) = dict
+                .codes_matching_pinyin_graph(&old_graph, 0, 128, 16, None, None)
+                .unwrap();
+            let mut inc_graph = old_graph;
+            let mut inc_cache = old_cache;
+            for suffix in ["h", "e", "r", "j", "i"] {
+                let next_input = format!("{}{suffix}", inc_graph.input());
+                let next_graph = PinyinGraph::new_incremental(&next_input, 0, Some(&inc_graph));
+                let (matches, cache) = dict
+                    .codes_matching_pinyin_graph(&next_graph, 0, 128, 16, Some(&inc_cache), None)
+                    .unwrap();
+                inc_graph = next_graph;
+                inc_cache = cache;
+                if inc_graph.input() == after {
+                    let cold = dict
+                        .codes_matching_pinyin_graph(&PinyinGraph::new(after, 0), 0, 128, 16, None, None)
+                        .unwrap()
+                        .0;
+                    assert_eq!(matches, cold);
+                    assert!(matches.iter().any(|m| m.code == "bluetootherji" && !m.is_partial));
+                }
+            }
         }
     };
 }

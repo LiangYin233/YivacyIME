@@ -430,6 +430,33 @@ macro_rules! yivacy_tests {
             let cancelled = AtomicBool::new(true);
             assert!(prefix_candidates(&dict, "ni", &params, 4, |_| {}, None, Some(&cancelled)).is_none());
         }
+
+        #[test]
+        fn prefix_recall_honors_apostrophe_boundaries_and_literal_ascii_words() {
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("西安", ["xi", "an"], 1_000),
+                DictionaryEntry::from_syllables("现代", ["xian", "dai"], 2_000),
+                DictionaryEntry::from_syllables("5G手机", ["wu", "g", "shou", "ji"], 0),
+                DictionaryEntry::from_syllables("AD钙奶", ["ad", "gai", "nai"], 0),
+                DictionaryEntry::from_literal_code("A", "a", 500),
+                DictionaryEntry::from_literal_code("AI", "ai", 1_000),
+            ]);
+            let params = EngineParameters::default();
+
+            let xian_sep = prefix_candidates(&dict, "xi'an", &params, 8, |_| {}, None, None).unwrap();
+            assert!(xian_sep.iter().any(|c| c.text == "西安"));
+            assert!(!xian_sep.iter().any(|c| c.text == "现代"));
+
+            let wug_prefix = prefix_candidates(&dict, "wu'g", &params, 8, |_| {}, None, None).unwrap();
+            assert!(wug_prefix.iter().any(|c| c.text == "5G手机"));
+
+            let ad_prefix = prefix_candidates(&dict, "ad'ga", &params, 8, |_| {}, None, None).unwrap();
+            assert!(ad_prefix.iter().any(|c| c.text == "AD钙奶"));
+
+            // Literal single-letter ASCII "A" is retained via word budget rather than SingleChar.
+            let a_hits = prefix_candidates(&dict, "ai", &params, 8, |_| {}, None, None).unwrap();
+            assert!(a_hits.iter().any(|c| c.text == "AI"));
+        }
     };
     (ranking) => {
         use super::*;
@@ -507,6 +534,62 @@ macro_rules! yivacy_tests {
             assert!(ranked.iter().any(|c| c.text == "泥好"));
             assert!(!ranked.iter().any(|c| c.text == "腻好"));
             assert!(candidate_order(&ranked[0], &ranked[1]).is_le());
+        }
+
+        #[test]
+        fn exact_ascii_reservation_keeps_chinese_first_and_promotes_english_onto_page_one() {
+            let mut arranged: Vec<(Candidate, CandidateRole)> = (0..8)
+                .map(|i| {
+                    (
+                        Candidate {
+                            id: 0,
+                            text: format!("中文词{i}"),
+                            consumed_code_len: 4,
+                            code: "make".into(),
+                            source: CandidateSource::Dictionary,
+                            score_q16: 5_000 - i as i32 * 100,
+                            attributes: vec![],
+                            annotation: None,
+                        },
+                        CandidateRole::ExactWord,
+                    )
+                })
+                .collect();
+            arranged.push((
+                Candidate {
+                    id: 0,
+                    text: "make".into(),
+                    consumed_code_len: 4,
+                    code: "make".into(),
+                    source: CandidateSource::Dictionary,
+                    score_q16: 100,
+                    attributes: vec![],
+                    annotation: None,
+                },
+                CandidateRole::ExactWord,
+            ));
+            arranged.push((
+                Candidate {
+                    id: 0,
+                    text: "Make".into(),
+                    consumed_code_len: 4,
+                    code: "make".into(),
+                    source: CandidateSource::Dictionary,
+                    score_q16: 50,
+                    attributes: vec![],
+                    annotation: None,
+                },
+                CandidateRole::ExactWord,
+            ));
+
+            promote_exact_ascii_words(&mut arranged, 5, 4);
+            let front: Vec<_> = arranged[..5].iter().map(|(c, _)| c.text.as_str()).collect();
+            assert_eq!(front, vec!["中文词0", "中文词1", "中文词2", "make", "Make"]);
+            let tail: Vec<_> = arranged[5..].iter().map(|(c, _)| c.text.as_str()).collect();
+            assert_eq!(
+                tail,
+                vec!["中文词3", "中文词4", "中文词5", "中文词6", "中文词7"]
+            );
         }
     };
     (beam) => {
@@ -962,6 +1045,177 @@ macro_rules! yivacy_tests {
             assert_eq!(exact_texts[1].chars().count(), 3);
             assert_eq!(exact_texts[2], "你好");
             assert!(exact_texts[3..5].iter().all(|t| t.chars().count() == 1), "got {exact_texts:?}");
+        }
+
+        #[test]
+        fn refresh_supports_mixed_chinese_english_recall_composition_ranking_and_learning() {
+            let mut entries = vec![
+                DictionaryEntry::from_syllables("我", ["wo"], 2_000),
+                DictionaryEntry::from_syllables("要", ["yao"], 2_000),
+                DictionaryEntry::from_syllables("喝", ["he"], 2_000),
+                DictionaryEntry::from_syllables("想", ["xiang"], 2_000),
+                DictionaryEntry::from_syllables("AD钙奶", ["ad", "gai", "nai"], 0),
+                DictionaryEntry::from_syllables("B站", ["b", "zhan"], 0),
+                DictionaryEntry::from_syllables("5G手机", ["wu", "g", "shou", "ji"], 0),
+                DictionaryEntry::from_syllables("5G", ["wu", "g"], 0),
+                DictionaryEntry::from_literal_code("5G", "wug", 0),
+                DictionaryEntry::from_syllables("Bluetooth耳机", ["bluetooth", "er", "ji"], 0),
+                DictionaryEntry::from_literal_code("Model S", "models", 0),
+                DictionaryEntry::from_literal_code("AD", "ad", 10),
+                DictionaryEntry::from_literal_code("bug", "bug", 10),
+                DictionaryEntry::from_literal_code("make", "make", 0),
+                DictionaryEntry::from_literal_code("blue", "blue", 100),
+                DictionaryEntry::from_syllables("A股", ["a", "gu"], 0),
+                DictionaryEntry::from_syllables("啊鼓", ["a", "gu"], 5_000),
+                DictionaryEntry::from_literal_code("AI", "ai", 0),
+                DictionaryEntry::from_syllables("爱", ["ai"], 9_000),
+                DictionaryEntry::from_syllables("哀", ["ai"], 8_000),
+                DictionaryEntry::from_syllables("癌", ["ai"], 7_000),
+                DictionaryEntry::from_syllables("矮", ["ai"], 6_000),
+                DictionaryEntry::from_syllables("艾", ["ai"], 5_000),
+                DictionaryEntry::from_syllables("哎", ["ai"], 4_000),
+            ];
+            for i in 0..36 {
+                entries.push(DictionaryEntry::from_syllables(
+                    format!("中文码{i:02}"),
+                    ["ma", "ke"],
+                    10_000 - i * 100,
+                ));
+            }
+            let dict = MemoryDictionary::new(entries);
+            let params = Arc::new(EngineParameters::default());
+
+            let run = |code: &str, sink: Option<&dyn LearningSink>| {
+                refresh(
+                    &dict,
+                    None,
+                    sink,
+                    &CandidateInput {
+                        code,
+                        context: &[],
+                        octagram_context: "",
+                        prior_utf16_len: 0,
+                        prior_char_len: 0,
+                        parameters: &params,
+                        previous_analysis: None,
+                        cancellation: None,
+                    },
+                    &IdentityProjection,
+                )
+                .unwrap()
+                .unwrap()
+            };
+
+            // Exact & abbreviated mixed recall + literal apostrophe matches.
+            for code in ["adgainai", "ad'gai'nai", "adgn"] {
+                assert!(run(code, None).candidates.iter().any(|c| c.candidate.text == "AD钙奶"), "code={code}");
+            }
+            for code in ["bzhan", "bzh"] {
+                assert!(run(code, None).candidates.iter().any(|c| c.candidate.text == "B站"), "code={code}");
+            }
+            for code in ["wug", "wu'g"] {
+                assert!(run(code, None).candidates.iter().any(|c| c.candidate.text == "5G"), "code={code}");
+            }
+            for code in ["wugshouji", "wu'g'shou'ji"] {
+                assert!(run(code, None).candidates.iter().any(|c| c.candidate.text == "5G手机"), "code={code}");
+            }
+            assert!(run("bluetootherji", None)
+                .candidates
+                .iter()
+                .any(|c| c.candidate.text == "Bluetooth耳机"));
+            for code in ["models", "model's"] {
+                assert!(run(code, None).candidates.iter().any(|c| c.candidate.text == "Model S"), "code={code}");
+            }
+            assert_eq!(run("blue", None).candidates[0].candidate.text, "blue");
+
+            // Free composition of Chinese words + mixed/literal dictionary words.
+            assert!(run("woyaoheadgainai", None)
+                .candidates
+                .iter()
+                .any(|c| c.candidate.text == "我要喝AD钙奶"));
+            assert!(run("woxiangmake", None)
+                .candidates
+                .iter()
+                .any(|c| c.candidate.text == "我想make"));
+            assert!(run("ad'bug", None)
+                .candidates
+                .iter()
+                .any(|c| c.candidate.text == "ADbug"));
+
+            // Chinese stays #1 while exact ASCII/mixed words survive >32 word caps onto page 1.
+            let make_out = run("make", None);
+            assert_eq!(make_out.candidates[0].candidate.text, "中文码00");
+            assert!(make_out
+                .candidates
+                .iter()
+                .take(5)
+                .any(|c| c.candidate.text == "make"));
+
+            let agu_out = run("agu", None);
+            assert_eq!(agu_out.candidates[0].candidate.text, "啊鼓");
+            assert!(agu_out
+                .candidates
+                .iter()
+                .take(5)
+                .any(|c| c.candidate.text == "A股"));
+
+            let ai_out = run("ai", None);
+            assert_eq!(ai_out.candidates[0].candidate.text, "爱");
+            assert!(ai_out
+                .candidates
+                .iter()
+                .take(5)
+                .any(|c| c.candidate.text == "AI"));
+
+            // Literal entries emit non-empty reading tokens and recall from LearnedWordIndex.
+            let make_item = make_out
+                .candidates
+                .iter()
+                .find(|c| c.candidate.text == "make")
+                .unwrap();
+            assert_eq!(make_item.token_path.len(), 1);
+            assert_eq!(make_item.token_path[0].reading, ["make"]);
+
+            let ctx = TestUserContext {
+                active: true,
+                learned_words: Some(LearnedWordIndex::new(vec![
+                    LearnedWord {
+                        code: "adgainaizhenhaohe".into(),
+                        text: "AD钙奶真好喝".into(),
+                        reading: vec!["ad".into(), "gai".into(), "nai".into(), "zhen".into(), "hao".into(), "he".into()],
+                        preference_q16: 12_000,
+                        permanent: false,
+                    },
+                    LearnedWord {
+                        code: "makexiangmu".into(),
+                        text: "make项目".into(),
+                        reading: vec!["make".into(), "xiang".into(), "mu".into()],
+                        preference_q16: 12_000,
+                        permanent: true,
+                    },
+                    LearnedWord {
+                        code: "woyaowug".into(),
+                        text: "我要5G".into(),
+                        reading: vec!["wo".into(), "yao".into(), "wug".into()],
+                        preference_q16: 12_000,
+                        permanent: false,
+                    },
+                ])),
+                ..Default::default()
+            };
+            let sink = TestLearningSink(Arc::new(ctx));
+            assert!(run("adgainaizhenhaohe", Some(&sink))
+                .candidates
+                .iter()
+                .any(|c| c.candidate.text == "AD钙奶真好喝"));
+            assert!(run("makexiangmu", Some(&sink))
+                .candidates
+                .iter()
+                .any(|c| c.candidate.text == "make项目"));
+            assert!(run("woyaowug", Some(&sink))
+                .candidates
+                .iter()
+                .any(|c| c.candidate.text == "我要5G"));
         }
     };
     (octagram) => {

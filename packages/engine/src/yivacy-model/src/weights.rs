@@ -89,7 +89,7 @@ pub(super) fn entry_score_q16_with_length_bonus(
 ) -> i32 {
     weight_scale.add_length_bonus(
         weight_scale.score_q16(weight),
-        text.chars().count(),
+        yivacy_types::text_unit_len(text),
         bonus_per_character_q16,
     )
 }

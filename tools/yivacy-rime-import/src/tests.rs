@@ -88,8 +88,45 @@ fn compiles_and_merges_yaml_dicts_and_drops_image_when_any_row_errors() {
     assert_eq!(skipped_report.dictionary.lookup("huaiquan", 10).count(), 0);
     assert_eq!(skipped_report.dictionary.lookup("danwei", 10).count(), 0);
 
+    // Digits/symbols in codes emit Warnings and skip the row; Error severity drops the image.
+    let warn_codes = dir.0.join("warn_codes.dict.yaml");
+    std::fs::write(
+        &warn_codes,
+        "---\nname: warn_codes\n...\n\
+         5G\t5g\n\
+         坏码\thuai1\t10\n\
+         C++\tc++\n\
+         Type-C接口\tType-C'jiē'kǒu\n\
+         正常带数字词\twǔ'G'shǒu'jī\n",
+    )
+    .unwrap();
+    let warned_report = build_directory(&dir.0).unwrap();
+    assert!(warned_report
+        .diagnostics
+        .iter()
+        .all(|d| d.severity == DiagnosticSeverity::Warning));
+    assert_eq!(warned_report.diagnostics.len(), 7);
+    assert!(
+        warned_report
+            .diagnostics
+            .iter()
+            .filter(|d| d.message == "code_contains_unsupported_chars")
+            .count()
+            == 4
+    );
+    assert_eq!(
+        warned_report
+            .dictionary
+            .lookup("wugshouji", 10)
+            .next()
+            .unwrap()
+            .text(),
+        "正常带数字词"
+    );
+    assert_eq!(warned_report.dictionary.lookup("c", 10).count(), 0);
+
     let bad = dir.0.join("bad.dict.yaml");
-    std::fs::write(&bad, "---\nname: bad\n...\n坏码\thuai1\t10\n").unwrap();
+    std::fs::write(&bad, "---\nname: bad\n...\n坏码\t\t10\n").unwrap();
     let failed = build_directory(&dir.0).unwrap();
     assert!(failed
         .diagnostics
@@ -97,6 +134,92 @@ fn compiles_and_merges_yaml_dicts_and_drops_image_when_any_row_errors() {
         .any(|d| d.severity == DiagnosticSeverity::Error));
     assert_eq!(failed.dictionary.candidate_count(), 0);
     assert_eq!(failed.manifest.total_rows, 0);
+}
+
+#[test]
+fn imports_mixed_chinese_english_entries_with_expected_syllables_and_case_folding() {
+    let dir = TempDir::new("mixed");
+    let file = dir.0.join("mixed.dict.yaml");
+    std::fs::write(
+        &file,
+        "---\nname: mixed\nversion: \"LTS\"\nsort: original\n...\n\
+         AD钙奶\tAD'gài'nǎi\n\
+         Bluetooth耳机\tBluetooth'ěr'jī\n\
+         三无Marblue\tsān'wú'Marblue\n\
+         5G手机\twǔ'G'shǒu'jī\n\
+         5G\twug\n\
+         5G\twu g\n\
+         Model S\tModel'S\n\
+         哆啦A梦\tduō'lā'A'mèng\n\
+         make\tmake\n\
+         blue\tblue\n",
+    )
+    .unwrap();
+
+    let report = build_file(&file).unwrap();
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .all(|d| d.severity == DiagnosticSeverity::Warning),
+        "unexpected errors: {:?}",
+        report.diagnostics
+    );
+
+    let ad: Vec<_> = report.dictionary.lookup("adgainai", 8).collect();
+    assert_eq!(ad[0].text(), "AD钙奶");
+    assert_eq!(
+        ad[0].syllables().collect::<Vec<_>>(),
+        vec!["ad", "gai", "nai"]
+    );
+
+    let bt: Vec<_> = report.dictionary.lookup("bluetootherji", 8).collect();
+    assert_eq!(bt[0].text(), "Bluetooth耳机");
+    assert_eq!(
+        bt[0].syllables().collect::<Vec<_>>(),
+        vec!["bluetooth", "er", "ji"]
+    );
+
+    let marblue: Vec<_> = report.dictionary.lookup("sanwumarblue", 8).collect();
+    assert_eq!(marblue[0].text(), "三无Marblue");
+    assert_eq!(
+        marblue[0].syllables().collect::<Vec<_>>(),
+        vec!["san", "wu", "marblue"]
+    );
+
+    let g5_phone: Vec<_> = report.dictionary.lookup("wugshouji", 8).collect();
+    assert_eq!(g5_phone[0].text(), "5G手机");
+    assert_eq!(
+        g5_phone[0].syllables().collect::<Vec<_>>(),
+        vec!["wu", "g", "shou", "ji"]
+    );
+
+    let wug: Vec<_> = report.dictionary.lookup("wug", 8).collect();
+    assert_eq!(wug.len(), 2);
+    assert!(wug.iter().any(|e| !e.reading_is_authoritative()));
+    assert!(wug
+        .iter()
+        .any(|e| e.reading_is_authoritative() && e.syllables().eq(["wu", "g"])));
+
+    let model_s: Vec<_> = report.dictionary.lookup("models", 8).collect();
+    assert_eq!(model_s[0].text(), "Model S");
+    assert!(!model_s[0].reading_is_authoritative());
+
+    let doraemon: Vec<_> = report.dictionary.lookup("duolaameng", 8).collect();
+    assert_eq!(doraemon[0].text(), "哆啦A梦");
+    assert_eq!(
+        doraemon[0].syllables().collect::<Vec<_>>(),
+        vec!["duo", "la", "a", "meng"]
+    );
+
+    let make_rows: Vec<_> = report.dictionary.lookup("make", 8).collect();
+    assert_eq!(make_rows[0].text(), "make");
+    assert!(!make_rows[0].reading_is_authoritative());
+
+    let blue_rows: Vec<_> = report.dictionary.lookup("blue", 8).collect();
+    assert_eq!(blue_rows[0].text(), "blue");
+    assert!(!blue_rows[0].reading_is_authoritative());
+    assert_eq!(report.dictionary.lookup("blve", 8).count(), 0);
 }
 
 #[test]

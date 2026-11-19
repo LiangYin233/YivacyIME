@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 pub use yivacy_host::{BuildManifest, DiagnosticSeverity, ImportDiagnostic, SourceFile};
 use yivacy_pinyin::{
-    contains_code_char, flatten_code, infer_reading, is_pinyin_syllable, normalize_code_char,
+    canonicalize_syllable, flatten_code, infer_reading, is_pinyin_syllable, normalize_code_char,
     MAX_CODE_LENGTH,
 };
 use yivacy_types::{is_valid_entry_text, ErrorCode, YivacyError};
@@ -353,23 +353,25 @@ impl BuildState {
             let has_explicit_boundaries = normalized_raw_code
                 .chars()
                 .any(|ch| ch.is_whitespace() || ch == '\'');
-            let raw_syllables: Vec<String> = normalized_raw_code
+            let raw_tokens: Vec<String> = normalized_raw_code
                 .split(|ch: char| ch.is_whitespace() || ch == '\'')
-                .filter(|syllable| !syllable.is_empty())
-                .map(flatten_code)
+                .filter(|token| !token.is_empty())
+                .map(str::to_owned)
                 .collect();
-            let code = raw_syllables.concat();
+            let raw_joined = raw_tokens.concat();
             if !is_valid_entry_text(text) {
                 self.diagnostics
                     .error(file, line_number, "text_is_empty_or_too_long");
                 continue;
             }
-            if code.is_empty()
-                || code.chars().count() > MAX_CODE_LENGTH
-                || code.chars().any(|ch| !contains_code_char(ch))
-            {
+            if raw_joined.is_empty() || raw_joined.chars().count() > MAX_CODE_LENGTH {
                 self.diagnostics
                     .error(file, line_number, "code_is_invalid_for_full_pinyin");
+                continue;
+            }
+            if !raw_joined.bytes().all(|byte| byte.is_ascii_lowercase()) {
+                self.diagnostics
+                    .warn(file, line_number, "code_contains_unsupported_chars");
                 continue;
             }
             let weight = match weight_index.and_then(|index| fields.get(index).map(String::as_str))
@@ -398,20 +400,22 @@ impl BuildState {
             let syllables = if header.literal_codes {
                 None
             } else if has_explicit_boundaries {
-                (!raw_syllables.is_empty()
-                    && raw_syllables
-                        .iter()
-                        .all(|syllable| is_pinyin_syllable(syllable)))
-                .then_some(raw_syllables)
+                let canonical: Vec<String> = raw_tokens
+                    .iter()
+                    .map(|token| canonicalize_syllable(token))
+                    .collect();
+                canonical
+                    .iter()
+                    .any(|token| is_pinyin_syllable(token))
+                    .then_some(canonical)
+            } else if !text.is_ascii() {
+                infer_reading(text, &flatten_code(&raw_joined))
             } else {
-                infer_reading(text, &code)
+                None
             };
-            let mut entry = if header.literal_codes {
-                DictionaryEntry::from_literal_code(text, code, weight)
-            } else if let Some(syllables) = syllables {
-                DictionaryEntry::from_syllables(text, syllables, weight)
-            } else {
-                DictionaryEntry::from_literal_code(text, code, weight)
+            let mut entry = match syllables {
+                Some(syllables) => DictionaryEntry::from_syllables(text, syllables, weight),
+                None => DictionaryEntry::from_literal_code(text, raw_joined, weight),
             };
             if let Some(annotation) = raw_annotation {
                 entry = entry.with_annotation(annotation);

@@ -200,7 +200,9 @@ impl<'a> CandidateRanker<'a> {
         let best_full_pinyin_score = yivacy_rules::measure_stage!(timings, classification_ns, {
             supplemental_candidates
                 .iter()
-                .filter(|candidate| candidate.code == self.canonical_code)
+                .filter(|candidate| {
+                    candidate.code == self.analysis.code() || candidate.code == self.canonical_code
+                })
                 .filter_map(|candidate| {
                     let path = decoded_paths.get(candidate.consumed_code_len, &candidate.text);
                     Self::full_spelling_score(
@@ -277,7 +279,7 @@ impl<'a> CandidateRanker<'a> {
                 .collect();
             snapshot.prefix_user_score_upper_bound_q16(
                 &history,
-                self.analysis.code(),
+                &yivacy_pinyin::strip_code_separators(self.analysis.code()),
                 parameters
                     .ranking
                     .user_context_weight_percent
@@ -690,7 +692,7 @@ impl<'a> CandidateRanker<'a> {
     }
 
     fn classify_candidate(&self, candidate: &Candidate) -> CandidateRole {
-        if candidate.text.chars().count() == 1 {
+        if yivacy_types::is_single_candidate_char(&candidate.text) {
             return CandidateRole::SingleChar;
         }
         if candidate
@@ -746,7 +748,24 @@ impl<'a> CandidateRanker<'a> {
                 .max(decoder.max_prefix_candidates)
         };
         let mut counts = BucketCounts::default();
-        tagged.retain(|(_, role)| counts.accept(*role, decoder, prefix_limit));
+        tagged.retain(|(candidate, role)| {
+            if counts.accept(*role, decoder, prefix_limit) {
+                return true;
+            }
+            if is_exact_ascii_word(candidate, *role, self.input_code_len)
+                && counts.reserved_exact_ascii < crate::recall::MAX_RESERVED_FRONT_ASCII_WORDS
+            {
+                counts.reserved_exact_ascii += 1;
+                return true;
+            }
+            if is_full_ascii_sentence(candidate, *role, self.input_code_len)
+                && counts.reserved_sentence_ascii < crate::recall::MAX_RESERVED_FRONT_ASCII_WORDS
+            {
+                counts.reserved_sentence_ascii += 1;
+                return true;
+            }
+            false
+        });
         tagged
     }
 
@@ -808,22 +827,41 @@ impl<'a> CandidateRanker<'a> {
         front_indices
     }
 
-    /// Bounds front sentences and places high-frequency single characters on the
-    /// first page while preserving score order for single-syllable queries.
+    /// Lays out the final candidate order: single-character placement first,
+    /// then exact ASCII words onto the first page.
     fn arrange_candidate_sections(
         &self,
         tagged: Vec<(Candidate, CandidateRole)>,
         parameters: &EngineParameters,
     ) -> Vec<Candidate> {
+        let mut arranged = self.place_single_chars(tagged, parameters);
+        promote_exact_ascii_words(
+            &mut arranged,
+            parameters.decoder.words_before_single_chars,
+            self.input_code_len,
+        );
+        arranged
+            .into_iter()
+            .map(|(candidate, _)| candidate)
+            .collect()
+    }
+
+    /// Bounds front sentences and places high-frequency single characters on the
+    /// first page while preserving score order for single-syllable queries.
+    fn place_single_chars(
+        &self,
+        tagged: Vec<(Candidate, CandidateRole)>,
+        parameters: &EngineParameters,
+    ) -> Vec<(Candidate, CandidateRole)> {
         let max_front = parameters.decoder.words_before_single_chars;
         let Some(first_single) = tagged
             .iter()
             .position(|(_, role)| *role == CandidateRole::SingleChar)
         else {
-            return tagged.into_iter().map(|(candidate, _)| candidate).collect();
+            return tagged;
         };
         if first_single < max_front {
-            return tagged.into_iter().map(|(candidate, _)| candidate).collect();
+            return tagged;
         }
 
         let front_indices = self.select_front_indices(&tagged, &parameters.decoder);
@@ -832,22 +870,21 @@ impl<'a> CandidateRanker<'a> {
             tagged.into_iter().map(Some).collect();
         let mut result = Vec::with_capacity(slots.len());
         for index in front_indices {
-            let (candidate, _) = slots[index].take().expect("front index selected once");
-            result.push(candidate);
+            result.push(slots[index].take().expect("front index selected once"));
         }
 
         let mut initial_singles = Vec::with_capacity(single_burst);
         let mut middle_words = Vec::new();
         let mut tail_singles = Vec::new();
-        for (candidate, role) in slots.into_iter().flatten() {
-            if role == CandidateRole::SingleChar {
+        for item in slots.into_iter().flatten() {
+            if item.1 == CandidateRole::SingleChar {
                 if initial_singles.len() < single_burst {
-                    initial_singles.push(candidate);
+                    initial_singles.push(item);
                 } else {
-                    tail_singles.push(candidate);
+                    tail_singles.push(item);
                 }
             } else {
-                middle_words.push(candidate);
+                middle_words.push(item);
             }
         }
 
@@ -871,7 +908,9 @@ enum CandidateRole {
 #[derive(Default)]
 struct BucketCounts {
     exact_words: usize,
+    reserved_exact_ascii: usize,
     sentences: usize,
+    reserved_sentence_ascii: usize,
     partial_words: usize,
     prefixes: usize,
     corrections: usize,
@@ -902,6 +941,89 @@ impl BucketCounts {
         *count += 1;
         true
     }
+}
+
+fn is_full_ascii_dictionary_candidate(candidate: &Candidate, input_code_len: usize) -> bool {
+    candidate.source == CandidateSource::Dictionary
+        && usize::from(candidate.consumed_code_len) == input_code_len
+        && !candidate
+            .attributes
+            .contains(&CandidateAttribute::Abbreviation)
+        && !candidate
+            .attributes
+            .contains(&CandidateAttribute::Correction)
+        && crate::recall::is_ascii_word_text(&candidate.text)
+}
+
+fn is_exact_ascii_word(candidate: &Candidate, role: CandidateRole, input_code_len: usize) -> bool {
+    role == CandidateRole::ExactWord
+        && is_full_ascii_dictionary_candidate(candidate, input_code_len)
+}
+
+fn is_full_ascii_sentence(
+    candidate: &Candidate,
+    role: CandidateRole,
+    input_code_len: usize,
+) -> bool {
+    role == CandidateRole::ComposedSentence
+        && is_full_ascii_dictionary_candidate(candidate, input_code_len)
+}
+
+fn promote_exact_ascii_words(
+    arranged: &mut Vec<(Candidate, CandidateRole)>,
+    front_limit: usize,
+    input_code_len: usize,
+) {
+    let front_end = front_limit.min(arranged.len());
+    let max_reserved =
+        crate::recall::MAX_RESERVED_FRONT_ASCII_WORDS.min(front_end.saturating_sub(1));
+    if max_reserved == 0 {
+        return;
+    }
+    let already_in_front = arranged[..front_end]
+        .iter()
+        .filter(|(candidate, role)| is_exact_ascii_word(candidate, *role, input_code_len))
+        .count();
+    let needed = max_reserved.saturating_sub(already_in_front);
+    if needed == 0 {
+        return;
+    }
+    let promote_indices: Vec<usize> = arranged
+        .iter()
+        .enumerate()
+        .skip(front_end)
+        .filter(|(_, (candidate, role))| is_exact_ascii_word(candidate, *role, input_code_len))
+        .map(|(index, _)| index)
+        .take(needed)
+        .collect();
+    if promote_indices.is_empty() {
+        return;
+    }
+    let mut displaced_indices: Vec<usize> = (0..front_end)
+        .rev()
+        .filter(|&index| {
+            !is_exact_ascii_word(&arranged[index].0, arranged[index].1, input_code_len)
+        })
+        .take(promote_indices.len())
+        .collect();
+    displaced_indices.reverse();
+
+    let promoted = take_at(arranged, &promote_indices);
+    let displaced = take_at(arranged, &displaced_indices);
+    // Promoted words take the last front slots; displaced entries follow them.
+    let insert_at = front_end - displaced.len();
+    arranged.splice(insert_at..insert_at, promoted.into_iter().chain(displaced));
+}
+
+/// Removes the items at the ascending `indices`, returning them in order.
+fn take_at<T>(items: &mut Vec<T>, indices: &[usize]) -> Vec<T> {
+    let mut taken: Vec<T> = indices
+        .iter()
+        .rev()
+        .map(|&index| items.remove(index))
+        .collect();
+    taken.reverse();
+    taken
 }
 
 fn merge_candidate_winner(target: &mut Candidate, mut candidate: Candidate) -> bool {
@@ -945,7 +1067,7 @@ fn apply_multi_syllable_length_discount(candidate: &mut Candidate, parameters: &
     candidate.score_q16 = candidate
         .score_q16
         .saturating_sub(multi_syllable_length_penalty(
-            candidate.text.chars().count(),
+            yivacy_types::text_unit_len(&candidate.text),
             parameters,
         ));
 }
@@ -1119,12 +1241,11 @@ fn append_correction_candidates(
         {
             continue;
         }
-        if candidate.text.chars().count() > 1
-            && corrected_words == parameters.decoder.max_correction_candidates
-        {
+        let is_word = !yivacy_types::is_single_candidate_char(&candidate.text);
+        if is_word && corrected_words == parameters.decoder.max_correction_candidates {
             continue;
         }
-        corrected_words += usize::from(candidate.text.chars().count() > 1);
+        corrected_words += usize::from(is_word);
         corrected.push(candidate);
     }
     ranked.extend(corrected);

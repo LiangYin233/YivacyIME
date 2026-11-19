@@ -131,12 +131,40 @@ impl<'a> Iterator for SyllableIter<'a> {
 
 impl ExactSizeIterator for SyllableIter<'_> {}
 
+/// Reading tokens that are not pinyin syllables (for example `bluetooth`),
+/// bucketed by first letter.
+#[derive(Default)]
+pub(crate) struct NonPinyinTokenIndex {
+    pub(crate) by_first_byte: [Vec<u16>; 26],
+    pub(crate) max_token_len: usize,
+}
+
+impl NonPinyinTokenIndex {
+    fn build(dictionary: &MemoryDictionary) -> Self {
+        let mut index = Self::default();
+        for id in 0..dictionary.layout.syllable_count {
+            let text = dictionary.syllable_text(id);
+            let Some(first) = text.bytes().next().filter(u8::is_ascii_lowercase) else {
+                continue;
+            };
+            if yivacy_pinyin::is_pinyin_syllable(text) {
+                continue;
+            }
+            let token_id = u16::try_from(id).expect("image validation bounds syllable ids to u16");
+            index.by_first_byte[usize::from(first - b'a')].push(token_id);
+            index.max_token_len = index.max_token_len.max(text.len());
+        }
+        index
+    }
+}
+
 #[derive(Clone)]
 pub struct MemoryDictionary {
     backing: Arc<ImageBacking>,
     pub(crate) layout: ImageLayout,
     pub(crate) owner_id: u64,
     pub(crate) prefix_index: Arc<LexicalPrefixIndex>,
+    pub(crate) non_pinyin_tokens: Arc<NonPinyinTokenIndex>,
 }
 
 impl std::fmt::Debug for MemoryDictionary {
@@ -181,14 +209,16 @@ impl MemoryDictionary {
     }
 
     fn from_backing(backing: Arc<ImageBacking>) -> Result<Self, YivacyError> {
-        let (layout, row_lengths) = ImageLayout::parse(backing.as_ref().as_ref())?;
+        let (layout, row_metrics) = ImageLayout::parse(backing.as_ref().as_ref())?;
         let mut dictionary = Self {
             backing,
             layout,
             owner_id: next_dictionary_owner_id(),
             prefix_index: Arc::new(LexicalPrefixIndex::default()),
+            non_pinyin_tokens: Arc::new(NonPinyinTokenIndex::default()),
         };
-        dictionary.prefix_index = Arc::new(LexicalPrefixIndex::build(&dictionary, &row_lengths));
+        dictionary.prefix_index = Arc::new(LexicalPrefixIndex::build(&dictionary, &row_metrics));
+        dictionary.non_pinyin_tokens = Arc::new(NonPinyinTokenIndex::build(&dictionary));
         Ok(dictionary)
     }
 
@@ -330,7 +360,7 @@ impl MemoryDictionary {
                     self.layout
                         .u16_at(self.bytes(), section::SPELLING_LABELS, child.label_start);
                 let syllable = self.syllable_text(usize::from(syllable_id));
-                if syllable.starts_with(initial) {
+                if syllable.starts_with(initial) && yivacy_pinyin::is_pinyin_syllable(syllable) {
                     codes.push(syllable.to_owned());
                 }
             }

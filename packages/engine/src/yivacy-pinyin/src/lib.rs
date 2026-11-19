@@ -82,6 +82,12 @@ impl SpellingRules {
     pub fn spelling_abbreviation_penalty_q16(&self) -> i32 {
         self.spelling_abbreviation_penalty_q16
     }
+    pub fn spelling_omission_penalty_q16(&self) -> i32 {
+        self.spelling_omission_penalty_q16
+    }
+    pub fn partial_prefix_penalty_q16(&self) -> i32 {
+        self.partial_prefix_penalty_q16
+    }
     pub fn for_each_abbreviation_prefix(&self, syllable: &str, visit: impl FnMut(usize)) {
         Self::visit_prefixes(&self.abbreviation_configs, syllable, visit)
     }
@@ -159,6 +165,7 @@ pub struct PinyinGraphMatch {
 pub struct PinyinGraph {
     rules: Arc<SpellingRules>,
     input: String,
+    input_chars: Box<[char]>,
     max_correction_edits: u8,
     input_len: usize,
     edges_by_start: Vec<Arc<[PinyinGraphEdge]>>,
@@ -241,6 +248,7 @@ impl PinyinGraph {
             input: code.to_owned(),
             max_correction_edits,
             input_len: chars.len(),
+            input_chars: chars.into_boxed_slice(),
             edges_by_start,
             abbreviation_edges_by_start,
         }
@@ -281,6 +289,18 @@ impl PinyinGraph {
                 .into_iter()
                 .flat_map(|edges| edges.iter()),
         )
+    }
+
+    /// Returns whether any input position begins a complete or terminal-partial
+    /// literal match for `token`.
+    #[must_use]
+    pub fn has_literal_token_match(&self, token: &str) -> bool {
+        (0..self.input_len).any(|position| {
+            !matches!(
+                match_literal_token(&self.input_chars, position, token),
+                LiteralTokenMatch::None
+            )
+        })
     }
 
     /// Matches one canonical syllable sequence against this graph.
@@ -348,6 +368,19 @@ impl PinyinGraph {
     }
 
     fn has_viable_reading_start(&self, start: usize, reading: &[String], max_edits: u8) -> bool {
+        let first = &reading[0];
+        if !is_pinyin_syllable(first) {
+            if self.input_chars.get(start) == Some(&PINYIN_RULES.syllable_separator) {
+                return true;
+            }
+            return match match_literal_token(&self.input_chars, start, first) {
+                LiteralTokenMatch::None => false,
+                LiteralTokenMatch::Complete(_) => true,
+                LiteralTokenMatch::TerminalPartial { end, .. } => {
+                    reading.len() == 1 && end == self.input_len
+                }
+            };
+        }
         self.matching_edges_from(start).any(|edge| {
             if edge.correction_edits > max_edits {
                 return false;
@@ -355,7 +388,7 @@ impl PinyinGraph {
             let Some(syllable) = edge.syllable.as_deref() else {
                 return true;
             };
-            syllable == reading[0]
+            syllable == first
                 && (!edge.is_partial || (reading.len() == 1 && edge.end == self.input_len))
         })
     }
@@ -449,6 +482,36 @@ impl PinyinGraph {
                     max_states_per_start,
                 );
             }
+
+            if let Some(token) = reading.get(reading_index) {
+                if !is_pinyin_syllable(token) {
+                    match match_literal_token(&self.input_chars, position, token) {
+                        LiteralTokenMatch::None => {}
+                        LiteralTokenMatch::Complete(end) => {
+                            scratch.schedule(
+                                &mut scheduled,
+                                (end, reading_index + 1, corrected_syllables),
+                                penalty,
+                                edits,
+                                max_states_per_start,
+                            );
+                        }
+                        LiteralTokenMatch::TerminalPartial { end, omitted } => {
+                            if reading_index + 1 == reading.len() && end == self.input_len {
+                                let partial_penalty = penalty.saturating_add(
+                                    (omitted as i32)
+                                        .saturating_mul(self.rules.spelling_omission_penalty_q16)
+                                        .saturating_add(self.rules.partial_prefix_penalty_q16),
+                                );
+                                scratch.record_best(
+                                    (start, end, true),
+                                    (partial_penalty, edits, corrected_syllables),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -480,6 +543,42 @@ impl PinyinGraph {
         });
         matches
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LiteralTokenMatch {
+    None,
+    Complete(usize),
+    TerminalPartial { end: usize, omitted: usize },
+}
+
+fn match_literal_token(chars: &[char], position: usize, token: &str) -> LiteralTokenMatch {
+    if token.is_empty()
+        || position >= chars.len()
+        || chars[position] == PINYIN_RULES.syllable_separator
+    {
+        return LiteralTokenMatch::None;
+    }
+    let token_len = token.chars().count();
+    let mut cursor = position;
+    for (matched, expected) in token.chars().enumerate() {
+        if matched > 0 {
+            while cursor < chars.len() && chars[cursor] == PINYIN_RULES.syllable_separator {
+                cursor += 1;
+            }
+        }
+        if cursor == chars.len() {
+            return LiteralTokenMatch::TerminalPartial {
+                end: cursor,
+                omitted: token_len - matched,
+            };
+        }
+        if chars[cursor] != expected {
+            return LiteralTokenMatch::None;
+        }
+        cursor += 1;
+    }
+    LiteralTokenMatch::Complete(cursor)
 }
 
 fn build_graph_edges_for_start(
@@ -753,12 +852,6 @@ pub fn normalize_code_char(ch: char) -> char {
     }
 }
 
-/// Returns whether a scalar belongs to full-Pinyin input.
-pub fn contains_code_char(ch: char) -> bool {
-    let ch = normalize_code_char(ch);
-    ch.is_ascii_lowercase() || ch == PINYIN_RULES.syllable_separator
-}
-
 /// Splits one normalized full-Pinyin code into its longest valid syllable path.
 pub fn split_pinyin(code: &str) -> Option<Vec<String>> {
     if code.is_empty() || !code.chars().all(|ch| ch.is_ascii_lowercase()) {
@@ -843,6 +936,19 @@ pub fn split_pinyin_paths(code: &str) -> Vec<Vec<String>> {
 /// crossing explicit apostrophe boundaries.
 pub fn canonicalize_code(code: &str) -> String {
     rewrite_pinyin_aliases(code)
+}
+
+/// Normalizes one spelling token, applying u/v aliases only when they yield a
+/// valid canonical full-Pinyin syllable.
+#[must_use]
+pub fn canonicalize_syllable(token: &str) -> String {
+    let stripped = strip_code_separators(token);
+    let rewritten = rewrite_pinyin_aliases(&stripped);
+    if rewritten != stripped && is_pinyin_syllable(&rewritten) {
+        rewritten
+    } else {
+        stripped
+    }
 }
 
 /// Removes whitespace and apostrophe boundaries and lowercases ASCII letters.

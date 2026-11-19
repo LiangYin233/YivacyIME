@@ -351,9 +351,9 @@ impl SegmentationAnalysis {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum AuthoritativeReading {
-    None,
     Unique(u32),
     Ambiguous,
+    Literal,
 }
 
 #[derive(Clone, Copy)]
@@ -418,20 +418,16 @@ fn scan_homophone_bucket<'a>(
             };
             (Some(idx), kind)
         } else {
-            let Some(fallback) = fallback else {
-                continue;
-            };
             (
                 None,
-                (fallback == CandidateMatchKind::FullSpelling)
-                    .then_some(CandidateMatchKind::FullSpelling),
+                fallback.filter(|&kind| kind == CandidateMatchKind::FullSpelling),
             )
         };
         rows.entry(entry.text())
             .and_modify(|state| {
                 if let Some(idx) = reading_idx {
                     state.reading = match state.reading {
-                        AuthoritativeReading::None => AuthoritativeReading::Unique(idx),
+                        AuthoritativeReading::Literal => AuthoritativeReading::Unique(idx),
                         AuthoritativeReading::Unique(existing) if existing != idx => {
                             AuthoritativeReading::Ambiguous
                         }
@@ -444,7 +440,7 @@ fn scan_homophone_bucket<'a>(
             })
             .or_insert(BucketRowState {
                 reading: reading_idx
-                    .map_or(AuthoritativeReading::None, AuthoritativeReading::Unique),
+                    .map_or(AuthoritativeReading::Literal, AuthoritativeReading::Unique),
                 best_kind: kind,
             });
     }
@@ -542,6 +538,7 @@ impl<'a> ReadingCache<'a> {
             Some(AuthoritativeReading::Unique(idx)) => {
                 bucket.distinct_readings[idx as usize].to_vec()
             }
+            Some(AuthoritativeReading::Literal) => vec![code.to_owned()],
             _ => Vec::new(),
         };
         Some(vec![LearningToken {
@@ -595,36 +592,63 @@ fn segment_edges_inner_with_graph(
             return None;
         }
         let mut has_exact_tail = false;
+        let mut last_was_literal_exact = false;
         let mut key = String::with_capacity(chars.len() - start);
         for end in (start + 1)..=chars.len() {
             if is_cancelled(cancellation) {
                 return None;
             }
-            key.push(chars[end - 1]);
-            let exact = dictionary.lookup(&key, 1).next().is_some();
-            if !exact && !dictionary.has_code_with_prefix(&key) {
+            let ch = chars[end - 1];
+            if ch == '\'' {
+                if last_was_literal_exact {
+                    has_exact_tail |= end == chars.len();
+                    edges.push(SegmentEdge::literal(
+                        start,
+                        end,
+                        key.clone(),
+                        SegmentKind::Exact,
+                        0,
+                    ));
+                }
+                continue;
+            }
+            key.push(ch);
+            let range = dictionary.exact_code_range(&key);
+            let has_any_exact = !range.is_empty();
+            let has_literal_exact = range.into_iter().any(|key_id| {
+                dictionary
+                    .lookup_key(key_id as u32, 1)
+                    .any(|entry| !entry.reading_is_authoritative())
+            });
+            if !has_any_exact && !dictionary.has_code_with_prefix(&key) {
                 // No dictionary code can match a longer substring from this
                 // start, so stop scanning the remaining suffixes.
                 break;
             }
-            if !exact {
-                continue;
+            last_was_literal_exact = has_literal_exact;
+            if has_any_exact {
+                has_exact_tail |= end == chars.len();
             }
-            has_exact_tail |= end == chars.len();
-            edges.push(SegmentEdge::literal(
-                start,
-                end,
-                key.clone(),
-                SegmentKind::Exact,
-                0,
-            ));
+            if has_literal_exact {
+                edges.push(SegmentEdge::literal(
+                    start,
+                    end,
+                    key.clone(),
+                    SegmentKind::Exact,
+                    0,
+                ));
+            }
         }
 
         // Only the suffix at the current input end may be partial. A complete
         // exact edge wins over a prefix edge for the same range.
         if !has_exact_tail {
-            let suffix: String = chars[start..].iter().collect();
-            if dictionary.has_code_with_prefix(&suffix) {
+            let suffix: String = chars[start..]
+                .iter()
+                .copied()
+                .filter(|ch| *ch != '\'')
+                .collect();
+            if !suffix.is_empty() && dictionary.has_code_with_prefix(&suffix) {
                 edges.push(SegmentEdge::literal(
                     start,
                     chars.len(),

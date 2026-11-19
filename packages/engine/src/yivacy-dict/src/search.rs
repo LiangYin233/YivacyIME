@@ -202,6 +202,9 @@ impl PinyinGraphSearchScratch {
     ) -> Option<()> {
         self.graph_edge_offsets.clear();
         self.graph_edges.clear();
+        let has_non_pinyin = dictionary.non_pinyin_tokens.max_token_len > 0;
+        let input = graph.input();
+        let mut char_positions = input.char_indices();
         for position in 0..=graph.input_len() {
             if is_cancelled(cancellation) {
                 return None;
@@ -210,6 +213,9 @@ impl PinyinGraphSearchScratch {
             if position == graph.input_len() {
                 break;
             }
+            let (byte_offset, ch) = char_positions
+                .next()
+                .expect("input_len matches Unicode scalar count");
             for edge in graph.matching_edges_from(position) {
                 if is_cancelled(cancellation) {
                     return None;
@@ -228,6 +234,51 @@ impl PinyinGraphSearchScratch {
                     is_partial: edge.is_partial,
                     syllable,
                 });
+            }
+            if has_non_pinyin && ch.is_ascii_lowercase() {
+                let bucket =
+                    &dictionary.non_pinyin_tokens.by_first_byte[usize::from(ch as u8 - b'a')];
+                if !bucket.is_empty() {
+                    let tail = &input.as_bytes()[byte_offset..];
+                    let ascii_len = tail
+                        .iter()
+                        .take_while(|byte| byte.is_ascii_lowercase())
+                        .count();
+                    let ascii_run = &tail[..ascii_len];
+                    let reaches_end = position + ascii_len == graph.input_len();
+                    for &token_id in bucket {
+                        if is_cancelled(cancellation) {
+                            return None;
+                        }
+                        let token_bytes =
+                            dictionary.syllable_text(usize::from(token_id)).as_bytes();
+                        if ascii_run.starts_with(token_bytes) {
+                            self.graph_edges.push(IndexedGraphEdge {
+                                end: position + token_bytes.len(),
+                                correction_edits: 0,
+                                correction_syllables: 0,
+                                match_penalty: 0,
+                                is_partial: false,
+                                syllable: IndexedGraphSyllable::Id(token_id),
+                            });
+                        } else if reaches_end
+                            && ascii_len < token_bytes.len()
+                            && token_bytes.starts_with(ascii_run)
+                        {
+                            let penalty = (token_bytes.len().saturating_sub(ascii_len) as i32)
+                                .saturating_mul(graph.rules().spelling_omission_penalty_q16())
+                                .saturating_add(graph.rules().partial_prefix_penalty_q16());
+                            self.graph_edges.push(IndexedGraphEdge {
+                                end: graph.input_len(),
+                                correction_edits: 0,
+                                correction_syllables: 0,
+                                match_penalty: penalty,
+                                is_partial: true,
+                                syllable: IndexedGraphSyllable::Id(token_id),
+                            });
+                        }
+                    }
+                }
             }
         }
         self.graph_edge_offsets.push(self.graph_edges.len());
@@ -481,21 +532,23 @@ impl MemoryDictionary {
                     entry.omitted_letters,
                 );
             }
-            rules.for_each_abbreviation_prefix(syllable, |consumed| {
-                if tail.starts_with(&syllable_bytes[..consumed]) {
-                    search.schedule(
-                        self,
-                        next_cursor,
-                        syllable_offset + consumed,
-                        entry
-                            .match_penalty
-                            .saturating_add(rules.spelling_abbreviation_penalty_q16()),
-                        entry
-                            .omitted_letters
-                            .saturating_add(syllable_bytes.len().saturating_sub(consumed)),
-                    );
-                }
-            });
+            if yivacy_pinyin::is_pinyin_syllable(syllable) {
+                rules.for_each_abbreviation_prefix(syllable, |consumed| {
+                    if tail.starts_with(&syllable_bytes[..consumed]) {
+                        search.schedule(
+                            self,
+                            next_cursor,
+                            syllable_offset + consumed,
+                            entry
+                                .match_penalty
+                                .saturating_add(rules.spelling_abbreviation_penalty_q16()),
+                            entry
+                                .omitted_letters
+                                .saturating_add(syllable_bytes.len().saturating_sub(consumed)),
+                        );
+                    }
+                });
+            }
         }
         Some(())
     }
@@ -553,7 +606,9 @@ impl MemoryDictionary {
         let reusable_position = if same_input {
             usize::MAX
         } else {
-            common_prefix.saturating_sub(yivacy_pinyin::MAX_PINYIN_SYLLABLE_LENGTH)
+            common_prefix.saturating_sub(
+                yivacy_pinyin::MAX_PINYIN_SYLLABLE_LENGTH.max(self.non_pinyin_tokens.max_token_len),
+            )
         };
         let mut cached_starts = Vec::with_capacity(graph.input_len());
         let mut search_scratch = PinyinGraphSearchScratch::default();

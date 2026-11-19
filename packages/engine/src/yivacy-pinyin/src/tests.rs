@@ -1,7 +1,7 @@
 use super::{
-    canonicalize_code, flatten_code, has_multi_syllable_path, is_erased_spelling,
-    is_pinyin_syllable, is_single_vowel_syllable, split_pinyin, split_pinyin_paths, PinyinGraph,
-    SpellingRules, MAX_CODE_LENGTH, MAX_PINYIN_SYLLABLE_LENGTH,
+    canonicalize_code, canonicalize_syllable, flatten_code, has_multi_syllable_path,
+    is_erased_spelling, is_pinyin_syllable, is_single_vowel_syllable, split_pinyin,
+    split_pinyin_paths, PinyinGraph, SpellingRules, MAX_CODE_LENGTH, MAX_PINYIN_SYLLABLE_LENGTH,
 };
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -231,4 +231,56 @@ fn covering_starts_retains_earlier_positions_under_tight_per_start_cap() {
         .map(|m| m.start)
         .collect();
     assert_eq!(starts, [0, 5, 10, 15, 20].into_iter().collect());
+}
+
+#[test]
+fn syllable_canonicalization_preserves_non_pinyin_and_matches_mixed_readings() {
+    assert_eq!(canonicalize_syllable("lue"), "lve");
+    assert_eq!(canonicalize_syllable("NUE"), "nve");
+    assert_eq!(canonicalize_syllable("jv"), "ju");
+    assert_eq!(canonicalize_syllable("jve"), "jue");
+    assert_eq!(canonicalize_syllable("blue"), "blue");
+    assert_eq!(canonicalize_syllable("Bluetooth"), "bluetooth");
+    assert_eq!(canonicalize_syllable("value"), "value");
+    assert_eq!(canonicalize_syllable("Marblue"), "marblue");
+    assert_eq!(canonicalize_syllable("jvm"), "jvm");
+
+    let mixed = vec!["ad".to_owned(), "gai".to_owned(), "nai".to_owned()];
+    let adgn = PinyinGraph::new("adgn", 0).matches_reading(&mixed, 0, 128, 16);
+    assert!(adgn
+        .iter()
+        .any(|m| m.start == 0 && m.end == 4 && !m.is_partial && m.match_penalty > 0));
+
+    let exact_mixed = PinyinGraph::new("adgainai", 0).matches_reading(&mixed, 0, 128, 16);
+    assert!(exact_mixed
+        .iter()
+        .any(|m| m.start == 0 && m.end == 8 && !m.is_partial && m.match_penalty == 0));
+
+    let sep_mixed = PinyinGraph::new("ad'gai'nai", 0).matches_reading(&mixed, 0, 128, 16);
+    assert!(sep_mixed
+        .iter()
+        .any(|m| m.start == 0 && m.end == 10 && !m.is_partial && m.match_penalty == 0));
+
+    let in_sentence = PinyinGraph::new("woyaoheadgainai", 0).matches_reading(&mixed, 0, 128, 16);
+    assert!(in_sentence
+        .iter()
+        .any(|m| m.start == 7 && m.end == 15 && !m.is_partial && m.match_penalty == 0));
+
+    let literal_wug = vec!["wug".to_owned()];
+    let sep_literal = PinyinGraph::new("wu'g", 0).matches_reading(&literal_wug, 0, 128, 16);
+    assert!(sep_literal
+        .iter()
+        .any(|m| m.start == 0 && m.end == 4 && !m.is_partial && m.match_penalty == 0));
+
+    let partial_graph = PinyinGraph::new("marb", 0);
+    assert!(partial_graph.has_literal_token_match("marblue"));
+    assert!(partial_graph.has_literal_token_match("blue"));
+    assert!(!partial_graph.has_literal_token_match("make"));
+    assert!(!partial_graph.has_literal_token_match("java"));
+    let partial_reading = vec!["san".to_owned(), "wu".to_owned(), "marblue".to_owned()];
+    let partial_matches =
+        PinyinGraph::new("sanwumarb", 0).matches_reading(&partial_reading, 0, 128, 16);
+    assert!(partial_matches
+        .iter()
+        .any(|m| m.start == 0 && m.end == 9 && m.is_partial));
 }

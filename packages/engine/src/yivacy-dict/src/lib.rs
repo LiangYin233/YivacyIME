@@ -5,7 +5,7 @@ mod image;
 mod prefix_index;
 mod search;
 
-use yivacy_pinyin::flatten_code;
+use yivacy_pinyin::{canonicalize_syllable, strip_code_separators};
 
 /// A build-time dictionary row accepted by the current exact-lookup engine.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -33,7 +33,7 @@ impl DictionaryEntry {
     {
         let syllables: Vec<String> = syllables
             .into_iter()
-            .map(|syllable| flatten_code(&syllable.into()))
+            .map(|syllable| canonicalize_syllable(&syllable.into()))
             .collect();
         let code = syllables.concat();
         Self {
@@ -57,7 +57,7 @@ impl DictionaryEntry {
     ) -> Self {
         Self {
             text: text.into(),
-            code: flatten_code(&code.into()),
+            code: strip_code_separators(&code.into()),
             syllables: Vec::new(),
             reading_is_authoritative: false,
             weight,

@@ -1,6 +1,7 @@
 //! Row-block summaries for lexical code-prefix searches.
 
 use crate::dictionary::{DictionaryEntryView, MemoryDictionary};
+use crate::image::PrefixRowMetric;
 use std::ops::Range;
 
 const PREFIX_BLOCK_ROWS: usize = 64;
@@ -35,16 +36,16 @@ impl PrefixWordBounds {
 }
 
 impl PrefixIndexSummary {
-    fn include_row(&mut self, text_len: usize, code_len: usize, weight: i32) {
-        if text_len == 1 {
+    fn include_row(&mut self, is_single_char: bool, unit_len: usize, code_len: usize, weight: i32) {
+        if is_single_char {
             self.contains_single = true;
             return;
         }
         let row = PrefixWordBounds {
             max_weight: weight,
             has_zero_weight: weight == 0,
-            min_text_len: text_len,
-            max_text_len: text_len,
+            min_text_len: unit_len,
+            max_text_len: unit_len,
             min_code_len: code_len,
         };
         self.words = Some(self.words.map_or(row, |bounds| bounds.merge(row)));
@@ -104,7 +105,7 @@ pub(crate) struct LexicalPrefixIndex {
 }
 
 impl LexicalPrefixIndex {
-    pub(crate) fn build(dictionary: &MemoryDictionary, row_lengths: &[u16]) -> Self {
+    pub(crate) fn build(dictionary: &MemoryDictionary, row_metrics: &[PrefixRowMetric]) -> Self {
         let leaf_count = dictionary.candidate_count().div_ceil(PREFIX_BLOCK_ROWS);
         let mut nodes = Vec::with_capacity(leaf_count.saturating_mul(2).saturating_sub(1));
         let mut block = None;
@@ -112,7 +113,7 @@ impl LexicalPrefixIndex {
         for key_id in 0..dictionary.key_count() {
             let code_len = dictionary.key_code(key_id as u32).chars().count();
             let rows = dictionary.key_rows(key_id as u32);
-            for (offset, &text_len) in row_lengths[rows.clone()].iter().enumerate() {
+            for (offset, &metric) in row_metrics[rows.clone()].iter().enumerate() {
                 let row_id = rows.start + offset;
                 let current = block.get_or_insert_with(|| RowBlock {
                     first_key: key_id,
@@ -124,7 +125,8 @@ impl LexicalPrefixIndex {
                 current.end_key = key_id + 1;
                 current.last_row_end = row_id + 1;
                 current.summary.include_row(
-                    usize::from(text_len),
+                    metric.is_single_char,
+                    usize::from(metric.unit_len),
                     code_len,
                     dictionary.row_weight(row_id),
                 );

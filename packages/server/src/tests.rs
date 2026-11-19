@@ -199,29 +199,5 @@ macro_rules! yivacy_tests {
             let _ = comp_rx.try_recv();
             assert!(!host_thread.join().unwrap());
         }
-
-        #[test]
-        fn key_routes_and_user_data_merges_wait_without_a_reply_timeout() {
-            let route = EngineRequest::RouteKeyEvent(yivacy_ipc::engine::KeyRouteRequest {
-                phase: yivacy_ipc::engine::KeyEventPhase::Down,
-                stroke: yivacy_ipc::engine::KeyStrokeView::text('a'),
-                context: yivacy_ipc::engine::KeyContext {
-                    input_mode: yivacy_ipc::engine::InputMode::Chinese,
-                    viewport: None,
-                    navigation_pending: false,
-                },
-            });
-            let merge = EngineRequest::UserDataMerge(yivacy_ipc::engine::UserDataMergeRequest {
-                database_path: "user.db".into(),
-                input_path: "merge.json".into(),
-            });
-            assert!(waits_without_reply_timeout(&route));
-            assert!(waits_without_reply_timeout(&merge));
-            assert!(!waits_without_reply_timeout(&EngineRequest::Status));
-            assert!(!waits_without_reply_timeout(&EngineRequest::Attach(
-                yivacy_ipc::engine::AttachRequest {}
-            )));
-            assert!(!waits_without_reply_timeout(&EngineRequest::Detach));
-        }
     };
 }

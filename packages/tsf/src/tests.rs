@@ -142,7 +142,7 @@ macro_rules! yivacy_tests {
                 }
             });
 
-            let client = EngineClient::start_on_pipe("tsf-test", Duration::from_secs(2), pipe).unwrap();
+            let client = EngineClient::start_on_pipe("tsf-test", pipe).unwrap();
             assert_eq!(client.client_id(), "tsf-test");
             assert!(client.wait_connected(Duration::from_secs(3)));
             assert!(client.health().connected);
@@ -158,7 +158,7 @@ macro_rules! yivacy_tests {
                     navigation_pending: false,
                 },
             });
-            assert!(matches!(client.request_blocking(&key_req).unwrap(), EngineResponse::KeyDecision(_)));
+            assert!(matches!(client.request(&key_req).unwrap(), EngineResponse::KeyDecision(_)));
 
             let mut previews = Vec::new();
             let merged = client

@@ -56,8 +56,6 @@ impl RuntimeConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct ServerParameters {
     #[garde(range(min = 1))]
-    pub host_reply_timeout_ms: u64,
-    #[garde(range(min = 1))]
     pub accept_retry_ms: u64,
     #[garde(range(min = 1))]
     pub frame_timeout_ms: u64,
@@ -68,7 +66,6 @@ pub struct ServerParameters {
 }
 impl ServerParameters {
     pub const DEFAULT: Self = Self {
-        host_reply_timeout_ms: 10000,
         accept_retry_ms: 100,
         frame_timeout_ms: 30000,
         write_timeout_ms: 1000,

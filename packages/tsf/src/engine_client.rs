@@ -2,8 +2,8 @@
 //!
 //! The TSF thread uses a long-lived main connection for session and key requests.
 //! Candidate queries and liveness probes use separate connections. A monitor
-//! reconnects the main channel; ordinary requests stay bounded while key
-//! routing waits for the reply.
+//! reconnects the main channel; every request blocks until its reply or a
+//! transport error.
 
 use parking_lot::{Condvar, Mutex as ConnectionMutex, MutexGuard};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -22,12 +22,10 @@ use crate::debug;
 
 /// Retry interval while the backend process is not listening.
 pub const CONNECT_RETRY: Duration = Duration::from_millis(250);
-/// Default bounded wait for one engine request.
-pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// Effectively unbounded exchange budget: the pipe transport caps one wait at
-/// `u32::MAX - 1` ms, so this keeps deadline arithmetic finite while matching
-/// the unbounded key waits of weasel and qingjian.
-const BLOCKING_REQUEST_WAIT: Duration = Duration::from_millis(u32::MAX as u64 - 1);
+/// `u32::MAX - 1` ms, so requests keep waiting for their reply instead of
+/// giving up, as weasel and qingjian do.
+const REQUEST_WAIT: Duration = Duration::from_millis(u32::MAX as u64 - 1);
 /// Budget for the greeting of a fresh connection.
 ///
 /// This runs on the monitor thread, never in the key path, so it can be more
@@ -52,7 +50,7 @@ pub struct EngineHealth {
 pub enum EngineClientError {
     /// No greeted connection is published.
     NotConnected,
-    /// The backend did not answer inside the request timeout.
+    /// The transport wait expired before the backend answered.
     Timeout,
     /// The backend answered with a runtime error code.
     Backend(u32),
@@ -117,7 +115,6 @@ impl Shared {
 pub struct EngineClient {
     shared: Arc<Shared>,
     worker: Option<thread::JoinHandle<()>>,
-    request_timeout: Duration,
 }
 
 /// Cloneable request handle for candidate refresh worker threads.
@@ -125,21 +122,16 @@ pub struct EngineClient {
 pub struct EngineRequestHandle {
     shared: Arc<Shared>,
     generation: u64,
-    request_timeout: Duration,
 }
 
 impl EngineClient {
     /// Starts the monitor thread. Connection failures are not fatal: the bridge
     /// keeps passing keys to the host until the backend is available again.
     pub fn start(client_id: impl Into<String>) -> std::io::Result<Self> {
-        Self::start_on_pipe(client_id, request_timeout(), ENGINE_PIPE_NAME.to_owned())
+        Self::start_on_pipe(client_id, ENGINE_PIPE_NAME.to_owned())
     }
 
-    fn start_on_pipe(
-        client_id: impl Into<String>,
-        request_timeout: Duration,
-        pipe_name: String,
-    ) -> std::io::Result<Self> {
+    fn start_on_pipe(client_id: impl Into<String>, pipe_name: String) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
             pipe_name,
             client_id: client_id.into(),
@@ -160,7 +152,6 @@ impl EngineClient {
         Ok(Self {
             shared,
             worker: Some(worker),
-            request_timeout,
         })
     }
 
@@ -210,19 +201,11 @@ impl EngineClient {
     }
 
     /// Performs one request/response round trip on the published connection.
-    pub fn request(&self, request: &EngineRequest) -> Result<EngineResponse, EngineClientError> {
-        self.request_until(request, Instant::now() + self.request_timeout)
-    }
-
-    /// Performs one request whose reply is awaited without a practical budget.
     ///
-    /// Only a transport error aborts the exchange; a slow backend keeps the
-    /// caller waiting instead of degrading the key to host passthrough.
-    pub fn request_blocking(
-        &self,
-        request: &EngineRequest,
-    ) -> Result<EngineResponse, EngineClientError> {
-        self.request_until(request, Instant::now() + BLOCKING_REQUEST_WAIT)
+    /// The call blocks until the reply arrives; only a transport error ends it
+    /// early.
+    pub fn request(&self, request: &EngineRequest) -> Result<EngineResponse, EngineClientError> {
+        request_shared(&self.shared, request, Instant::now() + REQUEST_WAIT)
     }
 
     /// Binds background candidate queries to the current engine connection.
@@ -230,21 +213,11 @@ impl EngineClient {
         EngineRequestHandle {
             shared: Arc::clone(&self.shared),
             generation: self.shared.generation.load(Ordering::Acquire),
-            request_timeout: self.request_timeout,
         }
     }
 
     pub fn cancel_query(&self) {
         self.shared.cancel_query();
-    }
-
-    /// Performs a request within the caller's absolute deadline.
-    fn request_until(
-        &self,
-        request: &EngineRequest,
-        deadline: Instant,
-    ) -> Result<EngineResponse, EngineClientError> {
-        request_shared(&self.shared, request, deadline)
     }
 }
 
@@ -262,7 +235,7 @@ impl EngineRequestHandle {
             client_id: self.shared.client_id.clone(),
             refresh_id,
         };
-        let deadline = Instant::now() + self.request_timeout;
+        let deadline = Instant::now() + REQUEST_WAIT;
         let mut slot = lock_until(&self.shared.query_connection, deadline)?;
         if !self.shared.is_connected_to(generation) {
             return Err(EngineClientError::NotConnected);
@@ -600,15 +573,6 @@ impl Drop for EngineClient {
             }
         }
     }
-}
-
-fn request_timeout() -> Duration {
-    std::env::var("YIVACY_ENGINE_TIMEOUT_MS")
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .filter(|value| *value > 0 && *value <= 5_000)
-        .map(Duration::from_millis)
-        .unwrap_or(DEFAULT_REQUEST_TIMEOUT)
 }
 
 fn monitor(shared: Arc<Shared>) {

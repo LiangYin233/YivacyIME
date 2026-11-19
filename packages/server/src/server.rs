@@ -227,16 +227,6 @@ fn accept_connections(
     );
 }
 
-/// Requests whose replies are awaited without `host_reply_timeout_ms`: user data
-/// merges, and key routing, which matches the unbounded key waits of weasel and
-/// qingjian. Every other request keeps the configured budget.
-fn waits_without_reply_timeout(request: &EngineRequest) -> bool {
-    matches!(
-        request,
-        EngineRequest::UserDataMerge(_) | EngineRequest::RouteKeyEvent(_)
-    )
-}
-
 fn serve_connection(
     parameters: yivacy_host::ServerParameters,
     mut stream: PipeStream,
@@ -290,7 +280,6 @@ fn serve_connection(
         )
         .then(|| Arc::new(AtomicBool::new(false)));
         let shutdown = matches!(request, EngineRequest::Shutdown);
-        let unbounded_reply = waits_without_reply_timeout(&request);
         let (written_tx, written_rx) = if shutdown {
             let (tx, rx) = mpsc::channel();
             (Some(tx), Some(rx))
@@ -312,22 +301,12 @@ fn serve_connection(
         if sent.is_err() {
             break;
         }
-        let response = if unbounded_reply {
-            reply_rx
-                .recv()
-                .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
-        } else {
-            reply_rx.recv_timeout(Duration::from_millis(parameters.host_reply_timeout_ms))
-        };
-        let response = match response {
-            Ok(response) => response,
-            Err(_) => {
-                if let Some(cancellation) = query_cancellation {
-                    cancellation.store(true, Ordering::Release);
-                }
-                logger.connection_warn(connection, format_args!("timed out"));
-                break;
+        let Ok(response) = reply_rx.recv() else {
+            if let Some(cancellation) = query_cancellation {
+                cancellation.store(true, Ordering::Release);
             }
+            logger.connection_warn(connection, format_args!("host channel closed"));
+            break;
         };
         let close_after_response = matches!(
             &response,

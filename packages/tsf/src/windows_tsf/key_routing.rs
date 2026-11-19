@@ -212,7 +212,7 @@ impl SharedState {
             .engine
             .borrow()
             .as_ref()
-            .map(|client| client.request_blocking(&request));
+            .map(|client| client.request(&request));
         let (reason, detail) = match response {
             Some(Ok(EngineResponse::KeyDecision(decision))) => {
                 if phase == KeyEventPhase::Down && decision.awaits_release {

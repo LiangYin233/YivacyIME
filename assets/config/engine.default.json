@@ -612,7 +612,6 @@
     "max_correction_scores": 8192
   },
   "server": {
-    "host_reply_timeout_ms": 10000,
     "accept_retry_ms": 100,
     "frame_timeout_ms": 30000,
     "write_timeout_ms": 1000,

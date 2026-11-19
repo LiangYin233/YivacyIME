@@ -1,38 +1,17 @@
-//! Key routing command execution and async continuation handling for [`Session`].
+//! Key routing command execution for [`Session`].
 
 use super::commit::CommitSelection;
 use super::Session;
-use crate::candidates::{CandidateQuery, CandidateQueryResult};
 use crate::key_routing::{
     is_non_editing_key, is_text_key, KeyCommand, KeyCompletion, KeyExecution, KeyIdentity,
     KeyRoutePlan, KeySessionState,
 };
-use std::fmt;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_types::{
     Action, CandidateSource, ErrorCode, HandleResult, KeyDisposition, KeyEffect, KeyEventPhase,
     KeyInputEvent, KeyRoutingContext, KeyRoutingDecision, KeyStroke, Snapshot, YivacyError,
 };
-
-/// Result of routing one key event on a [`Session`].
-#[must_use]
-pub enum KeyRouteOutcome {
-    Decision(KeyRoutingDecision),
-    PendingQuery {
-        query: CandidateQuery,
-        continuation: KeyRouteContinuation,
-    },
-}
-
-impl fmt::Debug for KeyRouteOutcome {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Decision(decision) => f.debug_tuple("Decision").field(decision).finish(),
-            Self::PendingQuery { .. } => f.write_str("PendingQuery { .. }"),
-        }
-    }
-}
 
 fn is_limit_error(error: &YivacyError) -> bool {
     matches!(
@@ -41,27 +20,11 @@ fn is_limit_error(error: &YivacyError) -> bool {
     )
 }
 
-/// Deferred routing work resumed once its background candidate query completes.
-#[must_use]
-#[derive(Clone, Debug)]
-pub struct KeyRouteContinuation {
-    kind: KeyRouteContinuationKind,
-}
-
-#[derive(Clone, Debug)]
-enum KeyRouteContinuationKind {
-    AwaitCandidates {
-        event: KeyInputEvent,
-        context: KeyRoutingContext,
-    },
-    CommitSuffix {
-        completion: KeyCompletion,
-        suffix: String,
-    },
-}
-
 impl Session {
     /// Evaluates one physical key event against key mappings and session state.
+    ///
+    /// A key that needs current candidates computes them inline, so the
+    /// returned decision is complete.
     ///
     /// # Errors
     ///
@@ -71,71 +34,40 @@ impl Session {
         &mut self,
         event: KeyInputEvent,
         context: &KeyRoutingContext,
-    ) -> Result<KeyRouteOutcome, YivacyError> {
+    ) -> Result<KeyRoutingDecision, YivacyError> {
         self.ensure_owner_thread()?;
-        let state = self.key_session_state();
-        match self.key_state.plan_key_event(event, context, state) {
-            KeyRoutePlan::AwaitCandidates => {
-                let query = self.prepare_candidate_query(Arc::new(AtomicBool::new(false)))?;
-                Ok(KeyRouteOutcome::PendingQuery {
-                    query,
-                    continuation: KeyRouteContinuation {
-                        kind: KeyRouteContinuationKind::AwaitCandidates {
-                            event,
-                            context: context.clone(),
-                        },
-                    },
-                })
-            }
-            KeyRoutePlan::Execute(execution) => {
-                let outcome = self.execute_key(execution, context)?;
-                if let KeyRouteOutcome::Decision(ref decision) = outcome {
-                    if decision.disposition == KeyDisposition::PassThrough
-                        && event.phase == KeyEventPhase::Down
-                        && !is_non_editing_key(event.stroke.virtual_key)
-                    {
-                        self.clear_committed_gram_context();
-                    }
+        let mut refreshed = false;
+        let execution = loop {
+            let state = self.key_session_state();
+            match self.key_state.plan_key_event(event, context, state) {
+                KeyRoutePlan::Execute(execution) => break execution,
+                KeyRoutePlan::CandidatesRequired if !refreshed => {
+                    self.refresh_candidates_for_key()?;
+                    refreshed = true;
                 }
-                Ok(outcome)
-            }
-        }
-    }
-
-    /// Resumes a deferred key route once its background candidate query finishes.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`YivacyError`] if called off the session owner thread or if
-    /// completing the deferred route fails with a non-limit error.
-    pub fn resume_key_route(
-        &mut self,
-        query_result: Option<CandidateQueryResult>,
-        continuation: KeyRouteContinuation,
-    ) -> Result<KeyRouteOutcome, YivacyError> {
-        self.ensure_owner_thread()?;
-        match continuation.kind {
-            KeyRouteContinuationKind::AwaitCandidates { event, context } => {
-                if query_result
-                    .map(|result| self.apply_candidate_query(result))
-                    .transpose()?
-                    .flatten()
-                    .is_none()
-                {
+                // A cancelled or empty refresh leaves the key consumed.
+                KeyRoutePlan::CandidatesRequired => {
                     return Ok(self.consume_on_limit(KeyIdentity::from(event.stroke)));
                 }
-                self.route_key_event(event, &context)
             }
-            KeyRouteContinuationKind::CommitSuffix { completion, suffix } => {
-                let Some(computation) =
-                    query_result.and_then(|result| self.accept_candidate_query(result))
-                else {
-                    return Ok(self.consume_on_limit(completion.identity));
-                };
-                let result = self.commit_computed_candidates(computation, &suffix);
-                self.finish_handle_on_limit(completion, result, |_| true)
-            }
+        };
+        let decision = self.execute_key(execution, context)?;
+        if decision.disposition == KeyDisposition::PassThrough
+            && event.phase == KeyEventPhase::Down
+            && !is_non_editing_key(event.stroke.virtual_key)
+        {
+            self.clear_committed_gram_context();
         }
+        Ok(decision)
+    }
+
+    /// Computes the candidates a key route needs, on the owner thread.
+    fn refresh_candidates_for_key(&mut self) -> Result<(), YivacyError> {
+        let query = self.prepare_candidate_query(Arc::new(AtomicBool::new(false)))?;
+        if let Some(result) = query.run()? {
+            self.apply_candidate_query(result)?;
+        }
+        Ok(())
     }
 
     fn key_session_state(&self) -> KeySessionState {
@@ -151,7 +83,7 @@ impl Session {
         &mut self,
         execution: KeyExecution,
         context: &KeyRoutingContext,
-    ) -> Result<KeyRouteOutcome, YivacyError> {
+    ) -> Result<KeyRoutingDecision, YivacyError> {
         let KeyExecution {
             completion,
             command,
@@ -228,7 +160,10 @@ impl Session {
         }
     }
 
-    fn guard_current_candidates(&mut self, completion: KeyCompletion) -> Option<KeyRouteOutcome> {
+    fn guard_current_candidates(
+        &mut self,
+        completion: KeyCompletion,
+    ) -> Option<KeyRoutingDecision> {
         if !self.is_composing() {
             Some(self.finish_decision(completion, KeyDisposition::PassThrough, None, None, false))
         } else if !self.candidates_current {
@@ -245,7 +180,7 @@ impl Session {
         effect: Option<KeyEffect>,
         snapshot: Option<Snapshot>,
         candidates_changed: bool,
-    ) -> KeyRouteOutcome {
+    ) -> KeyRoutingDecision {
         let mut decision = self.decision(
             completion.identity,
             disposition,
@@ -258,14 +193,14 @@ impl Session {
         }
         self.key_state
             .finish_execution(completion.alternating_mapping_index);
-        KeyRouteOutcome::Decision(decision)
+        decision
     }
 
     fn or_consume_on_limit(
         &mut self,
         completion: KeyCompletion,
-        outcome: Result<KeyRouteOutcome, YivacyError>,
-    ) -> Result<KeyRouteOutcome, YivacyError> {
+        outcome: Result<KeyRoutingDecision, YivacyError>,
+    ) -> Result<KeyRoutingDecision, YivacyError> {
         match outcome {
             Err(error) if is_limit_error(&error) => Ok(self.consume_on_limit(completion.identity)),
             other => other,
@@ -277,7 +212,7 @@ impl Session {
         completion: KeyCompletion,
         result: Result<HandleResult, YivacyError>,
         candidates_changed: impl FnOnce(&HandleResult) -> bool,
-    ) -> Result<KeyRouteOutcome, YivacyError> {
+    ) -> Result<KeyRoutingDecision, YivacyError> {
         let outcome = result.map(|handled| {
             let changed = candidates_changed(&handled);
             self.finish_decision(
@@ -291,17 +226,17 @@ impl Session {
         self.or_consume_on_limit(completion, outcome)
     }
 
-    fn consume_on_limit(&mut self, identity: KeyIdentity) -> KeyRouteOutcome {
-        KeyRouteOutcome::Decision(self.decision(
+    fn consume_on_limit(&mut self, identity: KeyIdentity) -> KeyRoutingDecision {
+        self.decision(
             identity,
             KeyDisposition::Consume,
             None,
             Some(self.snapshot.clone()),
             false,
-        ))
+        )
     }
 
-    fn consume_unchanged(&mut self, completion: KeyCompletion) -> KeyRouteOutcome {
+    fn consume_unchanged(&mut self, completion: KeyCompletion) -> KeyRoutingDecision {
         self.finish_decision(completion, KeyDisposition::Consume, None, None, false)
     }
 
@@ -310,11 +245,28 @@ impl Session {
         completion: KeyCompletion,
         suffix: &str,
         candidates_changed_on_clear: bool,
-    ) -> Result<KeyRouteOutcome, YivacyError> {
+    ) -> Result<KeyRoutingDecision, YivacyError> {
         let result = self.commit_with_suffix(suffix);
         self.finish_handle_on_limit(completion, result, |handled| {
             handled.committed.is_some() || candidates_changed_on_clear
         })
+    }
+
+    /// Commits a suffix whose candidate selection needs its list computed inline.
+    fn commit_with_computed_suffix(
+        &mut self,
+        completion: KeyCompletion,
+        suffix: &str,
+    ) -> Result<KeyRoutingDecision, YivacyError> {
+        let query = self.prepare_candidate_query(Arc::new(AtomicBool::new(false)))?;
+        let Some(query_result) = query.run()? else {
+            return Ok(self.consume_on_limit(completion.identity));
+        };
+        let Some(computation) = self.accept_candidate_query(query_result) else {
+            return Ok(self.consume_on_limit(completion.identity));
+        };
+        let result = self.commit_computed_candidates(computation, suffix);
+        self.finish_handle_on_limit(completion, result, |_| true)
     }
 
     fn commit_active_with_suffix(
@@ -322,7 +274,7 @@ impl Session {
         context: &KeyRoutingContext,
         suffix: &str,
         completion: KeyCompletion,
-    ) -> Result<KeyRouteOutcome, YivacyError> {
+    ) -> Result<KeyRoutingDecision, YivacyError> {
         let before_candidates_empty = self.snapshot.candidates.is_empty();
         if self.mode.is_extension() && before_candidates_empty {
             return Ok(self.consume_unchanged(completion));
@@ -330,19 +282,7 @@ impl Session {
         if let Some(candidate_id) = self.active_candidate(context) {
             let outcome = match self.select_candidate_deferred_with_suffix(candidate_id, suffix) {
                 Ok(result) if result.committed.is_none() && !suffix.is_empty() => {
-                    let query = self.prepare_candidate_query(Arc::new(AtomicBool::new(false)))?;
-                    Ok(KeyRouteOutcome::PendingQuery {
-                        query,
-                        continuation: KeyRouteContinuation {
-                            kind: KeyRouteContinuationKind::CommitSuffix {
-                                completion: KeyCompletion {
-                                    override_disposition: None,
-                                    ..completion
-                                },
-                                suffix: suffix.to_owned(),
-                            },
-                        },
-                    })
+                    self.commit_with_computed_suffix(completion, suffix)
                 }
                 Ok(result) => {
                     let candidates_changed = result.committed.is_some() || !before_candidates_empty;
@@ -366,7 +306,7 @@ impl Session {
         &mut self,
         context: &KeyRoutingContext,
         completion: KeyCompletion,
-    ) -> Result<KeyRouteOutcome, YivacyError> {
+    ) -> Result<KeyRoutingDecision, YivacyError> {
         if let Some(outcome) = self.guard_current_candidates(completion) {
             return Ok(outcome);
         }
@@ -386,7 +326,7 @@ impl Session {
         ordinal: usize,
         fallback_stroke: KeyStroke,
         completion: KeyCompletion,
-    ) -> Result<KeyRouteOutcome, YivacyError> {
+    ) -> Result<KeyRoutingDecision, YivacyError> {
         if let Some(outcome) = self.guard_current_candidates(completion) {
             return Ok(outcome);
         }
@@ -400,7 +340,7 @@ impl Session {
         &mut self,
         candidate_id: u32,
         completion: KeyCompletion,
-    ) -> Result<KeyRouteOutcome, YivacyError> {
+    ) -> Result<KeyRoutingDecision, YivacyError> {
         let result = self.select_candidate_deferred(candidate_id);
         self.finish_handle_on_limit(completion, result, |_| true)
     }
@@ -409,7 +349,7 @@ impl Session {
         &mut self,
         stroke: KeyStroke,
         completion: KeyCompletion,
-    ) -> Result<KeyRouteOutcome, YivacyError> {
+    ) -> Result<KeyRoutingDecision, YivacyError> {
         let snapshot = if self.mode.is_extension() {
             Some(self.handle(Action::Cancel)?.snapshot)
         } else if self.is_composing() && is_text_key(stroke) {

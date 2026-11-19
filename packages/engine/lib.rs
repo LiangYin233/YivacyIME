@@ -22,7 +22,7 @@ pub use engine::{
     CandidateStageTimings, Engine, EngineOpenError, EngineOpenOptions, EngineOpenStage,
     EngineParameters, ExtensionConfig,
 };
-pub use session::{EditResult, KeyRouteContinuation, KeyRouteOutcome, Session};
+pub use session::{EditResult, Session};
 pub use yivacy_types::{
     Action, Candidate, CandidateAttribute, CandidateNav as ConfigCandidateNav, CandidateSource,
     CommitResult, ContextScoreSnapshot, ErrorCode, HandleResult, InputMode as ConfigInputMode,

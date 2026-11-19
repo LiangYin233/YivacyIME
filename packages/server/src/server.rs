@@ -148,7 +148,7 @@ enum HostMessage {
     QueryComplete {
         owner: ConnectionId,
         query_id: QueryId,
-        reply_to: Option<RequestId>,
+        request_id: RequestId,
         result: Result<Option<yivacy_engine::CandidateQueryResult>, yivacy_engine::YivacyError>,
     },
     Request {
@@ -440,7 +440,7 @@ fn dispatch_step(
                 HostWork::Query {
                     owner,
                     query_id,
-                    reply_to,
+                    request_id,
                     query,
                 } => {
                     let tx = completion_tx.clone();
@@ -451,7 +451,7 @@ fn dispatch_step(
                             let _ = tx.send(HostMessage::QueryComplete {
                                 owner,
                                 query_id,
-                                reply_to,
+                                request_id,
                                 result,
                             });
                         })
@@ -460,7 +460,7 @@ fn dispatch_step(
                         let recovery = host.finish_query(
                             owner,
                             query_id,
-                            reply_to,
+                            request_id,
                             Err(yivacy_engine::YivacyError::new(
                                 yivacy_engine::ErrorCode::Internal,
                             )),
@@ -529,13 +529,13 @@ fn run_host(
             HostMessage::QueryComplete {
                 owner,
                 query_id,
-                reply_to,
+                request_id,
                 result,
             } => {
                 let disconnect_step =
                     disconnect_closed_query_owners(&mut host, owner, &pending_replies);
                 dispatch_replies(disconnect_step.replies, &mut pending_replies);
-                let step = host.finish_query(owner, query_id, reply_to, result);
+                let step = host.finish_query(owner, query_id, request_id, result);
                 dispatch_step(&mut host, step, &mut pending_replies, &completion_tx);
             }
             HostMessage::Disconnect { connection } => {

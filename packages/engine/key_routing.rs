@@ -22,7 +22,7 @@ pub(super) struct KeySessionState {
 /// Pure routing plan produced by [`KeyRouteState::plan_key_event`].
 #[derive(Clone, Debug)]
 pub(super) enum KeyRoutePlan {
-    AwaitCandidates,
+    CandidatesRequired,
     Execute(KeyExecution),
 }
 
@@ -207,7 +207,7 @@ impl KeyRouteState {
     ) -> KeyRoutePlan {
         let intent = self.resolve_key_down_intent(stroke, context, state);
         if !context.navigation_pending && key_down_intent_requires_candidates(&intent, state) {
-            return KeyRoutePlan::AwaitCandidates;
+            return KeyRoutePlan::CandidatesRequired;
         }
         let identity = KeyIdentity::from(stroke);
         let tap_mapping_index = match &intent {
@@ -267,7 +267,7 @@ impl KeyRouteState {
         state: KeySessionState,
     ) -> KeyRoutePlan {
         if !context.navigation_pending && self.key_up_requires_candidates(stroke, state) {
-            return KeyRoutePlan::AwaitCandidates;
+            return KeyRoutePlan::CandidatesRequired;
         }
         let identity = KeyIdentity::from(stroke);
         let Some((mapping_index, output)) =

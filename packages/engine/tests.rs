@@ -273,11 +273,15 @@ macro_rules! yivacy_tests {
             let down = session
                 .route_key_event(KeyInputEvent { phase: KeyEventPhase::Down, stroke: shift_down }, &ctx)
                 .unwrap();
-            assert!(matches!(down, KeyRouteOutcome::Decision(ref d) if d.disposition == KeyDisposition::PassThrough && d.effect.is_none() && d.awaits_release));
+            assert_eq!(down.disposition, KeyDisposition::PassThrough);
+            assert!(down.effect.is_none());
+            assert!(down.awaits_release);
             let up = session
                 .route_key_event(KeyInputEvent { phase: KeyEventPhase::Up, stroke: shift_down }, &ctx)
                 .unwrap();
-            assert!(matches!(up, KeyRouteOutcome::Decision(ref d) if d.effect == Some(KeyEffect::ToggleInputMode) && d.disposition == KeyDisposition::PassThrough && !d.awaits_release));
+            assert_eq!(up.effect, Some(KeyEffect::ToggleInputMode));
+            assert_eq!(up.disposition, KeyDisposition::PassThrough);
+            assert!(!up.awaits_release);
 
             // Chorded Shift + A cancels tap gesture.
             let _ = session.route_key_event(KeyInputEvent { phase: KeyEventPhase::Down, stroke: shift_down }, &ctx).unwrap();
@@ -288,11 +292,11 @@ macro_rules! yivacy_tests {
                 ..KeyStroke::text('A')
             };
             let chord = session.route_key_event(KeyInputEvent { phase: KeyEventPhase::Down, stroke: chord_a }, &ctx).unwrap();
-            assert!(matches!(chord, KeyRouteOutcome::Decision(ref d) if !d.awaits_release));
+            assert!(!chord.awaits_release);
             let shift_up = session
                 .route_key_event(KeyInputEvent { phase: KeyEventPhase::Up, stroke: shift_down }, &ctx)
                 .unwrap();
-            assert!(matches!(shift_up, KeyRouteOutcome::Decision(ref d) if d.effect.is_none()));
+            assert!(shift_up.effect.is_none());
 
             // Shift pressed while Ctrl is held is a chord, not a tap.
             let ctrl_shift = KeyStroke { modifiers: KeyModifiers(KeyModifiers::SHIFT | KeyModifiers::CONTROL), ..shift_down };
@@ -300,23 +304,25 @@ macro_rules! yivacy_tests {
             let held = session
                 .route_key_event(KeyInputEvent { phase: KeyEventPhase::Up, stroke: ctrl_shift }, &ctx)
                 .unwrap();
-            assert!(matches!(held, KeyRouteOutcome::Decision(ref d) if d.effect.is_none()));
+            assert!(held.effect.is_none());
 
             // The release of a key without a tap mapping passes through.
             let a_up = session
                 .route_key_event(KeyInputEvent { phase: KeyEventPhase::Up, stroke: chord_a }, &ctx)
                 .unwrap();
-            assert!(matches!(a_up, KeyRouteOutcome::Decision(ref d) if d.disposition == KeyDisposition::PassThrough && d.effect.is_none()));
+            assert_eq!(a_up.disposition, KeyDisposition::PassThrough);
+            assert!(a_up.effect.is_none());
 
             // Alternating quotes emit “ then ” cleanly.
             let quote = KeyStroke { virtual_key: key_codes::VK_OEM_7, unicode: Some('\''), ..KeyStroke::text('\'') };
             let q1 = session.route_key_event(KeyInputEvent { phase: KeyEventPhase::Down, stroke: quote }, &ctx).unwrap();
-            assert!(matches!(q1, KeyRouteOutcome::Decision(ref d) if d.snapshot.as_ref().and_then(|s| s.committed.as_ref()).is_some_and(|c| c.text == "“")));
+            assert_eq!(q1.snapshot.as_ref().and_then(|s| s.committed.as_ref()).map(|c| c.text.as_str()), Some("“"));
             let q2 = session.route_key_event(KeyInputEvent { phase: KeyEventPhase::Down, stroke: quote }, &ctx).unwrap();
-            assert!(matches!(q2, KeyRouteOutcome::Decision(ref d) if d.snapshot.as_ref().and_then(|s| s.committed.as_ref()).is_some_and(|c| c.text == "”")));
+            assert_eq!(q2.snapshot.as_ref().and_then(|s| s.committed.as_ref()).map(|c| c.text.as_str()), Some("”"));
 
-            // Navigation dispatches immediately; candidate-requiring Commit awaits candidates
-            // when navigation_pending == false, and suppresses waiting when navigation_pending == true.
+            // Navigation dispatches immediately; candidate-requiring Commit computes its
+            // candidates inline when navigation_pending == false, and suppresses the wait
+            // when navigation_pending == true.
             session.handle(Action::Cancel).unwrap();
             session.edit(Action::InsertText("nihao".into())).unwrap();
             let right = KeyStroke { virtual_key: key_codes::VK_RIGHT, unicode: None, modifiers: KeyModifiers(0), ..KeyStroke::text('\0') };
@@ -328,12 +334,11 @@ macro_rules! yivacy_tests {
                     navigation_pending: false,
                 },
             ).unwrap();
-            assert!(matches!(
-                nav_res,
-                KeyRouteOutcome::Decision(ref d)
-                    if d.disposition == KeyDisposition::Consume
-                        && d.effect == Some(KeyEffect::Navigate { nav: CandidateNav::Move { delta: 1 } })
-            ));
+            assert_eq!(nav_res.disposition, KeyDisposition::Consume);
+            assert_eq!(
+                nav_res.effect,
+                Some(KeyEffect::Navigate { nav: CandidateNav::Move { delta: 1 } })
+            );
 
             let space = KeyStroke { virtual_key: key_codes::VK_SPACE, unicode: Some(' '), modifiers: KeyModifiers(0), ..KeyStroke::text(' ') };
             let suppressed = session.route_key_event(
@@ -344,30 +349,24 @@ macro_rules! yivacy_tests {
                     navigation_pending: true,
                 },
             ).unwrap();
-            assert!(matches!(suppressed, KeyRouteOutcome::Decision(_)));
+            assert_eq!(suppressed.disposition, KeyDisposition::Consume);
+            assert!(suppressed.effect.is_none());
 
             session.handle(Action::Cancel).unwrap();
             session.edit(Action::InsertText("nihao".into())).unwrap();
-            match session.route_key_event(
+            let committed = session.route_key_event(
                 KeyInputEvent { phase: KeyEventPhase::Down, stroke: space },
                 &KeyRoutingContext {
                     input_mode: InputMode::Chinese,
                     viewport: None,
                     navigation_pending: false,
                 },
-            ).unwrap() {
-                KeyRouteOutcome::PendingQuery { query, continuation } => {
-                    let result = query.run().unwrap();
-                    let resumed = session.resume_key_route(result, continuation).unwrap();
-                    assert!(matches!(
-                        resumed,
-                        KeyRouteOutcome::Decision(ref d)
-                            if d.disposition == KeyDisposition::Consume
-                                && d.snapshot.as_ref().and_then(|s| s.committed.as_ref()).is_some_and(|c| c.text == "你好")
-                    ));
-                }
-                other => panic!("expected PendingQuery, got {other:?}"),
-            }
+            ).unwrap();
+            assert_eq!(committed.disposition, KeyDisposition::Consume);
+            assert_eq!(
+                committed.snapshot.as_ref().and_then(|s| s.committed.as_ref()).map(|c| c.text.as_str()),
+                Some("你好")
+            );
         }
 
         #[test]
@@ -458,10 +457,7 @@ macro_rules! yivacy_tests {
                 },
             };
             let shift_res = session.route_key_event(shift_down, &routing_ctx).unwrap();
-            assert!(matches!(
-                shift_res,
-                KeyRouteOutcome::Decision(d) if d.disposition == KeyDisposition::PassThrough
-            ));
+            assert_eq!(shift_res.disposition, KeyDisposition::PassThrough);
             assert_eq!(session.gram_context(), "语开心");
 
             let backspace_up = KeyInputEvent {
@@ -483,10 +479,7 @@ macro_rules! yivacy_tests {
                 },
             };
             let back_res = session.route_key_event(backspace_down, &routing_ctx).unwrap();
-            assert!(matches!(
-                back_res,
-                KeyRouteOutcome::Decision(d) if d.disposition == KeyDisposition::PassThrough
-            ));
+            assert_eq!(back_res.disposition, KeyDisposition::PassThrough);
             assert_eq!(session.gram_context(), "");
 
             // Punctuation commit (LiteralText) and punctuation suffix clear context.
@@ -579,10 +572,7 @@ macro_rules! yivacy_tests {
             let idle_route = session
                 .route_key_event(KeyInputEvent { phase: KeyEventPhase::Down, stroke: shift_a }, &ctx)
                 .unwrap();
-            assert!(matches!(
-                idle_route,
-                KeyRouteOutcome::Decision(ref d) if d.disposition == KeyDisposition::PassThrough
-            ));
+            assert_eq!(idle_route.disposition, KeyDisposition::PassThrough);
 
             // Case-insensitive composition recalls mixed word cleanly.
             let ad = session.handle(Action::InsertText("ADGaiNai".into())).unwrap();

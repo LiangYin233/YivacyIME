@@ -2,9 +2,9 @@
 //!
 //! One [`EngineHost`] instance owns one active [`Session`] and an optional
 //! [`LearningStore`] at a time. It handles authentication (`HELLO_REQUIRED`),
-//! deferred key-routing continuations, and background refresh arbitration
-//! internally, returning transport-neutral [`HostStep`] instructions for the IPC
-//! loop to execute.
+//! synchronous key routing, and background refresh arbitration internally,
+//! returning transport-neutral [`HostStep`] instructions for the IPC loop to
+//! execute.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -17,8 +17,7 @@ use yivacy_engine::{
     Action, CandidateQuery, CandidateQueryResult, ConfigKeyMapping, Engine, EngineOpenOptions,
     EngineOpenStage, ErrorCode, ExtensionResources, KeyCandidateViewport,
     KeyDisposition as EngineKeyDisposition, KeyEffect as EngineKeyEffect, KeyInputEvent,
-    KeyRouteContinuation, KeyRouteOutcome, KeyRoutingContext, KeyRoutingDecision, LearningSink,
-    Session, Snapshot, YivacyError,
+    KeyRoutingContext, KeyRoutingDecision, LearningSink, Session, Snapshot, YivacyError,
 };
 use yivacy_host::{DataRoot, DataTransaction, ExtensionConfig};
 use yivacy_ipc::engine::{
@@ -151,7 +150,7 @@ pub(crate) enum HostWork {
     Query {
         owner: ConnectionId,
         query_id: QueryId,
-        reply_to: Option<RequestId>,
+        request_id: RequestId,
         query: CandidateQuery,
     },
     Merge {
@@ -193,12 +192,6 @@ impl Drop for ActiveSession {
 struct Client {
     id: String,
     process_id: u32,
-}
-
-struct PendingKey {
-    request_id: RequestId,
-    connection: ConnectionId,
-    continuation: KeyRouteContinuation,
 }
 
 /// Coordinates per-connection background refresh ordering and monotonic query IDs.
@@ -263,7 +256,6 @@ pub struct EngineHost {
     learning_enabled: bool,
     database: Option<PathBuf>,
     queries: QueryTracker,
-    pending_keys: HashMap<QueryId, PendingKey>,
     maintenance_running: bool,
 }
 
@@ -283,7 +275,6 @@ impl EngineHost {
             learning_enabled: false,
             database: None,
             queries: QueryTracker::default(),
-            pending_keys: HashMap::new(),
             maintenance_running: false,
         }
     }
@@ -356,7 +347,6 @@ impl EngineHost {
             learning_enabled: options.parameters.learning.enabled,
             database: Some(transaction.user_db()),
             queries: QueryTracker::default(),
-            pending_keys: HashMap::new(),
             maintenance_running: false,
         })
     }
@@ -410,13 +400,13 @@ impl EngineHost {
             let Some(HostWork::Query {
                 owner,
                 query_id,
-                reply_to,
+                request_id,
                 query,
             }) = step.work.pop()
             else {
                 panic!("synchronous test driver expected a reply or query work");
             };
-            step = self.finish_query(owner, query_id, reply_to, query.run());
+            step = self.finish_query(owner, query_id, request_id, query.run());
         }
     }
 
@@ -522,33 +512,16 @@ impl EngineHost {
         }
     }
 
-    /// Completes one background or deferred candidate query and drives any resumed key or reply.
+    /// Completes one background candidate query and replies to its request.
     pub(crate) fn finish_query(
         &mut self,
         owner: ConnectionId,
         query_id: QueryId,
-        reply_to: Option<RequestId>,
+        request_id: RequestId,
         result: Result<Option<CandidateQueryResult>, YivacyError>,
     ) -> HostStep {
         self.queries.finish_refresh(owner, query_id);
-        if let Some(pending) = self.pending_keys.remove(&query_id) {
-            return match result {
-                Ok(query_result) => {
-                    self.drive_key_route(pending.request_id, pending.connection, |session| {
-                        session.resume_key_route(query_result, pending.continuation)
-                    })
-                }
-                Err(failure) => {
-                    HostStep::reply(pending.request_id, error_response(failure.code().as_u32()))
-                }
-            };
-        }
-
-        let response = self.apply_query_result(owner, result);
-        match reply_to {
-            Some(request_id) => HostStep::reply(request_id, response),
-            None => HostStep::default(),
-        }
+        HostStep::reply(request_id, self.apply_query_result(owner, result))
     }
 
     /// Completes one off-thread user data merge and clears the maintenance lock.
@@ -561,26 +534,14 @@ impl EngineHost {
         HostStep::reply(request_id, response)
     }
 
-    /// Releases the client, active session, and any deferred requests owned by `connection`.
+    /// Releases the client, active session, and background queries owned by `connection`.
     pub(crate) fn disconnect(&mut self, connection: ConnectionId) -> HostStep {
         self.clients.remove(&connection);
         self.release_session(connection);
         self.queries.drop_connection(connection);
 
-        let mut replies = Vec::new();
-        for (query_id, pending) in std::mem::take(&mut self.pending_keys) {
-            if pending.connection == connection {
-                replies.push((
-                    pending.request_id,
-                    error_response(error_code::NO_ACTIVE_SESSION),
-                ));
-            } else {
-                self.pending_keys.insert(query_id, pending);
-            }
-        }
-
         HostStep {
-            replies,
+            replies: Vec::new(),
             work: Vec::new(),
             shutdown_requested: false,
         }
@@ -707,12 +668,6 @@ impl EngineHost {
             .map(|active| &mut active.session)
     }
 
-    fn key_query_active(&self, owner: ConnectionId) -> bool {
-        self.pending_keys
-            .values()
-            .any(|pending| pending.connection == owner)
-    }
-
     fn query_owner(
         &self,
         process_id: u32,
@@ -778,12 +733,9 @@ impl EngineHost {
             Err(response) => return HostStep::reply(request_id, response),
         };
         let cancellation = cancellation.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
-        // Keys take priority over background refreshes, and superseded or cancelled refreshes
-        // return the existing retained view without interrupting an active query.
-        if self.key_query_active(owner)
-            || cancellation.load(Ordering::Acquire)
-            || self.queries.is_superseded(owner, refresh_id)
-        {
+        // A cancelled or superseded refresh returns the existing retained view
+        // without interrupting an active query.
+        if cancellation.load(Ordering::Acquire) || self.queries.is_superseded(owner, refresh_id) {
             return HostStep::reply(request_id, self.apply_query_result(owner, Ok(None)));
         }
         let query = match self.prepare_query(owner, cancellation) {
@@ -796,7 +748,7 @@ impl EngineHost {
             work: vec![HostWork::Query {
                 owner,
                 query_id,
-                reply_to: Some(request_id),
+                request_id,
                 query,
             }],
             shutdown_requested: false,
@@ -810,49 +762,14 @@ impl EngineHost {
         route: KeyRouteRequest,
     ) -> HostStep {
         let (event, context) = key_routing_input(&route);
-        self.drive_key_route(request_id, connection, |session| {
-            session.route_key_event(event, &context)
-        })
-    }
-
-    fn drive_key_route(
-        &mut self,
-        request_id: RequestId,
-        connection: ConnectionId,
-        route: impl FnOnce(&mut Session) -> Result<KeyRouteOutcome, YivacyError>,
-    ) -> HostStep {
         let Some(session) = self.active_session(connection) else {
             return HostStep::reply(request_id, error_response(error_code::NO_ACTIVE_SESSION));
         };
-        match route(session) {
-            Ok(KeyRouteOutcome::Decision(decision)) => {
-                let response = key_decision_response(session, decision);
-                HostStep::reply(request_id, EngineResponse::KeyDecision(response))
-            }
-            Ok(KeyRouteOutcome::PendingQuery {
-                query,
-                continuation,
-            }) => {
-                let query_id = self.queries.allocate_id();
-                self.pending_keys.insert(
-                    query_id,
-                    PendingKey {
-                        request_id,
-                        connection,
-                        continuation,
-                    },
-                );
-                HostStep {
-                    replies: Vec::new(),
-                    work: vec![HostWork::Query {
-                        owner: connection,
-                        query_id,
-                        reply_to: None,
-                        query,
-                    }],
-                    shutdown_requested: false,
-                }
-            }
+        match session.route_key_event(event, &context) {
+            Ok(decision) => HostStep::reply(
+                request_id,
+                EngineResponse::KeyDecision(key_decision_response(session, decision)),
+            ),
             Err(failure) => HostStep::reply(request_id, error_response(failure.code().as_u32())),
         }
     }

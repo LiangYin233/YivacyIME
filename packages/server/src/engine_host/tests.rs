@@ -230,7 +230,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn async_refresh_cancellation_and_pending_key_route_complete_cleanly() {
+        fn async_refresh_cancellation_and_synchronous_key_route_complete_cleanly() {
             let mappings = vec![KeyMapping {
                 key: KeyPattern {
                     virtual_key: VK_SPACE,
@@ -279,7 +279,7 @@ macro_rules! yivacy_tests {
                 EngineResponse::Update(ref u) if !u.view.candidates_selectable
             ));
 
-            // RouteKeyEvent requiring candidates schedules HostWork::Query and finishes via finish_query.
+            // RouteKeyEvent computes the candidates it needs and replies in the same step.
             for ch in ['i', 'h', 'a', 'o'] {
                 let _ = host.handle(1, EngineRequest::Edit(EditRequest { action: EditAction::Key(KeyStrokeView::text(ch)) }));
             }
@@ -298,13 +298,9 @@ macro_rules! yivacy_tests {
                 }),
                 None,
             );
-            let HostWork::Query { owner, query_id, reply_to, query } = route_step.work.into_iter().next().unwrap() else {
-                panic!("expected HostWork::Query");
-            };
-            let result = query.run();
-            let resumed = host.finish_query(owner, query_id, reply_to, result);
+            assert!(route_step.work.is_empty());
             assert!(matches!(
-                resumed.replies.as_slice(),
+                route_step.replies.as_slice(),
                 [(30, EngineResponse::KeyDecision(ref d))]
                     if d.view.as_ref().and_then(|v| v.commit_utf16.as_ref()).is_some()
             ));

@@ -4,8 +4,6 @@ mod commit;
 mod input;
 mod key_execution;
 
-pub use key_execution::{KeyRouteContinuation, KeyRouteOutcome};
-
 use super::candidates::{
     CandidateComputation, CandidateInput, CandidateLearning, CandidateQuery, CandidateQueryResult,
     LearningPolicy,
@@ -487,7 +485,7 @@ impl Session {
         }
     }
 
-    /// Captures the current revision into a cancellable background candidate query.
+    /// Captures the current revision into a cancellable candidate query.
     ///
     /// # Errors
     ///

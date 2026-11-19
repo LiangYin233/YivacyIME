@@ -35,7 +35,7 @@ pub(super) struct CandidateComputation {
     pub(super) analysis_cache: Option<Arc<yivacy_model::SegmentationAnalysis>>,
 }
 
-/// Isolated candidate work prepared by the session owner and evaluated off-thread.
+/// Isolated candidate work prepared by the session owner and run by its caller.
 pub struct CandidateQuery {
     engine: Engine,
     input: CandidateInput,

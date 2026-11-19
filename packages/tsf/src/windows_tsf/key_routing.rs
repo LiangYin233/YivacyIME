@@ -212,7 +212,7 @@ impl SharedState {
             .engine
             .borrow()
             .as_ref()
-            .map(|client| client.request_until(&request, self.key_request_deadline()));
+            .map(|client| client.request_blocking(&request));
         let (reason, detail) = match response {
             Some(Ok(EngineResponse::KeyDecision(decision))) => {
                 if phase == KeyEventPhase::Down && decision.awaits_release {
@@ -291,7 +291,7 @@ impl SharedState {
         ));
         self.teardown_cached_composition(key, reason);
         self.publish_ended_view(key, reason);
-        self.detach_context_for_key(key);
+        self.detach_context(key);
     }
 
     /// Falls back to the host after a failed key route. A release changed

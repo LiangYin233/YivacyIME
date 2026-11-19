@@ -189,7 +189,6 @@ struct SharedState {
     /// the host dispatches from inside a key callback cannot start a second
     /// edit session.
     busy: Cell<bool>,
-    key_deadline: Cell<Option<std::time::Instant>>,
     /// The key whose release the engine awaits to finish a tap gesture.
     tap_release: Cell<Option<KeyIdentity>>,
     /// Number of asynchronous edit sessions still ordered ahead of new writes.
@@ -200,13 +199,11 @@ struct SharedState {
 struct CallbackGuard<'a> {
     state: &'a SharedState,
     was_busy: bool,
-    previous_deadline: Option<std::time::Instant>,
 }
 
 impl Drop for CallbackGuard<'_> {
     fn drop(&mut self) {
         self.state.busy.set(self.was_busy);
-        self.state.key_deadline.set(self.previous_deadline);
         if !self.was_busy && self.state.wake_pending.replace(false) {
             self.state.wake_candidate_actions();
         }
@@ -265,7 +262,6 @@ impl SharedState {
             observed_mode_generation: Cell::new(0),
             language_bar: RefCell::new(None),
             busy: Cell::new(false),
-            key_deadline: Cell::new(None),
             tap_release: Cell::new(None),
             pending_edit_sessions: Cell::new(0),
         })
@@ -335,14 +331,7 @@ impl SharedState {
         CallbackGuard {
             state: self,
             was_busy,
-            previous_deadline: self.key_deadline.get(),
         }
-    }
-
-    fn key_request_deadline(&self) -> std::time::Instant {
-        self.key_deadline
-            .get()
-            .unwrap_or_else(|| std::time::Instant::now() + super::engine_client::KEY_ROUTE_TIMEOUT)
     }
 
     fn install_language_bar(

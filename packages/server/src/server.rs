@@ -227,6 +227,16 @@ fn accept_connections(
     );
 }
 
+/// Requests whose replies are awaited without `host_reply_timeout_ms`: user data
+/// merges, and key routing, which matches the unbounded key waits of weasel and
+/// qingjian. Every other request keeps the configured budget.
+fn waits_without_reply_timeout(request: &EngineRequest) -> bool {
+    matches!(
+        request,
+        EngineRequest::UserDataMerge(_) | EngineRequest::RouteKeyEvent(_)
+    )
+}
+
 fn serve_connection(
     parameters: yivacy_host::ServerParameters,
     mut stream: PipeStream,
@@ -280,7 +290,7 @@ fn serve_connection(
         )
         .then(|| Arc::new(AtomicBool::new(false)));
         let shutdown = matches!(request, EngineRequest::Shutdown);
-        let long_operation = matches!(request, EngineRequest::UserDataMerge(_));
+        let unbounded_reply = waits_without_reply_timeout(&request);
         let (written_tx, written_rx) = if shutdown {
             let (tx, rx) = mpsc::channel();
             (Some(tx), Some(rx))
@@ -302,7 +312,7 @@ fn serve_connection(
         if sent.is_err() {
             break;
         }
-        let response = if long_operation {
+        let response = if unbounded_reply {
             reply_rx
                 .recv()
                 .map_err(|_| mpsc::RecvTimeoutError::Disconnected)

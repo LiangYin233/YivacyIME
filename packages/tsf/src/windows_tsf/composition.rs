@@ -196,7 +196,7 @@ impl SharedState {
             self.request_teardown_update(key, "asynchronous_edit_session_failed", teardown);
         }
         self.publish_ended_view(key, "asynchronous_edit_session_failed");
-        self.detach_context_for_key(key);
+        self.detach_context(key);
         None
     }
 
@@ -352,7 +352,7 @@ impl SharedState {
                     self.request_teardown_update(key, "request_edit_session_failed", teardown);
                 }
                 self.publish_ended_view(key, "request_edit_session_failed");
-                self.detach_context_for_key(key);
+                self.detach_context(key);
                 return ViewApplyResult::RequestEditSessionFailed;
             }
         };
@@ -482,7 +482,7 @@ impl SharedState {
             let request = EngineRequest::Input(InputRequest {
                 action: engine_action,
             });
-            client.request_until(&request, self.key_request_deadline())
+            client.request(&request)
         };
         match response {
             Ok(EngineResponse::Update(update)) => {

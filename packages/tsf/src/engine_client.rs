@@ -2,7 +2,8 @@
 //!
 //! The TSF thread uses a long-lived main connection for session and key requests.
 //! Candidate queries and liveness probes use separate connections. A monitor
-//! reconnects the main channel while foreground exchanges keep their deadlines.
+//! reconnects the main channel; ordinary requests stay bounded while key
+//! routing waits for the reply.
 
 use parking_lot::{Condvar, Mutex as ConnectionMutex, MutexGuard};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -23,13 +24,10 @@ use crate::debug;
 pub const CONNECT_RETRY: Duration = Duration::from_millis(250);
 /// Default bounded wait for one engine request.
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
-/// Synchronous budget for one key decision on the host input callback.
-///
-/// A key decision can legitimately wait for a candidate refresh (space,
-/// punctuation, or navigation while composing), so this must cover a whole
-/// candidate query rather than one pipe round trip. It still stays far below
-/// the request budget: a late decision degrades to host passthrough.
-pub const KEY_ROUTE_TIMEOUT: Duration = Duration::from_secs(1);
+/// Effectively unbounded exchange budget: the pipe transport caps one wait at
+/// `u32::MAX - 1` ms, so this keeps deadline arithmetic finite while matching
+/// the unbounded key waits of weasel and qingjian.
+const BLOCKING_REQUEST_WAIT: Duration = Duration::from_millis(u32::MAX as u64 - 1);
 /// Budget for the greeting of a fresh connection.
 ///
 /// This runs on the monitor thread, never in the key path, so it can be more
@@ -216,13 +214,15 @@ impl EngineClient {
         self.request_until(request, Instant::now() + self.request_timeout)
     }
 
-    /// Test helper: performs a key decision within the foreground callback budget.
-    #[cfg(test)]
-    pub(crate) fn route_key(
+    /// Performs one request whose reply is awaited without a practical budget.
+    ///
+    /// Only a transport error aborts the exchange; a slow backend keeps the
+    /// caller waiting instead of degrading the key to host passthrough.
+    pub fn request_blocking(
         &self,
         request: &EngineRequest,
     ) -> Result<EngineResponse, EngineClientError> {
-        self.request_until(request, Instant::now() + KEY_ROUTE_TIMEOUT)
+        self.request_until(request, Instant::now() + BLOCKING_REQUEST_WAIT)
     }
 
     /// Binds background candidate queries to the current engine connection.
@@ -239,7 +239,7 @@ impl EngineClient {
     }
 
     /// Performs a request within the caller's absolute deadline.
-    pub fn request_until(
+    fn request_until(
         &self,
         request: &EngineRequest,
         deadline: Instant,

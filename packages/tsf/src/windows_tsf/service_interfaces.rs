@@ -3,18 +3,9 @@ use windows::Win32::Foundation::{LPARAM, WPARAM};
 
 impl SharedState {
     /// Common entry of every key callback; `None` when the context takes no
-    /// input. A routed callback bounds its engine requests by one deadline.
-    fn enter_key_callback(
-        &self,
-        context: &Ref<ITfContext>,
-        routed: bool,
-    ) -> Option<CallbackGuard<'_>> {
+    /// input.
+    fn enter_key_callback(&self, context: &Ref<ITfContext>) -> Option<CallbackGuard<'_>> {
         let busy = self.enter_callback();
-        if routed {
-            self.key_deadline.set(Some(
-                std::time::Instant::now() + super::super::engine_client::KEY_ROUTE_TIMEOUT,
-            ));
-        }
         self.reconcile();
         self.allow_input_context(context.ok().ok()).then_some(busy)
     }
@@ -30,7 +21,7 @@ impl SharedState {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> windows::core::Result<windows::core::BOOL> {
-        let Some(_busy) = self.enter_key_callback(&context, true) else {
+        let Some(_busy) = self.enter_key_callback(&context) else {
             return Ok(false.into());
         };
         self.apply_pending_candidate_actions();
@@ -208,7 +199,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         lparam: windows::Win32::Foundation::LPARAM,
     ) -> windows::core::Result<windows::core::BOOL> {
         // Route enabled-context keys in OnKeyDown without probing the engine here.
-        let Some(_busy) = self.enter_key_callback(&context, false) else {
+        let Some(_busy) = self.enter_key_callback(&context) else {
             return Ok(false.into());
         };
         let _ = (wparam, lparam);
@@ -222,7 +213,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         wparam: windows::Win32::Foundation::WPARAM,
         lparam: windows::Win32::Foundation::LPARAM,
     ) -> windows::core::Result<windows::core::BOOL> {
-        let Some(_busy) = self.enter_key_callback(&context, false) else {
+        let Some(_busy) = self.enter_key_callback(&context) else {
             return Ok(false.into());
         };
         Ok(self.awaits_release(wparam, lparam).into())

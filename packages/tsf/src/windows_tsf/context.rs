@@ -72,7 +72,7 @@ impl SharedState {
         };
         if state.attached {
             if let Some(client) = self.engine.borrow().as_ref() {
-                let _ = client.request_until(&EngineRequest::Detach, self.key_request_deadline());
+                let _ = client.request(&EngineRequest::Detach);
             }
         }
         if let Err(error) = edit_session::request_cancellation(
@@ -188,14 +188,6 @@ impl SharedState {
 
     /// Drops one backend session and clears the cached view.
     pub(super) fn detach_context(&self, key: usize) {
-        self.detach_context_with_budget(key, false);
-    }
-
-    pub(super) fn detach_context_for_key(&self, key: usize) {
-        self.detach_context_with_budget(key, true);
-    }
-
-    fn detach_context_with_budget(&self, key: usize, key_path: bool) {
         if self.is_active_context(key) {
             self.refresh.cancel(self.engine.borrow().as_ref());
         }
@@ -206,12 +198,7 @@ impl SharedState {
             .is_some_and(|state| state.key == key && state.attached);
         if attached {
             if let Some(client) = self.engine.borrow().as_ref() {
-                if key_path || self.key_deadline.get().is_some() {
-                    let _ =
-                        client.request_until(&EngineRequest::Detach, self.key_request_deadline());
-                } else {
-                    let _ = client.request(&EngineRequest::Detach);
-                }
+                let _ = client.request(&EngineRequest::Detach);
             }
         }
         let mut reset_navigation = false;
@@ -249,10 +236,7 @@ impl SharedState {
             let Some(client) = engine.as_ref() else {
                 return false;
             };
-            client.request_until(
-                &EngineRequest::Attach(AttachRequest {}),
-                self.key_request_deadline(),
-            )
+            client.request(&EngineRequest::Attach(AttachRequest {}))
         };
         match response {
             Ok(EngineResponse::Update(update)) => {

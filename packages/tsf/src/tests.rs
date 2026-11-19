@@ -67,7 +67,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn engine_client_connects_routes_keys_merges_preview_batches_and_handles_timeout() {
+        fn engine_client_connects_routes_keys_and_merges_preview_batches() {
             let pipe = unique_pipe("ok");
             let server_thread = std::thread::spawn({
                 let pipe = pipe.clone();
@@ -100,8 +100,10 @@ macro_rules! yivacy_tests {
                     let _ = decode_engine_request(&read_frame_timeout(&mut main_conn, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
                     respond(&mut main_conn, &EngineResponse::Error(ErrorResponse { code: 2002 }));
 
-                    // Key route request
+                    // A slow key reply must be applied instead of degrading
+                    // the key to passthrough.
                     let _ = decode_engine_request(&read_frame_timeout(&mut main_conn, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
+                    std::thread::sleep(Duration::from_millis(1200));
                     respond(&mut main_conn, &EngineResponse::KeyDecision(KeyDecisionResponse {
                         disposition: KeyDisposition::PassThrough,
                         effect: None,
@@ -156,7 +158,7 @@ macro_rules! yivacy_tests {
                     navigation_pending: false,
                 },
             });
-            assert!(matches!(client.route_key(&key_req).unwrap(), EngineResponse::KeyDecision(_)));
+            assert!(matches!(client.request_blocking(&key_req).unwrap(), EngineResponse::KeyDecision(_)));
 
             let mut previews = Vec::new();
             let merged = client

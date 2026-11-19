@@ -135,6 +135,7 @@ pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
         (VK_OEM_2, KeyModifiers::SHIFT, "？"),
         (VK_OEM_1, 0, "；"),
         (VK_OEM_1, KeyModifiers::SHIFT, "："),
+        (VK_OEM_MINUS, KeyModifiers::SHIFT, "——"),
     ] {
         mappings.push(default_key_mapping(
             virtual_key,
@@ -159,12 +160,14 @@ pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
     ));
     for (virtual_key, modifiers, text) in [
         (VK_1, KeyModifiers::SHIFT, "！"),
+        (VK_4, KeyModifiers::SHIFT, "￥"),
+        (VK_6, KeyModifiers::SHIFT, "……"),
         (VK_9, KeyModifiers::SHIFT, "（"),
         (VK_0, KeyModifiers::SHIFT, "）"),
         (VK_OEM_4, 0, "【"),
-        (VK_OEM_4, KeyModifiers::SHIFT, "『"),
+        (VK_OEM_4, KeyModifiers::SHIFT, "「"),
         (VK_OEM_6, 0, "】"),
-        (VK_OEM_6, KeyModifiers::SHIFT, "』"),
+        (VK_OEM_6, KeyModifiers::SHIFT, "」"),
     ] {
         mappings.push(default_key_mapping(
             virtual_key,

@@ -42,11 +42,11 @@ Do not flag these accepted conditions or triaged windows as missing concurrency 
 
 - Data directories are per-user; kernel mutexes are session-scoped.
 - The CLI probes the engine pipe without coordination and fails if an engine answers; startup probe races and two concurrent installers are accepted.
-- The installer kills UI/server processes before writing and assumes nobody reopens settings during install; it uses no lease.
+- The installer disables the user TSF profile, stops the runtime, and best-effort holds the RUNTIME_SUPERVISOR/ENGINE_SERVER/UI mutexes (500/250ms acquire budgets, continuing unguarded on failure) across the deploy, releasing before verify/finish.
 - Recycled PIDs on staging directories only delay cleanup and never remove an active stage.
 - Paused settings writes never touch `user.db`, and `settings_update` / `settings_restore_config` cannot overlap because recovery replaces the app on config load failure.
 - Engine processes load configuration once at startup and project it in memory afterwards.
-- TSF starts the engine on demand without a lease, so a keystroke during install or a paused settings write can start an engine.
+- TSF starts the engine on demand without a lease, so a keystroke during a paused settings write can start an engine.
 
 ## Workspaces, versions, and releases
 

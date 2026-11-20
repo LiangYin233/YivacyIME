@@ -102,7 +102,7 @@ export function OctagramPage() {
           )}
         </section>
 
-        <section className="panel settings-card" aria-label="搭配上下文设置">
+        <section className="panel settings-card octagram-context-card" aria-label="搭配上下文设置">
           <div className="setting-list">
             <div className="setting-line">
               <span>

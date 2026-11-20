@@ -427,7 +427,7 @@ impl BuildState {
             );
             if !self.seen.insert(key) {
                 self.diagnostics
-                    .warn(file, line_number, "duplicate_merged_max");
+                    .warn(file, line_number, "duplicate_merged_average");
             }
             self.entries.push(entry);
         }

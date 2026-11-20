@@ -973,15 +973,10 @@ macro_rules! yivacy_tests {
             assert_eq!(sentence_count, 4);
             assert_eq!(partial_count, 3);
             assert_eq!(single_count, 7);
-            // Front slots: 2 sentences + 2 partial words, then 3 single chars before runner-up sentences.
-            assert_eq!(texts[0].chars().count(), 3);
-            assert_eq!(texts[1].chars().count(), 3);
-            assert_eq!(texts[2], "你好");
-            assert_eq!(texts[3], "泥好");
-            assert!(texts[4..7].iter().all(|t| t.chars().count() == 1), "got {texts:?}");
-            assert_eq!(texts[7..9].iter().filter(|t| t.chars().count() == 3).count(), 2);
-            assert_eq!(texts[9], "拟好");
-            assert!(texts[10..].iter().all(|t| t.chars().count() == 1));
+            // Non-single words and sentences come first; single characters are placed last.
+            assert!(texts[..7].iter().all(|t| t.chars().count() > 1));
+            assert!(texts[7..].iter().all(|t| t.chars().count() == 1), "got {texts:?}");
+            assert_eq!(texts.len(), 21);
 
             // Single-syllable queries keep exact single characters leading in score order.
             let single_syllable = refresh(
@@ -1042,9 +1037,10 @@ macro_rules! yivacy_tests {
                 .map(|c| c.candidate.text.as_str())
                 .collect();
             assert_eq!(exact_texts[0], "你好吗");
-            assert_eq!(exact_texts[1].chars().count(), 3);
-            assert_eq!(exact_texts[2], "你好");
-            assert!(exact_texts[3..5].iter().all(|t| t.chars().count() == 1), "got {exact_texts:?}");
+            assert!(exact_texts.iter().any(|t| *t == "你好"));
+            let first_single = exact_texts.iter().position(|t| t.chars().count() == 1).unwrap();
+            assert!(exact_texts[..first_single].iter().all(|t| t.chars().count() > 1));
+            assert!(exact_texts[first_single..].iter().all(|t| t.chars().count() == 1), "got {exact_texts:?}");
         }
 
         #[test]
@@ -1160,12 +1156,11 @@ macro_rules! yivacy_tests {
                 .any(|c| c.candidate.text == "A股"));
 
             let ai_out = run("ai", None);
-            assert_eq!(ai_out.candidates[0].candidate.text, "爱");
+            assert_eq!(ai_out.candidates[0].candidate.text, "AI");
             assert!(ai_out
                 .candidates
                 .iter()
-                .take(5)
-                .any(|c| c.candidate.text == "AI"));
+                .any(|c| c.candidate.text == "爱"));
 
             // Literal entries emit non-empty reading tokens and recall from LearnedWordIndex.
             let make_item = make_out

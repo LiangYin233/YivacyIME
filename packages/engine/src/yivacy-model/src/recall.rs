@@ -832,15 +832,20 @@ impl RecallSelection {
     }
 }
 
-/// Orders candidates by descending score, then by the shared tie-breakers.
+/// Orders candidates by non-single-character precedence, descending score,
+/// then by the shared tie-breakers. Single characters are placed last.
 pub(crate) fn candidate_order(left: &Candidate, right: &Candidate) -> Ordering {
-    right
-        .score_q16
-        .cmp(&left.score_q16)
-        .then_with(|| right.code.chars().count().cmp(&left.code.chars().count()))
-        .then_with(|| left.text.cmp(&right.text))
-        .then_with(|| left.code.cmp(&right.code))
-        .then_with(|| left.attributes.cmp(&right.attributes))
+    let left_single = yivacy_types::is_single_candidate_char(&left.text);
+    let right_single = yivacy_types::is_single_candidate_char(&right.text);
+    left_single.cmp(&right_single).then_with(|| {
+        right
+            .score_q16
+            .cmp(&left.score_q16)
+            .then_with(|| right.code.chars().count().cmp(&left.code.chars().count()))
+            .then_with(|| left.text.cmp(&right.text))
+            .then_with(|| left.code.cmp(&right.code))
+            .then_with(|| left.attributes.cmp(&right.attributes))
+    })
 }
 
 #[cfg(test)]

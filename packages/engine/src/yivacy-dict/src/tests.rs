@@ -65,7 +65,7 @@ macro_rules! yivacy_tests {
             let dict = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("词", ["ci"], 1),
                 DictionaryEntry::from_syllables("字", ["ci"], 3),
-                DictionaryEntry::from_syllables("词", ["ci"], 5),
+                DictionaryEntry::from_syllables("词", ["ci"], 9),
                 DictionaryEntry::from_literal_code("呣", "m", 100),
                 DictionaryEntry::from_literal_code("嗯", "ng", 100),
                 DictionaryEntry::from_syllables("女", ["nue"], 10),

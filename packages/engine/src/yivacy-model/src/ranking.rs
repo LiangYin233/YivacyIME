@@ -775,72 +775,14 @@ impl<'a> CandidateRanker<'a> {
         tagged
     }
 
-    fn select_front_indices(
-        &self,
-        tagged: &[(Candidate, CandidateRole)],
-        decoder: &yivacy_rules::DecoderParameters,
-    ) -> Vec<usize> {
-        let max_front = decoder.words_before_single_chars;
-        let top_is_exact_full_word = tagged.first().is_some_and(|(first, role)| {
-            *role == CandidateRole::ExactWord
-                && !first.attributes.contains(&CandidateAttribute::Abbreviation)
-        });
-        let front_sentence_cap = if top_is_exact_full_word {
-            1.min(decoder.max_front_sentence_candidates)
-        } else {
-            decoder.max_front_sentence_candidates
-        };
-
-        let mut front_indices = Vec::with_capacity(max_front);
-        let mut front_sentences = 0usize;
-        for (index, (candidate, role)) in tagged.iter().enumerate() {
-            if front_indices.len() == max_front {
-                break;
-            }
-            if matches!(role, CandidateRole::SingleChar | CandidateRole::PartialWord) {
-                continue;
-            }
-            if *role == CandidateRole::ComposedSentence
-                || (*role == CandidateRole::Correction && self.is_composed_sentence(candidate))
-            {
-                if front_sentences >= front_sentence_cap {
-                    continue;
-                }
-                front_sentences += 1;
-            }
-            front_indices.push(index);
-        }
-
-        let mut front_partials = 0usize;
-        if front_indices.len() < max_front && decoder.max_front_partial_words > 0 {
-            for (index, (candidate, role)) in tagged.iter().enumerate() {
-                if front_indices.len() == max_front
-                    || front_partials == decoder.max_front_partial_words
-                {
-                    break;
-                }
-                if *role != CandidateRole::PartialWord
-                    || front_indices
-                        .iter()
-                        .any(|&taken| tagged[taken].0.text == candidate.text)
-                {
-                    continue;
-                }
-                front_indices.push(index);
-                front_partials += 1;
-            }
-        }
-        front_indices
-    }
-
-    /// Lays out the final candidate order: single-character placement first,
+    /// Lays out the final candidate order: single characters placed last,
     /// then exact ASCII words onto the first page.
     fn arrange_candidate_sections(
         &self,
         tagged: Vec<(Candidate, CandidateRole)>,
         parameters: &EngineParameters,
     ) -> Vec<Candidate> {
-        let mut arranged = self.place_single_chars(tagged, parameters);
+        let mut arranged = self.place_single_chars(tagged);
         promote_exact_ascii_words(
             &mut arranged,
             parameters.decoder.words_before_single_chars,
@@ -852,52 +794,17 @@ impl<'a> CandidateRanker<'a> {
             .collect()
     }
 
-    /// Bounds front sentences and places high-frequency single characters on the
-    /// first page while preserving score order for single-syllable queries.
+    /// Places all non-single-character candidates first and single-character
+    /// candidates at the very end.
     fn place_single_chars(
         &self,
         tagged: Vec<(Candidate, CandidateRole)>,
-        parameters: &EngineParameters,
     ) -> Vec<(Candidate, CandidateRole)> {
-        let max_front = parameters.decoder.words_before_single_chars;
-        let Some(first_single) = tagged
-            .iter()
-            .position(|(_, role)| *role == CandidateRole::SingleChar)
-        else {
-            return tagged;
-        };
-        if first_single < max_front {
-            return tagged;
-        }
-
-        let front_indices = self.select_front_indices(&tagged, &parameters.decoder);
-        let single_burst = parameters.decoder.single_chars_before_more_words;
-        let mut slots: Vec<Option<(Candidate, CandidateRole)>> =
-            tagged.into_iter().map(Some).collect();
-        let mut result = Vec::with_capacity(slots.len());
-        for index in front_indices {
-            result.push(slots[index].take().expect("front index selected once"));
-        }
-
-        let mut initial_singles = Vec::with_capacity(single_burst);
-        let mut middle_words = Vec::new();
-        let mut tail_singles = Vec::new();
-        for item in slots.into_iter().flatten() {
-            if item.1 == CandidateRole::SingleChar {
-                if initial_singles.len() < single_burst {
-                    initial_singles.push(item);
-                } else {
-                    tail_singles.push(item);
-                }
-            } else {
-                middle_words.push(item);
-            }
-        }
-
-        result.extend(initial_singles);
-        result.extend(middle_words);
-        result.extend(tail_singles);
-        result
+        let (mut words, singles): (Vec<_>, Vec<_>) = tagged
+            .into_iter()
+            .partition(|(_, role)| *role != CandidateRole::SingleChar);
+        words.extend(singles);
+        words
     }
 }
 

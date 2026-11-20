@@ -167,7 +167,13 @@ pub(crate) fn compile_image(
     Ok(output)
 }
 
-type RowBucket = BTreeMap<String, (i32, Option<String>)>;
+struct RowAccumulator {
+    total_weight: i64,
+    count: u32,
+    annotation: Option<String>,
+}
+
+type RowBucket = BTreeMap<String, RowAccumulator>;
 
 fn canonicalize(
     entries: impl IntoIterator<Item = DictionaryEntry>,
@@ -212,7 +218,7 @@ fn canonicalize(
             if code.is_empty() || is_erased_spelling(&code) || entry.code != code {
                 continue;
             }
-            record_row_max(
+            record_row_average(
                 readings.entry(entry.syllables).or_default(),
                 entry.text,
                 entry.weight,
@@ -223,7 +229,7 @@ fn canonicalize(
             if code.is_empty() || is_erased_spelling(&code) {
                 continue;
             }
-            record_row_max(
+            record_row_average(
                 literals.entry(code).or_default(),
                 entry.text,
                 entry.weight,
@@ -267,24 +273,25 @@ fn append_pool_bytes(
     Ok(())
 }
 
-fn record_row_max(rows: &mut RowBucket, text: String, weight: i32, annotation: Option<String>) {
+fn record_row_average(rows: &mut RowBucket, text: String, weight: i32, annotation: Option<String>) {
     match rows.entry(text) {
         Entry::Occupied(mut entry) => {
-            let (current_weight, current_annotation) = entry.get_mut();
-            if weight > *current_weight {
-                *current_weight = weight;
-                if annotation.is_some() {
-                    *current_annotation = annotation;
-                }
-            } else if weight == *current_weight {
-                *current_annotation = match (current_annotation.take(), annotation) {
+            let acc = entry.get_mut();
+            acc.total_weight += weight as i64;
+            acc.count += 1;
+            if annotation.is_some() {
+                acc.annotation = match (acc.annotation.take(), annotation) {
                     (Some(left), Some(right)) => Some(left.min(right)),
                     (left, right) => left.or(right),
                 };
             }
         }
         Entry::Vacant(entry) => {
-            entry.insert((weight, annotation));
+            entry.insert(RowAccumulator {
+                total_weight: weight as i64,
+                count: 1,
+                annotation,
+            });
         }
     }
 }
@@ -292,7 +299,10 @@ fn record_row_max(rows: &mut RowBucket, text: String, weight: i32, annotation: O
 fn sorted_rows(rows: RowBucket) -> Vec<(String, i32, Option<String>)> {
     let mut rows: Vec<_> = rows
         .into_iter()
-        .map(|(text, (weight, annotation))| (text, weight, annotation))
+        .map(|(text, acc)| {
+            let weight = (acc.total_weight / acc.count as i64) as i32;
+            (text, weight, acc.annotation)
+        })
         .collect();
     rows.sort_by(
         |(left_text, left_weight, _), (right_text, right_weight, _)| {

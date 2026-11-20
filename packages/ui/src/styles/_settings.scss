@@ -166,6 +166,11 @@
   strong { color: tokens.$text-secondary; font-size: tokens.$text-md; }
   span { color: tokens.$text-muted; font-size: tokens.$text-xs; text-align: center; }
 }
+.octagram-context-card {
+  padding: 12px 22px;
+  .setting-list { margin-top: 0; }
+  .setting-line { min-height: unset; padding-block: 4px; }
+}
 .octagram-callout { align-items: flex-start; }
 .octagram-callout .callout-icon { margin-top: 1px; }
 .octagram-callout p { max-width: 850px; line-height: 1.6; }

@@ -45,16 +45,48 @@ pub(crate) fn next_import_id(
         .ok_or(DataError::InvalidIdentifier)
 }
 
+/// A staged temporary file beside its target path, removed on drop unless persisted.
+pub struct StagedTempFile {
+    path: PathBuf,
+    committed: bool,
+}
+
+impl StagedTempFile {
+    /// Attempts to atomically replace `target` without consuming `self` on error.
+    pub fn try_replace(&mut self, target: &Path) -> io::Result<()> {
+        replace_file(&self.path, target)?;
+        self.committed = true;
+        Ok(())
+    }
+
+    /// Replaces `target` with this staged temporary file atomically.
+    pub fn replace(mut self, target: &Path) -> io::Result<()> {
+        self.try_replace(target)
+    }
+}
+
+impl Drop for StagedTempFile {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Writes `bytes` into a flushed, synced temporary file in `target`'s directory.
+pub fn stage_temp_file(target: &Path, bytes: &[u8]) -> io::Result<StagedTempFile> {
+    std::fs::create_dir_all(parent_dir(target))?;
+    let temporary = temporary_path(target)?;
+    write_temporary_file(&temporary, |file| file.write_all(bytes))?;
+    Ok(StagedTempFile {
+        path: temporary,
+        committed: false,
+    })
+}
+
 /// Atomically writes host-owned files through a same-directory temporary file.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    std::fs::create_dir_all(parent_dir(path))?;
-    let temporary = temporary_path(path)?;
-    write_temporary_file(&temporary, |file| file.write_all(bytes))?;
-    let result = replace_file(&temporary, path);
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    result
+    stage_temp_file(path, bytes)?.replace(path)
 }
 
 /// Publishes prepared bytes only if a regular destination file is absent.
@@ -115,8 +147,9 @@ fn write_temporary_file(
     result
 }
 
+/// Atomically replaces or renames `target` with `source` on the same volume.
 #[cfg(windows)]
-fn replace_file(source: &Path, target: &Path) -> io::Result<()> {
+pub fn replace_file(source: &Path, target: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
     use windows::Win32::Storage::FileSystem::{
@@ -136,8 +169,9 @@ fn replace_file(source: &Path, target: &Path) -> io::Result<()> {
     .map_err(|_| io::Error::last_os_error())
 }
 
+/// Atomically replaces or renames `target` with `source` on the same volume.
 #[cfg(not(windows))]
-fn replace_file(source: &Path, target: &Path) -> io::Result<()> {
+pub fn replace_file(source: &Path, target: &Path) -> io::Result<()> {
     std::fs::rename(source, target)
 }
 

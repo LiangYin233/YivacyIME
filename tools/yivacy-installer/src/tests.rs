@@ -89,6 +89,25 @@ macro_rules! yivacy_tests {
             assert!(move_plan.steps.contains(&PlanStep::ClearData));
             assert!(move_plan.steps.contains(&PlanStep::CopyProgramFiles));
             assert_eq!(move_plan.steps.last(), Some(&PlanStep::FinishMove));
+            let stop_pos = move_plan
+                .steps
+                .iter()
+                .position(|step| *step == PlanStep::StopRuntime)
+                .unwrap();
+            let check_pos = move_plan
+                .steps
+                .iter()
+                .position(|step| *step == PlanStep::CheckResources)
+                .unwrap();
+            assert!(stop_pos < check_pos);
+            assert_eq!(
+                move_plan
+                    .steps
+                    .iter()
+                    .filter(|step| **step == PlanStep::CheckResources)
+                    .count(),
+                1
+            );
 
             let inplace_plan = Selection {
                 operation: Operation::Install,
@@ -97,6 +116,7 @@ macro_rules! yivacy_tests {
             }
             .plan(&sample_paths(None));
             assert!(!inplace_plan.steps.contains(&PlanStep::ClearData));
+            assert!(!inplace_plan.steps.contains(&PlanStep::CheckResources));
             assert!(!inplace_plan.steps.contains(&PlanStep::FinishMove));
 
             let uninstall_plan = Selection {
@@ -110,6 +130,7 @@ macro_rules! yivacy_tests {
                 PathBuf::from(r"D:\Custom\YivacyIME")
             );
             assert!(!uninstall_plan.steps.contains(&PlanStep::CopyProgramFiles));
+            assert!(!uninstall_plan.steps.contains(&PlanStep::CheckResources));
             assert_eq!(
                 uninstall_plan.steps.last(),
                 Some(&PlanStep::RefreshInputServices)
@@ -163,21 +184,74 @@ macro_rules! yivacy_tests {
             assert!(!data_dir.join("dictionary").exists());
             assert!(pkg_dir.is_dir());
         }
+
+        #[cfg(windows)]
+        #[test]
+        fn deploy_to_handles_transient_lock_and_renames_read_locked_files_aside() {
+            use std::os::windows::fs::OpenOptionsExt;
+
+            let dir = TempDir::new("deploy-lock");
+            let pkg_dir = dir.0.join("pkg");
+            let target_dir = dir.0.join("target");
+            create_staged_package(&pkg_dir);
+
+            let package = Package::open(&pkg_dir).unwrap();
+            package.deploy_to(&target_dir).unwrap();
+
+            // Simulate a mapped DLL/read-locked file that allows rename/delete-share
+            // but blocks in-place replacement (FILE_SHARE_READ | FILE_SHARE_DELETE).
+            let locked_dll = target_dir.join("yivacy_tsf.dll");
+            let handle = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1 | 4)
+                .open(&locked_dll)
+                .unwrap();
+
+            let summary = package.deploy_to(&target_dir).unwrap();
+            assert_eq!(summary.deferred_cleanup, 0);
+            drop(handle);
+
+            // Simulate an exclusive transient lock released shortly after deployment starts.
+            let exclusive_target = target_dir.join("yivacy.exe");
+            let exclusive = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&exclusive_target)
+                .unwrap();
+            let releaser = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                drop(exclusive);
+            });
+            package.deploy_to(&target_dir).unwrap();
+            releaser.join().unwrap();
+            assert!(!target_dir.join(".yivacy-pending-delete").exists());
+        }
     };
 
     (execution) => {
         use super::*;
         use crate::plan::InstallLocation;
         use crate::tests::{create_staged_package, TempDir};
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Default)]
+        struct FakeState {
+            log: Vec<&'static str>,
+            authorize_calls: usize,
+            check_attempts: usize,
+            deploy_attempts: usize,
+        }
 
         struct FakeSession {
-            log: Vec<&'static str>,
+            state: Arc<Mutex<FakeState>>,
             fail_on: Option<&'static str>,
+            block_check_once: bool,
+            block_deploy_once: bool,
         }
 
         impl FakeSession {
             fn record(&mut self, op: &'static str) -> io::Result<()> {
-                self.log.push(op);
+                self.state.lock().unwrap().log.push(op);
                 if self.fail_on == Some(op) {
                     return Err(io::Error::other(format!("simulated {op} error")));
                 }
@@ -186,21 +260,65 @@ macro_rules! yivacy_tests {
         }
 
         impl Session for FakeSession {
+            fn begin_runtime_suppression(&mut self) {
+                self.state
+                    .lock()
+                    .unwrap()
+                    .log
+                    .push("begin_runtime_suppression");
+            }
+            fn lock_stopped_runtime(&mut self) {
+                self.state.lock().unwrap().log.push("lock_stopped_runtime");
+            }
+            fn release_runtime_suppression(&mut self) {
+                self.state
+                    .lock()
+                    .unwrap()
+                    .log
+                    .push("release_runtime_suppression");
+            }
             fn check_resources(
                 &mut self,
                 _files: &[PathBuf],
                 _roots: &[PathBuf],
-            ) -> io::Result<()> {
-                self.record("check_resources")
+            ) -> io::Result<Vec<String>> {
+                self.record("check_resources")?;
+                let mut state = self.state.lock().unwrap();
+                state.check_attempts += 1;
+                if self.block_check_once && state.check_attempts == 1 {
+                    return Ok(vec!["notepad.exe (PID 42)".to_owned()]);
+                }
+                Ok(Vec::new())
             }
             fn stop_runtime(&mut self, _roots: &[PathBuf]) -> io::Result<()> {
                 self.record("stop_runtime")
             }
-            fn unregister(&mut self) -> io::Result<()> {
-                self.record("unregister")
+            fn disable_user_profile(&mut self) -> io::Result<()> {
+                self.record("disable_user_profile")
             }
-            fn deploy_program_files(&mut self, _source: &Path, _dest: &Path) -> io::Result<()> {
-                self.record("deploy_program_files")
+            fn enable_user_profile(&mut self) -> io::Result<()> {
+                self.record("enable_user_profile")
+            }
+            fn unregister_machine(&mut self) -> io::Result<()> {
+                self.record("unregister_machine")
+            }
+            fn deploy_program_files(
+                &mut self,
+                _source: &Path,
+                _dest: &Path,
+                _roots: &[PathBuf],
+            ) -> io::Result<DeployOutcome> {
+                self.record("deploy_program_files")?;
+                let mut state = self.state.lock().unwrap();
+                state.deploy_attempts += 1;
+                if self.block_deploy_once && state.deploy_attempts == 1 {
+                    return Ok(DeployOutcome::Blocked(vec![
+                        "locked.exe (PID 99)".to_owned()
+                    ]));
+                }
+                Ok(DeployOutcome::Deployed(
+                    crate::payload::DeploySummary::default(),
+                ))
             }
             fn register(&mut self, _dll: &Path) -> io::Result<()> {
                 self.record("register")
@@ -234,27 +352,60 @@ macro_rules! yivacy_tests {
                 registered_program_dir: None,
             };
 
+            let state = Arc::new(Mutex::new(FakeState::default()));
             let mut steps = Vec::new();
             let outcome = execute_inner(
                 paths.clone(),
                 Selection::default(),
                 || {
+                    state.lock().unwrap().authorize_calls += 1;
                     Ok(FakeSession {
-                        log: Vec::new(),
+                        state: Arc::clone(&state),
                         fail_on: None,
+                        block_check_once: false,
+                        block_deploy_once: false,
                     })
                 },
                 &mut |progress| steps.push(progress.step),
+                &mut |_, _| false,
             )
             .unwrap();
             assert!(matches!(outcome, ExecutionOutcome::MoveToTarget(_)));
             assert_eq!(steps.last(), Some(&PlanStep::FinishMove));
+            {
+                let log = &state.lock().unwrap().log;
+                let suppress_pos = log
+                    .iter()
+                    .position(|x| *x == "begin_runtime_suppression")
+                    .unwrap();
+                let disable_pos = log
+                    .iter()
+                    .position(|x| *x == "disable_user_profile")
+                    .unwrap();
+                let stop_pos = log.iter().position(|x| *x == "stop_runtime").unwrap();
+                let lock_pos = log
+                    .iter()
+                    .position(|x| *x == "lock_stopped_runtime")
+                    .unwrap();
+                let check_pos = log.iter().position(|x| *x == "check_resources").unwrap();
+                let release_pos = log
+                    .iter()
+                    .position(|x| *x == "release_runtime_suppression")
+                    .unwrap();
+                let verify_pos = log.iter().position(|x| *x == "verify").unwrap();
+                assert!(suppress_pos < disable_pos);
+                assert!(disable_pos < stop_pos);
+                assert!(stop_pos < lock_pos);
+                assert!(lock_pos < check_pos);
+                assert!(release_pos < verify_pos);
+            }
 
             let data_root = DataRoot::from_path(&data_dir).unwrap();
             assert!(data_root.dictionary_cache().is_file());
             assert!(data_root.dictionary_manifest().is_file());
 
             // In-place install returns Completed (no MoveToTarget) and uninstall executes clean unregister.
+            let inplace_state = Arc::new(Mutex::new(FakeState::default()));
             let inplace = execute_inner(
                 paths.clone(),
                 Selection {
@@ -264,15 +415,24 @@ macro_rules! yivacy_tests {
                 },
                 || {
                     Ok(FakeSession {
-                        log: Vec::new(),
+                        state: Arc::clone(&inplace_state),
                         fail_on: None,
+                        block_check_once: false,
+                        block_deploy_once: false,
                     })
                 },
                 &mut |_| {},
+                &mut |_, _| false,
             )
             .unwrap();
             assert!(matches!(inplace, ExecutionOutcome::Completed(_)));
+            assert!(!inplace_state
+                .lock()
+                .unwrap()
+                .log
+                .contains(&"check_resources"));
 
+            let uninstall_state = Arc::new(Mutex::new(FakeState::default()));
             let mut uninstall_steps = Vec::new();
             let uninstall = execute_inner(
                 paths.clone(),
@@ -283,11 +443,14 @@ macro_rules! yivacy_tests {
                 },
                 || {
                     Ok(FakeSession {
-                        log: Vec::new(),
+                        state: Arc::clone(&uninstall_state),
                         fail_on: None,
+                        block_check_once: false,
+                        block_deploy_once: false,
                     })
                 },
                 &mut |progress| uninstall_steps.push(progress.step),
+                &mut |_, _| false,
             )
             .unwrap();
             assert!(matches!(uninstall, ExecutionOutcome::Completed(_)));
@@ -295,19 +458,89 @@ macro_rules! yivacy_tests {
             assert!(!data_dir.join("dictionary").exists());
 
             // Failure inside a step preserves the UI step label context.
+            let fail_state = Arc::new(Mutex::new(FakeState::default()));
             let failed = execute_inner(
                 paths,
                 Selection::default(),
                 || {
                     Ok(FakeSession {
-                        log: Vec::new(),
+                        state: Arc::clone(&fail_state),
                         fail_on: Some("register"),
+                        block_check_once: false,
+                        block_deploy_once: false,
                     })
                 },
                 &mut |_| {},
+                &mut |_, _| false,
             )
             .unwrap_err();
             assert!(failed.to_string().contains(PlanStep::RegisterTsf.label()));
+        }
+
+        #[test]
+        fn execute_inner_retries_blocked_resources_in_session_and_restores_on_cancel() {
+            let dir = TempDir::new("exec-retry");
+            let pkg_dir = dir.0.join("pkg");
+            let prog_dir = dir.0.join("ProgramFiles").join("YivacyIME");
+            let data_dir = dir.0.join("AppData");
+            create_staged_package(&pkg_dir);
+
+            let paths = InstallerPaths {
+                package_dir: pkg_dir,
+                program_files_dir: prog_dir.clone(),
+                data_dir,
+                registered_program_dir: Some(prog_dir),
+            };
+
+            let state = Arc::new(Mutex::new(FakeState::default()));
+            let mut prompts = Vec::new();
+            let outcome = execute_inner(
+                paths.clone(),
+                Selection::default(),
+                || {
+                    state.lock().unwrap().authorize_calls += 1;
+                    Ok(FakeSession {
+                        state: Arc::clone(&state),
+                        fail_on: None,
+                        block_check_once: true,
+                        block_deploy_once: true,
+                    })
+                },
+                &mut |_| {},
+                &mut |step, blockers| {
+                    prompts.push((step, blockers));
+                    true
+                },
+            )
+            .unwrap();
+            assert!(matches!(outcome, ExecutionOutcome::MoveToTarget(_)));
+            assert_eq!(prompts.len(), 2);
+            assert_eq!(prompts[0].0, PlanStep::CheckResources);
+            assert_eq!(prompts[1].0, PlanStep::CopyProgramFiles);
+            assert_eq!(state.lock().unwrap().authorize_calls, 1);
+
+            // Cancelling when CheckResources blocks re-enables existing user profile.
+            let cancel_state = Arc::new(Mutex::new(FakeState::default()));
+            let err = execute_inner(
+                paths,
+                Selection::default(),
+                || {
+                    Ok(FakeSession {
+                        state: Arc::clone(&cancel_state),
+                        fail_on: None,
+                        block_check_once: true,
+                        block_deploy_once: false,
+                    })
+                },
+                &mut |_| {},
+                &mut |_, _| false,
+            )
+            .unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+            let cancel_log = &cancel_state.lock().unwrap().log;
+            assert!(cancel_log.contains(&"enable_user_profile"));
+            assert!(cancel_log.contains(&"release_runtime_suppression"));
+            assert!(cancel_log.contains(&"finish"));
         }
     };
 }

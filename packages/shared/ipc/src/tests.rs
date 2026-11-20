@@ -86,6 +86,12 @@ macro_rules! yivacy_tests {
                 empty_page
             );
 
+            let shutdown = UiMessage::Candidate(CandidateMessage::Shutdown);
+            assert_eq!(
+                decode_ui_message(&encode_ui_message(&shutdown).unwrap()).unwrap(),
+                shutdown
+            );
+
             assert_eq!(
                 decode_ui_message(b"{\"channel\":\"unknown\"}").unwrap_err(),
                 ProtocolErrorCode::InvalidPayload

@@ -5,7 +5,7 @@ use crate::{
     paths::InstallerPaths,
     payload::{self, Package},
     plan::{DataPolicy, Operation, PlanStep, Selection},
-    platform::{self, PlatformSession},
+    platform::{self, DeployOutcome, PlatformSession},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -42,12 +42,29 @@ pub struct ExecutionProgress {
 }
 
 /// Executes only after the interactive confirmation page has been accepted.
+/// `on_blocked` is invoked when files remain locked and returns `true` to
+/// re-check within the same elevated session or `false` to cancel.
 pub fn execute(
     paths: InstallerPaths,
     selection: Selection,
     mut progress: impl FnMut(ExecutionProgress) + Send + 'static,
+    mut on_blocked: impl FnMut(PlanStep, Vec<String>) -> bool + Send + 'static,
 ) -> io::Result<ExecutionOutcome> {
-    execute_inner(paths, selection, PlatformSession::authorize, &mut progress)
+    execute_inner(
+        paths,
+        selection,
+        PlatformSession::authorize,
+        &mut progress,
+        &mut on_blocked,
+    )
+}
+
+fn non_tsf_target_files(program: &Path) -> Vec<PathBuf> {
+    payload::REQUIRED_FILES
+        .iter()
+        .filter(|name| **name != "yivacy_tsf.dll")
+        .map(|name| program.join(name))
+        .collect()
 }
 
 fn execute_inner<S: Session>(
@@ -55,29 +72,14 @@ fn execute_inner<S: Session>(
     selection: Selection,
     authorize: impl FnOnce() -> io::Result<S>,
     progress: &mut impl FnMut(ExecutionProgress),
+    on_blocked: &mut impl FnMut(PlanStep, Vec<String>) -> bool,
 ) -> io::Result<ExecutionOutcome> {
     let plan = selection.plan(&paths);
     let mut runtime_roots = vec![paths.package_dir.clone(), plan.program_dir.clone()];
     runtime_roots.extend(paths.registered_program_dir.clone());
     let data = DataRoot::from_path(&paths.data_dir)
         .map_err(|error| io::Error::other(format!("无效的数据目录：{error:?}")))?;
-    let affected = |program: &Path, switching_files: bool| {
-        let mut files = if switching_files {
-            payload::REQUIRED_FILES
-                .iter()
-                .map(|name| program.join(name))
-                .collect::<Vec<_>>()
-        } else {
-            vec![program.join("yivacy_tsf.dll")]
-        };
-        if let Some(registered) = &paths.registered_program_dir {
-            let dll = registered.join("yivacy_tsf.dll");
-            if !files.iter().any(|file| crate::paths::same_path(file, &dll)) {
-                files.push(dll);
-            }
-        }
-        files
-    };
+    let was_registered = paths.registered_program_dir.is_some();
 
     let (package, program_dir, resources) = perform(
         progress,
@@ -105,34 +107,26 @@ fn execute_inner<S: Session>(
         "正在启动管理员工作进程",
         authorize,
     )?;
-    if selection.operation == Operation::Install {
-        perform(
-            progress,
-            PlanStep::CheckResources,
-            "请保存并关闭占用程序；完成后可重新检查",
-            || {
-                session.check_resources(
-                    &affected(
-                        &program_dir,
-                        !crate::paths::same_path(&paths.package_dir, &program_dir),
-                    ),
-                    &runtime_roots,
-                )
-            },
-        )?;
-    }
+
+    perform(
+        progress,
+        PlanStep::StopRuntime,
+        "停用当前输入法并停止运行中的组件",
+        || {
+            session.begin_runtime_suppression();
+            session.disable_user_profile()?;
+            session.stop_runtime(&runtime_roots)?;
+            session.lock_stopped_runtime();
+            session.stop_runtime(&runtime_roots)
+        },
+    )?;
+
     if selection.operation == Operation::Uninstall {
-        perform(
-            progress,
-            PlanStep::StopRuntime,
-            "停止当前会话中的引擎和界面",
-            || session.stop_runtime(&runtime_roots),
-        )?;
         perform(
             progress,
             PlanStep::UnregisterTsf,
             "注销原输入法配置",
-            || session.unregister(),
+            || session.unregister_machine(),
         )?;
         if selection.data_policy == DataPolicy::Clear {
             let mut transaction = data.transaction();
@@ -140,6 +134,7 @@ fn execute_inner<S: Session>(
                 payload::clear_data(&mut transaction, &runtime_roots)
             })?;
         }
+        session.release_runtime_suppression();
         perform(
             progress,
             PlanStep::RefreshInputServices,
@@ -160,30 +155,56 @@ fn execute_inner<S: Session>(
 
     let package = package.expect("installation package");
     let moving = !crate::paths::same_path(package.root(), &program_dir);
-    perform(
-        progress,
-        PlanStep::StopRuntime,
-        "停止当前会话中的引擎和界面",
-        || session.stop_runtime(&runtime_roots),
-    )?;
-    perform(
-        progress,
-        PlanStep::CheckResources,
-        "重新检查待切换文件",
-        || session.check_resources(&affected(&program_dir, moving), &runtime_roots),
-    )?;
+    if moving {
+        let checked_files = non_tsf_target_files(&program_dir);
+        run_with_blocker_retry(
+            &mut session,
+            &runtime_roots,
+            progress,
+            on_blocked,
+            (
+                PlanStep::CheckResources,
+                "检查待替换文件占用情况",
+                was_registered,
+            ),
+            |session| {
+                let blockers = session.check_resources(&checked_files, &runtime_roots)?;
+                Ok(if blockers.is_empty() {
+                    Ok(())
+                } else {
+                    Err(blockers)
+                })
+            },
+        )?;
+    }
+
     perform(
         progress,
         PlanStep::UnregisterTsf,
         "注销原输入法配置",
-        || session.unregister(),
+        || session.unregister_machine(),
     )?;
-    perform(
+
+    let deploy_summary = run_with_blocker_retry(
+        &mut session,
+        &runtime_roots,
         progress,
-        PlanStep::CopyProgramFiles,
-        &format!("部署到 {}", program_dir.display()),
-        || session.deploy_program_files(package.root(), &program_dir),
+        on_blocked,
+        (
+            PlanStep::CopyProgramFiles,
+            &format!("部署到 {}", program_dir.display()),
+            false,
+        ),
+        |session| match session.deploy_program_files(
+            package.root(),
+            &program_dir,
+            &runtime_roots,
+        )? {
+            DeployOutcome::Deployed(summary) => Ok(Ok(summary)),
+            DeployOutcome::Blocked(blockers) => Ok(Err(blockers)),
+        },
     )?;
+
     let mut transaction = data.transaction();
     if selection.data_policy == DataPolicy::Clear {
         perform(progress, PlanStep::ClearData, "清空应用数据", || {
@@ -237,6 +258,7 @@ fn execute_inner<S: Session>(
         "启用当前用户的输入法",
         || session.enable(),
     )?;
+    session.release_runtime_suppression();
     perform(
         progress,
         PlanStep::VerifyInstallation,
@@ -244,14 +266,18 @@ fn execute_inner<S: Session>(
         || session.verify(&dll),
     )?;
     session.finish()?;
+    let mut messages = vec![
+        "输入法已注册并通过运行检查。".into(),
+        data_message(selection.data_policy),
+    ];
+    if deploy_summary.deferred_cleanup > 0 {
+        messages.push("部分被系统占用的旧文件已移至待清理区，将在重启系统后自动删除。".into());
+    }
     let report = ExecutionReport {
         operation: selection.operation,
         program_dir,
         data_dir: paths.data_dir,
-        messages: vec![
-            "输入法已注册并通过运行检查。".into(),
-            data_message(selection.data_policy),
-        ],
+        messages,
     };
     if moving {
         progress(ExecutionProgress {
@@ -314,6 +340,37 @@ fn data_message(policy: DataPolicy) -> String {
     }
 }
 
+fn run_with_blocker_retry<S: Session, T>(
+    session: &mut S,
+    runtime_roots: &[PathBuf],
+    progress: &mut impl FnMut(ExecutionProgress),
+    on_blocked: &mut impl FnMut(PlanStep, Vec<String>) -> bool,
+    (step, message, restore_user_profile): (PlanStep, &str, bool),
+    mut action: impl FnMut(&mut S) -> io::Result<Result<T, Vec<String>>>,
+) -> io::Result<T> {
+    loop {
+        match perform(progress, step, message, || action(session))? {
+            Ok(value) => return Ok(value),
+            Err(blockers) => {
+                if on_blocked(step, blockers.clone()) {
+                    let _ = session.stop_runtime(runtime_roots);
+                    continue;
+                }
+                if restore_user_profile {
+                    let _ = session.enable_user_profile();
+                    let _ = session.refresh();
+                }
+                session.release_runtime_suppression();
+                let _ = session.finish();
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    format!("已取消安装，仍有程序占用文件：{}", blockers.join("、")),
+                ));
+            }
+        }
+    }
+}
+
 fn perform<T>(
     progress: &mut impl FnMut(ExecutionProgress),
     step: PlanStep,
@@ -333,10 +390,20 @@ fn perform<T>(
 }
 
 trait Session {
-    fn check_resources(&mut self, files: &[PathBuf], roots: &[PathBuf]) -> io::Result<()>;
+    fn begin_runtime_suppression(&mut self);
+    fn lock_stopped_runtime(&mut self);
+    fn release_runtime_suppression(&mut self);
+    fn check_resources(&mut self, files: &[PathBuf], roots: &[PathBuf]) -> io::Result<Vec<String>>;
     fn stop_runtime(&mut self, roots: &[PathBuf]) -> io::Result<()>;
-    fn unregister(&mut self) -> io::Result<()>;
-    fn deploy_program_files(&mut self, source: &Path, destination: &Path) -> io::Result<()>;
+    fn disable_user_profile(&mut self) -> io::Result<()>;
+    fn enable_user_profile(&mut self) -> io::Result<()>;
+    fn unregister_machine(&mut self) -> io::Result<()>;
+    fn deploy_program_files(
+        &mut self,
+        source: &Path,
+        destination: &Path,
+        roots: &[PathBuf],
+    ) -> io::Result<DeployOutcome>;
     fn register(&mut self, dll: &Path) -> io::Result<()>;
     fn enable(&mut self) -> io::Result<()>;
     fn verify(&mut self, dll: &Path) -> io::Result<()>;
@@ -345,17 +412,37 @@ trait Session {
 }
 
 impl Session for PlatformSession {
-    fn check_resources(&mut self, files: &[PathBuf], roots: &[PathBuf]) -> io::Result<()> {
+    fn begin_runtime_suppression(&mut self) {
+        self.begin_runtime_suppression();
+    }
+    fn lock_stopped_runtime(&mut self) {
+        self.lock_stopped_runtime();
+    }
+    fn release_runtime_suppression(&mut self) {
+        self.release_runtime_suppression();
+    }
+    fn check_resources(&mut self, files: &[PathBuf], roots: &[PathBuf]) -> io::Result<Vec<String>> {
         self.check_resources(files, roots)
     }
     fn stop_runtime(&mut self, roots: &[PathBuf]) -> io::Result<()> {
         self.stop_runtime(roots)
     }
-    fn unregister(&mut self) -> io::Result<()> {
-        self.unregister()
+    fn disable_user_profile(&mut self) -> io::Result<()> {
+        self.disable_user_profile()
     }
-    fn deploy_program_files(&mut self, source: &Path, destination: &Path) -> io::Result<()> {
-        self.deploy_program_files(source, destination)
+    fn enable_user_profile(&mut self) -> io::Result<()> {
+        self.enable_user_profile()
+    }
+    fn unregister_machine(&mut self) -> io::Result<()> {
+        self.unregister_machine()
+    }
+    fn deploy_program_files(
+        &mut self,
+        source: &Path,
+        destination: &Path,
+        roots: &[PathBuf],
+    ) -> io::Result<DeployOutcome> {
+        self.deploy_program_files(source, destination, roots)
     }
     fn register(&mut self, dll: &Path) -> io::Result<()> {
         self.register(dll)

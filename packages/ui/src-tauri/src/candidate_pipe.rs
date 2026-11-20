@@ -413,7 +413,8 @@ fn serve_peer(
         | CandidateMessage::State { .. }
         | CandidateMessage::Anchor { .. }
         | CandidateMessage::Intent { .. }
-        | CandidateMessage::SettingsOpen),
+        | CandidateMessage::SettingsOpen
+        | CandidateMessage::Shutdown),
     )) = read_frame(&mut stream)
         .ok()
         .flatten()

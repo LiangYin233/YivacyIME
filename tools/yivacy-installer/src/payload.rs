@@ -4,9 +4,42 @@ use sha2::{Digest, Sha256};
 use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 pub(crate) use yivacy_host::package::REQUIRED_FILES;
 use yivacy_host::package::{PackageFile, PackageManifest, MANIFEST_FILE, PRODUCT_NAME};
 use yivacy_host::{files as host_files, DataRoot, DataTransaction};
+
+const PENDING_DELETE_DIR: &str = ".yivacy-pending-delete";
+const LOCK_RETRY_ATTEMPTS: usize = 15;
+const LOCK_RETRY_DELAY: Duration = Duration::from_millis(50);
+static PENDING_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DeploySummary {
+    pub deferred_cleanup: usize,
+}
+
+#[derive(Debug)]
+pub struct DeployFailure {
+    pub locked_path: Option<PathBuf>,
+    pub error: io::Error,
+}
+
+impl From<io::Error> for DeployFailure {
+    fn from(error: io::Error) -> Self {
+        Self {
+            locked_path: None,
+            error,
+        }
+    }
+}
+
+impl From<DeployFailure> for io::Error {
+    fn from(failure: DeployFailure) -> Self {
+        failure.error
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Package {
@@ -102,19 +135,22 @@ impl Package {
     }
 
     /// Copies only manifested runtime files and the manifest into `destination`.
-    pub fn deploy_to(&self, destination: &Path) -> io::Result<()> {
+    pub fn deploy_to(&self, destination: &Path) -> Result<DeploySummary, DeployFailure> {
         self.verify_manifest()?;
         let destination = self.validate_destination(destination)?;
         if destination == self.root {
             self.verify_files()?;
-            return crate::platform::grant_app_container_read_access(&destination);
+            crate::platform::grant_app_container_read_access(&destination)?;
+            return Ok(DeploySummary::default());
         }
 
         std::fs::create_dir_all(&destination)
             .map_err(|error| path_error(&destination, "create deployment directory", error))?;
         let destination = std::fs::canonicalize(&destination)
             .map_err(|error| path_error(&destination, "resolve deployment directory", error))?;
+        sweep_pending_deletes(&destination);
 
+        let mut deferred_cleanup = 0usize;
         for entry in &self.files {
             let relative = Path::new(&entry.path);
             let source = self.root.join(relative);
@@ -125,17 +161,21 @@ impl Package {
 
             let target = destination.join(relative);
             ensure_target_within(&destination, &target)?;
-            host_files::write_atomic(&target, &bytes)
-                .map_err(|error| path_error(&target, "write deployed payload file", error))?;
+            if deploy_file_with_rename_aside(&destination, &target, &bytes)? {
+                deferred_cleanup += 1;
+            }
         }
 
         let target_manifest = destination.join(MANIFEST_FILE);
         ensure_target_within(&destination, &target_manifest)?;
-        host_files::write_atomic(&target_manifest, &self.manifest_bytes)
-            .map_err(|error| path_error(&target_manifest, "write deployed manifest", error))?;
+        if deploy_file_with_rename_aside(&destination, &target_manifest, &self.manifest_bytes)? {
+            deferred_cleanup += 1;
+        }
+        let _ = std::fs::remove_dir(destination.join(PENDING_DELETE_DIR));
 
         Self::open(&destination)?;
-        crate::platform::grant_app_container_read_access(&destination)
+        crate::platform::grant_app_container_read_access(&destination)?;
+        Ok(DeploySummary { deferred_cleanup })
     }
 
     /// Removes matching files from an old package directory, preserving unrelated content.
@@ -216,7 +256,7 @@ impl Package {
 
         for path in present {
             let real = canonical_file_within(&source, &path)?;
-            std::fs::remove_file(&path)
+            retry_on_lock(|| std::fs::remove_file(&path))
                 .map_err(|error| path_error(&real, "remove source payload file", error))?;
         }
 
@@ -229,7 +269,7 @@ impl Package {
                 "source manifest changed during cleanup",
             ));
         }
-        std::fs::remove_file(&manifest_path)
+        retry_on_lock(|| std::fs::remove_file(&manifest_path))
             .map_err(|error| path_error(&manifest_real, "remove source manifest", error))
     }
 
@@ -397,10 +437,10 @@ fn clear_directory_contents(path: &Path, data_root: &Path) -> io::Result<()> {
                 ));
             }
             clear_directory_contents(&real, data_root)?;
-            std::fs::remove_dir(&entry_path)
+            retry_on_lock(|| std::fs::remove_dir(&entry_path))
                 .map_err(|error| path_error(&entry_path, "remove data directory", error))?;
         } else {
-            std::fs::remove_file(&entry_path)
+            retry_on_lock(|| std::fs::remove_file(&entry_path))
                 .map_err(|error| path_error(&entry_path, "remove data file", error))?;
         }
     }
@@ -533,6 +573,132 @@ fn invalid_path(path: &Path, reason: &str) -> io::Error {
         format!("{}: {reason}", path.display()),
     )
 }
+
+pub(crate) fn is_transient_lock_error(error: &io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        const ERROR_ACCESS_DENIED: i32 = 5;
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        const ERROR_LOCK_VIOLATION: i32 = 33;
+        if matches!(
+            error.raw_os_error(),
+            Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
+        ) {
+            return true;
+        }
+    }
+    error.kind() == io::ErrorKind::PermissionDenied
+}
+
+fn retry_on_lock_with<T>(
+    attempts: usize,
+    delay: Duration,
+    mut operation: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    let mut attempt = 0usize;
+    loop {
+        match operation() {
+            Ok(value) => return Ok(value),
+            Err(error) if attempt < attempts && is_transient_lock_error(&error) => {
+                attempt += 1;
+                std::thread::sleep(delay);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+pub(crate) fn retry_on_lock<T>(operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    retry_on_lock_with(LOCK_RETRY_ATTEMPTS, LOCK_RETRY_DELAY, operation)
+}
+
+fn path_exists(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+fn sweep_pending_deletes(destination: &Path) {
+    let pending_dir = destination.join(PENDING_DELETE_DIR);
+    let Ok(entries) = std::fs::read_dir(&pending_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let _ = std::fs::remove_dir_all(&path);
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    let _ = std::fs::remove_dir(&pending_dir);
+}
+
+fn next_backup_path(pending_dir: &Path, target: &Path) -> PathBuf {
+    let file_name = target
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".to_owned());
+    let seq = PENDING_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    pending_dir.join(format!("{file_name}.{}.{seq}.old", std::process::id()))
+}
+
+fn deploy_file_with_rename_aside(
+    destination: &Path,
+    target: &Path,
+    bytes: &[u8],
+) -> Result<bool, DeployFailure> {
+    let mut staged = host_files::stage_temp_file(target, bytes)
+        .map_err(|error| path_error(target, "stage deployed payload file", error))?;
+    match retry_on_lock(|| staged.try_replace(target)) {
+        Ok(()) => Ok(false),
+        Err(error) if is_transient_lock_error(&error) && path_exists(target) => {
+            let pending_dir = destination.join(PENDING_DELETE_DIR);
+            std::fs::create_dir_all(&pending_dir).map_err(|dir_error| {
+                path_error(&pending_dir, "create pending delete directory", dir_error)
+            })?;
+            let backup = next_backup_path(&pending_dir, target);
+            if let Err(move_error) = retry_on_lock(|| host_files::replace_file(target, &backup)) {
+                return Err(DeployFailure {
+                    locked_path: Some(target.to_path_buf()),
+                    error: path_error(target, "move locked payload file aside", move_error),
+                });
+            }
+            if let Err(replace_error) = retry_on_lock(|| staged.try_replace(target)) {
+                let _ = host_files::replace_file(&backup, target);
+                return Err(DeployFailure {
+                    locked_path: Some(target.to_path_buf()),
+                    error: path_error(target, "write deployed payload file", replace_error),
+                });
+            }
+            if retry_on_lock_with(2, Duration::from_millis(20), || {
+                std::fs::remove_file(&backup)
+            })
+            .is_err()
+            {
+                schedule_delete_on_reboot(&backup);
+                return Ok(true);
+            }
+            Ok(false)
+        }
+        Err(error) => Err(DeployFailure {
+            locked_path: is_transient_lock_error(&error).then(|| target.to_path_buf()),
+            error: path_error(target, "write deployed payload file", error),
+        }),
+    }
+}
+
+#[cfg(windows)]
+fn schedule_delete_on_reboot(path: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: `wide` is NUL-terminated for the duration of this Win32 call.
+    let _ = unsafe { MoveFileExW(PCWSTR(wide.as_ptr()), None, MOVEFILE_DELAY_UNTIL_REBOOT) };
+}
+
+#[cfg(not(windows))]
+fn schedule_delete_on_reboot(_path: &Path) {}
 
 #[cfg(test)]
 mod tests {

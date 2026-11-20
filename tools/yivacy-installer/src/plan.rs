@@ -51,13 +51,13 @@ impl Selection {
 
         let moving =
             self.operation == Operation::Install && !same_path(&paths.package_dir, &program_dir);
-        let mut steps = vec![PlanStep::PrepareTarget, PlanStep::RequestPermission];
-        if self.operation == Operation::Install {
-            steps.push(PlanStep::CheckResources);
-        }
-        steps.push(PlanStep::StopRuntime);
-        // Execution re-checks the files it is about to switch after the runtime stops.
-        if self.operation == Operation::Install {
+        let mut steps = vec![
+            PlanStep::PrepareTarget,
+            PlanStep::RequestPermission,
+            PlanStep::StopRuntime,
+        ];
+        // Check non-TSF target files only when replacing an existing target directory.
+        if moving {
             steps.push(PlanStep::CheckResources);
         }
         steps.push(PlanStep::UnregisterTsf);

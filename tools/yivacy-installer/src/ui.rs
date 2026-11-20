@@ -1,7 +1,7 @@
 use crate::{
     execution::{self, ExecutionOutcome, ExecutionProgress, ExecutionReport, MoveCompletion},
     paths::InstallerPaths,
-    plan::{DataPolicy, InstallLocation, Operation, Selection},
+    plan::{DataPolicy, InstallLocation, Operation, PlanStep, Selection},
 };
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
@@ -34,6 +34,7 @@ enum Screen {
     Selection,
     Plan,
     Executing,
+    Blocked,
     MoveFinishing,
     Result,
 }
@@ -43,8 +44,15 @@ enum ResultPage {
     Failed(String),
 }
 
+struct BlockedPrompt {
+    step: PlanStep,
+    blockers: Vec<String>,
+    response: mpsc::Sender<bool>,
+}
+
 enum WorkerMessage {
     Progress(ExecutionProgress),
+    Blocked(BlockedPrompt),
     Finished(io::Result<ExecutionOutcome>),
 }
 
@@ -61,6 +69,8 @@ struct App {
     plan_scroll: u16,
     receiver: Option<Receiver<WorkerMessage>>,
     progress: VecDeque<ExecutionProgress>,
+    blocked: Option<BlockedPrompt>,
+    blocked_scroll: u16,
     result: Option<ResultPage>,
     result_scroll: u16,
     move_context: Option<MoveCompletion>,
@@ -92,6 +102,8 @@ impl App {
             plan_scroll: 0,
             receiver: None,
             progress: VecDeque::new(),
+            blocked: None,
+            blocked_scroll: 0,
             result: None,
             result_scroll: 0,
             move_context: None,
@@ -141,6 +153,9 @@ impl App {
         }
 
         if is_quit_key(&key) {
+            if let Some(prompt) = self.blocked.take() {
+                let _ = prompt.response.send(false);
+            }
             self.exit = Some(UiExit::Quit);
             return;
         }
@@ -149,6 +164,7 @@ impl App {
             Screen::Selection => self.handle_selection_key(key),
             Screen::Plan => self.handle_plan_key(key),
             Screen::Executing | Screen::MoveFinishing => {}
+            Screen::Blocked => self.handle_blocked_key(key),
             Screen::Result => self.handle_result_key(key),
         }
     }
@@ -181,6 +197,29 @@ impl App {
             KeyCode::Home => self.plan_scroll = 0,
             _ => {}
         }
+    }
+
+    fn handle_blocked_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Enter => self.respond_blocked(true),
+            KeyCode::Esc => self.respond_blocked(false),
+            KeyCode::Up => self.blocked_scroll = self.blocked_scroll.saturating_sub(1),
+            KeyCode::Down => self.blocked_scroll = self.blocked_scroll.saturating_add(1),
+            KeyCode::PageUp => self.blocked_scroll = self.blocked_scroll.saturating_sub(8),
+            KeyCode::PageDown => self.blocked_scroll = self.blocked_scroll.saturating_add(8),
+            KeyCode::Home => self.blocked_scroll = 0,
+            _ => {}
+        }
+    }
+
+    fn respond_blocked(&mut self, retry: bool) {
+        if let Some(prompt) = self.blocked.take() {
+            if prompt.response.send(retry).is_err() {
+                self.show_failure("安装执行线程已提前结束。".to_owned());
+                return;
+            }
+        }
+        self.screen = Screen::Executing;
     }
 
     fn handle_result_key(&mut self, key: KeyEvent) {
@@ -285,9 +324,24 @@ impl App {
                 let progress = move |progress| {
                     let _ = progress_sender.send(WorkerMessage::Progress(progress));
                 };
+                let blocked_sender = sender.clone();
+                let on_blocked = move |step, blockers| {
+                    let (response_tx, response_rx) = mpsc::channel();
+                    if blocked_sender
+                        .send(WorkerMessage::Blocked(BlockedPrompt {
+                            step,
+                            blockers,
+                            response: response_tx,
+                        }))
+                        .is_err()
+                    {
+                        return false;
+                    }
+                    response_rx.recv().unwrap_or(false)
+                };
                 let result = match job {
                     Job::Execute(paths, selection) => {
-                        execution::execute(paths, selection, progress)
+                        execution::execute(paths, selection, progress, on_blocked)
                     }
                     Job::FinishMove(context) => {
                         execution::finish_move(context, progress).map(ExecutionOutcome::Completed)
@@ -300,6 +354,8 @@ impl App {
             Ok(_) => {
                 self.receiver = Some(receiver);
                 self.progress.clear();
+                self.blocked = None;
+                self.blocked_scroll = 0;
                 self.result = None;
                 self.result_scroll = 0;
                 self.screen = screen;
@@ -331,8 +387,14 @@ impl App {
                     self.progress.pop_front();
                 }
             }
+            WorkerMessage::Blocked(prompt) => {
+                self.blocked = Some(prompt);
+                self.blocked_scroll = 0;
+                self.screen = Screen::Blocked;
+            }
             WorkerMessage::Finished(Ok(ExecutionOutcome::Completed(report))) => {
                 self.receiver = None;
+                self.blocked = None;
                 if let Some(paths) = &mut self.paths {
                     paths.registered_program_dir = match report.operation {
                         Operation::Install => Some(report.program_dir.clone()),
@@ -346,10 +408,12 @@ impl App {
             }
             WorkerMessage::Finished(Ok(ExecutionOutcome::MoveToTarget(completion))) => {
                 self.receiver = None;
+                self.blocked = None;
                 self.exit = Some(UiExit::MoveToTarget(completion));
             }
             WorkerMessage::Finished(Err(error)) => {
                 self.receiver = None;
+                self.blocked = None;
                 self.show_failure(error.to_string());
             }
         }
@@ -366,6 +430,7 @@ impl App {
             Screen::Selection => self.draw_selection(frame),
             Screen::Plan => self.draw_plan(frame),
             Screen::Executing | Screen::MoveFinishing => self.draw_execution(frame),
+            Screen::Blocked => self.draw_blocked(frame),
             Screen::Result => self.draw_result(frame),
         }
     }
@@ -549,6 +614,45 @@ impl App {
         frame.render_widget(
             Paragraph::new("执行期间请等待，按键不会中断关键步骤。"),
             areas[3],
+        );
+    }
+
+    fn draw_blocked(&self, frame: &mut Frame) {
+        let areas = Layout::vertical([
+            Constraint::Length(3),
+            Constraint::Min(10),
+            Constraint::Length(1),
+        ])
+        .margin(1)
+        .split(frame.area());
+        frame.render_widget(
+            Paragraph::new("发现占用程序").block(Block::bordered()),
+            areas[0],
+        );
+        let mut lines = Vec::new();
+        if let Some(prompt) = &self.blocked {
+            lines.push(Line::from(format!(
+                "当前步骤：{}。以下程序正在占用待更新文件：",
+                prompt.step.label()
+            )));
+            lines.push(Line::from(
+                "请先保存工作并关闭这些程序，然后按 Enter 在当前会话中重新检查（无需重新授权）。",
+            ));
+            lines.push(Line::from(""));
+            for blocker in &prompt.blockers {
+                lines.push(Line::from(format!("• {blocker}")));
+            }
+        }
+        frame.render_widget(
+            Paragraph::new(lines)
+                .block(Block::bordered())
+                .wrap(Wrap { trim: false })
+                .scroll((self.blocked_scroll, 0)),
+            areas[1],
+        );
+        frame.render_widget(
+            Paragraph::new("↑/↓/PgUp/PgDn 滚动   Enter 重新检查   Esc 取消安装   q 退出"),
+            areas[2],
         );
     }
 

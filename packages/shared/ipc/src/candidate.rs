@@ -190,6 +190,8 @@ pub enum CandidateMessage {
     Intent { intent: CandidateIntent },
     /// Bridge -> window: the settings surface was asked for.
     SettingsOpen,
+    /// Bridge -> window: request the UI host process to exit gracefully.
+    Shutdown,
     /// Window -> bridge: a commit or cancel verdict.
     Action {
         action: CandidateAction,

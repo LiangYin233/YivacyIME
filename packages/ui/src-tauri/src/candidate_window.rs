@@ -328,6 +328,10 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                     ui_debug(&format!("settings signal failed {}", error.code));
                 }
             }
+            CandidateMessage::Shutdown => {
+                ui_debug("candidate UI shutdown requested");
+                target.exit(0);
+            }
             CandidateMessage::Action { .. } | CandidateMessage::Viewport { .. } => {}
         },
         CandidatePipeEvent::Disconnected {

@@ -229,19 +229,13 @@ pub struct DecoderParameters {
     #[garde(range(min = 1))]
     pub max_sentence_candidates: usize,
     #[garde(range(min = 1))]
-    pub max_front_sentence_candidates: usize,
-    #[garde(range(min = 1))]
     pub max_partial_word_candidates: usize,
-    #[garde(skip)]
-    pub max_front_partial_words: usize,
     #[garde(range(min = 1))]
     pub max_prefix_candidates: usize,
     #[garde(skip)]
     pub max_correction_candidates: usize,
     #[garde(range(min = 1))]
     pub words_before_single_chars: usize,
-    #[garde(range(min = 1))]
-    pub single_chars_before_more_words: usize,
     #[garde(range(min = 1))]
     pub max_abbreviation_codes: usize,
     #[garde(range(min = 1))]
@@ -271,13 +265,10 @@ impl DecoderParameters {
         max_prefix_codes: 64,
         max_word_candidates: 32,
         max_sentence_candidates: 16,
-        max_front_sentence_candidates: 3,
         max_partial_word_candidates: 10,
-        max_front_partial_words: 2,
         max_prefix_candidates: 8,
         max_correction_candidates: 4,
         words_before_single_chars: 5,
-        single_chars_before_more_words: 6,
         max_abbreviation_codes: 64,
         max_spelling_states: 4_096,
         max_pinyin_graph_states_per_start: 4_096,

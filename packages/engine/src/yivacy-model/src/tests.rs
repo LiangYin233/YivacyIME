@@ -927,11 +927,8 @@ macro_rules! yivacy_tests {
             ]);
             let mut params = EngineParameters::default();
             params.decoder.max_sentence_candidates = 4;
-            params.decoder.max_front_sentence_candidates = 2;
             params.decoder.max_partial_word_candidates = 3;
-            params.decoder.max_front_partial_words = 2;
             params.decoder.words_before_single_chars = 4;
-            params.decoder.single_chars_before_more_words = 3;
             let params = Arc::new(params);
 
             let out = refresh(

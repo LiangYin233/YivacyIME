@@ -366,7 +366,7 @@ impl BuildState {
             }
             if raw_joined.is_empty() || raw_joined.chars().count() > MAX_CODE_LENGTH {
                 self.diagnostics
-                    .error(file, line_number, "code_is_invalid_for_full_pinyin");
+                    .error(file, line_number, "code_is_empty_or_too_long");
                 continue;
             }
             if !raw_joined.bytes().all(|byte| byte.is_ascii_lowercase()) {

@@ -74,7 +74,7 @@ test("OverviewPage dispatches typed shortcut, abbreviation, extension, and learn
         { type: "paging_shortcut", id: "minus_equals", enabled: true },
         { type: "abbreviation", id: "retroflex", enabled: false },
         { type: "learning", enabled: false },
-        { type: "extensions", extensions: { emoji_enabled: true, opencc_profile: "s2t" } },
+        { type: "extensions", extensions: { emoji_enabled: true, symbol_enabled: true, opencc_profile: "s2t" } },
       ]);
       assert.match(mounted.container.textContent, /本机词频学习已关闭/);
     } finally {

@@ -56,6 +56,7 @@ impl OpenCcProfile {
 #[serde(default, deny_unknown_fields)]
 pub struct ExtensionConfig {
     pub emoji_enabled: bool,
+    pub symbol_enabled: bool,
     pub opencc_profile: OpenCcProfile,
 }
 
@@ -63,6 +64,7 @@ impl Default for ExtensionConfig {
     fn default() -> Self {
         Self {
             emoji_enabled: true,
+            symbol_enabled: true,
             opencc_profile: OpenCcProfile::Unchanged,
         }
     }

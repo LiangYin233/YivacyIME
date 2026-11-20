@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use yivacy_host::package::{
     PackageFile, PackageManifest, DEFAULT_DICTIONARY_SOURCE_PATH, DEFAULT_EMOJI_PATH,
-    DEFAULT_RUNTIME_CONFIG_NAME, MANIFEST_FILE, PRODUCT_NAME,
+    DEFAULT_RUNTIME_CONFIG_NAME, DEFAULT_SYMBOL_PATH, MANIFEST_FILE, PRODUCT_NAME,
 };
 
 pub(crate) struct TempDir(pub(crate) PathBuf);
@@ -41,6 +41,7 @@ pub(crate) fn create_staged_package(root: &Path) {
                 b"---\nname: bundled\n...\n\xe4\xbd\xa0\xe5\xa5\xbd\tni hao\t10\n".to_vec()
             }
             x if x == DEFAULT_EMOJI_PATH => b"{}".to_vec(),
+            x if x == DEFAULT_SYMBOL_PATH => b"{}".to_vec(),
             x if x == DEFAULT_RUNTIME_CONFIG_NAME => {
                 serde_json::to_vec(&yivacy_host::RuntimeConfig::default()).unwrap()
             }

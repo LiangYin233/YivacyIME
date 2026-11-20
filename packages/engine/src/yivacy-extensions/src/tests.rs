@@ -209,15 +209,23 @@ macro_rules! yivacy_tests {
             assert!(with_clock.contains_mode_command("time"));
 
             let dir = TempDir::new("clock-load");
-            let override_file = dir.0.join("emoji.json");
+            let emoji_file = dir.0.join("emoji.json");
             std::fs::write(
-                &override_file,
+                &emoji_file,
                 r#"[{"codes":["tagtest"],"emoji":"✨","label":null}]"#,
             )
             .unwrap();
-            let loaded = ExtensionResources::load_with_clock(&override_file, clock).unwrap();
+            let symbol_file = dir.0.join("symbol.json");
+            std::fs::write(
+                &symbol_file,
+                r#"[{"codes":["symtest"],"symbol":"§","label":"section"}]"#,
+            )
+            .unwrap();
+            let loaded =
+                ExtensionResources::load_with_clock(&emoji_file, &symbol_file, clock).unwrap();
             assert!(loaded.contains_mode_command("time"));
             assert_eq!(loaded.emoji_table.lookup("tagtest")[0].emoji, "✨");
+            assert_eq!(loaded.symbol_table.lookup("symtest")[0].symbol, "§");
 
             let mode = with_clock.resolve_mode("num\\yibai").unwrap();
             let candidates = with_clock
@@ -228,6 +236,7 @@ macro_rules! yivacy_tests {
 
             let disabled = ExtensionConfig {
                 emoji_enabled: false,
+                symbol_enabled: false,
                 opencc_profile: OpenCcProfile::Unchanged,
             };
             assert!(with_clock
@@ -240,6 +249,94 @@ macro_rules! yivacy_tests {
                 .unwrap()
                 .unwrap()
                 .is_empty());
+            assert!(with_clock
+                .symbol_candidates("jia", 0, disabled, None)
+                .unwrap()
+                .unwrap()
+                .is_empty());
+            assert!(!with_clock
+                .symbol_candidates("jia", 0, ExtensionConfig::default(), None)
+                .unwrap()
+                .unwrap()
+                .is_empty());
+        }
+    };
+    (symbol) => {
+        use super::*;
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+        struct TempDir(std::path::PathBuf);
+        impl TempDir {
+            fn new(label: &str) -> Self {
+                static NEXT: AtomicU64 = AtomicU64::new(1);
+                let path = std::env::temp_dir().join(format!(
+                    "yivacy-ext-sym-{label}-{}-{}",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::Relaxed)
+                ));
+                std::fs::create_dir_all(&path).unwrap();
+                Self(path)
+            }
+        }
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        #[test]
+        fn symbol_table_builtin_overrides_and_validation_work() {
+            let builtin = SymbolTable::builtin();
+            assert!(builtin
+                .codes()
+                .any(|(code, vals)| code == "jia" && vals.iter().any(|v| v.symbol == "+")));
+            assert!(builtin
+                .codes()
+                .any(|(code, vals)| code == "aerfa" && vals.iter().any(|v| v.symbol == "α")));
+            assert!(builtin
+                .codes()
+                .any(|(code, vals)| code == "ouyuan" && vals.iter().any(|v| v.symbol == "€")));
+
+            let user_json = r#"[{"codes":["custom"],"symbol":"§","label":"section"}]"#;
+            let merged = SymbolTable::from_json(
+                r#"[{"codes":["base"],"symbol":"¶","label":null}]"#,
+                Some(user_json),
+            )
+            .unwrap();
+            assert_eq!(merged.lookup("custom")[0].symbol, "§");
+            assert_eq!(merged.lookup("base")[0].symbol, "¶");
+
+            assert!(SymbolTable::from_json("not json", None).is_err());
+
+            let dir = TempDir::new("symbol-load");
+            let missing = dir.0.join("missing.json");
+            let loaded_missing = SymbolTable::load_with_overrides(&missing).unwrap();
+            assert!(!loaded_missing.lookup("jia").is_empty());
+
+            let override_file = dir.0.join("symbol.json");
+            std::fs::write(&override_file, user_json).unwrap();
+            let loaded_override = SymbolTable::load_with_overrides(&override_file).unwrap();
+            assert_eq!(loaded_override.lookup("custom")[0].symbol, "§");
+
+            let bad_file = dir.0.join("bad.json");
+            std::fs::write(&bad_file, "{bad json").unwrap();
+            assert_eq!(
+                SymbolTable::load_with_overrides(&bad_file)
+                    .unwrap_err()
+                    .code(),
+                ErrorCode::Parse
+            );
+
+            // candidates_for_code respects cancellation and utf16 limit
+            let cancel = AtomicBool::new(true);
+            assert_eq!(
+                builtin.candidates_for_code("jia", 0, Some(&cancel)).unwrap(),
+                None
+            );
+            let candidates = builtin.candidates_for_code("jia", 0, None).unwrap().unwrap();
+            assert!(!candidates.is_empty());
+            assert_eq!(candidates[0].text, "+");
+            assert_eq!(candidates[0].annotation.as_deref(), Some("加"));
         }
     };
 }

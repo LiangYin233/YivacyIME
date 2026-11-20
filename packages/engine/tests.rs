@@ -86,6 +86,7 @@ macro_rules! yivacy_tests {
                 Arc::clone(&sink),
                 ExtensionConfig {
                     emoji_enabled: false,
+                    symbol_enabled: false,
                     opencc_profile: OpenCcProfile::S2t,
                 },
             );
@@ -412,6 +413,19 @@ macro_rules! yivacy_tests {
             assert!(kaixin.snapshot.candidates.iter().any(|c| c.text == "😊"));
             session.handle(Action::Cancel).unwrap();
 
+            // Symbol extension adds symbol candidates (加->+, 阿尔法->α, 欧元->€).
+            let jia = session.handle(Action::InsertText("jia".into())).unwrap();
+            assert!(jia.snapshot.candidates.iter().any(|c| c.text == "+"));
+            session.handle(Action::Cancel).unwrap();
+
+            let aerfa = session.handle(Action::InsertText("aerfa".into())).unwrap();
+            assert!(aerfa.snapshot.candidates.iter().any(|c| c.text == "α"));
+            session.handle(Action::Cancel).unwrap();
+
+            let ouyuan = session.handle(Action::InsertText("ouyuan".into())).unwrap();
+            assert!(ouyuan.snapshot.candidates.iter().any(|c| c.text == "€"));
+            session.handle(Action::Cancel).unwrap();
+
             // Extension mode activates CancelComposition teardown and skips learning on commit.
             let time_res = session.handle(Action::InsertText("time\\".into())).unwrap();
             assert_eq!(session.teardown_policy(), TeardownPolicy::CancelComposition);
@@ -422,15 +436,29 @@ macro_rules! yivacy_tests {
 
             // Emoji disabled hides emoji entries.
             let disabled_engine = make_engine(
-                sink,
+                Arc::clone(&sink),
                 ExtensionConfig {
                     emoji_enabled: false,
+                    symbol_enabled: true,
                     opencc_profile: OpenCcProfile::Unchanged,
                 },
             );
             let mut disabled_session = disabled_engine.new_session();
             let plain = disabled_session.handle(Action::InsertText("kaixin".into())).unwrap();
             assert!(!plain.snapshot.candidates.iter().any(|c| c.text == "😊"));
+
+            // Symbol disabled hides symbol entries.
+            let sym_disabled_engine = make_engine(
+                sink,
+                ExtensionConfig {
+                    emoji_enabled: true,
+                    symbol_enabled: false,
+                    opencc_profile: OpenCcProfile::Unchanged,
+                },
+            );
+            let mut sym_disabled_session = sym_disabled_engine.new_session();
+            let plain_jia = sym_disabled_session.handle(Action::InsertText("jia".into())).unwrap();
+            assert!(!plain_jia.snapshot.candidates.iter().any(|c| c.text == "+"));
         }
 
         #[test]
@@ -440,6 +468,7 @@ macro_rules! yivacy_tests {
                 Arc::clone(&sink),
                 ExtensionConfig {
                     emoji_enabled: true,
+                    symbol_enabled: true,
                     opencc_profile: OpenCcProfile::S2t,
                 },
             );

@@ -74,6 +74,9 @@ impl DataRoot {
     pub fn emoji_overrides_path(&self) -> PathBuf {
         self.extensions_dir().join("emoji.json")
     }
+    pub fn symbol_overrides_path(&self) -> PathBuf {
+        self.extensions_dir().join("symbol.json")
+    }
     pub fn logs_dir(&self) -> PathBuf {
         self.path.join("logs")
     }

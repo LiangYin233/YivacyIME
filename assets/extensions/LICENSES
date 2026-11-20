@@ -1,10 +1,11 @@
 YivacyIME input extensions
 
+assets/extensions/symbol.json contains everyday mathematical, Greek, currency,
+arrow, and typographical symbol mappings under the MIT License below.
+
 assets/extensions/emoji.json derives Chinese names from Unicode
 Emoji 18.0 and CLDR 49 (zh and zh_Hant), under Unicode License V3 below.
-YivacyIME's additional everyday aliases and generator use the MIT License.
-Regenerate with: python tools/dev/generate-emoji-table.py
-The generator pins the SHA-256 of each upstream source.
+YivacyIME's additional everyday aliases use the MIT License.
 
 Sources:
 https://www.unicode.org/Public/18.0.0/emoji/emoji-test.txt
@@ -220,7 +221,7 @@ END OF TERMS AND CONDITIONS
 Pinyin code generation dependency: pypinyin 0.55.0
 Source: https://github.com/mozillazg/python-pinyin
 License: MIT
-Used by tools/dev/generate-emoji-table.py at build time to convert Chinese aliases
+Used at build time to convert Chinese aliases
 to untoned pinyin input codes. The pypinyin package is not included in the runtime.
 
 The MIT License (MIT)

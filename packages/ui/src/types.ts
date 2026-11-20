@@ -158,6 +158,7 @@ export type OpenCcProfile =
 
 export type ExtensionConfig = {
   emoji_enabled: boolean;
+  symbol_enabled: boolean;
   opencc_profile: OpenCcProfile;
 };
 

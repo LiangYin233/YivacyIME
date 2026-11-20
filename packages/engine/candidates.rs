@@ -378,6 +378,15 @@ impl Engine {
         selected_utf16: usize,
         cancellation: Option<&AtomicBool>,
     ) -> Result<bool, YivacyError> {
+        let Some(symbols) = self.extension_resources.symbol_candidates(
+            code,
+            selected_utf16,
+            self.extension_config,
+            cancellation,
+        )?
+        else {
+            return Ok(false);
+        };
         let Some(emojis) = self.extension_resources.emoji_candidates(
             code,
             selected_utf16,
@@ -387,11 +396,20 @@ impl Engine {
         else {
             return Ok(false);
         };
-        if emojis.is_empty() {
+        if symbols.is_empty() && emojis.is_empty() {
             return Ok(true);
         }
         let input_code_len = code.chars().count();
-        let emoji_candidates: Vec<_> = emojis
+        let mut presentation = symbols;
+        for emoji in emojis {
+            if !presentation
+                .iter()
+                .any(|candidate| candidate.text == emoji.text)
+            {
+                presentation.push(emoji);
+            }
+        }
+        let presentation_candidates: Vec<_> = presentation
             .into_iter()
             .map(|candidate| {
                 let canonical_text = candidate.text.clone();
@@ -407,12 +425,12 @@ impl Engine {
             .collect();
         pending.retain(|(candidate, _)| {
             usize::from(candidate.consumed_code_len) != input_code_len
-                || !emoji_candidates
+                || !presentation_candidates
                     .iter()
-                    .any(|(emoji, _)| emoji.text == candidate.text)
+                    .any(|(item, _)| item.text == candidate.text)
         });
         let position = pending.len().min(2);
-        pending.splice(position..position, emoji_candidates);
+        pending.splice(position..position, presentation_candidates);
         Ok(true)
     }
 }

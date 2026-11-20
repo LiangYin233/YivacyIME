@@ -7,12 +7,17 @@ macro_rules! yivacy_tests {
         fn extension_config_defaults_and_all_opencc_profiles_round_trip() {
             let defaults = ExtensionConfig::default();
             assert!(defaults.emoji_enabled);
+            assert!(defaults.symbol_enabled);
             assert_eq!(defaults.opencc_profile, OpenCcProfile::Unchanged);
             let value = serde_json::to_value(defaults).unwrap();
             assert_eq!(
                 serde_json::from_value::<ExtensionConfig>(value).unwrap(),
                 defaults
             );
+            let legacy = r#"{"emoji_enabled":false,"opencc_profile":"unchanged"}"#;
+            let loaded_legacy: ExtensionConfig = serde_json::from_str(legacy).unwrap();
+            assert!(!loaded_legacy.emoji_enabled);
+            assert!(loaded_legacy.symbol_enabled);
 
             assert_eq!(OpenCcProfile::ALL.len(), 19);
             let mut names = BTreeSet::new();

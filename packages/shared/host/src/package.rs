@@ -8,8 +8,9 @@ pub const DEFAULT_RUNTIME_CONFIG_NAME: &str = "config.default.json";
 pub const DEFAULT_DICTIONARY_SOURCE_PATH: &str = "assets/dictionary/yivacyime.dict.yaml";
 pub const DEFAULT_DICTIONARY_LICENSES_PATH: &str = "assets/dictionary/LICENSES";
 pub const DEFAULT_EMOJI_PATH: &str = "assets/extensions/emoji.json";
+pub const DEFAULT_SYMBOL_PATH: &str = "assets/extensions/symbol.json";
 
-pub const REQUIRED_FILES: [&str; 13] = [
+pub const REQUIRED_FILES: [&str; 14] = [
     "installer.exe",
     "yivacy-server.exe",
     DEFAULT_DICTIONARY_SOURCE_PATH,
@@ -22,6 +23,7 @@ pub const REQUIRED_FILES: [&str; 13] = [
     "assets/yivacy-zh.ico",
     "assets/yivacy-en.ico",
     DEFAULT_EMOJI_PATH,
+    DEFAULT_SYMBOL_PATH,
     "assets/extensions/LICENSES",
 ];
 

@@ -235,6 +235,17 @@ export function OverviewPage() {
                 void saveExtensions(extensions, "表情联想设置已保存，重启引擎后生效");
               }}
             />
+            <ToggleLine
+              id="symbol-enabled"
+              label="符号联想"
+              hint="完整词条匹配时显示符号候选；重启引擎后生效"
+              checked={settings.extensions.symbol_enabled}
+              disabled={savingInputPreference}
+              onChange={(enabled) => {
+                const extensions = { ...settings.extensions, symbol_enabled: enabled };
+                void saveExtensions(extensions, "符号联想设置已保存，重启引擎后生效");
+              }}
+            />
             <label className="setting-line" htmlFor="opencc-profile">
               <span><strong>输出字形</strong><small>候选显示与上屏使用所选字形；重启引擎后生效</small></span>
               <SettingsSelect

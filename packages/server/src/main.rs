@@ -172,7 +172,8 @@ fn run(options: Options) -> ExitCode {
         Err(error) => return runtime_settings_error(error),
     }
     host_options.extension_resources = Some(
-        match load_extension_resources(&root.emoji_overrides_path()) {
+        match load_extension_resources(&root.emoji_overrides_path(), &root.symbol_overrides_path())
+        {
             Ok(resources) => resources,
             Err(error) => return runtime_settings_error(error),
         },
@@ -215,9 +216,10 @@ fn run(options: Options) -> ExitCode {
 }
 
 fn load_extension_resources(
-    user_path: &Path,
+    emoji_path: &Path,
+    symbol_path: &Path,
 ) -> Result<Arc<yivacy_engine::ExtensionResources>, String> {
-    yivacy_engine::ExtensionResources::load_with_clock(user_path, || {
+    yivacy_engine::ExtensionResources::load_with_clock(emoji_path, symbol_path, || {
         let now = log_timestamp::local_date_time();
         yivacy_engine::LocalDateTime {
             year: now.year,
@@ -232,7 +234,14 @@ fn load_extension_resources(
         }
     })
     .map(Arc::new)
-    .map_err(|error| format!("{}: {}", user_path.display(), error.code().as_u32()))
+    .map_err(|error| {
+        format!(
+            "{}, {}: {}",
+            emoji_path.display(),
+            symbol_path.display(),
+            error.code().as_u32()
+        )
+    })
 }
 
 #[cfg(not(windows))]

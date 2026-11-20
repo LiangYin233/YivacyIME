@@ -4,6 +4,7 @@ mod emoji;
 mod mode;
 mod num_mode;
 mod opencc;
+mod symbol;
 mod time_mode;
 
 pub use emoji::{EmojiTable, EmojiValue};
@@ -13,6 +14,7 @@ use opencc::CandidateTextConverter;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
+pub use symbol::{SymbolTable, SymbolValue};
 pub use time_mode::{LocalDateTime, TimeModeProvider};
 pub use yivacy_rules::{ExtensionConfig, OpenCcProfile, TeardownPolicy};
 use yivacy_types::{
@@ -22,25 +24,35 @@ use yivacy_types::{
 /// Immutable extension tables, text converter, and mode providers shared across sessions.
 pub struct ExtensionResources {
     pub emoji_table: EmojiTable,
+    pub symbol_table: SymbolTable,
     text_converter: CandidateTextConverter,
     pub mode_registry: ModeRegistry,
 }
 
 impl ExtensionResources {
-    /// Creates extension resources from an explicit emoji table and mode registry.
+    /// Creates extension resources from explicit emoji/symbol tables and mode registry.
     #[must_use]
-    pub fn new(emoji_table: EmojiTable, mode_registry: ModeRegistry) -> Self {
+    pub fn new(
+        emoji_table: EmojiTable,
+        symbol_table: SymbolTable,
+        mode_registry: ModeRegistry,
+    ) -> Self {
         Self {
             emoji_table,
+            symbol_table,
             text_converter: CandidateTextConverter::new(),
             mode_registry,
         }
     }
 
-    /// Creates built-in extension resources (`emoji.json` and `num\` mode).
+    /// Creates built-in extension resources (`emoji.json`, `symbol.json`, and `num\` mode).
     #[must_use]
     pub fn builtin() -> Self {
-        Self::new(EmojiTable::builtin(), ModeRegistry::builtin())
+        Self::new(
+            EmojiTable::builtin(),
+            SymbolTable::builtin(),
+            ModeRegistry::builtin(),
+        )
     }
 
     /// Creates built-in extension resources including `time\` powered by `clock`.
@@ -51,22 +63,29 @@ impl ExtensionResources {
     {
         Self::new(
             EmojiTable::builtin(),
+            SymbolTable::builtin(),
             ModeRegistry::builtin_with_clock(clock),
         )
     }
 
-    /// Loads built-in extension resources with an emoji override file and a `time\` clock.
+    /// Loads built-in extension resources with override files and a `time\` clock.
     ///
     /// # Errors
     ///
-    /// Returns [`YivacyError`] if reading or parsing the emoji override file fails.
-    pub fn load_with_clock<F>(emoji_overrides: &Path, clock: F) -> Result<Self, YivacyError>
+    /// Returns [`YivacyError`] if reading or parsing an override file fails.
+    pub fn load_with_clock<F>(
+        emoji_overrides: &Path,
+        symbol_overrides: &Path,
+        clock: F,
+    ) -> Result<Self, YivacyError>
     where
         F: Fn() -> LocalDateTime + Send + Sync + 'static,
     {
         let emoji_table = EmojiTable::load_with_overrides(emoji_overrides)?;
+        let symbol_table = SymbolTable::load_with_overrides(symbol_overrides)?;
         Ok(Self::new(
             emoji_table,
+            symbol_table,
             ModeRegistry::builtin_with_clock(clock),
         ))
     }
@@ -157,6 +176,27 @@ impl ExtensionResources {
             return Ok(Some(Vec::new()));
         }
         self.emoji_table
+            .candidates_for_code(code, selected_utf16, cancellation)
+    }
+
+    /// Builds presentation-only symbol candidates when `config.symbol_enabled` is true.
+    ///
+    /// Returns `Ok(None)` if `cancellation` is signaled.
+    ///
+    /// # Errors
+    ///
+    /// Propagates length-limit errors from symbol candidate construction.
+    pub fn symbol_candidates(
+        &self,
+        code: &str,
+        selected_utf16: usize,
+        config: ExtensionConfig,
+        cancellation: Option<&AtomicBool>,
+    ) -> Result<Option<Vec<Candidate>>, YivacyError> {
+        if !config.symbol_enabled {
+            return Ok(Some(Vec::new()));
+        }
+        self.symbol_table
             .candidates_for_code(code, selected_utf16, cancellation)
     }
 }

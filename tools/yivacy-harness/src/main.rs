@@ -64,6 +64,7 @@ fn evaluate(args: &[String]) -> Result<(), (i32, String)> {
         }
         if flag == "--no-extensions" {
             extensions.emoji_enabled = false;
+            extensions.symbol_enabled = false;
             extensions.opencc_profile = yivacy_engine::OpenCcProfile::Unchanged;
             index += 1;
             continue;

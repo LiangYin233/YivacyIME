@@ -44,7 +44,7 @@ export function createDefaultCandidateUi() {
 export function createSampleSettings(overrides = {}) {
   return {
     candidate_ui: createDefaultCandidateUi(),
-    extensions: { emoji_enabled: true, opencc_profile: "unchanged" },
+    extensions: { emoji_enabled: true, symbol_enabled: true, opencc_profile: "unchanged" },
     learning_enabled: true,
     octagram_context_enabled: true,
     first_letter_abbreviation: true,

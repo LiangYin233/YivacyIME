@@ -56,11 +56,16 @@ pub struct DictionaryBundle {
 pub struct InstalledResources {
     dictionary: DictionaryBundle,
     emoji: Vec<u8>,
+    symbol: Vec<u8>,
 }
 
 impl InstalledResources {
-    pub fn new(dictionary: DictionaryBundle, emoji: Vec<u8>) -> Self {
-        Self { dictionary, emoji }
+    pub fn new(dictionary: DictionaryBundle, emoji: Vec<u8>, symbol: Vec<u8>) -> Self {
+        Self {
+            dictionary,
+            emoji,
+            symbol,
+        }
     }
 
     /// Loads bundled dictionary and emoji defaults from a staged or installed directory.
@@ -90,12 +95,23 @@ impl InstalledResources {
                     ),
                 )
             })?;
+        let symbol =
+            std::fs::read(program_dir.join(package::DEFAULT_SYMBOL_PATH)).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!(
+                        "could not read bundled symbol overrides {}: {error}",
+                        package::DEFAULT_SYMBOL_PATH
+                    ),
+                )
+            })?;
         Ok(Self::new(
             DictionaryBundle {
                 source_name,
                 source,
             },
             emoji,
+            symbol,
         ))
     }
 
@@ -122,6 +138,7 @@ impl InstalledResources {
         root.write_dictionary_source(&self.dictionary.source_name, &self.dictionary.source)
             .map_err(io::Error::other)?;
         files::atomic_copy_bytes_if_absent(&root.emoji_overrides_path(), &self.emoji)?;
+        files::atomic_copy_bytes_if_absent(&root.symbol_overrides_path(), &self.symbol)?;
         Ok(())
     }
 }

@@ -283,10 +283,46 @@ pub(super) fn path_order(left: &PartialPath, right: &PartialPath) -> Ordering {
         .then_with(|| left.previous_word.cmp(&right.previous_word))
 }
 
+fn try_select_path(
+    index: usize,
+    path: &PartialPath,
+    paths: &[PartialPath],
+    paths_per_context: usize,
+    scratch: &mut PruneScratch,
+) -> bool {
+    let context = (
+        path.previous_word_id,
+        path.last_word_id,
+        path.correction_edits,
+    );
+    let group = scratch.context_counts.entry(context).or_default();
+    if group.count >= paths_per_context {
+        return false;
+    }
+    let mut previous = group.text_index;
+    while let Some(node_index) = previous {
+        let (prior_index, prior_previous) = scratch.text_indices[node_index];
+        let prior = &paths[prior_index];
+        if prior.shared.text_hash == path.shared.text_hash
+            && prior.shared.text_len == path.shared.text_len
+            && prior.shared.full_text() == path.shared.full_text()
+        {
+            return false;
+        }
+        previous = prior_previous;
+    }
+    scratch.text_indices.push((index, group.text_index));
+    group.text_index = Some(scratch.text_indices.len() - 1);
+    group.count += 1;
+    scratch.selected.push(index);
+    true
+}
+
 pub(in super::super) fn prune_paths(
     paths: &mut Vec<PartialPath>,
     beam_width: usize,
     paths_per_context: usize,
+    correction_reserve: usize,
     scratch: &mut PruneScratch,
 ) {
     paths.sort_by(path_order);
@@ -294,40 +330,36 @@ pub(in super::super) fn prune_paths(
     scratch.context_counts.clear();
     scratch.text_indices.clear();
     scratch.selected.clear();
+    let has_correction_candidate =
+        correction_reserve > 0 && paths.iter().any(|path| path.correction_edits > 0);
+    let ordinary_cap = if has_correction_candidate {
+        beam_width.saturating_sub(correction_reserve)
+    } else {
+        beam_width
+    };
+    let mut selected_corrections = 0usize;
+    let mut deferred_ordinary = Vec::new();
     for (index, path) in paths.iter().enumerate() {
-        let context = (
-            path.previous_word_id,
-            path.last_word_id,
-            path.correction_edits,
-        );
-        let group = scratch.context_counts.entry(context).or_default();
-        if group.count >= paths_per_context {
+        let is_correction = path.correction_edits > 0;
+        if !is_correction && scratch.selected.len() - selected_corrections >= ordinary_cap {
+            deferred_ordinary.push(index);
             continue;
         }
-        let mut previous = group.text_index;
-        let mut duplicate = false;
-        while let Some(node_index) = previous {
-            let (prior_index, prior_previous) = scratch.text_indices[node_index];
-            let prior = &paths[prior_index];
-            if prior.shared.text_hash == path.shared.text_hash
-                && prior.shared.text_len == path.shared.text_len
-                && prior.shared.full_text() == path.shared.full_text()
-            {
-                duplicate = true;
-                break;
-            }
-            previous = prior_previous;
+        if try_select_path(index, path, paths, paths_per_context, scratch) && is_correction {
+            selected_corrections += 1;
         }
-        if duplicate {
-            continue;
-        }
-        scratch.text_indices.push((index, group.text_index));
-        group.text_index = Some(scratch.text_indices.len() - 1);
-        group.count += 1;
-        scratch.selected.push(index);
         if scratch.selected.len() == beam_width {
             break;
         }
+    }
+    if scratch.selected.len() < beam_width && !deferred_ordinary.is_empty() {
+        for index in deferred_ordinary {
+            if scratch.selected.len() == beam_width {
+                break;
+            }
+            try_select_path(index, &paths[index], paths, paths_per_context, scratch);
+        }
+        scratch.selected.sort_unstable();
     }
     let mut selected = scratch.selected.iter().copied().peekable();
     let mut index = 0;

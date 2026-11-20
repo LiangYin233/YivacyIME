@@ -63,6 +63,10 @@ pub struct PinyinParameters {
     /// document.
     #[garde(skip)]
     pub correction_edit_limit: u8,
+    /// Maximum cumulative spelling corrections allowed across one sentence when
+    /// the input cannot be segmented cleanly as exact full pinyin.
+    #[garde(range(max = 8))]
+    pub max_sentence_correction_edits: u8,
     #[garde(dive)]
     pub abbreviations: Vec<AbbreviationConfig>,
     #[garde(custom(validate_keyboard_rows))]
@@ -89,13 +93,14 @@ impl Default for PinyinParameters {
             max_correction_edits: 1,
             max_code_length: Self::DEFAULT_MAX_CODE_LENGTH,
             correction_edit_limit: 2,
+            max_sentence_correction_edits: 4,
             abbreviations: vec![
                 AbbreviationConfig::FirstLetter,
                 AbbreviationConfig::InitialPrefixes {
                     prefixes: strings(&["zh", "ch", "sh"]),
                 },
             ],
-            deduplicate_letters: "i".into(),
+            deduplicate_letters: "abcdefghijklmnopqrstuvwxyz".into(),
             keyboard_rows: strings(&["qwertyuiop", "asdfghjkl", "zxcvbnm"]),
             // Active untoned typo derivations from Ice and Wanxiang, mapped back to the
             // dictionary's canonical syllable spellings.

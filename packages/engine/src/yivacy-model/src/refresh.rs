@@ -95,7 +95,7 @@ pub fn refresh(
     let code = input.code;
     let canonical_code = canonicalize_query_code(code);
     let single_final_query = is_single_final_query(code, &canonical_code);
-    let max_correction_edits = input
+    let per_syllable_edits = input
         .parameters
         .pinyin
         .max_correction_edits
@@ -103,7 +103,7 @@ pub fn refresh(
     let correction_edits = if single_final_query {
         0
     } else {
-        max_correction_edits
+        per_syllable_edits
     };
     let mut timings = CandidateStageTimings::default();
     let Some(analysis) = yivacy_rules::measure_stage!(&mut timings, analysis_ns, {

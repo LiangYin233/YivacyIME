@@ -542,6 +542,12 @@ impl<'a> CandidateRanker<'a> {
         if complete_score.is_none() && full_pinyin_score.is_none() {
             return;
         }
+        if candidate
+            .attributes
+            .contains(&CandidateAttribute::Correction)
+        {
+            return;
+        }
         let limit = match Self::match_kind(
             self.dictionary,
             self.analysis,
@@ -639,28 +645,28 @@ impl<'a> CandidateRanker<'a> {
                     if let [token] = decoded.token_path.as_slice() {
                         decoded_candidate.code = token.code.clone();
                     }
-                }
-                if self.analysis.candidate_match_kind(
-                    self.dictionary,
-                    &decoded_candidate,
-                    Some(&decoded.token_path),
-                ) == CandidateMatchKind::PrefixCompletion
-                {
-                    let has_learning_preference = candidate_has_learning_preference(
+                    if self.analysis.candidate_match_kind(
+                        self.dictionary,
                         &decoded_candidate,
                         Some(&decoded.token_path),
-                        self.scoring.user_context,
-                    );
-                    cap_completion_score(
-                        &mut decoded_candidate,
-                        self.flattened_code_len,
-                        self.best_complete_score,
-                        has_learning_preference,
-                    );
-                    self.record_prefix_completion_key(
-                        decoded_candidate.consumed_code_len,
-                        &decoded_candidate.text,
-                    );
+                    ) == CandidateMatchKind::PrefixCompletion
+                    {
+                        let has_learning_preference = candidate_has_learning_preference(
+                            &decoded_candidate,
+                            Some(&decoded.token_path),
+                            self.scoring.user_context,
+                        );
+                        cap_completion_score(
+                            &mut decoded_candidate,
+                            self.flattened_code_len,
+                            self.best_complete_score,
+                            has_learning_preference,
+                        );
+                        self.record_prefix_completion_key(
+                            decoded_candidate.consumed_code_len,
+                            &decoded_candidate.text,
+                        );
+                    }
                 }
                 upsert_decoded_candidate(
                     &mut self.exact_candidates,
@@ -1200,22 +1206,29 @@ fn append_attribute(attributes: &mut Vec<CandidateAttribute>, attribute: Candida
 fn append_correction_candidates(
     mut ranked: Vec<Candidate>,
     corrections: Vec<Candidate>,
+    input_code: &str,
     limit: Option<usize>,
     parameters: &EngineParameters,
 ) -> Vec<Candidate> {
+    let input_code_len = input_code.chars().count();
     let mut ordinary_floor: Option<i32> = None;
     let mut ordinary_best: Option<i32> = None;
+    let mut has_full_non_abbrev = false;
     for candidate in &ranked {
         if candidate
             .attributes
             .contains(&CandidateAttribute::Correction)
-            || (!candidate
-                .attributes
-                .contains(&CandidateAttribute::Abbreviation)
-                && usize::from(candidate.consumed_code_len) != candidate.code.chars().count())
+            || usize::from(candidate.consumed_code_len) != input_code_len
         {
             continue;
         }
+        let is_abbrev = candidate
+            .attributes
+            .contains(&CandidateAttribute::Abbreviation);
+        if !is_abbrev && candidate.code.chars().count() != input_code_len {
+            continue;
+        }
+        has_full_non_abbrev |= !is_abbrev;
         let score = candidate.score_q16;
         ordinary_floor = Some(ordinary_floor.map_or(score, |floor| floor.min(score)));
         ordinary_best = Some(ordinary_best.map_or(score, |best| best.max(score)));
@@ -1223,16 +1236,18 @@ fn append_correction_candidates(
     let mut corrected = Vec::new();
     let mut corrected_words = 0;
     for candidate in corrections {
-        let correction_can_compete = ordinary_best.is_none_or(|best| {
-            candidate
-                .score_q16
-                .saturating_add(parameters.ranking.correction_edit_penalty_q16)
-                > best
-        });
-        if !correction_can_compete
-            || ordinary_floor.is_some_and(|floor| candidate.score_q16 <= floor)
-        {
-            continue;
+        if has_full_non_abbrev {
+            let correction_can_compete = ordinary_best.is_none_or(|best| {
+                candidate
+                    .score_q16
+                    .saturating_add(parameters.ranking.correction_edit_penalty_q16)
+                    > best
+            });
+            if !correction_can_compete
+                || ordinary_floor.is_some_and(|floor| candidate.score_q16 <= floor)
+            {
+                continue;
+            }
         }
         if ranked
             .iter()
@@ -1273,7 +1288,7 @@ fn merge_regular_and_corrections(
         input_code,
         Some(parameters.decoder.max_correction_candidates),
     );
-    append_correction_candidates(regular, corrections, budget_limit, parameters)
+    append_correction_candidates(regular, corrections, input_code, budget_limit, parameters)
 }
 
 /// Merges each recall source with the same score cutoffs and word budgets.

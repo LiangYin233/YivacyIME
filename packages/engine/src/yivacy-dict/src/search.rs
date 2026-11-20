@@ -35,6 +35,7 @@ pub struct PinyinGraphMatchCache {
     spelling_rules: Option<Arc<yivacy_pinyin::SpellingRules>>,
     graph_correction_edits: u8,
     max_edits: u8,
+    corrections_only: bool,
     max_states_per_start: usize,
     result_limit: usize,
     starts: Vec<CachedPinyinStartMatches>,
@@ -198,11 +199,13 @@ impl PinyinGraphSearchScratch {
         &mut self,
         graph: &PinyinGraph,
         dictionary: &MemoryDictionary,
+        include_abbreviations: bool,
         cancellation: Option<&AtomicBool>,
     ) -> Option<()> {
         self.graph_edge_offsets.clear();
         self.graph_edges.clear();
-        let has_non_pinyin = dictionary.non_pinyin_tokens.max_token_len > 0;
+        let has_non_pinyin =
+            include_abbreviations && dictionary.non_pinyin_tokens.max_token_len > 0;
         let input = graph.input();
         let mut char_positions = input.char_indices();
         for position in 0..=graph.input_len() {
@@ -216,7 +219,7 @@ impl PinyinGraphSearchScratch {
             let (byte_offset, ch) = char_positions
                 .next()
                 .expect("input_len matches Unicode scalar count");
-            for edge in graph.matching_edges_from(position) {
+            let mut push_edge = |edge: &yivacy_pinyin::PinyinGraphEdge| -> Option<()> {
                 if is_cancelled(cancellation) {
                     return None;
                 }
@@ -234,6 +237,16 @@ impl PinyinGraphSearchScratch {
                     is_partial: edge.is_partial,
                     syllable,
                 });
+                Some(())
+            };
+            if include_abbreviations {
+                for edge in graph.matching_edges_from(position) {
+                    push_edge(edge)?;
+                }
+            } else {
+                for edge in graph.edges_from(position) {
+                    push_edge(edge)?;
+                }
             }
             if has_non_pinyin && ch.is_ascii_lowercase() {
                 let bucket =
@@ -562,19 +575,62 @@ impl MemoryDictionary {
         previous: Option<&PinyinGraphMatchCache>,
         cancellation: Option<&AtomicBool>,
     ) -> Option<(Vec<PinyinCodeMatch>, PinyinGraphMatchCache)> {
+        self.codes_matching_pinyin_graph_inner(
+            graph,
+            max_edits,
+            false,
+            max_states_per_start,
+            limit,
+            previous,
+            cancellation,
+        )
+    }
+
+    pub fn correction_codes_matching_pinyin_graph(
+        &self,
+        graph: &PinyinGraph,
+        max_edits: u8,
+        max_states_per_start: usize,
+        limit: usize,
+        previous: Option<&PinyinGraphMatchCache>,
+        cancellation: Option<&AtomicBool>,
+    ) -> Option<(Vec<PinyinCodeMatch>, PinyinGraphMatchCache)> {
+        self.codes_matching_pinyin_graph_inner(
+            graph,
+            max_edits,
+            true,
+            max_states_per_start,
+            limit,
+            previous,
+            cancellation,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn codes_matching_pinyin_graph_inner(
+        &self,
+        graph: &PinyinGraph,
+        max_edits: u8,
+        corrections_only: bool,
+        max_states_per_start: usize,
+        limit: usize,
+        previous: Option<&PinyinGraphMatchCache>,
+        cancellation: Option<&AtomicBool>,
+    ) -> Option<(Vec<PinyinCodeMatch>, PinyinGraphMatchCache)> {
         let make_cache = |starts| PinyinGraphMatchCache {
             input: graph.input().to_owned(),
             dictionary_identity: self.owner_id,
             spelling_rules: Some(Arc::clone(graph.rules())),
             graph_correction_edits: graph.max_correction_edits(),
             max_edits,
+            corrections_only,
             max_states_per_start,
             result_limit: limit,
             starts,
         };
         if !self.layout.has_readings()
             || graph.input_len() == 0
-            || max_edits > graph.rules().correction_edit_limit()
+            || max_edits > graph.rules().effective_max_correction_edits()
             || max_states_per_start == 0
             || limit == 0
         {
@@ -591,6 +647,7 @@ impl MemoryDictionary {
                 })
                 && cache.graph_correction_edits == graph.max_correction_edits()
                 && cache.max_edits == max_edits
+                && cache.corrections_only == corrections_only
                 && cache.max_states_per_start == max_states_per_start
                 && cache.result_limit >= limit
         });
@@ -607,7 +664,9 @@ impl MemoryDictionary {
             usize::MAX
         } else {
             common_prefix.saturating_sub(
-                yivacy_pinyin::MAX_PINYIN_SYLLABLE_LENGTH.max(self.non_pinyin_tokens.max_token_len),
+                (yivacy_pinyin::MAX_PINYIN_SYLLABLE_LENGTH
+                    + usize::from(graph.max_correction_edits() > 0))
+                .max(self.non_pinyin_tokens.max_token_len),
             )
         };
         let mut cached_starts = Vec::with_capacity(graph.input_len());
@@ -631,12 +690,18 @@ impl MemoryDictionary {
                 });
             } else {
                 if !graph_edges_decoded {
-                    search_scratch.decode_graph_edges(graph, self, cancellation)?;
+                    search_scratch.decode_graph_edges(
+                        graph,
+                        self,
+                        !corrections_only,
+                        cancellation,
+                    )?;
                     graph_edges_decoded = true;
                 }
                 cached_starts.push(self.search_pinyin_graph_start(
                     start,
                     max_edits,
+                    corrections_only,
                     max_states_per_start,
                     limit,
                     cancellation,
@@ -704,10 +769,12 @@ impl MemoryDictionary {
         Some(result)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn search_pinyin_graph_start(
         &self,
         start: usize,
         max_edits: u8,
+        corrections_only: bool,
         max_states_per_start: usize,
         limit: usize,
         cancellation: Option<&AtomicBool>,
@@ -739,20 +806,23 @@ impl MemoryDictionary {
             visited += 1;
             max_dependency_position = max_dependency_position.max(entry.position);
 
-            if let Some(key_id) = self.trie_terminal(entry.cursor) {
-                retain_graph_match(
-                    &mut scratch.matches,
-                    entry.position,
-                    key_id,
-                    false,
-                    entry.penalty,
-                    entry.edits,
-                    entry.corrected_syllables,
-                );
+            if !corrections_only || entry.edits > 0 {
+                if let Some(key_id) = self.trie_terminal(entry.cursor) {
+                    retain_graph_match(
+                        &mut scratch.matches,
+                        entry.position,
+                        key_id,
+                        false,
+                        entry.penalty,
+                        entry.edits,
+                        entry.corrected_syllables,
+                    );
+                }
             }
             self.expand_pinyin_graph_node(
                 entry,
                 max_edits,
+                corrections_only,
                 max_states_per_start,
                 cancellation,
                 scratch,
@@ -789,6 +859,7 @@ impl MemoryDictionary {
         &self,
         entry: GraphQueueEntry,
         max_edits: u8,
+        corrections_only: bool,
         max_states_per_start: usize,
         cancellation: Option<&AtomicBool>,
         scratch: &mut PinyinGraphSearchScratch,
@@ -810,16 +881,18 @@ impl MemoryDictionary {
             let next_penalty = entry.penalty.saturating_add(edge.match_penalty);
             let next_cursor = match edge.syllable {
                 IndexedGraphSyllable::Boundary => {
-                    if let Some(key_id) = self.trie_terminal(entry.cursor) {
-                        retain_graph_match(
-                            &mut scratch.matches,
-                            edge.end,
-                            key_id,
-                            false,
-                            next_penalty,
-                            next_edits,
-                            next_corrected_syllables,
-                        );
+                    if !corrections_only || next_edits > 0 {
+                        if let Some(key_id) = self.trie_terminal(entry.cursor) {
+                            retain_graph_match(
+                                &mut scratch.matches,
+                                edge.end,
+                                key_id,
+                                false,
+                                next_penalty,
+                                next_edits,
+                                next_corrected_syllables,
+                            );
+                        }
                     }
                     scratch.schedule(
                         (edge.end, entry.cursor, next_corrected_syllables),
@@ -839,16 +912,18 @@ impl MemoryDictionary {
             };
 
             if edge.is_partial {
-                if let Some(key_id) = self.trie_terminal(next_cursor) {
-                    retain_graph_match(
-                        &mut scratch.matches,
-                        edge.end,
-                        key_id,
-                        true,
-                        next_penalty,
-                        next_edits,
-                        next_corrected_syllables,
-                    );
+                if !corrections_only || next_edits > 0 {
+                    if let Some(key_id) = self.trie_terminal(next_cursor) {
+                        retain_graph_match(
+                            &mut scratch.matches,
+                            edge.end,
+                            key_id,
+                            true,
+                            next_penalty,
+                            next_edits,
+                            next_corrected_syllables,
+                        );
+                    }
                 }
                 continue;
             }

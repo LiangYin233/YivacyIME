@@ -218,6 +218,40 @@ fn corrections_cover_keyboard_neighbors_doubled_i_rimes_and_edit_budgets() {
     assert!(PinyinGraph::new("sji", 1)
         .matches_reading(&["shi".into()], 1, 128, 0)
         .is_empty());
+
+    // Staggered 2D QWERTY neighbor, general transposition, extra/missing key, and cross-boundary swap
+    for (typed, canonical) in [
+        ("ehi", "shi"),
+        ("whi", "shi"),
+        ("zia", "zai"),
+        ("mign", "ming"),
+        ("yyi", "yi"),
+        ("haoo", "hao"),
+        ("zhonng", "zhong"),
+        ("zhuangg", "zhuang"),
+        ("zhoing", "zhong"),
+        ("we", "wen"),
+        ("gan", "guan"),
+        ("zeh", "zhe"),
+        ("hsi", "shi"),
+        ("jui", "jiu"),
+    ] {
+        assert!(
+            PinyinGraph::new(typed, 1)
+                .edges_from(0)
+                .iter()
+                .any(|e| e.end == typed.len()
+                    && e.syllable.as_deref() == Some(canonical)
+                    && e.correction_edits == 1),
+            "{typed} -> {canonical}"
+        );
+    }
+    assert!(PinyinGraph::new("bejiing", 1)
+        .cross_boundary_transpositions(0)
+        .contains(&(7, ["bei", "jing"])));
+    assert!(PinyinGraph::new("zaloai", 1)
+        .cross_boundary_transpositions(0)
+        .contains(&(6, ["zao", "lai"])));
 }
 
 #[test]

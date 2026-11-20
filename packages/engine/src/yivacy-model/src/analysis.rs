@@ -136,6 +136,8 @@ pub struct SegmentationAnalysis {
     pub(super) edges: Vec<SegmentEdge>,
     segmentation_scores_q16: Vec<i32>,
     pub(super) correction_edges: Vec<SegmentEdge>,
+    pub(super) full_spelling_coverage: bool,
+    pub(super) max_sentence_correction_edits: u8,
     pub(super) pinyin_graph: PinyinGraph,
     pub(super) correction_graph: Option<PinyinGraph>,
     pinyin_match_cache: yivacy_dict::PinyinGraphMatchCache,
@@ -210,8 +212,19 @@ impl SegmentationAnalysis {
             cancellation,
             previous.map(|analysis| &analysis.pinyin_match_cache),
         )?;
+        let full_spelling_coverage = has_zero_penalty_full_spelling_path(graph.input_len(), &edges);
+        let effective_sentence_edits = if max_correction_edits == 0 {
+            0
+        } else if full_spelling_coverage {
+            max_correction_edits
+        } else {
+            parameters
+                .pinyin
+                .max_sentence_correction_edits
+                .max(max_correction_edits)
+        };
         let (correction_graph, correction_edges, correction_match_cache) =
-            if max_correction_edits == 0 {
+            if effective_sentence_edits == 0 {
                 (None, Vec::new(), None)
             } else {
                 let correction_graph = PinyinGraph::new_incremental_with_rules(
@@ -223,12 +236,21 @@ impl SegmentationAnalysis {
                 let (mut correction_edges, correction_match_cache) = pinyin_code_edges_with_graph(
                     dictionary,
                     &correction_graph,
-                    max_correction_edits,
+                    effective_sentence_edits,
+                    true,
                     &parameters,
                     cancellation,
                     previous.and_then(|analysis| analysis.correction_match_cache.as_ref()),
                 )?;
-                correction_edges.retain(|edge| edge.correction_edits > 0);
+                if !full_spelling_coverage {
+                    append_cross_boundary_transposition_edges(
+                        dictionary,
+                        &correction_graph,
+                        &parameters,
+                        &mut correction_edges,
+                        cancellation,
+                    )?;
+                }
                 (
                     Some(correction_graph),
                     correction_edges,
@@ -242,6 +264,8 @@ impl SegmentationAnalysis {
             edges,
             segmentation_scores_q16,
             correction_edges,
+            full_spelling_coverage,
+            max_sentence_correction_edits: effective_sentence_edits,
             pinyin_graph: graph,
             correction_graph,
             pinyin_match_cache,
@@ -672,6 +696,7 @@ fn segment_edges_inner_with_graph(
         dictionary,
         graph,
         0,
+        false,
         parameters,
         cancellation,
         previous_match_cache,
@@ -876,10 +901,79 @@ pub(super) fn prune_mixed_segment_edges(
     )
 }
 
+fn append_cross_boundary_transposition_edges(
+    dictionary: &MemoryDictionary,
+    graph: &PinyinGraph,
+    parameters: &EngineParameters,
+    edges: &mut Vec<SegmentEdge>,
+    cancellation: Option<&AtomicBool>,
+) -> Option<()> {
+    let mut best_by_key: HashMap<(usize, usize, String), (usize, i32, u8)> = HashMap::new();
+    for (index, edge) in edges.iter().enumerate() {
+        let key = (edge.start, edge.end, edge.code.clone());
+        let score = (edge.penalty_q16, edge.correction_edits);
+        best_by_key
+            .entry(key)
+            .and_modify(|existing| {
+                if score < (existing.1, existing.2) {
+                    *existing = (index, score.0, score.1);
+                }
+            })
+            .or_insert((index, score.0, score.1));
+    }
+    let penalty_q16 = parameters.ranking.correction_edit_penalty_q16;
+    for start in 0..graph.input_len() {
+        if is_cancelled(cancellation) {
+            return None;
+        }
+        for (end, [first, second]) in graph.cross_boundary_transpositions(start) {
+            if is_cancelled(cancellation) {
+                return None;
+            }
+            let code = format!("{first}{second}");
+            let key = (start, end, code.clone());
+            let existing = best_by_key.get(&key).copied();
+            if existing.is_some_and(|(_, pen, edits)| (pen, edits) <= (penalty_q16, 1)) {
+                continue;
+            }
+            let reading = vec![first.to_owned(), second.to_owned()];
+            if dictionary
+                .lookup_edge(&code, Some(&reading), 1)
+                .next()
+                .is_none()
+            {
+                continue;
+            }
+            let edge = SegmentEdge {
+                start,
+                end,
+                key_id: None,
+                code,
+                reading: Some(reading),
+                kind: SegmentKind::Exact,
+                penalty_q16,
+                correction_edits: 1,
+                correction_syllables: 1,
+            };
+            let target_idx = if let Some((idx, _, _)) = existing {
+                edges[idx] = edge;
+                idx
+            } else {
+                let idx = edges.len();
+                edges.push(edge);
+                idx
+            };
+            best_by_key.insert(key, (target_idx, penalty_q16, 1));
+        }
+    }
+    Some(())
+}
+
 fn pinyin_code_edges_with_graph(
     dictionary: &MemoryDictionary,
     graph: &PinyinGraph,
     max_correction_edits: u8,
+    corrections_only: bool,
     parameters: &EngineParameters,
     cancellation: Option<&AtomicBool>,
     previous_match_cache: Option<&yivacy_dict::PinyinGraphMatchCache>,
@@ -887,14 +981,25 @@ fn pinyin_code_edges_with_graph(
     if is_cancelled(cancellation) {
         return None;
     }
-    let (matches, cache) = dictionary.codes_matching_pinyin_graph(
-        graph,
-        max_correction_edits,
-        parameters.decoder.max_pinyin_graph_states_per_start,
-        parameters.decoder.max_pinyin_code_matches,
-        previous_match_cache,
-        cancellation,
-    )?;
+    let (matches, cache) = if corrections_only {
+        dictionary.correction_codes_matching_pinyin_graph(
+            graph,
+            max_correction_edits,
+            parameters.decoder.max_pinyin_graph_states_per_start,
+            parameters.decoder.max_pinyin_code_matches,
+            previous_match_cache,
+            cancellation,
+        )?
+    } else {
+        dictionary.codes_matching_pinyin_graph(
+            graph,
+            max_correction_edits,
+            parameters.decoder.max_pinyin_graph_states_per_start,
+            parameters.decoder.max_pinyin_code_matches,
+            previous_match_cache,
+            cancellation,
+        )?
+    };
     if is_cancelled(cancellation) {
         return None;
     }

@@ -24,7 +24,6 @@ use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_dict::MemoryDictionary;
-use yivacy_pinyin::PinyinGraph;
 use yivacy_rules::{DecoderParameters, EngineParameters, RankingParameters};
 #[cfg(test)]
 use yivacy_types::ContextScoreSnapshot;
@@ -137,10 +136,12 @@ pub(super) struct BeamLattice {
     beams: Vec<Vec<PartialPath>>,
     pending_prune: Vec<bool>,
     retained_score_floors: Vec<Option<i32>>,
+    retained_correction_score_floors: Vec<Option<i32>>,
     prune_scratch: PruneScratch,
     search: BeamSearchSettings,
     parameters: Arc<EngineParameters>,
     max_correction_edits: u8,
+    correction_reserve: usize,
 }
 
 impl BeamLattice {
@@ -149,18 +150,26 @@ impl BeamLattice {
         search: BeamSearchSettings,
         parameters: Arc<EngineParameters>,
         max_correction_edits: u8,
+        reserve_corrections: bool,
         root: PartialPath,
     ) -> Self {
         let mut beams = vec![Vec::new(); code_len + 1];
         beams[0].push(root);
+        let correction_reserve = if reserve_corrections && search.beam_width >= 3 {
+            search.beam_width / 3
+        } else {
+            0
+        };
         Self {
             beams,
             pending_prune: vec![false; code_len + 1],
             retained_score_floors: vec![None; code_len + 1],
+            retained_correction_score_floors: vec![None; code_len + 1],
             prune_scratch: PruneScratch::default(),
             search,
             parameters,
             max_correction_edits,
+            correction_reserve,
         }
     }
 
@@ -170,14 +179,19 @@ impl BeamLattice {
                 &mut self.beams[position],
                 self.search.beam_width,
                 self.search.paths_per_context,
+                self.correction_reserve,
                 &mut self.prune_scratch,
             );
             self.pending_prune[position] = false;
         }
     }
 
-    fn accepts_score(&self, position: usize, score_q16: i32) -> bool {
-        self.retained_score_floors[position].is_none_or(|floor| score_q16 >= floor)
+    fn accepts_score(&self, position: usize, score_q16: i32, is_correction: bool) -> bool {
+        if is_correction && self.correction_reserve > 0 {
+            self.retained_correction_score_floors[position].is_none_or(|floor| score_q16 >= floor)
+        } else {
+            self.retained_score_floors[position].is_none_or(|floor| score_q16 >= floor)
+        }
     }
 
     fn push_and_maybe_prune(&mut self, end: usize, path: PartialPath) {
@@ -193,11 +207,29 @@ impl BeamLattice {
                 target,
                 self.search.beam_width,
                 self.search.paths_per_context,
+                self.correction_reserve,
                 &mut self.prune_scratch,
             );
             self.pending_prune[end] = false;
             if target.len() == self.search.beam_width {
-                self.retained_score_floors[end] = target.last().map(|path| path.score_q16);
+                self.retained_score_floors[end] = target
+                    .iter()
+                    .rev()
+                    .find(|item| item.correction_edits == 0 || self.correction_reserve == 0)
+                    .map(|item| item.score_q16);
+                if self.correction_reserve > 0 {
+                    let correction_count = target
+                        .iter()
+                        .filter(|item| item.correction_edits > 0)
+                        .count();
+                    if correction_count >= self.correction_reserve {
+                        self.retained_correction_score_floors[end] = target
+                            .iter()
+                            .rev()
+                            .find(|item| item.correction_edits > 0)
+                            .map(|item| item.score_q16);
+                    }
+                }
             }
         } else {
             self.pending_prune[end] = true;
@@ -226,10 +258,8 @@ impl BeamLattice {
             return None;
         }
         let code_len = code.chars().count();
-        let max_correction_edits = analysis
-            .correction_graph
-            .as_ref()
-            .map_or(0, PinyinGraph::max_correction_edits);
+        let max_correction_edits = analysis.max_sentence_correction_edits;
+        let reserve_corrections = !analysis.full_spelling_coverage && max_correction_edits > 0;
         let edges_by_start = yivacy_rules::measure_stage!(timings, graph_ns, {
             build_beam_edges(
                 analysis,
@@ -251,6 +281,7 @@ impl BeamLattice {
             search,
             Arc::clone(parameters),
             max_correction_edits,
+            reserve_corrections,
             root,
         );
         lattice.expand_positions(
@@ -416,10 +447,11 @@ impl BeamLattice {
     ) {
         yivacy_rules::measure_stage!(timings, expand_prune_ns, {
             let end = search_edge.edge.end;
+            let is_correction = path.correction_edits > 0 || search_edge.edge.correction_edits > 0;
             for scored in rank_scratch.drain_ranked() {
                 // A full destination beam already has enough eligible
                 // paths ahead of this entry and the rest of this edge.
-                if !self.accepts_score(end, scored.scores.0) {
+                if !self.accepts_score(end, scored.scores.0, is_correction) {
                     break;
                 }
                 #[cfg(feature = "benchmark-timings")]
@@ -563,17 +595,36 @@ fn build_beam_edges<'user>(
         }
     }
     if max_correction_edits > 0 {
-        let mut correction_edges = analysis
+        let mut by_start: Vec<Vec<SegmentEdge>> = (0..code_len).map(|_| Vec::new()).collect();
+        for edge in analysis
             .correction_edges
             .iter()
             .filter(|edge| edge.is_search_edge(code_len))
-            .cloned()
-            .collect::<Vec<_>>();
-        correction_edges.sort_by(edge_order);
-        correction_edges.truncate(parameters.decoder.max_segment_edges);
-        for edge in correction_edges {
-            let start = edge.start;
-            drafts_by_start[start].push(beam_edge_draft(edge));
+        {
+            by_start[edge.start].push(edge.clone());
+        }
+        for edges in &mut by_start {
+            edges.sort_by(edge_order);
+        }
+        let budget = parameters.decoder.max_segment_edges;
+        let mut selected = 0usize;
+        let mut round = 0usize;
+        while selected < budget {
+            let mut added_any = false;
+            for (start, edges) in by_start.iter().enumerate() {
+                if let Some(edge) = edges.get(round) {
+                    drafts_by_start[start].push(beam_edge_draft(edge.clone()));
+                    selected += 1;
+                    added_any = true;
+                    if selected == budget {
+                        break;
+                    }
+                }
+            }
+            if !added_any {
+                break;
+            }
+            round += 1;
         }
     }
     if let Some(user_context) = scoring.user_context {

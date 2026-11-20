@@ -647,7 +647,7 @@ macro_rules! yivacy_tests {
                 test_path(&["别文"], "前", "词B", 1, 20, 700),
             ];
             let mut scratch = TestPruneScratch::default();
-            test_prune_paths(&mut paths, 4, 1, &mut scratch);
+            test_prune_paths(&mut paths, 4, 1, 0, &mut scratch);
             assert_eq!(paths.len(), 2);
             assert_eq!(paths[0].shared.full_text(), "同文");
             assert_eq!(paths[1].shared.full_text(), "别文");
@@ -1216,6 +1216,109 @@ macro_rules! yivacy_tests {
                 .candidates
                 .iter()
                 .any(|c| c.candidate.text == "我要5G"));
+        }
+
+        #[test]
+        fn multi_typo_sentence_and_cross_boundary_corrections_rank_naturally() {
+            let dict = make_dict(&[
+                ("zhe", "这", 800, &["zhe"]),
+                ("shi", "是", 900, &["shi"]),
+                ("zheshi", "这是", 1_500, &["zhe", "shi"]),
+                ("ge", "个", 900, &["ge"]),
+                ("jiucuo", "纠错", 800, &["jiu", "cuo"]),
+                ("jucuo", "举措", 8_600, &["ju", "cuo"]),
+                ("jiu", "就", 800, &["jiu"]),
+                ("cuo", "错", 600, &["cuo"]),
+                ("ze", "则", 500, &["ze"]),
+                ("he", "和", 900, &["he"]),
+                ("hao", "好", 900, &["hao"]),
+                ("si", "四", 700, &["si"]),
+                ("sige", "四个", 20_000, &["si", "ge"]),
+                ("mingtian", "明天", 1_400, &["ming", "tian"]),
+                ("keyi", "可以", 1_500, &["ke", "yi"]),
+                ("wenti", "问题", 1_400, &["wen", "ti"]),
+                ("beijing", "北京", 1_600, &["bei", "jing"]),
+                ("gejing", "个经", 35, &["ge", "jing"]),
+                ("nihao", "你好", 1_600, &["ni", "hao"]),
+                ("qing", "请", 1_200_000, &["qing"]),
+                ("ba", "把", 900_000, &["ba"]),
+                ("qingbao", "情报", 40_000, &["qing", "bao"]),
+            ]);
+            let params = Arc::new(EngineParameters::default());
+
+            for (code, expected, expect_correction) in [
+                ("zehhsigejuicuo", "这是个纠错", true),
+                ("zeh'hsi'ge'jui'cuo", "这是个纠错", true),
+                ("migntian", "明天", true),
+                ("keyyi", "可以", true),
+                ("weti", "问题", true),
+                ("bejiing", "北京", true),
+                ("qingba", "请把", false),
+            ] {
+                let output = refresh(
+                    &dict,
+                    None,
+                    None,
+                    &CandidateInput {
+                        code,
+                        context: &[],
+                        octagram_context: "",
+                        prior_utf16_len: 0,
+                        prior_char_len: 0,
+                        parameters: &params,
+                        previous_analysis: None,
+                        cancellation: None,
+                    },
+                    &IdentityProjection,
+                )
+                .unwrap()
+                .unwrap();
+                assert_eq!(
+                    output.candidates.first().map(|c| c.candidate.text.as_str()),
+                    Some(expected),
+                    "code={code}, got={:?}",
+                    output
+                        .candidates
+                        .iter()
+                        .take(5)
+                        .map(|c| (&c.candidate.text, c.candidate.score_q16))
+                        .collect::<Vec<_>>()
+                );
+                assert_eq!(
+                    output.candidates[0]
+                        .candidate
+                        .attributes
+                        .contains(&yivacy_types::CandidateAttribute::Correction),
+                    expect_correction
+                );
+            }
+
+            // Disabling max_correction_edits suppresses all sentence corrections.
+            let mut disabled = EngineParameters::default();
+            disabled.pinyin.max_correction_edits = 0;
+            let disabled = Arc::new(disabled);
+            let output = refresh(
+                &dict,
+                None,
+                None,
+                &CandidateInput {
+                    code: "zehhsigejuicuo",
+                    context: &[],
+                    octagram_context: "",
+                    prior_utf16_len: 0,
+                    prior_char_len: 0,
+                    parameters: &disabled,
+                    previous_analysis: None,
+                    cancellation: None,
+                },
+                &IdentityProjection,
+            )
+            .unwrap()
+            .unwrap();
+            assert!(!output
+                .candidates
+                .iter()
+                .any(|c| c.candidate.text == "这是个纠错"));
         }
     };
     (octagram) => {

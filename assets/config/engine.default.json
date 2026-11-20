@@ -3,6 +3,7 @@
     "max_correction_edits": 1,
     "max_code_length": 64,
     "correction_edit_limit": 2,
+    "max_sentence_correction_edits": 4,
     "abbreviations": [
       {
         "kind": "first_letter"
@@ -21,7 +22,7 @@
       "asdfghjkl",
       "zxcvbnm"
     ],
-    "deduplicate_letters": "i",
+    "deduplicate_letters": "abcdefghijklmnopqrstuvwxyz",
     "final_spelling_derivations": [
       {
         "initials": [

@@ -17,10 +17,14 @@ pub fn is_erased_spelling(spelling: &str) -> bool {
     PINYIN_RULES.erased_spellings.contains(&spelling)
 }
 
+const LENGTH_CHANGING_CORRECTION_PENALTY_Q16: i32 = 32_768;
+const CROSS_ROW_NEIGHBOR_PENALTY_Q16: i32 = 20_480;
+
 /// Compiled runtime spelling rules consumed by pinyin graphs and dictionary queries.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SpellingRules {
     correction_edit_limit: u8,
+    max_sentence_correction_edits: u8,
     abbreviation_configs: Vec<AbbreviationConfig>,
     keyboard_rows: Vec<String>,
     deduplicate_letters: String,
@@ -31,6 +35,7 @@ pub struct SpellingRules {
     spelling_omission_penalty_q16: i32,
     partial_prefix_penalty_q16: i32,
     abbreviations: BTreeMap<String, Vec<String>>,
+    one_edit_variants: HashMap<String, Vec<(String, i32)>>,
 }
 impl SpellingRules {
     pub fn new(parameters: &EngineParameters) -> Self {
@@ -47,8 +52,10 @@ impl SpellingRules {
             targets.sort();
             targets.dedup();
         }
+        let one_edit_variants = build_one_edit_table(parameters, &abbreviations);
         Self {
             correction_edit_limit: parameters.pinyin.correction_edit_limit,
+            max_sentence_correction_edits: parameters.pinyin.max_sentence_correction_edits,
             abbreviation_configs: parameters.pinyin.abbreviations.clone(),
             keyboard_rows: parameters.pinyin.keyboard_rows.clone(),
             deduplicate_letters: parameters.pinyin.deduplicate_letters.clone(),
@@ -59,6 +66,7 @@ impl SpellingRules {
             spelling_omission_penalty_q16: parameters.ranking.spelling_omission_penalty_q16,
             partial_prefix_penalty_q16: parameters.ranking.partial_prefix_penalty_q16,
             abbreviations,
+            one_edit_variants,
         }
     }
     fn visit_prefixes(rules: &[AbbreviationConfig], syllable: &str, mut visit: impl FnMut(usize)) {
@@ -78,6 +86,13 @@ impl SpellingRules {
     }
     pub fn correction_edit_limit(&self) -> u8 {
         self.correction_edit_limit
+    }
+    pub fn max_sentence_correction_edits(&self) -> u8 {
+        self.max_sentence_correction_edits
+    }
+    pub fn effective_max_correction_edits(&self) -> u8 {
+        self.max_sentence_correction_edits
+            .max(self.correction_edit_limit)
     }
     pub fn spelling_abbreviation_penalty_q16(&self) -> i32 {
         self.spelling_abbreviation_penalty_q16
@@ -217,7 +232,8 @@ impl PinyinGraph {
             old.max_correction_edits == max_correction_edits
                 && max_correction_edits <= rules.correction_edit_limit
         }) {
-            common_prefix.saturating_sub(MAX_PINYIN_SYLLABLE_LENGTH)
+            common_prefix
+                .saturating_sub(MAX_PINYIN_SYLLABLE_LENGTH + usize::from(max_correction_edits > 0))
         } else {
             0
         };
@@ -303,6 +319,53 @@ impl PinyinGraph {
         })
     }
 
+    /// Finds adjacent two-letter transpositions at `start` that cross a two-syllable boundary.
+    ///
+    /// Single-syllable transpositions are already represented in the graph edges; this surfaces
+    /// swaps between the trailing letter of the first syllable and the leading letter of the second.
+    pub fn cross_boundary_transpositions(&self, start: usize) -> Vec<(usize, [&'static str; 2])> {
+        let mut results = Vec::new();
+        if start >= self.input_chars.len() || !self.input_chars[start].is_ascii_lowercase() {
+            return results;
+        }
+        let max_len = (MAX_PINYIN_SYLLABLE_LENGTH * 2).min(self.input_chars.len() - start);
+        let mut raw = [0u8; MAX_PINYIN_SYLLABLE_LENGTH * 2];
+        let mut ascii_len = 0usize;
+        while ascii_len < max_len && self.input_chars[start + ascii_len].is_ascii_lowercase() {
+            raw[ascii_len] = self.input_chars[start + ascii_len] as u8;
+            ascii_len += 1;
+        }
+        if ascii_len < 4 {
+            return results;
+        }
+        let mut swapped = [0u8; MAX_PINYIN_SYLLABLE_LENGTH * 2];
+        for len in 4..=ascii_len {
+            for swap_pos in 1..len.saturating_sub(2) {
+                if raw[swap_pos] == raw[swap_pos + 1] {
+                    continue;
+                }
+                let split = swap_pos + 1;
+                if split > MAX_PINYIN_SYLLABLE_LENGTH || len - split > MAX_PINYIN_SYLLABLE_LENGTH {
+                    continue;
+                }
+                swapped[..len].copy_from_slice(&raw[..len]);
+                swapped.swap(swap_pos, swap_pos + 1);
+                let Ok(left) = std::str::from_utf8(&swapped[..split]) else {
+                    continue;
+                };
+                let Ok(right) = std::str::from_utf8(&swapped[split..len]) else {
+                    continue;
+                };
+                if let (Some(&first), Some(&second)) =
+                    (PINYIN_SYLLABLES.get(left), PINYIN_SYLLABLES.get(right))
+                {
+                    results.push((start + len, [first, second]));
+                }
+            }
+        }
+        results
+    }
+
     /// Matches one canonical syllable sequence against this graph.
     ///
     /// Full spellings and configured initials may match any syllable. A strict
@@ -317,7 +380,7 @@ impl PinyinGraph {
     ) -> Vec<PinyinGraphMatch> {
         if reading.is_empty()
             || self.input_len == 0
-            || max_edits > self.rules.correction_edit_limit
+            || max_edits > self.rules.effective_max_correction_edits()
             || max_states_per_start == 0
             || limit == 0
         {
@@ -597,16 +660,14 @@ fn build_graph_edges_for_start(
         return (edges, abbreviation_edges);
     }
 
+    let max_slice_len = MAX_PINYIN_SYLLABLE_LENGTH + usize::from(max_correction_edits > 0);
     let mut end = start;
     let mut typed = String::new();
-    while end < chars.len()
-        && chars[end].is_ascii_lowercase()
-        && end - start < MAX_PINYIN_SYLLABLE_LENGTH
-    {
+    while end < chars.len() && chars[end].is_ascii_lowercase() && end - start < max_slice_len {
         typed.push(chars[end]);
         end += 1;
         let variants = build_syllable_variants_with_rules(&typed, max_correction_edits, rules);
-        for (variant, correction_edits) in variants {
+        for (variant, correction_edits, match_penalty) in variants {
             let variant = canonicalize_code(&variant);
             if PINYIN_SYLLABLES.contains(variant.as_str()) {
                 edges.push(PinyinGraphEdge::new(
@@ -614,25 +675,27 @@ fn build_graph_edges_for_start(
                     end,
                     Some(variant.clone()),
                     correction_edits,
-                    0,
+                    match_penalty,
                     false,
                 ));
             }
 
-            if let Some(targets) = rules.abbreviations.get(&variant) {
-                for target in targets {
-                    abbreviation_edges.push(PinyinGraphEdge::new(
-                        start,
-                        end,
-                        Some(target.clone()),
-                        correction_edits,
-                        rules.spelling_abbreviation_penalty_q16,
-                        false,
-                    ));
+            if correction_edits == 0 {
+                if let Some(targets) = rules.abbreviations.get(&variant) {
+                    for target in targets {
+                        abbreviation_edges.push(PinyinGraphEdge::new(
+                            start,
+                            end,
+                            Some(target.clone()),
+                            correction_edits,
+                            rules.spelling_abbreviation_penalty_q16,
+                            false,
+                        ));
+                    }
                 }
             }
 
-            if end == chars.len() {
+            if end == chars.len() && (correction_edits == 0 || variant.len() >= 2) {
                 if let Some(targets) = PINYIN_STRICT_PREFIXES.get(&variant) {
                     for target in targets {
                         edges.push(PinyinGraphEdge::new(
@@ -642,7 +705,8 @@ fn build_graph_edges_for_start(
                             correction_edits,
                             (target.len().saturating_sub(variant.len()) as i32)
                                 .saturating_mul(rules.spelling_omission_penalty_q16)
-                                .saturating_add(rules.partial_prefix_penalty_q16),
+                                .saturating_add(rules.partial_prefix_penalty_q16)
+                                .saturating_add(match_penalty),
                             true,
                         ));
                     }
@@ -653,12 +717,24 @@ fn build_graph_edges_for_start(
     edges.sort_by(|left, right| {
         left.end
             .cmp(&right.end)
+            .then_with(|| left.is_partial.cmp(&right.is_partial))
+            .then_with(|| left.syllable.cmp(&right.syllable))
+            .then_with(|| left.correction_edits.cmp(&right.correction_edits))
+            .then_with(|| left.match_penalty.cmp(&right.match_penalty))
+    });
+    edges.dedup_by(|right, left| {
+        left.end == right.end
+            && left.is_partial == right.is_partial
+            && left.syllable == right.syllable
+    });
+    edges.sort_by(|left, right| {
+        left.end
+            .cmp(&right.end)
             .then_with(|| left.correction_edits.cmp(&right.correction_edits))
             .then_with(|| left.match_penalty.cmp(&right.match_penalty))
             .then_with(|| left.is_partial.cmp(&right.is_partial))
             .then_with(|| left.syllable.cmp(&right.syllable))
     });
-    edges.dedup();
     abbreviation_edges.sort_by(|left, right| {
         left.end
             .cmp(&right.end)
@@ -715,51 +791,278 @@ impl ReadingSearchScratch {
     }
 }
 
+fn insert_one_edit_variant(
+    table: &mut HashMap<String, Vec<(String, i32)>>,
+    typed: String,
+    canonical: &str,
+    match_penalty: i32,
+) {
+    if typed.is_empty()
+        || typed == canonical
+        || is_erased_spelling(canonical)
+        || !PINYIN_SYLLABLES.contains(canonical)
+    {
+        return;
+    }
+    table
+        .entry(typed)
+        .or_default()
+        .push((canonical.to_owned(), match_penalty));
+}
+
+fn build_one_edit_table(
+    parameters: &EngineParameters,
+    abbreviations: &BTreeMap<String, Vec<String>>,
+) -> HashMap<String, Vec<(String, i32)>> {
+    let mut table = HashMap::<String, Vec<(String, i32)>>::new();
+    let keyboard_rows = &parameters.pinyin.keyboard_rows;
+    let dedup_bytes = parameters.pinyin.deduplicate_letters.as_bytes();
+
+    for syllable in PINYIN_RULES.syllables.iter().copied() {
+        if syllable.len() < 2 || is_erased_spelling(syllable) {
+            continue;
+        }
+        let bytes = syllable.as_bytes();
+        // Adjacent transpositions.
+        for pos in 0..bytes.len() - 1 {
+            if bytes[pos] == bytes[pos + 1] {
+                continue;
+            }
+            let mut candidate = bytes.to_vec();
+            candidate.swap(pos, pos + 1);
+            if let Ok(typed) = String::from_utf8(candidate) {
+                insert_one_edit_variant(&mut table, typed, syllable, 0);
+            }
+        }
+        // Staggered 2D QWERTY neighbor substitutions.
+        for pos in 0..bytes.len() {
+            let (neighbors, count) = qwerty_neighbors_in_rows(bytes[pos], keyboard_rows);
+            for (neighbor, row_penalty) in neighbors.into_iter().take(count) {
+                let mut candidate = bytes.to_vec();
+                candidate[pos] = neighbor;
+                if let Ok(typed) = String::from_utf8(candidate) {
+                    insert_one_edit_variant(&mut table, typed, syllable, row_penalty);
+                }
+            }
+        }
+        // Repeated-letter insertions (typed pressed a key twice).
+        for pos in 0..bytes.len() {
+            if dedup_bytes.contains(&bytes[pos]) {
+                let mut candidate = bytes.to_vec();
+                candidate.insert(pos, bytes[pos]);
+                if candidate.len() >= 3 {
+                    if let Ok(typed) = String::from_utf8(candidate) {
+                        insert_one_edit_variant(&mut table, typed, syllable, 0);
+                    }
+                }
+            }
+        }
+        // Extra neighbor-key insertions (typed brushed a neighbor adjacent to an intended key).
+        for pos in 0..=bytes.len() {
+            let mut extra_keys = [0u8; 12];
+            let mut extra_count = 0usize;
+            for neighbor_pos in [pos.checked_sub(1), (pos < bytes.len()).then_some(pos)]
+                .into_iter()
+                .flatten()
+            {
+                let (neighbors, count) =
+                    qwerty_neighbors_in_rows(bytes[neighbor_pos], keyboard_rows);
+                for &(key, _) in neighbors.iter().take(count) {
+                    if !extra_keys[..extra_count].contains(&key) {
+                        extra_keys[extra_count] = key;
+                        extra_count += 1;
+                    }
+                }
+            }
+            for &key in extra_keys.iter().take(extra_count) {
+                let mut candidate = bytes.to_vec();
+                candidate.insert(pos, key);
+                if let Ok(typed) = String::from_utf8(candidate) {
+                    if !PINYIN_SYLLABLES.contains(typed.as_str()) {
+                        insert_one_edit_variant(
+                            &mut table,
+                            typed,
+                            syllable,
+                            LENGTH_CHANGING_CORRECTION_PENALTY_Q16,
+                        );
+                    }
+                }
+            }
+        }
+        // Missing-letter omissions (typed skipped one letter of a >=3-letter syllable).
+        if bytes.len() >= 3 {
+            for pos in 0..bytes.len() {
+                let mut candidate = bytes.to_vec();
+                candidate.remove(pos);
+                if let Ok(typed) = String::from_utf8(candidate) {
+                    if !abbreviations.contains_key(&typed) {
+                        insert_one_edit_variant(
+                            &mut table,
+                            typed,
+                            syllable,
+                            LENGTH_CHANGING_CORRECTION_PENALTY_Q16,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // Explicit Ice / Wanxiang typo derivations.
+    for rule in &parameters.pinyin.final_spelling_derivations {
+        for initial in &rule.initials {
+            let canonical = format!("{initial}{}", rule.canonical_suffix);
+            for misspelling in &rule.misspellings {
+                insert_one_edit_variant(
+                    &mut table,
+                    format!("{initial}{misspelling}"),
+                    &canonical,
+                    0,
+                );
+            }
+        }
+    }
+    for rule in &parameters.pinyin.initial_spelling_derivations {
+        for final_part in &rule.finals {
+            let canonical = format!("{}{final_part}", rule.canonical_initial);
+            let typed = format!("{}{final_part}", rule.typed_initial);
+            insert_one_edit_variant(&mut table, typed, &canonical, 0);
+        }
+    }
+    for rule in &parameters.pinyin.missing_vowel_derivations {
+        for initial in rule.initials.chars() {
+            let typed = format!("{initial}{}", rule.misspelled_final);
+            for final_part in &rule.canonical_finals {
+                let canonical = format!("{initial}{final_part}");
+                insert_one_edit_variant(&mut table, typed.clone(), &canonical, 0);
+            }
+        }
+    }
+
+    for targets in table.values_mut() {
+        targets.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+        targets.dedup_by(|right, left| left.0 == right.0);
+    }
+    table
+}
+
 fn build_syllable_variants_with_rules(
     typed: &str,
     max_edits: u8,
     rules: &SpellingRules,
-) -> Vec<(String, u8)> {
-    let mut best_edits = BTreeMap::from([(typed.to_owned(), 0)]);
-    let mut pending = VecDeque::from([(typed.to_owned(), 0)]);
+) -> Vec<(String, u8, i32)> {
+    if max_edits == 0 {
+        return vec![(typed.to_owned(), 0, 0)];
+    }
+    if max_edits == 1 {
+        let mut variants =
+            Vec::with_capacity(1 + rules.one_edit_variants.get(typed).map_or(0, Vec::len));
+        variants.push((typed.to_owned(), 0, 0));
+        if let Some(targets) = rules.one_edit_variants.get(typed) {
+            variants.extend(
+                targets
+                    .iter()
+                    .map(|(target, penalty)| (target.clone(), 1, *penalty)),
+            );
+        }
+        return variants;
+    }
 
-    while let Some((spelling, edits)) = pending.pop_front() {
-        if best_edits.get(&spelling).is_some_and(|best| *best < edits) || edits >= max_edits {
+    let mut best_edits = BTreeMap::from([(typed.to_owned(), (0u8, 0i32))]);
+    let mut pending = VecDeque::from([(typed.to_owned(), 0u8, 0i32)]);
+
+    while let Some((spelling, edits, match_penalty)) = pending.pop_front() {
+        if best_edits
+            .get(&spelling)
+            .is_some_and(|best| *best < (edits, match_penalty))
+            || edits >= max_edits
+        {
             continue;
         }
 
         let bytes = spelling.as_bytes();
-        for position in 1..bytes.len() {
-            if bytes[position - 1] == bytes[position]
-                && rules
-                    .deduplicate_letters
-                    .as_bytes()
-                    .contains(&bytes[position])
-            {
-                let mut candidate = bytes.to_vec();
-                candidate.remove(position);
-                let candidate = String::from_utf8(candidate)
-                    .expect("doubling correction preserves ASCII pinyin");
-                enqueue_spelling_variant(candidate, edits + 1, &mut best_edits, &mut pending);
+        if bytes.len() >= 3 {
+            for position in 1..bytes.len() {
+                if bytes[position - 1] == bytes[position]
+                    && rules
+                        .deduplicate_letters
+                        .as_bytes()
+                        .contains(&bytes[position])
+                {
+                    let mut candidate = bytes.to_vec();
+                    candidate.remove(position);
+                    let candidate = String::from_utf8(candidate)
+                        .expect("doubling correction preserves ASCII pinyin");
+                    enqueue_spelling_variant(
+                        candidate,
+                        edits + 1,
+                        match_penalty,
+                        &mut best_edits,
+                        &mut pending,
+                    );
+                }
             }
         }
-        for position in 0..bytes.len() {
-            let (neighbors, neighbor_count) =
-                qwerty_row_neighbors_with_rules(bytes[position], rules);
-            for neighbor in neighbors.into_iter().take(neighbor_count) {
-                let mut candidate = bytes.to_vec();
-                candidate[position] = neighbor;
-                let candidate = String::from_utf8(candidate)
-                    .expect("keyboard substitutions preserve ASCII pinyin");
-                enqueue_spelling_variant(candidate, edits + 1, &mut best_edits, &mut pending);
+        if bytes.len() >= 2 {
+            for position in 0..bytes.len() - 1 {
+                if bytes[position] != bytes[position + 1] {
+                    let mut candidate = bytes.to_vec();
+                    candidate.swap(position, position + 1);
+                    let candidate =
+                        String::from_utf8(candidate).expect("transposition preserves ASCII pinyin");
+                    enqueue_spelling_variant(
+                        candidate,
+                        edits + 1,
+                        match_penalty,
+                        &mut best_edits,
+                        &mut pending,
+                    );
+                }
+            }
+            for position in 0..bytes.len() {
+                let (neighbors, neighbor_count) =
+                    qwerty_neighbors_in_rows(bytes[position], &rules.keyboard_rows);
+                for (neighbor, row_penalty) in neighbors.into_iter().take(neighbor_count) {
+                    let mut candidate = bytes.to_vec();
+                    candidate[position] = neighbor;
+                    let candidate = String::from_utf8(candidate)
+                        .expect("keyboard substitutions preserve ASCII pinyin");
+                    enqueue_spelling_variant(
+                        candidate,
+                        edits + 1,
+                        match_penalty.saturating_add(row_penalty),
+                        &mut best_edits,
+                        &mut pending,
+                    );
+                }
             }
         }
         for candidate in collect_spelling_derivations(&spelling, rules) {
-            enqueue_spelling_variant(candidate, edits + 1, &mut best_edits, &mut pending);
+            enqueue_spelling_variant(
+                candidate,
+                edits + 1,
+                match_penalty,
+                &mut best_edits,
+                &mut pending,
+            );
+        }
+        if let Some(targets) = rules.one_edit_variants.get(&spelling) {
+            for (target, step_penalty) in targets {
+                enqueue_spelling_variant(
+                    target.clone(),
+                    edits + 1,
+                    match_penalty.saturating_add(*step_penalty),
+                    &mut best_edits,
+                    &mut pending,
+                );
+            }
         }
     }
 
-    best_edits.into_iter().collect()
+    best_edits
+        .into_iter()
+        .map(|(spelling, (edits, match_penalty))| (spelling, edits, match_penalty))
+        .collect()
 }
 
 fn collect_spelling_derivations(spelling: &str, rules: &SpellingRules) -> Vec<String> {
@@ -799,14 +1102,16 @@ fn collect_spelling_derivations(spelling: &str, rules: &SpellingRules) -> Vec<St
 fn enqueue_spelling_variant(
     spelling: String,
     edits: u8,
-    best_edits: &mut BTreeMap<String, u8>,
-    pending: &mut VecDeque<(String, u8)>,
+    match_penalty: i32,
+    best_edits: &mut BTreeMap<String, (u8, i32)>,
+    pending: &mut VecDeque<(String, u8, i32)>,
 ) {
-    if best_edits.get(&spelling).is_some_and(|best| *best <= edits) {
+    let score = (edits, match_penalty);
+    if best_edits.get(&spelling).is_some_and(|best| *best <= score) {
         return;
     }
-    best_edits.insert(spelling.clone(), edits);
-    pending.push_back((spelling, edits));
+    best_edits.insert(spelling.clone(), score);
+    pending.push_back((spelling, edits, match_penalty));
 }
 
 fn pinyin_initial(spelling: &str) -> &'static str {
@@ -818,26 +1123,45 @@ fn pinyin_initial(spelling: &str) -> &'static str {
         .unwrap_or("")
 }
 
-fn qwerty_row_neighbors_with_rules(byte: u8, rules: &SpellingRules) -> ([u8; 2], usize) {
-    for row in &rules.keyboard_rows {
-        let row = row.as_bytes();
-        if let Some(index) = row.iter().position(|key| *key == byte) {
-            let left = index.checked_sub(1).map(|neighbor| row[neighbor]);
-            let right = row.get(index + 1).copied();
-            let mut neighbors = [0; 2];
-            let mut count = 0;
-            if let Some(left) = left {
-                neighbors[count] = left;
-                count += 1;
+fn qwerty_neighbors_in_rows(byte: u8, keyboard_rows: &[String]) -> ([(u8, i32); 6], usize) {
+    for (row_index, row) in keyboard_rows.iter().enumerate() {
+        let row_bytes = row.as_bytes();
+        let Some(col) = row_bytes.iter().position(|key| *key == byte) else {
+            continue;
+        };
+        let mut neighbors = [(0u8, 0i32); 6];
+        let mut count = 0usize;
+        let mut push = |key: Option<u8>, penalty: i32| {
+            if let Some(key) = key {
+                if !neighbors[..count]
+                    .iter()
+                    .any(|&(existing, _)| existing == key)
+                {
+                    neighbors[count] = (key, penalty);
+                    count += 1;
+                }
             }
-            if let Some(right) = right {
-                neighbors[count] = right;
-                count += 1;
-            }
-            return (neighbors, count);
+        };
+        push(col.checked_sub(1).map(|idx| row_bytes[idx]), 0);
+        push(row_bytes.get(col + 1).copied(), 0);
+        if let Some(upper) = row_index
+            .checked_sub(1)
+            .and_then(|idx| keyboard_rows.get(idx))
+            .map(String::as_bytes)
+        {
+            push(upper.get(col).copied(), CROSS_ROW_NEIGHBOR_PENALTY_Q16);
+            push(upper.get(col + 1).copied(), CROSS_ROW_NEIGHBOR_PENALTY_Q16);
         }
+        if let Some(lower) = keyboard_rows.get(row_index + 1).map(String::as_bytes) {
+            push(
+                col.checked_sub(1).and_then(|idx| lower.get(idx).copied()),
+                CROSS_ROW_NEIGHBOR_PENALTY_Q16,
+            );
+            push(lower.get(col).copied(), CROSS_ROW_NEIGHBOR_PENALTY_Q16);
+        }
+        return (neighbors, count);
     }
-    ([0; 2], 0)
+    ([(0, 0); 6], 0)
 }
 
 /// Input code length cap, in Unicode scalar values.

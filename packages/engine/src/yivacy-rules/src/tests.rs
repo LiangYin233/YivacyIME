@@ -138,6 +138,7 @@ macro_rules! yivacy_tests {
             params.decoder.max_sentence_candidates = 0;
             params.decoder.words_before_single_chars = 0;
             params.pinyin.max_correction_edits = params.pinyin.correction_edit_limit + 1;
+            params.pinyin.max_sentence_correction_edits = 9;
             params.ranking.user_context_weight_percent =
                 params.ranking.max_user_context_weight_percent + 1;
             params.learning.retry_max_ms = params.learning.retry_initial_ms - 1;
@@ -154,6 +155,7 @@ macro_rules! yivacy_tests {
                 "decoder.max_sentence_candidates",
                 "decoder.words_before_single_chars",
                 "pinyin.max_correction_edits",
+                "pinyin.max_sentence_correction_edits",
                 "ranking.user_context_weight_percent",
                 "learning.retry_max_ms",
                 "learning.event_publication_batch",

@@ -296,6 +296,12 @@ macro_rules! yivacy_tests {
             assert!(builtin
                 .codes()
                 .any(|(code, vals)| code == "ouyuan" && vals.iter().any(|v| v.symbol == "€")));
+            assert!(builtin.lookup("eluosi").is_empty());
+            assert!(!builtin.codes().any(|(_, vals)| vals.iter().any(|v| {
+                v.symbol
+                    .chars()
+                    .any(|ch| ('\u{0400}'..='\u{04FF}').contains(&ch))
+            })));
 
             let user_json = r#"[{"codes":["custom"],"symbol":"§","label":"section"}]"#;
             let merged = SymbolTable::from_json(

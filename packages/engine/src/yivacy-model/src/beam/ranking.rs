@@ -388,14 +388,42 @@ where
     let mut user_scores = user_bucket_scores
         .as_deref()
         .map(|scores| scores.iter().copied());
-    all_parts.clear();
+    let constant_octagram_q16 =
+        scoring.constant_octagram_score_q16(path, ends_input, settings, prepared_context);
+    let max_entries = settings.parameters.decoder.max_edge_entries;
+    let boundary_penalty = segment_boundary_penalty_q16(path.edge_count(), settings);
+    let edge_penalty = edge.edge().penalty_q16;
     let total_rows = edge.row_count();
-    all_parts.reserve(total_rows.saturating_sub(all_parts.len()));
+    let early_stop_tail = match (
+        constant_octagram_q16,
+        scoring.user_context.is_none(),
+        edge.beam_edge.learned_bucket.is_none(),
+        edge.dictionary_sorted_by_static_score(),
+        total_rows > max_entries,
+    ) {
+        (Some(octagram), true, true, true, true) => {
+            edge.last_dictionary_base_score()
+                .map(|base| EntryScoreParts {
+                    base,
+                    user: 0,
+                    octagram,
+                    boundary_penalty,
+                    edge_penalty,
+                })
+        }
+        _ => None,
+    };
+    all_parts.clear();
+    let reserve_rows = if early_stop_tail.is_some() {
+        max_entries
+    } else {
+        total_rows
+    };
+    all_parts.reserve(reserve_rows.saturating_sub(all_parts.len()));
     let mut minimum_relative_prefix = 0_i64;
     let mut maximum_relative_prefix = 0_i64;
     let mut minimum_relative_total = 0_i64;
     let mut maximum_relative_total = 0_i64;
-    let edge_penalty = edge.edge().penalty_q16;
     for (entry, metadata) in edge.prepared_entries() {
         if is_cancelled(cancellation) {
             return None;
@@ -408,6 +436,7 @@ where
             prepared_context,
             prepared_entry: metadata,
             prepared_user_score: user_scores.as_mut().and_then(Iterator::next),
+            prepared_octagram_score: constant_octagram_q16,
         };
         let parts = scoring.extension_score_parts_q16(path, &input, Some(&mut *score_cache));
         let (minimum, maximum, total) = parts.relative_prefix_bounds();
@@ -416,6 +445,30 @@ where
         minimum_relative_total = minimum_relative_total.min(total);
         maximum_relative_total = maximum_relative_total.max(total);
         all_parts.push(RelativeScoredBeamEntry { entry, parts });
+        if all_parts.len() == max_entries {
+            if let Some(tail_parts) = early_stop_tail {
+                let (tail_min, tail_max, tail_total) = tail_parts.relative_prefix_bounds();
+                let full_min_relative_prefix = minimum_relative_prefix.min(tail_min);
+                let full_max_relative_prefix = maximum_relative_prefix.max(tail_max);
+                let full_min_relative_total = minimum_relative_total.min(tail_total);
+                let full_max_relative_total = maximum_relative_total.max(tail_total);
+                let (cand_min_prefix, cand_max_prefix) = cached_bucket_prefix_bounds(
+                    full_min_relative_prefix,
+                    full_max_relative_prefix,
+                    full_min_relative_total,
+                    full_max_relative_total,
+                    boundary_penalty,
+                    edge_penalty,
+                );
+                if relative_rank_is_exact(path.score_q16, cand_min_prefix, cand_max_prefix) {
+                    minimum_relative_prefix = full_min_relative_prefix;
+                    maximum_relative_prefix = full_max_relative_prefix;
+                    minimum_relative_total = full_min_relative_total;
+                    maximum_relative_total = full_max_relative_total;
+                    break;
+                }
+            }
+        }
     }
     status.scanned_rows = all_parts.len();
 
@@ -424,7 +477,7 @@ where
         maximum_relative_prefix,
         minimum_relative_total,
         maximum_relative_total,
-        segment_boundary_penalty_q16(path.edge_count(), settings),
+        boundary_penalty,
         edge_penalty,
     );
     let has_unique_texts = edge.beam_edge.learned_bucket.is_none();

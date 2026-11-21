@@ -153,6 +153,26 @@ pub(crate) enum CandidateMatchKind {
     PartialSelection,
 }
 
+#[derive(Clone, Copy)]
+enum PinyinGraphEdgeMode {
+    Exact,
+    Corrections {
+        max_edits: u8,
+        edit_penalty_q16: i32,
+    },
+}
+
+fn effective_correction_edit_penalty_q16(
+    parameters: &EngineParameters,
+    full_spelling_coverage: bool,
+) -> i32 {
+    if full_spelling_coverage {
+        parameters.ranking.full_spelling_correction_edit_penalty_q16
+    } else {
+        parameters.ranking.correction_edit_penalty_q16
+    }
+}
+
 pub(super) fn default_engine_parameters() -> Arc<EngineParameters> {
     static DEFAULT: LazyLock<Arc<EngineParameters>> =
         LazyLock::new(|| Arc::new(EngineParameters::default()));
@@ -231,6 +251,8 @@ impl SegmentationAnalysis {
             (None, Vec::new())
         } else {
             let cache_slot = usize::from(full_spelling_coverage);
+            let correction_edit_penalty_q16 =
+                effective_correction_edit_penalty_q16(&parameters, full_spelling_coverage);
             let correction_graph = PinyinGraph::new_incremental_with_rules(
                 code,
                 max_correction_edits,
@@ -240,8 +262,10 @@ impl SegmentationAnalysis {
             let (mut correction_edges, correction_match_cache) = pinyin_code_edges_with_graph(
                 dictionary,
                 &correction_graph,
-                effective_sentence_edits,
-                true,
+                PinyinGraphEdgeMode::Corrections {
+                    max_edits: effective_sentence_edits,
+                    edit_penalty_q16: correction_edit_penalty_q16,
+                },
                 &parameters,
                 cancellation,
                 correction_match_caches[cache_slot].as_ref(),
@@ -276,6 +300,10 @@ impl SegmentationAnalysis {
 
     pub(crate) fn parameters(&self) -> &Arc<EngineParameters> {
         &self.parameters
+    }
+
+    pub(super) fn correction_edit_penalty_q16(&self) -> i32 {
+        effective_correction_edit_penalty_q16(&self.parameters, self.full_spelling_coverage)
     }
 
     pub(crate) fn spelling_rules(&self) -> &Arc<SpellingRules> {
@@ -755,8 +783,7 @@ fn segment_edges_inner_with_graph(
     let (pinyin_edges, pinyin_match_cache) = pinyin_code_edges_with_graph(
         dictionary,
         graph,
-        0,
-        false,
+        PinyinGraphEdgeMode::Exact,
         parameters,
         cancellation,
         previous_match_cache,
@@ -1017,8 +1044,7 @@ fn append_cross_boundary_transposition_edges(
 fn pinyin_code_edges_with_graph(
     dictionary: &MemoryDictionary,
     graph: &PinyinGraph,
-    max_correction_edits: u8,
-    corrections_only: bool,
+    mode: PinyinGraphEdgeMode,
     parameters: &EngineParameters,
     cancellation: Option<&AtomicBool>,
     previous_match_cache: Option<&yivacy_dict::PinyinGraphMatchCache>,
@@ -1026,24 +1052,32 @@ fn pinyin_code_edges_with_graph(
     if is_cancelled(cancellation) {
         return None;
     }
-    let (matches, cache) = if corrections_only {
-        dictionary.correction_codes_matching_pinyin_graph(
-            graph,
-            max_correction_edits,
-            parameters.decoder.max_pinyin_graph_states_per_start,
-            parameters.decoder.max_pinyin_code_matches,
-            previous_match_cache,
-            cancellation,
-        )?
-    } else {
-        dictionary.codes_matching_pinyin_graph(
-            graph,
-            max_correction_edits,
-            parameters.decoder.max_pinyin_graph_states_per_start,
-            parameters.decoder.max_pinyin_code_matches,
-            previous_match_cache,
-            cancellation,
-        )?
+    let (matches, cache, edit_penalty_q16) = match mode {
+        PinyinGraphEdgeMode::Corrections {
+            max_edits,
+            edit_penalty_q16,
+        } => {
+            let (matches, cache) = dictionary.correction_codes_matching_pinyin_graph(
+                graph,
+                max_edits,
+                parameters.decoder.max_pinyin_graph_states_per_start,
+                parameters.decoder.max_pinyin_code_matches,
+                previous_match_cache,
+                cancellation,
+            )?;
+            (matches, cache, edit_penalty_q16)
+        }
+        PinyinGraphEdgeMode::Exact => {
+            let (matches, cache) = dictionary.codes_matching_pinyin_graph(
+                graph,
+                0,
+                parameters.decoder.max_pinyin_graph_states_per_start,
+                parameters.decoder.max_pinyin_code_matches,
+                previous_match_cache,
+                cancellation,
+            )?;
+            (matches, cache, 0)
+        }
     };
     if is_cancelled(cancellation) {
         return None;
@@ -1063,7 +1097,7 @@ fn pinyin_code_edges_with_graph(
                     SegmentKind::Exact
                 },
                 penalty_q16: i32::from(matched.correction_syllables)
-                    .saturating_mul(parameters.ranking.correction_edit_penalty_q16)
+                    .saturating_mul(edit_penalty_q16)
                     .saturating_add(matched.match_penalty),
                 correction_edits: matched.correction_edits,
                 correction_syllables: matched.correction_syllables,

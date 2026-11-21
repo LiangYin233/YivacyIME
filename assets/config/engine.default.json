@@ -538,6 +538,8 @@
   "decoder": {
     "max_segment_edges": 256,
     "max_edge_entries": 16,
+    "max_octagram_single_syllable_entries": 64,
+    "max_octagram_multi_syllable_entries": 32,
     "max_prefix_entries": 16,
     "max_prefix_codes": 64,
     "max_word_candidates": 32,
@@ -561,6 +563,7 @@
     "boundary_penalty_units": 32,
     "user_context_weight_percent": 20,
     "correction_edit_penalty_q16": 34087,
+    "full_spelling_correction_edit_penalty_q16": 81920,
     "spelling_abbreviation_penalty_q16": 2048,
     "spelling_omission_penalty_q16": 4096,
     "partial_prefix_penalty_q16": 4096,

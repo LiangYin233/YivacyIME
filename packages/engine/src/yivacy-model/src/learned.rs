@@ -96,12 +96,23 @@ impl<'edge, 'dictionary, 'user> BeamEdgeView<'edge, 'dictionary, 'user> {
     }
 
     pub(super) fn row_count(self) -> usize {
-        self.dictionary_entries.len()
+        self.dictionary_entries.entries.len()
             + self
                 .beam_edge
                 .learned_bucket
                 .as_ref()
                 .map_or(0, |bucket| bucket.len())
+    }
+
+    pub(super) fn dictionary_sorted_by_static_score(self) -> bool {
+        self.dictionary_entries.sorted_by_static_score
+    }
+
+    pub(super) fn last_dictionary_base_score(self) -> Option<i32> {
+        self.dictionary_entries
+            .entries
+            .last()
+            .map(|row| row.metadata.score_q16())
     }
 
     pub(super) fn prepared_entries(
@@ -112,6 +123,7 @@ impl<'edge, 'dictionary, 'user> BeamEdgeView<'edge, 'dictionary, 'user> {
         'user: 'edge,
     {
         self.dictionary_entries
+            .entries
             .iter()
             .map(|row| (BeamEntry::Image(row.entry), &row.metadata))
             .chain(
@@ -155,6 +167,7 @@ fn learned_matches(
     correction_graph: Option<&PinyinGraph>,
     reading: &[String],
     parameters: &yivacy_rules::EngineParameters,
+    correction_edit_penalty_q16: i32,
 ) -> Vec<yivacy_pinyin::PinyinGraphMatch> {
     let mut matches = graph.matches_reading_covering_starts(
         reading,
@@ -172,8 +185,7 @@ fn learned_matches(
         corrected.retain(|matched| matched.correction_edits > 0);
         corrected.sort_by_key(|matched| {
             matched.match_penalty.saturating_add(
-                i32::from(matched.correction_syllables)
-                    .saturating_mul(parameters.ranking.correction_edit_penalty_q16),
+                i32::from(matched.correction_syllables).saturating_mul(correction_edit_penalty_q16),
             )
         });
         let mut starts = std::collections::BTreeMap::<usize, usize>::new();
@@ -192,6 +204,7 @@ pub(super) fn add_learned_edges<'a>(
     correction_graph: Option<&PinyinGraph>,
     learned_index: &'a yivacy_types::LearnedWordIndex,
     parameters: &yivacy_rules::EngineParameters,
+    correction_edit_penalty_q16: i32,
     edges_by_start: &mut [Vec<LearnedEdgeDraft<'a>>],
     cancellation: Option<&AtomicBool>,
 ) -> Option<()> {
@@ -203,11 +216,12 @@ pub(super) fn add_learned_edges<'a>(
         correction_graph,
         learned_index,
         parameters,
+        correction_edit_penalty_q16,
         cancellation,
     )?;
     emit_learned_edges(
         matched_learned_words,
-        parameters,
+        correction_edit_penalty_q16,
         edges_by_start,
         cancellation,
     )
@@ -219,6 +233,7 @@ fn collect_matched_learned_words<'a>(
     correction_graph: Option<&PinyinGraph>,
     learned_index: &'a yivacy_types::LearnedWordIndex,
     parameters: &yivacy_rules::EngineParameters,
+    correction_edit_penalty_q16: i32,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<MatchedLearnedWord<'a>>> {
     let mut possible_first_syllables = BTreeSet::new();
@@ -250,7 +265,13 @@ fn collect_matched_learned_words<'a>(
             if is_cancelled(cancellation) {
                 return None;
             }
-            let matches = learned_matches(graph, correction_graph, &group.reading, parameters);
+            let matches = learned_matches(
+                graph,
+                correction_graph,
+                &group.reading,
+                parameters,
+                correction_edit_penalty_q16,
+            );
             if matches.is_empty() {
                 continue;
             }
@@ -275,7 +296,7 @@ fn collect_matched_learned_words<'a>(
 /// Emits one beam edge per matched position and merges duplicate learned rows.
 fn emit_learned_edges<'a>(
     matched_learned_words: Vec<MatchedLearnedWord<'a>>,
-    parameters: &yivacy_rules::EngineParameters,
+    correction_edit_penalty_q16: i32,
     edges_by_start: &mut [Vec<LearnedEdgeDraft<'a>>],
     cancellation: Option<&AtomicBool>,
 ) -> Option<()> {
@@ -293,8 +314,7 @@ fn emit_learned_edges<'a>(
                 SegmentKind::Exact
             };
             let penalty_q16 = matched.match_penalty.saturating_add(
-                i32::from(matched.correction_syllables)
-                    .saturating_mul(parameters.ranking.correction_edit_penalty_q16),
+                i32::from(matched.correction_syllables).saturating_mul(correction_edit_penalty_q16),
             );
             if let Some(existing) = edges.iter_mut().find(|existing| {
                 existing.edge.start == matched.start

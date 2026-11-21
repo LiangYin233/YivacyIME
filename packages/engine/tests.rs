@@ -784,12 +784,10 @@ macro_rules! yivacy_tests {
             let typed = session
                 .handle(Action::InsertText("tangzhuangma".into()))
                 .unwrap();
-            assert!(typed.snapshot.candidates.iter().any(|candidate| {
-                candidate.text == "唐装吗"
-                    && !candidate
-                        .attributes
-                        .contains(&yivacy_types::CandidateAttribute::Correction)
-            }));
+            assert_eq!(typed.snapshot.candidates[0].text, "唐装吗");
+            assert!(!typed.snapshot.candidates[0]
+                .attributes
+                .contains(&yivacy_types::CandidateAttribute::Correction));
 
             let committed = session.handle(Action::Commit).unwrap();
             let result = committed

@@ -213,6 +213,25 @@ impl PreparedOctagramContext {
             context_suffix: self.context_suffix,
         }
     }
+
+    fn has_any_query_node(&self) -> bool {
+        self.suffixes
+            .iter()
+            .take(usize::from(self.suffix_count))
+            .any(|suffix| suffix.query_node.is_some())
+    }
+
+    pub(crate) fn constant_score(
+        &self,
+        is_rear: bool,
+        parameters: &yivacy_rules::OctagramParameters,
+    ) -> Option<f64> {
+        if self.context_suffix.is_empty() || (!is_rear && !self.has_any_query_node()) {
+            Some(parameters.non_collocation_penalty)
+        } else {
+            None
+        }
+    }
 }
 
 pub(crate) struct PreparedOctagramWord {

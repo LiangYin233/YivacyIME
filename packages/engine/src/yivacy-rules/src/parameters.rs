@@ -221,6 +221,10 @@ pub struct DecoderParameters {
     #[garde(range(min = 1))]
     pub max_edge_entries: usize,
     #[garde(range(min = 1))]
+    pub max_octagram_single_syllable_entries: usize,
+    #[garde(range(min = 1))]
+    pub max_octagram_multi_syllable_entries: usize,
+    #[garde(range(min = 1))]
     pub max_prefix_entries: usize,
     #[garde(range(min = 1))]
     pub max_prefix_codes: usize,
@@ -261,6 +265,8 @@ impl DecoderParameters {
     pub const DEFAULT: Self = Self {
         max_segment_edges: 256,
         max_edge_entries: 16,
+        max_octagram_single_syllable_entries: 64,
+        max_octagram_multi_syllable_entries: 32,
         max_prefix_entries: 16,
         max_prefix_codes: 64,
         max_word_candidates: 32,
@@ -296,6 +302,8 @@ pub struct RankingParameters {
     pub boundary_penalty_units: u8,
     #[garde(range(min = 0))]
     pub correction_edit_penalty_q16: i32,
+    #[garde(range(min = 0))]
+    pub full_spelling_correction_edit_penalty_q16: i32,
     #[garde(range(min = 0))]
     pub spelling_abbreviation_penalty_q16: i32,
     #[garde(range(min = 0))]
@@ -334,6 +342,7 @@ impl RankingParameters {
         user_context_weight_percent: 20,
         boundary_penalty_units: 32,
         correction_edit_penalty_q16: 34_087,
+        full_spelling_correction_edit_penalty_q16: 81_920,
         spelling_abbreviation_penalty_q16: 2_048,
         spelling_omission_penalty_q16: 1 << 12,
         partial_prefix_penalty_q16: 1 << 12,

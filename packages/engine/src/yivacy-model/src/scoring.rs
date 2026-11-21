@@ -58,7 +58,12 @@ pub(super) struct PreparedBeamEntry<'a> {
     pub(super) metadata: PreparedEntryMetadata,
 }
 
-pub(super) type PreparedBeamBucket<'a> = Arc<[PreparedBeamEntry<'a>]>;
+pub(super) struct PreparedBeamBucketData<'a> {
+    pub(super) entries: Box<[PreparedBeamEntry<'a>]>,
+    pub(super) sorted_by_static_score: bool,
+}
+
+pub(super) type PreparedBeamBucket<'a> = Arc<PreparedBeamBucketData<'a>>;
 
 #[derive(Debug)]
 pub(super) struct HistorySnapshot {
@@ -344,17 +349,26 @@ impl PreparedEntryMetadata {
         settings: &BeamModelSettings,
         octagram: Option<&OctagramModel>,
     ) -> Self {
+        let score_q16 = entry_score_q16_with_length_bonus(
+            entry.weight(),
+            entry.text(),
+            settings.length_bonus_per_character_q16,
+            settings.weight_scale,
+        );
+        Self::with_score(score_q16, entry, octagram)
+    }
+
+    fn with_score(score_q16: i32, entry: BeamEntry<'_>, octagram: Option<&OctagramModel>) -> Self {
         Self {
-            score_q16: entry_score_q16_with_length_bonus(
-                entry.weight(),
-                entry.text(),
-                settings.length_bonus_per_character_q16,
-                settings.weight_scale,
-            ),
+            score_q16,
             octagram_word: octagram.map(|model| model.prepare_word(entry.text())),
             code_text_hash: OnceLock::new(),
             user_static_scores: OnceLock::new(),
         }
+    }
+
+    pub(super) fn score_q16(&self) -> i32 {
+        self.score_q16
     }
 
     fn code_text_hash(&self, entry: BeamEntry<'_>) -> u64 {
@@ -608,38 +622,127 @@ impl<'a> PreparedEntryCache<'a> {
             return Arc::clone(bucket);
         }
 
-        let entries: Vec<_> = match resolved_key_id {
-            Some(key_id) => {
-                let limit = if octagram.is_none()
-                    && !has_user_context
-                    && dictionary.key_has_uniform_unit_len(key_id)
-                {
-                    settings.parameters.decoder.max_edge_entries
-                } else {
-                    usize::MAX
-                };
-                dictionary
-                    .lookup_key(key_id, limit)
-                    .map(|entry| PreparedBeamEntry {
-                        entry,
-                        metadata: PreparedEntryMetadata::new(
-                            BeamEntry::Image(entry),
-                            settings,
-                            octagram,
-                        ),
-                    })
-                    .collect()
-            }
-            None => Vec::new(),
+        let (entries, sorted_by_static_score) = match resolved_key_id {
+            Some(key_id) => prepare_bucket_entries(
+                dictionary,
+                key_id,
+                edge,
+                settings,
+                octagram,
+                has_user_context,
+            ),
+            None => (Vec::new(), true),
         };
         #[cfg(feature = "benchmark-timings")]
         {
             self.prepared_rows += entries.len();
         }
-        let bucket: PreparedBeamBucket<'a> = entries.into();
+        let bucket: PreparedBeamBucket<'a> = Arc::new(PreparedBeamBucketData {
+            entries: entries.into_boxed_slice(),
+            sorted_by_static_score,
+        });
         self.buckets.insert(key, Arc::clone(&bucket));
         bucket
     }
+}
+
+fn octagram_bucket_limit(edge: &SegmentEdge, settings: &BeamModelSettings) -> usize {
+    let decoder = &settings.parameters.decoder;
+    let is_multi_syllable = edge
+        .reading
+        .as_deref()
+        .is_some_and(|syllables| syllables.len() > 1);
+    let limit = if is_multi_syllable {
+        decoder.max_octagram_multi_syllable_entries
+    } else {
+        decoder.max_octagram_single_syllable_entries
+    };
+    limit.max(decoder.max_edge_entries)
+}
+
+fn static_entry_order(
+    left: (DictionaryEntryView<'_>, i32),
+    right: (DictionaryEntryView<'_>, i32),
+) -> std::cmp::Ordering {
+    right
+        .1
+        .cmp(&left.1)
+        .then_with(|| left.0.text().cmp(right.0.text()))
+        .then_with(|| left.0.code().cmp(right.0.code()))
+}
+
+fn prepare_bucket_entries<'a>(
+    dictionary: &'a MemoryDictionary,
+    key_id: u32,
+    edge: &SegmentEdge,
+    settings: &BeamModelSettings,
+    octagram: Option<&OctagramModel>,
+    has_user_context: bool,
+) -> (Vec<PreparedBeamEntry<'a>>, bool) {
+    let limit = if octagram.is_some() {
+        Some(octagram_bucket_limit(edge, settings))
+    } else if !has_user_context {
+        Some(settings.parameters.decoder.max_edge_entries)
+    } else {
+        None
+    };
+    let Some(limit) = limit else {
+        let entries = dictionary
+            .lookup_key(key_id, usize::MAX)
+            .map(|entry| PreparedBeamEntry {
+                entry,
+                metadata: PreparedEntryMetadata::new(BeamEntry::Image(entry), settings, octagram),
+            })
+            .collect();
+        return (entries, false);
+    };
+
+    let uniform_by_weight = dictionary.key_has_uniform_unit_len(key_id)
+        && settings.parameters.ranking.zero_weight_mass_ratio <= 1.0;
+    if uniform_by_weight {
+        let mut entries: Vec<_> = dictionary
+            .lookup_key(key_id, limit)
+            .map(|entry| PreparedBeamEntry {
+                entry,
+                metadata: PreparedEntryMetadata::new(BeamEntry::Image(entry), settings, octagram),
+            })
+            .collect();
+        entries.sort_by(|left, right| {
+            static_entry_order(
+                (left.entry, left.metadata.score_q16()),
+                (right.entry, right.metadata.score_q16()),
+            )
+        });
+        return (entries, true);
+    }
+
+    let mut scored: Vec<_> = dictionary
+        .lookup_key(key_id, usize::MAX)
+        .map(|entry| {
+            let score_q16 = entry_score_q16_with_length_bonus(
+                entry.weight(),
+                entry.text(),
+                settings.length_bonus_per_character_q16,
+                settings.weight_scale,
+            );
+            (entry, score_q16)
+        })
+        .collect();
+    yivacy_types::retain_top_sorted(&mut scored, limit, |left, right| {
+        static_entry_order(*left, *right)
+    });
+    let entries = scored
+        .into_iter()
+        .map(|(entry, score_q16)| PreparedBeamEntry {
+            entry,
+            metadata: PreparedEntryMetadata::with_score(
+                score_q16,
+                BeamEntry::Image(entry),
+                octagram,
+            ),
+        })
+        .collect();
+    (entries, true)
 }
 
 impl BeamModelSettings {
@@ -697,6 +800,7 @@ pub(super) struct ExtensionScoreInput<'a> {
     pub(super) prepared_context: Option<&'a PreparedOctagramContext>,
     pub(super) prepared_entry: &'a PreparedEntryMetadata,
     pub(super) prepared_user_score: Option<i32>,
+    pub(super) prepared_octagram_score: Option<i32>,
 }
 
 impl<'model> BeamScoringContext<'model> {
@@ -708,6 +812,23 @@ impl<'model> BeamScoringContext<'model> {
     fn octagram_for(&self, path: &impl ScoredPathContext) -> Option<&'model OctagramModel> {
         self.octagram
             .filter(|_| path.edge_count() > 0 || self.has_initial_octagram_context())
+    }
+
+    pub(super) fn constant_octagram_score_q16(
+        &self,
+        path: &impl ScoredPathContext,
+        ends_input: bool,
+        settings: &BeamModelSettings,
+        prepared_context: Option<&PreparedOctagramContext>,
+    ) -> Option<i32> {
+        if self.octagram_for(path).is_none() {
+            return Some(0);
+        }
+        prepared_context?
+            .constant_score(ends_input, &settings.parameters.octagram)
+            .map(|raw_score| {
+                octagram_score_q16_with_scale(raw_score, settings.octagram_q16_per_score_point)
+            })
     }
 
     pub(super) fn prepared_octagram_context(
@@ -738,44 +859,51 @@ impl<'model> BeamScoringContext<'model> {
         mut score_cache: Option<&mut BeamScoreCache>,
     ) -> EntryScoreParts {
         let settings = input.settings;
-        let octagram_score = self.octagram_for(path).map_or(0, |model| {
-            let prepared_word;
-            let word = match input.prepared_entry.octagram_word.as_ref() {
-                Some(word) => word,
-                None => {
-                    prepared_word = model.prepare_word(input.entry.text());
-                    &prepared_word
-                }
-            };
-            let octagram_parameters = &settings.parameters.octagram;
-            let prepared;
-            let context = match input.prepared_context {
-                Some(context) => context,
-                None => {
-                    prepared = match score_cache.as_deref_mut() {
-                        Some(cache) => cache.prepare_octagram_parts(
-                            model,
-                            path.previous_word(),
-                            path.last_word(),
-                        ),
-                        None => model.prepare_context_parts(path.previous_word(), path.last_word()),
-                    };
-                    &prepared
-                }
-            };
-            let raw_score = match score_cache.as_deref_mut() {
-                Some(cache) => cache.octagram_scores.score_prepared_cached(
-                    model,
-                    context,
-                    word,
-                    input.ends_input,
-                    octagram_parameters,
-                ),
-                None => {
-                    model.score_prepared_word(context, word, input.ends_input, octagram_parameters)
-                }
-            };
-            octagram_score_q16_with_scale(raw_score, settings.octagram_q16_per_score_point)
+        let octagram_score = input.prepared_octagram_score.unwrap_or_else(|| {
+            self.octagram_for(path).map_or(0, |model| {
+                let prepared_word;
+                let word = match input.prepared_entry.octagram_word.as_ref() {
+                    Some(word) => word,
+                    None => {
+                        prepared_word = model.prepare_word(input.entry.text());
+                        &prepared_word
+                    }
+                };
+                let octagram_parameters = &settings.parameters.octagram;
+                let prepared;
+                let context = match input.prepared_context {
+                    Some(context) => context,
+                    None => {
+                        prepared = match score_cache.as_deref_mut() {
+                            Some(cache) => cache.prepare_octagram_parts(
+                                model,
+                                path.previous_word(),
+                                path.last_word(),
+                            ),
+                            None => {
+                                model.prepare_context_parts(path.previous_word(), path.last_word())
+                            }
+                        };
+                        &prepared
+                    }
+                };
+                let raw_score = match score_cache.as_deref_mut() {
+                    Some(cache) => cache.octagram_scores.score_prepared_cached(
+                        model,
+                        context,
+                        word,
+                        input.ends_input,
+                        octagram_parameters,
+                    ),
+                    None => model.score_prepared_word(
+                        context,
+                        word,
+                        input.ends_input,
+                        octagram_parameters,
+                    ),
+                };
+                octagram_score_q16_with_scale(raw_score, settings.octagram_q16_per_score_point)
+            })
         });
         let user_score_q16 = input.prepared_user_score.unwrap_or_else(|| {
             self.user_context.map_or(0, |model| {

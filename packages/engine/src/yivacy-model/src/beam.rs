@@ -187,6 +187,7 @@ pub(super) struct BeamLattice {
     search: BeamSearchSettings,
     parameters: Arc<EngineParameters>,
     max_correction_edits: u8,
+    correction_edit_penalty_q16: i32,
     reserve: BeamPathReserve,
 }
 
@@ -196,6 +197,7 @@ impl BeamLattice {
         search: BeamSearchSettings,
         parameters: Arc<EngineParameters>,
         max_correction_edits: u8,
+        correction_edit_penalty_q16: i32,
         reserve: BeamPathReserve,
         root: PartialPath,
     ) -> Self {
@@ -210,6 +212,7 @@ impl BeamLattice {
             search,
             parameters,
             max_correction_edits,
+            correction_edit_penalty_q16,
             reserve,
         }
     }
@@ -329,6 +332,7 @@ impl BeamLattice {
             search,
             Arc::clone(parameters),
             max_correction_edits,
+            analysis.correction_edit_penalty_q16(),
             reserve,
             root,
         );
@@ -511,7 +515,7 @@ impl BeamLattice {
         yivacy_rules::measure_stage!(timings, expand_prune_ns, {
             let end = search_edge.edge.end;
             let is_correction = path.correction_edits > 0 || search_edge.edge.correction_edits > 0;
-            let correction_edit_penalty_q16 = self.parameters.ranking.correction_edit_penalty_q16;
+            let correction_edit_penalty_q16 = self.correction_edit_penalty_q16;
             for scored in rank_scratch.drain_ranked() {
                 // A full destination beam already has enough eligible
                 // paths ahead of this entry and the rest of this edge.
@@ -712,6 +716,7 @@ fn build_beam_edges<'user>(
             analysis.correction_graph.as_ref(),
             user_context.learned_word_index(),
             parameters,
+            analysis.correction_edit_penalty_q16(),
             &mut drafts_by_start,
             cancellation,
         )?;

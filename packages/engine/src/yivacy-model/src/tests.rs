@@ -138,6 +138,125 @@ macro_rules! yivacy_tests {
             }
         }
     };
+    (gram_support) => {
+        struct TempGram(std::path::PathBuf);
+        impl TempGram {
+            fn write(bytes: &[u8]) -> Self {
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                let module = module_path!().replace("::", "_");
+                let path = std::env::temp_dir().join(format!(
+                    "yivacy-gram-{module}-{}-{}.gram",
+                    std::process::id(),
+                    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                ));
+                std::fs::write(&path, bytes).unwrap();
+                Self(path)
+            }
+            fn path(&self) -> &std::path::Path { &self.0 }
+        }
+        impl Drop for TempGram {
+            fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+        }
+
+        #[derive(Default)]
+        struct Trie {
+            value: Option<u32>,
+            children: std::collections::BTreeMap<u8, Trie>,
+        }
+        impl Trie {
+            fn insert(&mut self, key: &[u8], value: u32) {
+                let mut cur = self;
+                for &b in key {
+                    cur = cur.children.entry(b).or_default();
+                }
+                cur.value = Some(value);
+            }
+        }
+
+        fn build_gram_bytes(entries: &[(&[u8], u32)]) -> Vec<u8> {
+            let mut root = Trie::default();
+            for (k, v) in entries {
+                root.insert(k, *v);
+            }
+            let mut array = vec![0u32; 512];
+            let mut used = std::collections::HashSet::<u32>::from([0u32]);
+
+            fn place(
+                node: &Trie,
+                node_idx: u32,
+                label_bits: u32,
+                array: &mut Vec<u32>,
+                used: &mut std::collections::HashSet<u32>,
+            ) {
+                let has_leaf = node.value.is_some();
+                let mut base = 1u32;
+                loop {
+                    let off = node_idx ^ base;
+                    let off_ok = off < 512 || (off & 0xff) == 0;
+                    let leaf_ok = !has_leaf || !used.contains(&base);
+                    let children_ok = node.children.keys().all(|&b| {
+                        let target = base ^ u32::from(b);
+                        target != 0 && !used.contains(&target) && !(has_leaf && target == base)
+                    });
+                    if off_ok && leaf_ok && children_ok {
+                        break;
+                    }
+                    base += 1;
+                }
+                if let Some(val) = node.value {
+                    used.insert(base);
+                    let needed_leaf = base as usize + 1;
+                    if array.len() < needed_leaf {
+                        array.resize(needed_leaf, 0);
+                    }
+                    array[base as usize] = val | (1 << 31);
+                }
+                for &b in node.children.keys() {
+                    used.insert(base ^ u32::from(b));
+                }
+                let needed = used.iter().copied().max().unwrap_or(0).max(node_idx) as usize + 1;
+                if array.len() < needed {
+                    array.resize(needed, 0);
+                }
+                let off = node_idx ^ base;
+                let off_bits = if off < 512 { off << 10 } else { ((off >> 8) << 10) | (1 << 9) };
+                let leaf_flag = if has_leaf { 1 << 8 } else { 0 };
+                array[node_idx as usize] = off_bits | leaf_flag | label_bits;
+                for (&b, child) in &node.children {
+                    place(child, base ^ u32::from(b), u32::from(b), array, used);
+                }
+            }
+
+            let mut root_base = 1u32;
+            loop {
+                let off_ok = root_base < 512 || (root_base & 0xff) == 0;
+                if off_ok && root.children.keys().all(|&b| (root_base ^ u32::from(b)) != 0) {
+                    break;
+                }
+                root_base += 1;
+            }
+            for &b in root.children.keys() {
+                used.insert(root_base ^ u32::from(b));
+            }
+            let off_bits = if root_base < 512 { root_base << 10 } else { ((root_base >> 8) << 10) | (1 << 9) };
+            array[0] = off_bits;
+            for (&b, child) in &root.children {
+                place(child, root_base ^ u32::from(b), u32::from(b), &mut array, &mut used);
+            }
+            let len = (used.iter().copied().max().unwrap_or(1) as usize + 1).max(2);
+            array.truncate(len);
+
+            let mut out = vec![0u8; 44];
+            let format = b"Rime::Grammar/1.0";
+            out[..format.len()].copy_from_slice(format);
+            out[36..40].copy_from_slice(&(array.len() as u32).to_le_bytes());
+            out[40..44].copy_from_slice(&4i32.to_le_bytes());
+            for unit in array {
+                out.extend_from_slice(&unit.to_le_bytes());
+            }
+            out
+        }
+    };
     (scoring) => {
         yivacy_tests!(support);
         use super::*;
@@ -241,6 +360,7 @@ macro_rules! yivacy_tests {
                     prepared_context: None,
                     prepared_entry: &meta,
                     prepared_user_score: None,
+                    prepared_octagram_score: None,
                 },
                 Some(&mut cache),
             );
@@ -258,6 +378,7 @@ macro_rules! yivacy_tests {
                     prepared_context: None,
                     prepared_entry: &meta,
                     prepared_user_score: None,
+                    prepared_octagram_score: None,
                 },
                 Some(&mut cache),
             );
@@ -302,6 +423,7 @@ macro_rules! yivacy_tests {
                     prepared_context: None,
                     prepared_entry: &meta,
                     prepared_user_score: None,
+                    prepared_octagram_score: None,
                 },
                 Some(&mut cache),
             );
@@ -315,6 +437,7 @@ macro_rules! yivacy_tests {
                     prepared_context: None,
                     prepared_entry: &meta,
                     prepared_user_score: None,
+                    prepared_octagram_score: None,
                 },
                 Some(&mut cache),
             );
@@ -537,6 +660,63 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn rank_final_candidates_caps_corrections_below_best_full_spelling_candidate_only_when_present() {
+            let params = EngineParameters::default();
+            let with_exact = vec![
+                Candidate {
+                    id: 0,
+                    text: "平替".into(),
+                    consumed_code_len: 6,
+                    code: "pingti".into(),
+                    source: CandidateSource::Dictionary,
+                    score_q16: -105_000,
+                    attributes: vec![],
+                    annotation: None,
+                },
+                Candidate {
+                    id: 0,
+                    text: "平日".into(),
+                    consumed_code_len: 6,
+                    code: "pingri".into(),
+                    source: CandidateSource::Dictionary,
+                    score_q16: -90_000,
+                    attributes: vec![CandidateAttribute::Correction],
+                    annotation: None,
+                },
+            ];
+            let ranked_exact = rank_final_candidates(with_exact, "pingti", &params);
+            assert_eq!(ranked_exact[0].text, "平替");
+            assert_eq!(ranked_exact[1].text, "平日");
+            assert!(ranked_exact[1].score_q16 < ranked_exact[0].score_q16);
+
+            let typo_only = vec![
+                Candidate {
+                    id: 0,
+                    text: "明天".into(),
+                    consumed_code_len: 8,
+                    code: "mingtian".into(),
+                    source: CandidateSource::Dictionary,
+                    score_q16: -50_000,
+                    attributes: vec![CandidateAttribute::Correction],
+                    annotation: None,
+                },
+                Candidate {
+                    id: 0,
+                    text: "米天".into(),
+                    consumed_code_len: 8,
+                    code: "migntian".into(),
+                    source: CandidateSource::Dictionary,
+                    score_q16: -120_000,
+                    attributes: vec![CandidateAttribute::Abbreviation],
+                    annotation: None,
+                },
+            ];
+            let ranked_typo = rank_final_candidates(typo_only, "migntian", &params);
+            assert_eq!(ranked_typo[0].text, "明天");
+            assert_eq!(ranked_typo[0].score_q16, -50_000);
+        }
+
+        #[test]
         fn exact_ascii_reservation_keeps_chinese_first_and_promotes_english_onto_page_one() {
             let mut arranged: Vec<(Candidate, CandidateRole)> = (0..8)
                 .map(|i| {
@@ -594,11 +774,13 @@ macro_rules! yivacy_tests {
     };
     (beam) => {
         yivacy_tests!(support);
+        yivacy_tests!(gram_support);
         use super::*;
         use std::sync::atomic::AtomicBool;
         use std::sync::Arc;
         use crate::analysis::SegmentationAnalysis;
         use crate::learned::BeamEdgeView;
+        use crate::octagram::encode_unicode;
         use crate::scoring::{BeamModelSettings, BeamScoreCache, BeamScoringContext, PreparedEntryCache};
         use yivacy_rules::EngineParameters;
         use yivacy_types::{LearnedWord, LearnedWordIndex};
@@ -755,14 +937,351 @@ macro_rules! yivacy_tests {
             )
             .unwrap()
             .unwrap();
-            assert!(refreshed.candidates.iter().any(|item| {
-                item.candidate.text == "唐装吗"
-                    && usize::from(item.candidate.consumed_code_len) == "tangzhuangma".len()
-                    && !item
+            assert_eq!(refreshed.candidates[0].candidate.text, "唐装吗");
+            assert_eq!(
+                usize::from(refreshed.candidates[0].candidate.consumed_code_len),
+                "tangzhuangma".len()
+            );
+            assert!(!refreshed.candidates[0]
+                .candidate
+                .attributes
+                .contains(&yivacy_types::CandidateAttribute::Correction));
+
+            // Even with a huge Octagram collocation bonus on the corrected path ("洋装" + "吗"),
+            // valid full-spelling "唐装吗" remains the default top-1 candidate and any
+            // supplemental correction keeps clean attributes.
+            let mut yang_ma = encode_unicode("洋装");
+            yang_ma.extend_from_slice(&encode_unicode("吗"));
+            let gram = TempGram::write(&build_gram_bytes(&[(&yang_ma, 250_000)]));
+            let model = OctagramModel::open(gram.path()).unwrap();
+            let refreshed_gram = crate::refresh::refresh(
+                &dict,
+                Some(&model),
+                None,
+                &crate::refresh::CandidateInput {
+                    code: "tangzhuangma",
+                    context: &[],
+                    octagram_context: "",
+                    prior_utf16_len: 0,
+                    prior_char_len: 0,
+                    parameters: &params,
+                    previous_analysis: None,
+                    cancellation: None,
+                },
+                &IdentityProjection,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(refreshed_gram.candidates[0].candidate.text, "唐装吗");
+            assert!(!refreshed_gram.candidates[0]
+                .candidate
+                .attributes
+                .contains(&yivacy_types::CandidateAttribute::Correction));
+            for item in &refreshed_gram.candidates {
+                if item
+                    .candidate
+                    .attributes
+                    .contains(&yivacy_types::CandidateAttribute::Correction)
+                {
+                    assert!(!item
                         .candidate
                         .attributes
-                        .contains(&yivacy_types::CandidateAttribute::Correction)
-            }));
+                        .contains(&yivacy_types::CandidateAttribute::Abbreviation));
+                }
+            }
+        }
+
+        #[test]
+        fn octagram_bucket_preparation_applies_stratified_limits_including_non_uniform_buckets() {
+            let dict = make_dict(&[
+                ("yi", "一", 1_000, &["yi"]),
+                ("yi", "以", 900, &["yi"]),
+                ("yi", "意", 800, &["yi"]),
+                ("yi", "议", 700, &["yi"]),
+                ("yi", "已", 600, &["yi"]),
+                ("yi", "艺", 500, &["yi"]),
+                ("yi", "易", 400, &["yi"]),
+                ("yishi", "一时", 1_000, &["yi", "shi"]),
+                ("yishi", "意识", 900, &["yi", "shi"]),
+                ("yishi", "仪式", 800, &["yi", "shi"]),
+                ("yishi", "医师", 700, &["yi", "shi"]),
+                ("yishi", "遗失", 600, &["yi", "shi"]),
+                // Non-uniform unit length bucket ("xian"): low-weight 2-char phrase gets length bonus.
+                ("xian", "先", 1_000, &[]),
+                ("xian", "现", 900, &[]),
+                ("xian", "线", 800, &[]),
+                ("xian", "县", 700, &[]),
+                ("xian", "鲜", 600, &[]),
+                ("xian", "西安", 850, &[]),
+            ]);
+            let mut params = EngineParameters::default();
+            params.decoder.max_edge_entries = 2;
+            params.decoder.max_octagram_single_syllable_entries = 4;
+            params.decoder.max_octagram_multi_syllable_entries = 3;
+            params.ranking.length_bonus_per_character_q16 = 4_096;
+            let params = Arc::new(params);
+            let settings = BeamModelSettings::for_dictionary(
+                &dict,
+                Arc::clone(&params),
+                params.ranking.user_context_weight_percent,
+                params.ranking.boundary_penalty_units,
+            );
+            let mut gram_key = encode_unicode("前");
+            gram_key.extend_from_slice(&encode_unicode("一"));
+            let gram = TempGram::write(&build_gram_bytes(&[(&gram_key, 50_000)]));
+            let model = OctagramModel::open(gram.path()).unwrap();
+
+            let mut cache_gram = PreparedEntryCache::default();
+            let yi_edge = SegmentEdge {
+                start: 0,
+                end: 2,
+                key_id: dict.resolve_edge_key_id("yi", Some(&["yi".into()])),
+                code: "yi".into(),
+                reading: Some(vec!["yi".into()]),
+                kind: yivacy_types::SegmentKind::Exact,
+                penalty_q16: 0,
+                correction_edits: 0,
+                correction_syllables: 0,
+            };
+            let yi_bucket =
+                cache_gram.get_or_prepare_bucket(&dict, &yi_edge, &settings, Some(&model), false);
+            assert_eq!(yi_bucket.entries.len(), 4);
+            assert!(yi_bucket.sorted_by_static_score);
+            assert_eq!(
+                yi_bucket.entries.iter().map(|r| r.entry.text()).collect::<Vec<_>>(),
+                vec!["一", "以", "意", "议"]
+            );
+
+            let yishi_edge = SegmentEdge {
+                start: 0,
+                end: 5,
+                key_id: dict.resolve_edge_key_id("yishi", Some(&["yi".into(), "shi".into()])),
+                code: "yishi".into(),
+                reading: Some(vec!["yi".into(), "shi".into()]),
+                kind: yivacy_types::SegmentKind::Exact,
+                penalty_q16: 0,
+                correction_edits: 0,
+                correction_syllables: 0,
+            };
+            let yishi_bucket =
+                cache_gram.get_or_prepare_bucket(&dict, &yishi_edge, &settings, Some(&model), true);
+            assert_eq!(yishi_bucket.entries.len(), 3);
+            assert!(yishi_bucket.sorted_by_static_score);
+            assert_eq!(
+                yishi_bucket.entries.iter().map(|r| r.entry.text()).collect::<Vec<_>>(),
+                vec!["一时", "意识", "仪式"]
+            );
+
+            // Non-uniform bucket with octagram keeps top 4 by static score (including "西安").
+            let xian_edge = SegmentEdge {
+                start: 0,
+                end: 4,
+                key_id: dict.resolve_edge_key_id("xian", None),
+                code: "xian".into(),
+                reading: None,
+                kind: yivacy_types::SegmentKind::Exact,
+                penalty_q16: 0,
+                correction_edits: 0,
+                correction_syllables: 0,
+            };
+            let xian_bucket =
+                cache_gram.get_or_prepare_bucket(&dict, &xian_edge, &settings, Some(&model), false);
+            assert_eq!(xian_bucket.entries.len(), 4);
+            assert!(xian_bucket.sorted_by_static_score);
+            assert_eq!(xian_bucket.entries[0].entry.text(), "西安");
+
+            // Non-uniform bucket without octagram/user context truncates to max_edge_entries by static score.
+            let mut cache_plain = PreparedEntryCache::default();
+            let xian_plain =
+                cache_plain.get_or_prepare_bucket(&dict, &xian_edge, &settings, None, false);
+            assert_eq!(xian_plain.entries.len(), 2);
+            assert!(xian_plain.sorted_by_static_score);
+            assert_eq!(
+                xian_plain.entries.iter().map(|r| r.entry.text()).collect::<Vec<_>>(),
+                vec!["西安", "先"]
+            );
+        }
+
+        #[test]
+        fn rank_edge_entries_early_stops_on_constant_octagram_context_and_falls_back_on_saturation() {
+            let dict = make_dict(&[
+                ("yi", "一", 1_000, &["yi"]),
+                ("yi", "以", 900, &["yi"]),
+                ("yi", "意", 800, &["yi"]),
+                ("yi", "议", 700, &["yi"]),
+                ("yi", "后", 600, &["yi"]),
+                ("yi", "尾字", 500, &["yi"]),
+                ("yi", "益", 400, &["yi"]),
+                ("yi", "抑", 300, &["yi"]),
+            ]);
+            let mut params = EngineParameters::default();
+            params.decoder.max_edge_entries = 3;
+            params.decoder.max_octagram_single_syllable_entries = 6;
+            let params = Arc::new(params);
+            let settings = BeamModelSettings::for_dictionary(
+                &dict,
+                Arc::clone(&params),
+                params.ranking.user_context_weight_percent,
+                params.ranking.boundary_penalty_units,
+            );
+
+            let mut ab_key = encode_unicode("前");
+            ab_key.extend_from_slice(&encode_unicode("后"));
+            let mut rear_key = encode_unicode("尾字");
+            rear_key.push(b'$');
+            let gram = TempGram::write(&build_gram_bytes(&[
+                (&ab_key, 200_000),
+                (&rear_key, 100_000),
+            ]));
+            let model = OctagramModel::open(gram.path()).unwrap();
+
+            let seg_edge = SegmentEdge {
+                start: 0,
+                end: 2,
+                key_id: dict.resolve_edge_key_id("yi", Some(&["yi".into()])),
+                code: "yi".into(),
+                reading: Some(vec!["yi".into()]),
+                kind: yivacy_types::SegmentKind::Exact,
+                penalty_q16: 0,
+                correction_edits: 0,
+                correction_syllables: 0,
+            };
+            let beam_edge = crate::learned::BeamEdge {
+                edge: seg_edge.clone(),
+                learned_bucket: None,
+                shared_code: Arc::from("yi"),
+            };
+            let mut prepared_cache = PreparedEntryCache::default();
+            let dict_bucket =
+                prepared_cache.get_or_prepare_bucket(&dict, &seg_edge, &settings, Some(&model), false);
+            assert_eq!(dict_bucket.entries.len(), 6);
+            let edge_view = BeamEdgeView {
+                beam_edge: &beam_edge,
+                dictionary_entries: &dict_bucket,
+                learned_metadata: &[],
+            };
+
+            let scoring = BeamScoringContext {
+                octagram: Some(&model),
+                initial_context: &[],
+                octagram_context: "",
+                user_context: None,
+            };
+            let mut score_cache = BeamScoreCache::default();
+            let mut rank_cache = TestBeamRankCache::default();
+            let mut scratch = TestRankEdgeScratch::new();
+
+            // 1. Root path without initial octagram context stops early at max_edge_entries (3).
+            let mut root_path = test_path(&[], "", "", 0, 0, 0);
+            root_path.edge_count = 0;
+            let root_status = test_rank_edge_entries(
+                &TestEdgeRankRequest {
+                    scoring: &scoring,
+                    path: &root_path,
+                    edge: edge_view,
+                    ends_input: false,
+                    settings: &settings,
+                    prepared_context: None,
+                },
+                &mut score_cache,
+                &mut rank_cache,
+                &mut scratch,
+                None,
+            )
+            .unwrap();
+            assert_eq!(root_status.scanned_rows, 3);
+            assert_eq!(
+                scratch
+                    .ranked_entries()
+                    .iter()
+                    .map(|e| e.entry.text())
+                    .collect::<Vec<_>>(),
+                vec!["一", "以", "意"]
+            );
+
+            // 2. Path with non-matching context and !ends_input stops early at max_edge_entries (3).
+            let miss_path = test_path(&["无匹配"], "", "无匹配", 0, 1, 1_000);
+            let miss_ctx = model.prepare_context_parts("", "无匹配");
+            let miss_status = test_rank_edge_entries(
+                &TestEdgeRankRequest {
+                    scoring: &scoring,
+                    path: &miss_path,
+                    edge: edge_view,
+                    ends_input: false,
+                    settings: &settings,
+                    prepared_context: Some(&miss_ctx),
+                },
+                &mut score_cache,
+                &mut rank_cache,
+                &mut scratch,
+                None,
+            )
+            .unwrap();
+            assert_eq!(miss_status.scanned_rows, 3);
+            assert!(!miss_status.cache_hit);
+
+            // 2b. Cache hit followed by i32::MIN saturation falls back cleanly across all 6 rows.
+            let sat_path = test_path(&["无匹配"], "", "无匹配", 0, 1, i32::MIN + 10);
+            let sat_status = test_rank_edge_entries(
+                &TestEdgeRankRequest {
+                    scoring: &scoring,
+                    path: &sat_path,
+                    edge: edge_view,
+                    ends_input: false,
+                    settings: &settings,
+                    prepared_context: Some(&miss_ctx),
+                },
+                &mut score_cache,
+                &mut rank_cache,
+                &mut scratch,
+                None,
+            )
+            .unwrap();
+            assert!(sat_status.saturation_fallback);
+            assert_eq!(sat_status.scanned_rows, 6);
+
+            // 3. Matching context node scans all 6 prepared entries and promotes collocation "后".
+            let hit_path = test_path(&["前"], "", "前", 0, 2, 1_000);
+            let hit_ctx = model.prepare_context_parts("", "前");
+            let hit_status = test_rank_edge_entries(
+                &TestEdgeRankRequest {
+                    scoring: &scoring,
+                    path: &hit_path,
+                    edge: edge_view,
+                    ends_input: false,
+                    settings: &settings,
+                    prepared_context: Some(&hit_ctx),
+                },
+                &mut score_cache,
+                &mut rank_cache,
+                &mut scratch,
+                None,
+            )
+            .unwrap();
+            assert_eq!(hit_status.scanned_rows, 6);
+            assert_eq!(scratch.ranked_entries()[0].entry.text(), "后");
+
+            // 4. Terminal edge (ends_input == true) scans all 6 rows even on unmatched context so rear triggers.
+            let rear_status = test_rank_edge_entries(
+                &TestEdgeRankRequest {
+                    scoring: &scoring,
+                    path: &miss_path,
+                    edge: edge_view,
+                    ends_input: true,
+                    settings: &settings,
+                    prepared_context: Some(&miss_ctx),
+                },
+                &mut score_cache,
+                &mut rank_cache,
+                &mut scratch,
+                None,
+            )
+            .unwrap();
+            assert_eq!(rear_status.scanned_rows, 6);
+            assert!(scratch
+                .ranked_entries()
+                .iter()
+                .any(|e| e.entry.text() == "尾字"));
         }
 
         #[test]
@@ -1428,122 +1947,11 @@ macro_rules! yivacy_tests {
     };
     (octagram) => {
         yivacy_tests!(support);
+        yivacy_tests!(gram_support);
         use super::*;
-        use std::collections::HashSet;
-        use std::sync::atomic::{AtomicU64, Ordering};
         use std::sync::Arc;
         use yivacy_rules::{EngineParameters, OctagramParameters};
         use yivacy_types::{CandidateAttribute, ErrorCode};
-
-        struct TempGram(std::path::PathBuf);
-        impl TempGram {
-            fn write(bytes: &[u8]) -> Self {
-                static NEXT: AtomicU64 = AtomicU64::new(1);
-                let path = std::env::temp_dir().join(format!(
-                    "yivacy-gram-{}-{}.gram",
-                    std::process::id(),
-                    NEXT.fetch_add(1, Ordering::Relaxed)
-                ));
-                std::fs::write(&path, bytes).unwrap();
-                Self(path)
-            }
-            fn path(&self) -> &std::path::Path { &self.0 }
-        }
-        impl Drop for TempGram {
-            fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
-        }
-
-        #[derive(Default)]
-        struct Trie {
-            value: Option<u32>,
-            children: BTreeMap<u8, Trie>,
-        }
-        impl Trie {
-            fn insert(&mut self, key: &[u8], value: u32) {
-                let mut cur = self;
-                for &b in key {
-                    cur = cur.children.entry(b).or_default();
-                }
-                cur.value = Some(value);
-            }
-        }
-
-        fn build_gram_bytes(entries: &[(&[u8], u32)]) -> Vec<u8> {
-            let mut root = Trie::default();
-            for (k, v) in entries {
-                root.insert(k, *v);
-            }
-            let mut array = vec![0u32; 512];
-            let mut used = HashSet::<u32>::from([0u32]);
-
-            fn place(node: &Trie, node_idx: u32, label_bits: u32, array: &mut Vec<u32>, used: &mut HashSet<u32>) {
-                let has_leaf = node.value.is_some();
-                let mut base = 1u32;
-                loop {
-                    let off = node_idx ^ base;
-                    let off_ok = off < 512 || (off & 0xff) == 0;
-                    let leaf_ok = !has_leaf || !used.contains(&base);
-                    let children_ok = node.children.keys().all(|&b| {
-                        let target = base ^ u32::from(b);
-                        target != 0 && !used.contains(&target) && !(has_leaf && target == base)
-                    });
-                    if off_ok && leaf_ok && children_ok {
-                        break;
-                    }
-                    base += 1;
-                }
-                if let Some(val) = node.value {
-                    used.insert(base);
-                    let needed_leaf = base as usize + 1;
-                    if array.len() < needed_leaf {
-                        array.resize(needed_leaf, 0);
-                    }
-                    array[base as usize] = val | (1 << 31);
-                }
-                for &b in node.children.keys() {
-                    used.insert(base ^ u32::from(b));
-                }
-                let needed = used.iter().copied().max().unwrap_or(0).max(node_idx) as usize + 1;
-                if array.len() < needed {
-                    array.resize(needed, 0);
-                }
-                let off = node_idx ^ base;
-                let off_bits = if off < 512 { off << 10 } else { ((off >> 8) << 10) | (1 << 9) };
-                let leaf_flag = if has_leaf { 1 << 8 } else { 0 };
-                array[node_idx as usize] = off_bits | leaf_flag | label_bits;
-                for (&b, child) in &node.children {
-                    place(child, base ^ u32::from(b), u32::from(b), array, used);
-                }
-            }
-
-            let mut root_base = 1u32;
-            loop {
-                let off_ok = root_base < 512 || (root_base & 0xff) == 0;
-                if off_ok && root.children.keys().all(|&b| (root_base ^ u32::from(b)) != 0) {
-                    break;
-                }
-                root_base += 1;
-            }
-            for &b in root.children.keys() {
-                used.insert(root_base ^ u32::from(b));
-            }
-            let off_bits = if root_base < 512 { root_base << 10 } else { ((root_base >> 8) << 10) | (1 << 9) };
-            array[0] = off_bits;
-            for (&b, child) in &root.children {
-                place(child, root_base ^ u32::from(b), u32::from(b), &mut array, &mut used);
-            }
-            let len = (used.iter().copied().max().unwrap_or(1) as usize + 1).max(2);
-            array.truncate(len);
-
-            let mut out = vec![0u8; 44];
-            out[..FORMAT.len()].copy_from_slice(FORMAT);
-            out[ARRAY_SIZE_OFFSET..ARRAY_SIZE_OFFSET + 4].copy_from_slice(&(array.len() as u32).to_le_bytes());
-            out[ARRAY_POINTER_OFFSET..ARRAY_POINTER_OFFSET + 4].copy_from_slice(&4i32.to_le_bytes());
-            for unit in array {
-                out.extend_from_slice(&unit.to_le_bytes());
-            }
-            out
-        }
 
         #[test]
         fn open_and_validate_reject_bad_headers_and_invalid_darts_bounds() {

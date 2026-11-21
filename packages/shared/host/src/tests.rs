@@ -100,6 +100,11 @@ macro_rules! yivacy_tests {
 
             assert!(EngineConfig::from_json(br#"{"unknown":1}"#).is_err());
             assert!(EngineConfig::from_json(br#"{"server":{"frame_timeout_ms":0}}"#).is_err());
+            let shipped = EngineConfig::from_json(include_bytes!(
+                "../../../../assets/config/engine.default.json"
+            ))
+            .unwrap();
+            assert_eq!(shipped, EngineConfig::default());
         }
     };
     (files) => {

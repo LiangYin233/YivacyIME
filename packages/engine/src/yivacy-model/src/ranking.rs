@@ -381,11 +381,18 @@ impl<'a> CandidateRanker<'a> {
         let ranked = yivacy_rules::measure_stage!(timings, final_merge_ns, {
             let mut all_candidates = std::mem::take(&mut self.exact_candidates);
             all_candidates.extend(std::mem::take(&mut self.supplemental_candidates));
+            let full_spelling_best = self
+                .analysis
+                .full_spelling_coverage
+                .then_some(self.best_complete_score)
+                .flatten();
             let merged = merge_regular_and_corrections(
                 all_candidates,
                 self.canonical_code,
                 parameters,
                 None,
+                self.analysis.correction_edit_penalty_q16(),
+                full_spelling_best,
             );
             let tagged = self.apply_bucket_quotas(merged, parameters);
             self.arrange_candidate_sections(tagged, parameters)
@@ -1101,45 +1108,51 @@ fn append_correction_candidates(
     input_code: &str,
     limit: Option<usize>,
     parameters: &EngineParameters,
+    correction_edit_penalty_q16: i32,
+    full_spelling_best: Option<i32>,
 ) -> Vec<Candidate> {
     let input_code_len = input_code.chars().count();
-    let mut ordinary_floor: Option<i32> = None;
-    let mut ordinary_best: Option<i32> = None;
-    let mut has_full_non_abbrev = false;
-    for candidate in &ranked {
-        if candidate
-            .attributes
-            .contains(&CandidateAttribute::Correction)
-            || usize::from(candidate.consumed_code_len) != input_code_len
-        {
-            continue;
+    let (ordinary_floor, ordinary_best) = if full_spelling_best.is_some() {
+        let mut floor: Option<i32> = None;
+        let mut best: Option<i32> = None;
+        for candidate in &ranked {
+            if candidate.source == CandidateSource::Fallback
+                || candidate
+                    .attributes
+                    .contains(&CandidateAttribute::Correction)
+                || usize::from(candidate.consumed_code_len) != input_code_len
+            {
+                continue;
+            }
+            let is_abbrev = candidate
+                .attributes
+                .contains(&CandidateAttribute::Abbreviation);
+            if !is_abbrev && candidate.code.chars().count() != input_code_len {
+                continue;
+            }
+            let score = candidate.score_q16;
+            floor = Some(floor.map_or(score, |current| current.min(score)));
+            best = Some(best.map_or(score, |current| current.max(score)));
         }
-        let is_abbrev = candidate
-            .attributes
-            .contains(&CandidateAttribute::Abbreviation);
-        if !is_abbrev && candidate.code.chars().count() != input_code_len {
-            continue;
-        }
-        has_full_non_abbrev |= !is_abbrev;
-        let score = candidate.score_q16;
-        ordinary_floor = Some(ordinary_floor.map_or(score, |floor| floor.min(score)));
-        ordinary_best = Some(ordinary_best.map_or(score, |best| best.max(score)));
-    }
+        (floor, best)
+    } else {
+        (None, None)
+    };
     let mut corrected = Vec::new();
     let mut corrected_words = 0;
-    for candidate in corrections {
-        if has_full_non_abbrev {
-            let correction_can_compete = ordinary_best.is_none_or(|best| {
-                candidate
-                    .score_q16
-                    .saturating_add(parameters.ranking.correction_edit_penalty_q16)
-                    > best
-            });
+    for mut candidate in corrections {
+        if let Some(best_full) = full_spelling_best {
+            let best_ordinary = ordinary_best.unwrap_or(best_full);
+            let correction_can_compete = candidate
+                .score_q16
+                .saturating_add(correction_edit_penalty_q16)
+                > best_ordinary;
             if !correction_can_compete
                 || ordinary_floor.is_some_and(|floor| candidate.score_q16 <= floor)
             {
                 continue;
             }
+            candidate.score_q16 = candidate.score_q16.min(best_full.saturating_sub(1));
         }
         if ranked
             .iter()
@@ -1170,6 +1183,8 @@ fn merge_regular_and_corrections(
     input_code: &str,
     parameters: &EngineParameters,
     budget_limit: Option<usize>,
+    correction_edit_penalty_q16: i32,
+    full_spelling_best: Option<i32>,
 ) -> Vec<Candidate> {
     let (corrections, regular): (Vec<_>, Vec<_>) = candidates.into_iter().partition(|candidate| {
         candidate
@@ -1182,7 +1197,15 @@ fn merge_regular_and_corrections(
         input_code,
         Some(parameters.decoder.max_correction_candidates),
     );
-    append_correction_candidates(regular, corrections, input_code, budget_limit, parameters)
+    append_correction_candidates(
+        regular,
+        corrections,
+        input_code,
+        budget_limit,
+        parameters,
+        correction_edit_penalty_q16,
+        full_spelling_best,
+    )
 }
 
 /// Merges each recall source with the same score cutoffs and word budgets.
@@ -1192,11 +1215,34 @@ pub(crate) fn rank_final_candidates(
     input_code: &str,
     parameters: &EngineParameters,
 ) -> Vec<Candidate> {
+    let input_code_len = input_code.chars().count();
+    let full_spelling_best = candidates
+        .iter()
+        .filter(|candidate| {
+            candidate.source != CandidateSource::Fallback
+                && !candidate
+                    .attributes
+                    .contains(&CandidateAttribute::Correction)
+                && !candidate
+                    .attributes
+                    .contains(&CandidateAttribute::Abbreviation)
+                && usize::from(candidate.consumed_code_len) == input_code_len
+                && candidate.code.chars().count() == input_code_len
+        })
+        .map(|candidate| candidate.score_q16)
+        .max();
+    let penalty_q16 = if full_spelling_best.is_some() {
+        parameters.ranking.full_spelling_correction_edit_penalty_q16
+    } else {
+        parameters.ranking.correction_edit_penalty_q16
+    };
     merge_regular_and_corrections(
         candidates,
         input_code,
         parameters,
         Some(parameters.decoder.max_word_candidates),
+        penalty_q16,
+        full_spelling_best,
     )
 }
 

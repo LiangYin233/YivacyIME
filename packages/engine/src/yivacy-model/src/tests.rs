@@ -1796,11 +1796,12 @@ macro_rules! yivacy_tests {
                 .any(|c| c.candidate.text == "A股"));
 
             let ai_out = run("ai", None);
-            assert_eq!(ai_out.candidates[0].candidate.text, "AI");
+            assert_eq!(ai_out.candidates[0].candidate.text, "爱");
             assert!(ai_out
                 .candidates
                 .iter()
-                .any(|c| c.candidate.text == "爱"));
+                .take(5)
+                .any(|c| c.candidate.text == "AI"));
 
             // Literal entries emit non-empty reading tokens and recall from LearnedWordIndex.
             let make_item = make_out
@@ -2148,6 +2149,189 @@ macro_rules! yivacy_tests {
             .unwrap()
             .unwrap();
             assert_eq!(widened_out.candidates[0].candidate.text, "巴西的");
+        }
+
+        #[test]
+        fn single_syllable_and_short_queries_prioritize_exact_matches_and_preserve_phrases() {
+            let entries = vec![
+                DictionaryEntry::from_syllables("谁", ["shui"], 88_787),
+                DictionaryEntry::from_syllables("水", ["shui"], 13_316),
+                DictionaryEntry::from_syllables("睡", ["shui"], 3_514),
+                DictionaryEntry::from_syllables("书", ["shu"], 50_000),
+                DictionaryEntry::from_literal_code("I", "i", 50_000),
+                DictionaryEntry::from_syllables("社会", ["she", "hui"], 115_420),
+                DictionaryEntry::from_syllables("收回", ["shou", "hui"], 8_484),
+                DictionaryEntry::from_syllables("似乎", ["si", "hu"], 80_000),
+                DictionaryEntry::from_syllables("水平", ["shui", "ping"], 236_181),
+                DictionaryEntry::from_syllables(
+                    "谁怕一蓑烟雨任平生",
+                    ["shui", "pa", "yi", "suo", "yan", "yu", "ren", "ping", "sheng"],
+                    10,
+                ),
+                DictionaryEntry::from_syllables("比", ["bi"], 527_712),
+                DictionaryEntry::from_syllables("必", ["bi"], 67_330),
+                DictionaryEntry::from_syllables("毕", ["bi"], 6_245),
+                DictionaryEntry::from_syllables("避", ["bi"], 6_120),
+                DictionaryEntry::from_syllables("币", ["bi"], 5_997),
+                DictionaryEntry::from_literal_code("Bi", "bi", 91),
+                DictionaryEntry::from_syllables("从", ["cong"], 120_000),
+                DictionaryEntry::from_syllables("才", ["cai"], 80_000),
+                DictionaryEntry::from_syllables("吃", ["chi"], 60_000),
+                DictionaryEntry::from_syllables("出", ["chu"], 50_000),
+                DictionaryEntry::from_syllables("次", ["ci"], 40_000),
+                DictionaryEntry::from_syllables("村", ["cun"], 30_000),
+                DictionaryEntry::from_literal_code("C", "c", 10),
+                DictionaryEntry::from_syllables("我", ["wo"], 2_791_614),
+                DictionaryEntry::from_syllables("握", ["wo"], 348_952),
+                DictionaryEntry::from_syllables("我说", ["wo", "shuo"], 85_270),
+                DictionaryEntry::from_syllables("播", ["bo"], 50_000),
+                DictionaryEntry::from_syllables("博", ["bo"], 30_000),
+                DictionaryEntry::from_literal_code("不OK", "buok", 10_000),
+                DictionaryEntry::from_syllables("你", ["ni"], 1_547_364),
+                DictionaryEntry::from_syllables("拟", ["ni"], 4_070),
+                DictionaryEntry::from_syllables("年", ["nian"], 500_000),
+                DictionaryEntry::from_syllables("现", ["xian"], 200_000),
+                DictionaryEntry::from_syllables("先", ["xian"], 150_000),
+                DictionaryEntry::from_syllables("线", ["xian"], 50_000),
+                DictionaryEntry::from_syllables("西安", ["xi", "an"], 120_000),
+                DictionaryEntry::from_syllables("好", ["hao"], 400_000),
+                DictionaryEntry::from_syllables("吗", ["ma"], 601_332),
+                DictionaryEntry::from_syllables("你好", ["ni", "hao"], 500_000),
+                DictionaryEntry::from_syllables("你好吗", ["ni", "hao", "ma"], 120_000),
+                DictionaryEntry::from_syllables("是", ["shi"], 5_651_523),
+                DictionaryEntry::from_syllables("生活", ["sheng", "huo"], 100_000),
+                DictionaryEntry::from_syllables("适合", ["shi", "he"], 80_000),
+                DictionaryEntry::from_literal_code("she", "she", 500_000),
+                DictionaryEntry::from_syllables("设", ["she"], 50_000),
+                DictionaryEntry::from_syllables("社", ["she"], 40_000),
+                DictionaryEntry::from_syllables("本港台", ["ben", "gang", "tai"], 50_000),
+                DictionaryEntry::from_syllables("崩台", ["beng", "tai"], 100),
+            ];
+            let dict = MemoryDictionary::new(entries);
+            let params = Arc::new(EngineParameters::default());
+            let run = |code: &str, sink: Option<&dyn LearningSink>| {
+                refresh(
+                    &dict,
+                    None,
+                    sink,
+                    &CandidateInput {
+                        code,
+                        context: &[],
+                        octagram_context: "",
+                        prior_utf16_len: 0,
+                        prior_char_len: 0,
+                        parameters: &params,
+                        previous_analysis: None,
+                        cancellation: None,
+                    },
+                    &IdentityProjection,
+                )
+                .unwrap()
+                .unwrap()
+            };
+            fn texts(out: &CandidateOutput) -> Vec<&str> {
+                out.candidates
+                    .iter()
+                    .map(|c| c.candidate.text.as_str())
+                    .collect()
+            }
+
+            // Complete single syllable `shui`: exact chars lead, partial `s+hu` omitted,
+            // abbreviations stay recalled after exact chars, and shorter prefixes beat long lines.
+            let shui = run("shui", None);
+            let shui_texts = texts(&shui);
+            assert_eq!(&shui_texts[..3], &["谁", "水", "睡"]);
+            assert!(!shui_texts.contains(&"似乎"));
+            let shehui_pos = shui_texts.iter().position(|t| *t == "社会").unwrap();
+            let shuiping_pos = shui_texts.iter().position(|t| *t == "水平").unwrap();
+            let poem_pos = shui_texts
+                .iter()
+                .position(|t| *t == "谁怕一蓑烟雨任平生")
+                .unwrap();
+            assert!(shehui_pos > 2);
+            assert!(shuiping_pos < poem_pos, "got {shui_texts:?}");
+
+            // 2-letter syllable `bi`: Chinese wins #1 and exact ASCII stays on page 1;
+            // 1-letter `c`: Chinese keeps score order and low-weight `C` stays off page 1.
+            let bi = run("bi", None);
+            let bi_texts = texts(&bi);
+            assert_eq!(bi_texts[0], "比");
+            assert!(bi_texts[..5].contains(&"Bi"));
+
+            let c_out = run("c", None);
+            let c_texts = texts(&c_out);
+            assert_eq!(c_texts[0], "从");
+            assert!(!c_texts[..5].contains(&"C"), "got {c_texts:?}");
+
+            // Single-vowel `wo` with learned `woshuo -> 我说` still keeps `我` at #1.
+            let learned = TestLearningSink(Arc::new(TestUserContext {
+                active: true,
+                word_prefs: BTreeMap::from([("我说".into(), 24_000)]),
+                phrase_bonuses: BTreeMap::from([(("woshuo".into(), "我说".into()), 24_000)]),
+                learned_words: Some(LearnedWordIndex::new(vec![LearnedWord {
+                    code: "woshuo".into(),
+                    text: "我说".into(),
+                    reading: vec!["wo".into(), "shuo".into()],
+                    preference_q16: 24_000,
+                    permanent: false,
+                }])),
+                ..Default::default()
+            }));
+            let wo = run("wo", Some(&learned));
+            let wo_texts = texts(&wo);
+            assert_eq!(wo_texts[0], "我");
+            assert!(wo_texts.contains(&"我说"), "got {wo_texts:?}");
+
+            // Single-token prefix edges (`buok -> 不OK`, `nian -> 年`) do not leak ahead of exact chars.
+            let bo = run("bo", None);
+            let bo_texts = texts(&bo);
+            assert_eq!(bo_texts[0], "播");
+            assert!(!bo_texts.contains(&"不OK"), "got {bo_texts:?}");
+
+            let ni = run("ni", None);
+            let ni_texts = texts(&ni);
+            assert_eq!(&ni_texts[..2], &["你", "拟"]);
+
+            // Ambiguous `xian` ranks `西安` alongside single chars by score; `xi'an` places single chars last.
+            let xian = run("xian", None);
+            let xian_texts = texts(&xian);
+            assert_eq!(xian_texts[0], "现");
+            assert_eq!(xian_texts[2], "西安");
+
+            let xian_split = run("xi'an", None);
+            let xian_split_texts = texts(&xian_split);
+            assert_eq!(xian_split_texts[0], "西安");
+
+            // Multi-letter abbreviations and multi-syllable queries retain non-single-first, single-last.
+            for code in ["nh", "sh", "nihaoma"] {
+                let out = run(code, None);
+                let out_texts = texts(&out);
+                let first_single = out_texts
+                    .iter()
+                    .position(|t| t.chars().count() == 1)
+                    .unwrap();
+                assert!(
+                    out_texts[..first_single].iter().all(|t| t.chars().count() > 1),
+                    "code={code} got {out_texts:?}"
+                );
+                assert!(
+                    out_texts[first_single..].iter().all(|t| t.chars().count() == 1),
+                    "code={code} got {out_texts:?}"
+                );
+            }
+
+            // Single-syllable English words stay behind exact Chinese single characters
+            // while remaining on page 1; multi-syllable abbreviations keep higher-weight words #1.
+            let she = run("she", None);
+            let she_texts = texts(&she);
+            assert_eq!(she_texts[0], "设", "got {she_texts:?}");
+            assert!(
+                she_texts.iter().take(5).any(|&text| text == "she"),
+                "got {she_texts:?}"
+            );
+
+            let bengtai = run("bengtai", None);
+            assert_eq!(bengtai.candidates[0].candidate.text, "本港台");
         }
     };
     (octagram) => {

@@ -262,7 +262,7 @@ fn rank_candidates(
                 {
                     timings.abbreviation_rows_scored += 1;
                 }
-                ranker.score_abbreviation_candidate(candidate, cancellation);
+                ranker.score_dictionary_candidate(candidate, cancellation);
             },
             cancellation,
         )
@@ -293,7 +293,7 @@ fn rank_candidates(
     };
     ranker.record_prefixes(prefixes);
 
-    if !single_final_query {
+    if !ranker.is_single_syllable_query() {
         let Some(candidates) =
             yivacy_rules::measure_stage!(&mut *timings, prefix_unit_candidates_ns, {
                 prefix_unit_candidates_with_ranking(

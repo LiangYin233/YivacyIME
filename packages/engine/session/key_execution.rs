@@ -21,6 +21,22 @@ fn is_limit_error(error: &YivacyError) -> bool {
 }
 
 impl Session {
+    /// Returns whether routing `event` requires current candidates and an uncancelled
+    /// candidate query is already in flight for the current session revision.
+    #[must_use]
+    pub fn can_join_pending_query_for_key(
+        &self,
+        event: KeyInputEvent,
+        context: &KeyRoutingContext,
+    ) -> bool {
+        self.refresh_cancellation
+            .as_ref()
+            .is_some_and(|token| !token.load(std::sync::atomic::Ordering::Acquire))
+            && self
+                .key_state
+                .requires_candidates(event, context, self.key_session_state())
+    }
+
     /// Evaluates one physical key event against key mappings and session state.
     ///
     /// A key that needs current candidates computes them inline, so the

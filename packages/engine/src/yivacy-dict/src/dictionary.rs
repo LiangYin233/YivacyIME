@@ -105,6 +105,7 @@ impl<'a> DictionaryEntryView<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct SyllableIter<'a> {
     dictionary: &'a MemoryDictionary,
     next: usize,
@@ -165,6 +166,7 @@ pub struct MemoryDictionary {
     pub(crate) owner_id: u64,
     pub(crate) prefix_index: Arc<LexicalPrefixIndex>,
     pub(crate) non_pinyin_tokens: Arc<NonPinyinTokenIndex>,
+    pub(crate) key_uniform_unit_len: Arc<[bool]>,
 }
 
 impl std::fmt::Debug for MemoryDictionary {
@@ -216,7 +218,16 @@ impl MemoryDictionary {
             owner_id: next_dictionary_owner_id(),
             prefix_index: Arc::new(LexicalPrefixIndex::default()),
             non_pinyin_tokens: Arc::new(NonPinyinTokenIndex::default()),
+            key_uniform_unit_len: Arc::from([]),
         };
+        let mut uniform = Vec::with_capacity(dictionary.layout.key_count);
+        for key_id in 0..dictionary.layout.key_count {
+            let rows = dictionary.key_rows(key_id as u32);
+            let slice = &row_metrics[rows];
+            let first_len = slice.first().map_or(0, |metric| metric.unit_len);
+            uniform.push(slice.iter().all(|metric| metric.unit_len == first_len));
+        }
+        dictionary.key_uniform_unit_len = uniform.into();
         dictionary.prefix_index = Arc::new(LexicalPrefixIndex::build(&dictionary, &row_metrics));
         dictionary.non_pinyin_tokens = Arc::new(NonPinyinTokenIndex::build(&dictionary));
         Ok(dictionary)
@@ -240,8 +251,39 @@ impl MemoryDictionary {
         self.layout.candidate_count
     }
 
-    pub(crate) fn key_count(&self) -> usize {
+    pub fn key_count(&self) -> usize {
         self.layout.key_count
+    }
+
+    /// Returns whether every row of `key_id` shares the same character unit length.
+    pub fn key_has_uniform_unit_len(&self, key_id: u32) -> bool {
+        self.key_uniform_unit_len
+            .get(key_id as usize)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// Narrows a lexical key range to keys starting with `prefix`, returning `(exact_range, prefix_range)`.
+    pub fn narrow_code_prefix(
+        &self,
+        bounds: Range<usize>,
+        prefix: &str,
+    ) -> (Range<usize>, Range<usize>) {
+        if bounds.is_empty() {
+            return (0..0, 0..0);
+        }
+        let start = bounds.start
+            + partition_point(bounds.len(), |offset| {
+                self.key_code((bounds.start + offset) as u32) < prefix
+            });
+        let prefix_len = partition_point(bounds.end - start, |offset| {
+            self.key_code((start + offset) as u32).starts_with(prefix)
+        });
+        let prefix_end = start + prefix_len;
+        let exact_len = partition_point(prefix_len, |offset| {
+            self.key_code((start + offset) as u32).len() == prefix.len()
+        });
+        (start..start + exact_len, start..prefix_end)
     }
 
     pub fn total_weight(&self) -> u64 {
@@ -286,6 +328,24 @@ impl MemoryDictionary {
             .take(limit)
     }
 
+    /// Resolves the unique key ID matching `(code, reading)`, if present.
+    pub fn resolve_edge_key_id(&self, code: &str, reading: Option<&[String]>) -> Option<u32> {
+        let range = self.exact_code_range(code);
+        match reading {
+            Some(syllables) => range
+                .into_iter()
+                .find(|&key_id| {
+                    self.key_syllables(key_id as u32)
+                        .eq(syllables.iter().map(String::as_str))
+                })
+                .map(|key_id| key_id as u32),
+            None => range
+                .into_iter()
+                .find(|&key_id| !self.key_is_authoritative(key_id as u32))
+                .map(|key_id| key_id as u32),
+        }
+    }
+
     /// Iterates rows matching a segmentation edge (`code` + optional exact `reading`).
     pub fn lookup_edge<'a>(
         &'a self,
@@ -293,28 +353,14 @@ impl MemoryDictionary {
         reading: Option<&[String]>,
         limit: usize,
     ) -> impl Iterator<Item = DictionaryEntryView<'a>> + use<'a> {
-        let key_ids: Vec<u32> = if limit == 0 {
-            Vec::new()
+        let key_id = if limit == 0 {
+            None
         } else {
-            let range = self.exact_code_range(code);
-            match reading {
-                Some(syllables) => range
-                    .filter(|&key_id| {
-                        self.key_syllables(key_id as u32)
-                            .eq(syllables.iter().map(String::as_str))
-                    })
-                    .map(|key_id| key_id as u32)
-                    .collect(),
-                None => range
-                    .filter(|&key_id| !self.key_is_authoritative(key_id as u32))
-                    .map(|key_id| key_id as u32)
-                    .collect(),
-            }
+            self.resolve_edge_key_id(code, reading)
         };
-        key_ids
+        key_id
             .into_iter()
             .flat_map(move |key_id| self.lookup_key(key_id, limit))
-            .take(limit)
     }
 
     pub fn entries(&self) -> impl Iterator<Item = DictionaryEntryView<'_>> {
@@ -380,7 +426,7 @@ impl MemoryDictionary {
         self.backing.as_ref().as_ref()
     }
 
-    pub(crate) fn row_text(&self, row_id: usize) -> &str {
+    pub fn row_text(&self, row_id: usize) -> &str {
         self.layout
             .table_str(self.bytes(), table::ROW_TEXTS, row_id)
     }
@@ -395,7 +441,7 @@ impl MemoryDictionary {
             .table_str(self.bytes(), table::ROW_ANNOTATIONS, row_id)
     }
 
-    pub(crate) fn key_rows(&self, key_id: u32) -> Range<usize> {
+    pub fn key_rows(&self, key_id: u32) -> Range<usize> {
         self.layout
             .table_range(self.bytes(), table::KEY_ROWS, key_id as usize)
     }
@@ -408,7 +454,7 @@ impl MemoryDictionary {
         rows.map(move |row_id| DictionaryEntryView::from_image(self, key_id, row_id as u32))
     }
 
-    pub(crate) fn key_is_authoritative(&self, key_id: u32) -> bool {
+    pub fn key_is_authoritative(&self, key_id: u32) -> bool {
         !self
             .layout
             .table_range(self.bytes(), table::KEY_SYLLABLES, key_id as usize)
@@ -424,7 +470,7 @@ impl MemoryDictionary {
         self.layout.key_max_weight(self.bytes(), key_id as usize)
     }
 
-    pub(crate) fn key_syllables(&self, key_id: u32) -> SyllableIter<'_> {
+    pub fn key_syllables(&self, key_id: u32) -> SyllableIter<'_> {
         let range = self
             .layout
             .table_range(self.bytes(), table::KEY_SYLLABLES, key_id as usize);

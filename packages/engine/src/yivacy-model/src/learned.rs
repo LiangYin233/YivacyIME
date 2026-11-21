@@ -69,6 +69,7 @@ pub(super) struct LearnedEdgeDraft<'a> {
 pub(super) struct PreparedBeamEdgeData<'a> {
     pub(super) dictionary_entries: PreparedBeamBucket<'a>,
     pub(super) learned_metadata: Vec<Arc<PreparedEntryMetadata>>,
+    pub(super) shared_reading: Arc<[String]>,
 }
 
 #[derive(Clone, Copy)]
@@ -112,7 +113,7 @@ impl<'edge, 'dictionary, 'user> BeamEdgeView<'edge, 'dictionary, 'user> {
     {
         self.dictionary_entries
             .iter()
-            .map(|row| (BeamEntry::Image(row.entry), row.metadata.as_ref()))
+            .map(|row| (BeamEntry::Image(row.entry), &row.metadata))
             .chain(
                 self.beam_edge
                     .learned_bucket

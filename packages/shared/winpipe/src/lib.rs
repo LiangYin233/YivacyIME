@@ -429,7 +429,7 @@ mod windows_pipe {
     };
     use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     use windows::Win32::System::Threading::{
-        CreateEventW, GetCurrentProcessId, WaitForSingleObject, INFINITE,
+        CreateEventW, GetCurrentProcessId, ResetEvent, WaitForSingleObject, INFINITE,
     };
     use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
@@ -508,10 +508,33 @@ mod windows_pipe {
         io::Error::new(io::ErrorKind::TimedOut, "named pipe operation timed out")
     }
 
+    thread_local! {
+        static THREAD_IO_EVENT: std::cell::RefCell<Option<OwnedHandle>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
     fn event_handle() -> io::Result<OwnedHandle> {
         let event =
             unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.map_err(pipe_io_error)?;
         Ok(own(event))
+    }
+
+    fn take_thread_event_handle() -> io::Result<OwnedHandle> {
+        if let Some(event) = THREAD_IO_EVENT.with(|slot| slot.borrow_mut().take()) {
+            if unsafe { ResetEvent(raw_handle(&event)) }.is_ok() {
+                return Ok(event);
+            }
+        }
+        event_handle()
+    }
+
+    fn return_thread_event_handle(event: OwnedHandle) {
+        THREAD_IO_EVENT.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if slot.is_none() {
+                *slot = Some(event);
+            }
+        });
     }
 
     fn overlapped(event: &OwnedHandle) -> OVERLAPPED {
@@ -784,7 +807,7 @@ mod windows_pipe {
             if deadline.expired() {
                 return Err(timeout_error());
             }
-            let event = event_handle()?;
+            let event = take_thread_event_handle()?;
             let mut operation = overlapped(&event);
             let result = {
                 let _guard = operation_start_lock(&self.handle)?;
@@ -796,6 +819,7 @@ mod windows_pipe {
                 Err(error) => return Err(pipe_io_error(error)),
             }
             let transferred = wait_for_io(&self.handle, &event, &mut operation, deadline)?;
+            return_thread_event_handle(event);
             Ok(transferred as usize)
         }
 

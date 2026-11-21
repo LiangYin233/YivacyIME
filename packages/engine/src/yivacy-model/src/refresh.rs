@@ -192,7 +192,6 @@ fn rank_candidates(
         octagram_context: input.octagram_context,
         user_context: user_context_for_ranking,
     };
-    let mut prepared_entries = PreparedEntryCache::default();
     let mut ranker = CandidateRanker::new(
         dictionary,
         analysis,
@@ -210,11 +209,7 @@ fn rank_candidates(
                 analysis,
                 parameters.decoder.max_word_candidates,
                 |candidate| {
-                    ranker.score_dictionary_candidate(
-                        &mut prepared_entries,
-                        candidate,
-                        cancellation,
-                    );
+                    ranker.score_dictionary_candidate(candidate, cancellation);
                 },
                 cancellation,
             )
@@ -224,6 +219,7 @@ fn rank_candidates(
     };
     ranker.set_exact_results(exact_candidates, direct_texts);
 
+    let mut prepared_entries = PreparedEntryCache::default();
     let mut beam_timings = BeamStageTimings::default();
     let decoded_sentences = yivacy_rules::measure_stage!(&mut *timings, decode_beam_ns, {
         BeamLattice::decode(
@@ -236,6 +232,9 @@ fn rank_candidates(
             cancellation,
             &mut beam_timings,
         )
+    });
+    yivacy_rules::measure_stage!(&mut *timings, cleanup_ns, {
+        drop(prepared_entries);
     });
     #[cfg(feature = "benchmark-timings")]
     {
@@ -258,7 +257,7 @@ fn rank_candidates(
                 {
                     timings.abbreviation_rows_scored += 1;
                 }
-                ranker.score_abbreviation_candidate(&mut prepared_entries, candidate, cancellation);
+                ranker.score_abbreviation_candidate(candidate, cancellation);
             },
             cancellation,
         )
@@ -279,7 +278,7 @@ fn rank_candidates(
                 {
                     timings.prefix_rows_scored += 1;
                 }
-                ranker.score_prefix_candidate(&mut prepared_entries, candidate, cancellation);
+                ranker.score_prefix_candidate(candidate, cancellation);
             },
             bounds,
             cancellation,
@@ -297,11 +296,7 @@ fn rank_candidates(
                     analysis,
                     parameters.decoder.max_partial_word_candidates,
                     |candidate| {
-                        ranker.score_dictionary_candidate(
-                            &mut prepared_entries,
-                            candidate,
-                            cancellation,
-                        );
+                        ranker.score_dictionary_candidate(candidate, cancellation);
                     },
                     cancellation,
                 )
@@ -323,9 +318,6 @@ fn rank_candidates(
     else {
         return Ok(None);
     };
-    yivacy_rules::measure_stage!(&mut *timings, cleanup_ns, {
-        drop(prepared_entries);
-    });
     Ok(Some(RankedBatch {
         segments,
         candidates: finalized,

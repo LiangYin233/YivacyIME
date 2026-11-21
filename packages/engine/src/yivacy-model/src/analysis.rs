@@ -2,7 +2,7 @@
 
 use super::weights::entry_score_q16;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, LazyLock};
 use yivacy_dict::{DictionaryEntryView, MemoryDictionary};
@@ -141,7 +141,7 @@ pub struct SegmentationAnalysis {
     pub(super) pinyin_graph: PinyinGraph,
     pub(super) correction_graph: Option<PinyinGraph>,
     pinyin_match_cache: yivacy_dict::PinyinGraphMatchCache,
-    correction_match_cache: Option<yivacy_dict::PinyinGraphMatchCache>,
+    correction_match_caches: [Option<yivacy_dict::PinyinGraphMatchCache>; 2],
 }
 
 /// How a candidate covers the current query, independent of display annotations.
@@ -223,40 +223,41 @@ impl SegmentationAnalysis {
                 .max_sentence_correction_edits
                 .max(max_correction_edits)
         };
-        let (correction_graph, correction_edges, correction_match_cache) =
-            if effective_sentence_edits == 0 {
-                (None, Vec::new(), None)
-            } else {
-                let correction_graph = PinyinGraph::new_incremental_with_rules(
-                    code,
-                    max_correction_edits,
-                    previous.and_then(|analysis| analysis.correction_graph.as_ref()),
-                    spelling_rules,
-                );
-                let (mut correction_edges, correction_match_cache) = pinyin_code_edges_with_graph(
+        let mut correction_match_caches = previous
+            .map(|analysis| analysis.correction_match_caches.clone())
+            .unwrap_or_default();
+        let (correction_graph, correction_edges) = if effective_sentence_edits == 0 {
+            correction_match_caches = [None, None];
+            (None, Vec::new())
+        } else {
+            let cache_slot = usize::from(full_spelling_coverage);
+            let correction_graph = PinyinGraph::new_incremental_with_rules(
+                code,
+                max_correction_edits,
+                previous.and_then(|analysis| analysis.correction_graph.as_ref()),
+                spelling_rules,
+            );
+            let (mut correction_edges, correction_match_cache) = pinyin_code_edges_with_graph(
+                dictionary,
+                &correction_graph,
+                effective_sentence_edits,
+                true,
+                &parameters,
+                cancellation,
+                correction_match_caches[cache_slot].as_ref(),
+            )?;
+            correction_match_caches[cache_slot] = Some(correction_match_cache);
+            if !full_spelling_coverage {
+                append_cross_boundary_transposition_edges(
                     dictionary,
                     &correction_graph,
-                    effective_sentence_edits,
-                    true,
                     &parameters,
+                    &mut correction_edges,
                     cancellation,
-                    previous.and_then(|analysis| analysis.correction_match_cache.as_ref()),
                 )?;
-                if !full_spelling_coverage {
-                    append_cross_boundary_transposition_edges(
-                        dictionary,
-                        &correction_graph,
-                        &parameters,
-                        &mut correction_edges,
-                        cancellation,
-                    )?;
-                }
-                (
-                    Some(correction_graph),
-                    correction_edges,
-                    Some(correction_match_cache),
-                )
-            };
+            }
+            (Some(correction_graph), correction_edges)
+        };
         let segmentation_scores_q16 =
             score_segmentation_edges(dictionary, &edges, &parameters, cancellation)?;
         Some(Self {
@@ -269,7 +270,7 @@ impl SegmentationAnalysis {
             pinyin_graph: graph,
             correction_graph,
             pinyin_match_cache,
-            correction_match_cache,
+            correction_match_caches,
         })
     }
 
@@ -307,31 +308,33 @@ impl SegmentationAnalysis {
                 .reading_match_kind(&reading)
                 .unwrap_or(CandidateMatchKind::PrefixCompletion);
         }
-        self.dictionary_match_kinds(
-            &candidate.code,
-            dictionary
-                .lookup(&candidate.code, usize::MAX)
-                .filter(|entry| entry.text() == candidate.text),
-        )
-        .get(&candidate.text)
-        .copied()
-        .unwrap_or_else(|| self.code_match_kind(&candidate.code))
-    }
-
-    /// Classifies a homophone bucket, matching each distinct reading once.
-    pub(crate) fn dictionary_match_kinds<'a>(
-        &self,
-        code: &str,
-        entries: impl Iterator<Item = DictionaryEntryView<'a>>,
-    ) -> BTreeMap<String, CandidateMatchKind> {
-        let fallback = self.code_match_kind(code);
-        let bucket = scan_homophone_bucket(entries, Some(self), code, None)
-            .expect("uncancellable bucket scan completes");
-        bucket
-            .rows
-            .into_iter()
-            .map(|(text, state)| (text.to_owned(), state.best_kind.unwrap_or(fallback)))
-            .collect()
+        let fallback = self.code_match_kind(&candidate.code);
+        let mut best_kind = None;
+        for key_index in dictionary.exact_code_range(&candidate.code) {
+            let key_id = key_index as u32;
+            if !dictionary
+                .key_rows(key_id)
+                .any(|row_id| dictionary.row_text(row_id) == candidate.text)
+            {
+                continue;
+            }
+            let kind = if dictionary.key_is_authoritative(key_id) {
+                let reading: Vec<String> = dictionary
+                    .key_syllables(key_id)
+                    .map(str::to_owned)
+                    .collect();
+                self.reading_match_kind(&reading)
+            } else {
+                (fallback == CandidateMatchKind::FullSpelling).then_some(fallback)
+            };
+            if kind == Some(CandidateMatchKind::FullSpelling) {
+                return CandidateMatchKind::FullSpelling;
+            }
+            if kind.is_some() {
+                best_kind = kind;
+            }
+        }
+        best_kind.unwrap_or(fallback)
     }
 
     pub(super) fn code_match_kind(&self, code: &str) -> CandidateMatchKind {
@@ -382,94 +385,126 @@ struct BucketRowState {
     best_kind: Option<CandidateMatchKind>,
 }
 
-struct ReadingBucket<'a> {
-    distinct_readings: Vec<Arc<[String]>>,
-    rows: HashMap<&'a str, BucketRowState>,
-    has_match_kinds: bool,
-    #[cfg(feature = "benchmark-timings")]
-    row_count: u64,
+impl BucketRowState {
+    fn new(reading_idx: Option<u32>, kind: Option<CandidateMatchKind>) -> Self {
+        Self {
+            reading: reading_idx
+                .map_or(AuthoritativeReading::Literal, AuthoritativeReading::Unique),
+            best_kind: kind,
+        }
+    }
+
+    fn merge(&mut self, reading_idx: Option<u32>, kind: Option<CandidateMatchKind>) {
+        if let Some(idx) = reading_idx {
+            self.reading = match self.reading {
+                AuthoritativeReading::Literal => AuthoritativeReading::Unique(idx),
+                AuthoritativeReading::Unique(existing) if existing != idx => {
+                    AuthoritativeReading::Ambiguous
+                }
+                other => other,
+            };
+        }
+        if self.best_kind != Some(CandidateMatchKind::FullSpelling) && kind.is_some() {
+            self.best_kind = kind;
+        }
+    }
 }
 
-fn scan_homophone_bucket<'a>(
-    entries: impl Iterator<Item = DictionaryEntryView<'a>>,
+#[derive(Clone, Copy)]
+struct KeyReadingInfo {
+    key_id: u32,
+    reading_idx: Option<u32>,
+    kind: Option<CandidateMatchKind>,
+}
+
+struct KeyReadingBucket<'a> {
+    distinct_readings: Vec<Arc<[String]>>,
+    keys: Vec<KeyReadingInfo>,
+    rows: HashMap<&'a str, BucketRowState>,
+    rows_scanned: bool,
+    has_match_kinds: bool,
+    uniform_kind: Option<Option<CandidateMatchKind>>,
+    uniform_reading: Option<AuthoritativeReading>,
+}
+
+impl KeyReadingBucket<'_> {
+    fn reading_vec(&self, code: &str, reading: AuthoritativeReading) -> Vec<String> {
+        match reading {
+            AuthoritativeReading::Unique(idx) => self.distinct_readings[idx as usize].to_vec(),
+            AuthoritativeReading::Literal => vec![code.to_owned()],
+            AuthoritativeReading::Ambiguous => Vec::new(),
+        }
+    }
+}
+
+fn build_key_reading_bucket<'a>(
+    dictionary: &'a MemoryDictionary,
     analysis: Option<&SegmentationAnalysis>,
     code: &str,
     cancellation: Option<&AtomicBool>,
-) -> Option<ReadingBucket<'a>> {
+) -> Option<KeyReadingBucket<'a>> {
     let fallback = analysis.map(|analysis| analysis.code_match_kind(code));
+    let key_range = dictionary.exact_code_range(code);
     let mut distinct_readings: Vec<Arc<[String]>> = Vec::new();
-    let mut last_reading: Option<(u32, Option<CandidateMatchKind>)> = None;
-    let mut rows = HashMap::<&'a str, BucketRowState>::new();
-    #[cfg(feature = "benchmark-timings")]
-    let mut row_count = 0_u64;
-    for entry in entries {
+    let mut reading_kinds: Vec<Option<CandidateMatchKind>> = Vec::new();
+    let mut keys = Vec::with_capacity(key_range.len());
+    for key_index in key_range {
         if is_cancelled(cancellation) {
             return None;
         }
-        #[cfg(feature = "benchmark-timings")]
-        {
-            row_count += 1;
-        }
-        let (reading_idx, kind) = if entry.reading_is_authoritative() {
-            let (idx, kind) = match last_reading {
-                Some((prev_idx, prev_kind))
-                    if entry.syllables().eq(distinct_readings[prev_idx as usize]
-                        .iter()
-                        .map(String::as_str)) =>
-                {
-                    (prev_idx, prev_kind)
-                }
-                _ => {
-                    let syllables: Vec<String> = entry.syllables().map(str::to_owned).collect();
-                    let idx = distinct_readings
-                        .iter()
-                        .position(|existing| existing.as_ref() == syllables.as_slice())
-                        .unwrap_or_else(|| {
-                            let idx = distinct_readings.len();
-                            distinct_readings.push(syllables.into());
-                            idx
-                        }) as u32;
-                    let kind = analysis.and_then(|analysis| {
-                        analysis.reading_match_kind(&distinct_readings[idx as usize])
-                    });
-                    last_reading = Some((idx, kind));
-                    (idx, kind)
-                }
-            };
-            (Some(idx), kind)
+        let key_id = key_index as u32;
+        let (reading_idx, kind) = if dictionary.key_is_authoritative(key_id) {
+            let syllables = dictionary.key_syllables(key_id);
+            let idx = distinct_readings
+                .iter()
+                .position(|existing| existing.iter().map(String::as_str).eq(syllables))
+                .unwrap_or_else(|| {
+                    let syllables_vec: Vec<String> = syllables.map(str::to_owned).collect();
+                    let reading: Arc<[String]> = syllables_vec.into();
+                    let kind = analysis.and_then(|analysis| analysis.reading_match_kind(&reading));
+                    let idx = distinct_readings.len();
+                    distinct_readings.push(reading);
+                    reading_kinds.push(kind);
+                    idx
+                });
+            (Some(idx as u32), reading_kinds[idx])
         } else {
             (
                 None,
                 fallback.filter(|&kind| kind == CandidateMatchKind::FullSpelling),
             )
         };
-        rows.entry(entry.text())
-            .and_modify(|state| {
-                if let Some(idx) = reading_idx {
-                    state.reading = match state.reading {
-                        AuthoritativeReading::Literal => AuthoritativeReading::Unique(idx),
-                        AuthoritativeReading::Unique(existing) if existing != idx => {
-                            AuthoritativeReading::Ambiguous
-                        }
-                        other => other,
-                    };
-                }
-                if state.best_kind != Some(CandidateMatchKind::FullSpelling) && kind.is_some() {
-                    state.best_kind = kind;
-                }
-            })
-            .or_insert(BucketRowState {
-                reading: reading_idx
-                    .map_or(AuthoritativeReading::Literal, AuthoritativeReading::Unique),
-                best_kind: kind,
-            });
+        keys.push(KeyReadingInfo {
+            key_id,
+            reading_idx,
+            kind,
+        });
     }
-    Some(ReadingBucket {
+    let uniform_kind = if analysis.is_none() {
+        None
+    } else if keys.is_empty() {
+        Some(None)
+    } else {
+        let first_kind = keys[0].kind;
+        keys.iter()
+            .all(|key| key.kind == first_kind)
+            .then_some(first_kind)
+    };
+    let uniform_reading = match keys.as_slice() {
+        [only] => Some(
+            only.reading_idx
+                .map_or(AuthoritativeReading::Literal, AuthoritativeReading::Unique),
+        ),
+        _ => None,
+    };
+    Some(KeyReadingBucket {
         distinct_readings,
-        rows,
+        keys,
+        rows: HashMap::new(),
+        rows_scanned: false,
         has_match_kinds: analysis.is_some(),
-        #[cfg(feature = "benchmark-timings")]
-        row_count,
+        uniform_kind,
+        uniform_reading,
     })
 }
 
@@ -477,7 +512,7 @@ fn scan_homophone_bucket<'a>(
 /// bucket during a refresh.
 pub(super) struct ReadingCache<'a> {
     dictionary: &'a MemoryDictionary,
-    buckets: HashMap<String, ReadingBucket<'a>>,
+    buckets: HashMap<String, KeyReadingBucket<'a>>,
     #[cfg(feature = "benchmark-timings")]
     pub(super) bucket_scans: u64,
     #[cfg(feature = "benchmark-timings")]
@@ -501,29 +536,56 @@ impl<'a> ReadingCache<'a> {
         code: &str,
         analysis: Option<&SegmentationAnalysis>,
         cancellation: Option<&AtomicBool>,
-    ) -> Option<&ReadingBucket<'a>> {
-        let needs_scan = match self.buckets.get(code) {
+    ) -> Option<&KeyReadingBucket<'a>> {
+        let needs_build = match self.buckets.get(code) {
             Some(bucket) => analysis.is_some() && !bucket.has_match_kinds,
             None => true,
         };
-        if needs_scan {
+        if needs_build {
             #[cfg(feature = "benchmark-timings")]
             {
                 self.bucket_scans += 1;
             }
-            let bucket = scan_homophone_bucket(
-                self.dictionary.lookup(code, usize::MAX),
-                analysis,
-                code,
-                cancellation,
-            )?;
-            #[cfg(feature = "benchmark-timings")]
-            {
-                self.rows_scanned += bucket.row_count;
-            }
+            let bucket = build_key_reading_bucket(self.dictionary, analysis, code, cancellation)?;
             self.buckets.insert(code.to_owned(), bucket);
         }
         self.buckets.get(code)
+    }
+
+    fn resolve_row(
+        &mut self,
+        code: &str,
+        text: &str,
+        cancellation: Option<&AtomicBool>,
+    ) -> Option<Option<BucketRowState>> {
+        let bucket = self.buckets.get_mut(code)?;
+        if bucket.keys.is_empty() {
+            return Some(None);
+        }
+        if let Some(&cached) = bucket.rows.get(text) {
+            return Some(Some(cached));
+        }
+        if !bucket.rows_scanned {
+            for key in &bucket.keys {
+                for row_id in self.dictionary.key_rows(key.key_id) {
+                    if is_cancelled(cancellation) {
+                        return None;
+                    }
+                    #[cfg(feature = "benchmark-timings")]
+                    {
+                        self.rows_scanned += 1;
+                    }
+                    let row_text = self.dictionary.row_text(row_id);
+                    bucket
+                        .rows
+                        .entry(row_text)
+                        .and_modify(|state| state.merge(key.reading_idx, key.kind))
+                        .or_insert_with(|| BucketRowState::new(key.reading_idx, key.kind));
+                }
+            }
+            bucket.rows_scanned = true;
+        }
+        Some(bucket.rows.get(text).copied())
     }
 
     pub(super) fn match_kind(
@@ -533,8 +595,14 @@ impl<'a> ReadingCache<'a> {
         text: &str,
     ) -> CandidateMatchKind {
         let fallback = analysis.code_match_kind(code);
-        self.ensure_bucket(code, Some(analysis), None)
-            .and_then(|bucket| bucket.rows.get(text))
+        let Some(bucket) = self.ensure_bucket(code, Some(analysis), None) else {
+            return fallback;
+        };
+        if let Some(uniform) = bucket.uniform_kind {
+            return uniform.unwrap_or(fallback);
+        }
+        self.resolve_row(code, text, None)
+            .flatten()
             .and_then(|state| state.best_kind)
             .unwrap_or(fallback)
     }
@@ -553,13 +621,15 @@ impl<'a> ReadingCache<'a> {
         {
             return Some(Vec::new());
         }
-        let bucket = self.ensure_bucket(code, None, cancellation)?;
-        let reading = match bucket.rows.get(text).map(|state| state.reading) {
-            Some(AuthoritativeReading::Unique(idx)) => {
-                bucket.distinct_readings[idx as usize].to_vec()
+        let reading = {
+            let bucket = self.ensure_bucket(code, None, cancellation)?;
+            if let Some(uniform) = bucket.uniform_reading {
+                bucket.reading_vec(code, uniform)
+            } else {
+                let state = self.resolve_row(code, text, cancellation)?;
+                let bucket = &self.buckets[code];
+                state.map_or_else(Vec::new, |state| bucket.reading_vec(code, state.reading))
             }
-            Some(AuthoritativeReading::Literal) => vec![code.to_owned()],
-            _ => Vec::new(),
         };
         Some(vec![LearningToken {
             code: code.to_owned(),
@@ -614,6 +684,7 @@ fn segment_edges_inner_with_graph(
         let mut has_exact_tail = false;
         let mut last_was_literal_exact = false;
         let mut key = String::with_capacity(chars.len() - start);
+        let mut prefix_bounds = 0..dictionary.key_count();
         for end in (start + 1)..=chars.len() {
             if is_cancelled(cancellation) {
                 return None;
@@ -633,14 +704,14 @@ fn segment_edges_inner_with_graph(
                 continue;
             }
             key.push(ch);
-            let range = dictionary.exact_code_range(&key);
-            let has_any_exact = !range.is_empty();
-            let has_literal_exact = range.into_iter().any(|key_id| {
-                dictionary
-                    .lookup_key(key_id as u32, 1)
-                    .any(|entry| !entry.reading_is_authoritative())
-            });
-            if !has_any_exact && !dictionary.has_code_with_prefix(&key) {
+            let (exact_range, next_prefix_bounds) =
+                dictionary.narrow_code_prefix(prefix_bounds, &key);
+            prefix_bounds = next_prefix_bounds;
+            let has_any_exact = !exact_range.is_empty();
+            let has_literal_exact = exact_range
+                .into_iter()
+                .any(|key_id| !dictionary.key_is_authoritative(key_id as u32));
+            if prefix_bounds.is_empty() {
                 // No dictionary code can match a longer substring from this
                 // start, so stop scanning the remaining suffixes.
                 break;
@@ -662,21 +733,14 @@ fn segment_edges_inner_with_graph(
 
         // Only the suffix at the current input end may be partial. A complete
         // exact edge wins over a prefix edge for the same range.
-        if !has_exact_tail {
-            let suffix: String = chars[start..]
-                .iter()
-                .copied()
-                .filter(|ch| *ch != '\'')
-                .collect();
-            if !suffix.is_empty() && dictionary.has_code_with_prefix(&suffix) {
-                edges.push(SegmentEdge::literal(
-                    start,
-                    chars.len(),
-                    suffix,
-                    SegmentKind::Partial,
-                    parameters.ranking.partial_prefix_penalty_q16,
-                ));
-            }
+        if !has_exact_tail && !key.is_empty() && !prefix_bounds.is_empty() {
+            edges.push(SegmentEdge::literal(
+                start,
+                chars.len(),
+                key,
+                SegmentKind::Partial,
+                parameters.ranking.partial_prefix_penalty_q16,
+            ));
         }
 
         // Raw edges preserve coverage and provide the explicit fallback path.

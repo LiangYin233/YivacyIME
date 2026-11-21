@@ -445,4 +445,8 @@ impl yivacy_model::CandidateTextProjection for OpenCcProjection<'_> {
     fn project(&self, text: &str) -> String {
         self.resources.convert_text(text, self.profile)
     }
+
+    fn is_identity(&self) -> bool {
+        self.profile == OpenCcProfile::Unchanged
+    }
 }

@@ -170,6 +170,26 @@ impl KeyRouteState {
         }
     }
 
+    /// Returns whether routing `event` requires current candidates before execution.
+    pub(super) fn requires_candidates(
+        &self,
+        event: KeyInputEvent,
+        context: &KeyRoutingContext,
+        state: KeySessionState,
+    ) -> bool {
+        match event.phase {
+            KeyEventPhase::Down => {
+                let intent = self.resolve_key_down_intent(event.stroke, context, state);
+                !context.navigation_pending && key_down_intent_requires_candidates(&intent, state)
+            }
+            KeyEventPhase::Up => {
+                !context.tap_chorded
+                    && !context.navigation_pending
+                    && self.key_up_requires_candidates(event.stroke, state)
+            }
+        }
+    }
+
     /// Plans one key event against the read-only session state without touching `Session`.
     pub(super) fn plan_key_event(
         &mut self,

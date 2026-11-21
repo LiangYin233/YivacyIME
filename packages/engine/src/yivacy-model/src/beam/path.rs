@@ -1,9 +1,10 @@
 //! Shared beam paths, text history, and path pruning.
 
-use super::super::analysis::SegmentEdge;
+use super::super::learned::BeamEdge;
 use super::super::scoring::{
-    resolve_initial_octagram_words, HistorySnapshot, PreparedEntryMetadata, ScoredPathContext,
+    resolve_initial_octagram_words, BeamEntry, HistorySnapshot, ScoredPathContext,
 };
+use super::ranking::ScoredBeamEntry;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -53,21 +54,33 @@ impl PartialPath {
 
     pub(super) fn extend_edge(
         &self,
-        edge: &SegmentEdge,
-        shared_code: &Arc<str>,
-        metadata: &PreparedEntryMetadata,
-        scores: (i32, i32, i32),
+        beam_edge: &BeamEdge<'_>,
+        shared_reading: &Arc<[String]>,
+        scored: ScoredBeamEntry<'_>,
+        interned_word: (usize, Arc<str>),
+        correction_edit_penalty_q16: i32,
     ) -> Self {
+        let edge = &beam_edge.edge;
+        let (word_id, word) = interned_word;
+        let reading = match scored.entry {
+            BeamEntry::Image(_) => Arc::clone(shared_reading),
+            BeamEntry::Learned(learned) => {
+                if learned.reading.as_slice() == shared_reading.as_ref() {
+                    Arc::clone(shared_reading)
+                } else {
+                    Arc::from(learned.reading.as_slice())
+                }
+            }
+        };
         let token = Some(SharedLearningToken {
-            code: Arc::clone(shared_code),
-            reading: Arc::clone(&metadata.reading),
+            code: Arc::clone(&beam_edge.shared_code),
+            reading,
         });
         let annotation = (self.shared.token_count == 0)
-            .then(|| metadata.annotation.clone())
+            .then(|| scored.entry.annotation().map(Arc::from))
             .flatten();
-        let shared =
-            SharedPathNode::extend(&self.shared, Arc::clone(&metadata.word), annotation, token);
-        let (score_q16, octagram_score_q16, user_score_q16) = scores;
+        let shared = SharedPathNode::extend(&self.shared, Arc::clone(&word), annotation, token);
+        let (score_q16, octagram_score_q16, user_score_q16) = scored.scores;
         Self {
             shared,
             score_q16,
@@ -78,12 +91,11 @@ impl PartialPath {
             abbreviation_used: self.abbreviation_used
                 || (edge.kind == SegmentKind::Exact
                     && edge.penalty_q16
-                        > i32::from(edge.correction_syllables).saturating_mul(
-                            metadata.parameters.ranking.correction_edit_penalty_q16,
-                        )),
-            last_word: Arc::clone(&metadata.word),
+                        > i32::from(edge.correction_syllables)
+                            .saturating_mul(correction_edit_penalty_q16)),
+            last_word: word,
             previous_word: Arc::clone(&self.last_word),
-            last_word_id: metadata.text_id,
+            last_word_id: word_id,
             previous_word_id: self.last_word_id,
         }
     }

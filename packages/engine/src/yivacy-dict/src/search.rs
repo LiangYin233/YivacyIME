@@ -2,10 +2,62 @@
 
 use crate::dictionary::{MemoryDictionary, TrieCursor};
 use std::collections::{BinaryHeap, HashMap};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_pinyin::PinyinGraph;
 use yivacy_types::{is_cancelled, retain_top_sorted};
+
+#[derive(Default)]
+struct FastHasher(u64);
+
+impl FastHasher {
+    #[inline]
+    fn mix(&mut self, value: u64) {
+        self.0 = (self.0 ^ value).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+impl Hasher for FastHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.mix(u64::from(byte));
+        }
+    }
+
+    #[inline]
+    fn write_u8(&mut self, value: u8) {
+        self.mix(u64::from(value));
+    }
+
+    #[inline]
+    fn write_u16(&mut self, value: u16) {
+        self.mix(u64::from(value));
+    }
+
+    #[inline]
+    fn write_u32(&mut self, value: u32) {
+        self.mix(u64::from(value));
+    }
+
+    #[inline]
+    fn write_u64(&mut self, value: u64) {
+        self.mix(value);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, value: usize) {
+        self.mix(value as u64);
+    }
+}
+
+type FastHashMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SpellingCodeMatch {
@@ -143,9 +195,9 @@ type GraphSearchState = (usize, TrieCursor, u8);
 #[derive(Default)]
 struct PinyinGraphSearchScratch {
     pending: BinaryHeap<GraphQueueEntry>,
-    best_seen: HashMap<GraphSearchState, (i32, u8)>,
+    best_seen: FastHashMap<GraphSearchState, (i32, u8)>,
     scheduled: usize,
-    matches: HashMap<(usize, usize, bool), (i32, u8, u8)>,
+    matches: FastHashMap<(usize, usize, bool), (i32, u8, u8)>,
     graph_edge_offsets: Vec<usize>,
     graph_edges: Vec<IndexedGraphEdge>,
 }
@@ -335,7 +387,7 @@ impl Ord for RankedMatchHead<'_> {
 }
 
 fn retain_graph_match(
-    matches: &mut HashMap<(usize, usize, bool), (i32, u8, u8)>,
+    matches: &mut FastHashMap<(usize, usize, bool), (i32, u8, u8)>,
     end: usize,
     key_id: usize,
     is_partial: bool,
@@ -371,7 +423,7 @@ fn compact_pinyin_match_order(
 
 struct SpellingSearchState {
     pending: BinaryHeap<SpellingQueueEntry>,
-    best_seen: HashMap<(TrieCursor, usize), (i32, usize)>,
+    best_seen: FastHashMap<(TrieCursor, usize), (i32, usize)>,
     scheduled: usize,
     max_states: usize,
 }
@@ -432,6 +484,8 @@ impl MemoryDictionary {
             node_index: 0,
             step: 0,
         };
+        let mut best_seen = FastHashMap::default();
+        best_seen.insert((root, 0usize), (0i32, 0usize));
         let mut search = SpellingSearchState {
             pending: BinaryHeap::from([SpellingQueueEntry {
                 max_weight: self.trie_max_weight(root),
@@ -440,11 +494,11 @@ impl MemoryDictionary {
                 input_offset: 0,
                 cursor: root,
             }]),
-            best_seen: HashMap::from([((root, 0usize), (0i32, 0usize))]),
+            best_seen,
             scheduled: 1,
             max_states,
         };
-        let mut matches = HashMap::<usize, (i32, usize)>::new();
+        let mut matches = FastHashMap::<usize, (i32, usize)>::default();
         let mut visited_states = 0usize;
         let bytes = spelling.as_bytes();
 

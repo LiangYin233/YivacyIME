@@ -305,6 +305,56 @@ macro_rules! yivacy_tests {
                 [(30, EngineResponse::KeyDecision(ref d))]
                     if d.view.as_ref().and_then(|v| v.commit_utf16.as_ref()).is_some()
             ));
+
+            // When a background refresh is already in flight for the current revision,
+            // RouteKeyEvent joins that query and completes when finish_query runs.
+            for ch in ['n', 'i', 'h', 'a', 'o'] {
+                let _ = host.handle(1, EngineRequest::Edit(EditRequest { action: EditAction::Key(KeyStrokeView::text(ch)) }));
+            }
+            let mut bg_step = host.handle_request(
+                40,
+                1,
+                std::process::id(),
+                EngineRequest::RefreshCandidates { refresh_id: 3 },
+                None,
+            );
+            assert!(bg_step.replies.is_empty());
+            assert_eq!(bg_step.work.len(), 1);
+            let joined_step = host.handle_request(
+                41,
+                1,
+                std::process::id(),
+                EngineRequest::RouteKeyEvent(KeyRouteRequest {
+                    phase: KeyEventPhase::Down,
+                    stroke: KeyStrokeView { virtual_key: VK_SPACE, ..KeyStrokeView::text(' ') },
+                    context: KeyContext {
+                        input_mode: InputMode::Chinese,
+                        viewport: None,
+                        navigation_pending: false,
+                        tap_chorded: false,
+                    },
+                }),
+                None,
+            );
+            assert!(joined_step.replies.is_empty());
+            assert!(joined_step.work.is_empty());
+            let Some(HostWork::Query {
+                owner,
+                query_id,
+                request_id,
+                query,
+            }) = bg_step.work.pop()
+            else {
+                panic!("expected background query work");
+            };
+            let finished_step = host.finish_query(owner, query_id, request_id, query.run());
+            assert_eq!(finished_step.replies.len(), 2);
+            assert_eq!(finished_step.replies[0].0, 40);
+            assert!(matches!(
+                &finished_step.replies[1],
+                (41, EngineResponse::KeyDecision(ref d))
+                    if d.view.as_ref().and_then(|v| v.commit_utf16.as_ref()).is_some()
+            ));
         }
     };
     (view) => {

@@ -668,7 +668,8 @@ macro_rules! yivacy_tests {
             };
             let settings = BeamModelSettings::default_test();
             let mut prepared_cache = PreparedEntryCache::default();
-            let dict_bucket = prepared_cache.get_or_prepare_bucket(&dict, &seg_edge, &settings, None);
+            let dict_bucket =
+                prepared_cache.get_or_prepare_bucket(&dict, &seg_edge, &settings, None, true);
             let edge_view = BeamEdgeView {
                 beam_edge: &beam_edge,
                 dictionary_entries: &dict_bucket,

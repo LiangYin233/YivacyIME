@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
-use yivacy_dict::{DictionaryEntryView, EntryIdentity, MemoryDictionary};
+use yivacy_dict::{DictionaryEntryView, MemoryDictionary};
 use yivacy_rules::EngineParameters;
 #[cfg(test)]
 use yivacy_rules::{OctagramParameters, RankingParameters};
@@ -45,30 +45,17 @@ impl<'a> BeamEntry<'a> {
         }
     }
 
-    fn annotation(self) -> Option<&'a str> {
+    pub(super) fn annotation(self) -> Option<&'a str> {
         match self {
             Self::Image(entry) => entry.annotation(),
             Self::Learned(_) => None,
-        }
-    }
-
-    fn reading(self) -> Arc<[String]> {
-        match self {
-            Self::Image(entry) => {
-                if entry.reading_is_authoritative() {
-                    Arc::from(entry.syllables().map(str::to_owned).collect::<Vec<_>>())
-                } else {
-                    Arc::from([entry.code().to_owned()])
-                }
-            }
-            Self::Learned(word) => Arc::from(word.reading.as_slice()),
         }
     }
 }
 
 pub(super) struct PreparedBeamEntry<'a> {
     pub(super) entry: DictionaryEntryView<'a>,
-    pub(super) metadata: Arc<PreparedEntryMetadata>,
+    pub(super) metadata: PreparedEntryMetadata,
 }
 
 pub(super) type PreparedBeamBucket<'a> = Arc<[PreparedBeamEntry<'a>]>;
@@ -341,12 +328,7 @@ pub(super) struct BeamModelSettings {
 pub(super) struct PreparedEntryMetadata {
     score_q16: i32,
     octagram_word: Option<PreparedOctagramWord>,
-    pub(super) word: Arc<str>,
-    pub(super) annotation: Option<Arc<str>>,
-    code_text_hash: u64,
-    pub(super) text_id: usize,
-    pub(super) reading: Arc<[String]>,
-    pub(super) parameters: Arc<EngineParameters>,
+    code_text_hash: OnceLock<u64>,
     user_static_scores: OnceLock<PreparedUserStaticScores>,
 }
 
@@ -357,27 +339,12 @@ struct PreparedUserStaticScores {
 }
 
 impl PreparedEntryMetadata {
-    #[cfg(test)]
     pub(super) fn new(
         entry: BeamEntry<'_>,
         settings: &BeamModelSettings,
         octagram: Option<&OctagramModel>,
     ) -> Self {
-        Self::new_with_text_id(entry, settings, octagram, 0, entry.reading())
-    }
-
-    fn new_with_text_id(
-        entry: BeamEntry<'_>,
-        settings: &BeamModelSettings,
-        octagram: Option<&OctagramModel>,
-        text_id: usize,
-        reading: Arc<[String]>,
-    ) -> Self {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        entry.code().hash(&mut hasher);
-        entry.text().hash(&mut hasher);
         Self {
-            parameters: Arc::clone(&settings.parameters),
             score_q16: entry_score_q16_with_length_bonus(
                 entry.weight(),
                 entry.text(),
@@ -385,13 +352,18 @@ impl PreparedEntryMetadata {
                 settings.weight_scale,
             ),
             octagram_word: octagram.map(|model| model.prepare_word(entry.text())),
-            word: Arc::from(entry.text()),
-            annotation: entry.annotation().map(Arc::from),
-            code_text_hash: hasher.finish(),
-            text_id,
-            reading,
+            code_text_hash: OnceLock::new(),
             user_static_scores: OnceLock::new(),
         }
+    }
+
+    fn code_text_hash(&self, entry: BeamEntry<'_>) -> u64 {
+        *self.code_text_hash.get_or_init(|| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            entry.code().hash(&mut hasher);
+            entry.text().hash(&mut hasher);
+            hasher.finish()
+        })
     }
 
     fn user_score_q16(
@@ -421,16 +393,33 @@ impl PreparedEntryMetadata {
                 scores
             }
         };
-        let weighted_context = context_score.saturating_mul(i32::from(weight_percent)) / 100;
-        weighted_context.saturating_add(word_preference.max(phrase_bonus))
+        weighted_user_score_q16(context_score, word_preference, phrase_bonus, weight_percent)
     }
 }
 
+fn weighted_user_score_q16(
+    context_score_q16: i32,
+    word_preference_q16: i32,
+    phrase_bonus_q16: i32,
+    weight_percent: u8,
+) -> i32 {
+    let weighted_context = context_score_q16.saturating_mul(i32::from(weight_percent)) / 100;
+    weighted_context.saturating_add(word_preference_q16.max(phrase_bonus_q16))
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+enum BucketCacheKey {
+    KeyId(u32),
+    Unmatched(String, Option<Vec<String>>),
+}
+
 pub(super) struct PreparedEntryCache<'a> {
-    entries: HashMap<EntryIdentity, Arc<PreparedEntryMetadata>>,
-    buckets: HashMap<(String, Option<Vec<String>>), PreparedBeamBucket<'a>>,
-    text_ids: HashMap<String, usize>,
+    buckets: HashMap<BucketCacheKey, PreparedBeamBucket<'a>>,
+    text_ids: HashMap<Arc<str>, usize>,
+    empty_word: Arc<str>,
     next_text_id: usize,
+    #[cfg(feature = "benchmark-timings")]
+    prepared_rows: usize,
     #[cfg(feature = "benchmark-timings")]
     pub(super) bucket_cache_hits: u64,
 }
@@ -438,10 +427,12 @@ pub(super) struct PreparedEntryCache<'a> {
 impl Default for PreparedEntryCache<'_> {
     fn default() -> Self {
         Self {
-            entries: HashMap::new(),
             buckets: HashMap::new(),
             text_ids: HashMap::new(),
+            empty_word: Arc::from(""),
             next_text_id: 1,
+            #[cfg(feature = "benchmark-timings")]
+            prepared_rows: 0,
             #[cfg(feature = "benchmark-timings")]
             bucket_cache_hits: 0,
         }
@@ -507,7 +498,7 @@ impl BeamScoreCache {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         history_hash.hash(&mut hasher);
         history_window.hash(&mut hasher);
-        prepared_entry.code_text_hash.hash(&mut hasher);
+        prepared_entry.code_text_hash(entry).hash(&mut hasher);
         weight_percent.hash(&mut hasher);
         scorer_identity.hash(&mut hasher);
         let key = hasher.finish();
@@ -551,7 +542,7 @@ impl BeamScoreCache {
 impl<'a> PreparedEntryCache<'a> {
     #[cfg(feature = "benchmark-timings")]
     pub(super) fn row_count(&self) -> usize {
-        self.entries.len()
+        self.prepared_rows
     }
 
     #[cfg(feature = "benchmark-timings")]
@@ -560,25 +551,21 @@ impl<'a> PreparedEntryCache<'a> {
     }
 
     pub(super) fn intern_text_id(&mut self, text: &str) -> usize {
+        self.intern_word(text).0
+    }
+
+    pub(super) fn intern_word(&mut self, text: &str) -> (usize, Arc<str>) {
         if text.is_empty() {
-            return 0;
+            return (0, Arc::clone(&self.empty_word));
         }
-        if let Some(text_id) = self.text_ids.get(text) {
-            return *text_id;
+        if let Some((word, &text_id)) = self.text_ids.get_key_value(text) {
+            return (text_id, Arc::clone(word));
         }
         let text_id = self.next_text_id;
         self.next_text_id = self.next_text_id.saturating_add(1);
-        self.text_ids.insert(text.to_owned(), text_id);
-        text_id
-    }
-
-    pub(super) fn get_or_prepare(
-        &mut self,
-        entry: DictionaryEntryView<'_>,
-        settings: &BeamModelSettings,
-        octagram: Option<&OctagramModel>,
-    ) -> Arc<PreparedEntryMetadata> {
-        self.get_or_prepare_with_reading(entry, settings, octagram, None)
+        let word: Arc<str> = Arc::from(text);
+        self.text_ids.insert(Arc::clone(&word), text_id);
+        (text_id, word)
     }
 
     pub(super) fn prepare_learned_word(
@@ -587,39 +574,15 @@ impl<'a> PreparedEntryCache<'a> {
         settings: &BeamModelSettings,
         octagram: Option<&OctagramModel>,
     ) -> Arc<PreparedEntryMetadata> {
-        let text_id = self.intern_text_id(&word.text);
-        let beam_entry = BeamEntry::Learned(word);
-        Arc::new(PreparedEntryMetadata::new_with_text_id(
-            beam_entry,
-            settings,
-            octagram,
-            text_id,
-            beam_entry.reading(),
-        ))
-    }
-
-    fn get_or_prepare_with_reading(
-        &mut self,
-        entry: DictionaryEntryView<'_>,
-        settings: &BeamModelSettings,
-        octagram: Option<&OctagramModel>,
-        reading: Option<&Arc<[String]>>,
-    ) -> Arc<PreparedEntryMetadata> {
-        let key = entry.identity();
-        if let Some(metadata) = self.entries.get(&key) {
-            return Arc::clone(metadata);
+        #[cfg(feature = "benchmark-timings")]
+        {
+            self.prepared_rows += 1;
         }
-        let text_id = self.intern_text_id(entry.text());
-        let beam_entry = BeamEntry::Image(entry);
-        let metadata = Arc::new(PreparedEntryMetadata::new_with_text_id(
-            beam_entry,
+        Arc::new(PreparedEntryMetadata::new(
+            BeamEntry::Learned(word),
             settings,
             octagram,
-            text_id,
-            reading.cloned().unwrap_or_else(|| beam_entry.reading()),
-        ));
-        self.entries.insert(key, Arc::clone(&metadata));
-        metadata
+        ))
     }
 
     pub(super) fn get_or_prepare_bucket(
@@ -628,8 +591,15 @@ impl<'a> PreparedEntryCache<'a> {
         edge: &SegmentEdge,
         settings: &BeamModelSettings,
         octagram: Option<&OctagramModel>,
+        has_user_context: bool,
     ) -> PreparedBeamBucket<'a> {
-        let key = (edge.code.clone(), edge.reading.clone());
+        let resolved_key_id = edge
+            .key_id
+            .or_else(|| dictionary.resolve_edge_key_id(&edge.code, edge.reading.as_deref()));
+        let key = match resolved_key_id {
+            Some(key_id) => BucketCacheKey::KeyId(key_id),
+            None => BucketCacheKey::Unmatched(edge.code.clone(), edge.reading.clone()),
+        };
         if let Some(bucket) = self.buckets.get(&key) {
             #[cfg(feature = "benchmark-timings")]
             {
@@ -638,21 +608,34 @@ impl<'a> PreparedEntryCache<'a> {
             return Arc::clone(bucket);
         }
 
-        let reading: Arc<[String]> = match &edge.reading {
-            Some(syllables) => Arc::from(syllables.as_slice()),
-            None => Arc::from([edge.code.clone()]),
+        let entries: Vec<_> = match resolved_key_id {
+            Some(key_id) => {
+                let limit = if octagram.is_none()
+                    && !has_user_context
+                    && dictionary.key_has_uniform_unit_len(key_id)
+                {
+                    settings.parameters.decoder.max_edge_entries
+                } else {
+                    usize::MAX
+                };
+                dictionary
+                    .lookup_key(key_id, limit)
+                    .map(|entry| PreparedBeamEntry {
+                        entry,
+                        metadata: PreparedEntryMetadata::new(
+                            BeamEntry::Image(entry),
+                            settings,
+                            octagram,
+                        ),
+                    })
+                    .collect()
+            }
+            None => Vec::new(),
         };
-        let entries: Vec<_> = crate::analysis::lookup_edge_entries(dictionary, edge, usize::MAX)
-            .map(|entry| PreparedBeamEntry {
-                entry,
-                metadata: self.get_or_prepare_with_reading(
-                    entry,
-                    settings,
-                    octagram,
-                    Some(&reading),
-                ),
-            })
-            .collect();
+        #[cfg(feature = "benchmark-timings")]
+        {
+            self.prepared_rows += entries.len();
+        }
         let bucket: PreparedBeamBucket<'a> = entries.into();
         self.buckets.insert(key, Arc::clone(&bucket));
         bucket
@@ -880,35 +863,57 @@ impl EntryScoreParts {
     }
 }
 
-/// Scores one prepared dictionary row with the same context path used by beam
-/// edges. This is used by exact and leading-word rows before their category cap.
-pub(super) fn score_dictionary_entry_with_context(
-    entry: DictionaryEntryView<'_>,
+/// Scores one dictionary `(code, text)` pair with the same root context path used
+/// by beam edges.
+pub(super) fn score_dictionary_text_with_context(
+    code: &str,
+    text: &str,
     ends_input: bool,
     scoring: &BeamScoringContext<'_>,
     path: &RootScoringPath<'_>,
     settings: &BeamModelSettings,
     prepared_context: Option<&PreparedOctagramContext>,
-    metadata: &PreparedEntryMetadata,
 ) -> (i32, Vec<CandidateAttribute>) {
-    let input = ExtensionScoreInput {
-        entry: BeamEntry::Image(entry),
-        ends_input,
-        settings,
-        edge_penalty_q16: 0,
-        prepared_context,
-        prepared_entry: metadata,
-        prepared_user_score: None,
+    let octagram_score = if scoring.has_initial_octagram_context() {
+        scoring.octagram.map_or(0, |model| {
+            let word = model.prepare_word(text);
+            let prepared;
+            let context = match prepared_context {
+                Some(context) => context,
+                None => {
+                    prepared = model.prepare_context_parts(path.previous_word(), path.last_word());
+                    &prepared
+                }
+            };
+            let raw_score = model.score_prepared_word(
+                context,
+                &word,
+                ends_input,
+                &settings.parameters.octagram,
+            );
+            octagram_score_q16_with_scale(raw_score, settings.octagram_q16_per_score_point)
+        })
+    } else {
+        0
     };
-    let parts = scoring.extension_score_parts_q16(path, &input, None);
-    let (score, octagram_score, _user_score) = parts.scores(path);
+    let user_score = scoring.user_context.map_or(0, |model| {
+        let history = scoring
+            .history_snapshot(path)
+            .expect("user context creates a history snapshot");
+        weighted_user_score_q16(
+            model.score_context_q16(&history.tokens, text),
+            model.word_preference_q16(text),
+            model.phrase_bonus_q16(code, text),
+            settings.user_context_weight_percent(),
+        )
+    });
     (
-        score.saturating_sub(parts.base),
+        user_score.saturating_add(octagram_score),
         candidate_attributes(
             octagram_score,
             scoring
                 .user_context
-                .is_some_and(|model| model.is_permanent_phrase(entry.code(), entry.text())),
+                .is_some_and(|model| model.is_permanent_phrase(code, text)),
             false,
         ),
     )

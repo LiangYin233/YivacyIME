@@ -416,10 +416,73 @@ fn dispatch_replies(
     }
 }
 
+struct QueryJob {
+    owner: ConnectionId,
+    query_id: QueryId,
+    request_id: RequestId,
+    query: yivacy_engine::CandidateQuery,
+}
+
+struct QueryWorker {
+    tx: Option<Sender<QueryJob>>,
+    completion_tx: Sender<HostMessage>,
+}
+
+impl QueryWorker {
+    fn new(completion_tx: Sender<HostMessage>) -> Self {
+        Self {
+            tx: None,
+            completion_tx,
+        }
+    }
+
+    fn submit(&mut self, mut job: QueryJob) -> bool {
+        if let Some(tx) = &self.tx {
+            match tx.send(job) {
+                Ok(()) => return true,
+                Err(mpsc::SendError(unsent)) => {
+                    job = unsent;
+                    self.tx = None;
+                }
+            }
+        }
+        let (tx, rx) = mpsc::channel::<QueryJob>();
+        let completion_tx = self.completion_tx.clone();
+        if thread::Builder::new()
+            .name("yivacy-engine-query".into())
+            .spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    let result = job.query.run();
+                    if completion_tx
+                        .send(HostMessage::QueryComplete {
+                            owner: job.owner,
+                            query_id: job.query_id,
+                            request_id: job.request_id,
+                            result,
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .is_err()
+        {
+            return false;
+        }
+        if tx.send(job).is_err() {
+            return false;
+        }
+        self.tx = Some(tx);
+        true
+    }
+}
+
 fn dispatch_step(
     host: &mut EngineHost,
     mut step: HostStep,
     pending_replies: &mut HashMap<RequestId, (ConnectionId, HostReply)>,
+    query_worker: &mut QueryWorker,
     completion_tx: &Sender<HostMessage>,
 ) {
     while !step.replies.is_empty() || !step.work.is_empty() {
@@ -432,20 +495,12 @@ fn dispatch_step(
                     request_id,
                     query,
                 } => {
-                    let tx = completion_tx.clone();
-                    if thread::Builder::new()
-                        .name("yivacy-engine-query".into())
-                        .spawn(move || {
-                            let result = query.run();
-                            let _ = tx.send(HostMessage::QueryComplete {
-                                owner,
-                                query_id,
-                                request_id,
-                                result,
-                            });
-                        })
-                        .is_err()
-                    {
+                    if !query_worker.submit(QueryJob {
+                        owner,
+                        query_id,
+                        request_id,
+                        query,
+                    }) {
                         let recovery = host.finish_query(
                             owner,
                             query_id,
@@ -495,6 +550,7 @@ fn run_host(
 ) -> bool {
     let mut next_request_id: RequestId = 1;
     let mut pending_replies: HashMap<RequestId, (ConnectionId, HostReply)> = HashMap::new();
+    let mut query_worker = QueryWorker::new(completion_tx.clone());
     loop {
         let Ok(message) = rx.recv() else {
             let teardown = host.shutdown();
@@ -525,7 +581,13 @@ fn run_host(
                     disconnect_closed_query_owners(&mut host, owner, &pending_replies);
                 dispatch_replies(disconnect_step.replies, &mut pending_replies);
                 let step = host.finish_query(owner, query_id, request_id, result);
-                dispatch_step(&mut host, step, &mut pending_replies, &completion_tx);
+                dispatch_step(
+                    &mut host,
+                    step,
+                    &mut pending_replies,
+                    &mut query_worker,
+                    &completion_tx,
+                );
             }
             HostMessage::Disconnect { connection } => {
                 let step = host.disconnect(connection);
@@ -566,7 +628,13 @@ fn run_host(
                     }
                     return true;
                 }
-                dispatch_step(&mut host, step, &mut pending_replies, &completion_tx);
+                dispatch_step(
+                    &mut host,
+                    step,
+                    &mut pending_replies,
+                    &mut query_worker,
+                    &completion_tx,
+                );
             }
         }
     }

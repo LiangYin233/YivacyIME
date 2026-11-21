@@ -194,10 +194,16 @@ struct Client {
     process_id: u32,
 }
 
+struct ConnectionRefresh {
+    refresh_id: u64,
+    query_id: QueryId,
+    deferred_key: Option<(RequestId, KeyRouteRequest)>,
+}
+
 /// Coordinates per-connection background refresh ordering and monotonic query IDs.
 struct QueryTracker {
     next_query_id: QueryId,
-    refreshes: HashMap<ConnectionId, (u64, QueryId)>,
+    refreshes: HashMap<ConnectionId, ConnectionRefresh>,
 }
 
 impl Default for QueryTracker {
@@ -219,23 +225,59 @@ impl QueryTracker {
     fn is_superseded(&self, owner: ConnectionId, refresh_id: u64) -> bool {
         self.refreshes
             .get(&owner)
-            .is_some_and(|(current, _)| *current >= refresh_id)
+            .is_some_and(|current| current.refresh_id >= refresh_id)
+    }
+
+    fn has_deferred_key(&self, owner: ConnectionId) -> bool {
+        self.refreshes
+            .get(&owner)
+            .is_some_and(|current| current.deferred_key.is_some())
     }
 
     fn begin_refresh(&mut self, owner: ConnectionId, refresh_id: u64) -> QueryId {
         let query_id = self.allocate_id();
-        self.refreshes.insert(owner, (refresh_id, query_id));
+        self.refreshes.insert(
+            owner,
+            ConnectionRefresh {
+                refresh_id,
+                query_id,
+                deferred_key: None,
+            },
+        );
         query_id
     }
 
-    fn finish_refresh(&mut self, owner: ConnectionId, query_id: QueryId) {
+    fn try_defer_key(
+        &mut self,
+        owner: ConnectionId,
+        request_id: RequestId,
+        route: KeyRouteRequest,
+    ) -> Result<(), KeyRouteRequest> {
+        if let Some(current) = self.refreshes.get_mut(&owner) {
+            if current.deferred_key.is_none() {
+                current.deferred_key = Some((request_id, route));
+                return Ok(());
+            }
+        }
+        Err(route)
+    }
+
+    fn finish_refresh(
+        &mut self,
+        owner: ConnectionId,
+        query_id: QueryId,
+    ) -> Option<(RequestId, KeyRouteRequest)> {
         if self
             .refreshes
             .get(&owner)
-            .is_some_and(|(_, current)| *current == query_id)
+            .is_some_and(|current| current.query_id == query_id)
         {
-            self.refreshes.remove(&owner);
+            return self
+                .refreshes
+                .remove(&owner)
+                .and_then(|current| current.deferred_key);
         }
+        None
     }
 
     fn drop_connection(&mut self, connection: ConnectionId) {
@@ -520,8 +562,14 @@ impl EngineHost {
         request_id: RequestId,
         result: Result<Option<CandidateQueryResult>, YivacyError>,
     ) -> HostStep {
-        self.queries.finish_refresh(owner, query_id);
-        HostStep::reply(request_id, self.apply_query_result(owner, result))
+        let deferred_key = self.queries.finish_refresh(owner, query_id);
+        let mut step = HostStep::reply(request_id, self.apply_query_result(owner, result));
+        if let Some((key_request_id, route)) = deferred_key {
+            let key_step = self.start_route_key(key_request_id, owner, route);
+            step.replies.extend(key_step.replies);
+            step.work.extend(key_step.work);
+        }
+        step
     }
 
     /// Completes one off-thread user data merge and clears the maintenance lock.
@@ -731,7 +779,10 @@ impl EngineHost {
         let cancellation = cancellation.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
         // A cancelled or superseded refresh returns the existing retained view
         // without interrupting an active query.
-        if cancellation.load(Ordering::Acquire) || self.queries.is_superseded(owner, refresh_id) {
+        if cancellation.load(Ordering::Acquire)
+            || self.queries.is_superseded(owner, refresh_id)
+            || self.queries.has_deferred_key(owner)
+        {
             return HostStep::reply(request_id, self.apply_query_result(owner, Ok(None)));
         }
         let query = match self.prepare_query(owner, cancellation) {
@@ -758,13 +809,27 @@ impl EngineHost {
         route: KeyRouteRequest,
     ) -> HostStep {
         let (event, context) = key_routing_input(&route);
-        let Some(session) = self.active_session(connection) else {
+        let Some(active) = self
+            .session
+            .as_mut()
+            .filter(|active| active.owner == connection)
+        else {
             return HostStep::reply(request_id, error_response(error_code::NO_ACTIVE_SESSION));
         };
-        match session.route_key_event(event, &context) {
+        if active
+            .session
+            .can_join_pending_query_for_key(event, &context)
+            && self
+                .queries
+                .try_defer_key(connection, request_id, route)
+                .is_ok()
+        {
+            return HostStep::default();
+        }
+        match active.session.route_key_event(event, &context) {
             Ok(decision) => HostStep::reply(
                 request_id,
-                EngineResponse::KeyDecision(key_decision_response(session, decision)),
+                EngineResponse::KeyDecision(key_decision_response(&active.session, decision)),
             ),
             Err(failure) => HostStep::reply(request_id, error_response(failure.code().as_u32())),
         }

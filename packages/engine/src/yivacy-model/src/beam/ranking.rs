@@ -4,7 +4,7 @@ use super::super::learned::BeamEdgeView;
 use super::super::octagram::{OctagramScoringContextKey, PreparedOctagramContext};
 use super::super::scoring::{
     segment_boundary_penalty_q16, BeamEntry, BeamModelSettings, BeamScoreCache, BeamScoringContext,
-    EntryScoreParts, ExtensionScoreInput, HistoryRankKey, PreparedEntryMetadata, ScoredPathContext,
+    EntryScoreParts, ExtensionScoreInput, HistoryRankKey, ScoredPathContext,
 };
 use super::path::PartialPath;
 use std::cmp::Ordering;
@@ -17,7 +17,6 @@ use yivacy_types::{is_cancelled, retain_top_sorted};
 #[derive(Clone, Copy)]
 pub(in super::super) struct RelativeScoredBeamEntry<'a> {
     pub(in super::super) entry: BeamEntry<'a>,
-    pub(in super::super) metadata: &'a PreparedEntryMetadata,
     pub(in super::super) parts: EntryScoreParts,
 }
 
@@ -112,6 +111,20 @@ impl BeamRankCache<'_> {
         self.user_buckets.insert(key, Arc::clone(&scores));
         Some(Some(scores))
     }
+
+    fn text_groups_for<'edge>(
+        &mut self,
+        edge: BeamEdgeView<'_, '_, '_>,
+        all_parts: &[RelativeScoredBeamEntry<'edge>],
+        text_indices: &mut HashMap<&'edge str, usize>,
+    ) -> &PreparedTextGroups {
+        self.text_groups
+            .entry((
+                edge.dictionary_bucket_identity(),
+                edge.learned_bucket_identity(),
+            ))
+            .or_insert_with(|| PreparedTextGroups::new(all_parts, text_indices))
+    }
 }
 
 pub(in super::super) struct PreparedTextGroups {
@@ -164,7 +177,6 @@ impl PreparedTextGroups {
         selected.clear();
         selected.extend(self.unique_rows.iter().map(|&index| ScoredBeamEntry {
             entry: rows[index].entry,
-            metadata: rows[index].metadata,
             scores: rows[index].parts.scores(path),
         }));
         for &(row_index, group_index) in &self.duplicates {
@@ -173,7 +185,6 @@ impl PreparedTextGroups {
             if scores.0 > selected[group_index].scores.0 {
                 selected[group_index] = ScoredBeamEntry {
                     entry: row.entry,
-                    metadata: row.metadata,
                     scores,
                 };
             }
@@ -183,7 +194,6 @@ impl PreparedTextGroups {
 
 pub(in super::super) struct ScoredBeamEntry<'a> {
     pub(in super::super) entry: BeamEntry<'a>,
-    pub(in super::super) metadata: &'a PreparedEntryMetadata,
     pub(in super::super) scores: (i32, i32, i32),
 }
 
@@ -247,7 +257,6 @@ fn extend_ranked_entries_from_cache<'edge>(
     ranked_entries.extend(cached.entries.iter().map(|entry| {
         ScoredBeamEntry {
             entry: entry.entry,
-            metadata: entry.metadata,
             scores: entry
                 .parts
                 .with_penalties(boundary_penalty, edge_penalty)
@@ -406,22 +415,10 @@ where
         maximum_relative_prefix = maximum_relative_prefix.max(maximum);
         minimum_relative_total = minimum_relative_total.min(total);
         maximum_relative_total = maximum_relative_total.max(total);
-        all_parts.push(RelativeScoredBeamEntry {
-            entry,
-            metadata,
-            parts,
-        });
+        all_parts.push(RelativeScoredBeamEntry { entry, parts });
     }
     status.scanned_rows = all_parts.len();
 
-    let group_key = (
-        edge.dictionary_bucket_identity(),
-        edge.learned_bucket_identity(),
-    );
-    let text_groups = rank_cache
-        .text_groups
-        .entry(group_key)
-        .or_insert_with(|| PreparedTextGroups::new(all_parts, text_indices));
     let (minimum_prefix, maximum_prefix) = cached_bucket_prefix_bounds(
         minimum_relative_prefix,
         maximum_relative_prefix,
@@ -430,19 +427,32 @@ where
         segment_boundary_penalty_q16(path.edge_count(), settings),
         edge_penalty,
     );
+    let has_unique_texts = edge.beam_edge.learned_bucket.is_none();
     if relative_rank_is_exact(path.score_q16, minimum_prefix, maximum_prefix) {
-        text_groups.select_relative(all_parts, relative_entries);
-        retain_top_sorted(
-            relative_entries,
-            settings.parameters.decoder.max_edge_entries,
-            relative_scored_entry_order,
-        );
+        let selected = if has_unique_texts {
+            retain_top_sorted(
+                all_parts,
+                settings.parameters.decoder.max_edge_entries,
+                relative_scored_entry_order,
+            );
+            all_parts
+        } else {
+            rank_cache
+                .text_groups_for(edge, all_parts, text_indices)
+                .select_relative(all_parts, relative_entries);
+            retain_top_sorted(
+                relative_entries,
+                settings.parameters.decoder.max_edge_entries,
+                relative_scored_entry_order,
+            );
+            relative_entries
+        };
         if let Some(key) = key {
             if rank_cache.buckets.len() < settings.parameters.cache.max_beam_ranks {
                 rank_cache.buckets.insert(
                     key,
                     CachedBucketRank {
-                        entries: relative_entries
+                        entries: selected
                             .iter()
                             .map(|entry| RelativeScoredBeamEntry {
                                 parts: entry.parts.with_penalties(0, 0),
@@ -457,14 +467,22 @@ where
                 );
             }
         }
-        ranked_entries.extend(relative_entries.iter().map(|entry| ScoredBeamEntry {
+        ranked_entries.extend(selected.iter().map(|entry| ScoredBeamEntry {
             entry: entry.entry,
-            metadata: entry.metadata,
             scores: entry.parts.scores(path),
         }));
     } else {
         status.saturation_fallback = true;
-        text_groups.select_scored(all_parts, path, ranked_entries);
+        if has_unique_texts {
+            ranked_entries.extend(all_parts.iter().map(|row| ScoredBeamEntry {
+                entry: row.entry,
+                scores: row.parts.scores(path),
+            }));
+        } else {
+            rank_cache
+                .text_groups_for(edge, all_parts, text_indices)
+                .select_scored(all_parts, path, ranked_entries);
+        }
         retain_top_sorted(
             ranked_entries,
             settings.parameters.decoder.max_edge_entries,

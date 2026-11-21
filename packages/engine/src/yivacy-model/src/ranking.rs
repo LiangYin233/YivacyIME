@@ -2,14 +2,14 @@
 
 use crate::analysis::{CandidateMatchKind, ReadingCache, SegmentationAnalysis};
 use crate::beam::DecodedCandidate;
+use crate::octagram::PreparedOctagramContext;
 use crate::recall::{candidate_order, retain_candidate_budget, PrefixScoreBounds};
 use crate::scoring::{
-    multi_syllable_length_penalty, score_dictionary_entry_with_context, subtract_prefix_penalties,
-    BeamModelSettings, BeamScoringContext, PreparedEntryCache, RootScoringPath,
+    multi_syllable_length_penalty, score_dictionary_text_with_context, subtract_prefix_penalties,
+    BeamModelSettings, BeamScoringContext, RootScoringPath,
 };
 use crate::timings::CandidateStageTimings;
 use std::cmp::Ordering;
-use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::MemoryDictionary;
@@ -31,31 +31,9 @@ pub struct RefreshedCandidate {
 /// Host projection applied to dictionary text before display.
 pub trait CandidateTextProjection {
     fn project(&self, text: &str) -> String;
-}
 
-type BucketRanks = HashMap<String, (i32, Vec<CandidateAttribute>)>;
-type BucketRanksByCode = HashMap<String, BucketRanks>;
-
-/// Dictionary context scores for one refresh, keyed by homophone bucket.
-#[derive(Default)]
-struct DictionaryContextRanks {
-    /// Indexed by `ends_input`.
-    buckets: [BucketRanksByCode; 2],
-}
-
-impl DictionaryContextRanks {
-    fn bucket(
-        &mut self,
-        ends_input: bool,
-        code: &str,
-        build: impl FnOnce() -> BucketRanks,
-    ) -> &BucketRanks {
-        let slot = &mut self.buckets[usize::from(ends_input)];
-        if !slot.contains_key(code) {
-            let ranks = build();
-            slot.insert(code.to_owned(), ranks);
-        }
-        &slot[code]
+    fn is_identity(&self) -> bool {
+        false
     }
 }
 
@@ -83,7 +61,8 @@ pub(crate) struct CandidateRanker<'a> {
     reading_cache: ReadingCache<'a>,
     model_settings: &'a BeamModelSettings,
     scoring: BeamScoringContext<'a>,
-    context_ranks: DictionaryContextRanks,
+    root_path: RootScoringPath<'a>,
+    root_octagram_context: Option<PreparedOctagramContext>,
     direct_texts: BTreeSet<String>,
     exact_candidates: Vec<Candidate>,
     supplemental_candidates: Vec<Candidate>,
@@ -113,13 +92,16 @@ impl<'a> CandidateRanker<'a> {
         let code = analysis.code();
         let input_code_len = code.chars().count();
         let flattened_code_len = code.chars().filter(|character| *character != '\'').count();
+        let root_path = RootScoringPath::new(scoring.initial_context, scoring.octagram_context);
+        let root_octagram_context = scoring.prepared_octagram_context(&root_path, None);
         Self {
             dictionary,
             analysis,
             reading_cache: ReadingCache::new(dictionary),
             model_settings,
             scoring,
-            context_ranks: DictionaryContextRanks::default(),
+            root_path,
+            root_octagram_context,
             direct_texts: BTreeSet::new(),
             exact_candidates: Vec::new(),
             supplemental_candidates: Vec::new(),
@@ -139,11 +121,10 @@ impl<'a> CandidateRanker<'a> {
 
     pub(crate) fn score_dictionary_candidate(
         &mut self,
-        prepared: &mut PreparedEntryCache<'_>,
         candidate: &mut Candidate,
         cancellation: Option<&AtomicBool>,
     ) {
-        self.apply_dictionary_context_rank(prepared, candidate, cancellation);
+        self.apply_dictionary_context_rank(candidate, cancellation);
         let parameters = self.analysis.parameters();
         if self.multi_syllable_query {
             apply_multi_syllable_length_discount(candidate, parameters);
@@ -156,6 +137,15 @@ impl<'a> CandidateRanker<'a> {
         exact_candidates: Vec<Candidate>,
         direct_texts: BTreeSet<String>,
     ) {
+        let code = self.analysis.code();
+        for candidate in &exact_candidates {
+            if candidate.code != code {
+                self.abbreviation_codes
+                    .entry(candidate.consumed_code_len)
+                    .or_default()
+                    .insert(candidate.text.clone(), candidate.code.clone());
+            }
+        }
         self.exact_candidates = exact_candidates;
         self.direct_texts = direct_texts;
     }
@@ -232,11 +222,10 @@ impl<'a> CandidateRanker<'a> {
 
     pub(crate) fn score_abbreviation_candidate(
         &mut self,
-        prepared: &mut PreparedEntryCache<'_>,
         candidate: &mut Candidate,
         cancellation: Option<&AtomicBool>,
     ) {
-        self.score_dictionary_candidate(prepared, candidate, cancellation);
+        self.score_dictionary_candidate(candidate, cancellation);
         self.cap_supplemental_score(candidate, None, None);
     }
 
@@ -300,11 +289,10 @@ impl<'a> CandidateRanker<'a> {
 
     pub(crate) fn score_prefix_candidate(
         &mut self,
-        prepared: &mut PreparedEntryCache<'_>,
         candidate: &mut Candidate,
         cancellation: Option<&AtomicBool>,
     ) {
-        self.score_dictionary_candidate(prepared, candidate, cancellation);
+        self.score_dictionary_candidate(candidate, cancellation);
         let extends_input = apply_prefix_penalties(
             candidate,
             self.flattened_code_len,
@@ -432,18 +420,22 @@ impl<'a> CandidateRanker<'a> {
         cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<RefreshedCandidate>> {
         let mut final_candidates = Vec::with_capacity(ranked.len());
-        let mut displayed = BTreeSet::new();
+        let identity_projection = projection.is_identity();
+        let mut displayed = (!identity_projection).then(|| HashSet::with_capacity(ranked.len()));
         for mut candidate in ranked {
             if is_cancelled(cancellation) {
                 return None;
             }
-            let canonical_text = candidate.text.clone();
-            if candidate.source == CandidateSource::Dictionary {
-                candidate.text = projection.project(&candidate.text);
-                candidate.annotation = candidate
-                    .annotation
-                    .map(|annotation| projection.project(&annotation));
-            }
+            let canonical_text =
+                if candidate.source == CandidateSource::Dictionary && !identity_projection {
+                    let projected = projection.project(&candidate.text);
+                    candidate.annotation = candidate
+                        .annotation
+                        .map(|annotation| projection.project(&annotation));
+                    std::mem::replace(&mut candidate.text, projected)
+                } else {
+                    candidate.text.clone()
+                };
             let consumed = usize::from(candidate.consumed_code_len);
             let display_utf16 = prior_utf16_len + candidate.text.encode_utf16().count();
             let within_limit = if consumed == self.input_code_len {
@@ -458,7 +450,9 @@ impl<'a> CandidateRanker<'a> {
                     <= MAX_PREEDIT_UTF16
             };
             if !within_limit
-                || !displayed.insert((candidate.consumed_code_len, candidate.text.clone()))
+                || displayed.as_mut().is_some_and(|seen| {
+                    !seen.insert((candidate.consumed_code_len, candidate.text.clone()))
+                })
             {
                 continue;
             }
@@ -571,7 +565,6 @@ impl<'a> CandidateRanker<'a> {
 
     fn apply_dictionary_context_rank(
         &mut self,
-        prepared: &mut PreparedEntryCache<'_>,
         candidate: &mut Candidate,
         cancellation: Option<&AtomicBool>,
     ) {
@@ -580,50 +573,22 @@ impl<'a> CandidateRanker<'a> {
         {
             return;
         }
+        if is_cancelled(cancellation) {
+            return;
+        }
         let ends_input = usize::from(candidate.consumed_code_len) >= self.input_code_len;
-        // The same homophone bucket is visited by exact and prefix recall. Score
-        // it once instead of rescanning every row for every visible text, and keep
-        // the prepared metadata in the shared cache so beam decoding reuses it.
-        let ranks = self
-            .context_ranks
-            .bucket(ends_input, candidate.code.as_str(), || {
-                let path = RootScoringPath::new(
-                    self.scoring.initial_context,
-                    self.scoring.octagram_context,
-                );
-                let prepared_context = self.scoring.prepared_octagram_context(&path, None);
-                let mut ranks = BucketRanks::new();
-                for entry in self.dictionary.lookup(&candidate.code, usize::MAX) {
-                    if is_cancelled(cancellation) {
-                        break;
-                    }
-                    let metadata =
-                        prepared.get_or_prepare(entry, self.model_settings, self.scoring.octagram);
-                    let score = score_dictionary_entry_with_context(
-                        entry,
-                        ends_input,
-                        &self.scoring,
-                        &path,
-                        self.model_settings,
-                        prepared_context.as_ref(),
-                        metadata.as_ref(),
-                    );
-                    ranks
-                        .entry(entry.text().to_owned())
-                        .and_modify(|current| {
-                            if score.0 > current.0 {
-                                *current = score.clone();
-                            }
-                        })
-                        .or_insert(score);
-                }
-                ranks
-            });
-        if let Some((context_adjustment, attributes)) = ranks.get(candidate.text.as_str()) {
-            candidate.score_q16 = candidate.score_q16.saturating_add(*context_adjustment);
-            for attribute in attributes {
-                append_attribute(&mut candidate.attributes, *attribute);
-            }
+        let (context_adjustment, attributes) = score_dictionary_text_with_context(
+            &candidate.code,
+            &candidate.text,
+            ends_input,
+            &self.scoring,
+            &self.root_path,
+            self.model_settings,
+            self.root_octagram_context.as_ref(),
+        );
+        candidate.score_q16 = candidate.score_q16.saturating_add(context_adjustment);
+        for attribute in attributes {
+            append_attribute(&mut candidate.attributes, attribute);
         }
     }
 
@@ -1046,52 +1011,72 @@ fn apply_prefix_penalties(
     extends_input
 }
 
+fn is_committable(candidate: &Candidate, input_code: &str) -> bool {
+    candidate.code == input_code
+        || candidate
+            .attributes
+            .contains(&CandidateAttribute::Abbreviation)
+}
+
+fn initial_gram_score(candidate: &Candidate) -> Option<i32> {
+    candidate
+        .attributes
+        .contains(&CandidateAttribute::Gram)
+        .then_some(candidate.score_q16)
+}
+
+fn push_merged_candidate(
+    result: &mut Vec<Candidate>,
+    mut current: Candidate,
+    can_commit: bool,
+    gram_score: Option<i32>,
+    input_code: &str,
+) {
+    if can_commit {
+        current.code = input_code.to_owned();
+    }
+    if gram_score.is_some_and(|score| score >= current.score_q16) {
+        append_attribute(&mut current.attributes, CandidateAttribute::Gram);
+    }
+    result.push(current);
+}
+
 fn merge_candidates(
-    candidates: Vec<Candidate>,
+    mut candidates: Vec<Candidate>,
     input_code: &str,
     limit: Option<usize>,
 ) -> Vec<Candidate> {
-    let mut merged = BTreeMap::<(u16, String), (Candidate, bool, Option<i32>)>::new();
-    for candidate in candidates {
-        let committable = candidate.code == input_code
-            || candidate
-                .attributes
-                .contains(&CandidateAttribute::Abbreviation);
-        let identity = (candidate.consumed_code_len, candidate.text.clone());
-        match merged.entry(identity) {
-            Entry::Occupied(mut entry) => {
-                let (current, can_commit, gram_score) = entry.get_mut();
-                *can_commit |= committable;
-                if candidate.attributes.contains(&CandidateAttribute::Gram) {
-                    *gram_score = Some(
-                        gram_score
-                            .map_or(candidate.score_q16, |score| score.max(candidate.score_q16)),
-                    );
-                }
-                merge_candidate_winner(current, candidate);
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    candidates.sort_by(|left, right| {
+        left.consumed_code_len
+            .cmp(&right.consumed_code_len)
+            .then_with(|| left.text.cmp(&right.text))
+    });
+
+    let mut result = Vec::with_capacity(candidates.len());
+    let mut iter = candidates.into_iter();
+    let mut current = iter.next().expect("non-empty candidates");
+    let mut can_commit = is_committable(&current, input_code);
+    let mut gram_score = initial_gram_score(&current);
+
+    for candidate in iter {
+        if same_candidate_path(&candidate, &current) {
+            can_commit |= is_committable(&candidate, input_code);
+            if let Some(score) = initial_gram_score(&candidate) {
+                gram_score = Some(gram_score.map_or(score, |best| best.max(score)));
             }
-            Entry::Vacant(entry) => {
-                let gram_score = candidate
-                    .attributes
-                    .contains(&CandidateAttribute::Gram)
-                    .then_some(candidate.score_q16);
-                entry.insert((candidate, committable, gram_score));
-            }
+            merge_candidate_winner(&mut current, candidate);
+        } else {
+            push_merged_candidate(&mut result, current, can_commit, gram_score, input_code);
+            current = candidate;
+            can_commit = is_committable(&current, input_code);
+            gram_score = initial_gram_score(&current);
         }
     }
+    push_merged_candidate(&mut result, current, can_commit, gram_score, input_code);
 
-    let mut result: Vec<_> = merged
-        .into_values()
-        .map(|(mut candidate, committable, gram_score)| {
-            if committable {
-                candidate.code = input_code.to_owned();
-            }
-            if gram_score.is_some_and(|score| score >= candidate.score_q16) {
-                append_attribute(&mut candidate.attributes, CandidateAttribute::Gram);
-            }
-            candidate
-        })
-        .collect();
     result.sort_by(candidate_order);
     if let Some(limit) = limit {
         retain_candidate_budget(&mut result, limit);
@@ -1170,10 +1155,12 @@ fn append_correction_candidates(
         corrected_words += usize::from(is_word);
         corrected.push(candidate);
     }
-    ranked.extend(corrected);
-    ranked.sort_by(candidate_order);
-    if let Some(limit) = limit {
-        retain_candidate_budget(&mut ranked, limit);
+    if !corrected.is_empty() {
+        ranked.extend(corrected);
+        ranked.sort_by(candidate_order);
+        if let Some(limit) = limit {
+            retain_candidate_budget(&mut ranked, limit);
+        }
     }
     ranked
 }

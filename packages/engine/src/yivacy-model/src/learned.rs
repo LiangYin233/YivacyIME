@@ -341,6 +341,7 @@ fn emit_learned_edges<'a>(
                     penalty_q16,
                     correction_edits: matched.correction_edits,
                     correction_syllables: matched.correction_syllables,
+                    penalize_embedded_ascii: false,
                 };
                 let shared_code = Arc::from(edge.code.as_str());
                 edges.push(LearnedEdgeDraft {

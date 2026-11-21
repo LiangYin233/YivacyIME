@@ -357,6 +357,7 @@ macro_rules! yivacy_tests {
                     ends_input: true,
                     settings: &settings,
                     edge_penalty_q16: 0,
+                    embedded_literal_penalty_q16: 0,
                     prepared_context: None,
                     prepared_entry: &meta,
                     prepared_user_score: None,
@@ -375,6 +376,7 @@ macro_rules! yivacy_tests {
                     ends_input: true,
                     settings: &settings,
                     edge_penalty_q16: 500,
+                    embedded_literal_penalty_q16: 0,
                     prepared_context: None,
                     prepared_entry: &meta,
                     prepared_user_score: None,
@@ -420,6 +422,7 @@ macro_rules! yivacy_tests {
                     ends_input: true,
                     settings: &settings,
                     edge_penalty_q16: 0,
+                    embedded_literal_penalty_q16: 0,
                     prepared_context: None,
                     prepared_entry: &meta,
                     prepared_user_score: None,
@@ -434,6 +437,7 @@ macro_rules! yivacy_tests {
                     ends_input: true,
                     settings: &settings,
                     edge_penalty_q16: 0,
+                    embedded_literal_penalty_q16: 0,
                     prepared_context: None,
                     prepared_entry: &meta,
                     prepared_user_score: None,
@@ -1042,6 +1046,7 @@ macro_rules! yivacy_tests {
                 penalty_q16: 0,
                 correction_edits: 0,
                 correction_syllables: 0,
+                penalize_embedded_ascii: false,
             };
             let yi_bucket =
                 cache_gram.get_or_prepare_bucket(&dict, &yi_edge, &settings, Some(&model), false);
@@ -1062,6 +1067,7 @@ macro_rules! yivacy_tests {
                 penalty_q16: 0,
                 correction_edits: 0,
                 correction_syllables: 0,
+                penalize_embedded_ascii: false,
             };
             let yishi_bucket =
                 cache_gram.get_or_prepare_bucket(&dict, &yishi_edge, &settings, Some(&model), true);
@@ -1083,6 +1089,7 @@ macro_rules! yivacy_tests {
                 penalty_q16: 0,
                 correction_edits: 0,
                 correction_syllables: 0,
+                penalize_embedded_ascii: false,
             };
             let xian_bucket =
                 cache_gram.get_or_prepare_bucket(&dict, &xian_edge, &settings, Some(&model), false);
@@ -1117,6 +1124,7 @@ macro_rules! yivacy_tests {
             let mut params = EngineParameters::default();
             params.decoder.max_edge_entries = 3;
             params.decoder.max_octagram_single_syllable_entries = 6;
+            params.decoder.octagram_start_edge_entries = 4;
             let params = Arc::new(params);
             let settings = BeamModelSettings::for_dictionary(
                 &dict,
@@ -1145,6 +1153,7 @@ macro_rules! yivacy_tests {
                 penalty_q16: 0,
                 correction_edits: 0,
                 correction_syllables: 0,
+                penalize_embedded_ascii: false,
             };
             let beam_edge = crate::learned::BeamEdge {
                 edge: seg_edge.clone(),
@@ -1171,7 +1180,7 @@ macro_rules! yivacy_tests {
             let mut rank_cache = TestBeamRankCache::default();
             let mut scratch = TestRankEdgeScratch::new();
 
-            // 1. Root path without initial octagram context stops early at max_edge_entries (3).
+            // 1. Root path without initial octagram context stops early at octagram_start_edge_entries (4).
             let mut root_path = test_path(&[], "", "", 0, 0, 0);
             root_path.edge_count = 0;
             let root_status = test_rank_edge_entries(
@@ -1189,14 +1198,14 @@ macro_rules! yivacy_tests {
                 None,
             )
             .unwrap();
-            assert_eq!(root_status.scanned_rows, 3);
+            assert_eq!(root_status.scanned_rows, 4);
             assert_eq!(
                 scratch
                     .ranked_entries()
                     .iter()
                     .map(|e| e.entry.text())
                     .collect::<Vec<_>>(),
-                vec!["一", "以", "意"]
+                vec!["一", "以", "意", "尾字"]
             );
 
             // 2. Path with non-matching context and !ends_input stops early at max_edge_entries (3).
@@ -1427,9 +1436,11 @@ macro_rules! yivacy_tests {
     };
     (refresh) => {
         yivacy_tests!(support);
+        yivacy_tests!(gram_support);
         use super::*;
         use std::sync::atomic::AtomicBool;
         use std::sync::Arc;
+        use crate::octagram::{encode_unicode, OctagramModel};
         use crate::ranking::CandidateTextProjection;
         use yivacy_rules::EngineParameters;
         use yivacy_types::{LearnedWord, LearnedWordIndex, LearningEvent, LearningSink};
@@ -1943,6 +1954,200 @@ macro_rules! yivacy_tests {
                 .candidates
                 .iter()
                 .any(|c| c.candidate.text == "这是个纠错"));
+        }
+
+        #[test]
+        fn embedded_literal_ascii_penalty_protects_pinyin_sentences_without_blocking_explicit_or_mixed_inputs() {
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("巴", ["ba"], 500),
+                DictionaryEntry::from_syllables("萨", ["sa"], 500),
+                DictionaryEntry::from_syllables("了", ["le"], 500),
+                DictionaryEntry::from_syllables("吧", ["ba"], 1_000),
+                DictionaryEntry::from_syllables("可", ["ke"], 1_000),
+                DictionaryEntry::from_syllables("拍", ["pai"], 1_000),
+                DictionaryEntry::from_syllables("怕", ["pa"], 1_000),
+                DictionaryEntry::from_syllables("慢", ["man"], 800),
+                DictionaryEntry::from_syllables("林", ["lin"], 1_200),
+                DictionaryEntry::from_syllables("我", ["wo"], 1_000),
+                DictionaryEntry::from_syllables("想", ["xiang"], 1_000),
+                DictionaryEntry::from_syllables("马", ["ma"], 1_000),
+                DictionaryEntry::from_syllables("科", ["ke"], 1_000),
+                DictionaryEntry::from_literal_code("sale", "sale", 50_000),
+                DictionaryEntry::from_literal_code("I", "i", 50_000),
+                DictionaryEntry::from_literal_code("man", "man", 50_000),
+                DictionaryEntry::from_literal_code("blue", "blue", 10),
+                DictionaryEntry::from_literal_code("ad", "ad", 10),
+                DictionaryEntry::from_literal_code("bug", "bug", 10),
+                DictionaryEntry::from_literal_code("make", "make", 10),
+                DictionaryEntry::from_literal_code("麻科", "make", 50_000),
+            ]);
+            let params = Arc::new(EngineParameters::default());
+            let run = |code: &str, custom_params: &Arc<EngineParameters>| {
+                refresh(
+                    &dict,
+                    None,
+                    None,
+                    &CandidateInput {
+                        code,
+                        context: &[],
+                        octagram_context: "",
+                        prior_utf16_len: 0,
+                        prior_char_len: 0,
+                        parameters: custom_params,
+                        previous_analysis: None,
+                        cancellation: None,
+                    },
+                    &IdentityProjection,
+                )
+                .unwrap()
+                .unwrap()
+            };
+
+            // Chinese wins in full-pinyin sentences where high-weight ASCII words overlap pinyin.
+            assert_eq!(run("basale", &params).candidates[0].candidate.text, "吧萨了");
+            assert_eq!(run("kepai", &params).candidates[0].candidate.text, "可拍");
+            assert_eq!(run("manlin", &params).candidates[0].candidate.text, "慢林");
+
+            // Disabling the penalty confirms the literal ASCII words would otherwise hijack top-1.
+            let mut unpenalized = EngineParameters::default();
+            unpenalized.ranking.embedded_literal_penalty_q16 = 0;
+            let unpenalized = Arc::new(unpenalized);
+            assert_eq!(run("basale", &unpenalized).candidates[0].candidate.text, "吧sale");
+
+            // Whole-input literal, apostrophe-delimited literal, non-pinyin embedded literal, and
+            // non-ASCII literal entries remain unpenalized.
+            assert_eq!(run("sale", &params).candidates[0].candidate.text, "sale");
+            assert_eq!(run("ba'sale", &params).candidates[0].candidate.text, "吧sale");
+            assert_eq!(run("ad'bug", &params).candidates[0].candidate.text, "adbug");
+
+            let mixed_blue = run("woxiangblue", &params);
+            assert_eq!(mixed_blue.candidates[0].candidate.text, "我想blue");
+            assert!(mixed_blue
+                .analysis
+                .edges
+                .iter()
+                .any(|edge| edge.code == "blue" && !edge.penalize_embedded_ascii));
+
+            let mixed_make = run("woxiangmake", &params);
+            assert_eq!(mixed_make.candidates[0].candidate.text, "我想麻科");
+            assert!(mixed_make
+                .candidates
+                .iter()
+                .any(|c| c.candidate.text == "我想make"));
+        }
+
+        #[test]
+        fn octagram_boundary_penalty_switch_enables_collocated_split_over_merged_word() {
+            let dict = make_dict(&[
+                ("mingling", "命令", 5_000, &["ming", "ling"]),
+                ("xing", "行", 5_000, &["xing"]),
+                ("minglingxing", "命令性", 5_000, &["ming", "ling", "xing"]),
+            ]);
+            let mut key = encode_unicode("命令");
+            key.extend_from_slice(&encode_unicode("行"));
+            let gram = TempGram::write(&build_gram_bytes(&[(&key, 250_000)]));
+            let model = OctagramModel::open(gram.path()).unwrap();
+
+            let run = |octagram: Option<&OctagramModel>, params: &Arc<EngineParameters>| {
+                refresh(
+                    &dict,
+                    octagram,
+                    None,
+                    &CandidateInput {
+                        code: "minglingxing",
+                        context: &[],
+                        octagram_context: "",
+                        prior_utf16_len: 0,
+                        prior_char_len: 0,
+                        parameters: params,
+                        previous_analysis: None,
+                        cancellation: None,
+                    },
+                    &IdentityProjection,
+                )
+                .unwrap()
+                .unwrap()
+            };
+
+            let defaults = Arc::new(EngineParameters::default());
+            assert_eq!(run(None, &defaults).candidates[0].candidate.text, "命令性");
+            assert_eq!(run(Some(&model), &defaults).candidates[0].candidate.text, "命令行");
+
+            let mut high_boundary = EngineParameters::default();
+            high_boundary.ranking.octagram_boundary_penalty_units =
+                high_boundary.ranking.boundary_penalty_units;
+            let high_boundary = Arc::new(high_boundary);
+            assert_eq!(
+                run(Some(&model), &high_boundary).candidates[0].candidate.text,
+                "命令性"
+            );
+        }
+
+        #[test]
+        fn octagram_sentence_start_diversity_retains_low_prior_first_word_for_step_two_collocation() {
+            let dict = make_dict(&[
+                ("baxi", "把戏", 10_000, &["ba", "xi"]),
+                ("baxi", "把席", 9_000, &["ba", "xi"]),
+                ("baxi", "把洗", 8_000, &["ba", "xi"]),
+                ("baxi", "巴西", 7_000, &["ba", "xi"]),
+                ("de", "的", 10_000, &["de"]),
+            ]);
+            let mut key = encode_unicode("巴西");
+            key.extend_from_slice(&encode_unicode("的"));
+            let gram = TempGram::write(&build_gram_bytes(&[(&key, 300_000)]));
+            let model = OctagramModel::open(gram.path()).unwrap();
+
+            let mut narrow = EngineParameters::default();
+            narrow.decoder.max_edge_entries = 2;
+            narrow.decoder.octagram_start_edge_entries = 2;
+            narrow.decoder.beam_width = 2;
+            narrow.decoder.octagram_start_beam_width = 2;
+            let narrow = Arc::new(narrow);
+
+            let narrow_out = refresh(
+                &dict,
+                Some(&model),
+                None,
+                &CandidateInput {
+                    code: "baxide",
+                    context: &[],
+                    octagram_context: "",
+                    prior_utf16_len: 0,
+                    prior_char_len: 0,
+                    parameters: &narrow,
+                    previous_analysis: None,
+                    cancellation: None,
+                },
+                &IdentityProjection,
+            )
+            .unwrap()
+            .unwrap();
+            assert_ne!(narrow_out.candidates[0].candidate.text, "巴西的");
+
+            let mut widened = (*narrow).clone();
+            widened.decoder.octagram_start_edge_entries = 4;
+            widened.decoder.octagram_start_beam_width = 4;
+            let widened = Arc::new(widened);
+
+            let widened_out = refresh(
+                &dict,
+                Some(&model),
+                None,
+                &CandidateInput {
+                    code: "baxide",
+                    context: &[],
+                    octagram_context: "",
+                    prior_utf16_len: 0,
+                    prior_char_len: 0,
+                    parameters: &widened,
+                    previous_analysis: None,
+                    cancellation: None,
+                },
+                &IdentityProjection,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(widened_out.candidates[0].candidate.text, "巴西的");
         }
     };
     (octagram) => {

@@ -177,6 +177,53 @@ fn class_floors(
     (protected_floor, unprotected_floor)
 }
 
+struct StartDiversification {
+    positions: Vec<bool>,
+    beam_width: usize,
+    reserve: BeamPathReserve,
+}
+
+impl StartDiversification {
+    fn for_decode(
+        code_len: usize,
+        search: BeamSearchSettings,
+        analysis: &SegmentationAnalysis,
+        scoring: &BeamScoringContext<'_>,
+        edges_by_start: &[Vec<BeamEdge<'_>>],
+        reserve: BeamPathReserve,
+    ) -> Self {
+        let mut positions = vec![false; code_len + 1];
+        if scoring.octagram.is_none() || scoring.has_initial_octagram_context() {
+            return Self {
+                positions,
+                beam_width: search.beam_width,
+                reserve,
+            };
+        }
+        for edge in edges_by_start.first().into_iter().flatten() {
+            if edge.edge.end < code_len {
+                positions[edge.edge.end] = true;
+            }
+        }
+        let parameters = analysis.parameters();
+        let beam_width = parameters
+            .decoder
+            .octagram_start_beam_width
+            .max(search.beam_width)
+            .min(search.beam_width.saturating_mul(2));
+        let reserve = beam_path_reserve(
+            analysis.full_spelling_coverage,
+            analysis.max_sentence_correction_edits,
+            beam_width,
+        );
+        Self {
+            positions,
+            beam_width,
+            reserve,
+        }
+    }
+}
+
 /// Encapsulates beam expansion, batch pruning, and score-floor invariants.
 pub(super) struct BeamLattice {
     beams: Vec<Vec<PartialPath>>,
@@ -189,16 +236,16 @@ pub(super) struct BeamLattice {
     max_correction_edits: u8,
     correction_edit_penalty_q16: i32,
     reserve: BeamPathReserve,
+    start: StartDiversification,
 }
 
 impl BeamLattice {
     fn new(
         code_len: usize,
         search: BeamSearchSettings,
-        parameters: Arc<EngineParameters>,
-        max_correction_edits: u8,
-        correction_edit_penalty_q16: i32,
+        analysis: &SegmentationAnalysis,
         reserve: BeamPathReserve,
+        start: StartDiversification,
         root: PartialPath,
     ) -> Self {
         let mut beams = vec![Vec::new(); code_len + 1];
@@ -210,20 +257,30 @@ impl BeamLattice {
             retained_correction_score_floors: vec![None; code_len + 1],
             prune_scratch: PruneScratch::default(),
             search,
-            parameters,
-            max_correction_edits,
-            correction_edit_penalty_q16,
+            parameters: Arc::clone(analysis.parameters()),
+            max_correction_edits: analysis.max_sentence_correction_edits,
+            correction_edit_penalty_q16: analysis.correction_edit_penalty_q16(),
             reserve,
+            start,
+        }
+    }
+
+    fn beam_width_and_reserve(&self, position: usize) -> (usize, BeamPathReserve) {
+        if self.start.positions[position] {
+            (self.start.beam_width, self.start.reserve)
+        } else {
+            (self.search.beam_width, self.reserve)
         }
     }
 
     fn prune_if_pending(&mut self, position: usize) {
         if self.pending_prune[position] {
+            let (beam_width, reserve) = self.beam_width_and_reserve(position);
             prune_paths(
                 &mut self.beams[position],
-                self.search.beam_width,
+                beam_width,
                 self.search.paths_per_context,
-                self.reserve,
+                reserve,
                 &mut self.prune_scratch,
             );
             self.pending_prune[position] = false;
@@ -240,37 +297,36 @@ impl BeamLattice {
     }
 
     fn push_and_maybe_prune(&mut self, end: usize, path: PartialPath) {
+        let (beam_width, reserve) = self.beam_width_and_reserve(end);
         let target = &mut self.beams[end];
         target.push(path);
-        let threshold = self
-            .search
-            .beam_width
+        let threshold = beam_width
             .saturating_mul(self.parameters.decoder.prune_batch_multiplier)
             .max(self.parameters.decoder.prune_batch_minimum);
         if target.len() >= threshold {
             prune_paths(
                 target,
-                self.search.beam_width,
+                beam_width,
                 self.search.paths_per_context,
-                self.reserve,
+                reserve,
                 &mut self.prune_scratch,
             );
             self.pending_prune[end] = false;
-            if target.len() == self.search.beam_width {
-                let (exact_floor, correction_floor) = match self.reserve {
+            if target.len() == beam_width {
+                let (exact_floor, correction_floor) = match reserve {
                     BeamPathReserve::None => {
                         let overall_floor = target.last().map(|item| item.score_q16);
                         (overall_floor, overall_floor)
                     }
                     BeamPathReserve::Correction(reserve) => {
                         let (correction_floor, exact_floor) =
-                            class_floors(target, self.search.beam_width, reserve, |item| {
+                            class_floors(target, beam_width, reserve, |item| {
                                 item.correction_edits > 0
                             });
                         (exact_floor, correction_floor)
                     }
                     BeamPathReserve::Exact(reserve) => {
-                        class_floors(target, self.search.beam_width, reserve, |item| {
+                        class_floors(target, beam_width, reserve, |item| {
                             item.correction_edits == 0
                         })
                     }
@@ -322,20 +378,20 @@ impl BeamLattice {
             )?
         });
 
+        let start = StartDiversification::for_decode(
+            code_len,
+            search,
+            analysis,
+            scoring,
+            &edges_by_start,
+            reserve,
+        );
         let root = PartialPath::root(
             scoring.initial_context,
             scoring.octagram_context,
             &mut |text| prepared_entries.intern_text_id(text),
         );
-        let mut lattice = Self::new(
-            code_len,
-            search,
-            Arc::clone(parameters),
-            max_correction_edits,
-            analysis.correction_edit_penalty_q16(),
-            reserve,
-            root,
-        );
+        let mut lattice = Self::new(code_len, search, analysis, reserve, start, root);
         lattice.expand_positions(
             dictionary,
             settings,

@@ -225,6 +225,8 @@ pub struct DecoderParameters {
     #[garde(range(min = 1))]
     pub max_octagram_multi_syllable_entries: usize,
     #[garde(range(min = 1))]
+    pub octagram_start_edge_entries: usize,
+    #[garde(range(min = 1))]
     pub max_prefix_entries: usize,
     #[garde(range(min = 1))]
     pub max_prefix_codes: usize,
@@ -255,6 +257,8 @@ pub struct DecoderParameters {
     #[garde(range(min = 1))]
     pub beam_width: usize,
     #[garde(range(min = 1))]
+    pub octagram_start_beam_width: usize,
+    #[garde(range(min = 1))]
     pub prune_batch_multiplier: usize,
     #[garde(range(min = 1))]
     pub prune_batch_minimum: usize,
@@ -267,6 +271,7 @@ impl DecoderParameters {
         max_edge_entries: 16,
         max_octagram_single_syllable_entries: 64,
         max_octagram_multi_syllable_entries: 32,
+        octagram_start_edge_entries: 24,
         max_prefix_entries: 16,
         max_prefix_codes: 64,
         max_word_candidates: 32,
@@ -282,6 +287,7 @@ impl DecoderParameters {
         max_learned_words_per_search: 256,
         paths_per_context: 2,
         beam_width: 48,
+        octagram_start_beam_width: 64,
         prune_batch_multiplier: 2,
         prune_batch_minimum: 32,
         learned_matches_per_start: 1,
@@ -300,10 +306,14 @@ pub struct RankingParameters {
     pub user_context_weight_percent: u8,
     #[garde(range(max = self.max_boundary_penalty_units))]
     pub boundary_penalty_units: u8,
+    #[garde(range(max = self.max_boundary_penalty_units))]
+    pub octagram_boundary_penalty_units: u8,
     #[garde(range(min = 0))]
     pub correction_edit_penalty_q16: i32,
     #[garde(range(min = 0))]
     pub full_spelling_correction_edit_penalty_q16: i32,
+    #[garde(range(min = 0))]
+    pub embedded_literal_penalty_q16: i32,
     #[garde(range(min = 0))]
     pub spelling_abbreviation_penalty_q16: i32,
     #[garde(range(min = 0))]
@@ -341,8 +351,10 @@ impl RankingParameters {
     pub const DEFAULT: Self = Self {
         user_context_weight_percent: 20,
         boundary_penalty_units: 32,
+        octagram_boundary_penalty_units: 24,
         correction_edit_penalty_q16: 34_087,
         full_spelling_correction_edit_penalty_q16: 81_920,
+        embedded_literal_penalty_q16: 131_072,
         spelling_abbreviation_penalty_q16: 2_048,
         spelling_omission_penalty_q16: 1 << 12,
         partial_prefix_penalty_q16: 1 << 12,
@@ -388,7 +400,7 @@ pub struct OctagramParameters {
 impl OctagramParameters {
     pub const DEFAULT: Self = Self {
         context_enabled: true,
-        q16_per_score_point: 2_048.0,
+        q16_per_score_point: 2_560.0,
         collocation_penalty: -12.0,
         non_collocation_penalty: -12.0,
         weak_collocation_penalty: -24.0,

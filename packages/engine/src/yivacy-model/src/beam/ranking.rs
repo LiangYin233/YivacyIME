@@ -25,6 +25,7 @@ pub(in super::super) struct BeamRankCacheKey {
     dictionary_bucket_identity: usize,
     learned_bucket_identity: Option<usize>,
     ends_input: bool,
+    penalize_embedded_ascii: bool,
     octagram_suffix: Option<OctagramScoringContextKey>,
     user_history: Option<HistoryRankKey>,
 }
@@ -284,6 +285,7 @@ pub(in super::super) fn beam_rank_cache_key(
         dictionary_bucket_identity: edge.dictionary_bucket_identity(),
         learned_bucket_identity: edge.learned_bucket_identity(),
         ends_input,
+        penalize_embedded_ascii: edge.edge().penalize_embedded_ascii,
         octagram_suffix: prepared_context.map(PreparedOctagramContext::scoring_suffix_key),
         user_history,
     })
@@ -390,18 +392,35 @@ where
         .map(|scores| scores.iter().copied());
     let constant_octagram_q16 =
         scoring.constant_octagram_score_q16(path, ends_input, settings, prepared_context);
-    let max_entries = settings.parameters.decoder.max_edge_entries;
+    let is_octagram_sentence_start = scoring.octagram.is_some()
+        && !scoring.has_initial_octagram_context()
+        && path.edge_count() == 0;
+    let max_entries = if is_octagram_sentence_start {
+        settings
+            .parameters
+            .decoder
+            .octagram_start_edge_entries
+            .max(settings.parameters.decoder.max_edge_entries)
+    } else {
+        settings.parameters.decoder.max_edge_entries
+    };
     let boundary_penalty = segment_boundary_penalty_q16(path.edge_count(), settings);
     let edge_penalty = edge.edge().penalty_q16;
+    let embedded_literal_penalty_q16 = if edge.edge().penalize_embedded_ascii {
+        settings.parameters.ranking.embedded_literal_penalty_q16
+    } else {
+        0
+    };
     let total_rows = edge.row_count();
     let early_stop_tail = match (
         constant_octagram_q16,
         scoring.user_context.is_none(),
         edge.beam_edge.learned_bucket.is_none(),
         edge.dictionary_sorted_by_static_score(),
+        embedded_literal_penalty_q16 == 0,
         total_rows > max_entries,
     ) {
-        (Some(octagram), true, true, true, true) => {
+        (Some(octagram), true, true, true, true, true) => {
             edge.last_dictionary_base_score()
                 .map(|base| EntryScoreParts {
                     base,
@@ -433,6 +452,7 @@ where
             ends_input,
             settings,
             edge_penalty_q16: edge_penalty,
+            embedded_literal_penalty_q16,
             prepared_context,
             prepared_entry: metadata,
             prepared_user_score: user_scores.as_mut().and_then(Iterator::next),
@@ -483,21 +503,13 @@ where
     let has_unique_texts = edge.beam_edge.learned_bucket.is_none();
     if relative_rank_is_exact(path.score_q16, minimum_prefix, maximum_prefix) {
         let selected = if has_unique_texts {
-            retain_top_sorted(
-                all_parts,
-                settings.parameters.decoder.max_edge_entries,
-                relative_scored_entry_order,
-            );
+            retain_top_sorted(all_parts, max_entries, relative_scored_entry_order);
             all_parts
         } else {
             rank_cache
                 .text_groups_for(edge, all_parts, text_indices)
                 .select_relative(all_parts, relative_entries);
-            retain_top_sorted(
-                relative_entries,
-                settings.parameters.decoder.max_edge_entries,
-                relative_scored_entry_order,
-            );
+            retain_top_sorted(relative_entries, max_entries, relative_scored_entry_order);
             relative_entries
         };
         if let Some(key) = key {
@@ -536,11 +548,7 @@ where
                 .text_groups_for(edge, all_parts, text_indices)
                 .select_scored(all_parts, path, ranked_entries);
         }
-        retain_top_sorted(
-            ranked_entries,
-            settings.parameters.decoder.max_edge_entries,
-            scored_entry_order,
-        );
+        retain_top_sorted(ranked_entries, max_entries, scored_entry_order);
     }
     Some(status)
 }

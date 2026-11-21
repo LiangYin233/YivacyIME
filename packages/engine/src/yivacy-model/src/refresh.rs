@@ -172,6 +172,11 @@ fn rank_candidates(
         .as_deref()
         .filter(|snapshot| snapshot.has_ranking_data());
     let multi_syllable_query = code.contains('\'') || has_multi_syllable_path(code);
+    let beam_boundary_penalty_units = if octagram.is_some() {
+        parameters.ranking.octagram_boundary_penalty_units
+    } else {
+        parameters.ranking.boundary_penalty_units
+    };
     let beam_settings = BeamSearchSettings::new(
         parameters.decoder.beam_width,
         if analysis.correction_graph.is_none() {
@@ -182,7 +187,7 @@ fn rank_candidates(
     )
     .with_context_settings(
         parameters.ranking.user_context_weight_percent,
-        parameters.ranking.boundary_penalty_units,
+        beam_boundary_penalty_units,
         parameters.decoder.paths_per_context,
     );
     let beam_model_settings = beam_settings.model_settings(dictionary, Arc::clone(parameters));

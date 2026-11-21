@@ -29,6 +29,7 @@ pub(crate) struct SegmentEdge {
     pub(crate) penalty_q16: i32,
     pub(crate) correction_edits: u8,
     pub(crate) correction_syllables: u8,
+    pub(crate) penalize_embedded_ascii: bool,
 }
 
 impl SegmentEdge {
@@ -50,6 +51,7 @@ impl SegmentEdge {
             penalty_q16,
             correction_edits: 0,
             correction_syllables: 0,
+            penalize_embedded_ascii: false,
         }
     }
 
@@ -689,6 +691,75 @@ fn has_zero_penalty_full_spelling_path(input_len: usize, edges: &[SegmentEdge]) 
     reachable[input_len]
 }
 
+fn is_apostrophe_delimited_edge(chars: &[char], start: usize, end: usize) -> bool {
+    (start > 0 && chars[start - 1] == '\'')
+        || chars.get(start).copied() == Some('\'')
+        || (end > 0 && chars[end - 1] == '\'')
+        || chars.get(end).copied() == Some('\'')
+}
+
+fn span_covered_by_pinyin(
+    pinyin_ends_by_start: &[Vec<usize>],
+    start: usize,
+    end: usize,
+    reachable: &mut [bool],
+) -> bool {
+    reachable[start..=end].fill(false);
+    reachable[start] = true;
+    for pos in start..end {
+        if reachable[pos] {
+            for &next in &pinyin_ends_by_start[pos] {
+                if next <= end {
+                    reachable[next] = true;
+                }
+            }
+        }
+    }
+    reachable[end]
+}
+
+fn mark_embedded_literal_edges(chars: &[char], edges: &mut [SegmentEdge]) {
+    let input_len = chars.len();
+    if input_len == 0 {
+        return;
+    }
+    let mut pinyin_ends_by_start = vec![Vec::new(); input_len];
+    let mut pinyin_spans = Vec::new();
+    for edge in &*edges {
+        if edge.reading.is_some()
+            && is_zero_penalty_full_spelling_edge(edge)
+            && edge.start < input_len
+            && edge.end > edge.start
+            && edge.end <= input_len
+        {
+            pinyin_ends_by_start[edge.start].push(edge.end);
+            pinyin_spans.push((edge.start, edge.end));
+        }
+    }
+    let pinyin_full_spelling_coverage =
+        reachable_from_start(input_len, &pinyin_ends_by_start, |end| end, |_| true)[input_len];
+    let mut reachable = if pinyin_full_spelling_coverage {
+        Vec::new()
+    } else {
+        vec![false; input_len + 1]
+    };
+    for edge in edges {
+        if edge.kind != SegmentKind::Exact
+            || edge.reading.is_some()
+            || (edge.start == 0 && edge.end == input_len)
+            || is_apostrophe_delimited_edge(chars, edge.start, edge.end)
+        {
+            continue;
+        }
+        edge.penalize_embedded_ascii = pinyin_full_spelling_coverage
+            || span_covered_by_pinyin(&pinyin_ends_by_start, edge.start, edge.end, &mut reachable)
+            || (edge.end == edge.start + 1
+                && pinyin_spans
+                    .iter()
+                    .any(|&(start, end)| start <= edge.start && edge.end <= end));
+    }
+}
+
 fn segment_edges_inner_with_graph(
     dictionary: &MemoryDictionary,
     code: &str,
@@ -792,6 +863,7 @@ fn segment_edges_inner_with_graph(
     if is_cancelled(cancellation) {
         return None;
     }
+    mark_embedded_literal_edges(&chars, &mut edges);
     edges.retain(|edge| {
         edge.kind != SegmentKind::Exact
             || edge.reading.is_some()
@@ -887,13 +959,8 @@ pub(super) fn prune_mixed_segment_edges(
         scores.push(
             lookup_edge_entries(dictionary, edge, usize::MAX)
                 .map(|entry| {
-                    entry_score_q16(
-                        dictionary,
-                        &parameters.ranking,
-                        entry.weight(),
-                        entry.text(),
-                    )
-                    .saturating_sub(edge.penalty_q16)
+                    edge_entry_score_q16(dictionary, &parameters.ranking, edge, entry)
+                        .saturating_sub(edge.penalty_q16)
                 })
                 .max()
                 .unwrap_or(i32::MIN),
@@ -1026,6 +1093,7 @@ fn append_cross_boundary_transposition_edges(
                 penalty_q16,
                 correction_edits: 1,
                 correction_syllables: 1,
+                penalize_embedded_ascii: false,
             };
             let target_idx = if let Some((idx, _, _)) = existing {
                 edges[idx] = edge;
@@ -1101,6 +1169,7 @@ fn pinyin_code_edges_with_graph(
                     .saturating_add(matched.match_penalty),
                 correction_edits: matched.correction_edits,
                 correction_syllables: matched.correction_syllables,
+                penalize_embedded_ascii: false,
             })
             .collect(),
         cache,
@@ -1127,6 +1196,20 @@ pub(crate) fn best_segments_with_analysis_settings(
     )
 }
 
+fn edge_entry_score_q16(
+    dictionary: &MemoryDictionary,
+    ranking: &yivacy_rules::RankingParameters,
+    edge: &SegmentEdge,
+    entry: DictionaryEntryView<'_>,
+) -> i32 {
+    let ascii_penalty = if edge.penalize_embedded_ascii && entry.text().is_ascii() {
+        ranking.embedded_literal_penalty_q16
+    } else {
+        0
+    };
+    entry_score_q16(dictionary, ranking, entry.weight(), entry.text()).saturating_sub(ascii_penalty)
+}
+
 fn score_segmentation_edges(
     dictionary: &MemoryDictionary,
     edges: &[SegmentEdge],
@@ -1139,14 +1222,7 @@ fn score_segmentation_edges(
             return None;
         }
         let score = lookup_edge_entries(dictionary, edge, parameters.decoder.max_edge_entries)
-            .map(|entry| {
-                entry_score_q16(
-                    dictionary,
-                    &parameters.ranking,
-                    entry.weight(),
-                    entry.text(),
-                )
-            })
+            .map(|entry| edge_entry_score_q16(dictionary, &parameters.ranking, edge, entry))
             .max()
             .unwrap_or(parameters.ranking.unknown_context_penalty_q16);
         scores.push(score);

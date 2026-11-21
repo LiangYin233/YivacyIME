@@ -797,6 +797,7 @@ pub(super) struct ExtensionScoreInput<'a> {
     pub(super) ends_input: bool,
     pub(super) settings: &'a BeamModelSettings,
     pub(super) edge_penalty_q16: i32,
+    pub(super) embedded_literal_penalty_q16: i32,
     pub(super) prepared_context: Option<&'a PreparedOctagramContext>,
     pub(super) prepared_entry: &'a PreparedEntryMetadata,
     pub(super) prepared_user_score: Option<i32>,
@@ -926,8 +927,14 @@ impl<'model> BeamScoringContext<'model> {
                 }
             })
         });
+        let ascii_penalty =
+            if input.embedded_literal_penalty_q16 > 0 && input.entry.text().is_ascii() {
+                input.embedded_literal_penalty_q16
+            } else {
+                0
+            };
         EntryScoreParts {
-            base: input.prepared_entry.score_q16,
+            base: input.prepared_entry.score_q16.saturating_sub(ascii_penalty),
             user: user_score_q16,
             octagram: octagram_score,
             boundary_penalty: segment_boundary_penalty_q16(path.edge_count(), settings),

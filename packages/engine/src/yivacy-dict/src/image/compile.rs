@@ -64,12 +64,7 @@ pub(crate) fn compile_image(
         }
         key_syllable_offsets.push(u32::try_from(key_syllable_ids.len()).map_err(|_| corrupt())?);
 
-        let code_end = code_pool
-            .len()
-            .checked_add(key.code.len())
-            .ok_or_else(corrupt)?;
-        code_pool.extend_from_slice(key.code.as_bytes());
-        key_code_offsets.push(u32::try_from(code_end).map_err(|_| corrupt())?);
+        append_pool_bytes(&mut code_pool, &mut key_code_offsets, key.code.as_bytes())?;
 
         for (text, weight, annotation) in &key.rows {
             append_pool_bytes(&mut text_pool, &mut row_text_offsets, text.as_bytes())?;
@@ -87,12 +82,11 @@ pub(crate) fn compile_image(
     let mut syllable_offsets = vec![0u32];
     let mut syllable_pool = Vec::new();
     for syllable in &syllables {
-        let end = syllable_pool
-            .len()
-            .checked_add(syllable.len())
-            .ok_or_else(corrupt)?;
-        syllable_pool.extend_from_slice(syllable.as_bytes());
-        syllable_offsets.push(u32::try_from(end).map_err(|_| corrupt())?);
+        append_pool_bytes(
+            &mut syllable_pool,
+            &mut syllable_offsets,
+            syllable.as_bytes(),
+        )?;
     }
 
     let spelling_trie = spelling_builder.finish()?;

@@ -540,11 +540,7 @@ impl EngineHost {
         self.release_session(connection);
         self.queries.drop_connection(connection);
 
-        HostStep {
-            replies: Vec::new(),
-            work: Vec::new(),
-            shutdown_requested: false,
-        }
+        HostStep::default()
     }
 
     #[cfg(test)]
@@ -844,12 +840,9 @@ impl EngineHost {
     }
 
     fn export_user_data(&self, request: UserDataExportRequest) -> EngineResponse {
-        let Some(learning) = self.learning.as_ref() else {
-            return error_response(error_code::INTERNAL);
-        };
-        let bytes = match learning.export_json() {
+        let bytes = match self.with_learning(LearningStore::export_json) {
             Ok(bytes) => bytes,
-            Err(error) => return error_response(error.code().as_u32()),
+            Err(response) => return response,
         };
         match yivacy_host::files::write_atomic(std::path::Path::new(&request.path), &bytes) {
             Ok(()) => EngineResponse::Ack,

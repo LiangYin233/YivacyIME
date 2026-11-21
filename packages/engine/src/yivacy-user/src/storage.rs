@@ -258,8 +258,7 @@ pub(super) fn merge_data(
             if local.counts.get(key) == Some(row) {
                 continue;
             }
-            let reading = serde_json::to_string(&row.reading)
-                .map_err(|_| YivacyError::new(ErrorCode::Parse))?;
+            let reading = reading_json(&row.reading)?;
             entry_stmt
                 .execute(params![
                     code,
@@ -285,8 +284,7 @@ pub(super) fn merge_data(
             if local.permanent_entries.get(key) == Some(row) {
                 continue;
             }
-            let reading = serde_json::to_string(&row.reading)
-                .map_err(|_| YivacyError::new(ErrorCode::Parse))?;
+            let reading = reading_json(&row.reading)?;
             permanent_stmt
                 .execute(params![
                     code,
@@ -336,8 +334,7 @@ pub(super) fn replace_data(
     let transaction = connection.transaction().map_err(map_io)?;
     clear_tables(&transaction, &ALL_TABLES)?;
     for entry in &export.entries {
-        let reading_json = serde_json::to_string(&entry.reading)
-            .map_err(|_| YivacyError::new(ErrorCode::Parse))?;
+        let reading_json = reading_json(&entry.reading)?;
         match entry.layer {
             UserDictionaryLayer::Frequency => {
                 transaction
@@ -425,6 +422,13 @@ pub(super) fn clear_user_rows(
     transaction.commit().map_err(map_io)
 }
 
+fn layer_table(layer: UserDictionaryLayer) -> &'static str {
+    match layer {
+        UserDictionaryLayer::Frequency => "user_entry",
+        UserDictionaryLayer::Permanent => "user_permanent_entry",
+    }
+}
+
 pub(super) fn read_dictionary_page(
     connection: &Connection,
     layer: UserDictionaryLayer,
@@ -432,10 +436,7 @@ pub(super) fn read_dictionary_page(
     page_size: u8,
 ) -> Result<UserDictionaryPage, YivacyError> {
     let offset = i64::try_from(offset).map_err(|_| YivacyError::new(ErrorCode::InvalidInput))?;
-    let table = match layer {
-        UserDictionaryLayer::Frequency => "user_entry",
-        UserDictionaryLayer::Permanent => "user_permanent_entry",
-    };
+    let table = layer_table(layer);
     let total_count: i64 = connection
         .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
             row.get(0)
@@ -471,10 +472,7 @@ pub(super) fn delete_dictionary_entry(
     code: &str,
     text: &str,
 ) -> Result<(), YivacyError> {
-    let table = match layer {
-        UserDictionaryLayer::Frequency => "user_entry",
-        UserDictionaryLayer::Permanent => "user_permanent_entry",
-    };
+    let table = layer_table(layer);
     let transaction = connection.transaction().map_err(map_io)?;
     transaction
         .execute(
@@ -535,7 +533,7 @@ impl LearningTarget for SqlTarget<'_, '_> {
         plan: &EventPlan<'_>,
         counters: Counters,
     ) -> Result<(), YivacyError> {
-        let reading_json = reading_json(plan)?;
+        let reading_json = reading_json(&plan.reading)?;
         self.transaction
             .execute(
                 "INSERT INTO user_entry(code, text, frequency, effective_frequency, source, reading_json) \
@@ -575,7 +573,7 @@ impl LearningTarget for SqlTarget<'_, '_> {
         plan: &EventPlan<'_>,
         counters: Counters,
     ) -> Result<(), YivacyError> {
-        let reading_json = reading_json(plan)?;
+        let reading_json = reading_json(&plan.reading)?;
         self.transaction
             .execute(
                 "INSERT INTO user_permanent_entry(code, text, frequency, effective_frequency, reading_json) \
@@ -686,8 +684,8 @@ fn counters_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Counters> {
     })
 }
 
-fn reading_json(plan: &EventPlan<'_>) -> Result<String, YivacyError> {
-    serde_json::to_string(&plan.reading).map_err(|_| YivacyError::new(ErrorCode::Parse))
+fn reading_json(reading: &[String]) -> Result<String, YivacyError> {
+    serde_json::to_string(reading).map_err(|_| YivacyError::new(ErrorCode::Parse))
 }
 
 fn map_io(error: impl std::fmt::Display) -> YivacyError {

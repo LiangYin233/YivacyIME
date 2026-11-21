@@ -306,13 +306,9 @@ pub(super) fn octagram_score_q16_with_scale(score: f64, q16_per_score_point: f64
     if scaled.is_nan() {
         return 0;
     }
-    if scaled >= f64::from(i32::MAX) {
-        return i32::MAX;
-    }
-    if scaled <= f64::from(i32::MIN) {
-        return i32::MIN;
-    }
-    scaled.round() as i32
+    scaled
+        .round()
+        .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
 }
 
 pub(super) fn candidate_attributes(

@@ -695,25 +695,27 @@ impl Session {
         let clear_analysis_cache = exits_extension_mode
             || (refresh == CandidateRefresh::Immediate && (code.is_empty() || is_extension));
         let composing = !code.is_empty() || !draft.selected_text.is_empty();
-        let transition = if exits_extension_mode {
+        let clear_batch = |candidates_current| {
             TransitionCandidates::Batch(BatchTransition::Clear {
                 next_candidate_id: None,
-                candidates_current: false,
+                candidates_current,
                 clear_analysis_cache,
             })
-        } else if !composing {
-            TransitionCandidates::Batch(BatchTransition::Clear {
-                next_candidate_id: None,
-                candidates_current: true,
-                clear_analysis_cache,
-            })
-        } else if cursor_only {
+        };
+        let retain_snapshot = || {
             TransitionCandidates::Batch(BatchTransition::Retain {
                 segments: self.snapshot.segments.clone(),
                 candidates: self.snapshot.candidates.clone(),
                 candidates_current: self.candidates_current,
                 clear_analysis_cache,
             })
+        };
+        let transition = if exits_extension_mode {
+            clear_batch(false)
+        } else if !composing {
+            clear_batch(true)
+        } else if cursor_only {
+            retain_snapshot()
         } else if refresh == CandidateRefresh::Deferred {
             // Edits arrive on the foreground key path. Keep that path bounded:
             // both segmentation and candidate ranking run once the input has
@@ -725,21 +727,12 @@ impl Session {
                 clear_analysis_cache,
             })
         } else if code.is_empty() {
-            TransitionCandidates::Batch(BatchTransition::Clear {
-                next_candidate_id: None,
-                candidates_current: true,
-                clear_analysis_cache,
-            })
+            clear_batch(true)
         } else if code == raw_input
             && draft.selected_text == self.selected_text
             && self.candidates_current
         {
-            TransitionCandidates::Batch(BatchTransition::Retain {
-                segments: self.snapshot.segments.clone(),
-                candidates: self.snapshot.candidates.clone(),
-                candidates_current: true,
-                clear_analysis_cache,
-            })
+            retain_snapshot()
         } else {
             let input = self.candidate_input(code, &draft.selection_history);
             let computed = self
@@ -856,8 +849,7 @@ impl Session {
         {
             return Err(YivacyError::new(ErrorCode::InputTooLong));
         }
-        let preedit_utf16 =
-            selected_text.encode_utf16().count() + input.as_string().encode_utf16().count();
+        let preedit_utf16 = selected_text.encode_utf16().count() + input.utf16_len();
         if preedit_utf16 > MAX_PREEDIT_UTF16 {
             return Err(YivacyError::new(ErrorCode::ResourceLimit));
         }

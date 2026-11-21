@@ -296,20 +296,16 @@ impl SegmentationAnalysis {
         if usize::from(candidate.consumed_code_len) < self.pinyin_graph.input_len() {
             return CandidateMatchKind::PartialSelection;
         }
-        if let Some(tokens) = token_path.filter(|tokens| !tokens.is_empty()) {
-            let mut reading = Vec::new();
-            for token in tokens {
-                if token.reading.is_empty() {
-                    reading.clear();
-                    break;
-                }
-                reading.extend(token.reading.iter().cloned());
-            }
-            if !reading.is_empty() {
-                return self
-                    .reading_match_kind(&reading)
-                    .unwrap_or(CandidateMatchKind::PrefixCompletion);
-            }
+        if let Some(tokens) = token_path
+            .filter(|tokens| !tokens.is_empty() && tokens.iter().all(|t| !t.reading.is_empty()))
+        {
+            let reading: Vec<String> = tokens
+                .iter()
+                .flat_map(|token| token.reading.iter().cloned())
+                .collect();
+            return self
+                .reading_match_kind(&reading)
+                .unwrap_or(CandidateMatchKind::PrefixCompletion);
         }
         self.dictionary_match_kinds(
             &candidate.code,
@@ -1142,13 +1138,11 @@ fn best_segments_from_edges(
                 ),
                 edge_indexes,
             };
-            let replace = states[next].as_ref().is_none_or(|current| {
-                candidate.cost < current.cost
-                    || (candidate.cost == current.cost
-                        && (candidate.score_q16 > current.score_q16
-                            || (candidate.score_q16 == current.score_q16
-                                && candidate.edge_indexes.len() < current.edge_indexes.len())))
-            });
+            let state_key =
+                |s: &State| (s.cost, std::cmp::Reverse(s.score_q16), s.edge_indexes.len());
+            let replace = states[next]
+                .as_ref()
+                .is_none_or(|current| state_key(&candidate) < state_key(current));
             if replace {
                 states[next] = Some(candidate);
             }

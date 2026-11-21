@@ -75,6 +75,11 @@ impl InputBuffer {
             .sum()
     }
 
+    /// Returns the UTF-16 code-unit length of the buffer without allocating a string.
+    pub(super) fn utf16_len(&self) -> usize {
+        self.symbols.iter().map(|ch| ch.len_utf16()).sum()
+    }
+
     /// Applies a textual key or one cursor/edit operation to a draft buffer.
     pub(super) fn apply(&mut self, action: &Action) -> Result<bool, YivacyError> {
         match action {

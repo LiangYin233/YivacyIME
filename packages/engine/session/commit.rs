@@ -323,7 +323,7 @@ impl Session {
             .ok_or_else(|| YivacyError::new(ErrorCode::CandidateOutOfRange))?;
         if self.selected_text.encode_utf16().count()
             + candidate.text.encode_utf16().count()
-            + draft_input.as_string().encode_utf16().count()
+            + draft_input.utf16_len()
             > MAX_PREEDIT_UTF16
         {
             return Err(YivacyError::new(ErrorCode::ResourceLimit));

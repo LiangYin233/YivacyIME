@@ -159,11 +159,37 @@ pub(in super::super) struct SharedLearningToken {
     pub(in super::super) reading: Arc<[String]>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(in super::super) enum BeamPathReserve {
+    #[default]
+    None,
+    Correction(usize),
+    Exact(usize),
+}
+
+impl BeamPathReserve {
+    pub(in super::super) fn slots(self) -> usize {
+        match self {
+            Self::None => 0,
+            Self::Correction(slots) | Self::Exact(slots) => slots,
+        }
+    }
+
+    pub(in super::super) fn protects(self, path: &PartialPath) -> bool {
+        match self {
+            Self::None => false,
+            Self::Correction(_) => path.correction_edits > 0,
+            Self::Exact(_) => path.correction_edits == 0,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(in super::super) struct PruneScratch {
     context_counts: HashMap<(usize, usize, u8), PruneContext>,
     text_indices: Vec<(usize, Option<usize>)>,
     selected: Vec<usize>,
+    deferred: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -334,7 +360,7 @@ pub(in super::super) fn prune_paths(
     paths: &mut Vec<PartialPath>,
     beam_width: usize,
     paths_per_context: usize,
-    correction_reserve: usize,
+    reserve: BeamPathReserve,
     scratch: &mut PruneScratch,
 ) {
     paths.sort_by(path_order);
@@ -342,35 +368,37 @@ pub(in super::super) fn prune_paths(
     scratch.context_counts.clear();
     scratch.text_indices.clear();
     scratch.selected.clear();
-    let has_correction_candidate =
-        correction_reserve > 0 && paths.iter().any(|path| path.correction_edits > 0);
-    let ordinary_cap = if has_correction_candidate {
-        beam_width.saturating_sub(correction_reserve)
+    scratch.deferred.clear();
+    let reserve_slots = reserve.slots();
+    let has_protected = reserve_slots > 0 && paths.iter().any(|path| reserve.protects(path));
+    let unprotected_cap = if has_protected {
+        beam_width.saturating_sub(reserve_slots)
     } else {
         beam_width
     };
-    let mut selected_corrections = 0usize;
-    let mut deferred_ordinary = Vec::new();
+    let mut selected_protected = 0usize;
     for (index, path) in paths.iter().enumerate() {
-        let is_correction = path.correction_edits > 0;
-        if !is_correction && scratch.selected.len() - selected_corrections >= ordinary_cap {
-            deferred_ordinary.push(index);
+        let is_protected = reserve_slots > 0 && reserve.protects(path);
+        if !is_protected && scratch.selected.len() - selected_protected >= unprotected_cap {
+            scratch.deferred.push(index);
             continue;
         }
-        if try_select_path(index, path, paths, paths_per_context, scratch) && is_correction {
-            selected_corrections += 1;
+        if try_select_path(index, path, paths, paths_per_context, scratch) && is_protected {
+            selected_protected += 1;
         }
         if scratch.selected.len() == beam_width {
             break;
         }
     }
-    if scratch.selected.len() < beam_width && !deferred_ordinary.is_empty() {
-        for index in deferred_ordinary {
+    if scratch.selected.len() < beam_width && !scratch.deferred.is_empty() {
+        let deferred = std::mem::take(&mut scratch.deferred);
+        for &index in &deferred {
             if scratch.selected.len() == beam_width {
                 break;
             }
             try_select_path(index, &paths[index], paths, paths_per_context, scratch);
         }
+        scratch.deferred = deferred;
         scratch.selected.sort_unstable();
     }
     let mut selected = scratch.selected.iter().copied().peekable();

@@ -765,5 +765,38 @@ macro_rules! yivacy_tests {
             let num_res = session.handle(Action::InsertText("num\\yi".into())).unwrap();
             assert!(num_res.snapshot.candidates.iter().any(|c| c.text == "壹"));
         }
+
+        #[test]
+        fn valid_full_spelling_sentence_commits_exact_candidate_instead_of_raw_input() {
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("唐装", ["tang", "zhuang"], 10),
+                DictionaryEntry::from_syllables("洋装", ["yang", "zhuang"], 1_000_000),
+                DictionaryEntry::from_syllables("佯装", ["yang", "zhuang"], 900_000),
+                DictionaryEntry::from_syllables("阳装", ["yang", "zhuang"], 800_000),
+                DictionaryEntry::from_syllables("样装", ["yang", "zhuang"], 700_000),
+                DictionaryEntry::from_syllables("吗", ["ma"], 10_000),
+            ]);
+            let mut parameters = EngineParameters::default();
+            parameters.decoder.beam_width = 4;
+            let engine = Engine::from_parameters(dict, parameters).unwrap();
+            let mut session = engine.new_session();
+
+            let typed = session
+                .handle(Action::InsertText("tangzhuangma".into()))
+                .unwrap();
+            assert!(typed.snapshot.candidates.iter().any(|candidate| {
+                candidate.text == "唐装吗"
+                    && !candidate
+                        .attributes
+                        .contains(&yivacy_types::CandidateAttribute::Correction)
+            }));
+
+            let committed = session.handle(Action::Commit).unwrap();
+            let result = committed
+                .committed
+                .expect("valid full-spelling sentence should commit a candidate");
+            assert_eq!(result.source, yivacy_types::CandidateSource::Dictionary);
+            assert_eq!(result.text, "唐装吗");
+        }
     };
 }

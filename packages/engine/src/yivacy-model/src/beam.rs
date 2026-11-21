@@ -4,8 +4,7 @@ mod path;
 mod ranking;
 
 use super::analysis::{
-    edge_order, has_zero_penalty_full_spelling_path, is_zero_penalty_full_spelling_edge,
-    SegmentEdge, SegmentationAnalysis,
+    edge_order, is_zero_penalty_full_spelling_edge, SegmentEdge, SegmentationAnalysis,
 };
 use super::learned::{
     add_learned_edges, share_learned_buckets, suppress_redundant_beam_abbreviations, BeamEdge,
@@ -17,7 +16,8 @@ use super::scoring::{
     PreparedEntryCache, PreparedEntryMetadata,
 };
 use path::{
-    candidate_has_permanent_user_entry, path_order, prune_paths, PartialPath, PruneScratch,
+    candidate_has_permanent_user_entry, path_order, prune_paths, BeamPathReserve, PartialPath,
+    PruneScratch,
 };
 use ranking::{rank_edge_entries, BeamRankCache, EdgeRankRequest, RankEdgeScratch};
 use std::collections::HashMap;
@@ -31,8 +31,9 @@ use yivacy_types::{is_cancelled, Candidate, CandidateAttribute, CandidateSource,
 
 #[cfg(test)]
 pub(super) use path::{
-    prune_paths as test_prune_paths, PartialPath as TestPartialPath,
-    PruneScratch as TestPruneScratch, SharedLearningToken, SharedPathNode,
+    prune_paths as test_prune_paths, BeamPathReserve as TestBeamPathReserve,
+    PartialPath as TestPartialPath, PruneScratch as TestPruneScratch, SharedLearningToken,
+    SharedPathNode,
 };
 #[cfg(test)]
 pub(super) use ranking::{
@@ -131,17 +132,62 @@ impl BeamSearchSettings {
     }
 }
 
+fn beam_path_reserve(
+    full_spelling_coverage: bool,
+    max_correction_edits: u8,
+    beam_width: usize,
+) -> BeamPathReserve {
+    if max_correction_edits == 0 {
+        BeamPathReserve::None
+    } else if full_spelling_coverage {
+        if beam_width >= 3 {
+            BeamPathReserve::Exact(beam_width - beam_width / 3)
+        } else {
+            BeamPathReserve::Exact(1)
+        }
+    } else if beam_width >= 3 {
+        BeamPathReserve::Correction(beam_width / 3)
+    } else {
+        BeamPathReserve::None
+    }
+}
+
+fn class_floors(
+    target: &[PartialPath],
+    beam_width: usize,
+    reserve: usize,
+    is_protected: impl Fn(&PartialPath) -> bool,
+) -> (Option<i32>, Option<i32>) {
+    let overall_floor = target.last().map(|item| item.score_q16);
+    let protected_count = target.iter().filter(|item| is_protected(item)).count();
+    let unprotected_count = target.len() - protected_count;
+    let unprotected_cap = beam_width.saturating_sub(reserve);
+    let protected_floor = (protected_count >= reserve)
+        .then_some(overall_floor)
+        .flatten();
+    let unprotected_floor = if unprotected_count >= unprotected_cap && unprotected_count > 0 {
+        target
+            .iter()
+            .rev()
+            .find(|item| !is_protected(item))
+            .map(|item| item.score_q16)
+    } else {
+        overall_floor
+    };
+    (protected_floor, unprotected_floor)
+}
+
 /// Encapsulates beam expansion, batch pruning, and score-floor invariants.
 pub(super) struct BeamLattice {
     beams: Vec<Vec<PartialPath>>,
     pending_prune: Vec<bool>,
-    retained_score_floors: Vec<Option<i32>>,
+    retained_exact_score_floors: Vec<Option<i32>>,
     retained_correction_score_floors: Vec<Option<i32>>,
     prune_scratch: PruneScratch,
     search: BeamSearchSettings,
     parameters: Arc<EngineParameters>,
     max_correction_edits: u8,
-    correction_reserve: usize,
+    reserve: BeamPathReserve,
 }
 
 impl BeamLattice {
@@ -150,26 +196,21 @@ impl BeamLattice {
         search: BeamSearchSettings,
         parameters: Arc<EngineParameters>,
         max_correction_edits: u8,
-        reserve_corrections: bool,
+        reserve: BeamPathReserve,
         root: PartialPath,
     ) -> Self {
         let mut beams = vec![Vec::new(); code_len + 1];
         beams[0].push(root);
-        let correction_reserve = if reserve_corrections && search.beam_width >= 3 {
-            search.beam_width / 3
-        } else {
-            0
-        };
         Self {
             beams,
             pending_prune: vec![false; code_len + 1],
-            retained_score_floors: vec![None; code_len + 1],
+            retained_exact_score_floors: vec![None; code_len + 1],
             retained_correction_score_floors: vec![None; code_len + 1],
             prune_scratch: PruneScratch::default(),
             search,
             parameters,
             max_correction_edits,
-            correction_reserve,
+            reserve,
         }
     }
 
@@ -179,7 +220,7 @@ impl BeamLattice {
                 &mut self.beams[position],
                 self.search.beam_width,
                 self.search.paths_per_context,
-                self.correction_reserve,
+                self.reserve,
                 &mut self.prune_scratch,
             );
             self.pending_prune[position] = false;
@@ -187,11 +228,12 @@ impl BeamLattice {
     }
 
     fn accepts_score(&self, position: usize, score_q16: i32, is_correction: bool) -> bool {
-        if is_correction && self.correction_reserve > 0 {
-            self.retained_correction_score_floors[position].is_none_or(|floor| score_q16 >= floor)
+        let floor = if is_correction {
+            self.retained_correction_score_floors[position]
         } else {
-            self.retained_score_floors[position].is_none_or(|floor| score_q16 >= floor)
-        }
+            self.retained_exact_score_floors[position]
+        };
+        floor.is_none_or(|floor| score_q16 >= floor)
     }
 
     fn push_and_maybe_prune(&mut self, end: usize, path: PartialPath) {
@@ -207,29 +249,31 @@ impl BeamLattice {
                 target,
                 self.search.beam_width,
                 self.search.paths_per_context,
-                self.correction_reserve,
+                self.reserve,
                 &mut self.prune_scratch,
             );
             self.pending_prune[end] = false;
             if target.len() == self.search.beam_width {
-                self.retained_score_floors[end] = target
-                    .iter()
-                    .rev()
-                    .find(|item| item.correction_edits == 0 || self.correction_reserve == 0)
-                    .map(|item| item.score_q16);
-                if self.correction_reserve > 0 {
-                    let correction_count = target
-                        .iter()
-                        .filter(|item| item.correction_edits > 0)
-                        .count();
-                    if correction_count >= self.correction_reserve {
-                        self.retained_correction_score_floors[end] = target
-                            .iter()
-                            .rev()
-                            .find(|item| item.correction_edits > 0)
-                            .map(|item| item.score_q16);
+                let (exact_floor, correction_floor) = match self.reserve {
+                    BeamPathReserve::None => {
+                        let overall_floor = target.last().map(|item| item.score_q16);
+                        (overall_floor, overall_floor)
                     }
-                }
+                    BeamPathReserve::Correction(reserve) => {
+                        let (correction_floor, exact_floor) =
+                            class_floors(target, self.search.beam_width, reserve, |item| {
+                                item.correction_edits > 0
+                            });
+                        (exact_floor, correction_floor)
+                    }
+                    BeamPathReserve::Exact(reserve) => {
+                        class_floors(target, self.search.beam_width, reserve, |item| {
+                            item.correction_edits == 0
+                        })
+                    }
+                };
+                self.retained_exact_score_floors[end] = exact_floor;
+                self.retained_correction_score_floors[end] = correction_floor;
             }
         } else {
             self.pending_prune[end] = true;
@@ -259,7 +303,11 @@ impl BeamLattice {
         }
         let code_len = code.chars().count();
         let max_correction_edits = analysis.max_sentence_correction_edits;
-        let reserve_corrections = !analysis.full_spelling_coverage && max_correction_edits > 0;
+        let reserve = beam_path_reserve(
+            analysis.full_spelling_coverage,
+            max_correction_edits,
+            search.beam_width,
+        );
         let edges_by_start = yivacy_rules::measure_stage!(timings, graph_ns, {
             build_beam_edges(
                 analysis,
@@ -281,7 +329,7 @@ impl BeamLattice {
             search,
             Arc::clone(parameters),
             max_correction_edits,
-            reserve_corrections,
+            reserve,
             root,
         );
         lattice.expand_positions(
@@ -498,14 +546,20 @@ impl BeamLattice {
         let mut complete = std::mem::take(&mut self.beams[complete_index]);
         complete.sort_by(path_order);
         let mut candidates: Vec<DecodedCandidate> = Vec::new();
-        let candidate_limit = self.search.limit.min(
-            self.parameters.decoder.max_word_candidates
-                + if self.max_correction_edits > 0 {
-                    self.parameters.decoder.max_correction_candidates
-                } else {
-                    0
-                },
-        );
+        let correction_limit = if self.max_correction_edits > 0 {
+            self.parameters.decoder.max_correction_candidates
+        } else {
+            0
+        };
+        let candidate_limit = self
+            .search
+            .limit
+            .min(self.parameters.decoder.max_word_candidates + correction_limit);
+        let max_correction_words = match self.reserve {
+            BeamPathReserve::Exact(_) => correction_limit.min(candidate_limit.saturating_sub(1)),
+            BeamPathReserve::None | BeamPathReserve::Correction(_) => correction_limit,
+        };
+        let mut correction_words = 0usize;
         for path in complete {
             if is_cancelled(cancellation) {
                 return None;
@@ -513,13 +567,20 @@ impl BeamLattice {
             if candidates.len() >= candidate_limit {
                 break;
             }
+            let text = path.shared.full_text();
+            let is_correction_word =
+                path.correction_edits > 0 && !yivacy_types::is_single_candidate_char(text);
+            if is_correction_word && correction_words >= max_correction_words {
+                continue;
+            }
             if candidates
                 .iter()
-                .any(|candidate| candidate.candidate.text == path.shared.full_text())
+                .any(|candidate| candidate.candidate.text == text)
             {
                 continue;
             }
-            let text = path.shared.full_text().to_owned();
+            let text = text.to_owned();
+            correction_words += usize::from(is_correction_word);
             let token_path = path.shared.learning_tokens();
             let permanent_user_entry =
                 candidate_has_permanent_user_entry(scoring.user_context, code, &text, &token_path);
@@ -594,7 +655,7 @@ fn build_beam_edges<'user>(
     scoring: &BeamScoringContext<'user>,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<Vec<BeamEdge<'user>>>> {
-    let full_spelling_coverage = has_zero_penalty_full_spelling_path(code_len, &analysis.edges);
+    let full_spelling_coverage = analysis.full_spelling_coverage;
     let mut drafts_by_start: Vec<Vec<LearnedEdgeDraft<'user>>> =
         (0..code_len).map(|_| Vec::new()).collect();
     for edge in analysis.edges.iter().cloned() {

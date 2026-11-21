@@ -643,7 +643,7 @@ pub(super) fn is_zero_penalty_full_spelling_edge(edge: &SegmentEdge) -> bool {
     edge.kind == SegmentKind::Exact && edge.correction_edits == 0 && edge.penalty_q16 == 0
 }
 
-pub(super) fn has_zero_penalty_full_spelling_path(input_len: usize, edges: &[SegmentEdge]) -> bool {
+fn has_zero_penalty_full_spelling_path(input_len: usize, edges: &[SegmentEdge]) -> bool {
     if input_len == 0 {
         return false;
     }
@@ -787,74 +787,59 @@ fn segment_edges_inner_with_graph(
         .saturating_sub(raw_edges.len());
     // Raw coverage and an available complete route take priority over the total edge budget.
     // Keep this minimum set even when no budget remains for alternatives.
-    if ranked_edges.len() > non_raw_limit && !full_spelling_coverage {
-        ranked_edges = prune_mixed_segment_edges(
-            dictionary,
-            ranked_edges,
-            chars.len(),
-            non_raw_limit,
-            parameters,
-            cancellation,
-        )?;
-    } else if ranked_edges.len() > non_raw_limit {
-        ranked_edges = retain_full_spelling_budget(ranked_edges, chars.len(), non_raw_limit);
+    if ranked_edges.len() > non_raw_limit {
+        ranked_edges = if full_spelling_coverage {
+            retain_full_spelling_budget(
+                dictionary,
+                ranked_edges,
+                chars.len(),
+                non_raw_limit,
+                parameters,
+                cancellation,
+            )?
+        } else {
+            prune_mixed_segment_edges(
+                dictionary,
+                ranked_edges,
+                chars.len(),
+                non_raw_limit,
+                parameters,
+                cancellation,
+            )?
+        };
     }
     ranked_edges.extend(raw_edges);
     ranked_edges.sort_by(edge_order);
     Some((ranked_edges, pinyin_match_cache))
 }
 
-/// Retains a complete zero-penalty full-spelling route before filling the remaining budget.
+/// Keeps all zero-penalty full-spelling edges when they fit, or prunes them
+/// by start-position round-robin and static entry score while protecting a
+/// complete full-spelling route.
 fn retain_full_spelling_budget(
+    dictionary: &MemoryDictionary,
     ranked_edges: Vec<SegmentEdge>,
     input_len: usize,
     non_raw_limit: usize,
-) -> Vec<SegmentEdge> {
-    let mut by_start = vec![Vec::new(); input_len];
-    for (index, edge) in ranked_edges.iter().enumerate() {
-        if is_zero_penalty_full_spelling_edge(edge) {
-            by_start[edge.start].push(index);
-        }
-    }
-    let can_complete = can_reach_end(
-        input_len,
-        &by_start,
-        |index| ranked_edges[index].end,
-        |_| true,
-    );
-    let mut next_edge = vec![None; input_len];
-    for start in (0..input_len).rev() {
-        if let Some(index) = by_start[start]
-            .iter()
-            .copied()
-            .find(|index| can_complete[ranked_edges[*index].end])
-        {
-            next_edge[start] = Some(index);
-        }
-    }
-    let mut protected = HashSet::new();
-    if can_complete[0] {
-        let mut position = 0;
-        while let Some(index) = next_edge.get(position).copied().flatten() {
-            protected.insert(index);
-            position = ranked_edges[index].end;
-        }
-    }
-    let mut remaining = non_raw_limit.saturating_sub(protected.len());
-    ranked_edges
+    parameters: &EngineParameters,
+    cancellation: Option<&AtomicBool>,
+) -> Option<Vec<SegmentEdge>> {
+    let (mut primary, secondary): (Vec<_>, Vec<_>) = ranked_edges
         .into_iter()
-        .enumerate()
-        .filter_map(|(index, edge)| {
-            if protected.contains(&index) {
-                Some(edge)
-            } else if remaining > 0 {
-                remaining -= 1;
-                Some(edge)
-            } else {
-                None
-            }
-        })
-        .collect()
+        .partition(is_zero_penalty_full_spelling_edge);
+    if primary.len() <= non_raw_limit {
+        let remaining = non_raw_limit - primary.len();
+        primary.extend(secondary.into_iter().take(remaining));
+        return Some(primary);
+    }
+    prune_mixed_segment_edges(
+        dictionary,
+        primary,
+        input_len,
+        non_raw_limit,
+        parameters,
+        cancellation,
+    )
 }
 
 pub(super) fn prune_mixed_segment_edges(
@@ -1257,4 +1242,10 @@ pub(super) fn edge_order(left: &SegmentEdge, right: &SegmentEdge) -> Ordering {
         .then_with(|| left.start.cmp(&right.start))
         .then_with(|| left.code.cmp(&right.code))
         .then_with(|| left.reading.cmp(&right.reading))
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(analysis);
 }

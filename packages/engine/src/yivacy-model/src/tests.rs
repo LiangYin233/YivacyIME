@@ -647,10 +647,122 @@ macro_rules! yivacy_tests {
                 test_path(&["别文"], "前", "词B", 1, 20, 700),
             ];
             let mut scratch = TestPruneScratch::default();
-            test_prune_paths(&mut paths, 4, 1, 0, &mut scratch);
+            test_prune_paths(&mut paths, 4, 1, TestBeamPathReserve::None, &mut scratch);
             assert_eq!(paths.len(), 2);
             assert_eq!(paths[0].shared.full_text(), "同文");
             assert_eq!(paths[1].shared.full_text(), "别文");
+        }
+
+        #[test]
+        fn beam_path_pruning_reserves_exact_paths_against_higher_scoring_corrections() {
+            let mut corr_a = test_path(&["纠1"], "前", "纠1", 1, 1, 4_000);
+            corr_a.correction_edits = 1;
+            let mut corr_b = test_path(&["纠2"], "前", "纠2", 1, 2, 3_900);
+            corr_b.correction_edits = 1;
+            let mut corr_c = test_path(&["纠3"], "前", "纠3", 1, 3, 3_800);
+            corr_c.correction_edits = 1;
+            let mut corr_d = test_path(&["纠4"], "前", "纠4", 1, 4, 3_700);
+            corr_d.correction_edits = 1;
+            let exact_a = test_path(&["精1"], "前", "精1", 1, 5, 200);
+            let exact_b = test_path(&["精2"], "前", "精2", 1, 6, 100);
+
+            let mut paths = vec![
+                corr_a.clone(),
+                corr_b.clone(),
+                corr_c.clone(),
+                corr_d.clone(),
+                exact_a.clone(),
+                exact_b,
+            ];
+            let mut scratch = TestPruneScratch::default();
+            test_prune_paths(&mut paths, 4, 1, TestBeamPathReserve::Exact(2), &mut scratch);
+            assert_eq!(paths.len(), 4);
+            let texts: Vec<_> = paths.iter().map(|path| path.shared.full_text()).collect();
+            assert_eq!(texts, vec!["纠1", "纠2", "精1", "精2"]);
+
+            // When fewer exact paths exist than the reserve, deferred corrections fill remaining slots.
+            let mut sparse = vec![corr_a, corr_b, corr_c, corr_d, exact_a];
+            test_prune_paths(&mut sparse, 4, 1, TestBeamPathReserve::Exact(2), &mut scratch);
+            assert_eq!(sparse.len(), 4);
+            let sparse_texts: Vec<_> = sparse.iter().map(|path| path.shared.full_text()).collect();
+            assert_eq!(sparse_texts, vec!["纠1", "纠2", "纠3", "精1"]);
+        }
+
+        #[test]
+        fn full_spelling_sentence_retains_exact_path_when_correction_scores_higher() {
+            struct IdentityProjection;
+            impl crate::refresh::CandidateTextProjection for IdentityProjection {
+                fn project(&self, text: &str) -> String {
+                    text.to_owned()
+                }
+            }
+
+            let dict = make_dict(&[
+                ("tangzhuang", "唐装", 10, &["tang", "zhuang"]),
+                ("yangzhuang", "洋装", 1_000_000, &["yang", "zhuang"]),
+                ("yangzhuang", "佯装", 900_000, &["yang", "zhuang"]),
+                ("yangzhuang", "阳装", 800_000, &["yang", "zhuang"]),
+                ("yangzhuang", "样装", 700_000, &["yang", "zhuang"]),
+                ("ma", "吗", 10_000, &["ma"]),
+            ]);
+            let mut params = EngineParameters::default();
+            params.decoder.beam_width = 4;
+            let params = Arc::new(params);
+            let analysis = SegmentationAnalysis::new_incremental(
+                &dict,
+                "tangzhuangma",
+                1,
+                None,
+                Arc::clone(&params),
+                None,
+            )
+            .unwrap();
+            assert!(analysis.full_spelling_coverage);
+
+            let decoded = beam_candidates_with_analysis(
+                &dict,
+                &analysis,
+                BeamSearchSettings::new(4, 16),
+                None,
+                &[],
+                None,
+                None,
+            )
+            .unwrap();
+            assert!(decoded.iter().any(|item| {
+                item.candidate.text == "唐装吗"
+                    && !item
+                        .candidate
+                        .attributes
+                        .contains(&yivacy_types::CandidateAttribute::Correction)
+            }));
+
+            let refreshed = crate::refresh::refresh(
+                &dict,
+                None,
+                None,
+                &crate::refresh::CandidateInput {
+                    code: "tangzhuangma",
+                    context: &[],
+                    octagram_context: "",
+                    prior_utf16_len: 0,
+                    prior_char_len: 0,
+                    parameters: &params,
+                    previous_analysis: None,
+                    cancellation: None,
+                },
+                &IdentityProjection,
+            )
+            .unwrap()
+            .unwrap();
+            assert!(refreshed.candidates.iter().any(|item| {
+                item.candidate.text == "唐装吗"
+                    && usize::from(item.candidate.consumed_code_len) == "tangzhuangma".len()
+                    && !item
+                        .candidate
+                        .attributes
+                        .contains(&yivacy_types::CandidateAttribute::Correction)
+            }));
         }
 
         #[test]
@@ -1579,6 +1691,65 @@ macro_rules! yivacy_tests {
                 .candidate
                 .attributes
                 .contains(&CandidateAttribute::Gram));
+        }
+    };
+    (analysis) => {
+        yivacy_tests!(support);
+        use super::*;
+        use std::sync::Arc;
+        use yivacy_rules::EngineParameters;
+
+        #[test]
+        fn full_spelling_edge_budget_round_robins_by_start_and_score() {
+            let dict = make_dict(&[
+                ("xi", "西", 1, &["xi"]),
+                ("xia", "下", 1, &["xia"]),
+                ("xian", "先", 1, &["xian"]),
+                ("xianan", "下难", 1, &["xia", "nan"]),
+                ("xianan", "西安", 1, &["xian", "an"]),
+                ("xiananai", "下难哀", 1, &["xia", "nan", "ai"]),
+                ("xiananai", "西安爱", 1, &["xian", "an", "ai"]),
+                ("anan", "安安", 1, &["an", "an"]),
+                ("ananai", "安安哀", 1, &["an", "an", "ai"]),
+                ("nan", "难", 1, &["nan"]),
+                ("nanai", "难哀", 1, &["nan", "ai"]),
+                ("an", "安", 1, &["an"]),
+                ("anai", "安哀", 1, &["an", "ai"]),
+                ("ai", "哀", 1, &["ai"]),
+                ("shiyi", "试一", 1, &["shi", "yi"]),
+                ("shi", "是", 50_000, &["shi"]),
+                ("yi", "一", 50_000, &["yi"]),
+            ]);
+            let code = "xiananaishiyi";
+            let mut params = EngineParameters::default();
+            // 13 raw edges + 7 non-raw edges = 20 total budget (< 17 zero-penalty exact edges).
+            params.decoder.max_segment_edges = code.len() + 7;
+            let analysis = SegmentationAnalysis::new_incremental(
+                &dict,
+                code,
+                0,
+                None,
+                Arc::new(params),
+                None,
+            )
+            .unwrap();
+
+            assert!(analysis.full_spelling_coverage);
+            assert!(has_zero_penalty_full_spelling_path(code.len(), &analysis.edges));
+            assert!(
+                analysis
+                    .edges
+                    .iter()
+                    .any(|edge| edge.start == 8 && edge.end == 11 && edge.code == "shi"),
+                "high-weight exact edge in second half should survive budget pruning"
+            );
+            assert!(
+                analysis
+                    .edges
+                    .iter()
+                    .any(|edge| edge.start == 11 && edge.end == 13 && edge.code == "yi"),
+                "high-weight trailing exact edge should survive budget pruning"
+            );
         }
     };
 }

@@ -101,23 +101,10 @@ const TSF_CATEGORIES: [windows::core::GUID; 10] = [
     GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
 ];
 
-/// Registers this DLL and a simplified Chinese keyboard profile for the current user.
-pub fn register_current_user() -> windows::core::Result<()> {
-    let explicit_path = std::env::var_os("YIVACY_TSF_DLL").map(std::path::PathBuf::from);
-    with_ole(|| register_current_user_inner(explicit_path.as_deref()))
-}
-
 /// Registers a specific TSF DLL path, useful when the caller is a separate
 /// CLI process rather than the DLL itself.
 pub fn register_current_user_at(dll_path: &std::path::Path) -> windows::core::Result<()> {
-    with_ole(|| register_current_user_inner(Some(dll_path)))
-}
-
-fn register_current_user_inner(
-    explicit_path: Option<&std::path::Path>,
-) -> windows::core::Result<()> {
-    let dll_path = resolve_dll_path(explicit_path)?;
-    register_privileged_inner(&dll_path)
+    register_privileged(dll_path)
 }
 
 /// Registers the machine COM class, TSF language profile, and categories.
@@ -197,16 +184,6 @@ pub fn registered_dll() -> windows::core::Result<Option<std::path::PathBuf>> {
     Ok(Some(std::path::PathBuf::from(
         std::ffi::OsString::from_wide(&value[..length]),
     )))
-}
-
-fn resolve_dll_path(
-    explicit_path: Option<&std::path::Path>,
-) -> windows::core::Result<std::path::PathBuf> {
-    if let Some(path) = explicit_path {
-        Ok(path.to_path_buf())
-    } else {
-        current_module_path().ok_or_else(|| windows::core::Error::from_hresult(E_POINTER))
-    }
 }
 
 fn register_profile_and_categories_inner(dll_path: &std::path::Path) -> windows::core::Result<()> {

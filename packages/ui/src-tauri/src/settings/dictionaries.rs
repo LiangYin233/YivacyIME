@@ -35,8 +35,9 @@ pub(crate) fn import_dictionary_from_path(
     let contents = read_source(source_path)?;
     {
         let mut transaction = root.transaction();
-        let written = transaction.write_dictionary_source(&file, &contents);
-        written.map_err(|error| write_error(error, &transaction))?;
+        transaction
+            .write_dictionary_source(&file, &contents)
+            .map_err(|_| UiError::new("dictionary_write_failed"))?;
     }
     match compile(root) {
         Ok(built) => publish(root, &built),
@@ -57,8 +58,9 @@ pub(crate) fn remove_dictionary(root: &DataRoot, file: &str) -> Result<SettingsS
     }
     {
         let mut transaction = root.transaction();
-        let removed = transaction.remove_dictionary_source(file);
-        removed.map_err(|error| write_error(error, &transaction))?;
+        transaction
+            .remove_dictionary_source(file)
+            .map_err(|_| UiError::new("dictionary_write_failed"))?;
     }
     let built = compile(root)?;
     publish(root, &built)
@@ -142,28 +144,11 @@ fn compile(root: &DataRoot) -> Result<BuiltDictionary, UiError> {
 /// Publishes the image before its manifest, then reports the refreshed state.
 fn publish(root: &DataRoot, built: &BuiltDictionary) -> Result<SettingsState, UiError> {
     with_engine_paused(root, true, |transaction| {
-        let config_path = transaction.desired_config_path();
         transaction
             .write_dictionary_build(&built.image, &built.manifest)
-            .map_err(|error| {
-                crate::error::config_or_operation_error(
-                    error,
-                    &config_path,
-                    "dictionary_config",
-                    "dictionary_write_failed",
-                )
-            })?;
+            .map_err(|_| UiError::new("dictionary_write_failed"))?;
         store::settings_for_transaction(transaction)
     })
-}
-
-fn write_error(error: yivacy_host::ConfigError, root: &DataRoot) -> UiError {
-    crate::error::config_or_operation_error(
-        error,
-        &root.desired_config_path(),
-        "dictionary_config",
-        "dictionary_write_failed",
-    )
 }
 
 /// Keeps only the flat file name of a `.dict.yaml` source.

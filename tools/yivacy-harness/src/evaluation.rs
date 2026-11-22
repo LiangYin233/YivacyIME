@@ -82,7 +82,6 @@ pub struct CaseResult {
 pub struct EvaluationReport {
     pub dictionary_rows: usize,
     pub pack_read_ms: f64,
-    pub index_build_ms: f64,
     pub grammar_load_ms: f64,
     pub grammar_enabled: bool,
     pub incremental: bool,
@@ -271,7 +270,6 @@ pub fn evaluate_file_with_trace(
     let start = Instant::now();
     let dictionary = load_image_file(dictionary)?;
     let pack_read_ms = start.elapsed().as_secs_f64() * 1000.0;
-    let index_build_ms = 0.0;
     let start = Instant::now();
     let mut engine = Engine::with_dictionary(dictionary).with_extension_config(extensions);
     if let Some(path) = grammar {
@@ -292,7 +290,6 @@ pub fn evaluate_file_with_trace(
         writer.flush()?;
     }
     report.pack_read_ms = pack_read_ms;
-    report.index_build_ms = index_build_ms;
     report.grammar_load_ms = grammar_load_ms;
     report.grammar_enabled = grammar.is_some();
     Ok(report)
@@ -457,7 +454,6 @@ fn evaluate_engine_inner(
     Ok(EvaluationReport {
         dictionary_rows: engine.dictionary_size(),
         pack_read_ms: 0.0,
-        index_build_ms: 0.0,
         grammar_load_ms: 0.0,
         grammar_enabled: false,
         incremental,

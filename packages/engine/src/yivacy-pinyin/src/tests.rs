@@ -102,6 +102,11 @@ fn incremental_graph_matches_cold_build_and_shares_closed_prefix_starts() {
                 &inc.abbreviation_edges_by_start[0]
             ));
         }
+        let same = PinyinGraph::new("nihaonihao", edits);
+        let reused = PinyinGraph::new_incremental("nihaonihao", edits, Some(&same));
+        for (old_edges, new_edges) in same.edges_by_start.iter().zip(reused.edges_by_start.iter()) {
+            assert!(Arc::ptr_eq(old_edges, new_edges));
+        }
     }
 }
 

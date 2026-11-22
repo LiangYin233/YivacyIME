@@ -775,6 +775,51 @@ macro_rules! yivacy_tests {
                 vec!["中文词3", "中文词4", "中文词5", "中文词6", "中文词7"]
             );
         }
+
+        #[test]
+        fn rank_final_candidates_normalizes_separated_exact_word_and_uses_it_for_correction_gating() {
+            let mut params = EngineParameters::default();
+            params.ranking.full_spelling_correction_edit_penalty_q16 = 500;
+            let candidates = vec![
+                Candidate {
+                    id: 0,
+                    text: "西安".into(),
+                    consumed_code_len: 5,
+                    code: "xian".into(),
+                    source: CandidateSource::Dictionary,
+                    score_q16: 1_000,
+                    attributes: vec![],
+                    annotation: None,
+                },
+                Candidate {
+                    id: 0,
+                    text: "希安".into(),
+                    consumed_code_len: 5,
+                    code: "xi'an".into(),
+                    source: CandidateSource::Dictionary,
+                    score_q16: 200,
+                    attributes: vec![],
+                    annotation: None,
+                },
+                Candidate {
+                    id: 0,
+                    text: "西安错".into(),
+                    consumed_code_len: 5,
+                    code: "xi'na".into(),
+                    source: CandidateSource::Dictionary,
+                    score_q16: 400,
+                    attributes: vec![CandidateAttribute::Correction],
+                    annotation: None,
+                },
+            ];
+            let ranked = rank_final_candidates(candidates, "xi'an", &params);
+            let xian = ranked.iter().find(|c| c.text == "西安").unwrap();
+            assert_eq!(xian.code, "xi'an");
+            assert!(
+                !ranked.iter().any(|c| c.text == "西安错"),
+                "exact single-token candidate must participate in ordinary_best and gate weak correction: {ranked:?}"
+            );
+        }
     };
     (beam) => {
         yivacy_tests!(support);
@@ -817,6 +862,7 @@ macro_rules! yivacy_tests {
                 edge_count: 1,
                 correction_edits: 0,
                 abbreviation_used: false,
+                uses_penalized_embedded_literal: false,
                 last_word: Arc::from(last_word),
                 previous_word: Arc::from(prev_word),
                 last_word_id: last_id,
@@ -1442,6 +1488,128 @@ macro_rules! yivacy_tests {
             assert!(decoded.iter().any(|d| d.candidate.text == "尼豪"));
             assert!(beam_candidates_with_analysis(&dict, &cold, settings, None, &[], None, Some(&cancelled)).is_none());
         }
+
+        #[test]
+        fn beam_candidates_record_uses_penalized_embedded_literal_only_for_penalized_ascii_edges() {
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("吧", ["ba"], 1_000),
+                DictionaryEntry::from_syllables("萨", ["sa"], 1_000),
+                DictionaryEntry::from_syllables("了", ["le"], 500),
+                DictionaryEntry::from_syllables("我", ["wo"], 1_000),
+                DictionaryEntry::from_syllables("想", ["xiang"], 1_000),
+                DictionaryEntry::from_syllables("马", ["ma"], 1_000),
+                DictionaryEntry::from_syllables("科", ["ke"], 1_000),
+                DictionaryEntry::from_literal_code("sale", "sale", 50_000),
+                DictionaryEntry::from_literal_code("blue", "blue", 10),
+                DictionaryEntry::from_literal_code("make", "make", 10),
+                DictionaryEntry::from_literal_code("麻科", "make", 50_000),
+            ]);
+            let settings = BeamSearchSettings::new(8, 16);
+
+            let basale = beam_candidates_with_analysis(
+                &dict,
+                &SegmentationAnalysis::new(&dict, "basale", 0),
+                settings,
+                None,
+                &[],
+                None,
+                None,
+            )
+            .unwrap();
+            assert!(
+                basale
+                    .iter()
+                    .find(|d| d.candidate.text == "吧sale")
+                    .unwrap()
+                    .uses_penalized_embedded_literal
+            );
+            assert!(
+                !basale
+                    .iter()
+                    .find(|d| d.candidate.text == "吧萨了")
+                    .unwrap()
+                    .uses_penalized_embedded_literal
+            );
+
+            let whole_literal = beam_candidates_with_analysis(
+                &dict,
+                &SegmentationAnalysis::new(&dict, "sale", 0),
+                settings,
+                None,
+                &[],
+                None,
+                None,
+            )
+            .unwrap();
+            assert!(
+                !whole_literal
+                    .iter()
+                    .find(|d| d.candidate.text == "sale")
+                    .unwrap()
+                    .uses_penalized_embedded_literal
+            );
+
+            let apostrophe_literal = beam_candidates_with_analysis(
+                &dict,
+                &SegmentationAnalysis::new(&dict, "ba'sale", 0),
+                settings,
+                None,
+                &[],
+                None,
+                None,
+            )
+            .unwrap();
+            assert!(
+                !apostrophe_literal
+                    .iter()
+                    .find(|d| d.candidate.text == "吧sale")
+                    .unwrap()
+                    .uses_penalized_embedded_literal
+            );
+
+            let non_pinyin_literal = beam_candidates_with_analysis(
+                &dict,
+                &SegmentationAnalysis::new(&dict, "woxiangblue", 0),
+                settings,
+                None,
+                &[],
+                None,
+                None,
+            )
+            .unwrap();
+            assert!(
+                !non_pinyin_literal
+                    .iter()
+                    .find(|d| d.candidate.text == "我想blue")
+                    .unwrap()
+                    .uses_penalized_embedded_literal
+            );
+
+            let make_mixed = beam_candidates_with_analysis(
+                &dict,
+                &SegmentationAnalysis::new(&dict, "woxiangmake", 0),
+                settings,
+                None,
+                &[],
+                None,
+                None,
+            )
+            .unwrap();
+            assert!(
+                !make_mixed
+                    .iter()
+                    .find(|d| d.candidate.text == "我想麻科")
+                    .unwrap()
+                    .uses_penalized_embedded_literal
+            );
+            assert!(
+                make_mixed
+                    .iter()
+                    .find(|d| d.candidate.text == "我想make")
+                    .unwrap()
+                    .uses_penalized_embedded_literal
+            );
+        }
     };
     (refresh) => {
         yivacy_tests!(support);
@@ -2044,6 +2212,55 @@ macro_rules! yivacy_tests {
                 .candidates
                 .iter()
                 .any(|c| c.candidate.text == "我想make"));
+
+            // Penalized embedded-literal sentences must be excluded from best_complete_score /
+            // best_full_pinyin_score so they cannot inflate the cap for prefix completions.
+            let cap_dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("吧", ["ba"], 10),
+                DictionaryEntry::from_syllables("萨", ["sa"], 10),
+                DictionaryEntry::from_syllables("了", ["le"], 10),
+                DictionaryEntry::from_literal_code("sale", "sale", 1_000_000),
+                DictionaryEntry::from_syllables("吧萨了哦", ["ba", "sa", "le", "o"], 500_000),
+            ]);
+            let mut cap_params = EngineParameters::default();
+            cap_params.ranking.embedded_literal_penalty_q16 = 1_000;
+            cap_params.ranking.partial_prefix_penalty_q16 = 0;
+            cap_params.ranking.complete_code_extension_penalty_q16 = 0;
+            cap_params.ranking.prefix_completion_penalty_per_letter_q16 = 0;
+            let cap_params = Arc::new(cap_params);
+            let capped = refresh(
+                &cap_dict,
+                None,
+                None,
+                &CandidateInput {
+                    code: "basale",
+                    context: &[],
+                    octagram_context: "",
+                    prior_utf16_len: 0,
+                    prior_char_len: 0,
+                    parameters: &cap_params,
+                    previous_analysis: None,
+                    cancellation: None,
+                },
+                &IdentityProjection,
+            )
+            .unwrap()
+            .unwrap();
+            let pos_exact = capped
+                .candidates
+                .iter()
+                .position(|c| c.candidate.text == "吧萨了")
+                .unwrap();
+            let pos_prefix = capped
+                .candidates
+                .iter()
+                .position(|c| c.candidate.text == "吧萨了哦")
+                .unwrap();
+            assert!(
+                pos_exact < pos_prefix,
+                "prefix completion must stay below full-pinyin sentence even when penalized literal path scores higher: {:?}",
+                capped.candidates.iter().map(|c| (&c.candidate.text, c.candidate.score_q16)).collect::<Vec<_>>()
+            );
         }
 
         #[test]

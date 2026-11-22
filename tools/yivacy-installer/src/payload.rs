@@ -1,6 +1,5 @@
 //! Verified package payload handling and installer-owned resource operations.
 
-use sha2::{Digest, Sha256};
 use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -553,7 +552,7 @@ fn verify_bytes(path: &Path, bytes: &[u8], expected: &PackageFile) -> io::Result
             "file size changed after package validation",
         ));
     }
-    let digest = format!("{:x}", Sha256::digest(bytes));
+    let digest = host_files::sha256_bytes(bytes);
     if !digest.eq_ignore_ascii_case(&expected.sha256) {
         return Err(invalid_path(
             path,

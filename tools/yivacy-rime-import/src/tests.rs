@@ -293,3 +293,98 @@ fn image_bytes_round_trip_and_source_digest_tracks_content_changes() {
     std::fs::write(&dict_file, "---\nname: solo\n...\n测试\tce shi\t43\n").unwrap();
     assert_ne!(source_digest(&dir.0).unwrap(), digest_before);
 }
+
+#[test]
+fn parses_whitespace_rows_across_column_orders_and_ignores_missing_ellipsis_headers_as_rows() {
+    let dir = TempDir::new("columns-and-header");
+
+    let code_text_weight = dir.0.join("ctw.dict.yaml");
+    std::fs::write(
+        &code_text_weight,
+        "---\nname: ctw\ncolumns:\n  - code\n  - text\n  - weight\n...\nni hao 你好 50\npin yin 拼音\n",
+    )
+    .unwrap();
+    let r1 = build_file(&code_text_weight).unwrap();
+    assert!(
+        r1.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        r1.diagnostics
+    );
+    assert_eq!(r1.manifest.total_rows, 2);
+    let nihao: Vec<_> = r1.dictionary.lookup("nihao", 8).collect();
+    assert_eq!(nihao[0].text(), "你好");
+    assert_eq!(nihao[0].weight(), 50);
+    let pinyin: Vec<_> = r1.dictionary.lookup("pinyin", 8).collect();
+    assert_eq!(pinyin[0].text(), "拼音");
+    assert_eq!(pinyin[0].weight(), 0);
+
+    let code_weight_text = dir.0.join("cwt.dict.yaml");
+    std::fs::write(
+        &code_weight_text,
+        "---\nname: cwt\ncolumns:\n  - code\n  - weight\n  - text\n...\nni hao 75 你好\nshi jie 世界\n",
+    )
+    .unwrap();
+    let r2 = build_file(&code_weight_text).unwrap();
+    assert!(
+        r2.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        r2.diagnostics
+    );
+    let nihao2: Vec<_> = r2.dictionary.lookup("nihao", 8).collect();
+    assert_eq!(nihao2[0].text(), "你好");
+    assert_eq!(nihao2[0].weight(), 75);
+    let shijie: Vec<_> = r2.dictionary.lookup("shijie", 8).collect();
+    assert_eq!(shijie[0].text(), "世界");
+    assert_eq!(shijie[0].weight(), 0);
+
+    let other_orders = dir.0.join("wct.dict.yaml");
+    std::fs::write(
+        &other_orders,
+        "---\nname: wct\ncolumns:\n  - weight\n  - code\n  - text\n...\n90 bei jing 北京\n",
+    )
+    .unwrap();
+    let r3 = build_file(&other_orders).unwrap();
+    assert!(
+        r3.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        r3.diagnostics
+    );
+    let beijing: Vec<_> = r3.dictionary.lookup("beijing", 8).collect();
+    assert_eq!(beijing[0].text(), "北京");
+    assert_eq!(beijing[0].weight(), 90);
+
+    let twc = dir.0.join("twc.dict.yaml");
+    std::fs::write(
+        &twc,
+        "---\nname: twc\ncolumns:\n  - text\n  - weight\n  - code\n...\n上海 60 shang hai\n",
+    )
+    .unwrap();
+    let r4 = build_file(&twc).unwrap();
+    assert!(
+        r4.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        r4.diagnostics
+    );
+    let shanghai: Vec<_> = r4.dictionary.lookup("shanghai", 8).collect();
+    assert_eq!(shanghai[0].text(), "上海");
+    assert_eq!(shanghai[0].weight(), 60);
+
+    // Header-only YAML without `...` imports 0 rows and emits no diagnostics.
+    let header_only = dir.0.join("header_only.dict.yaml");
+    std::fs::write(&header_only, "---\nname: empty\nversion: \"1.0\"\n").unwrap();
+    let r5 = build_file(&header_only).unwrap();
+    assert!(
+        r5.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        r5.diagnostics
+    );
+    assert_eq!(r5.manifest.total_rows, 0);
+
+    // Invalid YAML without `...` reports only `invalid_yaml_header`, never row errors.
+    let broken_header = dir.0.join("broken_header.dict.yaml");
+    std::fs::write(&broken_header, "---\nname: [unclosed\nversion: \"1.0\"\n").unwrap();
+    let r6 = build_file(&broken_header).unwrap();
+    assert_eq!(r6.diagnostics.len(), 1);
+    assert_eq!(r6.diagnostics[0].message, "invalid_yaml_header");
+    assert_eq!(r6.manifest.total_rows, 0);
+}

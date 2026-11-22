@@ -19,8 +19,8 @@ mod session;
 
 pub use candidates::{CandidateQuery, CandidateQueryResult};
 pub use engine::{
-    CandidateStageTimings, Engine, EngineOpenError, EngineOpenOptions, EngineOpenStage,
-    EngineParameters, ExtensionConfig,
+    default_engine_parameters, CandidateStageTimings, Engine, EngineOpenError, EngineOpenOptions,
+    EngineOpenStage, EngineParameters, ExtensionConfig,
 };
 pub use session::{EditResult, Session};
 pub use yivacy_types::{

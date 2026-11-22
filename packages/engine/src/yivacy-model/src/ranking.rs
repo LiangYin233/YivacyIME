@@ -37,20 +37,50 @@ pub trait CandidateTextProjection {
     }
 }
 
+struct DecodedPath {
+    tokens: Vec<LearningToken>,
+    uses_penalized_embedded_literal: bool,
+}
+
 /// Learning paths indexed by the candidate's consumed length and text.
 #[derive(Default)]
-pub(crate) struct DecodedPaths(BTreeMap<u16, BTreeMap<String, Vec<LearningToken>>>);
+pub(crate) struct DecodedPaths(BTreeMap<u16, BTreeMap<String, DecodedPath>>);
 
 impl DecodedPaths {
-    pub(crate) fn insert(&mut self, candidate: &Candidate, path: Vec<LearningToken>) {
+    pub(crate) fn insert(
+        &mut self,
+        candidate: &Candidate,
+        tokens: Vec<LearningToken>,
+        uses_penalized_embedded_literal: bool,
+    ) {
         self.0
             .entry(candidate.consumed_code_len)
             .or_default()
-            .insert(candidate.text.clone(), path);
+            .insert(
+                candidate.text.clone(),
+                DecodedPath {
+                    tokens,
+                    uses_penalized_embedded_literal,
+                },
+            );
     }
 
     pub(crate) fn get(&self, consumed_code_len: u16, text: &str) -> Option<&[LearningToken]> {
-        self.0.get(&consumed_code_len)?.get(text).map(Vec::as_slice)
+        self.0
+            .get(&consumed_code_len)?
+            .get(text)
+            .map(|entry| entry.tokens.as_slice())
+    }
+
+    pub(crate) fn uses_penalized_embedded_literal(
+        &self,
+        consumed_code_len: u16,
+        text: &str,
+    ) -> bool {
+        self.0
+            .get(&consumed_code_len)
+            .and_then(|by_text| by_text.get(text))
+            .is_some_and(|entry| entry.uses_penalized_embedded_literal)
     }
 }
 
@@ -92,7 +122,7 @@ impl<'a> CandidateRanker<'a> {
     ) -> Self {
         let code = analysis.code();
         let input_code_len = code.chars().count();
-        let flattened_code_len = code.chars().filter(|character| *character != '\'').count();
+        let flattened_code_len = code_len_without_separators(code);
         let has_separator = code.contains('\'');
         let single_canonical_syllable =
             !has_separator && yivacy_pinyin::is_pinyin_syllable(canonical_code);
@@ -220,9 +250,9 @@ impl<'a> CandidateRanker<'a> {
             .chain(
                 decoded_sentences
                     .iter()
+                    .filter(|decoded| !decoded.uses_penalized_embedded_literal)
                     .map(|decoded| (&decoded.candidate, Some(decoded.token_path.as_slice()))),
             )
-            .filter(|(_, path)| !Self::path_uses_penalized_embedded_literal(self.analysis, *path))
             .filter_map(|(candidate, path)| {
                 Self::full_spelling_score(self.analysis, &mut self.reading_cache, candidate, path)
             })
@@ -253,6 +283,10 @@ impl<'a> CandidateRanker<'a> {
                     .filter(|candidate| {
                         (!self.single_syllable_query
                             || !crate::recall::is_ascii_word_text(&candidate.text))
+                            && !decoded_paths.uses_penalized_embedded_literal(
+                                candidate.consumed_code_len,
+                                &candidate.text,
+                            )
                             && (candidate.code == code || candidate.code == self.canonical_code)
                     })
                     .map(|candidate| {
@@ -262,7 +296,6 @@ impl<'a> CandidateRanker<'a> {
                         )
                     }),
             )
-            .filter(|(_, path)| !Self::path_uses_penalized_embedded_literal(self.analysis, *path))
             .filter_map(|(candidate, path)| {
                 Self::full_spelling_score(self.analysis, &mut self.reading_cache, candidate, path)
             })
@@ -649,22 +682,6 @@ impl<'a> CandidateRanker<'a> {
             .then_some(candidate.score_q16)
     }
 
-    fn path_uses_penalized_embedded_literal(
-        analysis: &SegmentationAnalysis,
-        path: Option<&[LearningToken]>,
-    ) -> bool {
-        let Some(tokens) = path.filter(|tokens| tokens.len() > 1) else {
-            return false;
-        };
-        tokens.iter().any(|token| {
-            token.reading.is_empty()
-                && analysis
-                    .edges
-                    .iter()
-                    .any(|edge| edge.penalize_embedded_ascii && edge.code == token.code)
-        })
-    }
-
     fn apply_dictionary_context_rank(
         &mut self,
         candidate: &mut Candidate,
@@ -745,6 +762,7 @@ impl<'a> CandidateRanker<'a> {
                     &mut decoded_paths,
                     decoded_candidate,
                     decoded.token_path,
+                    decoded.uses_penalized_embedded_literal,
                     route_to_exact,
                 );
             } else {
@@ -753,6 +771,7 @@ impl<'a> CandidateRanker<'a> {
                     &mut decoded_paths,
                     decoded.candidate,
                     decoded.token_path,
+                    decoded.uses_penalized_embedded_literal,
                     false,
                 );
             }
@@ -1088,6 +1107,7 @@ fn upsert_decoded_candidate(
     decoded_paths: &mut DecodedPaths,
     candidate: Candidate,
     token_path: Vec<LearningToken>,
+    uses_penalized_embedded_literal: bool,
     update_on_equal: bool,
 ) {
     if let Some(target) = targets
@@ -1097,11 +1117,11 @@ fn upsert_decoded_candidate(
         let equal_order = candidate_order(&candidate, target) == Ordering::Equal;
         let replaced = merge_candidate_winner(target, candidate);
         if (replaced || (update_on_equal && equal_order)) && !token_path.is_empty() {
-            decoded_paths.insert(target, token_path);
+            decoded_paths.insert(target, token_path, uses_penalized_embedded_literal);
         }
     } else {
         if !token_path.is_empty() {
-            decoded_paths.insert(&candidate, token_path);
+            decoded_paths.insert(&candidate, token_path, uses_penalized_embedded_literal);
         }
         targets.push(candidate);
     }
@@ -1176,8 +1196,20 @@ fn apply_prefix_penalties(
     );
 }
 
-fn is_committable(candidate: &Candidate, input_code: &str) -> bool {
-    candidate.code == input_code || candidate.is_abbreviation()
+fn code_len_without_separators(code: &str) -> usize {
+    code.chars().filter(|&ch| ch != '\'').count()
+}
+
+fn is_committable(
+    candidate: &Candidate,
+    input_code: &str,
+    flattened_input_code: &str,
+    input_code_len: usize,
+) -> bool {
+    candidate.code == input_code
+        || (usize::from(candidate.consumed_code_len) == input_code_len
+            && candidate.code == flattened_input_code)
+        || candidate.is_abbreviation()
 }
 
 fn initial_gram_score(candidate: &Candidate) -> Option<i32> {
@@ -1210,6 +1242,8 @@ fn merge_candidates(
     if candidates.is_empty() {
         return Vec::new();
     }
+    let flattened_input_code = yivacy_pinyin::strip_code_separators(input_code);
+    let input_code_len = input_code.chars().count();
     candidates.sort_by(|left, right| {
         left.consumed_code_len
             .cmp(&right.consumed_code_len)
@@ -1219,12 +1253,18 @@ fn merge_candidates(
     let mut result = Vec::with_capacity(candidates.len());
     let mut iter = candidates.into_iter();
     let mut current = iter.next().expect("non-empty candidates");
-    let mut can_commit = is_committable(&current, input_code);
+    let mut can_commit =
+        is_committable(&current, input_code, &flattened_input_code, input_code_len);
     let mut gram_score = initial_gram_score(&current);
 
     for candidate in iter {
         if same_candidate_path(&candidate, &current) {
-            can_commit |= is_committable(&candidate, input_code);
+            can_commit |= is_committable(
+                &candidate,
+                input_code,
+                &flattened_input_code,
+                input_code_len,
+            );
             if let Some(score) = initial_gram_score(&candidate) {
                 gram_score = Some(gram_score.map_or(score, |best| best.max(score)));
             }
@@ -1232,7 +1272,8 @@ fn merge_candidates(
         } else {
             push_merged_candidate(&mut result, current, can_commit, gram_score, input_code);
             current = candidate;
-            can_commit = is_committable(&current, input_code);
+            can_commit =
+                is_committable(&current, input_code, &flattened_input_code, input_code_len);
             gram_score = initial_gram_score(&current);
         }
     }
@@ -1266,6 +1307,7 @@ fn append_correction_candidates(
     full_spelling_best: Option<i32>,
 ) -> Vec<Candidate> {
     let input_code_len = input_code.chars().count();
+    let flattened_input_len = code_len_without_separators(input_code);
     let (ordinary_floor, ordinary_best) = if full_spelling_best.is_some() {
         let mut floor: Option<i32> = None;
         let mut best: Option<i32> = None;
@@ -1276,7 +1318,9 @@ fn append_correction_candidates(
             {
                 continue;
             }
-            if !candidate.is_abbreviation() && candidate.code.chars().count() != input_code_len {
+            if !candidate.is_abbreviation()
+                && code_len_without_separators(&candidate.code) != flattened_input_len
+            {
                 continue;
             }
             let score = candidate.score_q16;
@@ -1362,6 +1406,7 @@ pub(crate) fn rank_final_candidates(
     parameters: &EngineParameters,
 ) -> Vec<Candidate> {
     let input_code_len = input_code.chars().count();
+    let flattened_input_len = code_len_without_separators(input_code);
     let full_spelling_best = candidates
         .iter()
         .filter(|candidate| {
@@ -1369,7 +1414,7 @@ pub(crate) fn rank_final_candidates(
                 && !candidate.is_correction()
                 && !candidate.is_abbreviation()
                 && usize::from(candidate.consumed_code_len) == input_code_len
-                && candidate.code.chars().count() == input_code_len
+                && code_len_without_separators(&candidate.code) == flattened_input_len
         })
         .map(|candidate| candidate.score_q16)
         .max();

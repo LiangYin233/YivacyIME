@@ -141,18 +141,18 @@ impl SharedState {
             "{action} reason={reason} context={key:#x} preedit_utf16_len={}",
             update.preedit_utf16.len()
         ));
-        if let Err(error) = edit_session::request_update(
-            &context,
-            self.thread_id.get(),
-            &update,
+        if let Err(error) = edit_session::request_update(edit_session::UpdateSession {
+            context: &context,
+            thread_id: self.thread_id.get(),
+            update: &update,
             composition,
             anchor,
             cursor,
-            true,
-            self.self_weak.clone(),
-            key,
-            true,
-        ) {
+            require_existing_composition: true,
+            state: self.self_weak.clone(),
+            context_key: key,
+            force_async: true,
+        }) {
             tsf_error("composition teardown edit session", &error);
         }
     }
@@ -316,18 +316,18 @@ impl SharedState {
         let (context, composition, anchor, cursor, input_changed) = prepared;
         let needs_edit = input_changed || view.commit_utf16.is_some() || view.end_composition;
         let anchor = match if needs_edit {
-            edit_session::request_update(
-                &context,
-                self.thread_id.get(),
-                &view,
+            edit_session::request_update(edit_session::UpdateSession {
+                context: &context,
+                thread_id: self.thread_id.get(),
+                update: &view,
                 composition,
                 anchor,
                 cursor,
-                false,
-                self.self_weak.clone(),
-                key,
+                require_existing_composition: false,
+                state: self.self_weak.clone(),
+                context_key: key,
                 force_async,
-            )
+            })
         } else {
             Ok(*anchor.borrow())
         } {

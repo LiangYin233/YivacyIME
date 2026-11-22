@@ -281,9 +281,7 @@ fn read_engine_parameters(transaction: &DataTransaction<'_>) -> Result<EngineCon
 }
 
 fn read_candidate_ui(transaction: &DataTransaction<'_>) -> Result<CandidateUiConfig, UiError> {
-    transaction
-        .read_ui_document::<UiPreferences>()
-        .map_err(|_| UiError::new("ui_preferences_read_failed"))
+    crate::ui_preferences::read(transaction)
         .map(|preferences| preferences.unwrap_or_default().candidate_ui)
 }
 

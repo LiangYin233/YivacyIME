@@ -393,15 +393,15 @@ fn response_view_mut(
 fn disconnect_closed_query_owners(
     host: &mut EngineHost,
     owner: ConnectionId,
-    pending_replies: &HashMap<RequestId, (ConnectionId, HostReply)>,
-) -> HostStep {
+    pending_replies: &mut HashMap<RequestId, (ConnectionId, HostReply)>,
+) {
     if pending_replies
         .values()
         .any(|(connection, reply)| *connection == owner && !reply.is_connected())
     {
-        host.disconnect(owner)
-    } else {
-        HostStep::default()
+        let step = host.disconnect(owner);
+        dispatch_replies(step.replies, pending_replies);
+        pending_replies.retain(|_, (connection, _)| *connection != owner);
     }
 }
 
@@ -577,9 +577,7 @@ fn run_host(
                 request_id,
                 result,
             } => {
-                let disconnect_step =
-                    disconnect_closed_query_owners(&mut host, owner, &pending_replies);
-                dispatch_replies(disconnect_step.replies, &mut pending_replies);
+                disconnect_closed_query_owners(&mut host, owner, &mut pending_replies);
                 let step = host.finish_query(owner, query_id, request_id, result);
                 dispatch_step(
                     &mut host,
@@ -592,6 +590,8 @@ fn run_host(
             HostMessage::Disconnect { connection } => {
                 let step = host.disconnect(connection);
                 dispatch_replies(step.replies, &mut pending_replies);
+                pending_replies
+                    .retain(|_, (pending_connection, _)| *pending_connection != connection);
             }
             HostMessage::Request {
                 connection,

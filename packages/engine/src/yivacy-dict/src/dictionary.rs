@@ -350,10 +350,6 @@ impl MemoryDictionary {
             .flat_map(move |key_id| self.lookup_key(key_id, limit))
     }
 
-    pub fn entries(&self) -> impl Iterator<Item = DictionaryEntryView<'_>> {
-        (0..self.layout.key_count).flat_map(|key_id| self.lookup_key(key_id as u32, usize::MAX))
-    }
-
     /// Returns the key range covered by a lexical code prefix.
     pub fn prefix_code_range(&self, prefix: &str) -> Range<usize> {
         let start = self.lower_bound_code(prefix);

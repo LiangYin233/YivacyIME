@@ -3,12 +3,12 @@
 use super::session::Session;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use yivacy_dict::{load_image_file, MemoryDictionary};
 use yivacy_extensions::ExtensionResources;
 pub use yivacy_model::CandidateStageTimings;
 use yivacy_model::OctagramModel;
-pub use yivacy_rules::{EngineParameters, ExtensionConfig};
+pub use yivacy_rules::{default_engine_parameters, EngineParameters, ExtensionConfig};
 use yivacy_types::{ErrorCode, KeyMapping as ConfigKeyMapping, LearningSink, YivacyError};
 
 /// Resource stage at which [`Engine::open`] failed.
@@ -76,12 +76,6 @@ pub struct Engine {
     pub(super) extension_config: ExtensionConfig,
 }
 
-fn default_engine_parameters() -> Arc<EngineParameters> {
-    static DEFAULT: LazyLock<Arc<EngineParameters>> =
-        LazyLock::new(|| Arc::new(EngineParameters::default()));
-    Arc::clone(&DEFAULT)
-}
-
 impl Engine {
     fn from_parts(dictionary: MemoryDictionary, parameters: Arc<EngineParameters>) -> Self {
         Self {
@@ -103,7 +97,7 @@ impl Engine {
     /// Creates an engine backed by the supplied immutable dictionary snapshot.
     #[must_use]
     pub fn with_dictionary(dictionary: MemoryDictionary) -> Self {
-        Self::from_parts(dictionary, default_engine_parameters())
+        Self::from_parts(dictionary, Arc::clone(default_engine_parameters()))
     }
 
     /// Opens an engine from disk-backed dictionary/octagram resources and validated settings.

@@ -6,7 +6,6 @@ use crate::{
 };
 use garde::Validate;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::{self, Read, Write},
@@ -282,9 +281,19 @@ impl DataTransaction<'_> {
         // rename then fails because the target is not empty. Take the next name.
         let quarantine = loop {
             let candidate = next_staging_directory(&staging, "remove");
+            if candidate.exists() {
+                continue;
+            }
             match std::fs::rename(&target, &candidate) {
                 Ok(()) => break candidate,
-                Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => continue,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::AlreadyExists | io::ErrorKind::DirectoryNotEmpty
+                    ) =>
+                {
+                    continue;
+                }
                 Err(error) => {
                     if changed {
                         let previous = previous_config.as_ref().expect("changed config exists");
@@ -397,9 +406,9 @@ fn staging_parent(root: &DataRoot) -> io::Result<PathBuf> {
     let leaf = identity
         .file_name()
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-    let digest = Sha256::digest(identity.as_os_str().as_encoded_bytes());
+    let digest = files::sha256_bytes(identity.as_os_str().as_encoded_bytes());
     Ok(parent.join(format!(
-        ".yivacy-staging-{}-{digest:x}",
+        ".yivacy-staging-{}-{digest}",
         leaf.to_string_lossy()
     )))
 }

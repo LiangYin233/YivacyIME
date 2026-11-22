@@ -45,7 +45,6 @@ impl DataRoot {
             self.octagram_models_dir(),
             self.extensions_dir(),
             self.logs_dir(),
-            self.tmp_dir(),
         ] {
             std::fs::create_dir_all(directory).map_err(|_| DataError::Io)?;
         }
@@ -79,9 +78,6 @@ impl DataRoot {
     }
     pub fn logs_dir(&self) -> PathBuf {
         self.path.join("logs")
-    }
-    pub fn tmp_dir(&self) -> PathBuf {
-        self.path.join("tmp")
     }
     pub fn desired_config_path(&self) -> PathBuf {
         self.path.join("config.json")

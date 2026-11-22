@@ -6,17 +6,17 @@
 
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
+use yivacy_host::files::{
+    discover_dictionary_sources, modified_unix_nanos, sha256_hex, DictionarySourceFile,
+};
 pub use yivacy_host::{BuildManifest, DiagnosticSeverity, ImportDiagnostic, SourceFile};
 use yivacy_pinyin::{
     canonicalize_syllable, flatten_code, infer_reading, is_pinyin_syllable, normalize_code_char,
     MAX_CODE_LENGTH,
 };
 use yivacy_types::{is_valid_entry_text, ErrorCode, YivacyError};
-
-/// Only files with this suffix are accepted as dictionary sources.
-const SOURCE_SUFFIX: &str = ".dict.yaml";
 
 /// Result of compiling one source file or a whole source directory.
 pub struct BuildReport {
@@ -64,19 +64,19 @@ pub fn build_directory(dir: &Path) -> Result<BuildReport, YivacyError> {
     let mut digest = Sha256::new();
     let mut state = BuildState::default();
     let mut files = Vec::with_capacity(sources.len());
-    for (name, path) in &sources {
-        let bytes = std::fs::read(path).map_err(|_| YivacyError::new(ErrorCode::Io))?;
-        hash_source(name, &bytes, &mut digest);
+    for source in &sources {
+        let bytes = std::fs::read(&source.path).map_err(|_| YivacyError::new(ErrorCode::Io))?;
+        hash_source(&source.file, &bytes, &mut digest);
         let contents =
             std::str::from_utf8(&bytes).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
         files.push(state.parse_file(
-            name,
+            &source.file,
             contents,
             bytes.len() as u64,
-            modified_unix_nanos(path),
+            source.modified_unix_nanos,
         ));
     }
-    Ok(state.finish(hex_digest(digest), files))
+    Ok(state.finish(sha256_hex(digest), files))
 }
 
 /// Compiles a single dictionary source file.
@@ -86,17 +86,20 @@ pub fn build_file(path: &Path) -> Result<BuildReport, YivacyError> {
         .and_then(|name| name.to_str())
         .ok_or_else(|| YivacyError::new(ErrorCode::Parse))?;
     let bytes = std::fs::read(path).map_err(|_| YivacyError::new(ErrorCode::Io))?;
-    build_source(name, &bytes, bytes.len() as u64, modified_unix_nanos(path))
+    let modified = std::fs::metadata(path)
+        .ok()
+        .map_or(0, |metadata| modified_unix_nanos(&metadata));
+    build_source(name, &bytes, bytes.len() as u64, modified)
 }
 
 /// Computes the digest of the current source set so callers can detect staleness.
 pub fn source_digest(dir: &Path) -> Result<String, YivacyError> {
     let mut digest = Sha256::new();
-    for (name, path) in discover_sources(dir)? {
-        let bytes = std::fs::read(&path).map_err(|_| YivacyError::new(ErrorCode::Io))?;
-        hash_source(&name, &bytes, &mut digest);
+    for source in discover_sources(dir)? {
+        let bytes = std::fs::read(&source.path).map_err(|_| YivacyError::new(ErrorCode::Io))?;
+        hash_source(&source.file, &bytes, &mut digest);
     }
-    Ok(hex_digest(digest))
+    Ok(sha256_hex(digest))
 }
 
 fn build_source(
@@ -110,42 +113,18 @@ fn build_source(
     hash_source(name, bytes, &mut digest);
     let mut state = BuildState::default();
     let source = state.parse_file(name, contents, source_bytes, modified);
-    Ok(state.finish(hex_digest(digest), vec![source]))
-}
-
-/// Modification time in nanoseconds since the Unix epoch, or zero when the
-/// platform cannot report it.
-fn modified_unix_nanos(path: &Path) -> u64 {
-    std::fs::metadata(path)
-        .ok()
-        .and_then(|metadata| metadata.modified().ok())
-        .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |duration| duration.as_nanos() as u64)
+    Ok(state.finish(sha256_hex(digest), vec![source]))
 }
 
 /// Lists the accepted source files sorted by file name.
-fn discover_sources(dir: &Path) -> Result<Vec<(String, PathBuf)>, YivacyError> {
-    let entries = std::fs::read_dir(dir).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
-    let mut sources = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|_| YivacyError::new(ErrorCode::Io))?;
-        let is_file = entry
-            .file_type()
-            .map_err(|_| YivacyError::new(ErrorCode::Io))?
-            .is_file();
-        if !is_file {
-            continue;
+fn discover_sources(dir: &Path) -> Result<Vec<DictionarySourceFile>, YivacyError> {
+    discover_dictionary_sources(dir).map_err(|_| {
+        if dir.is_dir() {
+            YivacyError::new(ErrorCode::Io)
+        } else {
+            YivacyError::new(ErrorCode::Parse)
         }
-        let file_name = entry.file_name();
-        let Some(file_name) = file_name.to_str() else {
-            continue;
-        };
-        if file_name.ends_with(SOURCE_SUFFIX) {
-            sources.push((file_name.to_owned(), entry.path()));
-        }
-    }
-    sources.sort_by(|left, right| left.0.cmp(&right.0));
-    Ok(sources)
+    })
 }
 
 /// Feeds one source file into the digest in the order the manifest records it.
@@ -154,18 +133,6 @@ fn hash_source(file: &str, bytes: &[u8], digest: &mut Sha256) {
     digest.update([0u8]);
     digest.update((bytes.len() as u64).to_le_bytes());
     digest.update(bytes);
-}
-
-fn hex_digest(digest: Sha256) -> String {
-    use std::fmt::Write;
-
-    digest
-        .finalize()
-        .iter()
-        .fold(String::new(), |mut output, byte| {
-            write!(output, "{byte:02x}").expect("writing to a String cannot fail");
-            output
-        })
 }
 
 /// Column layout and code kind of one source file header.
@@ -194,7 +161,7 @@ impl BuildState {
         let marker = lines.iter().position(|line| line.trim() == "...");
         let (header, row_start, rows) = match marker {
             Some(index) => (lines[..=index].join("\n"), index + 2, &lines[index + 1..]),
-            None => (contents.to_owned(), 1, lines.as_slice()),
+            None => (contents.to_owned(), 1, &lines[..0]),
         };
         let mut name = None;
         let parsed = match serde_yaml::from_str::<serde_yaml::Value>(&header) {
@@ -469,7 +436,9 @@ fn default_columns() -> Vec<String> {
 }
 
 fn default_name(file: &str) -> String {
-    file.strip_suffix(SOURCE_SUFFIX).unwrap_or(file).to_owned()
+    file.strip_suffix(yivacy_host::DataRoot::DICTIONARY_SOURCE_SUFFIX)
+        .unwrap_or(file)
+        .to_owned()
 }
 
 fn parse_rime_row(line: &str, columns: &[String]) -> Vec<String> {
@@ -499,10 +468,14 @@ fn parse_rime_row(line: &str, columns: &[String]) -> Vec<String> {
     };
     let weight_index = columns.iter().position(|column| column == "weight");
     let weight_token_index = weight_index.and_then(|index| {
-        let token_index = match index {
-            0 => Some(0),
-            1 => Some(1),
-            _ => tokens.len().checked_sub(1),
+        let token_index = if index < code_index {
+            Some(index)
+        } else {
+            let non_annotation_after = columns[index + 1..]
+                .iter()
+                .filter(|column| column.as_str() != "annotation")
+                .count();
+            tokens.len().checked_sub(1 + non_annotation_after)
         }?;
         token_looks_like_weight(tokens.get(token_index)?).then_some(token_index)
     });
@@ -519,8 +492,8 @@ fn parse_rime_row(line: &str, columns: &[String]) -> Vec<String> {
         fields[text_index] = values[0].to_owned();
         fields[code_index] = values[1..].join(" ");
     } else {
-        fields[code_index] = values[0].to_owned();
-        fields[text_index] = values[1..].join(" ");
+        fields[text_index] = values[values.len() - 1].to_owned();
+        fields[code_index] = values[..values.len() - 1].join(" ");
     }
     if let (Some(weight_index), Some(token_index)) = (weight_index, weight_token_index) {
         fields[weight_index] = tokens[token_index].to_owned();

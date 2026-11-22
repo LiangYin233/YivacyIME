@@ -88,6 +88,12 @@ fn run(args: Vec<String>) -> Result<i32, String> {
         }
         [command, dev_flag] if command == "register" && dev_flag == "--dev" => {
             ensure_windows("TSF registration")?;
+            let code = run_cargo(&root, &["build", "--offline", "-p", "yivacy-tsf"])?;
+            if code != 0 {
+                return Ok(code);
+            }
+            let dll_path = root.join("target").join("debug").join("yivacy_tsf.dll");
+            let dll_arg = dll_path.to_string_lossy().into_owned();
             run_cargo(&root, &[
                 "run",
                 "--offline",
@@ -96,6 +102,7 @@ fn run(args: Vec<String>) -> Result<i32, String> {
                 "--",
                 "tsf",
                 "register",
+                &dll_arg,
             ])
         }
         [command, dev_flag] if command == "unregister" && dev_flag == "--dev" => {

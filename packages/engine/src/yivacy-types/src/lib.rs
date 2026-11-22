@@ -77,8 +77,6 @@ pub fn text_unit_len(text: &str) -> usize {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[repr(u32)]
 pub enum ErrorCode {
-    /// No error.
-    Ok = 0,
     /// The action, key, or input is malformed.
     InvalidInput = 1001,
     /// The full-Pinyin code buffer exceeded its input limit.
@@ -89,8 +87,6 @@ pub enum ErrorCode {
     NoComposition = 2002,
     /// A handle is unknown, belongs to another thread, or was already released.
     InvalidHandle = 3002,
-    /// A caller-provided output buffer is too small.
-    BufferTooSmall = 3003,
     /// A bounded counter, allocation, or configured limit was exceeded.
     ResourceLimit = 4001,
     /// The pack is truncated, malformed, or fails an integrity check.
@@ -445,11 +441,6 @@ impl LearnedWordIndex {
             non_pinyin_first_tokens,
             permanent_phrases,
         }
-    }
-
-    /// All known-reading groups, in stable reading order.
-    pub fn groups(&self) -> &[LearnedWordGroup] {
-        &self.groups
     }
 
     /// Distinct non-pinyin leading reading tokens, in lexicographical order.

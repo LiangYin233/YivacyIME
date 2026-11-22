@@ -4,10 +4,10 @@ use super::weights::entry_score_q16;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use yivacy_dict::{DictionaryEntryView, MemoryDictionary};
 use yivacy_pinyin::{default_spelling_rules, PinyinGraph, SpellingRules};
-use yivacy_rules::EngineParameters;
+use yivacy_rules::{default_engine_parameters, EngineParameters};
 
 use yivacy_types::{
     is_cancelled, Candidate, CandidateSource, LearningToken, Segment, SegmentKind, YivacyError,
@@ -174,12 +174,6 @@ fn effective_correction_edit_penalty_q16(
     }
 }
 
-pub(super) fn default_engine_parameters() -> Arc<EngineParameters> {
-    static DEFAULT: LazyLock<Arc<EngineParameters>> =
-        LazyLock::new(|| Arc::new(EngineParameters::default()));
-    Arc::clone(&DEFAULT)
-}
-
 impl SegmentationAnalysis {
     /// Builds one bounded analysis using default engine parameters.
     pub fn new(dictionary: &MemoryDictionary, code: &str, max_correction_edits: u8) -> Self {
@@ -188,7 +182,7 @@ impl SegmentationAnalysis {
             code,
             max_correction_edits,
             None,
-            default_engine_parameters(),
+            Arc::clone(default_engine_parameters()),
             None,
         )
         .expect("analysis without cancellation always completes")
@@ -213,7 +207,7 @@ impl SegmentationAnalysis {
             .map(|old| Arc::clone(old.pinyin_graph.rules()))
             .unwrap_or_else(|| {
                 let defaults = default_engine_parameters();
-                if Arc::ptr_eq(&parameters, &defaults) || parameters.as_ref() == defaults.as_ref() {
+                if Arc::ptr_eq(&parameters, defaults) || parameters.as_ref() == defaults.as_ref() {
                     default_spelling_rules()
                 } else {
                     Arc::new(SpellingRules::new(&parameters))

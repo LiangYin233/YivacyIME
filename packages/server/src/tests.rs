@@ -205,5 +205,151 @@ macro_rules! yivacy_tests {
             let _ = comp_rx.try_recv();
             assert!(!host_thread.join().unwrap());
         }
+
+        #[test]
+        fn run_host_fails_deferred_key_and_clears_pending_replies_when_owner_pipe_closes() {
+            use yivacy_engine::{
+                ConfigKeyMapping as KeyMapping, ConfigKeyMappingTrigger as KeyMappingTrigger,
+                ConfigKeyModifiers as KeyModifiers, ConfigKeyOutput as KeyOutput,
+                ConfigKeyPattern as KeyPattern, KeyEventPhase,
+            };
+            use yivacy_ipc::engine::{
+                AttachRequest, EditAction, EditRequest, HelloRequest, KeyContext, KeyRouteRequest,
+                KeyStrokeView,
+            };
+
+            let mappings = vec![KeyMapping {
+                key: KeyPattern {
+                    virtual_key: 0x20,
+                    scan_code: None,
+                    extended: None,
+                    unicode: Some(' '),
+                    modifiers: KeyModifiers(0),
+                    input_mode: None,
+                    when_composing: Some(true),
+                },
+                trigger: KeyMappingTrigger::Down,
+                output: KeyOutput::Commit,
+            }];
+            let dict = yivacy_dict::MemoryDictionary::new([
+                yivacy_dict::DictionaryEntry::from_syllables("你", ["ni"], 1_000),
+            ]);
+            let engine = yivacy_engine::Engine::with_dictionary(dict);
+            let host = EngineHost::new(engine, None, "test-commit").with_key_mappings(mappings);
+            let (tx, rx) = mpsc::channel::<HostMessage>();
+            let (comp_tx, comp_rx) = mpsc::channel::<HostMessage>();
+
+            let open_pipe = |suffix: &str| {
+                let pipe_name = format!(
+                    r"\\.\pipe\YivacyIme.Test.SrvDeferred.{suffix}.{}",
+                    std::process::id()
+                );
+                let cli_handle = std::thread::spawn({
+                    let pipe_name = pipe_name.clone();
+                    move || PipeStream::connect(&pipe_name, Duration::from_secs(2)).unwrap()
+                });
+                let srv = PipeStream::server_timeout(&pipe_name, true, Duration::from_secs(2)).unwrap();
+                let cli = cli_handle.join().unwrap();
+                (srv, cli)
+            };
+            let (srv_owner, cli_owner) = open_pipe("owner");
+            let (srv_aux, _cli_aux) = open_pipe("aux");
+
+            let host_thread = std::thread::spawn(move || {
+                run_host(
+                    yivacy_host::ServerParameters::DEFAULT,
+                    host,
+                    rx,
+                    Logger::new(None, "warn"),
+                    comp_tx,
+                )
+            });
+
+            let send_req = |conn: ConnectionId, stream: &PipeStream, req: EngineRequest| {
+                let (reply_tx, reply_rx) = mpsc::channel::<EngineResponse>();
+                tx.send(HostMessage::Request {
+                    connection: conn,
+                    request: req,
+                    refresh_cancellation: None,
+                    reply: HostReply {
+                        sender: reply_tx,
+                        stream: stream.clone(),
+                        process_id: std::process::id(),
+                    },
+                    shutdown_written: None,
+                })
+                .unwrap();
+                reply_rx
+            };
+
+            let _ = send_req(1, &srv_owner, EngineRequest::Hello(HelloRequest { client_id: "c1".into() }))
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap();
+            let _ = send_req(1, &srv_owner, EngineRequest::Attach(AttachRequest {}))
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap();
+            let _ = send_req(
+                1,
+                &srv_owner,
+                EngineRequest::Edit(EditRequest {
+                    action: EditAction::Key(KeyStrokeView::text('n')),
+                }),
+            )
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap();
+
+            // Auxiliary connection starts background query; completion goes to comp_rx so we control ordering.
+            let aux_query_rx = send_req(
+                2,
+                &srv_aux,
+                EngineRequest::QueryCandidates {
+                    client_id: "c1".into(),
+                    refresh_id: 1,
+                },
+            );
+            let query_complete = comp_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+            // Owner queues a deferred_key while QueryComplete is still buffered in comp_rx.
+            let key_rx = send_req(
+                1,
+                &srv_owner,
+                EngineRequest::RouteKeyEvent(KeyRouteRequest {
+                    phase: KeyEventPhase::Down,
+                    stroke: KeyStrokeView {
+                        virtual_key: 0x20,
+                        ..KeyStrokeView::text(' ')
+                    },
+                    context: KeyContext {
+                        input_mode: yivacy_engine::ConfigInputMode::Chinese,
+                        viewport: None,
+                        navigation_pending: false,
+                        tap_chorded: false,
+                    },
+                }),
+            );
+            // Synchronize FIFO queue so RouteKeyEvent is registered before closing owner's pipe.
+            assert!(matches!(
+                send_req(2, &srv_aux, EngineRequest::Probe { client_id: "c1".into() })
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap(),
+                EngineResponse::Ack
+            ));
+
+            drop(cli_owner);
+            assert!(!srv_owner.is_connected());
+            tx.send(query_complete).unwrap();
+
+            assert!(matches!(
+                key_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+                EngineResponse::Error(e) if e.code == error_code::NO_ACTIVE_SESSION
+            ));
+            assert!(matches!(
+                aux_query_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+                EngineResponse::Error(e) if e.code == error_code::NO_ACTIVE_SESSION
+            ));
+
+            drop(tx);
+            assert!(!host_thread.join().unwrap());
+        }
     };
 }

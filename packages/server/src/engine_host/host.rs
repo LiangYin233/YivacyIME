@@ -72,7 +72,7 @@ impl Default for HostOptions {
             #[cfg(test)]
             data_dir: PathBuf::new(),
             octagram_model_id: None,
-            parameters: Arc::new(yivacy_engine::EngineParameters::default()),
+            parameters: Arc::clone(yivacy_engine::default_engine_parameters()),
             key_mappings: Vec::new(),
             extensions: ExtensionConfig::default(),
             extension_resources: None,
@@ -280,8 +280,13 @@ impl QueryTracker {
         None
     }
 
-    fn drop_connection(&mut self, connection: ConnectionId) {
-        self.refreshes.remove(&connection);
+    fn drop_connection(
+        &mut self,
+        connection: ConnectionId,
+    ) -> Option<(RequestId, KeyRouteRequest)> {
+        self.refreshes
+            .remove(&connection)
+            .and_then(|current| current.deferred_key)
     }
 }
 
@@ -496,10 +501,8 @@ impl EngineHost {
         }
 
         match request {
-            EngineRequest::Attach(attach) => {
-                HostStep::reply(request_id, self.attach(connection, attach))
-            }
-            EngineRequest::Detach => HostStep::reply(request_id, self.detach(connection)),
+            EngineRequest::Attach(attach) => self.attach(request_id, connection, attach),
+            EngineRequest::Detach => self.detach(request_id, connection),
             EngineRequest::Input(input) => {
                 HostStep::reply(request_id, self.input(connection, input))
             }
@@ -585,10 +588,9 @@ impl EngineHost {
     /// Releases the client, active session, and background queries owned by `connection`.
     pub(crate) fn disconnect(&mut self, connection: ConnectionId) -> HostStep {
         self.clients.remove(&connection);
-        self.release_session(connection);
-        self.queries.drop_connection(connection);
-
-        HostStep::default()
+        let mut step = self.release_session(connection);
+        self.fail_deferred_key(&mut step, connection);
+        step
     }
 
     #[cfg(test)]
@@ -673,7 +675,26 @@ impl EngineHost {
         step
     }
 
-    fn attach(&mut self, connection: ConnectionId, _attach: AttachRequest) -> EngineResponse {
+    fn fail_deferred_key(&mut self, step: &mut HostStep, connection: ConnectionId) {
+        if let Some((key_request_id, _)) = self.queries.drop_connection(connection) {
+            step.replies.push((
+                key_request_id,
+                error_response(error_code::NO_ACTIVE_SESSION),
+            ));
+        }
+    }
+
+    fn attach(
+        &mut self,
+        request_id: RequestId,
+        connection: ConnectionId,
+        _attach: AttachRequest,
+    ) -> HostStep {
+        let mut step = HostStep::default();
+        if let Some(previous_owner) = self.session.as_ref().map(|active| active.owner) {
+            self.fail_deferred_key(&mut step, previous_owner);
+        }
+        self.fail_deferred_key(&mut step, connection);
         let session = self
             .engine
             .new_session_with_key_mappings(self.key_mappings.clone());
@@ -682,14 +703,16 @@ impl EngineHost {
             owner: connection,
             session,
         });
-        response
+        step.replies.push((request_id, response));
+        step
     }
 
-    fn detach(&mut self, connection: ConnectionId) -> EngineResponse {
-        self.release_session(connection);
+    fn detach(&mut self, request_id: RequestId, connection: ConnectionId) -> HostStep {
+        let mut step = self.release_session(connection);
         // Detach is idempotent. A delayed request from an old owner must not
         // clear a session that a different connection has since attached.
-        EngineResponse::Ack
+        step.replies.push((request_id, EngineResponse::Ack));
+        step
     }
 
     fn session_owned(&self, connection: ConnectionId) -> Option<&Session> {
@@ -699,10 +722,13 @@ impl EngineHost {
             .map(|active| &active.session)
     }
 
-    fn release_session(&mut self, connection: ConnectionId) {
+    fn release_session(&mut self, connection: ConnectionId) -> HostStep {
+        let mut step = HostStep::default();
         if self.session_owned(connection).is_some() {
             self.session = None;
+            self.fail_deferred_key(&mut step, connection);
         }
+        step
     }
 
     fn active_session(&mut self, connection: ConnectionId) -> Option<&mut Session> {

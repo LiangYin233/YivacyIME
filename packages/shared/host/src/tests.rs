@@ -262,8 +262,22 @@ macro_rules! yivacy_tests {
             assert_eq!(after_remove.and_then(|c| c.octagram_model_id), None);
             assert!(!tx.root.octagram_model(&published.id).unwrap().exists());
 
-            // Dead-PID leftover staging dir is swept while current PID staging dir survives.
+            // remove_resource skips an existing non-empty quarantine directory matching the next serial.
+            let staged_retry = root
+                .stage_resource(ResourceKind::Octagram, &b"gram-retry"[..], &serde_json::json!({"name":"m2"}))
+                .unwrap();
+            let published_retry = tx.publish_resource(staged_retry, false).unwrap();
             let staging = staging_parent(tx.root).unwrap();
+            let colliding_serial = NEXT_STAGE.load(std::sync::atomic::Ordering::Relaxed);
+            let colliding_dir = staging.join(format!("remove-{}-{colliding_serial}", std::process::id()));
+            std::fs::create_dir_all(&colliding_dir).unwrap();
+            std::fs::write(colliding_dir.join("leftover"), b"stale").unwrap();
+            tx.remove_resource(ResourceKind::Octagram, &published_retry.id).unwrap();
+            assert!(!tx.root.octagram_model(&published_retry.id).unwrap().exists());
+            assert!(colliding_dir.is_dir());
+            let _ = std::fs::remove_dir_all(&colliding_dir);
+
+            // Dead-PID leftover staging dir is swept while current PID staging dir survives.
             let dead = staging.join("stage-4294967290-99");
             let live = staging.join(format!("stage-{}-99", std::process::id()));
             std::fs::create_dir_all(&dead).unwrap();

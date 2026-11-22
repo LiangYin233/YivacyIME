@@ -15,7 +15,6 @@ pub struct PinyinRuleSet {
     pub initials: &'static [&'static str],
     pub erased_spellings: &'static [&'static str],
     pub uv_aliases: &'static [UvAliasRule],
-    pub single_vowel_initials: &'static [&'static str],
     pub single_vowel_finals: &'static [&'static str],
 }
 
@@ -40,7 +39,6 @@ pub const PINYIN_RULES: PinyinRuleSet = PinyinRuleSet {
             final_suffix: "",
         },
     ],
-    single_vowel_initials: PINYIN_INITIALS,
     single_vowel_finals: &["a", "o", "e", "i", "u", "v"],
 };
 

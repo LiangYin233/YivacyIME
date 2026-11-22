@@ -49,7 +49,6 @@
 .compact-band { padding: 20px 24px; }
 .user-dictionary-actions { flex: 0 0 auto; white-space: nowrap; }
 .section-copy h2, .panel h2 { margin: 5px 0 6px; color: tokens.$text-primary; font-size: tokens.$text-lg; letter-spacing: 0; }
-.section-copy p { margin: 0; color: tokens.$text-secondary; font-size: tokens.$text-sm; line-height: 1.7; }
 .settings-select-wrap {
   position: relative; display: inline-flex; align-items: center; min-width: 0;
 }
@@ -101,7 +100,6 @@
 .callout-icon { display: grid; place-items: center; width: 23px; height: 23px; flex: 0 0 23px; border: 1px solid #8bcaa3; border-radius: 7px; color: #2b7249; font-size: 12px; }
 .callout strong { color: tokens.$text-accent; font-size: tokens.$text-sm; }
 .callout p { margin: 4px 0 0; color: tokens.$text-secondary; font-size: tokens.$text-xs; }
-.callout .text-button { margin-left: auto; white-space: nowrap; }
 .primary-button { min-height: 36px; border-radius: tokens.$control-radius; padding: 0 14px; font-size: tokens.$text-sm; }
 .primary-button { border: 1px solid #168251; color: #fff; background: tokens.$brand-strong; box-shadow: 0 3px 6px rgba(22, 139, 85, .16); }
 .file-picker-button { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; white-space: nowrap; cursor: pointer; }
@@ -152,7 +150,6 @@
   strong, > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   strong { color: tokens.$text-primary; font-size: tokens.$text-md; }
   > span { margin-top: 4px; color: tokens.$text-secondary; font-size: tokens.$text-xs; }
-  code { margin-left: 3px; }
 }
 .octagram-status {
   min-width: 58px; color: tokens.$text-muted; font-size: tokens.$text-xs; text-align: right;

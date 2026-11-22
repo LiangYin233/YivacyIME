@@ -8,6 +8,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
+/// Computes a lowercase hex SHA-256 digest from an active hasher.
+pub fn sha256_hex(digest: sha2::Sha256) -> String {
+    use sha2::Digest;
+    format!("{:x}", digest.finalize())
+}
+
 /// Computes a lowercase hex SHA-256 digest for an in-memory buffer.
 pub fn sha256_bytes(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
@@ -23,10 +29,60 @@ pub fn sha256_file(path: &Path) -> io::Result<String> {
     loop {
         let read = file.read(&mut buffer)?;
         if read == 0 {
-            return Ok(format!("{:x}", digest.finalize()));
+            return Ok(sha256_hex(digest));
         }
         digest.update(&buffer[..read]);
     }
+}
+
+/// One discovered top-level `*.dict.yaml` dictionary source file.
+pub struct DictionarySourceFile {
+    pub file: String,
+    pub stem: String,
+    pub path: PathBuf,
+    pub bytes: u64,
+    pub modified_unix_nanos: u64,
+}
+
+/// Modification time in nanoseconds since the Unix epoch, or zero when unavailable.
+pub fn modified_unix_nanos(metadata: &std::fs::Metadata) -> u64 {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |duration| duration.as_nanos() as u64)
+}
+
+/// Lists top-level `*.dict.yaml` dictionary sources under `dir`, sorted by file name.
+pub fn discover_dictionary_sources(dir: &Path) -> io::Result<Vec<DictionarySourceFile>> {
+    let entries = std::fs::read_dir(dir)?;
+    let mut sources = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let file_name = entry.file_name();
+        let Some(file) = file_name.to_str() else {
+            continue;
+        };
+        let Some(stem) = file.strip_suffix(crate::DataRoot::DICTIONARY_SOURCE_SUFFIX) else {
+            continue;
+        };
+        if stem.is_empty() {
+            continue;
+        }
+        let metadata = entry.metadata()?;
+        sources.push(DictionarySourceFile {
+            file: file.to_owned(),
+            stem: stem.to_owned(),
+            path: entry.path(),
+            bytes: metadata.len(),
+            modified_unix_nanos: modified_unix_nanos(&metadata),
+        });
+    }
+    sources.sort_by(|left, right| left.file.cmp(&right.file));
+    Ok(sources)
 }
 
 /// Finds the first unused `import-*` name, including ids reserved by configuration.

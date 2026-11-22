@@ -537,9 +537,6 @@ impl CandidatePresenter {
             if self.registration.borrow().is_some() {
                 self.end_ui();
             }
-            if changed {
-                self.notify_ui(UPDATED);
-            }
             return;
         }
         if !was_active {

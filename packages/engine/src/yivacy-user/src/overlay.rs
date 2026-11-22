@@ -89,13 +89,6 @@ impl UserOverlay {
             .fold(0.0, f64::max)
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.counts.is_empty()
-            && self.permanent_entries.is_empty()
-            && self.context_unigrams.is_empty()
-            && self.context_bigrams.is_empty()
-    }
-
     pub(super) fn to_entries(&self) -> Vec<UserDataEntry> {
         let mut entries: Vec<_> = self
             .counts

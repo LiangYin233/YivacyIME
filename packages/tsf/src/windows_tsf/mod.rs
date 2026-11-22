@@ -21,9 +21,8 @@ pub use com_server::{DllCanUnloadNow, DllGetClassObject};
 use key_preflight::KeyPreflight;
 use key_routing::{key_identity, normalize_key, KeyIdentity};
 pub use registration::{
-    activate_current_user, disable_current_user, enable_current_user, register_current_user,
-    register_current_user_at, register_privileged, registered_dll, unregister_current_user,
-    unregister_privileged,
+    activate_current_user, disable_current_user, enable_current_user, register_current_user_at,
+    register_privileged, registered_dll, unregister_current_user, unregister_privileged,
 };
 use runtime::{current_module_path, request_settings_window};
 
@@ -319,7 +318,7 @@ impl SharedState {
                 .borrow()
                 .as_ref()
                 .filter(|state| state.key == context_key)
-                .is_none_or(|state| Rc::ptr_eq(&state.composition, composition));
+                .is_some_and(|state| Rc::ptr_eq(&state.composition, composition));
         slot_is_current && active_slot_is_current
     }
 

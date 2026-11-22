@@ -6,7 +6,7 @@ import {
   MAX_CANDIDATE_HIGHLIGHT_MS,
   MIN_CANDIDATES_PER_PAGE,
 } from "../../runtimeContracts";
-import type { CandidateUiConfig } from "../../types";
+import type { CandidateColors, CandidateUiConfig } from "../../types";
 import {
   candidateAppearanceStyle,
   candidateThemeForColors,
@@ -24,10 +24,21 @@ const durations = [
   { key: "highlight_ms", label: "高亮过渡", max: MAX_CANDIDATE_HIGHLIGHT_MS },
 ] as const;
 
+function sameCandidateColors(left: CandidateColors, right: CandidateColors): boolean {
+  return left.background === right.background
+    && left.foreground === right.foreground
+    && left.border === right.border
+    && left.accent === right.accent
+    && left.selection === right.selection
+    && left.muted === right.muted;
+}
+
 function sameCandidateUi(left: CandidateUiConfig, right: CandidateUiConfig): boolean {
-  const keys = Object.keys(left) as (keyof CandidateUiConfig)[];
-  return keys.length === Object.keys(right).length
-    && keys.every((key) => Object.is(left[key], right[key]));
+  return left.candidates_per_page === right.candidates_per_page
+    && left.enter_ms === right.enter_ms
+    && left.exit_ms === right.exit_ms
+    && left.highlight_ms === right.highlight_ms
+    && sameCandidateColors(left.colors, right.colors);
 }
 
 export function AppearancePage() {

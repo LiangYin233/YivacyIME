@@ -10,21 +10,18 @@ import type { UserDictionaryCounts, UserDictionaryLayer, UserDictionaryPage as U
 const LAYER_META: Record<UserDictionaryLayer, {
   countKey: keyof UserDictionaryCounts;
   title: string;
-  description: string;
   frequencyHeader: string;
   emptyText: string;
 }> = {
   permanent: {
     countKey: "permanent_count",
     title: "用户词典记忆",
-    description: "",
     frequencyHeader: "频次",
     emptyText: "暂无永久词条",
   },
   frequency: {
     countKey: "frequency_count",
     title: "智能调频记忆",
-    description: "",
     frequencyHeader: "使用次数",
     emptyText: "暂无调频记录",
   },
@@ -74,7 +71,7 @@ function DictionaryLayerTable({ layer, counts }: { layer: UserDictionaryLayer; c
   const [page, setPage] = useState<UserDictionaryPageData | null>(null);
   const [loading, setLoading] = useState(true);
   const pageCount = Math.ceil(totalCount / MAX_USER_DICTIONARY_PAGE_SIZE);
-  const { title, description } = meta;
+  const { title } = meta;
 
   useEffect(() => {
     if (pageIndex > Math.max(0, pageCount - 1)) {
@@ -124,7 +121,7 @@ function DictionaryLayerTable({ layer, counts }: { layer: UserDictionaryLayer; c
   return (
     <section className="panel table-panel">
       <div className="table-toolbar">
-        <div className="table-summary"><strong>{title}</strong><span>{description}</span></div>
+        <div className="table-summary"><strong>{title}</strong></div>
         <span className="nav-count">{totalCount.toLocaleString()} 条</span>
       </div>
       <div className="user-table-wrap">

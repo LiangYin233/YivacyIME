@@ -47,6 +47,7 @@ pub(super) use ranking::{
 pub(crate) struct DecodedCandidate {
     pub(crate) candidate: Candidate,
     pub(crate) token_path: Vec<LearningToken>,
+    pub(crate) uses_penalized_embedded_literal: bool,
 }
 
 /// Nested decode costs and work counts, populated with `benchmark-timings`.
@@ -662,6 +663,7 @@ impl BeamLattice {
                         .flatten(),
                 },
                 token_path,
+                uses_penalized_embedded_literal: path.uses_penalized_embedded_literal,
             });
         }
         Some(candidates)

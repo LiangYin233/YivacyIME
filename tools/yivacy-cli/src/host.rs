@@ -81,14 +81,46 @@ pub(super) fn tsf_activate() -> i32 {
     }
 }
 
+#[cfg(any(windows, test))]
+fn resolve_tsf_dll_path(
+    explicit_path: Option<&Path>,
+    env_path: Option<std::ffi::OsString>,
+    current_exe: Option<&Path>,
+) -> Result<std::path::PathBuf, String> {
+    let candidate = if let Some(path) = explicit_path {
+        path.to_path_buf()
+    } else if let Some(path) = env_path.filter(|value| !value.is_empty()) {
+        std::path::PathBuf::from(path)
+    } else {
+        let exe = current_exe
+            .ok_or_else(|| "could not resolve executable path for yivacy_tsf.dll".to_owned())?;
+        exe.with_file_name("yivacy_tsf.dll")
+    };
+    if !candidate.is_file() {
+        return Err(format!(
+            "TSF DLL not found: {} (pass [dll] or set YIVACY_TSF_DLL)",
+            candidate.display()
+        ));
+    }
+    Ok(candidate)
+}
+
 pub(super) fn tsf_registration(register: bool, dll_path: Option<&Path>) -> i32 {
     #[cfg(windows)]
     {
         let result = if register {
-            dll_path.map_or_else(
-                yivacy_tsf::register_current_user,
-                yivacy_tsf::register_current_user_at,
-            )
+            let resolved = match resolve_tsf_dll_path(
+                dll_path,
+                std::env::var_os("YIVACY_TSF_DLL"),
+                std::env::current_exe().ok().as_deref(),
+            ) {
+                Ok(path) => path,
+                Err(message) => {
+                    eprintln!("TSF profile registration failed: {message}");
+                    return 4;
+                }
+            };
+            yivacy_tsf::register_current_user_at(&resolved)
         } else {
             yivacy_tsf::unregister_current_user()
         };
@@ -125,4 +157,9 @@ pub(super) fn tsf_registration(register: bool, dll_path: Option<&Path>) -> i32 {
         eprintln!("TSF profile registration requires a Windows host");
         2
     }
+}
+
+#[cfg(test)]
+mod tests {
+    crate::tests::yivacy_tests!(host);
 }

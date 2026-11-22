@@ -13,6 +13,14 @@ pub use parameters::*;
 
 pub use pinyin::PINYIN_RULES;
 
+/// Returns the shared default [`EngineParameters`] instance so `Arc::ptr_eq`
+/// fast paths succeed across crates.
+pub fn default_engine_parameters() -> &'static std::sync::Arc<EngineParameters> {
+    static DEFAULT: std::sync::LazyLock<std::sync::Arc<EngineParameters>> =
+        std::sync::LazyLock::new(|| std::sync::Arc::new(EngineParameters::default()));
+    &DEFAULT
+}
+
 #[macro_export]
 macro_rules! measure_stage {
     ($timings:expr, $field:ident, $value:expr) => {{

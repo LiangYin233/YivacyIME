@@ -213,15 +213,6 @@ fn execute_inner<S: Session>(
     }
     perform(
         progress,
-        PlanStep::EnsureDataLayout,
-        "创建数据目录结构",
-        || {
-            data.ensure_layout()
-                .map_err(|error| io::Error::other(format!("{error:?}")))
-        },
-    )?;
-    perform(
-        progress,
         PlanStep::InstallDefaultResources,
         "安装默认词典，补齐配置和表情资源",
         || {

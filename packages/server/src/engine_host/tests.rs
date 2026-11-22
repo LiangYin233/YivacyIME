@@ -356,6 +356,85 @@ macro_rules! yivacy_tests {
                     if d.view.as_ref().and_then(|v| v.commit_utf16.as_ref()).is_some()
             ));
         }
+
+        #[test]
+        fn disconnect_detach_and_attach_takeover_fail_deferred_key_and_clear_query_tracker() {
+            let mappings = vec![KeyMapping {
+                key: KeyPattern {
+                    virtual_key: VK_SPACE,
+                    scan_code: None,
+                    extended: None,
+                    unicode: Some(' '),
+                    modifiers: KeyModifiers(0),
+                    input_mode: None,
+                    when_composing: Some(true),
+                },
+                trigger: KeyMappingTrigger::Down,
+                output: KeyOutput::Commit,
+            }];
+            let route_space = || KeyRouteRequest {
+                phase: KeyEventPhase::Down,
+                stroke: KeyStrokeView {
+                    virtual_key: VK_SPACE,
+                    ..KeyStrokeView::text(' ')
+                },
+                context: KeyContext {
+                    input_mode: InputMode::Chinese,
+                    viewport: None,
+                    navigation_pending: false,
+                    tap_chorded: false,
+                },
+            };
+
+            // 1. disconnect while holding a deferred_key fails it with NO_ACTIVE_SESSION.
+            let mut host = EngineHost::new(Engine::with_dictionary(test_dict()), None, "c")
+                .with_key_mappings(mappings.clone());
+            let _ = host.handle(1, EngineRequest::Hello(HelloRequest { client_id: "c1".into() }));
+            let _ = host.handle(1, EngineRequest::Attach(AttachRequest {}));
+            let _ = host.handle(1, EngineRequest::Edit(EditRequest { action: EditAction::Key(KeyStrokeView::text('n')) }));
+            let mut bg = host.handle_request(10, 1, std::process::id(), EngineRequest::RefreshCandidates { refresh_id: 1 }, None);
+            let deferred = host.handle_request(11, 1, std::process::id(), EngineRequest::RouteKeyEvent(route_space()), None);
+            assert!(deferred.replies.is_empty());
+
+            let disc = host.disconnect(1);
+            assert!(matches!(
+                disc.replies.as_slice(),
+                [(11, EngineResponse::Error(e))] if e.code == error_code::NO_ACTIVE_SESSION
+            ));
+            let HostWork::Query { owner, query_id, request_id, query } = bg.work.pop().unwrap() else {
+                panic!("expected query");
+            };
+            let finished = host.finish_query(owner, query_id, request_id, query.run());
+            assert!(matches!(
+                finished.replies.as_slice(),
+                [(10, EngineResponse::Error(e))] if e.code == error_code::NO_ACTIVE_SESSION
+            ));
+
+            // 2. Detach fails deferred_key and clears QueryTracker so re-attach refresh_id=1 is not superseded.
+            let _ = host.handle(1, EngineRequest::Hello(HelloRequest { client_id: "c1".into() }));
+            let _ = host.handle(1, EngineRequest::Attach(AttachRequest {}));
+            let _ = host.handle(1, EngineRequest::Edit(EditRequest { action: EditAction::Key(KeyStrokeView::text('n')) }));
+            let _ = host.handle_request(20, 1, std::process::id(), EngineRequest::RefreshCandidates { refresh_id: 5 }, None);
+            let _ = host.handle_request(21, 1, std::process::id(), EngineRequest::RouteKeyEvent(route_space()), None);
+            let detach_step = host.handle_request(22, 1, std::process::id(), EngineRequest::Detach, None);
+            assert!(matches!(
+                detach_step.replies.as_slice(),
+                [(21, EngineResponse::Error(e)), (22, EngineResponse::Ack)] if e.code == error_code::NO_ACTIVE_SESSION
+            ));
+            let _ = host.handle(1, EngineRequest::Attach(AttachRequest {}));
+            let _ = host.handle(1, EngineRequest::Edit(EditRequest { action: EditAction::Key(KeyStrokeView::text('n')) }));
+            let next_bg = host.handle_request(23, 1, std::process::id(), EngineRequest::RefreshCandidates { refresh_id: 1 }, None);
+            assert_eq!(next_bg.work.len(), 1);
+
+            // 3. Attach takeover by another connection fails old owner's deferred_key.
+            let _ = host.handle(2, EngineRequest::Hello(HelloRequest { client_id: "c2".into() }));
+            let _ = host.handle_request(24, 1, std::process::id(), EngineRequest::RouteKeyEvent(route_space()), None);
+            let takeover = host.handle_request(25, 2, std::process::id(), EngineRequest::Attach(AttachRequest {}), None);
+            assert!(matches!(
+                takeover.replies.as_slice(),
+                [(24, EngineResponse::Error(e)), (25, EngineResponse::Update(_))] if e.code == error_code::NO_ACTIVE_SESSION
+            ));
+        }
     };
     (view) => {
         use super::*;

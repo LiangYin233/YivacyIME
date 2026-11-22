@@ -72,7 +72,6 @@ impl Selection {
         match self.operation {
             Operation::Install => {
                 steps.extend([
-                    PlanStep::EnsureDataLayout,
                     PlanStep::InstallDefaultResources,
                     PlanStep::RegisterTsf,
                     PlanStep::EnableCurrentUser,
@@ -102,7 +101,6 @@ pub enum PlanStep {
     StopRuntime,
     UnregisterTsf,
     ClearData,
-    EnsureDataLayout,
     InstallDefaultResources,
     RegisterTsf,
     EnableCurrentUser,
@@ -121,7 +119,6 @@ impl PlanStep {
             Self::StopRuntime => "停止正在运行的组件",
             Self::UnregisterTsf => "注销输入法配置",
             Self::ClearData => "清理应用数据",
-            Self::EnsureDataLayout => "创建数据目录结构",
             Self::InstallDefaultResources => "安装默认资源",
             Self::RegisterTsf => "注册输入法",
             Self::EnableCurrentUser => "启用当前用户的输入法",

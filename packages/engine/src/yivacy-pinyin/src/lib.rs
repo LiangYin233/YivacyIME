@@ -223,7 +223,7 @@ pub fn is_single_vowel_syllable(syllable: &str) -> bool {
         return false;
     }
     let final_part = PINYIN_RULES
-        .single_vowel_initials
+        .initials
         .iter()
         .find_map(|initial| syllable.strip_prefix(initial))
         .unwrap_or(syllable);

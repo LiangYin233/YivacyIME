@@ -223,6 +223,54 @@ macro_rules! yivacy_tests {
             assert_eq!(import_user_data(&target_db, &corrupt), 3);
         }
     };
+
+    (host) => {
+        use super::*;
+        use crate::tests::TempDir;
+
+        #[test]
+        fn resolve_tsf_dll_path_prefers_explicit_then_env_then_exe_sibling_and_rejects_missing() {
+            let dir = TempDir::new("host-dll");
+            let explicit = dir.0.join("explicit.dll");
+            let env_dll = dir.0.join("env.dll");
+            let exe_dir = dir.0.join("bin");
+            std::fs::create_dir_all(&exe_dir).unwrap();
+            let exe = exe_dir.join("yivacy.exe");
+            let sibling_dll = exe_dir.join("yivacy_tsf.dll");
+
+            std::fs::write(&explicit, b"dll").unwrap();
+            std::fs::write(&env_dll, b"dll").unwrap();
+
+            // Missing sibling DLL fails cleanly instead of returning the .exe path.
+            assert!(resolve_tsf_dll_path(None, None, Some(&exe)).is_err());
+            assert!(
+                resolve_tsf_dll_path(None, Some(std::ffi::OsString::new()), Some(&exe)).is_err()
+            );
+
+            std::fs::write(&sibling_dll, b"dll").unwrap();
+            assert_eq!(
+                resolve_tsf_dll_path(
+                    Some(&explicit),
+                    Some(env_dll.as_os_str().to_owned()),
+                    Some(&exe)
+                )
+                .unwrap(),
+                explicit
+            );
+            assert_eq!(
+                resolve_tsf_dll_path(None, Some(env_dll.as_os_str().to_owned()), Some(&exe))
+                    .unwrap(),
+                env_dll
+            );
+            assert_eq!(
+                resolve_tsf_dll_path(None, None, Some(&exe)).unwrap(),
+                sibling_dll
+            );
+            assert!(
+                resolve_tsf_dll_path(Some(&dir.0.join("missing.dll")), None, Some(&exe)).is_err()
+            );
+        }
+    };
 }
 
 pub(crate) use yivacy_tests;

@@ -109,6 +109,11 @@ impl PinyinGraph {
         rules: Arc<SpellingRules>,
     ) -> Self {
         let previous = previous.filter(|old| Arc::ptr_eq(&old.rules, &rules) || old.rules == rules);
+        if let Some(old) = previous
+            .filter(|old| old.input == code && old.max_correction_edits == max_correction_edits)
+        {
+            return old.clone();
+        }
         let chars: Vec<char> = code.chars().collect();
         let common_prefix = previous
             .filter(|old| old.max_correction_edits == max_correction_edits)

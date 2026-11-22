@@ -19,6 +19,7 @@ pub(in super::super) struct PartialPath {
     pub(in super::super) edge_count: u16,
     pub(in super::super) correction_edits: u8,
     pub(in super::super) abbreviation_used: bool,
+    pub(in super::super) uses_penalized_embedded_literal: bool,
     pub(in super::super) last_word: Arc<str>,
     pub(in super::super) previous_word: Arc<str>,
     pub(in super::super) last_word_id: usize,
@@ -45,6 +46,7 @@ impl PartialPath {
             edge_count: 0,
             correction_edits: 0,
             abbreviation_used: false,
+            uses_penalized_embedded_literal: false,
             last_word,
             previous_word,
             last_word_id,
@@ -93,6 +95,8 @@ impl PartialPath {
                     && edge.penalty_q16
                         > i32::from(edge.correction_syllables)
                             .saturating_mul(correction_edit_penalty_q16)),
+            uses_penalized_embedded_literal: self.uses_penalized_embedded_literal
+                || (edge.penalize_embedded_ascii && scored.entry.text().is_ascii()),
             last_word: word,
             previous_word: Arc::clone(&self.last_word),
             last_word_id: word_id,

@@ -23,13 +23,11 @@ fn learned_word(
 #[test]
 fn error_codes_keep_abi_values() {
     for (code, expected) in [
-        (ErrorCode::Ok, 0),
         (ErrorCode::InvalidInput, 1001),
         (ErrorCode::InputTooLong, 1004),
         (ErrorCode::CandidateOutOfRange, 1005),
         (ErrorCode::NoComposition, 2002),
         (ErrorCode::InvalidHandle, 3002),
-        (ErrorCode::BufferTooSmall, 3003),
         (ErrorCode::ResourceLimit, 4001),
         (ErrorCode::CorruptPack, 4002),
         (ErrorCode::UnsupportedPack, 4003),

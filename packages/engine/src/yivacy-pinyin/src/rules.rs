@@ -77,14 +77,6 @@ impl SpellingRules {
         }
     }
 
-    pub fn correction_edit_limit(&self) -> u8 {
-        self.correction_edit_limit
-    }
-
-    pub fn max_sentence_correction_edits(&self) -> u8 {
-        self.max_sentence_correction_edits
-    }
-
     pub fn effective_max_correction_edits(&self) -> u8 {
         self.max_sentence_correction_edits
             .max(self.correction_edit_limit)
@@ -109,7 +101,7 @@ impl SpellingRules {
 
 impl Default for SpellingRules {
     fn default() -> Self {
-        Self::new(&EngineParameters::default())
+        Self::new(yivacy_rules::default_engine_parameters())
     }
 }
 

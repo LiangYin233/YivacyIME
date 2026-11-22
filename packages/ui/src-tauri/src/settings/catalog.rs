@@ -5,7 +5,7 @@ use crate::error::UiError;
 use crate::settings::lifecycle::engine_server_path;
 use crate::settings::{DictionaryItem, OctagramMetadata, OctagramModelItem};
 use std::path::Path;
-use std::time::UNIX_EPOCH;
+use yivacy_host::files::{discover_dictionary_sources, DictionarySourceFile};
 use yivacy_host::{BuildManifest, DataRoot};
 
 pub(crate) fn import_file_name<'a>(
@@ -46,37 +46,31 @@ fn imported_resource_dirs(dir: std::path::PathBuf) -> Vec<(String, std::path::Pa
 }
 
 pub(crate) fn discover_dictionaries(root: &DataRoot) -> Vec<DictionaryItem> {
+    let Ok(sources) = discover_dictionary_sources(&root.dictionary_dir()) else {
+        return Vec::new();
+    };
     let manifest = manifest_for(root);
     let fresh = root.dictionary_cache().is_file()
         && manifest
             .as_ref()
-            .is_some_and(|manifest| manifest_matches_sources(root, manifest));
-    let Ok(entries) = std::fs::read_dir(root.dictionary_dir()) else {
-        return Vec::new();
-    };
-    let mut dictionaries: Vec<DictionaryItem> = entries
-        .flatten()
-        .filter(|entry| entry.file_type().is_ok_and(|file_type| file_type.is_file()))
-        .filter_map(|entry| {
-            let file = entry.file_name().to_str()?.to_owned();
-            let stem = file.strip_suffix(DataRoot::DICTIONARY_SOURCE_SUFFIX)?;
-            if stem.is_empty() {
-                return None;
-            }
-            let source = manifest
-                .as_ref()
-                .filter(|_| fresh)
-                .and_then(|manifest| manifest.files.iter().find(|source| source.file == file));
-            Some(DictionaryItem {
-                name: source.map_or_else(|| stem.to_owned(), |source| source.name.clone()),
+            .is_some_and(|manifest| manifest_matches_sources(&sources, manifest));
+    sources
+        .into_iter()
+        .map(|source_file| {
+            let source = manifest.as_ref().filter(|_| fresh).and_then(|manifest| {
+                manifest
+                    .files
+                    .iter()
+                    .find(|source| source.file == source_file.file)
+            });
+            DictionaryItem {
+                name: source.map_or(source_file.stem, |source| source.name.clone()),
                 rows: source.map(|source| source.rows),
                 stale: !fresh,
-                file,
-            })
+                file: source_file.file,
+            }
         })
-        .collect();
-    dictionaries.sort_by(|left, right| left.file.cmp(&right.file));
-    dictionaries
+        .collect()
 }
 
 /// The cached build summary, or `None` when it is missing or unreadable.
@@ -89,44 +83,29 @@ fn manifest_for(root: &DataRoot) -> Option<BuildManifest> {
 ///
 /// Size plus modification time is enough to catch edits; the build itself
 /// records these values for the installed copy.
-fn manifest_matches_sources(root: &DataRoot, manifest: &BuildManifest) -> bool {
-    let mut recorded: Vec<(String, u64, u64)> = manifest
+fn manifest_matches_sources(sources: &[DictionarySourceFile], manifest: &BuildManifest) -> bool {
+    let mut recorded: Vec<(&str, u64, u64)> = manifest
         .files
         .iter()
         .map(|source| {
             (
-                source.file.clone(),
+                source.file.as_str(),
                 source.bytes,
                 source.modified_unix_nanos,
             )
         })
         .collect();
     recorded.sort();
-    let Ok(entries) = std::fs::read_dir(root.dictionary_dir()) else {
-        return false;
-    };
-    let mut current = Vec::new();
-    for entry in entries.flatten() {
-        if !entry.file_type().is_ok_and(|file_type| file_type.is_file()) {
-            continue;
-        }
-        let Some(file) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        if !file.ends_with(DataRoot::DICTIONARY_SOURCE_SUFFIX) {
-            continue;
-        }
-        let Ok(metadata) = entry.metadata() else {
-            return false;
-        };
-        let modified = metadata
-            .modified()
-            .ok()
-            .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |duration| duration.as_nanos() as u64);
-        current.push((file, metadata.len(), modified));
-    }
-    current.sort();
+    let current: Vec<(&str, u64, u64)> = sources
+        .iter()
+        .map(|source| {
+            (
+                source.file.as_str(),
+                source.bytes,
+                source.modified_unix_nanos,
+            )
+        })
+        .collect();
     current == recorded
 }
 

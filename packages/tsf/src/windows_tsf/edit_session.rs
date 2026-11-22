@@ -315,18 +315,32 @@ fn dispatch_edit_session(
     Ok(())
 }
 
-pub(super) fn request_update(
-    context: &ITfContext,
-    thread_id: u32,
-    update: &SessionView,
-    composition: Rc<RefCell<CompositionSlot>>,
-    anchor: Rc<RefCell<RECT>>,
-    cursor: Rc<Cell<u32>>,
-    require_existing_composition: bool,
-    state: Weak<SharedState>,
-    context_key: usize,
-    force_async: bool,
-) -> windows::core::Result<RECT> {
+pub(super) struct UpdateSession<'a> {
+    pub(super) context: &'a ITfContext,
+    pub(super) thread_id: u32,
+    pub(super) update: &'a SessionView,
+    pub(super) composition: Rc<RefCell<CompositionSlot>>,
+    pub(super) anchor: Rc<RefCell<RECT>>,
+    pub(super) cursor: Rc<Cell<u32>>,
+    pub(super) require_existing_composition: bool,
+    pub(super) state: Weak<SharedState>,
+    pub(super) context_key: usize,
+    pub(super) force_async: bool,
+}
+
+pub(super) fn request_update(params: UpdateSession<'_>) -> windows::core::Result<RECT> {
+    let UpdateSession {
+        context,
+        thread_id,
+        update,
+        composition,
+        anchor,
+        cursor,
+        require_existing_composition,
+        state,
+        context_key,
+        force_async,
+    } = params;
     cursor.set(preedit_cursor_offset(update.cursor_utf16, &update.preedit_utf16) as u32);
     let asynchronous = force_async
         || state
@@ -353,7 +367,8 @@ pub(super) fn request_update(
         flags,
         Some("RequestEditSession edit session"),
     )?;
-    Ok(*anchor.borrow())
+    let rect = *anchor.borrow();
+    Ok(rect)
 }
 
 pub(super) fn context_key(context: &ITfContext) -> usize {
@@ -510,29 +525,23 @@ fn apply_update(ec: u32, session: &EditSession) -> windows::core::Result<()> {
             "Range.SetCompositionAttribute",
             apply_display_attribute(context, ec, &range),
         )?;
-        let caret_range = unsafe { current.GetRange() }?;
         let cursor_offset = preedit_cursor_offset(update.cursor_utf16, &update.preedit_utf16);
-        let mut shifted = 0;
-        tsf_result("Range.SetCaretPosition", unsafe {
-            caret_range.Collapse(ec, TF_ANCHOR_START)?;
-            caret_range.ShiftEnd(ec, cursor_offset, &mut shifted, std::ptr::null())?;
-            caret_range.Collapse(ec, TF_ANCHOR_END)
-        })?;
+        let caret_range = tsf_result(
+            "Range.SetCaretPosition",
+            composition_caret_range(ec, &current, cursor_offset as u32),
+        )?;
         tsf_result(
             "Context.SetSelection",
-            set_selection_range(caret_range, |selection| unsafe {
+            set_selection_range(caret_range.clone(), |selection| unsafe {
                 context.SetSelection(ec, std::slice::from_ref(selection))
             }),
         )?;
-    }
-    if !update.end_composition && update.commit_utf16.is_none() {
         if let Ok(view) = unsafe { context.GetActiveView() } {
             // GetTextExt must use a range fetched after SetText; the range
             // captured before the update can be empty for the first key.
-            let text_ext_range = composition_caret_range(ec, &current, update.cursor_utf16)?;
             let mut rect = RECT::default();
             let mut clipped = false.into();
-            if unsafe { view.GetTextExt(ec, &text_ext_range, &mut rect, &mut clipped) }.is_ok() {
+            if unsafe { view.GetTextExt(ec, &caret_range, &mut rect, &mut clipped) }.is_ok() {
                 *anchor.borrow_mut() = rect;
             }
         }

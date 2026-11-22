@@ -15,11 +15,11 @@ test("AppearancePage saves theme/page size changes and locks theme cards for cus
   const dom = installUiDom({
     tauri: true,
     invokeHandler: async (cmd, args) => {
-      if (cmd === "settings_get_state") return state;
+      if (cmd === "settings_get_state") return structuredClone(state);
       if (cmd === "settings_get_user_dictionary_counts") return state.user_dictionary_counts;
       if (cmd === "settings_update") {
-        state = { ...state, candidate_ui: args.change.config };
-        return state;
+        state = { ...state, candidate_ui: structuredClone(args.change.config) };
+        return structuredClone(state);
       }
       return undefined;
     },
@@ -63,6 +63,15 @@ test("AppearancePage saves theme/page size changes and locks theme cards for cus
         },
       });
       assert.equal(saveBtn().disabled, true);
+      assert.equal(first.container.querySelector(".panel-meta")?.textContent, "已保存");
+
+      // Restoring defaults with cloned IPC payload also settles back to saved state.
+      await clickElement(first.container.querySelector(".panel-heading .text-button"));
+      assert.equal(saveBtn().disabled, false);
+      assert.equal(first.container.querySelector(".panel-meta")?.textContent, "有未保存的更改");
+      await clickElement(saveBtn());
+      assert.equal(saveBtn().disabled, true);
+      assert.equal(first.container.querySelector(".panel-meta")?.textContent, "已保存");
     } finally {
       await first.unmount();
     }

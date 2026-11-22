@@ -768,7 +768,7 @@ impl BeamModelSettings {
     #[cfg(test)]
     pub(super) fn new(user_context_weight_percent: u8, boundary_penalty_units: u8) -> Self {
         Self {
-            parameters: Arc::new(EngineParameters::default()),
+            parameters: Arc::clone(yivacy_rules::default_engine_parameters()),
             user_context_weight_percent,
             boundary_penalty_units,
             weight_scale: DictionaryWeightScale::default(),

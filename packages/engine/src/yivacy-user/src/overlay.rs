@@ -389,12 +389,7 @@ pub(super) struct UserContextSnapshot {
 
 impl ContextScoreSnapshot for UserContextSnapshot {
     fn has_ranking_data(&self) -> bool {
-        !self.unigram.is_empty()
-            || !self.outgoing.is_empty()
-            || self.total_unigrams != 0.0
-            || !self.word_preference.is_empty()
-            || !self.phrase_preference.is_empty()
-            || !self.learned_word_index.is_empty()
+        !self.unigram.is_empty() || !self.outgoing.is_empty() || !self.phrase_preference.is_empty()
     }
 
     fn context_history_window(&self, history: &[String]) -> Option<usize> {

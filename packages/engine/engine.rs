@@ -44,7 +44,7 @@ impl std::error::Error for EngineOpenError {}
 pub struct EngineOpenOptions {
     pub dictionary_path: PathBuf,
     pub octagram_path: Option<PathBuf>,
-    pub parameters: EngineParameters,
+    pub parameters: Arc<EngineParameters>,
     pub extension_config: ExtensionConfig,
     pub extension_resources: Option<Arc<ExtensionResources>>,
     pub learning_sink: Option<Arc<dyn LearningSink>>,
@@ -57,7 +57,7 @@ impl EngineOpenOptions {
         Self {
             dictionary_path: dictionary_path.into(),
             octagram_path: None,
-            parameters: EngineParameters::default(),
+            parameters: Arc::clone(default_engine_parameters()),
             extension_config: ExtensionConfig::default(),
             extension_resources: None,
             learning_sink: None,
@@ -131,7 +131,7 @@ impl Engine {
             .unwrap_or_else(|| Arc::new(ExtensionResources::builtin()));
         Ok(Self {
             dictionary: Arc::new(dictionary),
-            parameters: Arc::new(options.parameters),
+            parameters: options.parameters,
             octagram_model,
             learning_sink: options.learning_sink,
             extension_resources,

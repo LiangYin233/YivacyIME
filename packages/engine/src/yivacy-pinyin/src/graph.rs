@@ -189,6 +189,30 @@ impl PinyinGraph {
             .unwrap_or(&[])
     }
 
+    /// Returns whether the input has a complete path containing multiple syllables.
+    pub fn has_multi_syllable_path(&self) -> bool {
+        if self.input_len == 0 {
+            return false;
+        }
+        let mut reachable = vec![[false; 3]; self.input_len + 1];
+        reachable[0][0] = true;
+        for position in 0..self.input_len {
+            for edge in self.edges_from(position) {
+                if edge.correction_edits > 0 {
+                    continue;
+                }
+                let increment = usize::from(edge.syllable.is_some());
+                for syllable_count in 0..3 {
+                    if reachable[position][syllable_count] {
+                        let next_count = (syllable_count + increment).min(2);
+                        reachable[edge.end][next_count] = true;
+                    }
+                }
+            }
+        }
+        reachable[self.input_len][2]
+    }
+
     /// Outgoing full, abbreviation, partial, and apostrophe-boundary edges.
     ///
     /// [`Self::edges_from`] keeps its original full-spelling contract for
@@ -324,6 +348,86 @@ impl PinyinGraph {
         });
         result.truncate(limit);
         result
+    }
+
+    /// Returns the minimum match penalty for a complete zero-edit match across the entire input.
+    pub fn matches_reading_full_span(
+        &self,
+        reading: &[String],
+        max_states_per_start: usize,
+    ) -> Option<i32> {
+        if reading.is_empty()
+            || self.input_len == 0
+            || reading.len() > self.input_len
+            || max_states_per_start == 0
+            || !self.has_viable_reading_start(0, reading, 0)
+        {
+            return None;
+        }
+
+        let mut pending = BinaryHeap::new();
+        let mut best_seen = HashMap::new();
+        pending.push(std::cmp::Reverse((0i32, 0usize, 0usize)));
+        best_seen.insert((0usize, 0usize), 0i32);
+        let mut scheduled = 1usize;
+        let mut visited = 0usize;
+
+        while let Some(std::cmp::Reverse((penalty, position, reading_index))) = pending.pop() {
+            if best_seen
+                .get(&(position, reading_index))
+                .is_some_and(|&best| best < penalty)
+            {
+                continue;
+            }
+            if visited >= max_states_per_start {
+                break;
+            }
+            visited += 1;
+            if reading_index == reading.len() && position == self.input_len {
+                return Some(penalty);
+            }
+
+            for edge in self.matching_edges_from(position) {
+                if edge.correction_edits > 0 || edge.is_partial {
+                    continue;
+                }
+                let next_reading_index = match edge.syllable.as_deref() {
+                    None => reading_index,
+                    Some(syllable)
+                        if reading_index < reading.len() && reading[reading_index] == syllable =>
+                    {
+                        reading_index + 1
+                    }
+                    Some(_) => continue,
+                };
+                schedule_full_span_state(
+                    &mut pending,
+                    &mut best_seen,
+                    &mut scheduled,
+                    (edge.end, next_reading_index),
+                    penalty.saturating_add(edge.match_penalty),
+                    max_states_per_start,
+                );
+            }
+            if let Some(token) = reading
+                .get(reading_index)
+                .filter(|t| !is_pinyin_syllable(t))
+            {
+                if let LiteralTokenMatch::Complete(end) =
+                    match_literal_token(&self.input_chars, position, token)
+                {
+                    schedule_full_span_state(
+                        &mut pending,
+                        &mut best_seen,
+                        &mut scheduled,
+                        (end, reading_index + 1),
+                        penalty,
+                        max_states_per_start,
+                    );
+                }
+            }
+        }
+        None
     }
 
     fn has_viable_reading_start(&self, start: usize, reading: &[String], max_edits: u8) -> bool {
@@ -752,4 +856,27 @@ impl ReadingSearchScratch {
             penalty, edits, state.2, state.0, state.1,
         )));
     }
+}
+
+fn schedule_full_span_state(
+    pending: &mut BinaryHeap<std::cmp::Reverse<(i32, usize, usize)>>,
+    best_seen: &mut HashMap<(usize, usize), i32>,
+    scheduled: &mut usize,
+    state: (usize, usize),
+    penalty: i32,
+    max_states: usize,
+) {
+    if let Some(best) = best_seen.get_mut(&state) {
+        if *best <= penalty {
+            return;
+        }
+        *best = penalty;
+    } else {
+        if *scheduled >= max_states {
+            return;
+        }
+        best_seen.insert(state, penalty);
+        *scheduled += 1;
+    }
+    pending.push(std::cmp::Reverse((penalty, state.0, state.1)));
 }

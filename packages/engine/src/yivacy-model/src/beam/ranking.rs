@@ -439,14 +439,18 @@ fn resolve_max_edge_entries(
     }
 }
 
-fn score_edge_entries<'edge>(
-    request: &EdgeRankRequest<'_, 'edge, '_, '_>,
+fn score_edge_entries<'data, 'dictionary, 'user>(
+    request: &EdgeRankRequest<'_, '_, 'dictionary, 'user>,
     params: EdgeRankParams,
     user_bucket_scores: Option<&[i32]>,
     score_cache: &mut BeamScoreCache,
-    all_parts: &mut Vec<RelativeScoredBeamEntry<'edge>>,
+    all_parts: &mut Vec<RelativeScoredBeamEntry<'data>>,
     cancellation: Option<&AtomicBool>,
-) -> Option<RelativeScoreBounds> {
+) -> Option<RelativeScoreBounds>
+where
+    'dictionary: 'data,
+    'user: 'data,
+{
     let mut user_scores = user_bucket_scores.map(|scores| scores.iter().copied());
     all_parts.clear();
     let reserve_rows = if params.early_stop_tail.is_some() {
@@ -496,13 +500,13 @@ fn score_edge_entries<'edge>(
     Some(bounds)
 }
 
-fn finalize_ranked_entries<'edge>(
-    request: &EdgeRankRequest<'_, 'edge, '_, '_>,
+fn finalize_ranked_entries<'data>(
+    request: &EdgeRankRequest<'_, '_, '_, '_>,
     params: EdgeRankParams,
     key: Option<BeamRankCacheKey>,
     bounds: RelativeScoreBounds,
-    rank_cache: &mut BeamRankCache<'edge>,
-    scratch: &mut RankEdgeScratch<'edge>,
+    rank_cache: &mut BeamRankCache<'data>,
+    scratch: &mut RankEdgeScratch<'data>,
     status: &mut BucketRankStatus,
 ) {
     let RankEdgeScratch {
@@ -568,16 +572,16 @@ fn finalize_ranked_entries<'edge>(
     }
 }
 
-pub(in super::super) fn rank_edge_entries<'edge, 'dictionary, 'user>(
-    request: &EdgeRankRequest<'_, 'edge, 'dictionary, 'user>,
+pub(in super::super) fn rank_edge_entries<'data, 'dictionary, 'user>(
+    request: &EdgeRankRequest<'_, '_, 'dictionary, 'user>,
     score_cache: &mut BeamScoreCache,
-    rank_cache: &mut BeamRankCache<'edge>,
-    scratch: &mut RankEdgeScratch<'edge>,
+    rank_cache: &mut BeamRankCache<'data>,
+    scratch: &mut RankEdgeScratch<'data>,
     cancellation: Option<&AtomicBool>,
 ) -> Option<BucketRankStatus>
 where
-    'dictionary: 'edge,
-    'user: 'edge,
+    'dictionary: 'data,
+    'user: 'data,
 {
     scratch.ranked_entries.clear();
     let key = beam_rank_cache_key(

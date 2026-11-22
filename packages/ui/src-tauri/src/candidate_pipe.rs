@@ -86,6 +86,17 @@ impl CandidateRouting {
         self.snapshot_revision
     }
 
+    pub fn hide_active_snapshot(&mut self) -> Option<u64> {
+        let snapshot = self.snapshot.as_mut()?;
+        if !snapshot.visible && !snapshot.selectable {
+            return None;
+        }
+        snapshot.visible = false;
+        snapshot.selectable = false;
+        self.publish_layout_change();
+        Some(self.revision)
+    }
+
     fn owner_connection(&self) -> Option<u64> {
         self.snapshot_owner.as_ref().map(|owner| owner.connection)
     }

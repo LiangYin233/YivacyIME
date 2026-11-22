@@ -56,7 +56,7 @@ pub fn write_frame<W: Write>(writer: &mut W, payload: &[u8]) -> Result<(), PipeE
 }
 
 pub fn read_frame<R: Read>(reader: &mut R) -> Result<Option<Vec<u8>>, PipeError> {
-    read_frame_with(|target| reader.read(target), false)
+    read_frame_with(|target| reader.read(target), [0; FRAME_HEADER_BYTES], 0)
 }
 
 /// Builds one length-prefixed frame. Both writers share it so the prefix and
@@ -69,32 +69,22 @@ fn frame_bytes(payload: &[u8]) -> Result<Vec<u8>, PipeError> {
     Ok(frame)
 }
 
-/// Reads one frame through `read`, which supplies both the bytes and the budget.
+/// Reads one frame through `read`, starting from `header_filled` bytes already in `header`.
 ///
-/// The blocking caller passes a plain `Read`; the pipe variants bind the same
-/// read to a deadline. Framing, EOF, and half-frame rules live here so both
-/// callers interpret a short read the same way. With `wait_for_first_byte`, an
-/// idle boundary is a clean EOF, while a close after the first byte is a torn
-/// frame.
+/// An EOF at `filled == 0` when `header_filled == 0` is a clean idle boundary (`Ok(None)`);
+/// once at least one header byte is in hand (`header_filled > 0` or `filled > 0`), any EOF
+/// is reported as `PipeError::InvalidFrame`.
 fn read_frame_with(
     mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
-    wait_for_first_byte: bool,
+    mut header: [u8; FRAME_HEADER_BYTES],
+    header_filled: usize,
 ) -> Result<Option<Vec<u8>>, PipeError> {
-    let mut header = [0u8; FRAME_HEADER_BYTES];
-    if wait_for_first_byte && !read_exact_with(&mut read, &mut header[..1])? {
+    if !read_exact_with(&mut read, &mut header, header_filled)? {
         return Ok(None);
-    }
-    let header_start = usize::from(wait_for_first_byte);
-    if !read_exact_with(&mut read, &mut header[header_start..])? {
-        return if wait_for_first_byte {
-            Err(PipeError::InvalidFrame)
-        } else {
-            Ok(None)
-        };
     }
     let length = frame_length_from_header(header)?;
     let mut payload = vec![0; length];
-    if !read_exact_with(&mut read, &mut payload)? {
+    if !read_exact_with(&mut read, &mut payload, 0)? {
         return Err(PipeError::InvalidFrame);
     }
     Ok(Some(payload))
@@ -137,7 +127,7 @@ pub fn read_frame_timeout(
     reader: &mut PipeStream,
     timeout: Duration,
 ) -> Result<Option<Vec<u8>>, PipeError> {
-    read_frame_timeout_impl(reader, timeout, false)
+    read_frame_timeout_from(reader, timeout, [0; FRAME_HEADER_BYTES], 0)
 }
 
 /// Waits indefinitely for the first frame byte, then applies `timeout` to the rest.
@@ -147,30 +137,44 @@ pub fn read_frame_after_idle(
     reader: &mut PipeStream,
     timeout: Duration,
 ) -> Result<Option<Vec<u8>>, PipeError> {
-    read_frame_timeout_impl(reader, timeout, true)
+    #[cfg(windows)]
+    {
+        let mut header = [0u8; FRAME_HEADER_BYTES];
+        let first_byte = read_exact_with(
+            |target| reader.read_until(target, InstantDeadline::indefinite()),
+            &mut header[..1],
+            0,
+        );
+        match first_byte {
+            Ok(false) => return Ok(None),
+            Ok(true) => {}
+            Err(error) => {
+                reader.shutdown();
+                return Err(error);
+            }
+        }
+        read_frame_timeout_from(reader, timeout, header, 1)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (reader, timeout);
+        Err(PipeError::Unsupported)
+    }
 }
 
-fn read_frame_timeout_impl(
+fn read_frame_timeout_from(
     reader: &mut PipeStream,
     timeout: Duration,
-    wait_for_first_byte: bool,
+    header: [u8; FRAME_HEADER_BYTES],
+    header_filled: usize,
 ) -> Result<Option<Vec<u8>>, PipeError> {
     #[cfg(windows)]
     {
-        // The budget starts once the first byte arrives, so an idle peer cannot
-        // spend it before sending anything.
-        let mut deadline = None;
-        let mut awaiting_first_byte = wait_for_first_byte;
+        let deadline = InstantDeadline::after(timeout);
         let result = read_frame_with(
-            |target| {
-                if awaiting_first_byte {
-                    awaiting_first_byte = false;
-                    return reader.read_until(target, InstantDeadline::indefinite());
-                }
-                let deadline = *deadline.get_or_insert_with(|| InstantDeadline::after(timeout));
-                reader.read_until(target, deadline)
-            },
-            wait_for_first_byte,
+            |target| reader.read_until(target, deadline),
+            header,
+            header_filled,
         );
         if result.is_err() {
             reader.shutdown();
@@ -179,7 +183,7 @@ fn read_frame_timeout_impl(
     }
     #[cfg(not(windows))]
     {
-        let _ = (reader, timeout, wait_for_first_byte);
+        let _ = (reader, timeout, header, header_filled);
         Err(PipeError::Unsupported)
     }
 }
@@ -202,8 +206,8 @@ fn frame_length_from_header(header: [u8; FRAME_HEADER_BYTES]) -> Result<usize, P
 fn read_exact_with(
     mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
     buffer: &mut [u8],
+    mut filled: usize,
 ) -> Result<bool, PipeError> {
-    let mut filled = 0;
     while filled < buffer.len() {
         match read(&mut buffer[filled..]) {
             Ok(0) if filled == 0 => return Ok(false),
@@ -460,11 +464,13 @@ mod windows_pipe {
             self.0.is_some_and(|deadline| Instant::now() >= deadline)
         }
 
+        fn remaining(self) -> Option<Duration> {
+            self.0
+                .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+        }
+
         fn wait_millis(self) -> u32 {
-            let Some(deadline) = self.0 else {
-                return INFINITE;
-            };
-            wait_milliseconds(deadline.saturating_duration_since(Instant::now()))
+            self.remaining().map_or(INFINITE, wait_milliseconds)
         }
     }
 
@@ -578,10 +584,6 @@ mod windows_pipe {
     /// or the wait call did not consume it.
     const CONNECT_PAUSE: Duration = Duration::from_millis(10);
 
-    fn deadline_passed(deadline: Option<Instant>) -> bool {
-        deadline.is_some_and(|deadline| Instant::now() >= deadline)
-    }
-
     /// Opens the client end of `wide`, the session-scoped pipe path.
     fn try_open(wide: &[u16]) -> Result<PipeStream, windows::core::Error> {
         // SAFETY: `wide` is NUL-terminated for the duration of the call and the
@@ -605,28 +607,21 @@ mod windows_pipe {
     /// Waits for a pipe instance to appear, or pauses briefly when the wait
     /// call fails. Returns false once `deadline` has passed, meaning the retry
     /// budget is exhausted.
-    fn wait_before_retry(wide: &[u16], deadline: Option<Instant>) -> bool {
-        if deadline_passed(deadline) {
+    fn wait_before_retry(wide: &[u16], deadline: InstantDeadline) -> bool {
+        if deadline.expired() {
             return false;
         }
-        let remaining = deadline
-            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
-            .unwrap_or(Duration::MAX);
         // SAFETY: `wide` is NUL-terminated for the duration of the call.
-        let waited = unsafe { WaitNamedPipeW(PCWSTR(wide.as_ptr()), wait_milliseconds(remaining)) };
+        let waited = unsafe { WaitNamedPipeW(PCWSTR(wide.as_ptr()), deadline.wait_millis()) };
         if waited.as_bool() {
             return true;
         }
-        if deadline_passed(deadline) {
+        if deadline.expired() {
             return false;
         }
         let delay = deadline
-            .map(|deadline| {
-                deadline
-                    .saturating_duration_since(Instant::now())
-                    .min(CONNECT_PAUSE)
-            })
-            .unwrap_or(CONNECT_PAUSE);
+            .remaining()
+            .map_or(CONNECT_PAUSE, |remaining| remaining.min(CONNECT_PAUSE));
         if !delay.is_zero() {
             std::thread::sleep(delay);
         }
@@ -667,7 +662,7 @@ mod windows_pipe {
 
         pub fn connect(name: &str, timeout: Duration) -> Result<Self, PipeError> {
             let wide = session_scoped_name(name)?;
-            let deadline = Instant::now().checked_add(timeout);
+            let deadline = InstantDeadline::after(timeout);
             loop {
                 match try_open(&wide) {
                     Ok(stream) => return Ok(stream),

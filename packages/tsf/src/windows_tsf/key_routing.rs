@@ -1,7 +1,6 @@
 //! Physical-key normalization and engine key decisions.
 
-use super::super::bridge::ascii_from_virtual_key;
-use super::super::bridge::letter_from_virtual_key;
+use super::composition::EndSessionDisposition;
 use super::{tsf_debug, tsf_error, SharedState, TapRelease, ViewApplyResult};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
@@ -21,6 +20,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VK_RSHIFT;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_RWIN;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
 use windows::Win32::UI::TextServices::ITfContext;
+use yivacy_ipc::engine::key_codes::{VK_0, VK_9, VK_A, VK_Z};
 use yivacy_ipc::engine::EngineRequest;
 use yivacy_ipc::engine::EngineResponse;
 use yivacy_ipc::engine::KeyContext;
@@ -92,6 +92,29 @@ fn is_modifier_key(virtual_key: u16) -> bool {
     )
 }
 
+pub(super) fn letter_from_virtual_key(
+    virtual_key: u16,
+    shift: bool,
+    capital: bool,
+) -> Option<char> {
+    if !(VK_A..=VK_Z).contains(&virtual_key) {
+        return None;
+    }
+    let lowercase = char::from_u32(u32::from(virtual_key) + 32)?;
+    Some(if shift != capital {
+        lowercase.to_ascii_uppercase()
+    } else {
+        lowercase
+    })
+}
+
+pub(super) fn digit_from_virtual_key(virtual_key: u16) -> Option<char> {
+    (VK_0..=VK_9)
+        .contains(&virtual_key)
+        .then(|| char::from_u32(u32::from(virtual_key)))
+        .flatten()
+}
+
 pub(super) fn normalize_key(
     wparam: windows::Win32::Foundation::WPARAM,
     lparam: windows::Win32::Foundation::LPARAM,
@@ -118,7 +141,7 @@ pub(super) fn normalize_key(
     } else {
         layout_character(virtual_key, scan_code, extended)
             .or_else(|| letter_from_virtual_key(virtual_key, shift, capital))
-            .or_else(|| ascii_from_virtual_key(virtual_key))
+            .or_else(|| digit_from_virtual_key(virtual_key))
     };
     let mut modifiers = 0u16;
     if shift {
@@ -252,11 +275,15 @@ impl SharedState {
             match self.apply_view(key, view) {
                 ViewApplyResult::Applied => {}
                 ViewApplyResult::StaleContext => {
-                    self.fail_key_to_host(key, "key_view_apply_failed");
+                    self.end_session(
+                        Some(key),
+                        EndSessionDisposition::TeardownCached,
+                        false,
+                        "key_view_apply_failed",
+                    );
                     return false;
                 }
-                // apply_view already applied the cached teardown policy,
-                // published the ended view, and detached on edit failure.
+                // apply_view already ran end_session on edit failure.
                 ViewApplyResult::RequestEditSessionFailed => return false,
             }
         }
@@ -281,24 +308,6 @@ impl SharedState {
         decision.disposition == KeyDisposition::Consume
     }
 
-    pub(super) fn fail_key_to_host(&self, key: usize, reason: &'static str) {
-        self.tap_release.set(None);
-        let composing = self.composing(key);
-        let preedit_utf16_len = self
-            .active_context
-            .borrow()
-            .as_ref()
-            .filter(|state| state.key == key)
-            .and_then(|state| state.view.as_ref())
-            .map_or(0, |view| view.preedit_utf16.len());
-        tsf_debug(&format!(
-            "key passed through to host reason={reason} context={key:#x} composing={composing} preedit_utf16_len={preedit_utf16_len}"
-        ));
-        self.teardown_cached_composition(key, reason);
-        self.publish_ended_view(key, reason);
-        self.detach_context(key);
-    }
-
     /// Falls back to the host after a failed key route. A release changed
     /// nothing in the session, so only a key-down tears the composition down.
     pub(super) fn fail_key_event_to_host(
@@ -310,7 +319,12 @@ impl SharedState {
         if phase == KeyEventPhase::Up {
             return;
         }
-        self.fail_key_to_host(key, reason);
+        self.end_session(
+            Some(key),
+            EndSessionDisposition::TeardownCached,
+            false,
+            reason,
+        );
         if self
             .engine
             .borrow()

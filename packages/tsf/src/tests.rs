@@ -1,46 +1,4 @@
 macro_rules! yivacy_tests {
-    (bridge) => {
-        use super::*;
-        use yivacy_ipc::engine::key_codes::{VK_0, VK_9, VK_A, VK_Z};
-        use yivacy_ipc::CandidateItem;
-
-        #[test]
-        fn virtual_key_helpers_and_view_adapters_enforce_contracts() {
-            assert_eq!(ascii_from_virtual_key(VK_A), Some('a'));
-            assert_eq!(ascii_from_virtual_key(VK_Z), Some('z'));
-            assert_eq!(ascii_from_virtual_key(VK_0), Some('0'));
-            assert_eq!(ascii_from_virtual_key(VK_9), Some('9'));
-            assert_eq!(ascii_from_virtual_key(0x20), None);
-
-            assert_eq!(letter_from_virtual_key(VK_A, false, false), Some('a'));
-            assert_eq!(letter_from_virtual_key(VK_A, true, false), Some('A'));
-            assert_eq!(letter_from_virtual_key(VK_A, false, true), Some('A'));
-            assert_eq!(letter_from_virtual_key(VK_A, true, true), Some('a'));
-            assert_eq!(letter_from_virtual_key(VK_0, false, false), None);
-
-            assert!(connection_changed(1, 1, false));
-            assert!(connection_changed(1, 2, true));
-            assert!(!connection_changed(2, 2, true));
-
-            let preedit = vec![b'n' as u16, b'i' as u16];
-            let lit = literal_commit_view(preedit.clone(), 99);
-            assert!(!lit.composing);
-            assert!(lit.end_composition);
-            assert_eq!(lit.cursor_utf16, 2);
-            assert_eq!(lit.commit_utf16, Some(preedit));
-
-            let mut active = ended_view();
-            active.composing = true;
-            active.candidates_selectable = true;
-            active.candidates = vec![CandidateItem { id: 7, text: "你".into(), annotation: None }];
-            let anchor = ScreenRect { left: 10, top: 20, right: 30, bottom: 40 };
-            let snap = candidate_snapshot(&active, anchor);
-            assert!(snap.visible);
-            assert!(snap.selectable);
-            assert_eq!(snap.anchor, anchor);
-            assert_eq!(snap.candidates.len(), 1);
-        }
-    };
     (engine_client) => {
         use super::*;
         use std::sync::atomic::AtomicU64;
@@ -151,7 +109,10 @@ macro_rules! yivacy_tests {
             assert!(matches!(client.request(&EngineRequest::Detach).unwrap(), EngineResponse::Error(ref e) if e.code == 2002));
             let key_req = EngineRequest::RouteKeyEvent(yivacy_ipc::engine::KeyRouteRequest {
                 phase: yivacy_ipc::engine::KeyEventPhase::Down,
-                stroke: yivacy_ipc::engine::KeyStrokeView::text('a'),
+                stroke: yivacy_ipc::engine::KeyStrokeView {
+                    unicode: Some('a'),
+                    ..Default::default()
+                },
                 context: yivacy_ipc::engine::KeyContext {
                     input_mode: yivacy_ipc::engine::InputMode::Chinese,
                     viewport: None,
@@ -298,7 +259,7 @@ macro_rules! yivacy_tests {
                     })
                     .collect(),
             };
-            assert!(transport.send_snapshot(snap));
+            assert!(transport.send_snapshot(Arc::new(snap)));
             assert!(transport.is_current_snapshot(1));
             assert!(transport.send_intent(CandidateIntent::new(1, CandidateNav::Move { delta: 1 })));
             transport.remember_selection(Some(2));

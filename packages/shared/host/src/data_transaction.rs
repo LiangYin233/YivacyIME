@@ -15,64 +15,16 @@ use std::{
 };
 use yivacy_ipc::validate_identifier;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ResourceKind {
-    Octagram,
-}
-
-impl ResourceKind {
-    fn directory(self, root: &DataRoot) -> PathBuf {
-        match self {
-            Self::Octagram => root.octagram_models_dir(),
-        }
-    }
-
-    fn payload_name(self) -> &'static str {
-        match self {
-            Self::Octagram => DataRoot::OCTAGRAM_PAYLOAD,
-        }
-    }
-
-    /// The ids this kind's configuration field already references.
-    fn reserved_ids(self, config: &RuntimeConfig) -> &[String] {
-        match self {
-            Self::Octagram => config.octagram_model_id.as_slice(),
-        }
-    }
-
-    /// Adds `id` to this kind's configuration field.
-    fn select(self, config: &mut RuntimeConfig, id: &str) {
-        match self {
-            Self::Octagram => config.octagram_model_id = Some(id.to_owned()),
-        }
-    }
-
-    /// Removes `id` from this kind's configuration field and reports whether
-    /// the configuration changed.
-    fn deselect(self, config: &mut RuntimeConfig, id: &str) -> bool {
-        match self {
-            Self::Octagram => {
-                let changed = config.octagram_model_id.as_deref() == Some(id);
-                if changed {
-                    config.octagram_model_id = None;
-                }
-                changed
-            }
-        }
-    }
-}
-
-/// A private resource directory staged on the same volume as its data root.
+/// A private Octagram model directory staged on the same volume as its data root.
 /// Dropping an unpublished stage removes only this directory.
 #[derive(Debug)]
 pub struct StagedResource {
     directory: PathBuf,
-    kind: ResourceKind,
 }
 
 impl StagedResource {
     pub fn payload_path(&self) -> PathBuf {
-        self.directory.join(self.kind.payload_name())
+        self.directory.join(DataRoot::OCTAGRAM_PAYLOAD)
     }
 }
 
@@ -80,13 +32,6 @@ impl Drop for StagedResource {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.directory);
     }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PublishedResource {
-    pub id: String,
-    /// Present when publication also changed the active runtime configuration.
-    pub config: Option<RuntimeConfig>,
 }
 
 /// Serializes every writer in this process for the transaction's lifetime.
@@ -195,14 +140,34 @@ impl DataTransaction<'_> {
         config_file::write(&self.root.ui_preferences_path(), value)
     }
 
-    /// Reserves IDs referenced by a readable configuration under the lock.
-    /// A disabled import can publish independently of a malformed config.
-    pub fn publish_resource(
+    /// Publishes an Octagram model without selecting it in runtime config.
+    /// Disabling automatic selection lets imports succeed even if `config.json` is malformed.
+    pub fn publish_octagram_model(
+        &mut self,
+        staged: StagedResource,
+    ) -> Result<String, ConfigError> {
+        let (id, _) = self.publish_octagram_inner(staged, false)?;
+        Ok(id)
+    }
+
+    /// Publishes an Octagram model and selects it in the persisted runtime config.
+    pub fn publish_and_enable_octagram_model(
+        &mut self,
+        staged: StagedResource,
+    ) -> Result<(String, RuntimeConfig), ConfigError> {
+        let (id, config) = self.publish_octagram_inner(staged, true)?;
+        Ok((
+            id,
+            config.expect("enabled Octagram publication writes runtime config"),
+        ))
+    }
+
+    fn publish_octagram_inner(
         &mut self,
         staged: StagedResource,
         enable: bool,
-    ) -> Result<PublishedResource, ConfigError> {
-        let resource_root = staged.kind.directory(self.root);
+    ) -> Result<(String, Option<RuntimeConfig>), ConfigError> {
+        let resource_root = self.root.octagram_models_dir();
         std::fs::create_dir_all(&resource_root)
             .map_err(|error| ConfigError::new(&resource_root, DataError::Io, error))?;
 
@@ -219,9 +184,9 @@ impl DataTransaction<'_> {
             };
         let reserved = stored_config
             .as_ref()
-            .map(|config| staged.kind.reserved_ids(config))
+            .map(|config| config.octagram_model_id.as_slice())
             .unwrap_or(&[]);
-        let id = files::next_import_id(&resource_root, reserved, u64::MAX)
+        let id = files::next_import_id(&resource_root, reserved)
             .map_err(|error| ConfigError::new(&resource_root, error, "no available import id"))?;
         let mut config = enable.then(|| stored_config.unwrap_or_default());
         let target = resource_root.join(&id);
@@ -229,28 +194,28 @@ impl DataTransaction<'_> {
             .map_err(|error| ConfigError::new(&target, DataError::Io, error))?;
 
         if let Some(config) = config.as_mut() {
-            staged.kind.select(config, &id);
+            config.octagram_model_id = Some(id.clone());
             if let Err(error) = config_file::write(&self.root.desired_config_path(), config) {
                 let _ = std::fs::remove_dir_all(&target);
                 return Err(error);
             }
         }
-        Ok(PublishedResource { id, config })
+        Ok((id, config))
     }
 
-    pub fn remove_resource(
+    pub fn remove_octagram_model(
         &mut self,
-        kind: ResourceKind,
         id: &str,
     ) -> Result<Option<RuntimeConfig>, ConfigError> {
+        let models_dir = self.root.octagram_models_dir();
         if !id.starts_with("import-") || !validate_identifier(id) {
             return Err(ConfigError::new(
-                &kind.directory(self.root),
+                &models_dir,
                 DataError::InvalidIdentifier,
-                "invalid imported resource id",
+                "invalid imported octagram model id",
             ));
         }
-        let target = kind.directory(self.root).join(id);
+        let target = models_dir.join(id);
         if !target.is_dir() {
             return Err(ConfigError::new(
                 &target,
@@ -265,15 +230,15 @@ impl DataTransaction<'_> {
             .map_err(|error| ConfigError::new(&staging, DataError::Io, error))?;
 
         let mut config = config_file::read::<RuntimeConfig>(&self.root.desired_config_path())?;
-        let previous_config = config.clone();
-        let changed = config
-            .as_mut()
-            .is_some_and(|config| kind.deselect(config, id));
-        if changed {
-            config_file::write(
-                &self.root.desired_config_path(),
-                config.as_ref().expect("changed config exists"),
-            )?;
+        let deselected = config.as_mut().is_some_and(|config| {
+            let matched = config.octagram_model_id.as_deref() == Some(id);
+            if matched {
+                config.octagram_model_id = None;
+            }
+            matched
+        });
+        if let Some(config_ref) = config.as_ref().filter(|_| deselected) {
+            config_file::write(&self.root.desired_config_path(), config_ref)?;
         }
 
         // A removal that crashed between the rename and the delete leaves a
@@ -295,9 +260,9 @@ impl DataTransaction<'_> {
                     continue;
                 }
                 Err(error) => {
-                    if changed {
-                        let previous = previous_config.as_ref().expect("changed config exists");
-                        config_file::write(&self.root.desired_config_path(), previous)?;
+                    if let Some(config_mut) = config.as_mut().filter(|_| deselected) {
+                        config_mut.octagram_model_id = Some(id.to_owned());
+                        config_file::write(&self.root.desired_config_path(), config_mut)?;
                     }
                     return Err(ConfigError::new(&target, DataError::Io, error));
                 }
@@ -332,13 +297,12 @@ impl DataRoot {
         }
     }
 
-    pub fn stage_resource(
+    pub fn stage_octagram_model(
         &self,
-        kind: ResourceKind,
         mut source: impl Read,
         metadata: &impl Serialize,
     ) -> io::Result<StagedResource> {
-        let staged = self.create_staged_resource(kind)?;
+        let staged = self.create_staged_octagram_model()?;
         let mut payload = File::create_new(staged.payload_path())?;
         io::copy(&mut source, &mut payload)?;
         payload.sync_all()?;
@@ -349,13 +313,13 @@ impl DataRoot {
         Ok(staged)
     }
 
-    fn create_staged_resource(&self, kind: ResourceKind) -> io::Result<StagedResource> {
+    fn create_staged_octagram_model(&self) -> io::Result<StagedResource> {
         let staging = staging_parent(self)?;
         std::fs::create_dir_all(&staging)?;
         loop {
             let directory = next_staging_directory(&staging, "stage");
             match std::fs::create_dir(&directory) {
-                Ok(()) => return Ok(StagedResource { directory, kind }),
+                Ok(()) => return Ok(StagedResource { directory }),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error),
             }

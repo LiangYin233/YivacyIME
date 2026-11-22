@@ -15,21 +15,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use yivacy_engine::{
     Action, CandidateQuery, CandidateQueryResult, ConfigKeyMapping, Engine, EngineOpenOptions,
-    EngineOpenStage, ErrorCode, ExtensionResources, KeyCandidateViewport,
-    KeyDisposition as EngineKeyDisposition, KeyEffect as EngineKeyEffect, KeyInputEvent,
-    KeyRoutingContext, KeyRoutingDecision, LearningSink, Session, Snapshot, YivacyError,
+    EngineOpenStage, ErrorCode, ExtensionResources, KeyInputEvent, KeyRoutingContext,
+    KeyRoutingDecision, LearningSink, Session, Snapshot, YivacyError,
 };
 use yivacy_host::{DataRoot, DataTransaction, ExtensionConfig};
 use yivacy_ipc::engine::{
-    error_code, AttachRequest, ClientStatus, EditRequest, EngineAction, EngineRequest,
-    EngineResponse, EngineStatus, HelloRequest, HelloResponse, InputRequest, KeyDecisionResponse,
-    KeyDisposition, KeyEffect, KeyRouteRequest, MergeCounts, StatusResponse, UpdateResponse,
-    UserDataExportRequest, UserDataMergeReport, UserDataMergeRequest, UserDictionaryEntry,
-    UserDictionaryPageResponse,
+    error_code, AttachRequest, ClientStatus, EngineAction, EngineRequest, EngineResponse,
+    EngineStatus, HelloRequest, HelloResponse, InputRequest, KeyDecisionResponse, KeyRouteRequest,
+    StatusResponse, UpdateResponse, UserDataExportRequest, UserDictionaryPageResponse,
 };
-use yivacy_user::{
-    LearningStore, MergeCounts as UserMergeCounts, UserDictionaryClearScope, UserDictionaryLayer,
-};
+use yivacy_user::LearningStore;
 
 use super::{error_response, view};
 
@@ -145,26 +140,19 @@ pub struct HostShutdown {
     pub learning: LearningDrain,
 }
 
-/// Off-thread work scheduled by the host for the transport loop to run.
-pub(crate) enum HostWork {
-    Query {
-        owner: ConnectionId,
-        query_id: QueryId,
-        request_id: RequestId,
-        query: CandidateQuery,
-    },
-    Merge {
-        request_id: RequestId,
-        input_path: String,
-        learning: Arc<LearningStore>,
-    },
+/// Background candidate query scheduled by the host for the worker thread.
+pub(crate) struct HostWork {
+    pub(crate) owner: ConnectionId,
+    pub(crate) query_id: QueryId,
+    pub(crate) request_id: RequestId,
+    pub(crate) query: CandidateQuery,
 }
 
 /// Result of one host transition: completed replies, scheduled work, and teardown flag.
 #[derive(Default)]
 pub(crate) struct HostStep {
     pub(crate) replies: Vec<(RequestId, EngineResponse)>,
-    pub(crate) work: Vec<HostWork>,
+    pub(crate) work: Option<HostWork>,
     pub(crate) shutdown_requested: bool,
 }
 
@@ -172,15 +160,22 @@ impl HostStep {
     fn reply(request_id: RequestId, response: EngineResponse) -> Self {
         Self {
             replies: vec![(request_id, response)],
-            work: Vec::new(),
+            work: None,
             shutdown_requested: false,
         }
     }
 }
 
+struct ActiveRefresh {
+    refresh_id: u64,
+    query_id: QueryId,
+    deferred_key: Option<(RequestId, KeyRouteRequest)>,
+}
+
 struct ActiveSession {
     owner: ConnectionId,
     session: Session,
+    refresh: Option<ActiveRefresh>,
 }
 
 impl Drop for ActiveSession {
@@ -194,102 +189,6 @@ struct Client {
     process_id: u32,
 }
 
-struct ConnectionRefresh {
-    refresh_id: u64,
-    query_id: QueryId,
-    deferred_key: Option<(RequestId, KeyRouteRequest)>,
-}
-
-/// Coordinates per-connection background refresh ordering and monotonic query IDs.
-struct QueryTracker {
-    next_query_id: QueryId,
-    refreshes: HashMap<ConnectionId, ConnectionRefresh>,
-}
-
-impl Default for QueryTracker {
-    fn default() -> Self {
-        Self {
-            next_query_id: 1,
-            refreshes: HashMap::new(),
-        }
-    }
-}
-
-impl QueryTracker {
-    fn allocate_id(&mut self) -> QueryId {
-        let id = self.next_query_id;
-        self.next_query_id = self.next_query_id.wrapping_add(1).max(1);
-        id
-    }
-
-    fn is_superseded(&self, owner: ConnectionId, refresh_id: u64) -> bool {
-        self.refreshes
-            .get(&owner)
-            .is_some_and(|current| current.refresh_id >= refresh_id)
-    }
-
-    fn has_deferred_key(&self, owner: ConnectionId) -> bool {
-        self.refreshes
-            .get(&owner)
-            .is_some_and(|current| current.deferred_key.is_some())
-    }
-
-    fn begin_refresh(&mut self, owner: ConnectionId, refresh_id: u64) -> QueryId {
-        let query_id = self.allocate_id();
-        self.refreshes.insert(
-            owner,
-            ConnectionRefresh {
-                refresh_id,
-                query_id,
-                deferred_key: None,
-            },
-        );
-        query_id
-    }
-
-    fn try_defer_key(
-        &mut self,
-        owner: ConnectionId,
-        request_id: RequestId,
-        route: KeyRouteRequest,
-    ) -> Result<(), KeyRouteRequest> {
-        if let Some(current) = self.refreshes.get_mut(&owner) {
-            if current.deferred_key.is_none() {
-                current.deferred_key = Some((request_id, route));
-                return Ok(());
-            }
-        }
-        Err(route)
-    }
-
-    fn finish_refresh(
-        &mut self,
-        owner: ConnectionId,
-        query_id: QueryId,
-    ) -> Option<(RequestId, KeyRouteRequest)> {
-        if self
-            .refreshes
-            .get(&owner)
-            .is_some_and(|current| current.query_id == query_id)
-        {
-            return self
-                .refreshes
-                .remove(&owner)
-                .and_then(|current| current.deferred_key);
-        }
-        None
-    }
-
-    fn drop_connection(
-        &mut self,
-        connection: ConnectionId,
-    ) -> Option<(RequestId, KeyRouteRequest)> {
-        self.refreshes
-            .remove(&connection)
-            .and_then(|current| current.deferred_key)
-    }
-}
-
 /// Single-threaded owner of the engine, active session, learning store, and query state.
 pub struct EngineHost {
     engine: Engine,
@@ -301,9 +200,7 @@ pub struct EngineHost {
     key_mappings: Vec<ConfigKeyMapping>,
     learning: Option<Arc<LearningStore>>,
     learning_enabled: bool,
-    database: Option<PathBuf>,
-    queries: QueryTracker,
-    maintenance_running: bool,
+    next_query_id: QueryId,
 }
 
 impl EngineHost {
@@ -320,9 +217,7 @@ impl EngineHost {
             key_mappings: Vec::new(),
             learning: None,
             learning_enabled: false,
-            database: None,
-            queries: QueryTracker::default(),
-            maintenance_running: false,
+            next_query_id: 1,
         }
     }
 
@@ -366,7 +261,7 @@ impl EngineHost {
             .map(|stem| stem.to_string_lossy().into_owned());
         let mut open_options = EngineOpenOptions::new(dictionary_path);
         open_options.octagram_path = octagram_path;
-        open_options.parameters = (*options.parameters).clone();
+        open_options.parameters = Arc::clone(&options.parameters);
         open_options.extension_config = options.extensions;
         open_options.extension_resources = options.extension_resources;
         if options.parameters.learning.enabled {
@@ -392,10 +287,14 @@ impl EngineHost {
             key_mappings: options.key_mappings,
             learning,
             learning_enabled: options.parameters.learning.enabled,
-            database: Some(transaction.user_db()),
-            queries: QueryTracker::default(),
-            maintenance_running: false,
+            next_query_id: 1,
         })
+    }
+
+    fn allocate_query_id(&mut self) -> QueryId {
+        let id = self.next_query_id;
+        self.next_query_id = self.next_query_id.wrapping_add(1).max(1);
+        id
     }
 
     /// Number of live sessions, reported by [`EngineRequest::Status`].
@@ -444,16 +343,10 @@ impl EngineHost {
             {
                 return step.replies.swap_remove(index).1;
             }
-            let Some(HostWork::Query {
-                owner,
-                query_id,
-                request_id,
-                query,
-            }) = step.work.pop()
-            else {
+            let Some(work) = step.work.take() else {
                 panic!("synchronous test driver expected a reply or query work");
             };
-            step = self.finish_query(owner, query_id, request_id, query.run());
+            step = self.finish_query(work.owner, work.query_id, work.request_id, work.query.run());
         }
     }
 
@@ -482,7 +375,8 @@ impl EngineHost {
             } => {
                 return self.start_background_query(
                     request_id,
-                    self.query_owner(process_id, &client_id),
+                    process_id,
+                    &client_id,
                     refresh_id,
                     cancellation,
                 );
@@ -496,9 +390,6 @@ impl EngineHost {
         if !self.has_client(connection) {
             return HostStep::reply(request_id, error_response(error_code::HELLO_REQUIRED));
         }
-        if self.maintenance_running && is_management_request(&request) {
-            return HostStep::reply(request_id, error_response(error_code::MAINTENANCE_BUSY));
-        }
 
         match request {
             EngineRequest::Attach(attach) => self.attach(request_id, connection, attach),
@@ -506,16 +397,9 @@ impl EngineHost {
             EngineRequest::Input(input) => {
                 HostStep::reply(request_id, self.input(connection, input))
             }
-            EngineRequest::Edit(edit) => HostStep::reply(request_id, self.edit(connection, edit)),
             EngineRequest::RouteKeyEvent(route) => {
                 self.start_route_key(request_id, connection, route)
             }
-            EngineRequest::RefreshCandidates { refresh_id } => self.start_background_query(
-                request_id,
-                self.refresh_owner(connection),
-                refresh_id,
-                cancellation,
-            ),
             EngineRequest::Status => HostStep::reply(
                 request_id,
                 EngineResponse::Status(StatusResponse {
@@ -529,26 +413,21 @@ impl EngineHost {
             EngineRequest::UserDictionaryDelete(delete) => HostStep::reply(
                 request_id,
                 self.with_learning(|store| {
-                    store.delete_dictionary_entry(
-                        engine_layer(delete.layer),
-                        delete.code,
-                        delete.text,
-                    )
+                    store.delete_dictionary_entry(delete.layer, delete.code, delete.text)
                 })
                 .map_or_else(|response| response, |()| EngineResponse::Ack),
             ),
             EngineRequest::UserDictionaryClear(clear) => HostStep::reply(
                 request_id,
-                self.with_learning(|store| store.clear_dictionary(engine_scope(clear.scope)))
+                self.with_learning(|store| store.clear_dictionary(clear.scope))
                     .map_or_else(|response| response, |()| EngineResponse::Ack),
             ),
             EngineRequest::UserDataExport(export) => {
                 HostStep::reply(request_id, self.export_user_data(export))
             }
-            EngineRequest::UserDataMerge(merge) => self.start_merge(request_id, merge),
             EngineRequest::Shutdown => HostStep {
                 replies: vec![(request_id, EngineResponse::Shutdown)],
-                work: Vec::new(),
+                work: None,
                 shutdown_requested: true,
             },
             EngineRequest::Probe { .. }
@@ -565,31 +444,30 @@ impl EngineHost {
         request_id: RequestId,
         result: Result<Option<CandidateQueryResult>, YivacyError>,
     ) -> HostStep {
-        let deferred_key = self.queries.finish_refresh(owner, query_id);
+        let deferred_key = self
+            .session
+            .as_mut()
+            .filter(|active| active.owner == owner)
+            .and_then(|active| {
+                active
+                    .refresh
+                    .take_if(|refresh| refresh.query_id == query_id)
+            })
+            .and_then(|refresh| refresh.deferred_key);
         let mut step = HostStep::reply(request_id, self.apply_query_result(owner, result));
         if let Some((key_request_id, route)) = deferred_key {
             let key_step = self.start_route_key(key_request_id, owner, route);
             step.replies.extend(key_step.replies);
-            step.work.extend(key_step.work);
+            debug_assert!(key_step.work.is_none());
         }
         step
     }
 
-    /// Completes one off-thread user data merge and clears the maintenance lock.
-    pub(crate) fn finish_merge(
-        &mut self,
-        request_id: RequestId,
-        response: EngineResponse,
-    ) -> HostStep {
-        self.maintenance_running = false;
-        HostStep::reply(request_id, response)
-    }
-
-    /// Releases the client, active session, and background queries owned by `connection`.
+    /// Releases the client and any active session owned by `connection`.
     pub(crate) fn disconnect(&mut self, connection: ConnectionId) -> HostStep {
         self.clients.remove(&connection);
-        let mut step = self.release_session(connection);
-        self.fail_deferred_key(&mut step, connection);
+        let mut step = HostStep::default();
+        self.clear_session_if_owned(connection, &mut step);
         step
     }
 
@@ -675,12 +553,28 @@ impl EngineHost {
         step
     }
 
-    fn fail_deferred_key(&mut self, step: &mut HostStep, connection: ConnectionId) {
-        if let Some((key_request_id, _)) = self.queries.drop_connection(connection) {
-            step.replies.push((
-                key_request_id,
-                error_response(error_code::NO_ACTIVE_SESSION),
-            ));
+    fn clear_session_if_owned(&mut self, connection: ConnectionId, step: &mut HostStep) {
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|active| active.owner == connection)
+        {
+            self.clear_session(step);
+        }
+    }
+
+    fn clear_session(&mut self, step: &mut HostStep) {
+        if let Some(mut active) = self.session.take() {
+            if let Some((key_request_id, _)) = active
+                .refresh
+                .take()
+                .and_then(|refresh| refresh.deferred_key)
+            {
+                step.replies.push((
+                    key_request_id,
+                    error_response(error_code::NO_ACTIVE_SESSION),
+                ));
+            }
         }
     }
 
@@ -691,10 +585,7 @@ impl EngineHost {
         _attach: AttachRequest,
     ) -> HostStep {
         let mut step = HostStep::default();
-        if let Some(previous_owner) = self.session.as_ref().map(|active| active.owner) {
-            self.fail_deferred_key(&mut step, previous_owner);
-        }
-        self.fail_deferred_key(&mut step, connection);
+        self.clear_session(&mut step);
         let session = self
             .engine
             .new_session_with_key_mappings(self.key_mappings.clone());
@@ -702,32 +593,18 @@ impl EngineHost {
         self.session = Some(ActiveSession {
             owner: connection,
             session,
+            refresh: None,
         });
         step.replies.push((request_id, response));
         step
     }
 
     fn detach(&mut self, request_id: RequestId, connection: ConnectionId) -> HostStep {
-        let mut step = self.release_session(connection);
+        let mut step = HostStep::default();
         // Detach is idempotent. A delayed request from an old owner must not
         // clear a session that a different connection has since attached.
+        self.clear_session_if_owned(connection, &mut step);
         step.replies.push((request_id, EngineResponse::Ack));
-        step
-    }
-
-    fn session_owned(&self, connection: ConnectionId) -> Option<&Session> {
-        self.session
-            .as_ref()
-            .filter(|active| active.owner == connection)
-            .map(|active| &active.session)
-    }
-
-    fn release_session(&mut self, connection: ConnectionId) -> HostStep {
-        let mut step = HostStep::default();
-        if self.session_owned(connection).is_some() {
-            self.session = None;
-            self.fail_deferred_key(&mut step, connection);
-        }
         step
     }
 
@@ -736,39 +613,6 @@ impl EngineHost {
             .as_mut()
             .filter(|active| active.owner == connection)
             .map(|active| &mut active.session)
-    }
-
-    fn query_owner(
-        &self,
-        process_id: u32,
-        client_id: &str,
-    ) -> Result<ConnectionId, EngineResponse> {
-        self.session
-            .as_ref()
-            .filter(|active| {
-                self.clients
-                    .get(&active.owner)
-                    .is_some_and(|client| client.process_id == process_id && client.id == client_id)
-            })
-            .map(|active| active.owner)
-            .ok_or_else(|| error_response(error_code::NO_ACTIVE_SESSION))
-    }
-
-    fn refresh_owner(&self, connection: ConnectionId) -> Result<ConnectionId, EngineResponse> {
-        self.session_owned(connection)
-            .map(|_| connection)
-            .ok_or_else(|| error_response(error_code::NO_ACTIVE_SESSION))
-    }
-
-    fn prepare_query(
-        &mut self,
-        owner: ConnectionId,
-        cancellation: Arc<AtomicBool>,
-    ) -> Result<CandidateQuery, EngineResponse> {
-        self.active_session(owner)
-            .ok_or_else(|| error_response(error_code::NO_ACTIVE_SESSION))?
-            .prepare_candidate_query(cancellation)
-            .map_err(|failure| error_response(failure.code().as_u32()))
     }
 
     fn apply_query_result(
@@ -794,36 +638,58 @@ impl EngineHost {
     fn start_background_query(
         &mut self,
         request_id: RequestId,
-        owner: Result<ConnectionId, EngineResponse>,
+        process_id: u32,
+        client_id: &str,
         refresh_id: u64,
         cancellation: Option<Arc<AtomicBool>>,
     ) -> HostStep {
-        let owner = match owner {
-            Ok(owner) => owner,
-            Err(response) => return HostStep::reply(request_id, response),
+        let Some(owner) = self
+            .session
+            .as_ref()
+            .filter(|active| {
+                self.clients
+                    .get(&active.owner)
+                    .is_some_and(|client| client.process_id == process_id && client.id == client_id)
+            })
+            .map(|active| active.owner)
+        else {
+            return HostStep::reply(request_id, error_response(error_code::NO_ACTIVE_SESSION));
         };
         let cancellation = cancellation.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
-        // A cancelled or superseded refresh returns the existing retained view
-        // without interrupting an active query.
-        if cancellation.load(Ordering::Acquire)
-            || self.queries.is_superseded(owner, refresh_id)
-            || self.queries.has_deferred_key(owner)
-        {
+        // A cancelled, superseded, or key-blocked refresh returns the retained
+        // view without interrupting the in-flight query.
+        let blocked = cancellation.load(Ordering::Acquire)
+            || self
+                .session
+                .as_ref()
+                .and_then(|active| active.refresh.as_ref())
+                .is_some_and(|refresh| {
+                    refresh.refresh_id >= refresh_id || refresh.deferred_key.is_some()
+                });
+        if blocked {
             return HostStep::reply(request_id, self.apply_query_result(owner, Ok(None)));
         }
-        let query = match self.prepare_query(owner, cancellation) {
+        let query_id = self.allocate_query_id();
+        let active = self.session.as_mut().expect("active session checked");
+        let query = match active.session.prepare_candidate_query(cancellation) {
             Ok(query) => query,
-            Err(response) => return HostStep::reply(request_id, response),
+            Err(failure) => {
+                return HostStep::reply(request_id, error_response(failure.code().as_u32()));
+            }
         };
-        let query_id = self.queries.begin_refresh(owner, refresh_id);
+        active.refresh = Some(ActiveRefresh {
+            refresh_id,
+            query_id,
+            deferred_key: None,
+        });
         HostStep {
             replies: Vec::new(),
-            work: vec![HostWork::Query {
+            work: Some(HostWork {
                 owner,
                 query_id,
                 request_id,
                 query,
-            }],
+            }),
             shutdown_requested: false,
         }
     }
@@ -842,15 +708,14 @@ impl EngineHost {
         else {
             return HostStep::reply(request_id, error_response(error_code::NO_ACTIVE_SESSION));
         };
-        if active
-            .session
-            .can_join_pending_query_for_key(event, &context)
-            && self
-                .queries
-                .try_defer_key(connection, request_id, route)
-                .is_ok()
-        {
-            return HostStep::default();
+        if let Some(refresh) = active.refresh.as_mut().filter(|r| r.deferred_key.is_none()) {
+            if active
+                .session
+                .can_join_pending_query_for_key(event, &context)
+            {
+                refresh.deferred_key = Some((request_id, route));
+                return HostStep::default();
+            }
         }
         match active.session.route_key_event(event, &context) {
             Ok(decision) => HostStep::reply(
@@ -866,29 +731,13 @@ impl EngineHost {
             return error_response(error_code::NO_ACTIVE_SESSION);
         };
         let result = match input.action {
-            EngineAction::Key(stroke) => session.handle(Action::Key(view::key_stroke(stroke))),
-            EngineAction::Backspace => session.handle(Action::Backspace),
-            EngineAction::Delete => session.handle(Action::Delete),
             EngineAction::Cancel => session.handle(Action::Cancel),
-            EngineAction::Commit => session.handle(Action::Commit),
             EngineAction::CommitCandidateId { candidate_id } => {
                 session.select_candidate_deferred(candidate_id)
             }
         };
         match result {
             Ok(result) => update(session, &result.snapshot),
-            Err(failure) => error_response(failure.code().as_u32()),
-        }
-    }
-
-    fn edit(&mut self, connection: ConnectionId, edit: EditRequest) -> EngineResponse {
-        let Some(session) = self.active_session(connection) else {
-            return error_response(error_code::NO_ACTIVE_SESSION);
-        };
-        let action = view::edit_action(edit.action);
-        match session.edit_with_change(action) {
-            Ok(outcome) if outcome.candidates_changed => update(session, &outcome.snapshot),
-            Ok(outcome) => retain_candidates(session, &outcome.snapshot),
             Err(failure) => error_response(failure.code().as_u32()),
         }
     }
@@ -909,22 +758,12 @@ impl EngineHost {
         offset: u64,
         page_size: u8,
     ) -> EngineResponse {
-        match self
-            .with_learning(|store| store.dictionary_page(engine_layer(layer), offset, page_size))
-        {
+        match self.with_learning(|store| store.dictionary_page(layer, offset, page_size)) {
             Ok(page) => EngineResponse::UserDictionaryPage(UserDictionaryPageResponse {
                 layer,
                 offset,
                 total_count: page.total_count,
-                entries: page
-                    .entries
-                    .into_iter()
-                    .map(|entry| UserDictionaryEntry {
-                        code: entry.code,
-                        text: entry.text,
-                        frequency: entry.frequency,
-                    })
-                    .collect(),
+                entries: page.entries,
             }),
             Err(response) => response,
         }
@@ -940,82 +779,6 @@ impl EngineHost {
             Err(_) => error_response(error_code::INTERNAL),
         }
     }
-
-    fn start_merge(&mut self, request_id: RequestId, merge: UserDataMergeRequest) -> HostStep {
-        match self.prepare_merge(&merge) {
-            Ok(learning) => {
-                self.maintenance_running = true;
-                HostStep {
-                    replies: Vec::new(),
-                    work: vec![HostWork::Merge {
-                        request_id,
-                        input_path: merge.input_path,
-                        learning,
-                    }],
-                    shutdown_requested: false,
-                }
-            }
-            Err(response) => HostStep::reply(request_id, response),
-        }
-    }
-
-    fn prepare_merge(
-        &self,
-        request: &UserDataMergeRequest,
-    ) -> Result<Arc<LearningStore>, EngineResponse> {
-        let Some(database) = self.database.as_deref() else {
-            return Err(error_response(error_code::INTERNAL));
-        };
-        let db_path = std::path::Path::new(&request.database_path);
-        let input_path = std::path::Path::new(&request.input_path);
-        if !db_path.is_absolute() || !input_path.is_absolute() {
-            return Err(error_response(error_code::INVALID_INPUT));
-        }
-        let requested = yivacy_host::database_identity(db_path).ok();
-        let expected = yivacy_host::database_identity(database).ok();
-        if requested.is_none() || requested != expected {
-            return Err(error_response(error_code::INVALID_INPUT));
-        }
-        self.learning
-            .clone()
-            .ok_or_else(|| error_response(error_code::INTERNAL))
-    }
-}
-
-/// Executes one off-thread user-data merge and maps the result to the wire response.
-pub(crate) fn run_merge(learning: &LearningStore, input_path: &str) -> EngineResponse {
-    let result = std::fs::read(input_path)
-        .map_err(|_| YivacyError::new(ErrorCode::Io))
-        .and_then(|bytes| learning.merge_json(&bytes));
-    match result {
-        Ok(report) => {
-            let counts = |value: UserMergeCounts| MergeCounts {
-                added: value.added,
-                updated: value.updated,
-                unchanged: value.unchanged,
-            };
-            EngineResponse::UserDataMerged(UserDataMergeReport {
-                permanent: counts(report.permanent),
-                frequency: counts(report.frequency),
-                context_unigrams: counts(report.context_unigrams),
-                context_bigrams: counts(report.context_bigrams),
-                reading_conflicts: report.reading_conflicts,
-            })
-        }
-        Err(error) => error_response(error.code().as_u32()),
-    }
-}
-
-fn is_management_request(request: &EngineRequest) -> bool {
-    matches!(
-        request,
-        EngineRequest::UserDataMerge(_)
-            | EngineRequest::UserDataExport(_)
-            | EngineRequest::UserDictionaryPage(_)
-            | EngineRequest::UserDictionaryDelete(_)
-            | EngineRequest::UserDictionaryClear(_)
-            | EngineRequest::Shutdown
-    )
 }
 
 fn key_routing_input(route: &KeyRouteRequest) -> (KeyInputEvent, KeyRoutingContext) {
@@ -1026,14 +789,7 @@ fn key_routing_input(route: &KeyRouteRequest) -> (KeyInputEvent, KeyRoutingConte
         },
         KeyRoutingContext {
             input_mode: route.context.input_mode,
-            viewport: route
-                .context
-                .viewport
-                .as_ref()
-                .map(|viewport| KeyCandidateViewport {
-                    visible_ids: viewport.visible_ids.clone(),
-                    selected_id: viewport.selected_id,
-                }),
+            viewport: route.context.viewport.clone(),
             navigation_pending: route.context.navigation_pending,
             tap_chorded: route.context.tap_chorded,
         },
@@ -1042,17 +798,9 @@ fn key_routing_input(route: &KeyRouteRequest) -> (KeyInputEvent, KeyRoutingConte
 
 /// Maps a session key decision into an IPC key-decision response.
 fn key_decision_response(session: &Session, decision: KeyRoutingDecision) -> KeyDecisionResponse {
-    let disposition = match decision.disposition {
-        EngineKeyDisposition::Consume => KeyDisposition::Consume,
-        EngineKeyDisposition::PassThrough => KeyDisposition::PassThrough,
-    };
-    let effect = decision.effect.map(|effect| match effect {
-        EngineKeyEffect::ToggleInputMode => KeyEffect::ToggleInputMode,
-        EngineKeyEffect::Navigate { nav } => KeyEffect::Navigate { nav },
-    });
     KeyDecisionResponse {
-        disposition,
-        effect,
+        disposition: decision.disposition,
+        effect: decision.effect,
         view: decision.snapshot.as_ref().map(|snapshot| {
             if decision.candidates_changed {
                 view::session_view(
@@ -1092,25 +840,6 @@ fn retain_candidates(session: &Session, snapshot: &Snapshot) -> EngineResponse {
             session.teardown_policy(),
         ),
     })
-}
-
-fn engine_layer(layer: yivacy_ipc::engine::UserDictionaryLayer) -> UserDictionaryLayer {
-    match layer {
-        yivacy_ipc::engine::UserDictionaryLayer::Frequency => UserDictionaryLayer::Frequency,
-        yivacy_ipc::engine::UserDictionaryLayer::Permanent => UserDictionaryLayer::Permanent,
-    }
-}
-
-fn engine_scope(scope: yivacy_ipc::engine::UserDictionaryClearScope) -> UserDictionaryClearScope {
-    match scope {
-        yivacy_ipc::engine::UserDictionaryClearScope::Frequency => {
-            UserDictionaryClearScope::Frequency
-        }
-        yivacy_ipc::engine::UserDictionaryClearScope::Permanent => {
-            UserDictionaryClearScope::Permanent
-        }
-        yivacy_ipc::engine::UserDictionaryClearScope::All => UserDictionaryClearScope::All,
-    }
 }
 
 fn open_learning(

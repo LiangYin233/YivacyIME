@@ -17,7 +17,7 @@ use yivacy_ipc::engine::ENGINE_PIPE_NAME;
 #[path = "engine_host/mod.rs"]
 pub(crate) mod engine_host;
 
-use engine_host::{error_response, ConnectionId, HostStep, HostWork, QueryId, RequestId};
+use engine_host::{ConnectionId, HostWork, QueryId, RequestId};
 pub use engine_host::{EngineHost, HostOptions};
 use yivacy_ipc::engine::{
     decode_engine_request, encode_engine_response, error_code, CandidatePageResponse,
@@ -30,7 +30,6 @@ use yivacy_winpipe::{read_frame_after_idle, read_frame_timeout, write_frame_time
 struct HostReply {
     sender: Sender<EngineResponse>,
     stream: PipeStream,
-    process_id: u32,
 }
 
 impl HostReply {
@@ -141,10 +140,6 @@ fn log_level_value(level: &str) -> u8 {
 }
 
 enum HostMessage {
-    MergeComplete {
-        request_id: RequestId,
-        response: EngineResponse,
-    },
     QueryComplete {
         owner: ConnectionId,
         query_id: QueryId,
@@ -153,6 +148,7 @@ enum HostMessage {
     },
     Request {
         connection: ConnectionId,
+        process_id: u32,
         request: EngineRequest,
         refresh_cancellation: Option<Arc<AtomicBool>>,
         reply: HostReply,
@@ -171,26 +167,16 @@ pub fn serve(host: EngineHost, options: ServerOptions) -> Result<(), ServerError
     );
 
     let (host_tx, host_rx) = mpsc::channel::<HostMessage>();
-    let (done_tx, done_rx) = mpsc::channel::<bool>();
-    let host_logger = logger.clone();
-    let completion_tx = host_tx.clone();
-    let host_parameters = options.parameters;
-    thread::Builder::new()
-        .name("yivacy-server-host".to_owned())
-        .spawn(move || {
-            let clean = run_host(host_parameters, host, host_rx, host_logger, completion_tx);
-            let _ = done_tx.send(clean);
-        })?;
-
-    let accept_tx = host_tx;
-    let accept_logger = logger;
+    let accept_tx = host_tx.clone();
+    let accept_logger = logger.clone();
     thread::Builder::new()
         .name("yivacy-server-pipe".to_owned())
         .spawn(move || accept_connections(options.parameters, accept_tx, accept_logger))?;
 
-    match done_rx.recv() {
-        Ok(true) => Ok(()),
-        Ok(false) | Err(_) => Err(ServerError::HostStopped),
+    if run_host(options.parameters, host, host_rx, logger, host_tx) {
+        Ok(())
+    } else {
+        Err(ServerError::HostStopped)
     }
 }
 
@@ -274,11 +260,8 @@ fn serve_connection(
                 break;
             }
         };
-        let query_cancellation = matches!(
-            request,
-            EngineRequest::RefreshCandidates { .. } | EngineRequest::QueryCandidates { .. }
-        )
-        .then(|| Arc::new(AtomicBool::new(false)));
+        let query_cancellation = matches!(request, EngineRequest::QueryCandidates { .. })
+            .then(|| Arc::new(AtomicBool::new(false)));
         let shutdown = matches!(request, EngineRequest::Shutdown);
         let (written_tx, written_rx) = if shutdown {
             let (tx, rx) = mpsc::channel();
@@ -289,12 +272,12 @@ fn serve_connection(
         let (reply_tx, reply_rx) = mpsc::channel();
         let sent = tx.send(HostMessage::Request {
             connection,
+            process_id,
             request,
             refresh_cancellation: query_cancellation.clone(),
             reply: HostReply {
                 sender: reply_tx,
                 stream: stream.clone(),
-                process_id,
             },
             shutdown_written: written_rx,
         });
@@ -345,36 +328,28 @@ fn encode_response_frames(
         EngineResponse::Update(update)
             if update.view.candidates_selectable && update.view.commit_utf16.is_none()
     );
-    let mut preview = None;
-    let mut rows = Vec::new().into_iter();
+    let mut frames = Vec::new();
     if let Some(view) = response_view_mut(&mut response).filter(|view| {
         view.candidate_update == CandidateUpdateKind::Replace
             && view.candidates.len() > CANDIDATES_PER_TRANSFER_PAGE
     }) {
-        rows = std::mem::take(&mut view.candidates).into_iter();
+        let mut rows = std::mem::take(&mut view.candidates).into_iter();
         if selectable_preview {
-            preview = Some(yivacy_ipc::engine::UpdateResponse { view: view.clone() });
+            let mut preview = view.clone();
+            preview.candidates = rows.by_ref().take(CANDIDATES_PER_TRANSFER_PAGE).collect();
+            frames.push(encode_engine_response(&EngineResponse::CandidatePreview(
+                yivacy_ipc::engine::UpdateResponse { view: preview },
+            ))?);
             view.candidate_update = CandidateUpdateKind::Append;
         }
-    }
-    let mut frames = Vec::new();
-    if let Some(mut first_page) = preview {
-        first_page.view.candidates = rows.by_ref().take(CANDIDATES_PER_TRANSFER_PAGE).collect();
-        frames.push(encode_engine_response(&EngineResponse::CandidatePreview(
-            first_page,
-        ))?);
-    }
-    while rows.len() > CANDIDATES_PER_TRANSFER_PAGE {
-        frames.push(encode_engine_response(&EngineResponse::CandidatePage(
-            CandidatePageResponse {
-                candidates: rows.by_ref().take(CANDIDATES_PER_TRANSFER_PAGE).collect(),
-            },
-        ))?);
-    }
-    if rows.len() > 0 {
-        response_view_mut(&mut response)
-            .expect("a paged response exposes its view")
-            .candidates = rows.collect();
+        while rows.len() > CANDIDATES_PER_TRANSFER_PAGE {
+            frames.push(encode_engine_response(&EngineResponse::CandidatePage(
+                CandidatePageResponse {
+                    candidates: rows.by_ref().take(CANDIDATES_PER_TRANSFER_PAGE).collect(),
+                },
+            ))?);
+        }
+        view.candidates = rows.collect();
     }
     frames.push(encode_engine_response(&response)?);
     Ok(frames)
@@ -390,6 +365,16 @@ fn response_view_mut(
     }
 }
 
+fn disconnect_owner(
+    host: &mut EngineHost,
+    owner: ConnectionId,
+    pending_replies: &mut HashMap<RequestId, (ConnectionId, HostReply)>,
+) {
+    let step = host.disconnect(owner);
+    dispatch_replies(step.replies, pending_replies);
+    pending_replies.retain(|_, (connection, _)| *connection != owner);
+}
+
 fn disconnect_closed_query_owners(
     host: &mut EngineHost,
     owner: ConnectionId,
@@ -399,9 +384,7 @@ fn disconnect_closed_query_owners(
         .values()
         .any(|(connection, reply)| *connection == owner && !reply.is_connected())
     {
-        let step = host.disconnect(owner);
-        dispatch_replies(step.replies, pending_replies);
-        pending_replies.retain(|_, (connection, _)| *connection != owner);
+        disconnect_owner(host, owner, pending_replies);
     }
 }
 
@@ -424,31 +407,13 @@ struct QueryJob {
 }
 
 struct QueryWorker {
-    tx: Option<Sender<QueryJob>>,
-    completion_tx: Sender<HostMessage>,
+    tx: Sender<QueryJob>,
 }
 
 impl QueryWorker {
-    fn new(completion_tx: Sender<HostMessage>) -> Self {
-        Self {
-            tx: None,
-            completion_tx,
-        }
-    }
-
-    fn submit(&mut self, mut job: QueryJob) -> bool {
-        if let Some(tx) = &self.tx {
-            match tx.send(job) {
-                Ok(()) => return true,
-                Err(mpsc::SendError(unsent)) => {
-                    job = unsent;
-                    self.tx = None;
-                }
-            }
-        }
+    fn spawn(completion_tx: Sender<HostMessage>) -> Result<Self, std::io::Error> {
         let (tx, rx) = mpsc::channel::<QueryJob>();
-        let completion_tx = self.completion_tx.clone();
-        if thread::Builder::new()
+        thread::Builder::new()
             .name("yivacy-engine-query".into())
             .spawn(move || {
                 while let Ok(job) = rx.recv() {
@@ -465,78 +430,40 @@ impl QueryWorker {
                         break;
                     }
                 }
+            })?;
+        Ok(Self { tx })
+    }
+
+    fn submit(&self, work: HostWork) -> bool {
+        self.tx
+            .send(QueryJob {
+                owner: work.owner,
+                query_id: work.query_id,
+                request_id: work.request_id,
+                query: work.query,
             })
-            .is_err()
-        {
-            return false;
-        }
-        if tx.send(job).is_err() {
-            return false;
-        }
-        self.tx = Some(tx);
-        true
+            .is_ok()
     }
 }
 
-fn dispatch_step(
+fn dispatch_query_work(
     host: &mut EngineHost,
-    mut step: HostStep,
+    work: Option<HostWork>,
     pending_replies: &mut HashMap<RequestId, (ConnectionId, HostReply)>,
-    query_worker: &mut QueryWorker,
-    completion_tx: &Sender<HostMessage>,
+    query_worker: &QueryWorker,
 ) {
-    while !step.replies.is_empty() || !step.work.is_empty() {
-        dispatch_replies(std::mem::take(&mut step.replies), pending_replies);
-        for work in std::mem::take(&mut step.work) {
-            match work {
-                HostWork::Query {
-                    owner,
-                    query_id,
-                    request_id,
-                    query,
-                } => {
-                    if !query_worker.submit(QueryJob {
-                        owner,
-                        query_id,
-                        request_id,
-                        query,
-                    }) {
-                        let recovery = host.finish_query(
-                            owner,
-                            query_id,
-                            request_id,
-                            Err(yivacy_engine::YivacyError::new(
-                                yivacy_engine::ErrorCode::Internal,
-                            )),
-                        );
-                        step.replies.extend(recovery.replies);
-                        step.work.extend(recovery.work);
-                    }
-                }
-                HostWork::Merge {
-                    request_id,
-                    input_path,
-                    learning,
-                } => {
-                    let tx = completion_tx.clone();
-                    if thread::Builder::new()
-                        .name("yivacy-user-merge".into())
-                        .spawn(move || {
-                            let response = engine_host::run_merge(&learning, &input_path);
-                            let _ = tx.send(HostMessage::MergeComplete {
-                                request_id,
-                                response,
-                            });
-                        })
-                        .is_err()
-                    {
-                        let recovery =
-                            host.finish_merge(request_id, error_response(error_code::INTERNAL));
-                        step.replies.extend(recovery.replies);
-                        step.work.extend(recovery.work);
-                    }
-                }
-            }
+    if let Some(work) = work {
+        let (owner, query_id, request_id) = (work.owner, work.query_id, work.request_id);
+        if !query_worker.submit(work) {
+            let recovery = host.finish_query(
+                owner,
+                query_id,
+                request_id,
+                Err(yivacy_engine::YivacyError::new(
+                    yivacy_engine::ErrorCode::Internal,
+                )),
+            );
+            dispatch_replies(recovery.replies, pending_replies);
         }
     }
 }
@@ -548,9 +475,15 @@ fn run_host(
     logger: Logger,
     completion_tx: Sender<HostMessage>,
 ) -> bool {
+    let Ok(query_worker) = QueryWorker::spawn(completion_tx) else {
+        logger.log(
+            LogSeverity::Error,
+            "failed to spawn background candidate query worker",
+        );
+        return false;
+    };
     let mut next_request_id: RequestId = 1;
     let mut pending_replies: HashMap<RequestId, (ConnectionId, HostReply)> = HashMap::new();
-    let mut query_worker = QueryWorker::new(completion_tx.clone());
     loop {
         let Ok(message) = rx.recv() else {
             let teardown = host.shutdown();
@@ -564,13 +497,6 @@ fn run_host(
             return false;
         };
         match message {
-            HostMessage::MergeComplete {
-                request_id,
-                response,
-            } => {
-                let step = host.finish_merge(request_id, response);
-                dispatch_replies(step.replies, &mut pending_replies);
-            }
             HostMessage::QueryComplete {
                 owner,
                 query_id,
@@ -579,22 +505,15 @@ fn run_host(
             } => {
                 disconnect_closed_query_owners(&mut host, owner, &mut pending_replies);
                 let step = host.finish_query(owner, query_id, request_id, result);
-                dispatch_step(
-                    &mut host,
-                    step,
-                    &mut pending_replies,
-                    &mut query_worker,
-                    &completion_tx,
-                );
+                dispatch_replies(step.replies, &mut pending_replies);
+                dispatch_query_work(&mut host, step.work, &mut pending_replies, &query_worker);
             }
             HostMessage::Disconnect { connection } => {
-                let step = host.disconnect(connection);
-                dispatch_replies(step.replies, &mut pending_replies);
-                pending_replies
-                    .retain(|_, (pending_connection, _)| *pending_connection != connection);
+                disconnect_owner(&mut host, connection, &mut pending_replies);
             }
             HostMessage::Request {
                 connection,
+                process_id,
                 request,
                 refresh_cancellation,
                 reply,
@@ -602,8 +521,6 @@ fn run_host(
             } => {
                 let request_id = next_request_id;
                 next_request_id = next_request_id.wrapping_add(1).max(1);
-                let process_id = reply.process_id;
-                pending_replies.insert(request_id, (connection, reply));
                 let step = host.handle_request(
                     request_id,
                     connection,
@@ -611,6 +528,19 @@ fn run_host(
                     request,
                     refresh_cancellation,
                 );
+                let mut deferred = Some((connection, reply));
+                for (reply_id, response) in step.replies {
+                    if reply_id == request_id {
+                        if let Some((_, current_reply)) = deferred.take() {
+                            let _ = current_reply.send(response);
+                        }
+                    } else if let Some((_, pending)) = pending_replies.remove(&reply_id) {
+                        let _ = pending.send(response);
+                    }
+                }
+                if let Some(pending) = deferred {
+                    pending_replies.insert(request_id, pending);
+                }
                 if step.shutdown_requested {
                     let teardown = host.shutdown();
                     logger.log(
@@ -620,7 +550,6 @@ fn run_host(
                             teardown.sessions_closed, teardown.learning
                         ),
                     );
-                    dispatch_replies(step.replies, &mut pending_replies);
                     if let Some(written) = shutdown_written {
                         let _ = written.recv_timeout(Duration::from_millis(
                             parameters.shutdown_ack_timeout_ms,
@@ -628,13 +557,7 @@ fn run_host(
                     }
                     return true;
                 }
-                dispatch_step(
-                    &mut host,
-                    step,
-                    &mut pending_replies,
-                    &mut query_worker,
-                    &completion_tx,
-                );
+                dispatch_query_work(&mut host, step.work, &mut pending_replies, &query_worker);
             }
         }
     }

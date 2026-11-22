@@ -367,7 +367,7 @@ macro_rules! yivacy_tests {
             );
             assert_eq!(score_a.user, 6_000);
             assert_eq!(score_a.boundary_penalty, 0);
-            assert_eq!(cache.cached_user_score_count, 1);
+            assert_eq!(cache.user_scores.len(), 1);
 
             let score_b = windowed.extension_score_parts_q16(
                 &path_b,
@@ -385,7 +385,7 @@ macro_rules! yivacy_tests {
                 Some(&mut cache),
             );
             // Shares cached window entry despite different earlier token "远B".
-            assert_eq!(cache.cached_user_score_count, 1);
+            assert_eq!(cache.user_scores.len(), 1);
             assert_eq!(score_b.user, score_a.user);
             assert!(score_b.boundary_penalty > 0);
             assert!(score_b.scores(&path_b).0 < score_a.scores(&path_a).0);
@@ -445,7 +445,7 @@ macro_rules! yivacy_tests {
                 },
                 Some(&mut cache),
             );
-            assert_eq!(cache.cached_user_score_count, 3);
+            assert_eq!(cache.user_scores.len(), 3);
         }
 
         #[test]
@@ -766,7 +766,7 @@ macro_rules! yivacy_tests {
                 CandidateRole::ExactWord,
             ));
 
-            promote_exact_ascii_words(&mut arranged, 5, 4);
+            promote_exact_ascii_words(&mut arranged, 5, 4, |candidate| candidate);
             let front: Vec<_> = arranged[..5].iter().map(|(c, _)| c.text.as_str()).collect();
             assert_eq!(front, vec!["中文词0", "中文词1", "中文词2", "make", "Make"]);
             let tail: Vec<_> = arranged[5..].iter().map(|(c, _)| c.text.as_str()).collect();

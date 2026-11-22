@@ -7,8 +7,8 @@ use super::analysis::{
     edge_order, is_zero_penalty_full_spelling_edge, SegmentEdge, SegmentationAnalysis,
 };
 use super::learned::{
-    add_learned_edges, share_learned_buckets, suppress_redundant_beam_abbreviations, BeamEdge,
-    BeamEdgeView, LearnedBucket, LearnedEdgeDraft, PreparedBeamEdgeData,
+    add_learned_edges, suppress_redundant_beam_abbreviations, BeamEdge, BeamEdgeView,
+    LearnedBucket, PreparedBeamEdgeData,
 };
 use super::octagram::OctagramModel;
 use super::scoring::{
@@ -424,41 +424,27 @@ impl BeamLattice {
         timings: &mut BeamStageTimings,
     ) -> Option<()> {
         let code_len = edges_by_start.len();
-        let mut prepared_by_position: Vec<Vec<PreparedBeamEdgeData<'cache>>> =
-            (0..code_len).map(|_| Vec::new()).collect();
-        let mut prepared_iter = prepared_by_position.iter_mut();
+        let mut prepared_edges: Vec<PreparedBeamEdgeData<'cache>> = Vec::new();
         let mut learned_prepared = HashMap::<usize, Arc<PreparedEntryMetadata>>::new();
         let mut score_cache = BeamScoreCache::from_cache(&env.settings.parameters.cache);
         let mut rank_cache = BeamRankCache::default();
         let mut rank_scratch = RankEdgeScratch::new();
 
-        for (position, search_edges) in edges_by_start
-            .iter()
-            .map(Some)
-            .chain(std::iter::once(None))
-            .enumerate()
-        {
+        for (position, search_edges) in edges_by_start.iter().enumerate() {
             if is_cancelled(env.cancellation) {
                 return None;
             }
-            // Forward edges finish appending before a position is read. The
-            // terminal position needs the same prune before results are collected.
             if self.pending_prune[position] {
                 yivacy_rules::measure_stage!(timings, expand_prune_ns, {
                     self.prune_if_pending(position);
                 });
             }
-            let Some(search_edges) = search_edges else {
-                break;
-            };
-            let prepared_edges = prepared_iter
-                .next()
-                .expect("each input position should have prepared edge storage");
             rank_cache.begin_position();
             let current = std::mem::take(&mut self.beams[position]);
             if current.is_empty() {
                 continue;
             }
+            prepared_edges.clear();
             yivacy_rules::measure_stage!(timings, prepare_ns, {
                 prepared_edges.reserve(search_edges.len());
                 for search_edge in search_edges {
@@ -490,7 +476,6 @@ impl BeamLattice {
                     });
                 }
             });
-            let prepared_edges: &[PreparedBeamEdgeData<'cache>] = &*prepared_edges;
             for path in current {
                 if is_cancelled(env.cancellation) {
                     return None;
@@ -549,6 +534,13 @@ impl BeamLattice {
                     );
                 }
             }
+        }
+        // Forward edges finish appending before a position is read. The terminal
+        // position needs the same prune before results are collected.
+        if self.pending_prune[code_len] {
+            yivacy_rules::measure_stage!(timings, expand_prune_ns, {
+                self.prune_if_pending(code_len);
+            });
         }
         Some(())
     }
@@ -714,8 +706,7 @@ fn build_beam_edges<'user>(
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<Vec<BeamEdge<'user>>>> {
     let full_spelling_coverage = analysis.full_spelling_coverage;
-    let mut drafts_by_start: Vec<Vec<LearnedEdgeDraft<'user>>> =
-        (0..code_len).map(|_| Vec::new()).collect();
+    let mut edges_by_start: Vec<Vec<BeamEdge<'user>>> = (0..code_len).map(|_| Vec::new()).collect();
     for edge in analysis.edges.iter().cloned() {
         if is_cancelled(cancellation) {
             return None;
@@ -728,20 +719,20 @@ fn build_beam_edges<'user>(
         }
         if edge.is_search_edge(code_len) {
             let start = edge.start;
-            drafts_by_start[start].push(beam_edge_draft(edge));
+            edges_by_start[start].push(plain_beam_edge(edge));
         }
     }
     if max_correction_edits > 0 {
-        let mut by_start: Vec<Vec<SegmentEdge>> = (0..code_len).map(|_| Vec::new()).collect();
+        let mut by_start: Vec<Vec<&SegmentEdge>> = (0..code_len).map(|_| Vec::new()).collect();
         for edge in analysis
             .correction_edges
             .iter()
             .filter(|edge| edge.is_search_edge(code_len))
         {
-            by_start[edge.start].push(edge.clone());
+            by_start[edge.start].push(edge);
         }
         for edges in &mut by_start {
-            edges.sort_by(edge_order);
+            edges.sort_by(|left, right| edge_order(left, right));
         }
         let budget = parameters.decoder.max_segment_edges;
         let mut selected = 0usize;
@@ -749,8 +740,8 @@ fn build_beam_edges<'user>(
         while selected < budget {
             let mut added_any = false;
             for (start, edges) in by_start.iter().enumerate() {
-                if let Some(edge) = edges.get(round) {
-                    drafts_by_start[start].push(beam_edge_draft(edge.clone()));
+                if let Some(&edge) = edges.get(round) {
+                    edges_by_start[start].push(plain_beam_edge(edge.clone()));
                     selected += 1;
                     added_any = true;
                     if selected == budget {
@@ -771,11 +762,10 @@ fn build_beam_edges<'user>(
             user_context.learned_word_index(),
             parameters,
             analysis.correction_edit_penalty_q16(),
-            &mut drafts_by_start,
+            &mut edges_by_start,
             cancellation,
         )?;
     }
-    let mut edges_by_start = share_learned_buckets(drafts_by_start);
     suppress_redundant_beam_abbreviations(&mut edges_by_start);
     for edges in &mut edges_by_start {
         edges.sort_by(|left, right| edge_order(&left.edge, &right.edge));
@@ -783,12 +773,12 @@ fn build_beam_edges<'user>(
     Some(edges_by_start)
 }
 
-/// Wraps one analysis edge in a staging draft before learned buckets are shared.
-fn beam_edge_draft<'a>(edge: SegmentEdge) -> LearnedEdgeDraft<'a> {
+/// Wraps one analysis edge with an immutable code handle and no learned words.
+fn plain_beam_edge<'a>(edge: SegmentEdge) -> BeamEdge<'a> {
     let shared_code = Arc::from(edge.code.as_str());
-    LearnedEdgeDraft {
+    BeamEdge {
         edge,
-        learned_words: Vec::new(),
+        learned_bucket: None,
         shared_code,
     }
 }

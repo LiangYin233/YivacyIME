@@ -10,6 +10,7 @@ pub enum DeployOutcome {
 #[cfg(windows)]
 mod windows_platform {
     use super::*;
+    use crate::execution::Session;
     use crate::paths::same_path;
     use serde::{Deserialize, Serialize};
     use std::ffi::{OsStr, OsString};
@@ -63,18 +64,15 @@ mod windows_platform {
     enum WorkerPacket {
         StopRuntime {
             roots: Vec<PathBuf>,
-            session_id: u32,
         },
         CheckResources {
             files: Vec<PathBuf>,
             roots: Vec<PathBuf>,
-            parent_pid: u32,
         },
         Deploy {
             source_dir: PathBuf,
             destination: PathBuf,
             roots: Vec<PathBuf>,
-            parent_pid: u32,
         },
         Register {
             dll_path: PathBuf,
@@ -403,8 +401,8 @@ mod windows_platform {
         }
     }
 
-    impl PlatformSession {
-        pub fn begin_runtime_suppression(&mut self) {
+    impl crate::execution::Session for PlatformSession {
+        fn begin_runtime_suppression(&mut self) {
             if self.runtime_guard.is_none() {
                 self.runtime_guard = acquire_mutex_briefly(
                     RUNTIME_SUPERVISOR_MUTEX_NAME,
@@ -413,7 +411,7 @@ mod windows_platform {
             }
         }
 
-        pub fn lock_stopped_runtime(&mut self) {
+        fn lock_stopped_runtime(&mut self) {
             if self.server_guard.is_none() {
                 self.server_guard =
                     acquire_mutex_briefly(ENGINE_SERVER_MUTEX_NAME, Duration::from_millis(250));
@@ -423,13 +421,13 @@ mod windows_platform {
             }
         }
 
-        pub fn release_runtime_suppression(&mut self) {
+        fn release_runtime_suppression(&mut self) {
             self.ui_guard.take();
             self.server_guard.take();
             self.runtime_guard.take();
         }
 
-        pub fn check_resources(
+        fn check_resources(
             &mut self,
             files: &[PathBuf],
             roots: &[PathBuf],
@@ -442,13 +440,9 @@ mod windows_platform {
             if existing.is_empty() {
                 return Ok(Vec::new());
             }
-            validate_worker_paths(&existing)?;
-            validate_worker_paths(roots)?;
-            let parent_pid = unsafe { GetCurrentProcessId() };
             match self.request_packet(WorkerPacket::CheckResources {
                 files: existing,
                 roots: roots.to_vec(),
-                parent_pid,
             })? {
                 WorkerPacket::Success => Ok(Vec::new()),
                 WorkerPacket::Blocked { processes } => Ok(processes),
@@ -460,6 +454,159 @@ mod windows_platform {
             }
         }
 
+        /// Stops only this session's Yivacy runtime processes inside `roots`.
+        fn stop_runtime(&mut self, roots: &[PathBuf]) -> io::Result<()> {
+            let roots = canonical_roots(roots)?;
+            let current_session = process_session_id(unsafe { GetCurrentProcessId() })?;
+            let (processes, saw_inaccessible) =
+                matching_processes_best_effort(current_session, &[SERVER_EXE, UI_EXE], |path| {
+                    runtime_image_in_roots(path, &roots)
+                })?;
+
+            if saw_inaccessible
+                || processes
+                    .iter()
+                    .any(|process| file_name_eq(&process.image, SERVER_EXE))
+            {
+                request_engine_shutdown(&roots);
+            }
+            let server_deadline = Instant::now() + SERVER_GRACEFUL_STOP_WAIT;
+            if saw_inaccessible
+                || processes
+                    .iter()
+                    .any(|process| file_name_eq(&process.image, UI_EXE))
+            {
+                request_ui_shutdown(&roots);
+            }
+            let ui_deadline = Instant::now() + UI_GRACEFUL_STOP_WAIT;
+
+            let mut needs_worker_stop = saw_inaccessible;
+            for process in &processes {
+                let deadline = if file_name_eq(&process.image, SERVER_EXE) {
+                    server_deadline
+                } else {
+                    ui_deadline
+                };
+                match stop_process(
+                    process,
+                    deadline.saturating_duration_since(Instant::now()),
+                    true,
+                ) {
+                    Ok(true) => {}
+                    Ok(false) => needs_worker_stop = true,
+                    Err(error) => return Err(error),
+                }
+            }
+
+            if needs_worker_stop {
+                self.request(WorkerPacket::StopRuntime { roots })?;
+            }
+            Ok(())
+        }
+
+        fn disable_user_profile(&mut self) -> io::Result<()> {
+            yivacy_tsf::disable_current_user()
+                .map_err(|error| tsf_error("disable current-user TSF profile", error))
+        }
+
+        fn enable_user_profile(&mut self) -> io::Result<()> {
+            yivacy_tsf::enable_current_user()
+                .map_err(|error| tsf_error("enable current-user TSF profile", error))
+        }
+
+        fn unregister_machine(&mut self) -> io::Result<()> {
+            self.request(WorkerPacket::Unregister)
+        }
+
+        fn deploy_program_files(
+            &mut self,
+            source: &Path,
+            destination: &Path,
+            roots: &[PathBuf],
+        ) -> io::Result<DeployOutcome> {
+            match self.request_packet(WorkerPacket::Deploy {
+                source_dir: source.to_path_buf(),
+                destination: destination.to_path_buf(),
+                roots: roots.to_vec(),
+            })? {
+                WorkerPacket::Deployed { deferred_cleanup } => {
+                    Ok(DeployOutcome::Deployed(crate::payload::DeploySummary {
+                        deferred_cleanup,
+                    }))
+                }
+                WorkerPacket::Blocked { processes } => Ok(DeployOutcome::Blocked(processes)),
+                WorkerPacket::Failure { message } => Err(io::Error::other(message)),
+                _ => Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the elevated worker returned an invalid deploy response",
+                )),
+            }
+        }
+
+        fn register(&mut self, dll: &Path) -> io::Result<()> {
+            self.request(WorkerPacket::Register {
+                dll_path: dll.to_path_buf(),
+            })
+        }
+
+        fn enable(&mut self) -> io::Result<()> {
+            self.enable_user_profile()?;
+            self.refresh()
+        }
+
+        /// Restarts ctfmon.exe from this interactive session so TSF reloads.
+        fn refresh(&mut self) -> io::Result<()> {
+            let current_session = process_session_id(unsafe { GetCurrentProcessId() })?;
+            let system_ctfmon = system_ctfmon_path()?;
+            let processes = matching_processes(current_session, &[CTFMON_EXE], |path| {
+                same_path(path, &system_ctfmon)
+            })?;
+            for process in &processes {
+                let _ = stop_process(process, Duration::from_millis(0), false)?;
+            }
+            // ctfmon requests UIAccess. Let the shell obtain its token instead
+            // of inheriting the installer's ordinary token via CreateProcess.
+            launch_shell_process(&system_ctfmon, OsStr::new(""), "open").map(|_| ())
+        }
+
+        fn verify(&mut self, dll: &Path) -> io::Result<()> {
+            self.release_runtime_suppression();
+            let registered = yivacy_tsf::registered_dll()
+                .map_err(|error| tsf_error("verify TSF DLL registration", error))?
+                .ok_or_else(|| io::Error::other("the TSF DLL registration is missing"))?;
+            if !same_path(&registered, dll) {
+                return Err(io::Error::other(format!(
+                    "the TSF DLL registration points to {}, expected {}",
+                    registered.display(),
+                    dll.display()
+                )));
+            }
+
+            let directory = dll
+                .parent()
+                .ok_or_else(|| io::Error::other("TSF DLL has no program directory"))?;
+            start_runtime(directory)?;
+            let deadline = Instant::now() + VERIFY_TIMEOUT;
+            wait_for_ipc_ready(&deadline, directory)?;
+            Ok(())
+        }
+
+        /// Finishes the worker and waits until it releases the installer image.
+        fn finish(&mut self) -> io::Result<()> {
+            self.release_runtime_suppression();
+            if self.pipe.is_none() {
+                return Ok(());
+            }
+            let request_result = self.request(WorkerPacket::Finish);
+            let pipe = self.pipe.take().expect("the session still owns its pipe");
+            pipe.shutdown();
+            drop(pipe);
+            let wait_result = wait_process_exit(&self.worker_process);
+            request_result.and(wait_result)
+        }
+    }
+
+    impl PlatformSession {
         /// Starts a privileged worker and keeps it alive until finish.
         pub fn authorize() -> io::Result<Self> {
             let parent_pid = unsafe { GetCurrentProcessId() };
@@ -503,164 +650,6 @@ mod windows_platform {
                 server_guard: None,
                 ui_guard: None,
             })
-        }
-
-        /// Stops only this session's Yivacy runtime processes inside `roots`.
-        pub fn stop_runtime(&mut self, roots: &[PathBuf]) -> io::Result<()> {
-            let roots = canonical_roots(roots)?;
-            let current_session = process_session_id(unsafe { GetCurrentProcessId() })?;
-            let (processes, saw_inaccessible) =
-                matching_processes_best_effort(current_session, &[SERVER_EXE, UI_EXE], |path| {
-                    runtime_image_in_roots(path, &roots)
-                })?;
-
-            if saw_inaccessible
-                || processes
-                    .iter()
-                    .any(|process| file_name_eq(&process.image, SERVER_EXE))
-            {
-                request_engine_shutdown(&roots);
-            }
-            if saw_inaccessible
-                || processes
-                    .iter()
-                    .any(|process| file_name_eq(&process.image, UI_EXE))
-            {
-                request_ui_shutdown(&roots);
-            }
-
-            let mut needs_worker_stop = saw_inaccessible;
-            for process in &processes {
-                let graceful_wait = if file_name_eq(&process.image, SERVER_EXE) {
-                    SERVER_GRACEFUL_STOP_WAIT
-                } else {
-                    UI_GRACEFUL_STOP_WAIT
-                };
-                match stop_process(process, graceful_wait, true) {
-                    Ok(true) => {}
-                    Ok(false) => needs_worker_stop = true,
-                    Err(error) => return Err(error),
-                }
-            }
-
-            if needs_worker_stop {
-                self.request(WorkerPacket::StopRuntime {
-                    roots,
-                    session_id: current_session,
-                })?;
-            }
-            Ok(())
-        }
-
-        pub fn disable_user_profile(&mut self) -> io::Result<()> {
-            yivacy_tsf::disable_current_user()
-                .map_err(|error| tsf_error("disable current-user TSF profile", error))
-        }
-
-        pub fn enable_user_profile(&mut self) -> io::Result<()> {
-            yivacy_tsf::enable_current_user()
-                .map_err(|error| tsf_error("enable current-user TSF profile", error))
-        }
-
-        pub fn unregister_machine(&mut self) -> io::Result<()> {
-            self.request(WorkerPacket::Unregister)
-        }
-
-        pub fn deploy_program_files(
-            &mut self,
-            source: &Path,
-            destination: &Path,
-            roots: &[PathBuf],
-        ) -> io::Result<DeployOutcome> {
-            validate_worker_deploy(source, destination)?;
-            validate_worker_paths(roots)?;
-            let parent_pid = unsafe { GetCurrentProcessId() };
-            match self.request_packet(WorkerPacket::Deploy {
-                source_dir: source.to_path_buf(),
-                destination: destination.to_path_buf(),
-                roots: roots.to_vec(),
-                parent_pid,
-            })? {
-                WorkerPacket::Deployed { deferred_cleanup } => {
-                    Ok(DeployOutcome::Deployed(crate::payload::DeploySummary {
-                        deferred_cleanup,
-                    }))
-                }
-                WorkerPacket::Blocked { processes } => Ok(DeployOutcome::Blocked(processes)),
-                WorkerPacket::Failure { message } => Err(io::Error::other(message)),
-                _ => Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "the elevated worker returned an invalid deploy response",
-                )),
-            }
-        }
-
-        pub fn register(&mut self, dll: &Path) -> io::Result<()> {
-            if !is_valid_tsf_dll(dll) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("invalid Yivacy TSF DLL path: {}", dll.display()),
-                ));
-            }
-            self.request(WorkerPacket::Register {
-                dll_path: dll.to_path_buf(),
-            })
-        }
-
-        pub fn enable(&mut self) -> io::Result<()> {
-            self.enable_user_profile()?;
-            self.refresh()
-        }
-
-        /// Restarts ctfmon.exe from this interactive session so TSF reloads.
-        pub fn refresh(&mut self) -> io::Result<()> {
-            let current_session = process_session_id(unsafe { GetCurrentProcessId() })?;
-            let system_ctfmon = system_ctfmon_path()?;
-            let processes = matching_processes(current_session, &[CTFMON_EXE], |path| {
-                same_path(path, &system_ctfmon)
-            })?;
-            for process in &processes {
-                let _ = stop_process(process, Duration::from_millis(0), false)?;
-            }
-            // ctfmon requests UIAccess. Let the shell obtain its token instead
-            // of inheriting the installer's ordinary token via CreateProcess.
-            launch_shell_process(&system_ctfmon, OsStr::new(""), "open").map(|_| ())
-        }
-
-        pub fn verify(&mut self, dll: &Path) -> io::Result<()> {
-            self.release_runtime_suppression();
-            let registered = yivacy_tsf::registered_dll()
-                .map_err(|error| tsf_error("verify TSF DLL registration", error))?
-                .ok_or_else(|| io::Error::other("the TSF DLL registration is missing"))?;
-            if !same_path(&registered, dll) {
-                return Err(io::Error::other(format!(
-                    "the TSF DLL registration points to {}, expected {}",
-                    registered.display(),
-                    dll.display()
-                )));
-            }
-
-            let directory = dll
-                .parent()
-                .ok_or_else(|| io::Error::other("TSF DLL has no program directory"))?;
-            start_runtime(directory)?;
-            let deadline = Instant::now() + VERIFY_TIMEOUT;
-            wait_for_ipc_ready(&deadline, directory)?;
-            Ok(())
-        }
-
-        /// Finishes the worker and waits until it releases the installer image.
-        pub fn finish(&mut self) -> io::Result<()> {
-            self.release_runtime_suppression();
-            if self.pipe.is_none() {
-                return Ok(());
-            }
-            let request_result = self.request(WorkerPacket::Finish);
-            let pipe = self.pipe.take().expect("the session still owns its pipe");
-            pipe.shutdown();
-            drop(pipe);
-            let wait_result = wait_process_exit(&self.worker_process);
-            request_result.and(wait_result)
         }
 
         fn request(&mut self, packet: WorkerPacket) -> io::Result<()> {
@@ -721,29 +710,26 @@ mod windows_platform {
         {
             let packet = decode_packet(&payload)?;
             let reply = match packet {
-                WorkerPacket::StopRuntime { roots, session_id } => status_reply(
+                WorkerPacket::StopRuntime { roots } => status_reply(
                     validate_worker_paths(&roots)
-                        .and_then(|()| stop_runtime_privileged(&roots, session_id)),
+                        .and_then(|()| stop_runtime_privileged(&roots, current_session)),
                 ),
-                WorkerPacket::CheckResources {
-                    files,
-                    roots,
-                    parent_pid,
-                } => match validate_worker_paths(&files)
-                    .and_then(|()| validate_worker_paths(&roots))
-                    .and_then(|()| check_resources(&files, &roots, parent_pid))
-                {
-                    Ok(processes) if processes.is_empty() => WorkerPacket::Success,
-                    Ok(processes) => WorkerPacket::Blocked { processes },
-                    Err(error) => WorkerPacket::Failure {
-                        message: error.to_string(),
-                    },
-                },
+                WorkerPacket::CheckResources { files, roots } => {
+                    match validate_worker_paths(&files)
+                        .and_then(|()| validate_worker_paths(&roots))
+                        .and_then(|()| check_resources(&files, &roots, parent_pid))
+                    {
+                        Ok(processes) if processes.is_empty() => WorkerPacket::Success,
+                        Ok(processes) => WorkerPacket::Blocked { processes },
+                        Err(error) => WorkerPacket::Failure {
+                            message: error.to_string(),
+                        },
+                    }
+                }
                 WorkerPacket::Deploy {
                     source_dir,
                     destination,
                     roots,
-                    parent_pid,
                 } => match validate_worker_deploy(&source_dir, &destination)
                     .and_then(|()| validate_worker_paths(&roots))
                 {
@@ -935,11 +921,6 @@ mod windows_platform {
         Ok(session_id)
     }
 
-    /// Reports whether `path` is an absolute, existing `yivacy_tsf.dll`.
-    fn is_valid_tsf_dll(path: &Path) -> bool {
-        path.is_absolute() && file_name_eq(path, TSF_DLL) && path.is_file()
-    }
-
     fn validate_worker_deploy(source: &Path, destination: &Path) -> io::Result<()> {
         if source.is_absolute() && destination.is_absolute() {
             return Ok(());
@@ -961,7 +942,7 @@ mod windows_platform {
     }
 
     fn validate_worker_dll(path: &Path) -> io::Result<()> {
-        if is_valid_tsf_dll(path) {
+        if path.is_absolute() && file_name_eq(path, TSF_DLL) && path.is_file() {
             return Ok(());
         }
         Err(io::Error::new(
@@ -1067,11 +1048,48 @@ mod windows_platform {
         ))
     }
 
+    enum PipeKind {
+        Engine,
+        Ui,
+    }
+
+    fn connect_verified_pipe(
+        kind: PipeKind,
+        client_id: &str,
+        roots: &[PathBuf],
+    ) -> io::Result<PipeStream> {
+        let (pipe_name, expected_exe) = match kind {
+            PipeKind::Engine => (ENGINE_PIPE_NAME, SERVER_EXE),
+            PipeKind::Ui => (UI_PIPE_NAME, UI_EXE),
+        };
+        let mut pipe = PipeStream::connect(pipe_name, IPC_TIMEOUT).map_err(pipe_error)?;
+        let image = pipe_server_image(&pipe)?;
+        if !file_name_eq(&image, expected_exe) || !runtime_image_in_roots(&image, roots) {
+            return Err(io::Error::other(format!(
+                "管道连接到 {}，预期位于 {:?}",
+                image.display(),
+                roots
+            )));
+        }
+        match kind {
+            PipeKind::Engine => {
+                engine_transport::handshake(&mut pipe, client_id, Instant::now() + IPC_TIMEOUT)
+                    .map_err(io::Error::from)?;
+            }
+            PipeKind::Ui => {
+                yivacy_winpipe::ui::handshake(&mut pipe, client_id, IPC_TIMEOUT)
+                    .map_err(io::Error::from)?;
+            }
+        }
+        Ok(pipe)
+    }
+
     fn engine_handshake(directory: &Path) -> io::Result<()> {
-        let mut pipe = PipeStream::connect(ENGINE_PIPE_NAME, IPC_TIMEOUT).map_err(pipe_error)?;
-        verify_pipe_image(&pipe, &directory.join(SERVER_EXE))?;
-        engine_transport::handshake(&mut pipe, "installer-verify", Instant::now() + IPC_TIMEOUT)
-            .map_err(io::Error::from)?;
+        let mut pipe = connect_verified_pipe(
+            PipeKind::Engine,
+            "installer-verify",
+            &[directory.to_path_buf()],
+        )?;
         match engine_exchange(&mut pipe, &EngineRequest::Status)? {
             EngineResponse::Status(_) => Ok(()),
             _ => Err(io::Error::new(
@@ -1090,22 +1108,8 @@ mod windows_platform {
     }
 
     fn ui_handshake(directory: &Path) -> io::Result<()> {
-        let mut pipe = PipeStream::connect(UI_PIPE_NAME, IPC_TIMEOUT).map_err(pipe_error)?;
-        verify_pipe_image(&pipe, &directory.join(UI_EXE))?;
-        yivacy_winpipe::ui::handshake(&mut pipe, "installer-verify", IPC_TIMEOUT)
-            .map_err(io::Error::from)
-    }
-
-    fn verify_pipe_image(pipe: &PipeStream, expected: &Path) -> io::Result<()> {
-        let image = pipe_server_image(pipe)?;
-        if !same_path(&image, expected) {
-            return Err(io::Error::other(format!(
-                "管道连接到 {}，预期为 {}",
-                image.display(),
-                expected.display()
-            )));
-        }
-        Ok(())
+        connect_verified_pipe(PipeKind::Ui, "installer-verify", &[directory.to_path_buf()])
+            .map(|_| ())
     }
 
     fn pipe_server_image(pipe: &PipeStream) -> io::Result<PathBuf> {
@@ -1332,43 +1336,19 @@ mod windows_platform {
         }
     }
 
-    fn pipe_belongs_to_roots(pipe: &PipeStream, roots: &[PathBuf], expected_exe: &str) -> bool {
-        let Ok(image) = pipe_server_image(pipe) else {
-            return false;
-        };
-        file_name_eq(&image, expected_exe) && runtime_image_in_roots(&image, roots)
-    }
-
     fn request_engine_shutdown(roots: &[PathBuf]) {
-        let Ok(mut pipe) = PipeStream::connect(ENGINE_PIPE_NAME, IPC_TIMEOUT) else {
+        let Ok(mut pipe) = connect_verified_pipe(PipeKind::Engine, "installer-stop-runtime", roots)
+        else {
             return;
         };
-        if !pipe_belongs_to_roots(&pipe, roots, SERVER_EXE) {
-            return;
-        }
-        if engine_transport::handshake(
-            &mut pipe,
-            "installer-stop-runtime",
-            Instant::now() + IPC_TIMEOUT,
-        )
-        .is_err()
-        {
-            return;
-        }
         let _ = engine_exchange(&mut pipe, &EngineRequest::Shutdown);
     }
 
     fn request_ui_shutdown(roots: &[PathBuf]) {
-        let Ok(mut pipe) = PipeStream::connect(UI_PIPE_NAME, IPC_TIMEOUT) else {
+        let Ok(mut pipe) = connect_verified_pipe(PipeKind::Ui, "installer-stop-runtime", roots)
+        else {
             return;
         };
-        if !pipe_belongs_to_roots(&pipe, roots, UI_EXE) {
-            return;
-        }
-        if yivacy_winpipe::ui::handshake(&mut pipe, "installer-stop-runtime", IPC_TIMEOUT).is_err()
-        {
-            return;
-        }
         let _ = yivacy_winpipe::ui::write_message(
             &mut pipe,
             &UiMessage::Candidate(CandidateMessage::Shutdown),
@@ -1459,14 +1439,17 @@ impl PlatformSession {
     pub fn authorize() -> io::Result<Self> {
         unsupported()
     }
+}
 
-    pub fn begin_runtime_suppression(&mut self) {}
+#[cfg(not(windows))]
+impl crate::execution::Session for PlatformSession {
+    fn begin_runtime_suppression(&mut self) {}
 
-    pub fn lock_stopped_runtime(&mut self) {}
+    fn lock_stopped_runtime(&mut self) {}
 
-    pub fn release_runtime_suppression(&mut self) {}
+    fn release_runtime_suppression(&mut self) {}
 
-    pub fn check_resources(
+    fn check_resources(
         &mut self,
         _files: &[PathBuf],
         _roots: &[PathBuf],
@@ -1474,23 +1457,23 @@ impl PlatformSession {
         unsupported()
     }
 
-    pub fn stop_runtime(&mut self, _roots: &[PathBuf]) -> io::Result<()> {
+    fn stop_runtime(&mut self, _roots: &[PathBuf]) -> io::Result<()> {
         unsupported()
     }
 
-    pub fn disable_user_profile(&mut self) -> io::Result<()> {
+    fn disable_user_profile(&mut self) -> io::Result<()> {
         unsupported()
     }
 
-    pub fn enable_user_profile(&mut self) -> io::Result<()> {
+    fn enable_user_profile(&mut self) -> io::Result<()> {
         unsupported()
     }
 
-    pub fn unregister_machine(&mut self) -> io::Result<()> {
+    fn unregister_machine(&mut self) -> io::Result<()> {
         unsupported()
     }
 
-    pub fn deploy_program_files(
+    fn deploy_program_files(
         &mut self,
         _source: &Path,
         _destination: &Path,
@@ -1499,23 +1482,23 @@ impl PlatformSession {
         unsupported()
     }
 
-    pub fn register(&mut self, _dll: &Path) -> io::Result<()> {
+    fn register(&mut self, _dll: &Path) -> io::Result<()> {
         unsupported()
     }
 
-    pub fn enable(&mut self) -> io::Result<()> {
+    fn enable(&mut self) -> io::Result<()> {
         unsupported()
     }
 
-    pub fn refresh(&mut self) -> io::Result<()> {
+    fn refresh(&mut self) -> io::Result<()> {
         unsupported()
     }
 
-    pub fn verify(&mut self, _dll: &Path) -> io::Result<()> {
+    fn verify(&mut self, _dll: &Path) -> io::Result<()> {
         unsupported()
     }
 
-    pub fn finish(&mut self) -> io::Result<()> {
+    fn finish(&mut self) -> io::Result<()> {
         unsupported()
     }
 }

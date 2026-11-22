@@ -4,10 +4,11 @@
 //! it back when `OnKeyDown` later declines it, so the bridge must decide at
 //! test time and claim only the keys the engine will consume.
 
-use super::super::bridge::InputMode;
 use super::tsf_debug;
 use yivacy_host::{default_data_dir, DataRoot, RuntimeConfig};
-use yivacy_ipc::engine::{KeyMapping, KeyMappingTrigger, KeyOutput, KeyStrokeMatch, KeyStrokeView};
+use yivacy_ipc::engine::{
+    InputMode, KeyMapping, KeyMappingTrigger, KeyOutput, KeyStrokeMatch, KeyStrokeView,
+};
 
 /// Key-down preflight built from the mappings the backend started with.
 pub(super) struct KeyPreflight {

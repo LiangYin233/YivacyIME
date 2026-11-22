@@ -154,7 +154,7 @@ fn execute_inner<S: Session>(
     }
 
     let package = package.expect("installation package");
-    let moving = !crate::paths::same_path(package.root(), &program_dir);
+    let moving = plan.moving;
     if moving {
         let checked_files = non_tsf_target_files(&program_dir);
         run_with_blocker_retry(
@@ -380,7 +380,7 @@ fn perform<T>(
     })
 }
 
-trait Session {
+pub(crate) trait Session {
     fn begin_runtime_suppression(&mut self);
     fn lock_stopped_runtime(&mut self);
     fn release_runtime_suppression(&mut self);
@@ -400,56 +400,6 @@ trait Session {
     fn verify(&mut self, dll: &Path) -> io::Result<()>;
     fn refresh(&mut self) -> io::Result<()>;
     fn finish(&mut self) -> io::Result<()>;
-}
-
-impl Session for PlatformSession {
-    fn begin_runtime_suppression(&mut self) {
-        self.begin_runtime_suppression();
-    }
-    fn lock_stopped_runtime(&mut self) {
-        self.lock_stopped_runtime();
-    }
-    fn release_runtime_suppression(&mut self) {
-        self.release_runtime_suppression();
-    }
-    fn check_resources(&mut self, files: &[PathBuf], roots: &[PathBuf]) -> io::Result<Vec<String>> {
-        self.check_resources(files, roots)
-    }
-    fn stop_runtime(&mut self, roots: &[PathBuf]) -> io::Result<()> {
-        self.stop_runtime(roots)
-    }
-    fn disable_user_profile(&mut self) -> io::Result<()> {
-        self.disable_user_profile()
-    }
-    fn enable_user_profile(&mut self) -> io::Result<()> {
-        self.enable_user_profile()
-    }
-    fn unregister_machine(&mut self) -> io::Result<()> {
-        self.unregister_machine()
-    }
-    fn deploy_program_files(
-        &mut self,
-        source: &Path,
-        destination: &Path,
-        roots: &[PathBuf],
-    ) -> io::Result<DeployOutcome> {
-        self.deploy_program_files(source, destination, roots)
-    }
-    fn register(&mut self, dll: &Path) -> io::Result<()> {
-        self.register(dll)
-    }
-    fn enable(&mut self) -> io::Result<()> {
-        self.enable()
-    }
-    fn verify(&mut self, dll: &Path) -> io::Result<()> {
-        self.verify(dll)
-    }
-    fn refresh(&mut self) -> io::Result<()> {
-        self.refresh()
-    }
-    fn finish(&mut self) -> io::Result<()> {
-        self.finish()
-    }
 }
 
 #[cfg(test)]

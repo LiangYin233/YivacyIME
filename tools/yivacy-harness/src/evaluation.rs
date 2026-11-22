@@ -139,23 +139,43 @@ pub struct WorkCountSummary {
 }
 
 #[cfg(feature = "benchmark-timings")]
+const STAGE_COUNT: usize = 13;
+#[cfg(feature = "benchmark-timings")]
+const BEAM_STAGE_COUNT: usize = 7;
+#[cfg(feature = "benchmark-timings")]
+const WORK_COUNT: usize = 10;
+
+#[cfg(feature = "benchmark-timings")]
+const BEAM_STAGE_NAMES: [&str; BEAM_STAGE_COUNT] = [
+    "graph",
+    "prepare",
+    "score",
+    "expand_prune",
+    "finish",
+    "cleanup",
+    "other",
+];
+
+#[cfg(feature = "benchmark-timings")]
+const WORK_NAMES: [&str; WORK_COUNT] = [
+    "learning_bucket_scans",
+    "learning_rows_scanned",
+    "prefix_rows_scored",
+    "abbreviation_rows_scored",
+    "beam_prepared_rows",
+    "beam_prepared_buckets",
+    "beam_bucket_cache_hits",
+    "beam_ranked_rows",
+    "beam_rank_cache_hits",
+    "beam_expanded_paths",
+];
+
+#[cfg(feature = "benchmark-timings")]
 #[derive(Default)]
 struct StageTimingSamples {
-    classification: Vec<f64>,
-    decoded_merge: Vec<f64>,
-    learning_paths: Vec<f64>,
-    final_merge: Vec<f64>,
-    cleanup: Vec<f64>,
-    snapshot: Vec<f64>,
-    beam: BTreeMap<&'static str, Vec<f64>>,
-    work: BTreeMap<&'static str, WorkCountSummary>,
-    analysis: Vec<f64>,
-    segments: Vec<f64>,
-    exact_candidates: Vec<f64>,
-    decode_beam: Vec<f64>,
-    abbreviation: Vec<f64>,
-    prefix_recall: Vec<f64>,
-    prefix_unit_candidates: Vec<f64>,
+    stages: [Vec<f64>; STAGE_COUNT],
+    beam: [Vec<f64>; BEAM_STAGE_COUNT],
+    work: [WorkCountSummary; WORK_COUNT],
     other: Vec<f64>,
 }
 
@@ -163,63 +183,55 @@ struct StageTimingSamples {
 impl StageTimingSamples {
     fn record(&mut self, timings: CandidateStageTimings, elapsed_ns: u128) {
         let to_ms = |ns: u128| ns as f64 / 1_000_000.0;
-        let mut stage_ns = 0;
-        for (samples, value) in [
-            (&mut self.classification, timings.classification_ns),
-            (&mut self.decoded_merge, timings.decoded_merge_ns),
-            (&mut self.learning_paths, timings.learning_paths_ns),
-            (&mut self.final_merge, timings.final_merge_ns),
-            (&mut self.cleanup, timings.cleanup_ns),
-            (&mut self.snapshot, timings.snapshot_ns),
-            (&mut self.analysis, timings.analysis_ns),
-            (&mut self.segments, timings.segments_ns),
-            (&mut self.exact_candidates, timings.exact_candidates_ns),
-            (&mut self.decode_beam, timings.decode_beam_ns),
-            (&mut self.abbreviation, timings.abbreviation_ns),
-            (&mut self.prefix_recall, timings.prefix_recall_ns),
-            (
-                &mut self.prefix_unit_candidates,
-                timings.prefix_unit_candidates_ns,
-            ),
-        ] {
+        let stage_values: [u64; STAGE_COUNT] = [
+            timings.classification_ns,
+            timings.decoded_merge_ns,
+            timings.learning_paths_ns,
+            timings.final_merge_ns,
+            timings.cleanup_ns,
+            timings.snapshot_ns,
+            timings.analysis_ns,
+            timings.segments_ns,
+            timings.exact_candidates_ns,
+            timings.decode_beam_ns,
+            timings.abbreviation_ns,
+            timings.prefix_recall_ns,
+            timings.prefix_unit_candidates_ns,
+        ];
+        let mut stage_ns = 0u128;
+        for (samples, value) in self.stages.iter_mut().zip(stage_values) {
             let value = u128::from(value);
             samples.push(to_ms(value));
             stage_ns += value;
         }
-        let beam_values = [
-            ("graph", timings.beam.graph_ns),
-            ("prepare", timings.beam.prepare_ns),
-            ("score", timings.beam.score_ns),
-            ("expand_prune", timings.beam.expand_prune_ns),
-            ("finish", timings.beam.finish_ns),
-            ("cleanup", timings.beam.cleanup_ns),
+        let beam_values: [u64; BEAM_STAGE_COUNT - 1] = [
+            timings.beam.graph_ns,
+            timings.beam.prepare_ns,
+            timings.beam.score_ns,
+            timings.beam.expand_prune_ns,
+            timings.beam.finish_ns,
+            timings.beam.cleanup_ns,
         ];
-        let beam_total = beam_values
-            .iter()
-            .map(|(_, value)| u128::from(*value))
-            .sum::<u128>();
-        for (name, value) in beam_values {
-            self.beam
-                .entry(name)
-                .or_default()
-                .push(to_ms(u128::from(value)));
+        let beam_total = beam_values.iter().map(|v| u128::from(*v)).sum::<u128>();
+        for (samples, value) in self.beam.iter_mut().zip(beam_values) {
+            samples.push(to_ms(u128::from(value)));
         }
-        self.beam.entry("other").or_default().push(to_ms(
+        self.beam[BEAM_STAGE_COUNT - 1].push(to_ms(
             u128::from(timings.decode_beam_ns).saturating_sub(beam_total),
         ));
-        for (name, value) in [
-            ("learning_bucket_scans", timings.learning_bucket_scans),
-            ("learning_rows_scanned", timings.learning_rows_scanned),
-            ("prefix_rows_scored", timings.prefix_rows_scored),
-            ("abbreviation_rows_scored", timings.abbreviation_rows_scored),
-            ("beam_prepared_rows", timings.beam.prepared_rows),
-            ("beam_prepared_buckets", timings.beam.prepared_buckets),
-            ("beam_bucket_cache_hits", timings.beam.bucket_cache_hits),
-            ("beam_ranked_rows", timings.beam.ranked_rows),
-            ("beam_rank_cache_hits", timings.beam.rank_cache_hits),
-            ("beam_expanded_paths", timings.beam.expanded_paths),
-        ] {
-            let count = self.work.entry(name).or_default();
+        let work_values: [u64; WORK_COUNT] = [
+            timings.learning_bucket_scans,
+            timings.learning_rows_scanned,
+            timings.prefix_rows_scored,
+            timings.abbreviation_rows_scored,
+            timings.beam.prepared_rows,
+            timings.beam.prepared_buckets,
+            timings.beam.bucket_cache_hits,
+            timings.beam.ranked_rows,
+            timings.beam.rank_cache_hits,
+            timings.beam.expanded_paths,
+        ];
+        for (count, value) in self.work.iter_mut().zip(work_values) {
             count.total += value;
             count.max_per_refresh = count.max_per_refresh.max(value);
         }
@@ -227,30 +239,32 @@ impl StageTimingSamples {
     }
 
     fn finish(self) -> StageTimingReport {
+        let [classification, decoded_merge, learning_paths, final_merge, cleanup, snapshot, analysis, segments, exact_candidates, decode_beam, abbreviation, prefix_recall, prefix_unit_candidates] =
+            self.stages.map(summarize_times);
         StageTimingReport {
-            classification: summarize_times(self.classification),
-            decoded_merge: summarize_times(self.decoded_merge),
-            learning_paths: summarize_times(self.learning_paths),
-            final_merge: summarize_times(self.final_merge),
-            cleanup: summarize_times(self.cleanup),
-            snapshot: summarize_times(self.snapshot),
-            beam: self
-                .beam
+            classification,
+            decoded_merge,
+            learning_paths,
+            final_merge,
+            cleanup,
+            snapshot,
+            beam: BEAM_STAGE_NAMES
                 .into_iter()
+                .zip(self.beam)
                 .map(|(name, values)| (name.to_owned(), summarize_times(values)))
                 .collect(),
-            work: self
-                .work
+            work: WORK_NAMES
                 .into_iter()
+                .zip(self.work)
                 .map(|(name, count)| (name.to_owned(), count))
                 .collect(),
-            analysis: summarize_times(self.analysis),
-            segments: summarize_times(self.segments),
-            exact_candidates: summarize_times(self.exact_candidates),
-            decode_beam: summarize_times(self.decode_beam),
-            abbreviation: summarize_times(self.abbreviation),
-            prefix_recall: summarize_times(self.prefix_recall),
-            prefix_unit_candidates: summarize_times(self.prefix_unit_candidates),
+            analysis,
+            segments,
+            exact_candidates,
+            decode_beam,
+            abbreviation,
+            prefix_recall,
+            prefix_unit_candidates,
             other: summarize_times(self.other),
         }
     }
@@ -386,33 +400,37 @@ fn evaluate_engine_inner(
         let mut session = case_engine.new_session();
         let case_start = Instant::now();
         let mut refresh_max_ms = 0.0_f64;
-        if incremental {
-            for (index, letter) in case.code.chars().enumerate() {
-                session.edit(Action::InsertText(letter.to_string()))?;
+        let step_count = if incremental {
+            case.code.chars().count()
+        } else {
+            1
+        };
+        let mut char_buf = [0u8; 4];
+        let mut run_step =
+            |step_index: usize, text: &str| -> Result<(), Box<dyn std::error::Error>> {
+                session.edit(Action::InsertText(text.to_owned()))?;
                 let start = Instant::now();
                 session.refresh_candidates()?;
                 let elapsed = start.elapsed();
-                refresh_max_ms = refresh_max_ms.max(elapsed.as_secs_f64() * 1000.0);
-                refresh_times.push(elapsed.as_secs_f64() * 1000.0);
+                let elapsed_ms = elapsed.as_secs_f64() * 1000.0;
+                refresh_max_ms = refresh_max_ms.max(elapsed_ms);
+                refresh_times.push(elapsed_ms);
                 #[cfg(feature = "benchmark-timings")]
                 stage_samples.record(session.take_candidate_stage_timings(), elapsed.as_nanos());
                 write_refresh_trace(
                     &mut trace,
                     &case.id,
-                    index + 1,
+                    step_index,
                     &session.snapshot().candidates,
                 )?;
+                Ok(())
+            };
+        if incremental {
+            for (index, letter) in case.code.chars().enumerate() {
+                run_step(index + 1, letter.encode_utf8(&mut char_buf))?;
             }
         } else {
-            session.edit(Action::InsertText(case.code.clone()))?;
-            let start = Instant::now();
-            session.refresh_candidates()?;
-            let elapsed = start.elapsed();
-            refresh_max_ms = refresh_max_ms.max(elapsed.as_secs_f64() * 1000.0);
-            refresh_times.push(elapsed.as_secs_f64() * 1000.0);
-            #[cfg(feature = "benchmark-timings")]
-            stage_samples.record(session.take_candidate_stage_timings(), elapsed.as_nanos());
-            write_refresh_trace(&mut trace, &case.id, 1, &session.snapshot().candidates)?;
+            run_step(1, &case.code)?;
         }
         let elapsed_ms = case_start.elapsed().as_secs_f64() * 1000.0;
         let candidates = session.snapshot().candidates.clone();
@@ -433,7 +451,7 @@ fn evaluate_engine_inner(
             expected: case.expected.clone(),
             expected_rank,
             candidates,
-            refreshes: if incremental { input_length } else { 1 },
+            refreshes: step_count,
             elapsed_ms,
             refresh_max_ms,
             committed,

@@ -24,16 +24,11 @@ export function SystemPage() {
     if (openedPath) showToast("已打开数据目录");
   };
 
-  const resetKeyMappings = async () => {
-    if (!hasTauri) {
-      showToast("请在桌面应用中恢复默认键位", "error");
-      return;
-    }
-    await runPending(() => update(
+  const resetKeyMappings = () =>
+    runPending(() => update(
       { type: "reset_key_mappings" },
       "默认键位已恢复，重启引擎后生效",
     ));
-  };
 
   return (
     <div className="page-stack">

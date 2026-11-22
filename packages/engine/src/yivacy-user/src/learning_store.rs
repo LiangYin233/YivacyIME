@@ -4,7 +4,7 @@ use super::data::{UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryP
 use super::overlay::PublishedContextSnapshot;
 #[cfg(test)]
 use super::overlay::UserOverlay;
-use super::storage::{load_overlay, parse_user_export};
+use super::storage::parse_user_export;
 use super::writer::{enqueue_learning_event, writer_loop, WriterMessage};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -68,7 +68,6 @@ impl LearningStore {
             .map_err(|_| YivacyError::new(ErrorCode::InvalidInput))?;
         let parameters = Arc::new(parameters);
         let path = path.as_ref().to_path_buf();
-        let overlay = load_overlay(&path, Arc::clone(&parameters))?;
         let context_snapshot = PublishedContextSnapshot::default();
         let stats = Arc::new(QueueCounters {
             limit: parameters.max_pending_events as u64,
@@ -78,6 +77,7 @@ impl LearningStore {
         let (sender, receiver) = mpsc::sync_channel(parameters.max_pending_events);
         let (ready_sender, ready_receiver) = mpsc::sync_channel(0);
         let writer_path = path;
+        let writer_parameters = Arc::clone(&parameters);
         let writer_context_snapshot = Arc::clone(&context_snapshot);
         let writer_stats = Arc::clone(&stats);
         let writer_available = Arc::clone(&available);
@@ -86,9 +86,9 @@ impl LearningStore {
             .spawn(move || {
                 writer_loop(
                     writer_path,
+                    writer_parameters,
                     receiver,
                     ready_sender,
-                    overlay,
                     writer_context_snapshot,
                     writer_stats,
                     writer_available,

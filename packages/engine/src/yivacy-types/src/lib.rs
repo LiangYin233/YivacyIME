@@ -598,13 +598,6 @@ pub struct KeyInputEvent {
     pub stroke: KeyStroke,
 }
 
-/// Candidate viewport state needed for a key routing decision.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct KeyCandidateViewport {
-    pub visible_ids: Vec<u32>,
-    pub selected_id: Option<u32>,
-}
-
 /// Non-text state supplied by the host when routing a physical key.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct KeyRoutingContext {
@@ -612,20 +605,6 @@ pub struct KeyRoutingContext {
     pub viewport: Option<KeyCandidateViewport>,
     pub navigation_pending: bool,
     pub tap_chorded: bool,
-}
-
-/// Whether the host should consume the physical key after applying its result.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum KeyDisposition {
-    Consume,
-    PassThrough,
-}
-
-/// An action the host executes after applying the optional session snapshot.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum KeyEffect {
-    ToggleInputMode,
-    Navigate { nav: CandidateNav },
 }
 
 /// Engine decision produced for one routed key event.
@@ -643,8 +622,9 @@ pub struct KeyRoutingDecision {
 }
 
 pub use yivacy_rules::{
-    key_codes, CandidateNav, InputMode, KeyEventPhase, KeyMapping, KeyMappingTrigger, KeyModifiers,
-    KeyOutput, KeyPattern, KeyStrokeMatch,
+    key_codes, CandidateNav, InputMode, KeyCandidateViewport, KeyDisposition, KeyEffect,
+    KeyEventPhase, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
+    KeyStrokeMatch,
 };
 
 #[cfg(test)]

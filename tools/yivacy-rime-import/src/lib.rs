@@ -5,6 +5,7 @@
 //! diagnostics; any error diagnostic invalidates the whole build.
 
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::Path;
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
@@ -23,35 +24,6 @@ pub struct BuildReport {
     pub dictionary: MemoryDictionary,
     pub manifest: BuildManifest,
     pub diagnostics: Vec<ImportDiagnostic>,
-}
-
-/// Appends one diagnostic to a report's list, preserving insertion order.
-trait DiagnosticSink {
-    fn push(&mut self, severity: DiagnosticSeverity, file: &str, line: u32, message: &str);
-    fn error(&mut self, file: &str, line: u32, message: &str);
-    fn warn(&mut self, file: &str, line: u32, message: &str);
-}
-
-impl DiagnosticSink for Vec<ImportDiagnostic> {
-    fn push(&mut self, severity: DiagnosticSeverity, file: &str, line: u32, message: &str) {
-        Vec::push(
-            self,
-            ImportDiagnostic {
-                file: file.to_owned(),
-                line,
-                severity,
-                message: message.to_owned(),
-            },
-        );
-    }
-
-    fn error(&mut self, file: &str, line: u32, message: &str) {
-        DiagnosticSink::push(self, DiagnosticSeverity::Error, file, line, message);
-    }
-
-    fn warn(&mut self, file: &str, line: u32, message: &str) {
-        DiagnosticSink::push(self, DiagnosticSeverity::Warning, file, line, message);
-    }
 }
 
 /// Compiles every top-level `*.dict.yaml` under `dir` into one dictionary.
@@ -149,6 +121,29 @@ struct BuildState {
 }
 
 impl BuildState {
+    fn push_diagnostic(
+        &mut self,
+        severity: DiagnosticSeverity,
+        file: &str,
+        line: u32,
+        message: impl Into<String>,
+    ) {
+        self.diagnostics.push(ImportDiagnostic {
+            file: file.to_owned(),
+            line,
+            severity,
+            message: message.into(),
+        });
+    }
+
+    fn error(&mut self, file: &str, line: u32, message: impl Into<String>) {
+        self.push_diagnostic(DiagnosticSeverity::Error, file, line, message);
+    }
+
+    fn warn(&mut self, file: &str, line: u32, message: impl Into<String>) {
+        self.push_diagnostic(DiagnosticSeverity::Warning, file, line, message);
+    }
+
     /// Parses one source file, appending its rows and diagnostics.
     fn parse_file(
         &mut self,
@@ -157,17 +152,12 @@ impl BuildState {
         source_bytes: u64,
         modified: u64,
     ) -> SourceFile {
-        let lines: Vec<&str> = contents.lines().collect();
-        let marker = lines.iter().position(|line| line.trim() == "...");
-        let (header, row_start, rows) = match marker {
-            Some(index) => (lines[..=index].join("\n"), index + 2, &lines[index + 1..]),
-            None => (contents.to_owned(), 1, &lines[..0]),
-        };
+        let (header, row_start, rows) = scan_yaml_header(contents);
         let mut name = None;
-        let parsed = match serde_yaml::from_str::<serde_yaml::Value>(&header) {
+        let parsed = match serde_yaml::from_str::<serde_yaml::Value>(header) {
             Ok(value) => self.parse_header(&value, file, &mut name),
             Err(_) => {
-                self.diagnostics.error(file, 1, "invalid_yaml_header");
+                self.error(file, 1, "invalid_yaml_header");
                 Some(RimeHeader {
                     columns: default_columns(),
                     literal_codes: false,
@@ -194,8 +184,7 @@ impl BuildState {
         name: &mut Option<String>,
     ) -> Option<RimeHeader> {
         let Some(mapping) = value.as_mapping() else {
-            self.diagnostics
-                .error(file, 1, "yaml_header_must_be_mapping");
+            self.error(file, 1, "yaml_header_must_be_mapping");
             return None;
         };
         for (key, value) in mapping {
@@ -205,29 +194,25 @@ impl BuildState {
             match key {
                 "name" => match value.as_str() {
                     Some(text) => *name = Some(text.to_owned()),
-                    None => self.diagnostics.error(file, 1, "name_must_be_string"),
+                    None => self.error(file, 1, "name_must_be_string"),
                 },
                 "version" | "columns" | "yivacy_code_kind" => {}
                 "sort" => match value.as_str() {
                     Some("by_weight") => {}
-                    Some("original") => self.diagnostics.warn(file, 1, "sort_original_ignored"),
-                    _ => self.diagnostics.warn(file, 1, "unsupported_metadata_sort"),
+                    Some("original") => self.warn(file, 1, "sort_original_ignored"),
+                    _ => self.warn(file, 1, "unsupported_metadata_sort"),
                 },
                 "use_preset_vocabulary" => {
                     if value.as_bool() != Some(false) {
-                        self.diagnostics
-                            .error(file, 1, "use_preset_vocabulary_unsupported");
+                        self.error(file, 1, "use_preset_vocabulary_unsupported");
                     }
                 }
-                "vocabulary" => self.diagnostics.error(file, 1, "vocabulary_unsupported"),
-                "import_tables" => self.diagnostics.warn(file, 1, "import_tables_merged"),
+                "vocabulary" => self.error(file, 1, "vocabulary_unsupported"),
+                "import_tables" => self.warn(file, 1, "import_tables_merged"),
                 "__include" | "patch" | "schema" | "speller" | "translator" => {
-                    self.diagnostics
-                        .error(file, 1, &format!("unsupported_metadata_{key}"));
+                    self.error(file, 1, format!("unsupported_metadata_{key}"));
                 }
-                _ => self
-                    .diagnostics
-                    .warn(file, 1, &format!("unsupported_metadata_{key}")),
+                _ => self.warn(file, 1, format!("unsupported_metadata_{key}")),
             }
         }
 
@@ -235,7 +220,7 @@ impl BuildState {
             None => default_columns(),
             Some(value) => {
                 let Some(values) = value.as_sequence() else {
-                    self.diagnostics.error(file, 1, "columns_must_be_sequence");
+                    self.error(file, 1, "columns_must_be_sequence");
                     return None;
                 };
                 let Some(columns) = values
@@ -243,7 +228,7 @@ impl BuildState {
                     .map(|value| value.as_str().map(str::to_owned))
                     .collect::<Option<Vec<_>>>()
                 else {
-                    self.diagnostics.error(file, 1, "columns_must_be_strings");
+                    self.error(file, 1, "columns_must_be_strings");
                     return None;
                 };
                 columns
@@ -254,20 +239,17 @@ impl BuildState {
                 .iter()
                 .any(|column| !matches!(column.as_str(), "text" | "code" | "weight" | "annotation"))
         {
-            self.diagnostics
-                .error(file, 1, "columns_contain_unknown_field");
+            self.error(file, 1, "columns_contain_unknown_field");
             return None;
         }
         if columns.iter().collect::<BTreeSet<_>>().len() != columns.len() {
-            self.diagnostics
-                .error(file, 1, "columns_contain_duplicate_field");
+            self.error(file, 1, "columns_contain_duplicate_field");
             return None;
         }
         if !columns.iter().any(|column| column == "text")
             || !columns.iter().any(|column| column == "code")
         {
-            self.diagnostics
-                .error(file, 1, "columns_require_text_and_code");
+            self.error(file, 1, "columns_require_text_and_code");
             return None;
         }
         let literal_codes =
@@ -275,8 +257,7 @@ impl BuildState {
                 None => false,
                 Some(value) if value.as_str() == Some("literal") => true,
                 Some(_) => {
-                    self.diagnostics
-                        .error(file, 1, "yivacy_code_kind_must_be_literal");
+                    self.error(file, 1, "yivacy_code_kind_must_be_literal");
                     return None;
                 }
             };
@@ -286,82 +267,72 @@ impl BuildState {
         })
     }
 
-    fn parse_rows(&mut self, file: &str, rows: &[&str], row_start: usize, header: &RimeHeader) {
-        let columns = &header.columns;
-        let text_index = columns
-            .iter()
-            .position(|column| column == "text")
-            .expect("header validation requires a text column");
-        let code_index = columns
-            .iter()
-            .position(|column| column == "code")
-            .expect("header validation requires a code column");
-        let weight_index = columns.iter().position(|column| column == "weight");
-        let annotation_index = columns.iter().position(|column| column == "annotation");
-        for (offset, line) in rows.iter().enumerate() {
+    fn parse_rows(&mut self, file: &str, rows: &str, row_start: usize, header: &RimeHeader) {
+        let layout = ColumnLayout::from_columns(&header.columns);
+        let mut tab_parts = Vec::new();
+        let mut ws_tokens = Vec::new();
+        for (offset, line) in rows.lines().enumerate() {
             let line_number = (row_start + offset) as u32;
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
             }
-            let fields = parse_rime_row(trimmed, columns);
-            if fields.len() < columns.len() {
-                self.diagnostics
-                    .error(file, line_number, "row_has_too_few_columns");
+            let Some(fields) = parse_rime_row(trimmed, &layout, &mut tab_parts, &mut ws_tokens)
+            else {
+                self.error(file, line_number, "row_has_too_few_columns");
                 continue;
-            }
-            let text = fields[text_index].trim();
-            let raw_code = fields[code_index].trim();
+            };
+            let text = fields.text;
+            let raw_code = fields.code;
             let normalized_raw_code = if header.literal_codes {
                 raw_code.chars().map(normalize_code_char).collect()
             } else {
-                normalize_pinyin_source_code(raw_code)
+                normalize_pinyin_source_code(raw_code.as_ref())
             };
             let has_explicit_boundaries = normalized_raw_code
                 .chars()
                 .any(|ch| ch.is_whitespace() || ch == '\'');
-            let raw_tokens: Vec<String> = normalized_raw_code
-                .split(|ch: char| ch.is_whitespace() || ch == '\'')
-                .filter(|token| !token.is_empty())
-                .map(str::to_owned)
-                .collect();
-            let raw_joined = raw_tokens.concat();
+            let (raw_tokens, raw_joined) = if has_explicit_boundaries {
+                let mut joined = String::with_capacity(normalized_raw_code.len());
+                let tokens: Vec<&str> = normalized_raw_code
+                    .split(|ch: char| ch.is_whitespace() || ch == '\'')
+                    .filter(|token| !token.is_empty())
+                    .inspect(|token| joined.push_str(token))
+                    .collect();
+                (tokens, std::borrow::Cow::Owned(joined))
+            } else {
+                (
+                    Vec::new(),
+                    std::borrow::Cow::Borrowed(normalized_raw_code.as_str()),
+                )
+            };
             if !is_valid_entry_text(text) {
-                self.diagnostics
-                    .error(file, line_number, "text_is_empty_or_too_long");
+                self.error(file, line_number, "text_is_empty_or_too_long");
                 continue;
             }
             if raw_joined.is_empty() || raw_joined.chars().count() > MAX_CODE_LENGTH {
-                self.diagnostics
-                    .error(file, line_number, "code_is_empty_or_too_long");
+                self.error(file, line_number, "code_is_empty_or_too_long");
                 continue;
             }
             if !raw_joined.bytes().all(|byte| byte.is_ascii_lowercase()) {
-                self.diagnostics
-                    .warn(file, line_number, "code_contains_unsupported_chars");
+                self.warn(file, line_number, "code_contains_unsupported_chars");
                 continue;
             }
-            let weight = match weight_index.and_then(|index| fields.get(index).map(String::as_str))
-            {
-                Some(value) if value.trim().is_empty() => 0,
+            let weight = match fields.weight {
+                Some("") | None => 0,
                 Some(value) => match parse_weight(value) {
                     Some(weight) => weight,
                     None => {
-                        self.diagnostics
-                            .warn(file, line_number, "weight_is_invalid");
+                        self.warn(file, line_number, "weight_is_invalid");
                         continue;
                     }
                 },
-                None => 0,
             };
-            let raw_annotation = annotation_index
-                .or_else(|| (columns.len() < fields.len()).then_some(columns.len()))
-                .and_then(|index| fields.get(index))
-                .map(|value| value.trim())
-                .filter(|value| !value.is_empty());
-            if raw_annotation.is_some_and(|annotation| !is_valid_entry_text(annotation)) {
-                self.diagnostics
-                    .error(file, line_number, "annotation_is_too_long");
+            if fields
+                .annotation
+                .is_some_and(|annotation| !is_valid_entry_text(annotation))
+            {
+                self.error(file, line_number, "annotation_is_too_long");
                 continue;
             }
             let syllables = if header.literal_codes {
@@ -382,9 +353,9 @@ impl BuildState {
             };
             let mut entry = match syllables {
                 Some(syllables) => DictionaryEntry::from_syllables(text, syllables, weight),
-                None => DictionaryEntry::from_literal_code(text, raw_joined, weight),
+                None => DictionaryEntry::from_literal_code(text, raw_joined.into_owned(), weight),
             };
-            if let Some(annotation) = raw_annotation {
+            if let Some(annotation) = fields.annotation {
                 entry = entry.with_annotation(annotation);
             }
             let key = (
@@ -393,8 +364,7 @@ impl BuildState {
                 entry.text.clone(),
             );
             if !self.seen.insert(key) {
-                self.diagnostics
-                    .warn(file, line_number, "duplicate_merged_average");
+                self.warn(file, line_number, "duplicate_merged_average");
             }
             self.entries.push(entry);
         }
@@ -431,6 +401,68 @@ impl BuildState {
     }
 }
 
+fn scan_yaml_header(contents: &str) -> (&str, usize, &str) {
+    let mut offset = 0;
+    let mut line_no = 0;
+    for chunk in contents.split_inclusive('\n') {
+        line_no += 1;
+        let line_end = offset + chunk.len();
+        if chunk.trim() == "..." {
+            return (&contents[..line_end], line_no + 1, &contents[line_end..]);
+        }
+        offset = line_end;
+    }
+    (contents, 1, "")
+}
+
+struct ColumnLayout {
+    len: usize,
+    text: usize,
+    code: usize,
+    weight: Option<usize>,
+    annotation: Option<usize>,
+    trailing_annotation: bool,
+    non_annotation_after_weight: usize,
+}
+
+impl ColumnLayout {
+    fn from_columns(columns: &[String]) -> Self {
+        let text = columns
+            .iter()
+            .position(|column| column == "text")
+            .expect("header validation requires a text column");
+        let code = columns
+            .iter()
+            .position(|column| column == "code")
+            .expect("header validation requires a code column");
+        let weight = columns.iter().position(|column| column == "weight");
+        let annotation = columns.iter().position(|column| column == "annotation");
+        let trailing_annotation = columns.last().is_some_and(|column| column == "annotation");
+        let non_annotation_after_weight = weight.map_or(0, |index| {
+            columns[index + 1..]
+                .iter()
+                .filter(|column| column.as_str() != "annotation")
+                .count()
+        });
+        Self {
+            len: columns.len(),
+            text,
+            code,
+            weight,
+            annotation,
+            trailing_annotation,
+            non_annotation_after_weight,
+        }
+    }
+}
+
+struct ParsedRow<'a> {
+    text: &'a str,
+    code: Cow<'a, str>,
+    weight: Option<&'a str>,
+    annotation: Option<&'a str>,
+}
+
 fn default_columns() -> Vec<String> {
     vec!["text".to_owned(), "code".to_owned(), "weight".to_owned()]
 }
@@ -441,64 +473,91 @@ fn default_name(file: &str) -> String {
         .to_owned()
 }
 
-fn parse_rime_row(line: &str, columns: &[String]) -> Vec<String> {
+fn parse_rime_row<'a>(
+    line: &'a str,
+    layout: &ColumnLayout,
+    tab_parts: &mut Vec<&'a str>,
+    ws_tokens: &mut Vec<&'a str>,
+) -> Option<ParsedRow<'a>> {
     if line.contains('\t') {
-        let mut fields: Vec<String> = line.split('\t').map(str::trim).map(str::to_owned).collect();
-        let missing = columns.len().saturating_sub(fields.len());
-        let weight_index = columns.iter().position(|column| column == "weight");
-        let trailing_annotation = columns.last().is_some_and(|column| column == "annotation");
-        match (missing, weight_index, trailing_annotation) {
-            (1, _, true) => fields.push(String::new()),
-            (1, Some(weight_index), false) => fields.insert(weight_index, String::new()),
+        tab_parts.clear();
+        tab_parts.extend(line.split('\t').map(str::trim));
+        let missing = layout.len.saturating_sub(tab_parts.len());
+        match (missing, layout.weight, layout.trailing_annotation) {
+            (1, _, true) => tab_parts.push(""),
+            (1, Some(weight_index), false) => tab_parts.insert(weight_index, ""),
             (2, Some(weight_index), true) => {
-                fields.insert(weight_index, String::new());
-                fields.push(String::new());
+                tab_parts.insert(weight_index, "");
+                tab_parts.push("");
             }
             _ => {}
         }
-        return fields;
+        if tab_parts.len() < layout.len {
+            return None;
+        }
+        return Some(ParsedRow {
+            text: tab_parts[layout.text],
+            code: Cow::Borrowed(tab_parts[layout.code]),
+            weight: layout.weight.and_then(|i| tab_parts.get(i).copied()),
+            annotation: layout
+                .annotation
+                .or_else(|| (layout.len < tab_parts.len()).then_some(layout.len))
+                .and_then(|i| tab_parts.get(i).copied())
+                .filter(|value| !value.is_empty()),
+        });
     }
 
-    let tokens: Vec<&str> = line.split_whitespace().collect();
-    let Some(text_index) = columns.iter().position(|column| column == "text") else {
-        return tokens.iter().map(|token| (*token).to_owned()).collect();
-    };
-    let Some(code_index) = columns.iter().position(|column| column == "code") else {
-        return tokens.iter().map(|token| (*token).to_owned()).collect();
-    };
-    let weight_index = columns.iter().position(|column| column == "weight");
-    let weight_token_index = weight_index.and_then(|index| {
-        let token_index = if index < code_index {
+    ws_tokens.clear();
+    ws_tokens.extend(line.split_whitespace());
+    let weight_token_index = layout.weight.and_then(|index| {
+        let token_index = if index < layout.code {
             Some(index)
         } else {
-            let non_annotation_after = columns[index + 1..]
-                .iter()
-                .filter(|column| column.as_str() != "annotation")
-                .count();
-            tokens.len().checked_sub(1 + non_annotation_after)
+            ws_tokens
+                .len()
+                .checked_sub(1 + layout.non_annotation_after_weight)
         }?;
-        token_looks_like_weight(tokens.get(token_index)?).then_some(token_index)
+        token_looks_like_weight(ws_tokens.get(token_index)?).then_some(token_index)
     });
-    let mut values: Vec<&str> = tokens.clone();
-    if let Some(token_index) = weight_token_index {
-        values.remove(token_index);
-    }
-    if values.len() < 2 {
-        return tokens.iter().map(|token| (*token).to_owned()).collect();
+    let value_count = ws_tokens.len() - usize::from(weight_token_index.is_some());
+    if value_count < 2 {
+        return None;
     }
 
-    let mut fields = vec![String::new(); columns.len()];
-    if text_index < code_index {
-        fields[text_index] = values[0].to_owned();
-        fields[code_index] = values[1..].join(" ");
+    let mut values = ws_tokens
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| Some(*index) != weight_token_index)
+        .map(|(_, token)| *token);
+    let (text, code) = if layout.text < layout.code {
+        let text = values.next()?;
+        let code = join_tokens(values, value_count - 1);
+        (text, code)
     } else {
-        fields[text_index] = values[values.len() - 1].to_owned();
-        fields[code_index] = values[..values.len() - 1].join(" ");
+        let code = join_tokens(values.by_ref().take(value_count - 1), value_count - 1);
+        let text = values.next()?;
+        (text, code)
+    };
+    Some(ParsedRow {
+        text,
+        code,
+        weight: weight_token_index.map(|index| ws_tokens[index]),
+        annotation: None,
+    })
+}
+
+fn join_tokens<'a>(mut tokens: impl Iterator<Item = &'a str>, count: usize) -> Cow<'a, str> {
+    if count == 1 {
+        return Cow::Borrowed(tokens.next().unwrap_or(""));
     }
-    if let (Some(weight_index), Some(token_index)) = (weight_index, weight_token_index) {
-        fields[weight_index] = tokens[token_index].to_owned();
+    let mut joined = String::new();
+    for (index, token) in tokens.enumerate() {
+        if index > 0 {
+            joined.push(' ');
+        }
+        joined.push_str(token);
     }
-    fields
+    Cow::Owned(joined)
 }
 
 /// Returns whether the token occupies the weight column.

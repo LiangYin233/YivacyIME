@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+pub use yivacy_rules::{UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryRow};
 use yivacy_types::{is_valid_entry_text, CandidateSource, ErrorCode, YivacyError};
 
 /// An explicit user-data export. Export is opt-in and may contain
@@ -27,31 +28,6 @@ pub struct UserDataEntry {
     /// Weighted observation count including selection signals.
     pub effective_frequency: f64,
     pub source: Option<CandidateSource>,
-}
-
-/// One managed dictionary layer.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum UserDictionaryLayer {
-    Frequency,
-    Permanent,
-}
-
-/// Scope used to clear managed dictionary data.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum UserDictionaryClearScope {
-    Frequency,
-    Permanent,
-    All,
-}
-
-/// A single page row returned to the settings service.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct UserDictionaryRow {
-    pub code: String,
-    pub text: String,
-    pub frequency: Option<u64>,
 }
 
 /// A bounded page and database count for one dictionary layer.

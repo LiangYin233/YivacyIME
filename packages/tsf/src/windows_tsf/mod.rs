@@ -26,7 +26,6 @@ pub use registration::{
 };
 use runtime::{current_module_path, request_settings_window};
 
-use super::bridge::ended_view;
 use super::debug;
 use super::engine_client::EngineClient;
 use super::notify::{ThreadNotifier, ThreadWaker};
@@ -64,9 +63,56 @@ use windows::Win32::UI::TextServices::{
     TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_FORSESSION, TF_LS_SOLID, TF_SELECTION,
     TF_SELECTIONSTYLE,
 };
-use yivacy_ipc::engine::SessionView;
-use yivacy_ipc::CandidateMessage;
+use yivacy_ipc::engine::{CandidateUpdateKind, SessionView};
+use yivacy_ipc::{CandidateMessage, CandidateSnapshot, ScreenRect};
 use yivacy_winpipe::PipeStream;
+
+pub(super) const fn connection_changed(
+    cached_generation: u64,
+    current_generation: u64,
+    connected: bool,
+) -> bool {
+    !connected || cached_generation != current_generation
+}
+
+pub(super) fn literal_commit_view(preedit_utf16: Vec<u16>, cursor_utf16: u32) -> SessionView {
+    SessionView {
+        composing: false,
+        cursor_utf16: cursor_utf16.min(preedit_utf16.len() as u32),
+        commit_utf16: Some(preedit_utf16.clone()),
+        preedit_utf16,
+        end_composition: true,
+        teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
+        candidates_selectable: false,
+        candidate_update: CandidateUpdateKind::Replace,
+        candidates: Vec::new(),
+    }
+}
+
+pub(super) fn ended_view() -> SessionView {
+    SessionView {
+        composing: false,
+        preedit_utf16: Vec::new(),
+        cursor_utf16: 0,
+        commit_utf16: None,
+        end_composition: true,
+        teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
+        candidates_selectable: false,
+        candidate_update: CandidateUpdateKind::Replace,
+        candidates: Vec::new(),
+    }
+}
+
+pub(super) fn candidate_snapshot(view: &SessionView, anchor: ScreenRect) -> CandidateSnapshot {
+    CandidateSnapshot {
+        revision: 0,
+        selected_id: None,
+        visible: view.composing,
+        selectable: view.candidates_selectable,
+        anchor,
+        candidates: view.candidates.clone(),
+    }
+}
 
 /// Stable CLSID used by the installer, registry, and COM class factory.
 pub const CLSID_YIVACY_IME: GUID = GUID::from_u128(0x81071ad1_bcf4_4ee4_a598_93cc8954dc01);
@@ -143,6 +189,7 @@ impl Drop for ObjectLifetime {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct PreparedKey {
     identity: KeyIdentity,
+    context_key: usize,
     stroke: Option<(
         yivacy_ipc::engine::KeyStrokeView,
         yivacy_ipc::engine::KeyEventPhase,
@@ -309,10 +356,10 @@ impl SharedState {
         context_key: usize,
         composition: &Rc<RefCell<CompositionSlot>>,
         generation: u64,
-        require_existing_composition: bool,
+        is_teardown: bool,
     ) -> bool {
         let slot_is_current = composition.borrow().generation == generation;
-        let active_slot_is_current = require_existing_composition
+        let active_slot_is_current = is_teardown
             || self
                 .active_context
                 .borrow()

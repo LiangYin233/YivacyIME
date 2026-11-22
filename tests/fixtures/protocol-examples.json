@@ -36,6 +36,17 @@
       }
     },
     {
+      "label": "probe",
+      "channel": "engine",
+      "direction": "TSF -> server",
+      "message": {
+        "kind": "probe",
+        "payload": {
+          "client_id": "tsf-2a-1"
+        }
+      }
+    },
+    {
       "label": "attach",
       "channel": "engine",
       "direction": "TSF -> server",
@@ -66,114 +77,6 @@
       }
     },
     {
-      "label": "input-key",
-      "channel": "engine",
-      "direction": "TSF -> server",
-      "message": {
-        "kind": "input",
-        "payload": {
-          "action": {
-            "type": "key",
-            "virtual_key": 85,
-            "scan_code": 0,
-            "extended": false,
-            "repeat": false,
-            "caps_lock": false,
-            "unicode": "u",
-            "modifiers": 0
-          }
-        }
-      }
-    },
-    {
-      "label": "input-update",
-      "channel": "engine",
-      "direction": "server -> client",
-      "message": {
-        "kind": "update",
-        "payload": {
-          "view": {
-            "composing": true,
-            "preedit_utf16": [
-              122,
-              104,
-              111,
-              110,
-              103,
-              103,
-              117,
-              111,
-              114,
-              101,
-              110,
-              109,
-              105,
-              110
-            ],
-            "cursor_utf16": 14,
-            "commit_utf16": null,
-            "end_composition": false,
-            "teardown_policy": "commit_preedit",
-            "candidates": [
-              {
-                "id": 1,
-                "text": "中国人民",
-                "annotation": null
-              },
-              {
-                "id": 2,
-                "text": "中华文化",
-                "annotation": null
-              },
-              {
-                "id": 3,
-                "text": "中国发展",
-                "annotation": null
-              },
-              {
-                "id": 4,
-                "text": "中国",
-                "annotation": null
-              },
-              {
-                "id": 5,
-                "text": "中",
-                "annotation": null
-              }
-            ],
-            "candidates_selectable": true,
-            "candidate_update": "replace"
-          }
-        }
-      }
-    },
-    {
-      "label": "input-backspace",
-      "channel": "engine",
-      "direction": "TSF -> server",
-      "message": {
-        "kind": "input",
-        "payload": {
-          "action": {
-            "type": "backspace"
-          }
-        }
-      }
-    },
-    {
-      "label": "input-delete",
-      "channel": "engine",
-      "direction": "TSF -> server",
-      "message": {
-        "kind": "input",
-        "payload": {
-          "action": {
-            "type": "delete"
-          }
-        }
-      }
-    },
-    {
       "label": "input-cancel",
       "channel": "engine",
       "direction": "TSF -> server",
@@ -182,19 +85,6 @@
         "payload": {
           "action": {
             "type": "cancel"
-          }
-        }
-      }
-    },
-    {
-      "label": "input-commit",
-      "channel": "engine",
-      "direction": "TSF -> server",
-      "message": {
-        "kind": "input",
-        "payload": {
-          "action": {
-            "type": "commit"
           }
         }
       }
@@ -520,99 +410,6 @@
       }
     },
     {
-      "label": "edit-key",
-      "channel": "engine",
-      "direction": "TSF -> server",
-      "message": {
-        "kind": "edit",
-        "payload": {
-          "action": {
-            "type": "key",
-            "virtual_key": 85,
-            "scan_code": 0,
-            "extended": false,
-            "repeat": false,
-            "caps_lock": false,
-            "unicode": "u",
-            "modifiers": 0
-          }
-        }
-      }
-    },
-    {
-      "label": "edit-update",
-      "channel": "engine",
-      "direction": "server -> client",
-      "message": {
-        "kind": "update",
-        "payload": {
-          "view": {
-            "composing": true,
-            "preedit_utf16": [
-              115,
-              104,
-              117
-            ],
-            "cursor_utf16": 3,
-            "commit_utf16": null,
-            "end_composition": false,
-            "teardown_policy": "commit_preedit",
-            "candidates_selectable": false,
-            "candidates": [
-              {
-                "id": 1,
-                "text": "书",
-                "annotation": null
-              }
-            ],
-            "candidate_update": "replace"
-          }
-        }
-      }
-    },
-    {
-      "label": "refresh-candidates",
-      "channel": "engine",
-      "direction": "TSF -> server",
-      "message": {
-        "kind": "refresh_candidates",
-        "payload": {
-          "refresh_id": 41
-        }
-      }
-    },
-    {
-      "label": "refresh-update",
-      "channel": "engine",
-      "direction": "server -> client",
-      "message": {
-        "kind": "update",
-        "payload": {
-          "view": {
-            "composing": true,
-            "preedit_utf16": [
-              115,
-              104,
-              117
-            ],
-            "cursor_utf16": 3,
-            "commit_utf16": null,
-            "end_composition": false,
-            "teardown_policy": "commit_preedit",
-            "candidates_selectable": true,
-            "candidates": [
-              {
-                "id": 1,
-                "text": "书",
-                "annotation": null
-              }
-            ],
-            "candidate_update": "replace"
-          }
-        }
-      }
-    },
-    {
       "label": "pending-snapshot",
       "channel": "ui",
       "direction": "TSF -> UI",
@@ -674,6 +471,46 @@
       }
     },
     {
+      "label": "route-key-tap-down-awaits-release",
+      "channel": "engine",
+      "direction": "TSF -> server",
+      "message": {
+        "kind": "route_key_event",
+        "payload": {
+          "stroke": {
+            "virtual_key": 160,
+            "scan_code": 42,
+            "extended": false,
+            "repeat": false,
+            "caps_lock": false,
+            "unicode": null,
+            "modifiers": 0
+          },
+          "phase": "down",
+          "context": {
+            "input_mode": "chinese",
+            "viewport": null,
+            "navigation_pending": false,
+            "tap_chorded": false
+          }
+        }
+      }
+    },
+    {
+      "label": "key-decision-awaits-release",
+      "channel": "engine",
+      "direction": "server -> TSF",
+      "message": {
+        "kind": "key_decision",
+        "payload": {
+          "disposition": "consume",
+          "effect": null,
+          "view": null,
+          "awaits_release": true
+        }
+      }
+    },
+    {
       "label": "route-key-up",
       "channel": "engine",
       "direction": "TSF -> server",
@@ -699,7 +536,50 @@
               ],
               "selected_id": 2
             },
-            "navigation_pending": false
+            "navigation_pending": false,
+            "tap_chorded": true
+          }
+        }
+      }
+    },
+    {
+      "label": "query-candidates",
+      "channel": "engine",
+      "direction": "TSF -> server",
+      "message": {
+        "kind": "query_candidates",
+        "payload": {
+          "client_id": "tsf-2a-1",
+          "refresh_id": 1
+        }
+      }
+    },
+    {
+      "label": "candidate-preview",
+      "channel": "engine",
+      "direction": "server -> client",
+      "message": {
+        "kind": "candidate_preview",
+        "payload": {
+          "view": {
+            "composing": true,
+            "preedit_utf16": [
+              115,
+              104
+            ],
+            "cursor_utf16": 2,
+            "commit_utf16": null,
+            "end_composition": false,
+            "teardown_policy": "commit_preedit",
+            "candidates": [
+              {
+                "id": 1,
+                "text": "书",
+                "annotation": null
+              }
+            ],
+            "candidates_selectable": true,
+            "candidate_update": "replace"
           }
         }
       }
@@ -925,25 +805,7 @@
       "name": "candidate_content_size",
       "direction": "WebView invoke -> Rust",
       "arguments": {
-        "snapshot": {
-          "revision": 1,
-          "visible": true,
-          "selectable": true,
-          "anchor": {
-            "left": 320,
-            "top": 240,
-            "right": 360,
-            "bottom": 272
-          },
-          "candidates": [
-            {
-              "id": 1,
-              "text": "你好",
-              "annotation": null
-            }
-          ],
-          "selected_id": 1
-        },
+        "revision": 1,
         "width": 520,
         "height": 92
       },
@@ -971,10 +833,13 @@
       "name": "candidate-anchor",
       "direction": "Rust event -> WebView",
       "payload": {
-        "left": 240,
-        "top": 360,
-        "right": 240,
-        "bottom": 384
+        "anchor": {
+          "left": 240,
+          "top": 360,
+          "right": 240,
+          "bottom": 384
+        },
+        "native_revision": 4
       }
     },
     {
@@ -1016,15 +881,19 @@
     },
     {
       "name": "candidate-state",
+      "direction": "Rust event -> WebView",
       "payload": {
-        "visible": true,
-        "selectable": false,
-        "anchor": {
-          "left": 240,
-          "top": 180,
-          "right": 280,
-          "bottom": 210
-        }
+        "state": {
+          "visible": true,
+          "selectable": false,
+          "anchor": {
+            "left": 240,
+            "top": 180,
+            "right": 280,
+            "bottom": 210
+          }
+        },
+        "native_revision": 4
       }
     }
   ]

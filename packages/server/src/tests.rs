@@ -184,6 +184,7 @@ macro_rules! yivacy_tests {
 
             tx.send(HostMessage::Request {
                 connection: 1,
+                process_id: std::process::id(),
                 request: EngineRequest::Hello(yivacy_ipc::engine::HelloRequest {
                     client_id: "srv-test".into(),
                 }),
@@ -191,7 +192,6 @@ macro_rules! yivacy_tests {
                 reply: HostReply {
                     sender: reply_tx.clone(),
                     stream: srv_stream,
-                    process_id: std::process::id(),
                 },
                 shutdown_written: None,
             })
@@ -214,23 +214,37 @@ macro_rules! yivacy_tests {
                 ConfigKeyPattern as KeyPattern, KeyEventPhase,
             };
             use yivacy_ipc::engine::{
-                AttachRequest, EditAction, EditRequest, HelloRequest, KeyContext, KeyRouteRequest,
-                KeyStrokeView,
+                AttachRequest, HelloRequest, KeyContext, KeyRouteRequest, KeyStrokeView,
             };
 
-            let mappings = vec![KeyMapping {
-                key: KeyPattern {
-                    virtual_key: 0x20,
-                    scan_code: None,
-                    extended: None,
-                    unicode: Some(' '),
-                    modifiers: KeyModifiers(0),
-                    input_mode: None,
-                    when_composing: Some(true),
+            let mappings = vec![
+                KeyMapping {
+                    key: KeyPattern {
+                        virtual_key: b'N' as u16,
+                        scan_code: None,
+                        extended: None,
+                        unicode: Some('n'),
+                        modifiers: KeyModifiers(0),
+                        input_mode: Some(yivacy_engine::ConfigInputMode::Chinese),
+                        when_composing: None,
+                    },
+                    trigger: KeyMappingTrigger::Down,
+                    output: KeyOutput::InsertCode { text: "n".into() },
                 },
-                trigger: KeyMappingTrigger::Down,
-                output: KeyOutput::Commit,
-            }];
+                KeyMapping {
+                    key: KeyPattern {
+                        virtual_key: 0x20,
+                        scan_code: None,
+                        extended: None,
+                        unicode: Some(' '),
+                        modifiers: KeyModifiers(0),
+                        input_mode: None,
+                        when_composing: Some(true),
+                    },
+                    trigger: KeyMappingTrigger::Down,
+                    output: KeyOutput::Commit,
+                },
+            ];
             let dict = yivacy_dict::MemoryDictionary::new([
                 yivacy_dict::DictionaryEntry::from_syllables("你", ["ni"], 1_000),
             ]);
@@ -269,12 +283,12 @@ macro_rules! yivacy_tests {
                 let (reply_tx, reply_rx) = mpsc::channel::<EngineResponse>();
                 tx.send(HostMessage::Request {
                     connection: conn,
+                    process_id: std::process::id(),
                     request: req,
                     refresh_cancellation: None,
                     reply: HostReply {
                         sender: reply_tx,
                         stream: stream.clone(),
-                        process_id: std::process::id(),
                     },
                     shutdown_written: None,
                 })
@@ -291,8 +305,19 @@ macro_rules! yivacy_tests {
             let _ = send_req(
                 1,
                 &srv_owner,
-                EngineRequest::Edit(EditRequest {
-                    action: EditAction::Key(KeyStrokeView::text('n')),
+                EngineRequest::RouteKeyEvent(KeyRouteRequest {
+                    phase: KeyEventPhase::Down,
+                    stroke: KeyStrokeView {
+                        virtual_key: b'N' as u16,
+                        unicode: Some('n'),
+                        ..Default::default()
+                    },
+                    context: KeyContext {
+                        input_mode: yivacy_engine::ConfigInputMode::Chinese,
+                        viewport: None,
+                        navigation_pending: false,
+                        tap_chorded: false,
+                    },
                 }),
             )
             .recv_timeout(Duration::from_secs(2))
@@ -317,7 +342,8 @@ macro_rules! yivacy_tests {
                     phase: KeyEventPhase::Down,
                     stroke: KeyStrokeView {
                         virtual_key: 0x20,
-                        ..KeyStrokeView::text(' ')
+                        unicode: Some(' '),
+                        ..Default::default()
                     },
                     context: KeyContext {
                         input_mode: yivacy_engine::ConfigInputMode::Chinese,

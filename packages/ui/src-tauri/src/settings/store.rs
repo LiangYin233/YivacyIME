@@ -14,6 +14,7 @@ use yivacy_host::{
 #[derive(Clone, Copy)]
 pub(crate) enum SettingsResources {
     None,
+    Dictionaries,
     Octagram,
     All,
 }
@@ -105,41 +106,54 @@ impl SettingsStateStore {
         &self.root
     }
 
+    fn in_transaction<T>(
+        &self,
+        operation: impl FnOnce(&mut DataTransaction<'_>) -> Result<T, UiError>,
+    ) -> Result<T, UiError> {
+        let mut transaction = self.root.transaction();
+        ensure_layout(&transaction)?;
+        operation(&mut transaction)
+    }
+
     pub(crate) fn get(&self) -> Result<SettingsState, UiError> {
-        let transaction = self.root.transaction();
-        settings_for_transaction(&transaction)
+        self.in_transaction(|transaction| {
+            project_state(transaction, None, None, None, SettingsResources::All)
+        })
     }
 
     pub(crate) fn update_engine_parameters(
         &self,
         update: impl FnOnce(&mut EngineConfig) -> Result<(), UiError>,
     ) -> Result<SettingsState, UiError> {
-        let mut transaction = self.root.transaction();
-        ensure_layout(&self.root)?;
-        let config = read_runtime_config(&transaction)?;
-        let candidate_ui = read_candidate_ui(&transaction)?;
-        let engine = transaction
-            .update_engine_parameters(|engine| update(engine).map_err(UpdateError::Change))
-            .map_err(|error| map_update_error(error, "engine_parameters"))?;
-        Ok(settings_from_parts(
-            &self.root,
-            &config,
-            &engine,
-            candidate_ui,
-            SettingsResources::None,
-        ))
+        self.in_transaction(|transaction| {
+            let engine = transaction
+                .update_engine_parameters(|engine| update(engine).map_err(UpdateError::Change))
+                .map_err(|error| map_update_error(error, "engine_parameters"))?;
+            project_state(
+                transaction,
+                None,
+                Some(&engine),
+                None,
+                SettingsResources::None,
+            )
+        })
     }
 
     pub(crate) fn update_runtime_config(
         &self,
         update: impl FnOnce(&mut StoredRuntimeConfig) -> Result<(), UiError>,
     ) -> Result<SettingsState, UiError> {
-        let mut transaction = self.root.transaction();
-        ensure_layout(&self.root)?;
-        project_runtime_change(&mut transaction, SettingsResources::None, |transaction| {
-            transaction
+        self.in_transaction(|transaction| {
+            let config = transaction
                 .update_runtime_config(|config| update(config).map_err(UpdateError::Change))
-                .map_err(|error| map_update_error(error, "runtime_config"))
+                .map_err(|error| map_update_error(error, "runtime_config"))?;
+            project_state(
+                transaction,
+                Some(&config),
+                None,
+                None,
+                SettingsResources::None,
+            )
         })
     }
 
@@ -157,28 +171,26 @@ impl SettingsStateStore {
         &self,
         candidate_ui: CandidateUiConfig,
     ) -> Result<SettingsState, UiError> {
-        let mut transaction = self.root.transaction();
-        ensure_layout(&self.root)?;
-        let config = read_runtime_config(&transaction)?;
-        let engine = read_engine_parameters(&transaction)?;
-        transaction
-            .write_ui_document(&UiPreferences {
-                candidate_ui: candidate_ui.clone(),
-            })
-            .map_err(|error| {
-                if error.kind == yivacy_host::DataError::InvalidConfig {
-                    UiError::new("invalid_candidate_ui")
-                } else {
-                    UiError::new("ui_preferences_write_failed")
-                }
-            })?;
-        let next = settings_from_parts(
-            &self.root,
-            &config,
-            &engine,
-            candidate_ui.clone(),
-            SettingsResources::None,
-        );
+        let next = self.in_transaction(|transaction| {
+            transaction
+                .write_ui_document(&UiPreferences {
+                    candidate_ui: candidate_ui.clone(),
+                })
+                .map_err(|error| {
+                    if error.kind == yivacy_host::DataError::InvalidConfig {
+                        UiError::new("invalid_candidate_ui")
+                    } else {
+                        UiError::new("ui_preferences_write_failed")
+                    }
+                })?;
+            project_state(
+                transaction,
+                None,
+                None,
+                Some(candidate_ui.clone()),
+                SettingsResources::None,
+            )
+        })?;
         self.publish_candidate_ui(candidate_ui);
         Ok(next)
     }
@@ -234,19 +246,10 @@ impl SettingsStateStore {
 
 pub(crate) fn settings_for_transaction(
     transaction: &DataTransaction<'_>,
+    resources: SettingsResources,
 ) -> Result<SettingsState, UiError> {
-    let root: &DataRoot = transaction;
-    ensure_layout(root)?;
-    let config = read_runtime_config(transaction)?;
-    let engine = read_engine_parameters(transaction)?;
-    let candidate_ui = read_candidate_ui(transaction)?;
-    Ok(settings_from_parts(
-        root,
-        &config,
-        &engine,
-        candidate_ui,
-        SettingsResources::All,
-    ))
+    ensure_layout(transaction)?;
+    project_state(transaction, None, None, None, resources)
 }
 
 pub(crate) fn project_runtime_change(
@@ -254,13 +257,34 @@ pub(crate) fn project_runtime_change(
     resources: SettingsResources,
     apply: impl FnOnce(&mut DataTransaction<'_>) -> Result<StoredRuntimeConfig, UiError>,
 ) -> Result<SettingsState, UiError> {
-    let engine = read_engine_parameters(transaction)?;
-    let candidate_ui = read_candidate_ui(transaction)?;
+    ensure_layout(transaction)?;
     let config = apply(transaction)?;
+    project_state(transaction, Some(&config), None, None, resources)
+}
+
+fn project_state(
+    transaction: &DataTransaction<'_>,
+    runtime: Option<&StoredRuntimeConfig>,
+    engine: Option<&EngineConfig>,
+    candidate_ui: Option<CandidateUiConfig>,
+    resources: SettingsResources,
+) -> Result<SettingsState, UiError> {
+    let owned_runtime = match runtime {
+        Some(_) => None,
+        None => Some(read_runtime_config(transaction)?),
+    };
+    let owned_engine = match engine {
+        Some(_) => None,
+        None => Some(read_engine_parameters(transaction)?),
+    };
+    let candidate_ui = match candidate_ui {
+        Some(ui) => ui,
+        None => read_candidate_ui(transaction)?,
+    };
     Ok(settings_from_parts(
         transaction,
-        &config,
-        &engine,
+        runtime.or(owned_runtime.as_ref()).expect("runtime loaded"),
+        engine.or(owned_engine.as_ref()).expect("engine loaded"),
         candidate_ui,
         resources,
     ))
@@ -311,7 +335,10 @@ fn settings_from_parts(
         key_mappings: config.key_mappings.clone(),
         paging_shortcuts: shortcuts::paging_selection(&config.key_mappings),
     };
-    if matches!(resources, SettingsResources::All) {
+    if matches!(
+        resources,
+        SettingsResources::Dictionaries | SettingsResources::All
+    ) {
         settings.dictionaries = Some(discover_dictionaries(root));
     }
     if matches!(

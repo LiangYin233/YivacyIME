@@ -1,8 +1,10 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import ArrowBackOutlinedIcon from "@mui/icons-material/ArrowBackOutlined";
 import ArrowForwardOutlinedIcon from "@mui/icons-material/ArrowForwardOutlined";
 import CloseOutlinedIcon from "@mui/icons-material/CloseOutlined";
 import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
+import { invokeSettings } from "../../ipc";
 import { MAX_USER_DICTIONARY_PAGE_SIZE } from "../../runtimeContracts";
 import { useSettings } from "../store";
 import type { UserDictionaryCounts, UserDictionaryLayer, UserDictionaryPage as UserDictionaryPageData } from "../../types";
@@ -28,10 +30,59 @@ const LAYER_META: Record<UserDictionaryLayer, {
 };
 
 export function UserPage() {
-  const { settings, clearUserDictionary, exportUserData, refreshUserDictionaryCounts } = useSettings();
-  const counts = settings.user_dictionary_counts;
+  const { engineGeneration, showToast } = useSettings();
+  const [counts, setCounts] = useState<UserDictionaryCounts | null>(null);
+  const [refreshEpoch, setRefreshEpoch] = useState(0);
 
-  useEffect(() => { void refreshUserDictionaryCounts(); }, [refreshUserDictionaryCounts]);
+  const refreshCounts = useCallback(async () => {
+    const remote = await invokeSettings(
+      "settings_get_user_dictionary_counts",
+      undefined,
+      (message) => showToast(message, "error"),
+    );
+    if (remote !== undefined) {
+      setCounts(remote);
+      setRefreshEpoch((epoch) => epoch + 1);
+    }
+  }, [showToast]);
+
+  useEffect(() => { void refreshCounts(); }, [refreshCounts, engineGeneration]);
+
+  const setLayerCount = useCallback((layer: UserDictionaryLayer, totalCount: number) => {
+    const key = LAYER_META[layer].countKey;
+    setCounts((current) => current && current[key] !== totalCount ? { ...current, [key]: totalCount } : current);
+  }, []);
+
+  const clearUserDictionary = async () => {
+    if (!window.confirm("确定清空全部用户词条吗？此操作无法撤销。")) return;
+    const cleared = await invokeSettings(
+      "settings_clear_user_dictionary",
+      { scope: "all" },
+      (message) => showToast(message, "error"),
+    );
+    if (!cleared) return;
+    await refreshCounts();
+    showToast("用户词典已清空");
+  };
+
+  const exportUserData = async () => {
+    try {
+      const path = await saveFileDialog({
+        title: "导出用户数据",
+        defaultPath: "yivacy-user-data.json",
+        filters: [{ name: "JSON 文件", extensions: ["json"] }],
+      });
+      if (!path) return;
+      const exported = await invokeSettings(
+        "settings_export_user_data",
+        { path },
+        (message) => showToast(message, "error"),
+      );
+      if (exported) showToast("用户数据已导出");
+    } catch (error) {
+      showToast(`无法导出用户数据：${String(error)}`, "error");
+    }
+  };
 
   return (
     <div className="page-stack">
@@ -45,13 +96,13 @@ export function UserPage() {
 
       {counts ? (
         <>
-          <DictionaryLayerTable layer="permanent" counts={counts} />
-          <DictionaryLayerTable layer="frequency" counts={counts} />
+          <DictionaryLayerTable layer="permanent" totalCount={counts.permanent_count} refreshEpoch={refreshEpoch} onTotalCountChange={setLayerCount} />
+          <DictionaryLayerTable layer="frequency" totalCount={counts.frequency_count} refreshEpoch={refreshEpoch} onTotalCountChange={setLayerCount} />
         </>
       ) : (
         <section className="panel empty-state" role="status">
           <div>引擎服务不可用，无法读取或管理用户词典。</div>
-          <button className="text-button" onClick={() => void refreshUserDictionaryCounts()}>重新连接</button>
+          <button className="text-button" onClick={() => void refreshCounts()}>重新连接</button>
         </section>
       )}
 
@@ -63,34 +114,55 @@ export function UserPage() {
   );
 }
 
-function DictionaryLayerTable({ layer, counts }: { layer: UserDictionaryLayer; counts: UserDictionaryCounts }) {
+function DictionaryLayerTable({ layer, totalCount, refreshEpoch, onTotalCountChange }: {
+  layer: UserDictionaryLayer;
+  totalCount: number;
+  refreshEpoch: number;
+  onTotalCountChange: (layer: UserDictionaryLayer, totalCount: number) => void;
+}) {
   const meta = LAYER_META[layer];
-  const totalCount = counts[meta.countKey];
-  const { getUserDictionaryPage, deleteUserDictionaryEntry, showToast } = useSettings();
+  const { showToast } = useSettings();
   const [pageIndex, setPageIndex] = useState(0);
+  const [layerReload, setLayerReload] = useState(0);
   const [page, setPage] = useState<UserDictionaryPageData | null>(null);
   const [loading, setLoading] = useState(true);
   const pageCount = Math.ceil(totalCount / MAX_USER_DICTIONARY_PAGE_SIZE);
+  const maxPage = Math.max(0, pageCount - 1);
+  const effectivePage = Math.min(pageIndex, maxPage);
   const { title } = meta;
 
   useEffect(() => {
-    if (pageIndex > Math.max(0, pageCount - 1)) {
-      setPageIndex(Math.max(0, pageCount - 1));
-      return;
-    }
+    if (pageIndex > maxPage) setPageIndex(maxPage);
+  }, [pageIndex, maxPage]);
+
+  useEffect(() => {
     let active = true;
     setLoading(true);
-    void getUserDictionaryPage(layer, pageIndex * MAX_USER_DICTIONARY_PAGE_SIZE).then((result) => {
+    void invokeSettings(
+      "settings_get_user_dictionary_page",
+      { layer, offset: effectivePage * MAX_USER_DICTIONARY_PAGE_SIZE, pageSize: MAX_USER_DICTIONARY_PAGE_SIZE },
+      (message) => showToast(message, "error"),
+    ).then((result) => {
       if (!active) return;
-      setPage(result);
+      setPage(result ?? null);
+      if (result) onTotalCountChange(layer, result.total_count);
       setLoading(false);
     });
     return () => { active = false; };
-  }, [getUserDictionaryPage, layer, pageCount, pageIndex, counts]);
+  }, [layer, effectivePage, refreshEpoch, layerReload, onTotalCountChange, showToast]);
 
   const deleteEntry = async (code: string, text: string) => {
-    const deleted = await deleteUserDictionaryEntry(layer, code, text);
+    const deleted = await invokeSettings(
+      "settings_delete_user_entry",
+      { layer, code, text },
+      (message) => showToast(message, "error"),
+    );
     if (!deleted) return;
+    const nextTotal = Math.max(0, totalCount - 1);
+    const nextMaxPage = Math.max(0, Math.ceil(nextTotal / MAX_USER_DICTIONARY_PAGE_SIZE) - 1);
+    onTotalCountChange(layer, nextTotal);
+    if (pageIndex > nextMaxPage) setPageIndex(nextMaxPage);
+    else setLayerReload((count) => count + 1);
     showToast("词条已删除");
   };
 

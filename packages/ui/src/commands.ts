@@ -4,9 +4,8 @@ import type {
   UserDictionaryLayer, UserDictionaryPage,
 } from "./types";
 
-type SettingsSnapshot = Omit<SettingsState, "user_dictionary_counts">;
-type SettingsUpdate = Omit<SettingsSnapshot, "dictionaries" | "octagram_models">
-  & Partial<Pick<SettingsSnapshot, "dictionaries" | "octagram_models">>;
+type SettingsUpdate = Omit<SettingsState, "dictionaries" | "octagram_models">
+  & Partial<Pick<SettingsState, "dictionaries" | "octagram_models">>;
 type Command<Args, Result> = { args: Args; result: Result };
 
 export type SettingsChange =
@@ -27,7 +26,7 @@ export type SettingsChange =
   | { type: "octagram_context"; enabled: boolean };
 
 export type SettingsCommands = {
-  settings_get_state: Command<undefined, SettingsSnapshot>;
+  settings_get_state: Command<undefined, SettingsState>;
   settings_get_recovery_state: Command<undefined, ConfigIssue[]>;
   settings_restore_config: Command<{ file: ConfigIssue["file"] }, { backup_path: string | null; engine_applied: boolean }>;
   settings_get_engine_status: Command<undefined, EngineRuntimeStatus | null>;

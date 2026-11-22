@@ -1,5 +1,6 @@
 //! Candidate paging, selection, and viewport projection for the TSF surfaces.
 
+use std::sync::Arc;
 use windows::Win32::Foundation::E_INVALIDARG;
 use yivacy_ipc::engine::{KeyCandidateViewport, SessionView};
 use yivacy_ipc::{
@@ -8,7 +9,7 @@ use yivacy_ipc::{
 
 #[derive(Default)]
 pub(super) struct CandidateNavigationState {
-    snapshot: CandidateSnapshot,
+    snapshot: Arc<CandidateSnapshot>,
     pages: Vec<u32>,
     page: usize,
     selection: Option<usize>,
@@ -17,7 +18,8 @@ pub(super) struct CandidateNavigationState {
 }
 
 impl CandidateNavigationState {
-    pub(super) fn update(&mut self, snapshot: CandidateSnapshot) {
+    pub(super) fn update(&mut self, snapshot: Arc<CandidateSnapshot>) {
+        self.reset_view();
         self.selection = snapshot
             .selected_id
             .and_then(|id| snapshot.candidates.iter().position(|item| item.id == id));
@@ -25,8 +27,16 @@ impl CandidateNavigationState {
         self.reset_pages();
     }
 
+    pub(super) fn set_visible(&mut self, visible: bool) {
+        if self.snapshot.visible != visible {
+            Arc::make_mut(&mut self.snapshot).visible = visible;
+        }
+    }
+
     pub(super) fn append(&mut self, candidates: &[yivacy_ipc::CandidateItem]) {
-        self.snapshot.candidates.extend_from_slice(candidates);
+        Arc::make_mut(&mut self.snapshot)
+            .candidates
+            .extend_from_slice(candidates);
         self.reset_pages();
     }
 
@@ -77,7 +87,7 @@ impl CandidateNavigationState {
         if self.snapshot.anchor == anchor {
             return false;
         }
-        self.snapshot.anchor = anchor;
+        Arc::make_mut(&mut self.snapshot).anchor = anchor;
         true
     }
 
@@ -178,7 +188,7 @@ impl CandidateNavigationState {
         self.viewport = None;
     }
 
-    pub(super) fn invalidate_viewport(&mut self) {
+    fn invalidate_viewport(&mut self) {
         self.viewport = None;
     }
 
@@ -186,24 +196,32 @@ impl CandidateNavigationState {
         let changed = self.snapshot.visible != state.visible
             || self.snapshot.selectable != state.selectable
             || self.snapshot.anchor != state.anchor;
-        self.snapshot.visible = state.visible;
-        self.snapshot.selectable = state.selectable;
-        self.snapshot.anchor = state.anchor;
+        if changed {
+            let snapshot = Arc::make_mut(&mut self.snapshot);
+            snapshot.visible = state.visible;
+            snapshot.selectable = state.selectable;
+            snapshot.anchor = state.anchor;
+        }
         changed
     }
 
     /// The self-drawn window always shows a highlight: the model selection when
     /// there is one, otherwise the first candidate. The host viewport is built
     /// from `selection` directly, so this fallback never reaches it.
-    pub(super) fn custom_snapshot(&self, show: bool) -> CandidateSnapshot {
-        let mut snapshot = self.snapshot.clone();
-        snapshot.visible &= show;
-        let selected = match self.selection {
-            Some(index) => Some(snapshot.candidates[index].id),
-            None => snapshot.candidates.first().map(|item| item.id),
-        };
-        snapshot.selected_id = selected;
-        snapshot
+    pub(super) fn custom_snapshot(&self, show: bool) -> Arc<CandidateSnapshot> {
+        let desired_visible = self.snapshot.visible && show;
+        let desired_selected = self
+            .selection
+            .map(|index| self.snapshot.candidates[index].id)
+            .or_else(|| self.snapshot.candidates.first().map(|item| item.id));
+        if self.snapshot.visible == desired_visible && self.snapshot.selected_id == desired_selected
+        {
+            return Arc::clone(&self.snapshot);
+        }
+        let mut snapshot = (*self.snapshot).clone();
+        snapshot.visible = desired_visible;
+        snapshot.selected_id = desired_selected;
+        Arc::new(snapshot)
     }
 
     fn page_for(&self, index: usize) -> usize {

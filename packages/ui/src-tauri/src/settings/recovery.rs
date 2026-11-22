@@ -82,25 +82,19 @@ pub(crate) fn issues(root: &DataRoot) -> Result<Vec<ConfigIssue>, UiError> {
         .collect())
 }
 
-#[derive(Serialize)]
-pub(crate) struct RestoreResult {
-    pub backup_path: Option<String>,
-    pub engine_applied: bool,
-}
-
 pub(crate) fn restore(
     store: &SettingsStateStore,
     file: ConfigFile,
-) -> Result<RestoreResult, UiError> {
+) -> Result<Option<String>, UiError> {
     let root = store.root();
-    let backup_path = match file {
+    match file {
         ConfigFile::Runtime => {
             let server = super::lifecycle::engine_server_path()?;
             let program_dir = server
                 .parent()
                 .ok_or_else(|| UiError::new("engine_restart_path_unavailable"))?;
             let resources = bundled_resources(program_dir)?;
-            restore_runtime(root, file, &resources)?
+            restore_runtime(root, file, &resources)
         }
         ConfigFile::Engine => {
             let mut transaction = root.transaction();
@@ -108,7 +102,7 @@ pub(crate) fn restore(
             transaction
                 .reset_engine_parameters()
                 .map_err(|_| UiError::new("config_restore_write_failed"))?;
-            backup_path
+            Ok(backup_path)
         }
         ConfigFile::Ui => {
             let mut transaction = root.transaction();
@@ -118,13 +112,9 @@ pub(crate) fn restore(
                 .write_ui_document(&defaults)
                 .map_err(|_| UiError::new("config_restore_write_failed"))?;
             store.publish_candidate_ui(defaults.candidate_ui);
-            backup_path
+            Ok(backup_path)
         }
-    };
-    Ok(RestoreResult {
-        backup_path,
-        engine_applied: false,
-    })
+    }
 }
 
 /// Reads the bundled dictionary source and emoji defaults.

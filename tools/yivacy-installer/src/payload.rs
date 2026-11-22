@@ -125,10 +125,7 @@ impl Package {
             Ok(_) => {}
         }
 
-        for entry in &self.files {
-            let target = destination.join(&entry.path);
-            ensure_target_within(&destination, &target)?;
-        }
+        ensure_payload_dirs_within(&destination, &self.files)?;
         ensure_target_within(&destination, &destination.join(MANIFEST_FILE))?;
         Ok(destination)
     }
@@ -138,7 +135,6 @@ impl Package {
         self.verify_manifest()?;
         let destination = self.validate_destination(destination)?;
         if destination == self.root {
-            self.verify_files()?;
             crate::platform::grant_app_container_read_access(&destination)?;
             return Ok(DeploySummary::default());
         }
@@ -159,7 +155,6 @@ impl Package {
             verify_bytes(&source_real, &bytes, entry)?;
 
             let target = destination.join(relative);
-            ensure_target_within(&destination, &target)?;
             if deploy_file_with_rename_aside(&destination, &target, &bytes)? {
                 deferred_cleanup += 1;
             }
@@ -172,7 +167,7 @@ impl Package {
         }
         let _ = std::fs::remove_dir(destination.join(PENDING_DELETE_DIR));
 
-        Self::open(&destination)?;
+        self.verify_deployed_metadata(&destination)?;
         crate::platform::grant_app_container_read_access(&destination)?;
         Ok(DeploySummary { deferred_cleanup })
     }
@@ -233,19 +228,12 @@ impl Package {
             let path = source.join(&entry.path);
             match std::fs::symlink_metadata(&path) {
                 Ok(_) => {
-                    let real = canonical_file_within(&source, &path)?;
-                    let metadata = std::fs::metadata(&real)
-                        .map_err(|error| path_error(&real, "inspect source payload file", error))?;
-                    if !metadata.is_file() || metadata.len() != entry.bytes {
-                        return Err(invalid_path(
-                            &path,
-                            "source payload size or file type changed",
-                        ));
-                    }
-                    let digest = sha256_file(&real)?;
-                    if !digest.eq_ignore_ascii_case(&entry.sha256) {
-                        return Err(invalid_path(&path, "source payload hash changed"));
-                    }
+                    verify_payload_file(
+                        &source,
+                        entry,
+                        "source payload size or file type changed",
+                        "source payload hash changed",
+                    )?;
                     present.push(path);
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -288,26 +276,88 @@ impl Package {
 
     fn verify_files(&self) -> io::Result<()> {
         for entry in &self.files {
-            let path = self.root.join(&entry.path);
-            let real = canonical_file_within(&self.root, &path)?;
+            verify_payload_file(
+                &self.root,
+                entry,
+                "payload size or file type does not match manifest",
+                "payload SHA-256 does not match manifest",
+            )?;
+        }
+        Ok(())
+    }
+
+    fn verify_deployed_metadata(&self, destination: &Path) -> io::Result<()> {
+        let manifest_path = destination.join(MANIFEST_FILE);
+        let manifest_real = canonical_file_within(destination, &manifest_path)?;
+        let manifest_bytes = std::fs::read(&manifest_real)
+            .map_err(|error| path_error(&manifest_real, "verify deployed manifest", error))?;
+        if manifest_bytes != self.manifest_bytes {
+            return Err(invalid_path(
+                &manifest_path,
+                "deployed manifest differs from validated package",
+            ));
+        }
+        for entry in &self.files {
+            let path = destination.join(&entry.path);
+            let real = canonical_file_within(destination, &path)?;
             let metadata = std::fs::metadata(&real)
-                .map_err(|error| path_error(&real, "inspect payload file", error))?;
+                .map_err(|error| path_error(&real, "inspect deployed payload file", error))?;
             if !metadata.is_file() || metadata.len() != entry.bytes {
                 return Err(invalid_path(
                     &path,
-                    "payload size or file type does not match manifest",
-                ));
-            }
-            let digest = sha256_file(&real)?;
-            if !digest.eq_ignore_ascii_case(&entry.sha256) {
-                return Err(invalid_path(
-                    &path,
-                    "payload SHA-256 does not match manifest",
+                    "deployed payload size or file type does not match manifest",
                 ));
             }
         }
         Ok(())
     }
+}
+
+fn verify_payload_file(
+    root: &Path,
+    entry: &PackageFile,
+    size_error: &str,
+    hash_error: &str,
+) -> io::Result<()> {
+    let path = root.join(&entry.path);
+    let real = canonical_file_within(root, &path)?;
+    let metadata = std::fs::metadata(&real)
+        .map_err(|error| path_error(&real, "inspect payload file", error))?;
+    if !metadata.is_file() || metadata.len() != entry.bytes {
+        return Err(invalid_path(&path, size_error));
+    }
+    let digest = sha256_file(&real)?;
+    if !digest.eq_ignore_ascii_case(&entry.sha256) {
+        return Err(invalid_path(&path, hash_error));
+    }
+    Ok(())
+}
+
+fn ensure_payload_dirs_within(root: &Path, files: &[PackageFile]) -> io::Result<()> {
+    let mut checked = Vec::<PathBuf>::new();
+    for entry in files {
+        let relative = Path::new(&entry.path);
+        if relative.as_os_str().is_empty()
+            || relative
+                .components()
+                .any(|component| !matches!(component, Component::Normal(_)))
+        {
+            return Err(invalid_path(
+                relative,
+                "payload path must be a relative path with normal components",
+            ));
+        }
+        if let Some(parent) = relative
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            if !checked.iter().any(|seen| seen == parent) {
+                ensure_target_within(root, &root.join(parent))?;
+                checked.push(parent.to_path_buf());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Checks a data-clear request without modifying the filesystem.

@@ -25,7 +25,8 @@ fn main() {
 
 fn run(args: Vec<String>) -> i32 {
     match args.as_slice() {
-        [domain, ..] if domain == "dict" => run_dictionary(&args[1..]),
+        [domain, rest @ ..] if domain == "dict" => run_dictionary(rest),
+        [domain, rest @ ..] if domain == "model" => run_model_extended(rest),
         [domain, command, database, output] if domain == "user" && command == "export" => {
             export_user_data(Path::new(database), Path::new(output))
         }
@@ -45,12 +46,8 @@ fn run(args: Vec<String>) -> i32 {
         [domain, command] if domain == "tsf" && command == "activate" => tsf_activate(),
         [domain, command] if domain == "engine" => engine_command(command),
         _ => {
-            if args.first().is_some_and(|value| value == "model") {
-                run_model_extended(&args)
-            } else {
-                eprintln!("usage: yivacy dict check <dir|file> [--strict] | dict build --source <dir> --out <dir> | model import <source.gram> --data-dir <absolute> [--enable] | user export <db> <json> | user import <db> <json> | benchmark --sizes <list> | tsf register [dll] | tsf unregister | tsf activate | engine status|stop");
-                2
-            }
+            eprintln!("usage: yivacy dict check <dir|file> [--strict] | dict build --source <dir> --out <dir> | model import <source.gram> --data-dir <absolute> [--enable] | user export <db> <json> | user import <db> <json> | benchmark --sizes <list> | tsf register [dll] | tsf unregister | tsf activate | engine status|stop");
+            2
         }
     }
 }

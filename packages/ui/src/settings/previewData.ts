@@ -81,7 +81,6 @@ const defaultSettings: SettingsState = {
     stale: false,
   }],
   octagram_models: PREVIEW_OCTAGRAM_MODELS,
-  user_dictionary_counts: PREVIEW_USER_DICTIONARY_COUNTS,
   key_mappings: __YIVACY_DEFAULT_KEY_MAPPINGS__,
   toggle_input_shortcuts: ["left_shift", "right_shift"],
   custom_toggle_keys: [],
@@ -103,7 +102,6 @@ function loadPreviewSettings(): SettingsState {
       if (merged.octagram_models.length === 0) {
         merged.octagram_models = structuredClone(PREVIEW_OCTAGRAM_MODELS);
       }
-      merged.user_dictionary_counts = { ...PREVIEW_USER_DICTIONARY_COUNTS };
       merged.key_mappings = structuredClone(__YIVACY_DEFAULT_KEY_MAPPINGS__);
       return merged;
     }
@@ -115,7 +113,7 @@ function loadPreviewSettings(): SettingsState {
 
 function persistPreviewSettings(settings: SettingsState) {
   try {
-    localStorage.setItem("yivacy-settings", JSON.stringify({ ...settings, user_dictionary_counts: null }));
+    localStorage.setItem("yivacy-settings", JSON.stringify(settings));
   } catch {
     /* optional preview persistence */
   }

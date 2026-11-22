@@ -281,7 +281,7 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                     Some((native_revision, !state.visible || empty_selectable))
                 });
                 if let Some((native_revision, should_hide)) = state_update {
-                    if state.visible {
+                    if !should_hide {
                         current.visibility_generation.fetch_add(1, Ordering::SeqCst);
                     }
                     let _ = target.emit(
@@ -396,7 +396,7 @@ pub(crate) fn schedule_candidate_window_hide(app: &AppHandle, state: &CandidateS
     schedule_candidate_window_hide_at_revision(app, state, native_revision);
 }
 
-fn schedule_candidate_window_hide_at_revision(
+pub(crate) fn schedule_candidate_window_hide_at_revision(
     app: &AppHandle,
     state: &CandidateState,
     native_revision: u64,
@@ -473,7 +473,8 @@ fn render_candidate_snapshot(
         .get_webview_window("candidate")
         .ok_or_else(|| UiError::new("candidate_window_missing"))?;
     let was_visible = window.is_visible().ok();
-    if snapshot.visible {
+    let should_hide = !snapshot.visible || (snapshot.selectable && snapshot.candidates.is_empty());
+    if !should_hide {
         state.visibility_generation.fetch_add(1, Ordering::SeqCst);
     }
     let emit_result = window.emit(
@@ -486,7 +487,7 @@ fn render_candidate_snapshot(
     );
     // A pending query keeps the current surface. Empty completed results and
     // ended compositions close it; only measured nonempty pages can open it.
-    if !snapshot.visible || (snapshot.selectable && snapshot.candidates.is_empty()) {
+    if should_hide {
         schedule_candidate_window_hide(app, state);
     }
     match &emit_result {

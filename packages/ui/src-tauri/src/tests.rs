@@ -205,6 +205,23 @@ macro_rules! yivacy_tests {
             // Stale peer A disconnect does not disturb Peer B's active surface.
             assert!(!routing.disconnected(1, "client-a"));
             assert!(routing.snapshot().is_some());
+
+            // Hiding via local close request hides the surface once while keeping owner routing intact.
+            assert!(routing.hide_active_snapshot().is_some());
+            assert!(routing.hide_active_snapshot().is_none());
+            let hidden = routing.snapshot().unwrap();
+            assert!(!hidden.visible);
+            assert!(!hidden.selectable);
+            assert!(routing
+                .apply_state(
+                    &peer_b,
+                    CandidateStateUpdate {
+                        visible: true,
+                        selectable: true,
+                        anchor: snapshot(3, true, true).anchor,
+                    }
+                )
+                .is_some());
         }
 
         #[test]

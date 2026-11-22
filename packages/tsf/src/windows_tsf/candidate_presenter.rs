@@ -1,6 +1,5 @@
 //! Candidate presentation across the native TSF UI element and custom IPC surface.
 
-use super::super::bridge::{candidate_snapshot, ended_view};
 use super::super::notify::ThreadWaker;
 use super::super::transport::CandidateTransport;
 use super::candidate_navigation::CandidateNavigationState;
@@ -8,6 +7,7 @@ use super::{runtime, tsf_debug, tsf_error, ObjectLifetime};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use windows::core::{implement, Interface, BSTR, GUID};
 use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_POINTER, S_FALSE};
 use windows::Win32::UI::TextServices::{
@@ -16,7 +16,7 @@ use windows::Win32::UI::TextServices::{
     ITfUIElement_Impl, TF_CLUIE_COUNT, TF_CLUIE_CURRENTPAGE, TF_CLUIE_DOCUMENTMGR,
     TF_CLUIE_PAGEINDEX, TF_CLUIE_SELECTION, TF_CLUIE_STRING,
 };
-use yivacy_ipc::engine::{CandidateUpdateKind, KeyCandidateViewport, SessionView};
+use yivacy_ipc::engine::{KeyCandidateViewport, SessionView};
 use yivacy_ipc::{
     CandidateAction, CandidateIntent, CandidateItem, CandidateNav, CandidateSnapshot,
     CandidateStateUpdate, CandidateViewport, ScreenRect,
@@ -27,7 +27,7 @@ const UPDATED: u32 = TF_CLUIE_COUNT | TF_CLUIE_DOCUMENTMGR | TF_CLUIE_STRING | V
 const ELEMENT_GUID: GUID = GUID::from_u128(0x0323629e_73a0_4905_8e8f_7c6f85df419a);
 
 pub(super) enum CandidatePresentation {
-    Snapshot(CandidateSnapshot),
+    Replace(Arc<CandidateSnapshot>),
     State {
         composing: bool,
         selectable: bool,
@@ -41,7 +41,6 @@ pub(super) enum CandidatePresentation {
 pub(super) struct CandidatePresenter {
     self_weak: Weak<CandidatePresenter>,
     navigation: RefCell<CandidateNavigationState>,
-    visible: Cell<bool>,
     transport: RefCell<Option<CandidateTransport>>,
     ui_element_mgr: RefCell<Option<ITfUIElementMgr>>,
     document_manager: RefCell<Option<ITfDocumentMgr>>,
@@ -225,7 +224,6 @@ impl CandidatePresenter {
         Rc::new_cyclic(|self_weak| Self {
             self_weak: self_weak.clone(),
             navigation: RefCell::new(CandidateNavigationState::default()),
-            visible: Cell::new(false),
             transport: RefCell::new(None),
             ui_element_mgr: RefCell::new(None),
             document_manager: RefCell::new(None),
@@ -278,7 +276,7 @@ impl CandidatePresenter {
         self.ui_element_mgr.borrow_mut().take();
         self.set_active_context(None);
         self.reset_navigation();
-        self.visible.set(false);
+        self.hide();
     }
 
     pub(super) fn set_active_context(&self, document_manager: Option<ITfDocumentMgr>) {
@@ -287,11 +285,11 @@ impl CandidatePresenter {
 
     #[cfg(test)]
     pub(super) fn is_visible(&self) -> bool {
-        self.visible.get()
+        self.navigation.borrow().visible()
     }
 
     pub(super) fn hide(&self) {
-        self.visible.set(false);
+        self.navigation.borrow_mut().set_visible(false);
     }
 
     /// Leaving the owning document hides the surface; returning does not restore it.
@@ -301,47 +299,14 @@ impl CandidatePresenter {
         }
     }
 
-    pub(super) fn on_composition_terminated(&self) {
-        self.hide();
-        self.drain_transport_queues();
-    }
-
-    pub(super) fn cancel_session(&self, send_ended_snapshot: bool) {
-        self.reset_navigation();
-        self.drain_transport_queues();
-        self.hide();
-        self.set_active_context(None);
-        if send_ended_snapshot {
-            let _ = self.present(CandidatePresentation::Snapshot(candidate_snapshot(
-                &ended_view(),
-                ScreenRect::default(),
-            )));
-        }
-    }
-
     pub(super) fn reset_navigation(&self) {
         self.navigation.borrow_mut().reset_view();
     }
 
-    pub(super) fn on_view_stored(&self, update_kind: CandidateUpdateKind, has_appended: bool) {
-        match update_kind {
-            CandidateUpdateKind::Keep => {}
-            CandidateUpdateKind::Append => {
-                if has_appended {
-                    self.navigation.borrow_mut().invalidate_viewport();
-                }
-            }
-            CandidateUpdateKind::Replace => {
-                self.reset_navigation();
-            }
-        }
-    }
-
     pub(super) fn present(&self, presentation: CandidatePresentation) -> bool {
         match presentation {
-            CandidatePresentation::Snapshot(snapshot) => {
+            CandidatePresentation::Replace(snapshot) => {
                 let visible = snapshot.visible;
-                self.visible.set(visible);
                 self.update_ui(snapshot);
                 self.send_custom_snapshot();
                 visible
@@ -352,18 +317,21 @@ impl CandidatePresenter {
                 anchor,
                 appended,
             } => {
-                self.visible.set(composing);
                 let state = CandidateStateUpdate {
                     visible: composing,
                     selectable,
                     anchor,
                 };
-                self.update_ui_state(state);
+                self.update_ui_state(state, &appended);
                 if let Some(transport) = self.transport.borrow().as_ref() {
-                    let _ = transport.send_state(state);
-                }
-                if !appended.is_empty() {
-                    self.append_ui(appended);
+                    let _ = transport.send_state(CandidateStateUpdate {
+                        visible: composing && self.custom_ui.get(),
+                        selectable,
+                        anchor,
+                    });
+                    if !appended.is_empty() {
+                        let _ = transport.append_candidates(appended);
+                    }
                 }
                 composing
             }
@@ -371,7 +339,11 @@ impl CandidatePresenter {
     }
 
     pub(super) fn update_anchor(&self, anchor: ScreenRect) {
-        if !self.visible.get() || !self.navigation.borrow_mut().update_anchor(anchor) {
+        let updated = {
+            let mut navigation = self.navigation.borrow_mut();
+            navigation.visible() && navigation.update_anchor(anchor)
+        };
+        if !updated {
             return;
         }
         if let Some(transport) = self.transport.borrow().as_ref() {
@@ -414,38 +386,34 @@ impl CandidatePresenter {
             }
         }
 
-        let reconnected = self
-            .transport
-            .borrow()
-            .as_ref()
-            .is_some_and(CandidateTransport::take_reconnected);
-        if reconnected {
-            self.reset_navigation();
-            self.update_host_viewport();
+        if !self.custom_ui.get() {
+            return pending;
         }
 
-        let (actions, viewports) = {
+        let (reconnected, actions, viewports) = {
             let transport = self.transport.borrow();
             match transport.as_ref() {
-                Some(transport) => (transport.drain_actions(), transport.drain_viewports()),
-                None => (Vec::new(), Vec::new()),
+                Some(transport) => (
+                    transport.take_reconnected(),
+                    transport.drain_actions(),
+                    transport.drain_viewports(),
+                ),
+                None => (false, Vec::new(), Vec::new()),
             }
         };
+        if reconnected {
+            self.reset_navigation();
+        }
 
-        if self.custom_ui.get() {
+        if let Some(transport) = self.transport.borrow().as_ref() {
             for (revision, action) in actions {
-                let current = self
-                    .transport
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|transport| transport.is_current_snapshot(revision));
-                if current {
+                if transport.is_current_snapshot(revision) {
                     pending.push(action);
                 }
             }
-            for viewport in viewports {
-                self.apply_viewport(viewport, selectable);
-            }
+        }
+        for viewport in viewports {
+            self.apply_viewport(viewport, selectable);
         }
         pending
     }
@@ -461,23 +429,11 @@ impl CandidatePresenter {
         }
     }
 
-    fn drain_transport_queues(&self) {
+    pub(super) fn drain_transport_queues(&self) {
         if let Some(transport) = self.transport.borrow().as_ref() {
             transport.drain_actions();
             transport.drain_viewports();
         }
-    }
-
-    fn append_ui(&self, candidates: Vec<CandidateItem>) {
-        self.navigation.borrow_mut().append(&candidates);
-        if self.custom_ui.get() {
-            if let Some(transport) = self.transport.borrow().as_ref() {
-                transport.append_candidates(candidates);
-            }
-        } else {
-            self.update_host_viewport();
-        }
-        self.notify_ui(UPDATED);
     }
 
     fn end_ui(&self) {
@@ -496,7 +452,7 @@ impl CandidatePresenter {
         visible && (count != 0 || (!selectable && registered))
     }
 
-    fn update_ui(&self, snapshot: CandidateSnapshot) {
+    fn update_ui(&self, snapshot: Arc<CandidateSnapshot>) {
         let active = Self::ui_active(
             snapshot.visible,
             snapshot.selectable,
@@ -514,10 +470,11 @@ impl CandidatePresenter {
         self.notify_ui(UPDATED);
     }
 
-    /// Applies visibility and selectability changes while retaining the current
-    /// rows, measured pages, host selection, and candidate-window navigation.
-    fn update_ui_state(&self, state: CandidateStateUpdate) {
+    /// Applies visibility, selectability, and appended tail rows while retaining
+    /// measured pages, host selection, and navigation when the host owns rendering.
+    fn update_ui_state(&self, state: CandidateStateUpdate, appended: &[CandidateItem]) {
         let registered = self.registration.borrow().is_some();
+        let custom_ui = self.custom_ui.get();
         let nav_active = |navigation: &CandidateNavigationState| {
             Self::ui_active(
                 navigation.visible(),
@@ -529,7 +486,14 @@ impl CandidatePresenter {
         let (changed, was_active, active) = {
             let mut navigation = self.navigation.borrow_mut();
             let was_active = nav_active(&navigation);
-            let changed = navigation.update_state(state);
+            let mut changed = navigation.update_state(state);
+            if !appended.is_empty() {
+                navigation.append(appended);
+                if !custom_ui && navigation.visible() && navigation.count() != 0 {
+                    navigation.project_viewport(false);
+                }
+                changed = true;
+            }
             let active = nav_active(&navigation);
             (changed, was_active, active)
         };
@@ -674,7 +638,7 @@ impl CandidatePresenter {
 
     #[cfg(test)]
     pub(super) fn set_visible_for_test(&self, visible: bool) {
-        self.visible.set(visible);
+        self.navigation.borrow_mut().set_visible(visible);
     }
 }
 

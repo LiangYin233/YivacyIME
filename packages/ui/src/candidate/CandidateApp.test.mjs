@@ -143,6 +143,8 @@ test("CandidateApp measures pages, navigates via intents, appends tail, and gate
       // Native hide request triggers exit acknowledgment after the exit duration.
       await act(async () => {
         dom.bridge.emit("candidate-hide-request", { generation: 9, native_revision: 4 });
+      });
+      await act(async () => {
         await new Promise((resolvePromise) => setTimeout(resolvePromise, 100));
       });
       await flushUi(2);

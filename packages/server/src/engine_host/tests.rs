@@ -37,10 +37,10 @@ macro_rules! yivacy_tests {
         use super::*;
         use std::sync::atomic::AtomicBool;
         use yivacy_ipc::engine::{
-            AttachRequest, EditAction, EditRequest, EngineAction, HelloRequest, InputRequest,
-            KeyContext, KeyRouteRequest, KeyStrokeView, UserDataExportRequest, UserDataMergeRequest,
-            UserDictionaryClearRequest, UserDictionaryClearScope, UserDictionaryDeleteRequest,
-            UserDictionaryLayer, UserDictionaryPageRequest,
+            AttachRequest, EngineAction, HelloRequest, InputRequest, KeyContext, KeyRouteRequest,
+            KeyStrokeView, UserDataExportRequest, UserDictionaryClearRequest,
+            UserDictionaryClearScope, UserDictionaryDeleteRequest, UserDictionaryLayer,
+            UserDictionaryPageRequest,
         };
         use yivacy_engine::{
             ConfigInputMode as InputMode, ConfigKeyMapping as KeyMapping,
@@ -49,10 +49,79 @@ macro_rules! yivacy_tests {
         };
         const VK_SPACE: u16 = 0x20;
 
+        fn route_text(ch: char) -> EngineRequest {
+            EngineRequest::RouteKeyEvent(KeyRouteRequest {
+                phase: KeyEventPhase::Down,
+                stroke: KeyStrokeView {
+                    virtual_key: ch.to_ascii_uppercase() as u16,
+                    unicode: Some(ch),
+                    ..Default::default()
+                },
+                context: KeyContext {
+                    input_mode: InputMode::Chinese,
+                    viewport: None,
+                    navigation_pending: false,
+                    tap_chorded: false,
+                },
+            })
+        }
+
+        fn test_key_mappings() -> Vec<KeyMapping> {
+            let mut mappings: Vec<KeyMapping> = ['n', 'i', 'h', 'a', 'o']
+                .into_iter()
+                .map(|ch| KeyMapping {
+                    key: KeyPattern {
+                        virtual_key: ch.to_ascii_uppercase() as u16,
+                        scan_code: None,
+                        extended: None,
+                        unicode: Some(ch),
+                        modifiers: KeyModifiers(0),
+                        input_mode: Some(InputMode::Chinese),
+                        when_composing: None,
+                    },
+                    trigger: KeyMappingTrigger::Down,
+                    output: KeyOutput::InsertCode {
+                        text: ch.to_string(),
+                    },
+                })
+                .collect();
+            mappings.push(KeyMapping {
+                key: KeyPattern {
+                    virtual_key: VK_SPACE,
+                    scan_code: None,
+                    extended: None,
+                    unicode: Some(' '),
+                    modifiers: KeyModifiers(0),
+                    input_mode: None,
+                    when_composing: Some(true),
+                },
+                trigger: KeyMappingTrigger::Down,
+                output: KeyOutput::Commit,
+            });
+            mappings
+        }
+
+        fn route_space() -> KeyRouteRequest {
+            KeyRouteRequest {
+                phase: KeyEventPhase::Down,
+                stroke: KeyStrokeView {
+                    virtual_key: VK_SPACE,
+                    unicode: Some(' '),
+                    ..Default::default()
+                },
+                context: KeyContext {
+                    input_mode: InputMode::Chinese,
+                    viewport: None,
+                    navigation_pending: false,
+                    tap_chorded: false,
+                },
+            }
+        }
+
         #[test]
         fn hello_gate_probe_session_takeover_and_shutdown_enforce_protocol() {
             let engine = Engine::with_dictionary(test_dict());
-            let mut host = EngineHost::new(engine, None, "commit-1");
+            let mut host = EngineHost::new(engine, None, "commit-1").with_key_mappings(test_key_mappings());
 
             // Attach before Hello is rejected with HELLO_REQUIRED.
             assert!(matches!(
@@ -79,14 +148,15 @@ macro_rules! yivacy_tests {
                 EngineResponse::Error(e) if e.code == error_code::HELLO_REQUIRED
             ));
 
-            // Attach on conn 1, type "ni", then conn 2 takes over the session.
+            // Attach on conn 1, type "n", then conn 2 takes over the session.
             assert!(matches!(
                 host.handle(1, EngineRequest::Attach(AttachRequest {})),
                 EngineResponse::Update(_)
             ));
             assert!(matches!(
-                host.handle(1, EngineRequest::Input(InputRequest { action: EngineAction::Key(KeyStrokeView::text('n')) })),
-                EngineResponse::Update(ref u) if u.view.preedit_utf16 == vec![b'n' as u16]
+                host.handle(1, route_text('n')),
+                EngineResponse::KeyDecision(ref d)
+                    if d.view.as_ref().is_some_and(|v| v.preedit_utf16 == vec![b'n' as u16])
             ));
             assert!(matches!(
                 host.handle(2, EngineRequest::Attach(AttachRequest {})),
@@ -94,7 +164,7 @@ macro_rules! yivacy_tests {
             ));
             // Connection 1 now lost the active session.
             assert!(matches!(
-                host.handle(1, EngineRequest::Input(InputRequest { action: EngineAction::Commit })),
+                host.handle(1, EngineRequest::Input(InputRequest { action: EngineAction::Cancel })),
                 EngineResponse::Error(e) if e.code == error_code::NO_ACTIVE_SESSION
             ));
 
@@ -104,7 +174,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn open_data_dir_user_data_export_merge_and_dictionary_ops_work() {
+        fn open_data_dir_user_data_export_and_dictionary_ops_work() {
             let dir = TempDir::new("open");
             // Passing a regular file as data_dir fails cleanly with DataLayout (or DataRoot).
             let not_a_dir = dir.path().join("blocker");
@@ -120,7 +190,9 @@ macro_rules! yivacy_tests {
                 .write_dictionary_build(test_dict().to_image_bytes(), b"{}")
                 .unwrap();
 
-            let mut host = EngineHost::open(HostOptions::new(data_dir)).unwrap();
+            let mut host = EngineHost::open(HostOptions::new(data_dir))
+                .unwrap()
+                .with_key_mappings(test_key_mappings());
             assert!(matches!(
                 host.handle(1, EngineRequest::Hello(HelloRequest { client_id: "cli".into() })),
                 EngineResponse::Hello(_)
@@ -132,13 +204,17 @@ macro_rules! yivacy_tests {
 
             // Commit a phrase so LearningStore records an entry.
             for ch in ['n', 'i', 'h', 'a', 'o'] {
-                let _ = host.handle(1, EngineRequest::Input(InputRequest { action: EngineAction::Key(KeyStrokeView::text(ch)) }));
+                let _ = host.handle(1, route_text(ch));
             }
-            let commit_resp = host.handle(1, EngineRequest::Input(InputRequest { action: EngineAction::Commit }));
-            assert!(matches!(commit_resp, EngineResponse::Update(ref u) if u.view.commit_utf16.is_some()));
+            let commit_resp = host.handle(1, EngineRequest::RouteKeyEvent(route_space()));
+            assert!(matches!(
+                commit_resp,
+                EngineResponse::KeyDecision(ref d)
+                    if d.view.as_ref().and_then(|v| v.commit_utf16.as_ref()).is_some()
+            ));
             host.learning_store().flush().unwrap();
 
-            // User dictionary pagination, export, validation of merge paths, async merge, busy lock, delete & clear.
+            // User dictionary pagination, export, delete & clear.
             let page = host.handle(
                 1,
                 EngineRequest::UserDictionaryPage(UserDictionaryPageRequest {
@@ -159,61 +235,7 @@ macro_rules! yivacy_tests {
                 ),
                 EngineResponse::Ack
             ));
-
-            // Relative merge path or wrong db path is rejected with INVALID_INPUT.
-            assert!(matches!(
-                host.handle(
-                    1,
-                    EngineRequest::UserDataMerge(UserDataMergeRequest {
-                        database_path: root.user_db().to_string_lossy().into_owned(),
-                        input_path: "relative.json".into(),
-                    }),
-                ),
-                EngineResponse::Error(e) if e.code == error_code::INVALID_INPUT
-            ));
-
-            // Clear then merge backup back via async HostWork::Merge.
-            assert!(matches!(
-                host.handle(
-                    1,
-                    EngineRequest::UserDictionaryClear(UserDictionaryClearRequest {
-                        scope: UserDictionaryClearScope::All,
-                    }),
-                ),
-                EngineResponse::Ack
-            ));
-
-            let merge_step = host.handle_request(
-                5,
-                1,
-                std::process::id(),
-                EngineRequest::UserDataMerge(UserDataMergeRequest {
-                    database_path: root.user_db().to_string_lossy().into_owned(),
-                    input_path: export_path.to_string_lossy().into_owned(),
-                }),
-                None,
-            );
-            // Concurrent merge while maintenance_running fails with MAINTENANCE_BUSY.
-            assert!(matches!(
-                host.handle(
-                    1,
-                    EngineRequest::UserDataMerge(UserDataMergeRequest {
-                        database_path: root.user_db().to_string_lossy().into_owned(),
-                        input_path: export_path.to_string_lossy().into_owned(),
-                    }),
-                ),
-                EngineResponse::Error(e) if e.code == error_code::MAINTENANCE_BUSY
-            ));
-
-            let HostWork::Merge { request_id, input_path, learning } = merge_step.work.into_iter().next().unwrap() else {
-                panic!("expected HostWork::Merge");
-            };
-            let merge_resp = run_merge(&learning, &input_path);
-            let done_step = host.finish_merge(request_id, merge_resp);
-            assert!(matches!(
-                done_step.replies.as_slice(),
-                [(5, EngineResponse::UserDataMerged(r))] if r.frequency.added >= 1
-            ));
+            assert!(export_path.is_file());
 
             // Delete single entry succeeds cleanly.
             assert!(matches!(
@@ -227,53 +249,67 @@ macro_rules! yivacy_tests {
                 ),
                 EngineResponse::Ack
             ));
+
+            assert!(matches!(
+                host.handle(
+                    1,
+                    EngineRequest::UserDictionaryClear(UserDictionaryClearRequest {
+                        scope: UserDictionaryClearScope::All,
+                    }),
+                ),
+                EngineResponse::Ack
+            ));
+            let cleared = host.handle(
+                1,
+                EngineRequest::UserDictionaryPage(UserDictionaryPageRequest {
+                    layer: UserDictionaryLayer::Frequency,
+                    offset: 0,
+                    page_size: 8,
+                }),
+            );
+            assert!(matches!(cleared, EngineResponse::UserDictionaryPage(ref p) if p.total_count == 0));
         }
 
         #[test]
         fn async_refresh_cancellation_and_synchronous_key_route_complete_cleanly() {
-            let mappings = vec![KeyMapping {
-                key: KeyPattern {
-                    virtual_key: VK_SPACE,
-                    scan_code: None,
-                    extended: None,
-                    unicode: Some(' '),
-                    modifiers: KeyModifiers(0),
-                    input_mode: None,
-                    when_composing: Some(true),
-                },
-                trigger: KeyMappingTrigger::Down,
-                output: KeyOutput::Commit,
-            }];
             let engine = Engine::with_dictionary(test_dict());
-            let mut host = EngineHost::new(engine, None, "commit-2").with_key_mappings(mappings);
+            let mut host =
+                EngineHost::new(engine, None, "commit-2").with_key_mappings(test_key_mappings());
             let _ = host.handle(1, EngineRequest::Hello(HelloRequest { client_id: "c".into() }));
             let _ = host.handle(1, EngineRequest::Attach(AttachRequest {}));
 
-            // Deferred edit leaves candidates stale until RefreshCandidates completes.
+            // Deferred edit leaves candidates stale until QueryCandidates completes.
             assert!(matches!(
-                host.handle(1, EngineRequest::Edit(EditRequest { action: EditAction::Key(KeyStrokeView::text('n')) })),
-                EngineResponse::Update(ref u) if !u.view.candidates_selectable
+                host.handle(1, route_text('n')),
+                EngineResponse::KeyDecision(ref d)
+                    if d.view.as_ref().is_some_and(|v| !v.candidates_selectable)
             ));
 
-            // Pre-cancelled RefreshCandidates returns retained Update without scheduling work.
+            // Pre-cancelled QueryCandidates returns retained Update without scheduling work.
             let cancelled = Arc::new(AtomicBool::new(true));
             let cancelled_step = host.handle_request(
                 20,
                 1,
                 std::process::id(),
-                EngineRequest::RefreshCandidates { refresh_id: 1 },
+                EngineRequest::QueryCandidates {
+                    client_id: "c".into(),
+                    refresh_id: 1,
+                },
                 Some(cancelled),
             );
             assert!(matches!(
                 cancelled_step.replies.as_slice(),
                 [(20, EngineResponse::Update(ref u))] if !u.view.candidates_selectable
             ));
-            assert!(cancelled_step.work.is_empty());
+            assert!(cancelled_step.work.is_none());
             assert!(matches!(
                 host.handle_with_refresh_cancellation(
                     1,
                     std::process::id(),
-                    EngineRequest::RefreshCandidates { refresh_id: 2 },
+                    EngineRequest::QueryCandidates {
+                        client_id: "c".into(),
+                        refresh_id: 2,
+                    },
                     Some(Arc::new(AtomicBool::new(true))),
                 ),
                 EngineResponse::Update(ref u) if !u.view.candidates_selectable
@@ -281,25 +317,16 @@ macro_rules! yivacy_tests {
 
             // RouteKeyEvent computes the candidates it needs and replies in the same step.
             for ch in ['i', 'h', 'a', 'o'] {
-                let _ = host.handle(1, EngineRequest::Edit(EditRequest { action: EditAction::Key(KeyStrokeView::text(ch)) }));
+                let _ = host.handle(1, route_text(ch));
             }
             let route_step = host.handle_request(
                 30,
                 1,
                 std::process::id(),
-                EngineRequest::RouteKeyEvent(KeyRouteRequest {
-                    phase: KeyEventPhase::Down,
-                    stroke: KeyStrokeView { virtual_key: VK_SPACE, ..KeyStrokeView::text(' ') },
-                    context: KeyContext {
-                        input_mode: InputMode::Chinese,
-                        viewport: None,
-                        navigation_pending: false,
-                        tap_chorded: false,
-                    },
-                }),
+                EngineRequest::RouteKeyEvent(route_space()),
                 None,
             );
-            assert!(route_step.work.is_empty());
+            assert!(route_step.work.is_none());
             assert!(matches!(
                 route_step.replies.as_slice(),
                 [(30, EngineResponse::KeyDecision(ref d))]
@@ -309,45 +336,32 @@ macro_rules! yivacy_tests {
             // When a background refresh is already in flight for the current revision,
             // RouteKeyEvent joins that query and completes when finish_query runs.
             for ch in ['n', 'i', 'h', 'a', 'o'] {
-                let _ = host.handle(1, EngineRequest::Edit(EditRequest { action: EditAction::Key(KeyStrokeView::text(ch)) }));
+                let _ = host.handle(1, route_text(ch));
             }
             let mut bg_step = host.handle_request(
                 40,
                 1,
                 std::process::id(),
-                EngineRequest::RefreshCandidates { refresh_id: 3 },
+                EngineRequest::QueryCandidates {
+                    client_id: "c".into(),
+                    refresh_id: 3,
+                },
                 None,
             );
             assert!(bg_step.replies.is_empty());
-            assert_eq!(bg_step.work.len(), 1);
+            let work = bg_step.work.take().expect("expected background query work");
             let joined_step = host.handle_request(
                 41,
                 1,
                 std::process::id(),
-                EngineRequest::RouteKeyEvent(KeyRouteRequest {
-                    phase: KeyEventPhase::Down,
-                    stroke: KeyStrokeView { virtual_key: VK_SPACE, ..KeyStrokeView::text(' ') },
-                    context: KeyContext {
-                        input_mode: InputMode::Chinese,
-                        viewport: None,
-                        navigation_pending: false,
-                        tap_chorded: false,
-                    },
-                }),
+                EngineRequest::RouteKeyEvent(route_space()),
                 None,
             );
             assert!(joined_step.replies.is_empty());
-            assert!(joined_step.work.is_empty());
-            let Some(HostWork::Query {
-                owner,
-                query_id,
-                request_id,
-                query,
-            }) = bg_step.work.pop()
-            else {
-                panic!("expected background query work");
-            };
-            let finished_step = host.finish_query(owner, query_id, request_id, query.run());
+            assert!(joined_step.work.is_none());
+
+            let finished_step =
+                host.finish_query(work.owner, work.query_id, work.request_id, work.query.run());
             assert_eq!(finished_step.replies.len(), 2);
             assert_eq!(finished_step.replies[0].0, 40);
             assert!(matches!(
@@ -358,42 +372,30 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn disconnect_detach_and_attach_takeover_fail_deferred_key_and_clear_query_tracker() {
-            let mappings = vec![KeyMapping {
-                key: KeyPattern {
-                    virtual_key: VK_SPACE,
-                    scan_code: None,
-                    extended: None,
-                    unicode: Some(' '),
-                    modifiers: KeyModifiers(0),
-                    input_mode: None,
-                    when_composing: Some(true),
-                },
-                trigger: KeyMappingTrigger::Down,
-                output: KeyOutput::Commit,
-            }];
-            let route_space = || KeyRouteRequest {
-                phase: KeyEventPhase::Down,
-                stroke: KeyStrokeView {
-                    virtual_key: VK_SPACE,
-                    ..KeyStrokeView::text(' ')
-                },
-                context: KeyContext {
-                    input_mode: InputMode::Chinese,
-                    viewport: None,
-                    navigation_pending: false,
-                    tap_chorded: false,
-                },
-            };
-
+        fn disconnect_detach_and_attach_takeover_fail_deferred_key_and_clear_refresh_state() {
             // 1. disconnect while holding a deferred_key fails it with NO_ACTIVE_SESSION.
             let mut host = EngineHost::new(Engine::with_dictionary(test_dict()), None, "c")
-                .with_key_mappings(mappings.clone());
+                .with_key_mappings(test_key_mappings());
             let _ = host.handle(1, EngineRequest::Hello(HelloRequest { client_id: "c1".into() }));
             let _ = host.handle(1, EngineRequest::Attach(AttachRequest {}));
-            let _ = host.handle(1, EngineRequest::Edit(EditRequest { action: EditAction::Key(KeyStrokeView::text('n')) }));
-            let mut bg = host.handle_request(10, 1, std::process::id(), EngineRequest::RefreshCandidates { refresh_id: 1 }, None);
-            let deferred = host.handle_request(11, 1, std::process::id(), EngineRequest::RouteKeyEvent(route_space()), None);
+            let _ = host.handle(1, route_text('n'));
+            let mut bg = host.handle_request(
+                10,
+                1,
+                std::process::id(),
+                EngineRequest::QueryCandidates {
+                    client_id: "c1".into(),
+                    refresh_id: 1,
+                },
+                None,
+            );
+            let deferred = host.handle_request(
+                11,
+                1,
+                std::process::id(),
+                EngineRequest::RouteKeyEvent(route_space()),
+                None,
+            );
             assert!(deferred.replies.is_empty());
 
             let disc = host.disconnect(1);
@@ -401,34 +403,63 @@ macro_rules! yivacy_tests {
                 disc.replies.as_slice(),
                 [(11, EngineResponse::Error(e))] if e.code == error_code::NO_ACTIVE_SESSION
             ));
-            let HostWork::Query { owner, query_id, request_id, query } = bg.work.pop().unwrap() else {
-                panic!("expected query");
-            };
-            let finished = host.finish_query(owner, query_id, request_id, query.run());
+            let work = bg.work.take().expect("expected query");
+            let finished =
+                host.finish_query(work.owner, work.query_id, work.request_id, work.query.run());
             assert!(matches!(
                 finished.replies.as_slice(),
                 [(10, EngineResponse::Error(e))] if e.code == error_code::NO_ACTIVE_SESSION
             ));
 
-            // 2. Detach fails deferred_key and clears QueryTracker so re-attach refresh_id=1 is not superseded.
+            // 2. Detach fails deferred_key and clears refresh state so re-attach refresh_id=1 is not superseded.
             let _ = host.handle(1, EngineRequest::Hello(HelloRequest { client_id: "c1".into() }));
             let _ = host.handle(1, EngineRequest::Attach(AttachRequest {}));
-            let _ = host.handle(1, EngineRequest::Edit(EditRequest { action: EditAction::Key(KeyStrokeView::text('n')) }));
-            let _ = host.handle_request(20, 1, std::process::id(), EngineRequest::RefreshCandidates { refresh_id: 5 }, None);
-            let _ = host.handle_request(21, 1, std::process::id(), EngineRequest::RouteKeyEvent(route_space()), None);
+            let _ = host.handle(1, route_text('n'));
+            let _ = host.handle_request(
+                20,
+                1,
+                std::process::id(),
+                EngineRequest::QueryCandidates {
+                    client_id: "c1".into(),
+                    refresh_id: 5,
+                },
+                None,
+            );
+            let _ = host.handle_request(
+                21,
+                1,
+                std::process::id(),
+                EngineRequest::RouteKeyEvent(route_space()),
+                None,
+            );
             let detach_step = host.handle_request(22, 1, std::process::id(), EngineRequest::Detach, None);
             assert!(matches!(
                 detach_step.replies.as_slice(),
                 [(21, EngineResponse::Error(e)), (22, EngineResponse::Ack)] if e.code == error_code::NO_ACTIVE_SESSION
             ));
             let _ = host.handle(1, EngineRequest::Attach(AttachRequest {}));
-            let _ = host.handle(1, EngineRequest::Edit(EditRequest { action: EditAction::Key(KeyStrokeView::text('n')) }));
-            let next_bg = host.handle_request(23, 1, std::process::id(), EngineRequest::RefreshCandidates { refresh_id: 1 }, None);
-            assert_eq!(next_bg.work.len(), 1);
+            let _ = host.handle(1, route_text('n'));
+            let next_bg = host.handle_request(
+                23,
+                1,
+                std::process::id(),
+                EngineRequest::QueryCandidates {
+                    client_id: "c1".into(),
+                    refresh_id: 1,
+                },
+                None,
+            );
+            assert!(next_bg.work.is_some());
 
             // 3. Attach takeover by another connection fails old owner's deferred_key.
             let _ = host.handle(2, EngineRequest::Hello(HelloRequest { client_id: "c2".into() }));
-            let _ = host.handle_request(24, 1, std::process::id(), EngineRequest::RouteKeyEvent(route_space()), None);
+            let _ = host.handle_request(
+                24,
+                1,
+                std::process::id(),
+                EngineRequest::RouteKeyEvent(route_space()),
+                None,
+            );
             let takeover = host.handle_request(25, 2, std::process::id(), EngineRequest::Attach(AttachRequest {}), None);
             assert!(matches!(
                 takeover.replies.as_slice(),
@@ -445,7 +476,7 @@ macro_rules! yivacy_tests {
         use yivacy_ipc::engine::CandidateUpdateKind;
 
         #[test]
-        fn utf16_projection_annotations_and_edit_actions_preserve_surrogates() {
+        fn utf16_projection_and_annotations_preserve_surrogates() {
             let snapshot = Snapshot {
                 preedit: "😀ab".into(),
                 cursor_utf16: 3, // 😀 (2 UTF-16 units) + 'a' (1)
@@ -484,9 +515,6 @@ macro_rules! yivacy_tests {
             assert_eq!(retained.candidate_update, CandidateUpdateKind::Keep);
             assert!(retained.candidates.is_empty());
             assert_eq!(retained.teardown_policy, TeardownPolicy::CancelComposition);
-
-            assert_eq!(edit_action(EditAction::Backspace), Action::Backspace);
-            assert_eq!(edit_action(EditAction::Delete), Action::Delete);
         }
     };
 }

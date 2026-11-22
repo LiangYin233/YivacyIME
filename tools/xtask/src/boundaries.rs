@@ -116,14 +116,18 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
     }
 
     // The engine facade is the library, so it carries no platform-specific part.
-    let library_manifest = read_manifest(root, ENGINE_MANIFEST)?;
-    if let Some(section) =
-        manifest_sections(&library_manifest).find(|section| section.starts_with("target."))
-    {
+    let engine_root_manifest = root.join(ENGINE_MANIFEST);
+    let library_manifest_source = std::fs::read_to_string(&engine_root_manifest)
+        .map_err(|error| format!("could not read {ENGINE_MANIFEST}: {error}"))?;
+    if let Some(marker) = engine_platform_marker(&library_manifest_source) {
         return Err(format!(
-            "the engine facade must stay platform-neutral; remove [{section}] from {ENGINE_MANIFEST}"
+            "engine source must stay platform-neutral: {ENGINE_MANIFEST} contains {marker}"
         ));
     }
+    let library_manifest: Document = library_manifest_source
+        .parse()
+        .map_err(|error| format!("could not parse {ENGINE_MANIFEST}: {error}"))?;
+    check_engine_manifest_neutral(&library_manifest, Path::new(ENGINE_MANIFEST))?;
     check_manifest_dependencies(&library_manifest, CORE_ALLOWED, "the engine facade")?;
     let extensions_manifest = read_manifest(root, EXTENSIONS_MANIFEST)?;
     check_manifest_dependencies(
@@ -131,7 +135,7 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
         EXTENSIONS_ALLOWED,
         "the engine extensions crate",
     )?;
-    check_engine_platform_neutral(root)?;
+    check_engine_platform_neutral(root, &engine_root_manifest)?;
 
     // The window uses the wire contract and shared host services. Dictionary
     // compilation runs in the CLI, so only test builds link the parser.
@@ -205,7 +209,35 @@ fn check_source_module_paths(crate_root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn check_engine_platform_neutral(root: &Path) -> Result<(), String> {
+fn check_engine_manifest_neutral(manifest: &Document, relative_path: &Path) -> Result<(), String> {
+    if let Some(target_section) = manifest
+        .get("target")
+        .and_then(|item| item.as_table())
+        .and_then(|targets| {
+            targets
+                .iter()
+                .next()
+                .map(|(key, _)| format!("target.{key}"))
+        })
+    {
+        return Err(format!(
+            "engine crates must stay platform-neutral: {} contains [{target_section}]",
+            relative_path.display()
+        ));
+    }
+    if let Some((section, dependency)) = manifest_dependencies(manifest)
+        .into_iter()
+        .find(|(_, dependency)| matches!(dependency.as_str(), "windows" | "windows-sys" | "winapi"))
+    {
+        return Err(format!(
+            "engine crates must not depend on platform API {dependency} in [{section}] ({})",
+            relative_path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn check_engine_platform_neutral(root: &Path, root_manifest: &Path) -> Result<(), String> {
     let engine_root = root.join("packages/engine");
     let engine_target = root.join(ENGINE_TARGET_DIR);
     let mut pending = vec![engine_root];
@@ -222,6 +254,9 @@ fn check_engine_platform_neutral(root: &Path) -> Result<(), String> {
                 pending.push(path);
                 continue;
             }
+            if path == root_manifest {
+                continue;
+            }
             let is_manifest = path.file_name().is_some_and(|name| name == "Cargo.toml");
             let is_rust_source = path.extension().is_some_and(|extension| extension == "rs");
             if !is_manifest && !is_rust_source {
@@ -229,35 +264,18 @@ fn check_engine_platform_neutral(root: &Path) -> Result<(), String> {
             }
             let source = std::fs::read_to_string(&path)
                 .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+            let relative = path.strip_prefix(root).unwrap_or(&path);
             if let Some(marker) = engine_platform_marker(&source) {
                 return Err(format!(
                     "engine source must stay platform-neutral: {} contains {marker}",
-                    path.strip_prefix(root).unwrap_or(&path).display()
+                    relative.display()
                 ));
             }
             if is_manifest {
                 let manifest: Document = source
                     .parse()
                     .map_err(|error| format!("could not parse {}: {error}", path.display()))?;
-                if let Some(section) =
-                    manifest_sections(&manifest).find(|section| section.starts_with("target."))
-                {
-                    return Err(format!(
-                        "engine crates must stay platform-neutral: {} contains [{section}]",
-                        path.strip_prefix(root).unwrap_or(&path).display()
-                    ));
-                }
-                if let Some((section, dependency)) = manifest_dependencies(&manifest)
-                    .into_iter()
-                    .find(|(_, dependency)| {
-                        matches!(dependency.as_str(), "windows" | "windows-sys" | "winapi")
-                    })
-                {
-                    return Err(format!(
-                        "engine crates must not depend on platform API {dependency} in [{section}] ({})",
-                        path.strip_prefix(root).unwrap_or(&path).display()
-                    ));
-                }
+                check_engine_manifest_neutral(&manifest, relative)?;
             }
         }
     }
@@ -311,41 +329,42 @@ fn read_manifest(root: &Path, manifest: &str) -> Result<Document, String> {
         .map_err(|error| format!("could not parse {manifest}: {error}"))
 }
 
-fn manifest_tables(manifest: &Document) -> Vec<(String, &Table)> {
-    fn collect<'a>(table: &'a Table, prefix: &str, output: &mut Vec<(String, &'a Table)>) {
-        for (name, item) in table.iter() {
-            if let Some(table) = item.as_table() {
-                let section = if prefix.is_empty() {
-                    name.to_owned()
-                } else {
-                    format!("{prefix}.{name}")
-                };
-                output.push((section.clone(), table));
-                collect(table, &section, output);
-            }
-        }
-    }
-    let mut tables = Vec::new();
-    collect(manifest.as_table(), "", &mut tables);
-    tables
+fn manifest_sections(manifest: &Document) -> impl Iterator<Item = &str> {
+    manifest
+        .as_table()
+        .iter()
+        .filter(|(_, item)| item.is_table())
+        .map(|(name, _)| name)
 }
 
-fn manifest_sections(manifest: &Document) -> impl Iterator<Item = String> + '_ {
-    manifest_tables(manifest).into_iter().map(|(name, _)| name)
+fn push_table_dependencies(section: &str, table: &Table, out: &mut Vec<(String, String)>) {
+    for (name, _) in table.iter() {
+        out.push((section.to_owned(), name.to_owned()));
+    }
 }
 
 fn manifest_dependencies(manifest: &Document) -> Vec<(String, String)> {
-    manifest_tables(manifest)
-        .into_iter()
-        .filter(|(section, _)| {
-            section.ends_with("dependencies") && section != "workspace.dependencies"
-        })
-        .flat_map(|(section, table)| {
-            table
-                .iter()
-                .map(move |(name, _)| (section.clone(), name.to_owned()))
-        })
-        .collect()
+    const DEP_KINDS: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
+    let mut deps = Vec::new();
+    let root = manifest.as_table();
+    for section in DEP_KINDS {
+        if let Some(table) = root.get(section).and_then(|item| item.as_table()) {
+            push_table_dependencies(section, table, &mut deps);
+        }
+    }
+    if let Some(targets) = root.get("target").and_then(|item| item.as_table()) {
+        for (target, item) in targets.iter() {
+            let Some(target_table) = item.as_table() else {
+                continue;
+            };
+            for kind in DEP_KINDS {
+                if let Some(table) = target_table.get(kind).and_then(|item| item.as_table()) {
+                    push_table_dependencies(&format!("target.{target}.{kind}"), table, &mut deps);
+                }
+            }
+        }
+    }
+    deps
 }
 
 fn dependency_tree(root: &Path, manifest: &str, package: &str) -> Result<Vec<String>, String> {

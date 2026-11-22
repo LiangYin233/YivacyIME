@@ -97,6 +97,27 @@ fn split_from(
     best
 }
 
+/// Returns whether one normalized full-Pinyin code can split into valid syllables.
+pub fn can_split_pinyin(code: &str) -> bool {
+    if code.is_empty() || !code.bytes().all(|byte| byte.is_ascii_lowercase()) {
+        return false;
+    }
+    let mut reachable = vec![false; code.len() + 1];
+    reachable[0] = true;
+    for start in 0..code.len() {
+        if !reachable[start] {
+            continue;
+        }
+        let max_end = (start + MAX_PINYIN_SYLLABLE_LENGTH).min(code.len());
+        for end in start + 1..=max_end {
+            if PINYIN_SYLLABLES.contains(&code[start..end]) {
+                reachable[end] = true;
+            }
+        }
+    }
+    reachable[code.len()]
+}
+
 /// Enumerates bounded valid syllable paths for an unseparated dictionary code.
 ///
 /// The longest-syllable path is considered first. Ambiguous offsets retain up to
@@ -186,6 +207,13 @@ pub fn infer_reading(text: &str, code: &str) -> Option<Vec<String>> {
 }
 
 fn rewrite_pinyin_aliases(code: &str) -> String {
+    if !PINYIN_RULES
+        .uv_aliases
+        .iter()
+        .any(|rule| code.contains(rule.typed_vowel))
+    {
+        return code.to_owned();
+    }
     let chars: Vec<char> = code.chars().collect();
     let mut rewritten = String::with_capacity(code.len());
     let mut index = 0;
@@ -232,24 +260,7 @@ pub fn is_single_vowel_syllable(syllable: &str) -> bool {
 
 /// Returns whether the input has a complete path containing multiple syllables.
 pub fn has_multi_syllable_path(code: &str) -> bool {
-    if code.is_empty() {
-        return false;
-    }
-    let graph = PinyinGraph::new(code, 0);
-    let mut reachable = vec![[false; 3]; graph.input_len() + 1];
-    reachable[0][0] = true;
-    for position in 0..graph.input_len() {
-        for edge in graph.edges_from(position) {
-            let increment = usize::from(edge.syllable.is_some());
-            for syllable_count in 0..3 {
-                if reachable[position][syllable_count] {
-                    let next_count = (syllable_count + increment).min(2);
-                    reachable[edge.end][next_count] = true;
-                }
-            }
-        }
-    }
-    reachable[graph.input_len()][2]
+    !code.is_empty() && PinyinGraph::new(code, 0).has_multi_syllable_path()
 }
 
 #[cfg(test)]

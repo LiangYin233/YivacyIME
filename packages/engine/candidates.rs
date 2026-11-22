@@ -14,12 +14,6 @@ use yivacy_types::{
     Segment, YivacyError,
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum LearningPolicy {
-    Learn,
-    Skip,
-}
-
 pub(super) struct CandidateInput {
     pub(super) code: String,
     pub(super) context: Vec<LearningToken>,
@@ -91,7 +85,6 @@ impl CandidateQuery {
 pub(super) struct CandidateMetadata {
     pub(super) canonical_text: String,
     pub(super) token_path: Vec<LearningToken>,
-    pub(super) learning_policy: LearningPolicy,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -108,23 +101,13 @@ impl CandidateLearning {
         }
     }
 
-    pub(super) fn metadata(&self, candidate_id: u32) -> Option<&CandidateMetadata> {
-        self.by_id.get(&candidate_id)
-    }
-
     pub(super) fn next_id(&self) -> u32 {
         self.next_id
     }
 
-    fn assign(&mut self, metadata: CandidateMetadata) -> Result<u32, YivacyError> {
-        let candidate_id = take_candidate_id(&mut self.next_id)?;
-        self.by_id.insert(candidate_id, metadata);
-        Ok(candidate_id)
-    }
-
     fn finalize_candidates(
         next_id: u32,
-        pending: Vec<(Candidate, CandidateMetadata)>,
+        pending: Vec<(Candidate, Option<CandidateMetadata>)>,
         cancellation: Option<&AtomicBool>,
     ) -> Result<Option<(Vec<Candidate>, Self)>, YivacyError> {
         let mut learning = Self::new(next_id);
@@ -133,7 +116,11 @@ impl CandidateLearning {
             if is_cancelled(cancellation) {
                 return Ok(None);
             }
-            candidate.id = learning.assign(metadata)?;
+            let id = take_candidate_id(&mut learning.next_id)?;
+            candidate.id = id;
+            if let Some(metadata) = metadata {
+                learning.by_id.insert(id, metadata);
+            }
             candidates.push(candidate);
         }
         // A refresh cancelled after identifier assignment must not publish its
@@ -153,13 +140,10 @@ impl CandidateLearning {
         candidates: &[Candidate],
         candidate_id: u32,
         input_code_len: usize,
-    ) -> Result<(&CandidateMetadata, LearningSelectionSignal), YivacyError> {
-        let metadata = self
-            .metadata(candidate_id)
-            .ok_or_else(|| YivacyError::new(ErrorCode::Internal))?;
+    ) -> Result<(Option<&CandidateMetadata>, LearningSelectionSignal), YivacyError> {
         let signal = candidate_selection_signal(candidates, candidate_id, input_code_len)
-            .expect("selected candidate is in the current candidate list");
-        Ok((metadata, signal))
+            .ok_or_else(|| YivacyError::new(ErrorCode::Internal))?;
+        Ok((self.by_id.get(&candidate_id), signal))
     }
 }
 
@@ -225,7 +209,7 @@ impl Engine {
         next_candidate_id: u32,
         cancellation: Option<&AtomicBool>,
     ) -> Result<Option<CandidateBatch>, YivacyError> {
-        let Some(generated) = self.extension_resources.query_mode_candidates(
+        let Some(mut candidates) = self.extension_resources.query_mode_candidates(
             mode,
             code,
             self.extension_config.opencc_profile,
@@ -234,31 +218,22 @@ impl Engine {
         else {
             return Ok(None);
         };
-        let pending = generated
-            .into_iter()
-            .map(|candidate| {
-                let canonical_text = candidate.text.clone();
-                (
-                    candidate,
-                    CandidateMetadata {
-                        canonical_text,
-                        token_path: Vec::new(),
-                        learning_policy: LearningPolicy::Skip,
-                    },
-                )
-            })
-            .collect();
-        let Some((candidates, learning)) =
-            CandidateLearning::finalize_candidates(next_candidate_id, pending, cancellation)?
-        else {
+        let mut next_id = next_candidate_id;
+        for candidate in &mut candidates {
+            if is_cancelled(cancellation) {
+                return Ok(None);
+            }
+            candidate.id = take_candidate_id(&mut next_id)?;
+        }
+        if is_cancelled(cancellation) {
             return Ok(None);
-        };
+        }
         Ok(Some(CandidateBatch {
             #[cfg(feature = "benchmark-timings")]
             timings: CandidateStageTimings::default(),
             segments: Vec::new(),
             candidates,
-            learning,
+            learning: CandidateLearning::new(next_id),
         }))
     }
 
@@ -324,7 +299,7 @@ impl Engine {
         if is_cancelled(cancellation) {
             return Ok(None);
         }
-        let mut pending: Vec<(Candidate, CandidateMetadata)> =
+        let mut pending: Vec<(Candidate, Option<CandidateMetadata>)> =
             Vec::with_capacity(output.candidates.len() + 1);
         for refreshed in output.candidates {
             let RefreshedCandidate {
@@ -334,11 +309,10 @@ impl Engine {
             } = refreshed;
             pending.push((
                 candidate,
-                CandidateMetadata {
+                Some(CandidateMetadata {
                     canonical_text,
                     token_path,
-                    learning_policy: LearningPolicy::Learn,
-                },
+                }),
             ));
         }
         if !self.inject_presentation_candidates(
@@ -369,7 +343,7 @@ impl Engine {
     /// Injects presentation-only candidates ahead of identifier assignment.
     fn inject_presentation_candidates(
         &self,
-        pending: &mut Vec<(Candidate, CandidateMetadata)>,
+        pending: &mut Vec<(Candidate, Option<CandidateMetadata>)>,
         code: &str,
         selected_utf16: usize,
         cancellation: Option<&AtomicBool>,
@@ -405,28 +379,15 @@ impl Engine {
                 presentation.push(emoji);
             }
         }
-        let presentation_candidates: Vec<_> = presentation
-            .into_iter()
-            .map(|candidate| {
-                let canonical_text = candidate.text.clone();
-                (
-                    candidate,
-                    CandidateMetadata {
-                        canonical_text,
-                        token_path: Vec::new(),
-                        learning_policy: LearningPolicy::Skip,
-                    },
-                )
-            })
-            .collect();
         pending.retain(|(candidate, _)| {
             usize::from(candidate.consumed_code_len) != input_code_len
-                || !presentation_candidates
-                    .iter()
-                    .any(|(item, _)| item.text == candidate.text)
+                || !presentation.iter().any(|item| item.text == candidate.text)
         });
         let position = pending.len().min(2);
-        pending.splice(position..position, presentation_candidates);
+        pending.splice(
+            position..position,
+            presentation.into_iter().map(|candidate| (candidate, None)),
+        );
         Ok(true)
     }
 }

@@ -3,8 +3,8 @@
 //! The bridge consumes `SessionView` directly: it never re-derives UTF-16
 //! lengths or visibility from internal structures.
 
-use yivacy_engine::{Action, Candidate, CandidateAttribute, KeyStroke, Snapshot, SnapshotStatus};
-use yivacy_ipc::engine::{CandidateUpdateKind, EditAction, KeyStrokeView, SessionView};
+use yivacy_engine::{Candidate, CandidateAttribute, KeyStroke, Snapshot, SnapshotStatus};
+use yivacy_ipc::engine::{CandidateUpdateKind, KeyStrokeView, SessionView};
 
 /// Immutable view of one internal snapshot.
 pub fn session_view(
@@ -37,15 +37,6 @@ pub fn retained_session_view(
         candidates_selectable,
         candidate_update: CandidateUpdateKind::Keep,
         candidates: Vec::new(),
-    }
-}
-
-/// Maps a deferred-ranking edit onto the internal action model.
-pub fn edit_action(action: EditAction) -> Action {
-    match action {
-        EditAction::Key(stroke) => Action::Key(key_stroke(stroke)),
-        EditAction::Backspace => Action::Backspace,
-        EditAction::Delete => Action::Delete,
     }
 }
 

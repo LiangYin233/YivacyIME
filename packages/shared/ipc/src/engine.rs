@@ -7,9 +7,8 @@
 //! candidate pages; clients assemble them under the same request lock and see
 //! one logical response.
 //!
-//! The value types here are mirrors of the backend's internal model, not the
-//! model itself. Keep this projection independent from internal
-//! `yivacy-types` values.
+//! The wire request/response types here stay independent from internal
+//! `yivacy-types` values, sharing stable rule types from `yivacy-rules`.
 
 use crate::candidate::CandidateItem;
 use crate::ProtocolErrorCode;
@@ -27,12 +26,6 @@ pub const MAX_USER_DICTIONARY_PAGE_SIZE: u8 = 8;
 /// The values match `yivacy_types::ErrorCode::as_u32()` for the codes forwarded
 /// from the engine backend.
 pub mod error_code {
-    /// There is no active composition to commit.
-    pub const NO_COMPOSITION: u32 = 2002;
-    /// The candidate ordinal or id is not in the current page.
-    pub const CANDIDATE_OUT_OF_RANGE: u32 = 1005;
-    /// The action or input is malformed.
-    pub const INVALID_INPUT: u32 = 1001;
     /// This connection does not own the active engine session.
     pub const NO_ACTIVE_SESSION: u32 = 3002;
     /// This connection must greet the current engine before issuing requests.
@@ -41,12 +34,13 @@ pub mod error_code {
     pub const RESOURCE_LIMIT: u32 = 4001;
     /// An unexpected backend failure occurred.
     pub const INTERNAL: u32 = 5001;
-    pub const MAINTENANCE_BUSY: u32 = 4006;
 }
 
 pub use yivacy_rules::{
-    key_codes, with_virtual_keys, ExtensionConfig, InputMode, KeyEventPhase, KeyMapping,
-    KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern, KeyStrokeMatch, TeardownPolicy,
+    key_codes, with_virtual_keys, ExtensionConfig, InputMode, KeyCandidateViewport, KeyDisposition,
+    KeyEffect, KeyEventPhase, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
+    KeyStrokeMatch, TeardownPolicy, UserDictionaryClearScope, UserDictionaryLayer,
+    UserDictionaryRow as UserDictionaryEntry,
 };
 
 /// Display labels for named virtual keys shared by settings and key-mapping views.
@@ -146,40 +140,12 @@ pub struct KeyStrokeView {
     pub modifiers: KeyModifiers,
 }
 
-impl KeyStrokeView {
-    /// Creates a text-only key stroke for tests and portable hosts.
-    pub const fn text(unicode: char) -> Self {
-        Self {
-            virtual_key: 0,
-            scan_code: 0,
-            extended: false,
-            repeat: false,
-            caps_lock: false,
-            unicode: Some(unicode),
-            modifiers: KeyModifiers(0),
-        }
-    }
-}
-
 /// One action applied to a backend session.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EngineAction {
-    Key(KeyStrokeView),
-    Backspace,
-    Delete,
     Cancel,
-    Commit,
     CommitCandidateId { candidate_id: u32 },
-}
-
-/// An input edit that updates the composition before candidate ranking runs.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum EditAction {
-    Key(KeyStrokeView),
-    Backspace,
-    Delete,
 }
 
 /// Engine-side context required to resolve a key against the shown page.
@@ -200,30 +166,6 @@ pub struct KeyRouteRequest {
     pub stroke: KeyStrokeView,
     pub phase: KeyEventPhase,
     pub context: KeyContext,
-}
-
-/// Only the shown candidate identities are needed by engine key routing.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct KeyCandidateViewport {
-    pub visible_ids: Vec<u32>,
-    pub selected_id: Option<u32>,
-}
-
-/// One independently managed layer of the user's dictionary.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum UserDictionaryLayer {
-    Frequency,
-    Permanent,
-}
-
-/// Scope used when clearing user dictionary data.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum UserDictionaryClearScope {
-    Frequency,
-    Permanent,
-    All,
 }
 
 /// Requests one bounded page from a user dictionary layer.
@@ -254,28 +196,6 @@ pub struct UserDataExportRequest {
     pub path: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct UserDataMergeRequest {
-    pub database_path: String,
-    pub input_path: String,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-pub struct MergeCounts {
-    pub added: u64,
-    pub updated: u64,
-    pub unchanged: u64,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-pub struct UserDataMergeReport {
-    pub permanent: MergeCounts,
-    pub frequency: MergeCounts,
-    pub context_unigrams: MergeCounts,
-    pub context_bigrams: MergeCounts,
-    pub reading_conflicts: u64,
-}
-
 /// One request from a bridge or tool connection.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
@@ -288,12 +208,8 @@ pub enum EngineRequest {
     Attach(AttachRequest),
     Detach,
     Input(InputRequest),
-    Edit(EditRequest),
     /// A complete key-down or key-up event for engine-side routing.
     RouteKeyEvent(KeyRouteRequest),
-    RefreshCandidates {
-        refresh_id: u64,
-    },
     /// Background query for the active session owned by this main client.
     QueryCandidates {
         client_id: String,
@@ -307,7 +223,6 @@ pub enum EngineRequest {
     UserDictionaryClear(UserDictionaryClearRequest),
     /// Writes a complete learning export to a caller-selected file.
     UserDataExport(UserDataExportRequest),
-    UserDataMerge(UserDataMergeRequest),
     Status,
     Shutdown,
 }
@@ -323,11 +238,6 @@ pub struct AttachRequest {}
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct InputRequest {
     pub action: EngineAction,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct EditRequest {
-    pub action: EditAction,
 }
 
 /// One response frame; candidate pages precede the terminal session-view response.
@@ -348,16 +258,7 @@ pub enum EngineResponse {
     Ack,
     /// One bounded user dictionary page.
     UserDictionaryPage(UserDictionaryPageResponse),
-    UserDataMerged(UserDataMergeReport),
     Shutdown,
-}
-
-/// One word in a user dictionary page.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct UserDictionaryEntry {
-    pub code: String,
-    pub text: String,
-    pub frequency: Option<u64>,
 }
 
 /// A bounded page from one user dictionary layer.
@@ -373,22 +274,6 @@ pub struct UserDictionaryPageResponse {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CandidatePageResponse {
     pub candidates: Vec<CandidateItem>,
-}
-
-/// Whether the host key should be eaten after applying the optional engine view.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum KeyDisposition {
-    Consume,
-    PassThrough,
-}
-
-/// Non-text effect for the TSF adapter, including candidate-window navigation.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum KeyEffect {
-    ToggleInputMode,
-    Navigate { nav: crate::CandidateNav },
 }
 
 /// Result of routing one key. A pass-through result may carry a view that

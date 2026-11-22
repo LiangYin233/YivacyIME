@@ -55,7 +55,6 @@ export function createSampleSettings(overrides = {}) {
       { file: "yivacyime.dict.yaml", name: "Yivacy 默认词典", rows: 1000, stale: false },
     ],
     octagram_models: [],
-    user_dictionary_counts: { frequency_count: 3, permanent_count: 2 },
     key_mappings: [],
     toggle_input_shortcuts: ["left_shift", "right_shift"],
     custom_toggle_keys: [],

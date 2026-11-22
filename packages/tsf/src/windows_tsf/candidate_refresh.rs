@@ -10,51 +10,110 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use yivacy_ipc::engine::{EngineResponse, SessionView, UpdateResponse};
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum RefreshFlight {
+    #[default]
+    Idle,
+    Pending(u64),
+    Running {
+        running_id: u64,
+        current: bool,
+    },
+    RunningWithPending {
+        running_id: u64,
+        pending_id: u64,
+    },
+}
+
 /// Coalesces refresh targets while retaining ownership of a running worker.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct CandidateRefresh {
     next_id: u64,
-    pending: Option<u64>,
-    running: Option<u64>,
+    flight: RefreshFlight,
 }
 
 impl CandidateRefresh {
     pub(super) fn schedule(&mut self) {
         self.next_id = self.next_id.wrapping_add(1).max(1);
-        self.pending = Some(self.next_id);
+        let id = self.next_id;
+        self.flight = match self.flight {
+            RefreshFlight::Idle | RefreshFlight::Pending(_) => RefreshFlight::Pending(id),
+            RefreshFlight::Running { running_id, .. }
+            | RefreshFlight::RunningWithPending { running_id, .. } => {
+                RefreshFlight::RunningWithPending {
+                    running_id,
+                    pending_id: id,
+                }
+            }
+        };
     }
 
     pub(super) fn cancel(&mut self) {
-        self.pending = None;
+        self.flight = match self.flight {
+            RefreshFlight::Idle | RefreshFlight::Pending(_) => RefreshFlight::Idle,
+            RefreshFlight::Running { running_id, .. }
+            | RefreshFlight::RunningWithPending { running_id, .. } => RefreshFlight::Running {
+                running_id,
+                current: false,
+            },
+        };
     }
 
     pub(super) fn pending(&self) -> bool {
-        self.pending.is_some()
+        matches!(
+            self.flight,
+            RefreshFlight::Pending(_)
+                | RefreshFlight::Running { current: true, .. }
+                | RefreshFlight::RunningWithPending { .. }
+        )
     }
 
     pub(super) fn start(&mut self) -> Option<u64> {
-        if self.running.is_some() {
+        let RefreshFlight::Pending(id) = self.flight else {
             return None;
-        }
-        let id = self.pending?;
-        self.running = Some(id);
+        };
+        self.flight = RefreshFlight::Running {
+            running_id: id,
+            current: true,
+        };
         Some(id)
     }
 
     pub(super) fn complete(&mut self, id: u64) -> bool {
-        if self.running != Some(id) {
-            return false;
+        match self.flight {
+            RefreshFlight::Running { running_id, .. } if running_id == id => {
+                self.flight = RefreshFlight::Idle;
+                true
+            }
+            RefreshFlight::RunningWithPending {
+                running_id,
+                pending_id,
+            } if running_id == id => {
+                self.flight = RefreshFlight::Pending(pending_id);
+                true
+            }
+            _ => false,
         }
-        self.running = None;
-        true
     }
 
     pub(super) fn running(&self) -> Option<u64> {
-        self.running
+        match self.flight {
+            RefreshFlight::Running { running_id, .. }
+            | RefreshFlight::RunningWithPending { running_id, .. } => Some(running_id),
+            RefreshFlight::Idle | RefreshFlight::Pending(_) => None,
+        }
     }
 
     pub(super) fn matches(&self, id: u64) -> bool {
-        self.pending == Some(id)
+        match self.flight {
+            RefreshFlight::Pending(pending_id)
+            | RefreshFlight::RunningWithPending { pending_id, .. } => pending_id == id,
+            RefreshFlight::Running {
+                running_id,
+                current,
+            } => current && running_id == id,
+            RefreshFlight::Idle => false,
+        }
     }
 
     fn is_result_current(
@@ -206,10 +265,6 @@ impl CandidateRefreshCoordinator {
         }
     }
 
-    pub(super) fn running_id(&self) -> Option<u64> {
-        self.scheduler.get().running()
-    }
-
     pub(super) fn is_result_current(
         &self,
         completion: &RefreshCompletion,
@@ -292,7 +347,7 @@ impl CandidateRefreshCoordinator {
             tsf_debug(&format!(
                 "candidate refresh worker failed to start: {error}"
             ));
-            self.finish(refresh_id, false);
+            self.finish(refresh_id);
             return Err("candidate_refresh_worker_failed");
         }
         Ok(())
@@ -331,7 +386,7 @@ impl CandidateRefreshCoordinator {
             let finished = completion.finished;
             on_completion(completion);
             if finished {
-                self.finish(id, true);
+                self.finish(id);
             }
         }
     }
@@ -339,7 +394,7 @@ impl CandidateRefreshCoordinator {
     pub(super) fn discard(&self) {
         while let Some(completion) = self.pop_current() {
             if completion.finished {
-                self.finish(completion.refresh.id, false);
+                self.finish(completion.refresh.id);
             }
         }
     }
@@ -353,12 +408,9 @@ impl CandidateRefreshCoordinator {
         }
     }
 
-    fn finish(&self, id: u64, clear_pending: bool) {
+    fn finish(&self, id: u64) {
         let mut state = self.scheduler.get();
         if state.complete(id) {
-            if clear_pending {
-                state.cancel();
-            }
             self.scheduler.set(state);
             self.cancellation.borrow_mut().take();
         }
@@ -366,7 +418,19 @@ impl CandidateRefreshCoordinator {
 
     fn pop_current(&self) -> Option<RefreshCompletion> {
         loop {
-            let completion = self.mailbox.lock().ok()?.completions.pop_front()?;
+            let (completion, superseded_preview) = {
+                let mut mailbox = self.mailbox.lock().ok()?;
+                let completion = mailbox.completions.pop_front()?;
+                let superseded_preview = !completion.finished
+                    && mailbox
+                        .completions
+                        .iter()
+                        .any(|later| later.refresh.id == completion.refresh.id && later.finished);
+                (completion, superseded_preview)
+            };
+            if superseded_preview {
+                continue;
+            }
             if self.scheduler.get().matches(completion.refresh.id) {
                 return Some(completion);
             }
@@ -374,7 +438,7 @@ impl CandidateRefreshCoordinator {
             // completion. Drop stale entries and release their worker token
             // when the terminal entry arrives, then continue draining.
             if completion.finished {
-                self.finish(completion.refresh.id, false);
+                self.finish(completion.refresh.id);
             }
         }
     }

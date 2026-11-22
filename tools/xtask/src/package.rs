@@ -34,18 +34,18 @@ struct Artifact {
     source: PathBuf,
 }
 
-fn stop_on_failure(code: i32) -> Option<i32> {
-    (code != 0).then_some(code)
-}
-
-/// Builds every part and stages the product into one folder.
-///
-/// The frontend is always built for production (`custom-protocol`), so the
-/// staged window embeds its page and never needs the Vite dev server.
-/// Install frontend dependencies separately with `cargo xtask setup-frontend`.
 pub(super) fn package(root: &Path, debug: bool) -> Result<i32, String> {
     let versions = super::versions::check(root)?;
     super::key_codes::run(root, true)?;
+    package_with_versions(root, debug, &versions, true)
+}
+
+pub(super) fn package_with_versions(
+    root: &Path,
+    debug: bool,
+    versions: &super::versions::Versions,
+    build_frontend_assets: bool,
+) -> Result<i32, String> {
     if !cfg!(windows) {
         return Err(
             "packaging builds the Windows TSF bridge and the WebView2 window; run it on Windows"
@@ -54,7 +54,8 @@ pub(super) fn package(root: &Path, debug: bool) -> Result<i32, String> {
     }
     ensure_default_dictionary_payload(root)?;
     let profile = if debug { "debug" } else { "release" };
-    if let Some(code) = stop_on_failure(build_components(root, debug)?) {
+    let code = build_components(root, debug, build_frontend_assets)?;
+    if code != 0 {
         return Ok(code);
     }
     write_default_runtime_config(root)?;
@@ -109,7 +110,7 @@ pub(super) fn package(root: &Path, debug: bool) -> Result<i32, String> {
     let built_utc = utc_timestamp(built_ms);
 
     let manifest = manifest_value(
-        &versions,
+        versions,
         profile,
         built_ms,
         &built_utc,
@@ -158,11 +159,11 @@ fn remove_retired_artifacts(output_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn build_components(root: &Path, debug: bool) -> Result<i32, String> {
+fn build_components(root: &Path, debug: bool, build_frontend_assets: bool) -> Result<i32, String> {
     let jobs = parallel_jobs(3)?;
     println!("building ENGINE, APP and UI in parallel ({jobs} Cargo jobs each)");
-    run_build_branches(
-        || {
+    run_parallel_branches(vec![
+        Box::new(|| {
             build_rust(
                 root,
                 ENGINE_MANIFEST,
@@ -170,8 +171,8 @@ fn build_components(root: &Path, debug: bool) -> Result<i32, String> {
                 &jobs,
                 &["-p", "yivacy-server"],
             )
-        },
-        || {
+        }),
+        Box::new(|| {
             build_rust(
                 root,
                 APP_MANIFEST,
@@ -186,17 +187,9 @@ fn build_components(root: &Path, debug: bool) -> Result<i32, String> {
                     "yivacy-tsf",
                 ],
             )
-        },
-        || build_frontend(root, debug, &jobs),
-    )
-}
-
-fn run_build_branches(
-    engine: impl FnOnce() -> Result<i32, String> + Send,
-    app: impl FnOnce() -> Result<i32, String> + Send,
-    frontend: impl FnOnce() -> Result<i32, String> + Send,
-) -> Result<i32, String> {
-    run_parallel_branches(vec![Box::new(engine), Box::new(app), Box::new(frontend)])
+        }),
+        Box::new(|| build_frontend(root, debug, &jobs, build_frontend_assets)),
+    ])
 }
 
 fn build_rust(
@@ -214,32 +207,39 @@ fn build_rust(
     run_cargo_for_manifest(root, manifest, &arguments)
 }
 
-fn build_frontend(root: &Path, debug: bool, jobs: &str) -> Result<i32, String> {
-    // The window embeds `packages/ui/dist`, so the page bundle has to exist first.
-    let frontend = root.join(FRONTEND_DIR);
-    let build_dir = root.join("target/xtask/frontend-dist");
-    let build_dir_arg = build_dir.to_string_lossy();
-    // Windows resolves `npm` through `npm.cmd`, which `Command` does not search.
-    let code = run_in(
-        &frontend,
-        npm_command(),
-        &[
-            "run",
-            "build",
-            "--",
-            "--outDir",
-            &build_dir_arg,
-            "--emptyOutDir",
-        ],
-    )
-    .map_err(|error| {
-        format!("{error}; install Node.js so `npm run build` works in {FRONTEND_DIR}/")
-    })?;
-    if let Some(code) = stop_on_failure(code) {
-        return Ok(code);
+fn build_frontend(
+    root: &Path,
+    debug: bool,
+    jobs: &str,
+    build_frontend_assets: bool,
+) -> Result<i32, String> {
+    if build_frontend_assets {
+        // The window embeds `packages/ui/dist`, so the page bundle has to exist first.
+        let frontend = root.join(FRONTEND_DIR);
+        let build_dir = root.join("target/xtask/frontend-dist");
+        let build_dir_arg = build_dir.to_string_lossy();
+        // Windows resolves `npm` through `npm.cmd`, which `Command` does not search.
+        let code = run_in(
+            &frontend,
+            npm_command(),
+            &[
+                "run",
+                "build",
+                "--",
+                "--outDir",
+                &build_dir_arg,
+                "--emptyOutDir",
+            ],
+        )
+        .map_err(|error| {
+            format!("{error}; install Node.js so `npm run build` works in {FRONTEND_DIR}/")
+        })?;
+        if code != 0 {
+            return Ok(code);
+        }
+        sync_frontend_dist(&build_dir, &frontend.join("dist"))
+            .map_err(|error| format!("could not refresh {FRONTEND_DIR}/dist: {error}"))?;
     }
-    sync_frontend_dist(&build_dir, &frontend.join("dist"))
-        .map_err(|error| format!("could not refresh {FRONTEND_DIR}/dist: {error}"))?;
     build_rust(
         root,
         FRONTEND_MANIFEST,
@@ -285,12 +285,8 @@ fn sync_frontend_dist(source: &Path, destination: &Path) -> std::io::Result<()> 
     Ok(())
 }
 
+/// Verifies the bundled dictionary source set, rebuilding and stamping if needed.
 fn ensure_default_dictionary_payload(root: &Path) -> Result<(), String> {
-    ensure_default_dictionary_payload_checked(root).map(|_| ())
-}
-
-/// Verifies the bundled dictionary source set, returning `true` when rebuilt from YAML.
-fn ensure_default_dictionary_payload_checked(root: &Path) -> Result<bool, String> {
     let source = root.join(DEFAULT_DICTIONARY_SOURCE_PATH);
     let directory = source.parent().ok_or_else(|| {
         format!(
@@ -312,7 +308,7 @@ fn ensure_default_dictionary_payload_checked(root: &Path) -> Result<bool, String
             .ok()
             .is_some_and(|recorded| recorded.trim() == digest)
     {
-        return Ok(false);
+        return Ok(());
     }
     let report = yivacy_rime_import::build_directory(directory).map_err(|error| {
         format!(
@@ -345,7 +341,7 @@ fn ensure_default_dictionary_payload_checked(root: &Path) -> Result<bool, String
     }
     yivacy_host::files::write_atomic(&stamp_path, report.manifest.source_digest.as_bytes())
         .map_err(|error| format!("could not write {}: {error}", stamp_path.display()))?;
-    Ok(true)
+    Ok(())
 }
 
 fn write_default_runtime_config(root: &Path) -> Result<(), String> {

@@ -35,7 +35,6 @@ test("SettingsApp handles navigation, inert restart blocking, and corrupt-config
         corrupted = false;
         return { backup_path: "C:\\temp\\config.json.bak", engine_applied: true };
       }
-      if (cmd === "settings_get_user_dictionary_counts") return state.user_dictionary_counts;
       if (cmd === "settings_get_engine_status") {
         return {
           engine_version: "0.14.10",
@@ -112,6 +111,110 @@ test("SettingsApp handles navigation, inert restart blocking, and corrupt-config
       await flushUi(4);
       assert.equal(shell.hasAttribute("inert"), false);
       assert.match(mounted.container.querySelector('[role="status"]')?.textContent ?? "", /引擎已重启/);
+    } finally {
+      await mounted.unmount();
+    }
+  } finally {
+    await dom.cleanup();
+  }
+});
+
+test("SettingsApp shows a single inert overlay for pause-engine updates and UserPage scopes deletes per layer", async () => {
+  let resolveRemove;
+  let permanentEntries = Array.from({ length: 9 }, (_, index) => ({
+    code: `c${index + 1}`,
+    text: `词${index + 1}`,
+    frequency: 10 - index,
+  }));
+  const pageQueries = [];
+  let state = createSampleSettings({
+    octagram_models: [{ id: "import-model-1", name: "测试模型", bytes: 1024, enabled: true }],
+  });
+
+  const dom = installUiDom({
+    tauri: true,
+    invokeHandler: async (cmd, args) => {
+      if (cmd === "settings_get_state") return structuredClone(state);
+      if (cmd === "settings_get_engine_status") return null;
+      if (cmd === "settings_update" && args.change.type === "remove_octagram_model") {
+        return new Promise((resolvePromise) => {
+          resolveRemove = () => {
+            state = { ...state, octagram_models: [] };
+            resolvePromise(structuredClone(state));
+          };
+        });
+      }
+      if (cmd === "settings_get_user_dictionary_counts") {
+        return { permanent_count: permanentEntries.length, frequency_count: 1 };
+      }
+      if (cmd === "settings_get_user_dictionary_page") {
+        pageQueries.push({ layer: args.layer, offset: args.offset });
+        if (args.layer === "permanent") {
+          return {
+            layer: "permanent",
+            offset: args.offset,
+            total_count: permanentEntries.length,
+            entries: permanentEntries.slice(args.offset, args.offset + args.pageSize),
+          };
+        }
+        return {
+          layer: "frequency",
+          offset: args.offset,
+          total_count: 1,
+          entries: [{ code: "ni", text: "你", frequency: 5 }],
+        };
+      }
+      if (cmd === "settings_delete_user_entry" && args.layer === "permanent") {
+        permanentEntries = permanentEntries.filter(
+          (entry) => !(entry.code === args.code && entry.text === args.text),
+        );
+        return true;
+      }
+      return undefined;
+    },
+  });
+
+  try {
+    const React = await import("react");
+    const {
+      store: { SettingsProvider },
+      app: { SettingsApp },
+    } = await loadUiModules({
+      store: "src/settings/store.tsx",
+      app: "src/settings/SettingsApp.tsx",
+    });
+
+    const mounted = await mountReact(
+      React.createElement(SettingsProvider, null, React.createElement(SettingsApp)),
+    );
+    try {
+      await flushUi(4);
+      const navButtons = () => Array.from(mounted.container.querySelectorAll(".settings-nav .nav-item"));
+      await clickElement(navButtons().find((btn) => btn.textContent?.includes("搭配模型")));
+      await clickElement(mounted.container.querySelector(".octagram-remove"));
+
+      assert.equal(mounted.container.querySelectorAll(".dictionary-import-overlay").length, 1);
+      const shell = mounted.container.querySelector(".settings-shell");
+      assert.equal(shell.hasAttribute("inert") || shell.inert === true, true);
+
+      await act(async () => { resolveRemove(); });
+      await flushUi(4);
+      assert.equal(mounted.container.querySelectorAll(".dictionary-import-overlay").length, 0);
+      assert.equal(shell.hasAttribute("inert"), false);
+
+      await clickElement(navButtons().find((btn) => btn.textContent?.includes("用户词典")));
+      await flushUi(4);
+      pageQueries.length = 0;
+
+      // Advance permanent table to page 2 (only 1 item), then delete it; frequency must not refresh.
+      await clickElement(mounted.container.querySelector('button[aria-label="下一页：用户词典记忆"]'));
+      await flushUi(3);
+      pageQueries.length = 0;
+
+      await clickElement(mounted.container.querySelector('button[aria-label="删除用户词典记忆词条 词9"]'));
+      await flushUi(4);
+      assert.deepEqual(pageQueries, [{ layer: "permanent", offset: 0 }]);
+      assert.match(mounted.container.textContent, /第 1 \/ 1 页/);
     } finally {
       await mounted.unmount();
     }

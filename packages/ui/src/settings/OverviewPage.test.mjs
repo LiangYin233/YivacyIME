@@ -17,7 +17,6 @@ test("OverviewPage dispatches typed shortcut, abbreviation, extension, and learn
     tauri: true,
     invokeHandler: async (cmd, args) => {
       if (cmd === "settings_get_state") return state;
-      if (cmd === "settings_get_user_dictionary_counts") return state.user_dictionary_counts;
       if (cmd === "settings_get_engine_status") return null;
       if (cmd === "settings_update") {
         const { change } = args;

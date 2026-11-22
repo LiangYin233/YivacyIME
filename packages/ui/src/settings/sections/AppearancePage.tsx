@@ -1,5 +1,5 @@
 import CheckCircleRoundedIcon from "@mui/icons-material/CheckCircleRounded";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import {
   MAX_CANDIDATES_PER_PAGE,
   MAX_CANDIDATE_ANIMATION_MS,
@@ -8,6 +8,7 @@ import {
 } from "../../runtimeContracts";
 import type { CandidateColors, CandidateUiConfig } from "../../types";
 import {
+  CANDIDATE_COLOR_KEYS,
   candidateAppearanceStyle,
   candidateThemeForColors,
   candidateThemeStyle,
@@ -24,38 +25,30 @@ const durations = [
   { key: "highlight_ms", label: "高亮过渡", max: MAX_CANDIDATE_HIGHLIGHT_MS },
 ] as const;
 
-function sameCandidateColors(left: CandidateColors, right: CandidateColors): boolean {
-  return left.background === right.background
-    && left.foreground === right.foreground
-    && left.border === right.border
-    && left.accent === right.accent
-    && left.selection === right.selection
-    && left.muted === right.muted;
-}
-
 function sameCandidateUi(left: CandidateUiConfig, right: CandidateUiConfig): boolean {
   return left.candidates_per_page === right.candidates_per_page
     && left.enter_ms === right.enter_ms
     && left.exit_ms === right.exit_ms
     && left.highlight_ms === right.highlight_ms
-    && sameCandidateColors(left.colors, right.colors);
+    && CANDIDATE_COLOR_KEYS.every((key) => left.colors[key] === right.colors[key]);
 }
 
 export function AppearancePage() {
   const { settings, update } = useSettings();
-  const [draft, setDraft] = useState(settings.candidate_ui);
-  const previousSaved = useRef(settings.candidate_ui);
-  useEffect(() => {
-    const previous = previousSaved.current;
-    previousSaved.current = settings.candidate_ui;
-    setDraft((current) => sameCandidateUi(current, previous) ? settings.candidate_ui : current);
-  }, [settings.candidate_ui]);
-  const changed = !sameCandidateUi(draft, settings.candidate_ui);
+  const [edits, setEdits] = useState<CandidateUiConfig | null>(null);
+  const saved = settings.candidate_ui;
+  const draft = edits ?? saved;
+  const changed = !sameCandidateUi(draft, saved);
+  const setDraft = (next: CandidateUiConfig) => setEdits(sameCandidateUi(next, saved) ? null : next);
   const [saving, runPending] = usePendingAction();
   const [previewKey, setPreviewKey] = useState(0);
   const selectedTheme = candidateThemeForColors(draft.colors);
   const customColors = selectedTheme === undefined;
-  const save = () => runPending(() => update({ type: "candidate_ui", config: draft }, "候选框外观已保存并生效"));
+  const save = () => runPending(async () => {
+    if (await update({ type: "candidate_ui", config: draft }, "候选框外观已保存并生效")) {
+      setEdits(null);
+    }
+  });
   return <div className="page-stack">
     <section className="panel">
       <div className="panel-heading"><div><h2>候选显示与外观</h2></div>

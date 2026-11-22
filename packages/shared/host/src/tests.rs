@@ -71,11 +71,12 @@ macro_rules! yivacy_tests {
     };
     (config) => {
         use super::*;
+        use garde::Validate;
 
         #[test]
         fn runtime_and_engine_configs_validate_defaults_and_reject_invalid_values() {
             let runtime = RuntimeConfig::default();
-            runtime.validate().unwrap();
+            Validate::validate(&runtime).unwrap();
             assert_eq!(runtime.log_level, "warn");
             assert!(!runtime.key_mappings.is_empty());
 
@@ -83,24 +84,29 @@ macro_rules! yivacy_tests {
                 octagram_model_id: Some("INVALID".into()),
                 ..runtime.clone()
             };
-            assert_eq!(bad_model.validate().unwrap_err(), DataError::InvalidConfig);
+            assert!(Validate::validate(&bad_model).is_err());
 
             let bad_level = RuntimeConfig {
                 log_level: "trace".into(),
                 ..runtime
             };
-            assert_eq!(bad_level.validate().unwrap_err(), DataError::InvalidConfig);
+            assert!(Validate::validate(&bad_level).is_err());
 
             let engine_cfg = EngineConfig::default();
             let json = serde_json::to_vec(&engine_cfg).unwrap();
-            let parsed = EngineConfig::from_json(&json).unwrap();
+            let parsed: EngineConfig = yivacy_rules::parse_validated_json(&json).unwrap();
             let (params, server) = parsed.into_parts();
             assert_eq!(server, ServerParameters::DEFAULT);
             assert_eq!(params.pinyin, engine_cfg.pinyin);
 
-            assert!(EngineConfig::from_json(br#"{"unknown":1}"#).is_err());
-            assert!(EngineConfig::from_json(br#"{"server":{"frame_timeout_ms":0}}"#).is_err());
-            let shipped = EngineConfig::from_json(include_bytes!(
+            assert!(yivacy_rules::parse_validated_json::<EngineConfig>(br#"{"unknown":1}"#).is_err());
+            assert!(
+                yivacy_rules::parse_validated_json::<EngineConfig>(
+                    br#"{"server":{"frame_timeout_ms":0}}"#
+                )
+                .is_err()
+            );
+            let shipped: EngineConfig = yivacy_rules::parse_validated_json(include_bytes!(
                 "../../../../assets/config/engine.default.json"
             ))
             .unwrap();
@@ -231,7 +237,7 @@ macro_rules! yivacy_tests {
             // Dropping an unpublished StagedResource cleans up its staging folder.
             let unstaged_payload = {
                 let staged = root
-                    .stage_resource(ResourceKind::Octagram, &b"temp"[..], &serde_json::json!({"id":"t"}))
+                    .stage_octagram_model(&b"temp"[..], &serde_json::json!({"id":"t"}))
                     .unwrap();
                 let payload = staged.payload_path();
                 assert!(payload.is_file());
@@ -241,39 +247,39 @@ macro_rules! yivacy_tests {
 
             // Staged -> published -> selected in RuntimeConfig -> removed cleanly.
             let staged = root
-                .stage_resource(ResourceKind::Octagram, &b"gram-bytes"[..], &serde_json::json!({"name":"m1"}))
+                .stage_octagram_model(&b"gram-bytes"[..], &serde_json::json!({"name":"m1"}))
                 .unwrap();
             let mut tx = root.transaction();
-            let published = tx.publish_resource(staged, true).unwrap();
-            assert!(published.id.starts_with("import-"));
+            let (published_id, _) = tx.publish_and_enable_octagram_model(staged).unwrap();
+            assert!(published_id.starts_with("import-"));
             assert_eq!(
                 tx.root.read_runtime_config().unwrap().unwrap().octagram_model_id.as_deref(),
-                Some(published.id.as_str())
+                Some(published_id.as_str())
             );
-            assert_eq!(std::fs::read(tx.root.octagram_model(&published.id).unwrap()).unwrap(), b"gram-bytes");
+            assert_eq!(std::fs::read(tx.root.octagram_model(&published_id).unwrap()).unwrap(), b"gram-bytes");
 
             // Invalid/system id cannot be removed.
             assert_eq!(
-                tx.remove_resource(ResourceKind::Octagram, "builtin").unwrap_err().kind,
+                tx.remove_octagram_model("builtin").unwrap_err().kind,
                 DataError::InvalidIdentifier
             );
 
-            let after_remove = tx.remove_resource(ResourceKind::Octagram, &published.id).unwrap();
+            let after_remove = tx.remove_octagram_model(&published_id).unwrap();
             assert_eq!(after_remove.and_then(|c| c.octagram_model_id), None);
-            assert!(!tx.root.octagram_model(&published.id).unwrap().exists());
+            assert!(!tx.root.octagram_model(&published_id).unwrap().exists());
 
-            // remove_resource skips an existing non-empty quarantine directory matching the next serial.
+            // remove_octagram_model skips an existing non-empty quarantine directory matching the next serial.
             let staged_retry = root
-                .stage_resource(ResourceKind::Octagram, &b"gram-retry"[..], &serde_json::json!({"name":"m2"}))
+                .stage_octagram_model(&b"gram-retry"[..], &serde_json::json!({"name":"m2"}))
                 .unwrap();
-            let published_retry = tx.publish_resource(staged_retry, false).unwrap();
+            let published_retry_id = tx.publish_octagram_model(staged_retry).unwrap();
             let staging = staging_parent(tx.root).unwrap();
             let colliding_serial = NEXT_STAGE.load(std::sync::atomic::Ordering::Relaxed);
             let colliding_dir = staging.join(format!("remove-{}-{colliding_serial}", std::process::id()));
             std::fs::create_dir_all(&colliding_dir).unwrap();
             std::fs::write(colliding_dir.join("leftover"), b"stale").unwrap();
-            tx.remove_resource(ResourceKind::Octagram, &published_retry.id).unwrap();
-            assert!(!tx.root.octagram_model(&published_retry.id).unwrap().exists());
+            tx.remove_octagram_model(&published_retry_id).unwrap();
+            assert!(!tx.root.octagram_model(&published_retry_id).unwrap().exists());
             assert!(colliding_dir.is_dir());
             let _ = std::fs::remove_dir_all(&colliding_dir);
 

@@ -1,9 +1,7 @@
 //! Shared beam paths, text history, and path pruning.
 
 use super::super::learned::BeamEdge;
-use super::super::scoring::{
-    resolve_initial_octagram_words, BeamEntry, HistorySnapshot, ScoredPathContext,
-};
+use super::super::scoring::{resolve_initial_octagram_words, HistorySnapshot, ScoredPathContext};
 use super::ranking::ScoredBeamEntry;
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -64,19 +62,9 @@ impl PartialPath {
     ) -> Self {
         let edge = &beam_edge.edge;
         let (word_id, word) = interned_word;
-        let reading = match scored.entry {
-            BeamEntry::Image(_) => Arc::clone(shared_reading),
-            BeamEntry::Learned(learned) => {
-                if learned.reading.as_slice() == shared_reading.as_ref() {
-                    Arc::clone(shared_reading)
-                } else {
-                    Arc::from(learned.reading.as_slice())
-                }
-            }
-        };
         let token = Some(SharedLearningToken {
             code: Arc::clone(&beam_edge.shared_code),
-            reading,
+            reading: Arc::clone(shared_reading),
         });
         let annotation = (self.shared.token_count == 0)
             .then(|| scored.entry.annotation().map(Arc::from))

@@ -138,8 +138,25 @@ macro_rules! yivacy_tests {
             );
             let mut session = engine.new_session();
 
-            // Partial selection locks "你", leaving "hao" composing; Backspace at cursor 0 undoes it.
+            // Partial selection + suffix hitting MAX_COMMIT_UTF16 leaves composition and snapshot untouched; empty suffix stays deferred.
             let res = session.handle(Action::InsertText("nihao".into())).unwrap();
+            let ni_id = res.snapshot.candidates.iter().find(|c| c.text == "你").unwrap().id;
+            let long_suffix = "x".repeat(yivacy_types::MAX_COMMIT_UTF16);
+            assert_eq!(
+                session.commit_candidate_with_suffix(ni_id, &long_suffix).unwrap_err().code(),
+                ErrorCode::ResourceLimit
+            );
+            assert!(session.candidates_current());
+            assert_eq!(session.snapshot().preedit, "nihao");
+
+            let partial_empty_suffix = session.commit_candidate_with_suffix(ni_id, "").unwrap();
+            assert_eq!(partial_empty_suffix.snapshot.preedit, "你hao");
+            assert!(!session.candidates_current());
+            session.handle(Action::MoveCursor { delta: -3 }).unwrap();
+            let undone = session.handle(Action::Backspace).unwrap();
+            assert_eq!(undone.snapshot.preedit, "nihao");
+
+            let res = session.refresh_candidates().unwrap();
             let ni_id = res.snapshot.candidates.iter().find(|c| c.text == "你").unwrap().id;
             let partial = session.select_candidate_deferred(ni_id).unwrap();
             assert_eq!(partial.snapshot.preedit, "你hao");
@@ -560,7 +577,7 @@ macro_rules! yivacy_tests {
                 .unwrap()
                 .id;
             session
-                .select_candidate_deferred_with_suffix(nihao_id, "。")
+                .commit_candidate_with_suffix(nihao_id, "。")
                 .unwrap();
             assert_eq!(session.gram_context(), "");
 
@@ -739,8 +756,10 @@ macro_rules! yivacy_tests {
                 .expect("invalid octagram should fail");
             assert_eq!(gram_err.stage, EngineOpenStage::Octagram);
 
+            let mut bad_params = (*default_engine_parameters()).as_ref().clone();
+            bad_params.decoder.beam_width = 0;
             let mut param_opts = EngineOpenOptions::new(&dict_path);
-            param_opts.parameters.decoder.beam_width = 0;
+            param_opts.parameters = Arc::new(bad_params);
             let param_err = Engine::open(param_opts)
                 .err()
                 .expect("invalid parameters should fail");

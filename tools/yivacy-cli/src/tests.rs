@@ -72,6 +72,7 @@ macro_rules! yivacy_tests {
             let dict = src.join("sample.dict.yaml");
             std::fs::write(&dict, "---\nname: sample\n...\n你好\tni hao\t10\n").unwrap();
 
+            assert_eq!(run_dictionary(&["check".into(), "--strict".into()]), 2);
             assert_eq!(
                 run_dictionary(&["check".into(), dict.to_string_lossy().into()]),
                 0
@@ -147,11 +148,10 @@ macro_rules! yivacy_tests {
             std::fs::write(&bad_gram, b"not-a-grammar").unwrap();
 
             let data_str = dir.0.join("data").to_string_lossy().into_owned();
-            assert_eq!(run_model_extended(&["model".into()]), 2);
-            assert_eq!(run_model_extended(&["model".into(), "import".into()]), 2);
+            assert_eq!(run_model_extended(&[]), 2);
+            assert_eq!(run_model_extended(&["import".into()]), 2);
             assert_eq!(
                 run_model_extended(&[
-                    "model".into(),
                     "import".into(),
                     bad_gram.to_string_lossy().into(),
                     "--data-dir".into(),
@@ -161,7 +161,6 @@ macro_rules! yivacy_tests {
             );
             assert_eq!(
                 run_model_extended(&[
-                    "model".into(),
                     "import".into(),
                     bad_gram.to_string_lossy().into(),
                     "--data-dir".into(),

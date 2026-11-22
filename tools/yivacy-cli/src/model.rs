@@ -1,20 +1,20 @@
 use std::path::Path;
-use yivacy_host::{DataRoot, ResourceKind};
+use yivacy_host::DataRoot;
 use yivacy_model::validate_octagram_file;
 use yivacy_types::ErrorCode;
 
 pub(super) fn run_model_extended(args: &[String]) -> i32 {
-    if args.get(1).map(String::as_str) != Some("import") {
+    if args.first().map(String::as_str) != Some("import") {
         eprintln!("unsupported model command");
         return 2;
     }
-    let Some(source) = args.get(2).map(Path::new) else {
+    let Some(source) = args.get(1).map(Path::new) else {
         eprintln!("model import requires a .gram source file");
         return 2;
     };
     let mut data_dir = None;
     let mut enable = false;
-    let mut index = 3;
+    let mut index = 2;
     while index < args.len() {
         match args[index].as_str() {
             "--data-dir" if data_dir.is_none() => {
@@ -50,7 +50,7 @@ pub(super) fn run_model_extended(args: &[String]) -> i32 {
         .unwrap_or_else(|| "Octagram model".to_owned());
     let metadata = serde_json::json!({ "name": name });
     let staged = match std::fs::File::open(source)
-        .and_then(|file| root.stage_resource(ResourceKind::Octagram, file, &metadata))
+        .and_then(|file| root.stage_octagram_model(file, &metadata))
     {
         Ok(staged) => staged,
         Err(_) => {
@@ -67,14 +67,20 @@ pub(super) fn run_model_extended(args: &[String]) -> i32 {
         return if error.code() == ErrorCode::Io { 4 } else { 3 };
     }
     let mut transaction = root.transaction();
-    let published = match transaction.publish_resource(staged, enable) {
-        Ok(published) => published,
+    let published = if enable {
+        transaction
+            .publish_and_enable_octagram_model(staged)
+            .map(|(id, _)| id)
+    } else {
+        transaction.publish_octagram_model(staged)
+    };
+    let id = match published {
+        Ok(id) => id,
         Err(_) => {
             eprintln!("Octagram model could not be published");
             return 4;
         }
     };
-    let id = published.id;
     println!(
         "imported Octagram model {name:?} as {id}{}",
         if enable { " and enabled it" } else { "" }

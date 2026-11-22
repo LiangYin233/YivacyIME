@@ -52,12 +52,18 @@ pub(crate) async fn settings_get_recovery_state(
     .await?
 }
 
+#[derive(serde::Serialize)]
+pub(crate) struct RestoreResult {
+    pub backup_path: Option<String>,
+    pub engine_applied: bool,
+}
+
 #[tauri::command]
 pub(crate) async fn settings_restore_config(
     app: AppHandle,
     settings: State<'_, SettingsStateStore>,
     file: super::recovery::ConfigFile,
-) -> Result<super::recovery::RestoreResult, UiError> {
+) -> Result<RestoreResult, UiError> {
     let settings = settings.inner().clone();
     super::run_blocking("config_restore_task_failed", move || {
         restore_config_with_actions(
@@ -77,14 +83,18 @@ fn restore_config_with_actions(
     file: super::recovery::ConfigFile,
     notify_candidate_ui: impl FnOnce(CandidateUiConfig),
     restart_engine: impl FnOnce() -> bool,
-) -> Result<super::recovery::RestoreResult, UiError> {
-    let mut result = super::recovery::restore(settings, file)?;
-    if matches!(file, super::recovery::ConfigFile::Ui) {
+) -> Result<RestoreResult, UiError> {
+    let backup_path = super::recovery::restore(settings, file)?;
+    let engine_applied = if matches!(file, super::recovery::ConfigFile::Ui) {
         notify_candidate_ui(settings.candidate_ui());
+        false
     } else {
-        result.engine_applied = restart_engine();
-    }
-    Ok(result)
+        restart_engine()
+    };
+    Ok(RestoreResult {
+        backup_path,
+        engine_applied,
+    })
 }
 
 #[tauri::command]

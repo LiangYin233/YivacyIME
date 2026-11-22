@@ -1,6 +1,6 @@
 //! User-learned word edges merged into the decoding graph.
 
-use super::analysis::{edge_order, SegmentEdge};
+use super::analysis::SegmentEdge;
 use super::scoring::{BeamEntry, PreparedBeamBucket, PreparedEntryMetadata};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::AtomicBool;
@@ -59,13 +59,6 @@ pub(super) struct BeamEdge<'a> {
     pub(super) shared_code: Arc<str>,
 }
 
-/// Staging edge used while building the search graph before learned buckets are shared.
-pub(super) struct LearnedEdgeDraft<'a> {
-    pub(super) edge: SegmentEdge,
-    pub(super) learned_words: Vec<&'a LearnedWord>,
-    pub(super) shared_code: Arc<str>,
-}
-
 pub(super) struct PreparedBeamEdgeData<'a> {
     pub(super) dictionary_entries: PreparedBeamBucket<'a>,
     pub(super) learned_metadata: Vec<Arc<PreparedEntryMetadata>>,
@@ -115,12 +108,13 @@ impl<'edge, 'dictionary, 'user> BeamEdgeView<'edge, 'dictionary, 'user> {
             .map(|row| row.metadata.score_q16())
     }
 
-    pub(super) fn prepared_entries(
+    pub(super) fn prepared_entries<'data>(
         self,
-    ) -> impl Iterator<Item = (BeamEntry<'edge>, &'edge PreparedEntryMetadata)>
+    ) -> impl Iterator<Item = (BeamEntry<'data>, &'edge PreparedEntryMetadata)>
+           + use<'edge, 'dictionary, 'user, 'data>
     where
-        'dictionary: 'edge,
-        'user: 'edge,
+        'dictionary: 'data,
+        'user: 'data,
     {
         self.dictionary_entries
             .entries
@@ -132,7 +126,7 @@ impl<'edge, 'dictionary, 'user> BeamEdgeView<'edge, 'dictionary, 'user> {
                     .iter()
                     .flat_map(|bucket| bucket.words.iter())
                     .zip(self.learned_metadata)
-                    .map(|(word, metadata)| (BeamEntry::Learned(word), metadata.as_ref())),
+                    .map(|(&word, metadata)| (BeamEntry::Learned(word), metadata.as_ref())),
             )
     }
 }
@@ -205,7 +199,7 @@ pub(super) fn add_learned_edges<'a>(
     learned_index: &'a yivacy_types::LearnedWordIndex,
     parameters: &yivacy_rules::EngineParameters,
     correction_edit_penalty_q16: i32,
-    edges_by_start: &mut [Vec<LearnedEdgeDraft<'a>>],
+    edges_by_start: &mut [Vec<BeamEdge<'a>>],
     cancellation: Option<&AtomicBool>,
 ) -> Option<()> {
     if graph.input_len() == 0 || learned_index.is_empty() {
@@ -237,17 +231,16 @@ fn collect_matched_learned_words<'a>(
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<MatchedLearnedWord<'a>>> {
     let mut possible_first_syllables = BTreeSet::new();
-    for matching_graph in std::iter::once(graph).chain(correction_graph) {
-        for position in 0..matching_graph.input_len() {
-            if is_cancelled(cancellation) {
-                return None;
-            }
-            possible_first_syllables.extend(
-                matching_graph
-                    .matching_edges_from(position)
-                    .filter_map(|edge| edge.syllable.as_deref()),
-            );
+    let matching_graph = correction_graph.unwrap_or(graph);
+    for position in 0..matching_graph.input_len() {
+        if is_cancelled(cancellation) {
+            return None;
         }
+        possible_first_syllables.extend(
+            matching_graph
+                .matching_edges_from(position)
+                .filter_map(|edge| edge.syllable.as_deref()),
+        );
     }
     for token in learned_index.non_pinyin_first_tokens() {
         if is_cancelled(cancellation) {
@@ -293,19 +286,21 @@ fn collect_matched_learned_words<'a>(
     Some(matched_learned_words)
 }
 
-/// Emits one beam edge per matched position and merges duplicate learned rows.
+/// Emits one beam edge per matched position and shares learned buckets across positions.
 fn emit_learned_edges<'a>(
     matched_learned_words: Vec<MatchedLearnedWord<'a>>,
     correction_edit_penalty_q16: i32,
-    edges_by_start: &mut [Vec<LearnedEdgeDraft<'a>>],
+    edges_by_start: &mut [Vec<BeamEdge<'a>>],
     cancellation: Option<&AtomicBool>,
 ) -> Option<()> {
+    let mut drafts_by_start: Vec<Vec<(SegmentEdge, Vec<&'a LearnedWord>)>> =
+        vec![Vec::new(); edges_by_start.len()];
     for (learned, reading, matches) in matched_learned_words {
         for matched in matches {
             if is_cancelled(cancellation) {
                 return None;
             }
-            let Some(edges) = edges_by_start.get_mut(matched.start) else {
+            let Some(edges) = drafts_by_start.get_mut(matched.start) else {
                 continue;
             };
             let kind = if matched.is_partial {
@@ -316,19 +311,19 @@ fn emit_learned_edges<'a>(
             let penalty_q16 = matched.match_penalty.saturating_add(
                 i32::from(matched.correction_syllables).saturating_mul(correction_edit_penalty_q16),
             );
-            if let Some(existing) = edges.iter_mut().find(|existing| {
-                existing.edge.start == matched.start
-                    && existing.edge.end == matched.end
-                    && existing.edge.code == learned.code
-                    && existing.edge.reading.as_deref() == Some(reading)
-                    && existing.edge.kind == kind
-                    && existing.edge.penalty_q16 == penalty_q16
-                    && existing.edge.correction_edits == matched.correction_edits
+            if let Some((_, words)) = edges.iter_mut().find(|(edge, _)| {
+                edge.start == matched.start
+                    && edge.end == matched.end
+                    && edge.code == learned.code
+                    && edge.reading.as_deref() == Some(reading)
+                    && edge.kind == kind
+                    && edge.penalty_q16 == penalty_q16
+                    && edge.correction_edits == matched.correction_edits
             }) {
-                if !existing.learned_words.iter().any(|existing_word| {
+                if !words.iter().any(|existing_word| {
                     existing_word.text == learned.text && existing_word.reading == learned.reading
                 }) {
-                    existing.learned_words.push(learned);
+                    words.push(learned);
                 }
             } else {
                 let edge = SegmentEdge {
@@ -343,17 +338,32 @@ fn emit_learned_edges<'a>(
                     correction_syllables: matched.correction_syllables,
                     penalize_embedded_ascii: false,
                 };
-                let shared_code = Arc::from(edge.code.as_str());
-                edges.push(LearnedEdgeDraft {
-                    edge,
-                    learned_words: vec![learned],
-                    shared_code,
-                });
+                edges.push((edge, vec![learned]));
             }
         }
     }
-    for edges in edges_by_start {
-        edges.sort_by(|left, right| edge_order(&left.edge, &right.edge));
+    let mut buckets = HashMap::<(String, Option<Vec<String>>), Arc<LearnedBucket<'a>>>::new();
+    for (target_edges, drafts) in edges_by_start.iter_mut().zip(drafts_by_start) {
+        for (edge, words) in drafts {
+            let key = (edge.code.clone(), edge.reading.clone());
+            let learned_bucket = match buckets.get(&key) {
+                Some(existing) if same_learned_words(&existing.words, &words) => {
+                    Arc::clone(existing)
+                }
+                Some(_) => LearnedBucket::new(words),
+                None => {
+                    let bucket = LearnedBucket::new(words);
+                    buckets.insert(key, Arc::clone(&bucket));
+                    bucket
+                }
+            };
+            let shared_code = Arc::from(edge.code.as_str());
+            target_edges.push(BeamEdge {
+                edge,
+                learned_bucket: Some(learned_bucket),
+                shared_code,
+            });
+        }
     }
     Some(())
 }
@@ -363,44 +373,4 @@ fn same_learned_words(left: &[&LearnedWord], right: &[&LearnedWord]) -> bool {
         && left.iter().zip(right).all(|(a, b)| {
             std::ptr::eq(*a, *b) || (a.text == b.text && a.code == b.code && a.reading == b.reading)
         })
-}
-
-pub(super) fn share_learned_buckets(
-    drafts: Vec<Vec<LearnedEdgeDraft<'_>>>,
-) -> Vec<Vec<BeamEdge<'_>>> {
-    let mut buckets = HashMap::<(String, Option<Vec<String>>), Arc<LearnedBucket<'_>>>::new();
-    drafts
-        .into_iter()
-        .map(|edges| {
-            edges
-                .into_iter()
-                .map(|draft| {
-                    let learned_bucket = (!draft.learned_words.is_empty()).then(|| {
-                        let key = (draft.edge.code.clone(), draft.edge.reading.clone());
-                        match buckets.get(&key) {
-                            Some(existing)
-                                if same_learned_words(&existing.words, &draft.learned_words) =>
-                            {
-                                Arc::clone(existing)
-                            }
-                            Some(_) => {
-                                // Distinct row sets require distinct scoring-cache identities.
-                                LearnedBucket::new(draft.learned_words)
-                            }
-                            None => {
-                                let bucket = LearnedBucket::new(draft.learned_words);
-                                buckets.insert(key, Arc::clone(&bucket));
-                                bucket
-                            }
-                        }
-                    });
-                    BeamEdge {
-                        edge: draft.edge,
-                        learned_bucket,
-                        shared_code: draft.shared_code,
-                    }
-                })
-                .collect()
-        })
-        .collect()
 }

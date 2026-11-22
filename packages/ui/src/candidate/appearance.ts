@@ -1,4 +1,6 @@
-import type { CSSProperties } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { useEffect, useState, type CSSProperties } from "react";
+import { hasTauri, invokeSettings } from "../ipc";
 import {
   DEFAULT_CANDIDATES_PER_PAGE,
   DEFAULT_CANDIDATE_ENTER_MS,
@@ -16,7 +18,14 @@ export const DEFAULT_CANDIDATE_UI: CandidateUiConfig = {
   highlight_ms: DEFAULT_CANDIDATE_HIGHLIGHT_MS,
 };
 
-const COLOR_FIELDS = ["background", "foreground", "border", "accent", "selection", "muted"] as const;
+export const CANDIDATE_COLOR_KEYS: readonly (keyof CandidateColors)[] = [
+  "background",
+  "foreground",
+  "border",
+  "accent",
+  "selection",
+  "muted",
+];
 
 function colorStyle(colors: CandidateColors) {
   return {
@@ -49,6 +58,27 @@ export function candidateThemeStyle(theme: (typeof CANDIDATE_THEMES)[number]): C
 
 export function candidateThemeForColors(colors: CandidateColors) {
   return CANDIDATE_THEMES.find((theme) =>
-    COLOR_FIELDS.every((key) => theme.colors[key].toUpperCase() === colors[key].toUpperCase()),
+    CANDIDATE_COLOR_KEYS.every((key) => theme.colors[key].toUpperCase() === colors[key].toUpperCase()),
   );
+}
+
+export function useCandidateAppearance() {
+  const [appearance, setAppearance] = useState<CandidateUiConfig>(DEFAULT_CANDIDATE_UI);
+  useEffect(() => {
+    if (!hasTauri) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    let receivedChange = false;
+    void listen<CandidateUiConfig>("candidate-ui-changed", (event) => {
+      receivedChange = true;
+      setAppearance(event.payload);
+    }).then(async (dispose) => {
+      if (disposed) { dispose(); return; }
+      unlisten = dispose;
+      const config = await invokeSettings("candidate_get_ui_config", undefined);
+      if (config && !disposed && !receivedChange) setAppearance(config);
+    }).catch((error) => console.error("候选框外观订阅失败", error));
+    return () => { disposed = true; unlisten?.(); };
+  }, []);
+  return appearance;
 }

@@ -97,6 +97,22 @@ macro_rules! yivacy_tests {
             let (stroke, _) = normalize_key(WPARAM(0xA0), shift_down);
             assert_eq!(stroke.unicode, None);
         }
+
+        #[test]
+        fn virtual_key_fallback_helpers_enforce_contracts() {
+            use yivacy_ipc::engine::key_codes::{VK_0, VK_9, VK_A, VK_Z};
+            assert_eq!(digit_from_virtual_key(VK_0), Some('0'));
+            assert_eq!(digit_from_virtual_key(VK_9), Some('9'));
+            assert_eq!(digit_from_virtual_key(VK_A), None);
+            assert_eq!(digit_from_virtual_key(0x20), None);
+
+            assert_eq!(letter_from_virtual_key(VK_A, false, false), Some('a'));
+            assert_eq!(letter_from_virtual_key(VK_Z, false, false), Some('z'));
+            assert_eq!(letter_from_virtual_key(VK_A, true, false), Some('A'));
+            assert_eq!(letter_from_virtual_key(VK_A, false, true), Some('A'));
+            assert_eq!(letter_from_virtual_key(VK_A, true, true), Some('a'));
+            assert_eq!(letter_from_virtual_key(VK_0, false, false), None);
+        }
     };
     (candidate_refresh) => {
         use super::*;
@@ -124,7 +140,6 @@ macro_rules! yivacy_tests {
             let target_id = s.start().unwrap();
             coord.set_scheduler(s);
             assert_eq!(coord.scheduler().running(), Some(target_id));
-            assert_eq!(coord.running_id(), Some(target_id));
 
             let token = Arc::new(AtomicBool::new(false));
             coord.set_cancellation(Some(Arc::clone(&token)));
@@ -151,7 +166,7 @@ macro_rules! yivacy_tests {
 
             let presenter = CandidatePresenter::new();
             assert!(!presenter.is_visible());
-            assert!(presenter.present(CandidatePresentation::Snapshot(snapshot)));
+            assert!(presenter.present(CandidatePresentation::Replace(Arc::new(snapshot))));
             assert!(presenter.is_visible());
 
             presenter.apply_viewport_for_test(initial.clone(), true);
@@ -203,6 +218,7 @@ macro_rules! yivacy_tests {
         }
     };
     (mod) => {
+        use super::composition::EndSessionDisposition;
         use super::*;
         use windows::Win32::Foundation::{LPARAM, WPARAM};
 
@@ -240,11 +256,50 @@ macro_rules! yivacy_tests {
             }));
             state.prepared_key.set(Some(PreparedKey {
                 identity: a_id,
+                context_key: 0x1234,
                 stroke: None,
             }));
-            state.degrade_all("test", false);
+            state.presenter.set_visible_for_test(true);
+            state.end_session(Some(0x1234), EndSessionDisposition::TeardownCached, true, "stale");
+            assert!(state.tap_release.get().is_some());
+            assert!(state.prepared_key.get().is_some());
+            assert!(state.presenter.is_visible());
+
+            state.end_session(None, EndSessionDisposition::TeardownCached, false, "test");
             assert!(state.tap_release.get().is_none());
             assert!(state.prepared_key.get().is_none());
+            assert!(!state.presenter.is_visible());
+
+            assert!(connection_changed(1, 1, false));
+            assert!(connection_changed(1, 2, true));
+            assert!(!connection_changed(2, 2, true));
+
+            let preedit = vec![b'n' as u16, b'i' as u16];
+            let lit = literal_commit_view(preedit.clone(), 99);
+            assert!(!lit.composing);
+            assert!(lit.end_composition);
+            assert_eq!(lit.cursor_utf16, 2);
+            assert_eq!(lit.commit_utf16, Some(preedit));
+
+            let mut active = ended_view();
+            active.composing = true;
+            active.candidates_selectable = true;
+            active.candidates = vec![yivacy_ipc::CandidateItem {
+                id: 7,
+                text: "你".into(),
+                annotation: None,
+            }];
+            let anchor = yivacy_ipc::ScreenRect {
+                left: 10,
+                top: 20,
+                right: 30,
+                bottom: 40,
+            };
+            let snap = candidate_snapshot(&active, anchor);
+            assert!(snap.visible);
+            assert!(snap.selectable);
+            assert_eq!(snap.anchor, anchor);
+            assert_eq!(snap.candidates.len(), 1);
 
             let slot = Rc::new(RefCell::new(CompositionSlot::default()));
             assert!(!state.should_run_async_edit(0x1234, &slot, 0, false));

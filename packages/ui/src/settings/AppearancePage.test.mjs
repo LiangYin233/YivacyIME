@@ -16,7 +16,6 @@ test("AppearancePage saves theme/page size changes and locks theme cards for cus
     tauri: true,
     invokeHandler: async (cmd, args) => {
       if (cmd === "settings_get_state") return structuredClone(state);
-      if (cmd === "settings_get_user_dictionary_counts") return state.user_dictionary_counts;
       if (cmd === "settings_update") {
         state = { ...state, candidate_ui: structuredClone(args.change.config) };
         return structuredClone(state);

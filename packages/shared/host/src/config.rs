@@ -1,6 +1,6 @@
 //! Persisted engine configuration and its defaults.
 
-use crate::{key_mappings::default_key_mappings, DataError};
+use crate::key_mappings::default_key_mappings;
 use garde::Validate;
 use serde::{Deserialize, Serialize};
 use yivacy_ipc::{
@@ -43,12 +43,6 @@ impl Default for RuntimeConfig {
             key_mappings: default_key_mappings(),
             extensions: ExtensionConfig::default(),
         }
-    }
-}
-
-impl RuntimeConfig {
-    pub fn validate(&self) -> Result<(), DataError> {
-        Validate::validate(self).map_err(|_| DataError::InvalidConfig)
     }
 }
 
@@ -99,10 +93,6 @@ pub struct EngineConfig {
     pub server: ServerParameters,
 }
 impl EngineConfig {
-    pub fn from_json(bytes: &[u8]) -> Result<Self, String> {
-        yivacy_rules::parse_validated_json(bytes)
-    }
-
     pub fn into_parts(self) -> (EngineParameters, ServerParameters) {
         (
             EngineParameters {

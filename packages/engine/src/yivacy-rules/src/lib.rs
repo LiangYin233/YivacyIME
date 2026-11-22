@@ -2,6 +2,8 @@
 //!
 //! Keep tunable defaults in [`parameters`] and language invariants in [`pinyin`].
 
+use serde::{Deserialize, Serialize};
+
 mod extensions;
 pub use extensions::{ExtensionConfig, OpenCcProfile, TeardownPolicy};
 pub mod key_codes;
@@ -12,6 +14,46 @@ pub mod pinyin;
 pub use parameters::*;
 
 pub use pinyin::PINYIN_RULES;
+
+/// Local calendar date, wall-clock time, UTC offset, and Unix seconds sampled from one instant.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LocalDateTime {
+    pub year: i32,
+    pub month: u8,
+    pub day: u8,
+    /// Day of week where `0` is Sunday and `6` is Saturday.
+    pub weekday: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+    pub utc_offset_minutes: i16,
+    pub unix_seconds: i64,
+}
+
+/// One independently managed layer of the user's dictionary.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UserDictionaryLayer {
+    Frequency,
+    Permanent,
+}
+
+/// Scope used when clearing managed user dictionary data.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UserDictionaryClearScope {
+    Frequency,
+    Permanent,
+    All,
+}
+
+/// One word row in a user dictionary page.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct UserDictionaryRow {
+    pub code: String,
+    pub text: String,
+    pub frequency: Option<u64>,
+}
 
 /// Returns the shared default [`EngineParameters`] instance so `Arc::ptr_eq`
 /// fast paths succeed across crates.

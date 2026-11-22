@@ -26,10 +26,13 @@ macro_rules! yivacy_tests {
 
             // Empty idle stream returns Ok(None); close after 1st header byte is InvalidFrame.
             let mut empty = Cursor::new(b"");
-            assert_eq!(read_frame_with(|buf| empty.read(buf), true).unwrap(), None);
-            let mut partial = Cursor::new(b"\x00\x00");
+            assert_eq!(
+                read_frame_with(|buf| empty.read(buf), [0; FRAME_HEADER_BYTES], 0).unwrap(),
+                None
+            );
+            let mut partial = Cursor::new(b"\x00");
             assert!(matches!(
-                read_frame_with(|buf| partial.read(buf), true),
+                read_frame_with(|buf| partial.read(buf), [0; FRAME_HEADER_BYTES], 1),
                 Err(PipeError::InvalidFrame)
             ));
 
@@ -207,7 +210,10 @@ macro_rules! yivacy_tests {
                     let _ = read_frame_timeout(&mut stream, Duration::from_secs(2)).unwrap();
                     write_frame_timeout(
                         &mut stream,
-                        &encode_engine_response(&EngineResponse::Error(ErrorResponse { code: 4006 })).unwrap(),
+                        &encode_engine_response(&EngineResponse::Error(ErrorResponse {
+                            code: yivacy_ipc::engine::error_code::RESOURCE_LIMIT,
+                        }))
+                        .unwrap(),
                         Duration::from_secs(2),
                     )
                     .unwrap();
@@ -221,7 +227,10 @@ macro_rules! yivacy_tests {
             )
             .err()
             .unwrap();
-            assert!(matches!(err, ExchangeError::Rejected(4006)));
+            assert!(matches!(
+                err,
+                ExchangeError::Rejected(yivacy_ipc::engine::error_code::RESOURCE_LIMIT)
+            ));
             srv2.join().unwrap();
         }
     };

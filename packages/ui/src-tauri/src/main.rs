@@ -17,8 +17,8 @@ use crate::application::{
     acquire_single_instance, configure_settings_backdrop, disable_candidate_dwm_transitions,
 };
 use crate::candidate_window::{
-    schedule_candidate_window_hide, set_candidate_snapshot_inner, set_candidate_window_visible,
-    start_candidate_server, CandidateState,
+    schedule_candidate_window_hide_at_revision, set_candidate_snapshot_inner,
+    set_candidate_window_visible, start_candidate_server, CandidateState,
 };
 use crate::diagnostics::ui_debug;
 use crate::settings::SettingsStateStore;
@@ -120,14 +120,18 @@ fn main() {
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();
                         ui_debug("candidate window hidden reason=close_requested");
-                        if let Ok(mut routing) = candidate_state.routing.lock() {
-                            if let Some(mut snapshot) = routing.snapshot().cloned() {
-                                snapshot.visible = false;
-                                snapshot.selectable = false;
-                                routing.set_local_snapshot(&snapshot);
-                            }
+                        if let Some(revision) = candidate_state
+                            .routing
+                            .lock()
+                            .ok()
+                            .and_then(|mut routing| routing.hide_active_snapshot())
+                        {
+                            schedule_candidate_window_hide_at_revision(
+                                &candidate_app,
+                                &candidate_state,
+                                revision,
+                            );
                         }
-                        schedule_candidate_window_hide(&candidate_app, &candidate_state);
                     }
                 });
             }

@@ -145,8 +145,6 @@ macro_rules! yivacy_tests {
             assert_eq!(manifest["app_version"], "0.17.11");
             assert_eq!(manifest["engine_version"], "0.14.10");
             assert_eq!(manifest["files"][0]["path"], "yivacy-server.exe");
-            assert_eq!(stop_on_failure(0), None);
-            assert_eq!(stop_on_failure(1), Some(1));
         }
     };
 }

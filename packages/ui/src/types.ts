@@ -197,7 +197,6 @@ export type SettingsState = {
   log_level: string;
   dictionaries: DictionaryItem[];
   octagram_models: OctagramModelItem[];
-  user_dictionary_counts: UserDictionaryCounts | null;
   /** Effective engine key mappings. */
   key_mappings: KeyMapping[];
   /** Enabled input-mode toggle preset key ids from config.json. */

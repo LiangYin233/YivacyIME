@@ -11,10 +11,7 @@ fn main() {
 
 fn run() -> Result<(), (i32, String)> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args
-        .first()
-        .is_some_and(|argument| argument == "--evaluate")
-    {
+    if args.iter().any(|argument| argument == "--evaluate") {
         return evaluate(&args);
     }
     if args.len() != 2 || args[0] != "--script" {
@@ -47,43 +44,50 @@ fn next_value<'a>(args: &'a [String], index: &mut usize) -> Result<&'a str, (i32
     Ok(value)
 }
 
+fn set_unique_path(slot: &mut Option<PathBuf>, value: &str) -> Result<(), (i32, String)> {
+    if slot.is_some() {
+        return Err(usage_error());
+    }
+    *slot = Some(PathBuf::from(value));
+    Ok(())
+}
+
 fn evaluate(args: &[String]) -> Result<(), (i32, String)> {
+    let mut cases = None;
     let mut dictionary = None;
     let mut gram = None;
     let mut report_path = None;
     let mut trace_path = None;
     let mut incremental = false;
     let mut extensions = yivacy_engine::ExtensionConfig::default();
-    let mut index = 2;
+    let mut index = 0;
     while index < args.len() {
         let flag = args[index].as_str();
-        if flag == "--incremental" {
-            incremental = true;
-            index += 1;
-            continue;
-        }
-        if flag == "--no-extensions" {
-            extensions.emoji_enabled = false;
-            extensions.symbol_enabled = false;
-            extensions.opencc_profile = yivacy_engine::OpenCcProfile::Unchanged;
-            index += 1;
-            continue;
-        }
-        let value = next_value(args, &mut index)?;
         match flag {
-            "--dictionary" => dictionary = Some(PathBuf::from(value)),
-            "--gram" => gram = Some(PathBuf::from(value)),
-            "--report" => report_path = Some(PathBuf::from(value)),
-            "--trace" => trace_path = Some(PathBuf::from(value)),
+            "--incremental" => {
+                incremental = true;
+                index += 1;
+            }
+            "--no-extensions" => {
+                extensions.emoji_enabled = false;
+                extensions.symbol_enabled = false;
+                extensions.opencc_profile = yivacy_engine::OpenCcProfile::Unchanged;
+                index += 1;
+            }
+            "--evaluate" => set_unique_path(&mut cases, next_value(args, &mut index)?)?,
+            "--dictionary" => set_unique_path(&mut dictionary, next_value(args, &mut index)?)?,
+            "--gram" => set_unique_path(&mut gram, next_value(args, &mut index)?)?,
+            "--report" => set_unique_path(&mut report_path, next_value(args, &mut index)?)?,
+            "--trace" => set_unique_path(&mut trace_path, next_value(args, &mut index)?)?,
             _ => return Err(usage_error()),
         }
     }
-    let cases = args.get(1).ok_or_else(usage_error)?;
+    let cases = cases.ok_or_else(usage_error)?;
     let dictionary = dictionary.ok_or_else(usage_error)?;
     let report = yivacy_harness::evaluation::evaluate_file_with_trace(
         &dictionary,
         gram.as_deref(),
-        std::path::Path::new(cases),
+        &cases,
         incremental,
         trace_path.as_deref(),
         extensions,

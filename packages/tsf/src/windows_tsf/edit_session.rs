@@ -157,33 +157,18 @@ struct EditSession {
     context: ITfContext,
     update: SessionView,
     composition: Rc<RefCell<CompositionSlot>>,
-    require_existing_composition: bool,
+    is_teardown: bool,
     anchor: Rc<RefCell<RECT>>,
     state: Weak<SharedState>,
     context_key: usize,
     composition_generation: u64,
-    pending: Option<Rc<PendingEditCompletion>>,
+    pending_counted: Cell<bool>,
     _lifetime: ObjectLifetime,
 }
 
-struct PendingEditCompletion {
-    state: Weak<SharedState>,
-    pending: Cell<bool>,
-}
-
-impl PendingEditCompletion {
-    fn begin(state: Weak<SharedState>) -> Rc<Self> {
-        if let Some(state) = state.upgrade() {
-            state.begin_pending_edit();
-        }
-        Rc::new(Self {
-            state,
-            pending: Cell::new(true),
-        })
-    }
-
-    fn finish(&self) {
-        if self.pending.replace(false) {
+impl EditSession {
+    fn finish_pending(&self) {
+        if self.pending_counted.replace(false) {
             if let Some(state) = self.state.upgrade() {
                 state.finish_pending_edit();
             }
@@ -191,124 +176,71 @@ impl PendingEditCompletion {
     }
 }
 
-impl Drop for PendingEditCompletion {
+impl Drop for EditSession {
     fn drop(&mut self) {
-        self.finish();
+        self.finish_pending();
     }
 }
 
 impl ITfEditSession_Impl for EditSession_Impl {
     fn DoEditSession(&self, ec: u32) -> windows::core::Result<()> {
         tsf_debug("DoEditSession entered");
-        let run_edit = self.pending.as_ref().is_none_or(|_| {
-            self.state.upgrade().is_some_and(|state| {
-                state.should_run_async_edit(
-                    self.context_key,
-                    &self.composition,
-                    self.composition_generation,
-                    self.require_existing_composition,
-                )
-            })
+        let run_edit = self.state.upgrade().is_some_and(|state| {
+            state.should_run_async_edit(
+                self.context_key,
+                &self.composition,
+                self.composition_generation,
+                self.is_teardown,
+            )
         });
         let result = if run_edit {
             apply_update(ec, self)
         } else {
             Ok(())
         };
-        if let Some(pending) = &self.pending {
-            if let Some(state) = self.state.upgrade().filter(|_| run_edit) {
-                let repair = state.complete_async_edit(
-                    self.context_key,
-                    &self.composition,
-                    self.composition_generation,
-                    &self.update,
-                    *self.anchor.borrow(),
-                    result.is_ok(),
-                );
-                if let Some(commit) = repair {
-                    let current = self.composition.borrow().composition.clone();
-                    if let Some(current) = current {
-                        if let Err(error) = commit_composition(
-                            ec,
-                            &self.context,
-                            &self.composition,
-                            &current,
-                            commit,
-                        ) {
-                            tsf_error("commit repair", &error);
-                        }
-                    }
+        if self.pending_counted.get() {
+            if !self.is_teardown {
+                if let Some(state) = self.state.upgrade().filter(|_| run_edit) {
+                    state.complete_async_edit(
+                        self.context_key,
+                        &self.composition,
+                        self.composition_generation,
+                        &self.update,
+                        *self.anchor.borrow(),
+                        result.is_ok(),
+                    );
                 }
             }
             if let Err(error) = &result {
                 tsf_error("asynchronous edit session", error);
             }
-            pending.finish();
+            self.finish_pending();
         }
         result
     }
 }
 
-/// Everything one edit session needs beyond the context it runs against.
-struct EditSessionRequest {
-    update: SessionView,
-    composition: Rc<RefCell<CompositionSlot>>,
-    require_existing_composition: bool,
-    anchor: Rc<RefCell<RECT>>,
-    state: Weak<SharedState>,
-    context_key: usize,
-    pending: Option<Rc<PendingEditCompletion>>,
-}
-
-/// Builds and submits one edit session, settling the pending completion when
-/// the request fails. `log_stage` keeps the update path's diagnostic without
-/// adding one to cancellation.
+/// Builds and submits one edit session, letting `EditSession`'s `Drop` release any pending count.
 fn dispatch_edit_session(
-    context: &ITfContext,
-    thread_id: u32,
-    request: EditSessionRequest,
+    session: EditSession,
     flags: windows::Win32::UI::TextServices::TF_CONTEXT_EDIT_CONTEXT_FLAGS,
     log_stage: Option<&str>,
 ) -> windows::core::Result<()> {
-    let EditSessionRequest {
-        update,
-        composition,
-        require_existing_composition,
-        anchor,
-        state,
-        context_key,
-        pending,
-    } = request;
-    let composition_generation = composition.borrow().generation;
-    let session: ITfEditSession = EditSession {
-        context: context.clone(),
-        update,
-        composition,
-        require_existing_composition,
-        anchor,
-        state,
-        context_key,
-        composition_generation,
-        pending: pending.clone(),
-        _lifetime: ObjectLifetime::new(),
-    }
-    .into();
-    let result = match unsafe { context.RequestEditSession(thread_id, &session, flags) } {
-        Ok(result) => result,
-        Err(error) => {
-            if let Some(pending) = &pending {
-                pending.finish();
-            }
-            return Err(error);
+    let context = session.context.clone();
+    let thread_id = if let Some(state) = session.state.upgrade() {
+        if session.pending_counted.get() {
+            state.begin_pending_edit();
         }
+        state.thread_id.get()
+    } else {
+        0
     };
+    let session: ITfEditSession = session.into();
+    let result = unsafe { context.RequestEditSession(thread_id, &session, flags) }?;
     if result.is_err() {
         let error = windows::core::Error::from_hresult(result);
         if let Some(stage) = log_stage {
             tsf_error(stage, &error);
-        }
-        if let Some(pending) = &pending {
-            pending.finish();
         }
         return Err(error);
     }
@@ -317,12 +249,11 @@ fn dispatch_edit_session(
 
 pub(super) struct UpdateSession<'a> {
     pub(super) context: &'a ITfContext,
-    pub(super) thread_id: u32,
     pub(super) update: &'a SessionView,
     pub(super) composition: Rc<RefCell<CompositionSlot>>,
     pub(super) anchor: Rc<RefCell<RECT>>,
     pub(super) cursor: Rc<Cell<u32>>,
-    pub(super) require_existing_composition: bool,
+    pub(super) is_teardown: bool,
     pub(super) state: Weak<SharedState>,
     pub(super) context_key: usize,
     pub(super) force_async: bool,
@@ -331,12 +262,11 @@ pub(super) struct UpdateSession<'a> {
 pub(super) fn request_update(params: UpdateSession<'_>) -> windows::core::Result<RECT> {
     let UpdateSession {
         context,
-        thread_id,
         update,
         composition,
         anchor,
         cursor,
-        require_existing_composition,
+        is_teardown,
         state,
         context_key,
         force_async,
@@ -346,23 +276,24 @@ pub(super) fn request_update(params: UpdateSession<'_>) -> windows::core::Result
         || state
             .upgrade()
             .is_some_and(|state| state.has_pending_edits());
-    let pending = asynchronous.then(|| PendingEditCompletion::begin(state.clone()));
     let flags = if asynchronous {
         TF_ES_ASYNC | TF_ES_READWRITE
     } else {
         TF_ES_SYNC | TF_ES_READWRITE
     };
+    let composition_generation = composition.borrow().generation;
     dispatch_edit_session(
-        context,
-        thread_id,
-        EditSessionRequest {
+        EditSession {
+            context: context.clone(),
             update: update.clone(),
             composition,
-            require_existing_composition,
+            is_teardown,
             anchor: Rc::clone(&anchor),
             state,
             context_key,
-            pending,
+            composition_generation,
+            pending_counted: Cell::new(asynchronous),
+            _lifetime: ObjectLifetime::new(),
         },
         flags,
         Some("RequestEditSession edit session"),
@@ -379,7 +310,6 @@ pub(super) fn context_key(context: &ITfContext) -> usize {
 /// lock. Keep the old composition slot alive until cancellation can run.
 pub(super) fn request_cancellation(
     context: &ITfContext,
-    thread_id: u32,
     composition: Rc<RefCell<CompositionSlot>>,
     state: Weak<SharedState>,
     context_key: usize,
@@ -387,24 +317,25 @@ pub(super) fn request_cancellation(
     let has_pending_edits = state
         .upgrade()
         .is_some_and(|state| state.has_pending_edits());
-    let pending = PendingEditCompletion::begin(state.clone());
     let flags = TF_ES_READWRITE
         | if has_pending_edits {
             TF_ES_ASYNC
         } else {
             windows::Win32::UI::TextServices::TF_ES_ASYNCDONTCARE
         };
+    let composition_generation = composition.borrow().generation;
     dispatch_edit_session(
-        context,
-        thread_id,
-        EditSessionRequest {
+        EditSession {
+            context: context.clone(),
             update: ended_view(),
             composition,
-            require_existing_composition: true,
+            is_teardown: true,
             anchor: Rc::new(RefCell::new(RECT::default())),
             state,
             context_key,
-            pending: Some(pending),
+            composition_generation,
+            pending_counted: Cell::new(true),
+            _lifetime: ObjectLifetime::new(),
         },
         flags,
         None,
@@ -445,13 +376,6 @@ fn register_composition_attribute() -> windows::core::Result<u32> {
     Ok(atom)
 }
 
-pub(super) fn should_skip_edit_without_composition(
-    require_existing_composition: bool,
-    has_existing_composition: bool,
-) -> bool {
-    require_existing_composition && !has_existing_composition
-}
-
 fn preedit_cursor_offset(cursor_utf16: u32, preedit_utf16: &[u16]) -> i32 {
     cursor_utf16.min(preedit_utf16.len() as u32) as i32
 }
@@ -461,14 +385,14 @@ fn apply_update(ec: u32, session: &EditSession) -> windows::core::Result<()> {
         context,
         update,
         composition,
-        require_existing_composition,
+        is_teardown,
         anchor,
         state,
         context_key,
         ..
     } = session;
     let existing = composition.borrow().composition.clone();
-    if should_skip_edit_without_composition(*require_existing_composition, existing.is_some()) {
+    if *is_teardown && existing.is_none() {
         return Ok(());
     }
     let current = if let Some(current) = existing {

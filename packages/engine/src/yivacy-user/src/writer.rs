@@ -6,8 +6,8 @@ use super::data::{
 use super::learning_store::QueueCounters;
 use super::overlay::{PublishedContextSnapshot, UserContextSnapshot, UserOverlay};
 use super::storage::{
-    clear_user_rows, delete_dictionary_entry, merge_data, open_connection, overlay_from_export,
-    read_dictionary_page, replace_data, write_event,
+    clear_user_rows, delete_dictionary_entry, load_overlay, merge_data, open_connection,
+    overlay_from_export, read_dictionary_page, replace_data, write_event,
 };
 use rusqlite::Connection;
 use std::collections::VecDeque;
@@ -177,11 +177,12 @@ impl WriterWorker {
                 let _ = ack.send(result);
             }
             WriterMessage::Replace { export, ack } => {
-                let parameters = Arc::clone(&self.parameters);
-                let result = self.apply_idle_mutation(
-                    |connection| replace_data(connection, &export),
-                    |overlay| *overlay = overlay_from_export(&export, parameters),
-                );
+                let result = require_idle(self.pending.is_empty()).and_then(|()| {
+                    replace_data(&mut self.connection, &export)?;
+                    self.overlay = overlay_from_export(export, Arc::clone(&self.parameters));
+                    publish_context_snapshot(&self.overlay, &self.context_snapshot);
+                    Ok(())
+                });
                 let _ = ack.send(result);
             }
             WriterMessage::Merge { export, ack } => {
@@ -233,11 +234,10 @@ impl WriterWorker {
         export: UserDataExport,
     ) -> Result<super::UserDataMergeReport, YivacyError> {
         require_idle(self.pending.is_empty())?;
-        let local = self.overlay.clone();
-        let (merged, report) = super::merge::prepare_merge(&local, export)?;
+        let (merged, report) = super::merge::prepare_merge(&self.overlay, export)?;
         // Allocate both publications before committing SQLite.
         let snapshot = Arc::new(merged.context_snapshot());
-        merge_data(&mut self.connection, &local, &merged)?;
+        merge_data(&mut self.connection, &self.overlay, &merged)?;
         let previous = std::mem::replace(&mut self.overlay, merged);
         let previous_context = publish_snapshot(&self.context_snapshot, snapshot);
         drop(previous);
@@ -248,18 +248,19 @@ impl WriterWorker {
 
 pub(super) fn writer_loop(
     path: PathBuf,
+    parameters: Arc<yivacy_rules::LearningParameters>,
     receiver: mpsc::Receiver<WriterMessage>,
     ready_sender: SyncSender<Result<(), YivacyError>>,
-    overlay: UserOverlay,
     context_snapshot: PublishedContextSnapshot,
     stats: Arc<QueueCounters>,
     available: Arc<std::sync::atomic::AtomicBool>,
 ) {
-    let parameters = Arc::clone(&overlay.parameters);
-    let connection = match open_connection(&parameters, &path) {
-        Ok(connection) => {
+    let (connection, overlay) = match open_connection(&parameters, &path).and_then(|connection| {
+        load_overlay(&connection, Arc::clone(&parameters)).map(|overlay| (connection, overlay))
+    }) {
+        Ok(pair) => {
             available.store(true, Ordering::Release);
-            connection
+            pair
         }
         Err(error) => {
             let _ = ready_sender.send(Err(error));

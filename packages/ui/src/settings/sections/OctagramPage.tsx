@@ -1,147 +1,118 @@
-import type { ChangeEvent } from "react";
 import HubOutlinedIcon from "@mui/icons-material/HubOutlined";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import type { OctagramModelItem } from "../../types";
 import { useSettings } from "../store";
 import { useResourceImport } from "../useResourceImport";
 import { FileImportSection } from "../components/FileImportSection";
-import { ImportOverlay } from "../components/ImportOverlay";
 import { Toggle } from "../components/Toggle";
 
 export function OctagramPage() {
-  const { settings, update, showToast } = useSettings();
-  const { busyLabel, importButtonRef, importOverlayRef, withBusyState, chooseFile, accept, hasAcceptedExtension } = useResourceImport(
-    "导入 Octagram 模型", { name: "Octagram 模型", extensions: ["gram"] }, "octagram.gram",
-    (message) => showToast(message, "error"),
-  );
-  const previewModels = settings.octagram_models;
+  const { settings, blocking, update, showToast } = useSettings();
+  const busy = blocking !== null;
+  const { chooseFile, accept, handlePreviewFile } = useResourceImport({
+    title: "导入 Octagram 模型",
+    filter: { name: "Octagram 模型", extensions: ["gram"] },
+    defaultFileName: "octagram.gram",
+    suffix: ".gram",
+    invalidTypeMessage: "请选择 .gram Octagram 模型",
+    invalidSizeMessage: "模型文件为空",
+    onError: (message) => showToast(message, "error"),
+  });
+  const models = settings.octagram_models;
 
   const applyImportedModel = async (fileName: string, path?: string) => {
-    await withBusyState("正在导入 Octagram 模型", async () => {
-      await update(
-        { type: "import_octagram_model", path: path ?? fileName },
-        "Octagram 模型已导入，请重启引擎后生效",
-      );
-    });
-  };
-
-  const onPreviewFileSelected = (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
-    if (!hasAcceptedExtension(file.name)) {
-      showToast("请选择 .gram Octagram 模型", "error");
-      return;
-    }
-    if (!file.size) {
-      showToast("模型文件为空", "error");
-      return;
-    }
-    void applyImportedModel(file.name);
+    await update(
+      { type: "import_octagram_model", path: path ?? fileName },
+      "Octagram 模型已导入，请重启引擎后生效",
+    );
   };
 
   const setEnabled = async (item: OctagramModelItem, enabled: boolean) => {
-    await withBusyState(enabled ? "正在启用 Octagram 模型" : "正在停用 Octagram 模型", async () => {
-      await update(
-        { type: "octagram_model_enabled", id: item.id, enabled },
-        enabled ? "Octagram 模型已启用，请重启引擎后生效" : "Octagram 模型已停用，请重启引擎后生效",
-      );
-    });
+    await update(
+      { type: "octagram_model_enabled", id: item.id, enabled },
+      enabled ? "Octagram 模型已启用，请重启引擎后生效" : "Octagram 模型已停用，请重启引擎后生效",
+    );
   };
 
   const removeModel = async (item: OctagramModelItem) => {
     if (!window.confirm(`确定移除“${item.name}”吗？模型文件将从本机删除；运行中的引擎会自动重启以释放文件。`)) return;
-    await withBusyState("正在移除 Octagram 模型", async () => {
-      await update(
-        { type: "remove_octagram_model", id: item.id },
-        "Octagram 模型已移除，设置已更新",
-      );
-    });
+    await update(
+      { type: "remove_octagram_model", id: item.id },
+      "Octagram 模型已移除，设置已更新",
+    );
   };
 
   return (
-    <>
-      <div className="page-stack" aria-busy={busyLabel !== null} inert={busyLabel !== null}>
-        <section className="section-band compact-band">
-          <div className="section-copy">
-            <h2>Octagram 搭配模型</h2>
-          </div>
-          <FileImportSection
-            label="导入模型"
-            inputId="octagram-file-input"
-            accept={accept}
-            disabled={busyLabel !== null}
-            buttonRef={importButtonRef}
-            onChoose={() => void chooseFile(applyImportedModel)}
-            onPreviewFileSelected={onPreviewFileSelected}
-          />
-        </section>
-
-        <section className="panel table-panel octagram-panel" aria-label="已安装 Octagram 模型">
-          <div className="table-toolbar">
-            <div className="table-summary"><strong>{previewModels.length}</strong> 个模型 <span>·</span> {previewModels.filter((item) => item.enabled).length} 个已启用</div>
-          </div>
-          {previewModels.length ? (
-            <div className="octagram-list">
-              {previewModels.map((item) => (
-                <OctagramModelRow
-                  key={item.id}
-                  item={item}
-                  disabled={busyLabel !== null}
-                  onToggle={(enabled) => void setEnabled(item, enabled)}
-                  onRemove={() => void removeModel(item)}
-                />
-              ))}
-            </div>
-          ) : (
-            <div className="empty-state octagram-empty">
-              <HubOutlinedIcon fontSize="large" />
-              <strong>还没有导入搭配模型</strong>
-              <span>导入 Rime::Grammar/1.0 `.gram` 文件后，可在这里切换当前模型。</span>
-            </div>
-          )}
-        </section>
-
-        <section className="panel settings-card octagram-context-card" aria-label="搭配上下文设置">
-          <div className="setting-list">
-            <div className="setting-line">
-              <span>
-                <strong>会话内连续上屏上下文</strong>
-                <small>保留同会话已上屏文字作搭配前文；重启引擎后生效</small>
-              </span>
-              <Toggle
-                id="octagram-context-toggle"
-                ariaLabel="会话内连续上屏上下文"
-                checked={settings.octagram_context_enabled}
-                disabled={busyLabel !== null}
-                onChange={(enabled) => {
-                  void update(
-                    { type: "octagram_context", enabled },
-                    enabled
-                      ? "会话内连续上屏上下文已开启，重启引擎后生效"
-                      : "会话内连续上屏上下文已关闭，重启引擎后生效",
-                  );
-                }}
-              />
-            </div>
-          </div>
-        </section>
-
-        <section className="callout octagram-callout">
-          <span className="callout-icon"><InfoOutlinedIcon fontSize="inherit" /></span>
-          <div><strong>Octagram 会帮你调整词组候选顺序</strong><p>输入一串拼音时，它会参考前面词语和候选词之间的搭配，把更连贯的组合排在前面。它只调整候选顺序，不会修改词典内容。切换模型后重启引擎使设置生效；删除模型时引擎会自动重启。</p></div>
-        </section>
-      </div>
-
-      {busyLabel ? (
-        <ImportOverlay
-          ref={importOverlayRef}
-          titleId="octagram-operation-title"
-          title={busyLabel}
-          description="正在更新模型，请稍候。"
+    <div className="page-stack">
+      <section className="section-band compact-band">
+        <div className="section-copy">
+          <h2>Octagram 搭配模型</h2>
+        </div>
+        <FileImportSection
+          label="导入模型"
+          inputId="octagram-file-input"
+          accept={accept}
+          disabled={busy}
+          onChoose={() => void chooseFile(applyImportedModel)}
+          onPreviewFileSelected={handlePreviewFile(applyImportedModel)}
         />
-      ) : null}
-    </>
+      </section>
+
+      <section className="panel table-panel octagram-panel" aria-label="已安装 Octagram 模型">
+        <div className="table-toolbar">
+          <div className="table-summary"><strong>{models.length}</strong> 个模型 <span>·</span> {models.filter((item) => item.enabled).length} 个已启用</div>
+        </div>
+        {models.length ? (
+          <div className="octagram-list">
+            {models.map((item) => (
+              <OctagramModelRow
+                key={item.id}
+                item={item}
+                disabled={busy}
+                onToggle={(enabled) => void setEnabled(item, enabled)}
+                onRemove={() => void removeModel(item)}
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="empty-state octagram-empty">
+            <HubOutlinedIcon fontSize="large" />
+            <strong>还没有导入搭配模型</strong>
+            <span>导入 Rime::Grammar/1.0 `.gram` 文件后，可在这里切换当前模型。</span>
+          </div>
+        )}
+      </section>
+
+      <section className="panel settings-card octagram-context-card" aria-label="搭配上下文设置">
+        <div className="setting-list">
+          <div className="setting-line">
+            <span>
+              <strong>会话内连续上屏上下文</strong>
+              <small>保留同会话已上屏文字作搭配前文；重启引擎后生效</small>
+            </span>
+            <Toggle
+              id="octagram-context-toggle"
+              ariaLabel="会话内连续上屏上下文"
+              checked={settings.octagram_context_enabled}
+              disabled={busy}
+              onChange={(enabled) => {
+                void update(
+                  { type: "octagram_context", enabled },
+                  enabled
+                    ? "会话内连续上屏上下文已开启，重启引擎后生效"
+                    : "会话内连续上屏上下文已关闭，重启引擎后生效",
+                );
+              }}
+            />
+          </div>
+        </div>
+      </section>
+
+      <section className="callout octagram-callout">
+        <span className="callout-icon"><InfoOutlinedIcon fontSize="inherit" /></span>
+        <div><strong>Octagram 会帮你调整词组候选顺序</strong><p>输入一串拼音时，它会参考前面词语和候选词之间的搭配，把更连贯的组合排在前面。它只调整候选顺序，不会修改词典内容。切换模型后重启引擎使设置生效；删除模型时引擎会自动重启。</p></div>
+      </section>
+    </div>
   );
 }
 

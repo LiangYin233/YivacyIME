@@ -384,14 +384,14 @@ macro_rules! yivacy_tests {
                 .any(|issue| matches!(issue.file, ConfigFile::Engine)));
 
             let ui_restored = restore(&store, ConfigFile::Ui).unwrap();
-            assert!(std::path::Path::new(ui_restored.backup_path.as_ref().unwrap()).is_file());
+            assert!(std::path::Path::new(ui_restored.as_ref().unwrap()).is_file());
             assert_eq!(
                 store.candidate_ui(),
                 crate::ui_preferences::UiPreferences::default().candidate_ui
             );
 
             let engine_restored = restore(&store, ConfigFile::Engine).unwrap();
-            assert!(std::path::Path::new(engine_restored.backup_path.as_ref().unwrap()).is_file());
+            assert!(std::path::Path::new(engine_restored.as_ref().unwrap()).is_file());
             assert!(issues(&root).unwrap().is_empty());
         }
     };

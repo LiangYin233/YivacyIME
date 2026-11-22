@@ -44,7 +44,6 @@ enum QueuePush {
 struct OutboundState {
     messages: VecDeque<OutboundMessage>,
     closed: bool,
-    overflowed: bool,
     disconnected: bool,
 }
 
@@ -59,7 +58,6 @@ impl OutboundQueue {
             state: Mutex::new(OutboundState {
                 messages: VecDeque::with_capacity(OUTBOUND_QUEUE_CAPACITY),
                 closed: false,
-                overflowed: false,
                 disconnected: false,
             }),
             changed: Condvar::new(),
@@ -70,7 +68,7 @@ impl OutboundQueue {
         let Ok(mut state) = self.state.lock() else {
             return QueuePush::Closed;
         };
-        if state.closed || state.overflowed {
+        if state.closed || state.disconnected {
             return QueuePush::Closed;
         }
         // Intents and visibility transitions keep their ordering boundaries.
@@ -88,7 +86,8 @@ impl OutboundQueue {
             state.messages.pop_back();
         }
         if state.messages.len() == OUTBOUND_QUEUE_CAPACITY {
-            state.overflowed = true;
+            state.disconnected = true;
+            state.messages.clear();
             self.changed.notify_all();
             return QueuePush::Overflow;
         }
@@ -105,7 +104,6 @@ impl OutboundQueue {
             return;
         }
         state.messages.clear();
-        state.overflowed = false;
         state.disconnected = false;
         if let Some(snapshot) = snapshot {
             state
@@ -118,11 +116,7 @@ impl OutboundQueue {
     fn pop(&self, stop: &AtomicBool) -> Option<OutboundMessage> {
         let mut state = self.state.lock().ok()?;
         loop {
-            if state.closed
-                || state.overflowed
-                || stop.load(Ordering::Acquire)
-                || state.disconnected
-            {
+            if state.closed || state.disconnected || stop.load(Ordering::Acquire) {
                 return None;
             }
             if let Some(message) = state.messages.pop_front() {
@@ -248,12 +242,12 @@ impl CandidateTransport {
     }
 
     /// Stores the newest state and queues it for asynchronous delivery.
-    pub fn send_snapshot(&self, mut snapshot: CandidateSnapshot) -> bool {
+    pub fn send_snapshot(&self, mut snapshot: Arc<CandidateSnapshot>) -> bool {
         let Ok(mut latest) = self.shared.snapshot.lock() else {
             return false;
         };
-        snapshot.revision = latest.as_ref().map_or(1, |previous| previous.revision + 1);
-        let snapshot = Arc::new(snapshot);
+        let revision = latest.as_ref().map_or(1, |previous| previous.revision + 1);
+        Arc::make_mut(&mut snapshot).revision = revision;
         *latest = Some(Arc::clone(&snapshot));
         let result = self
             .shared

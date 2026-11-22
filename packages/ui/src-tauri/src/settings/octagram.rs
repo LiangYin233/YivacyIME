@@ -6,7 +6,7 @@ use crate::settings::lifecycle::with_engine_paused;
 use crate::settings::store::{self, SettingsResources};
 use crate::settings::{OctagramMetadata, SettingsState};
 use std::path::Path;
-use yivacy_host::{ConfigError, DataRoot, ResourceKind};
+use yivacy_host::{ConfigError, DataRoot};
 
 pub(crate) fn set_octagram_model_enabled(
     root: &DataRoot,
@@ -69,19 +69,18 @@ pub(crate) fn import_octagram_model_from_path(
         .unwrap_or("Octagram")
         .to_owned();
     let staged = root
-        .stage_resource(ResourceKind::Octagram, source, &OctagramMetadata { name })
+        .stage_octagram_model(source, &OctagramMetadata { name })
         .map_err(|_| UiError::new("octagram_write_failed"))?;
     validate_octagram_file(&staged.payload_path())?;
 
     let mut transaction = root.transaction();
-    store::ensure_layout(&transaction)?;
     store::project_runtime_change(
         &mut transaction,
         SettingsResources::Octagram,
         move |transaction| {
             let config_path = transaction.desired_config_path();
-            let published = transaction
-                .publish_resource(staged, true)
+            let (_id, config) = transaction
+                .publish_and_enable_octagram_model(staged)
                 .map_err(|error| {
                     if error.kind == yivacy_host::DataError::InvalidIdentifier {
                         UiError::new("octagram_model_limit_reached")
@@ -94,9 +93,7 @@ pub(crate) fn import_octagram_model_from_path(
                         )
                     }
                 })?;
-            Ok(published
-                .config
-                .expect("enabled resource publication updates runtime config"))
+            Ok(config)
         },
     )
 }
@@ -112,7 +109,7 @@ pub(crate) fn remove_octagram_model(root: &DataRoot, id: &str) -> Result<Setting
             move |transaction| {
                 let config_path = transaction.desired_config_path();
                 let config = transaction
-                    .remove_resource(ResourceKind::Octagram, id)
+                    .remove_octagram_model(id)
                     .map_err(|error| {
                         if error.kind == yivacy_host::DataError::InvalidIdentifier {
                             UiError::new("invalid_octagram_model_id")

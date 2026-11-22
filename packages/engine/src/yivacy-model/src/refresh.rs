@@ -21,9 +21,7 @@ use crate::timings::CandidateStageTimings;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_dict::MemoryDictionary;
-use yivacy_pinyin::{
-    canonicalize_code, has_multi_syllable_path, is_single_vowel_syllable, split_pinyin,
-};
+use yivacy_pinyin::{can_split_pinyin, canonicalize_code, is_single_vowel_syllable};
 use yivacy_rules::EngineParameters;
 use yivacy_types::{is_cancelled, LearningSink, LearningToken, Segment, YivacyError};
 
@@ -59,26 +57,25 @@ struct RankedBatch {
 
 /// Returns whether the code can only ever resolve to one terminal vowel.
 fn is_single_final_query(code: &str, canonical_code: &str) -> bool {
-    !code.contains('\'')
-        && split_pinyin(canonical_code).is_some_and(|syllables| {
-            syllables.len() == 1 && is_single_vowel_syllable(&syllables[0])
-        })
+    !code.contains('\'') && is_single_vowel_syllable(canonical_code)
 }
 
 /// Rewrites u/v aliases per apostrophe-separated segment, only where the
 /// result is a valid pinyin spelling (so `bluetooth` is never altered).
 fn canonicalize_query_code(code: &str) -> String {
-    code.split('\'')
-        .map(|segment| {
-            let candidate = canonicalize_code(segment);
-            if candidate != segment && split_pinyin(&candidate).is_some() {
-                candidate
-            } else {
-                segment.to_owned()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("'")
+    let mut result = String::with_capacity(code.len());
+    for (index, segment) in code.split('\'').enumerate() {
+        if index > 0 {
+            result.push('\'');
+        }
+        let candidate = canonicalize_code(segment);
+        if candidate != segment && can_split_pinyin(&candidate) {
+            result.push_str(&candidate);
+        } else {
+            result.push_str(segment);
+        }
+    }
+    result
 }
 
 struct RefreshServices<'a> {
@@ -183,7 +180,8 @@ fn rank_candidates(
     let user_context_for_ranking = user_context_snapshot
         .as_deref()
         .filter(|snapshot| snapshot.has_ranking_data());
-    let multi_syllable_query = code.contains('\'') || has_multi_syllable_path(code);
+    let multi_syllable_query =
+        code.contains('\'') || analysis.pinyin_graph.has_multi_syllable_path();
     let beam_boundary_penalty_units = if octagram.is_some() {
         parameters.ranking.octagram_boundary_penalty_units
     } else {

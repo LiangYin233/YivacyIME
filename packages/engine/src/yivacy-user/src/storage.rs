@@ -1,8 +1,8 @@
 //! SQLite schema, dictionary management, and learning transactions.
 
 use super::data::{
-    valid_entry, UserContextBigram, UserContextUnigram, UserDataEntry, UserDataExport,
-    UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryPage, UserDictionaryRow,
+    valid_entry, UserDataExport, UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryPage,
+    UserDictionaryRow,
 };
 use super::overlay::{OverlayEntry, PermanentOverlayEntry, UserOverlay};
 use super::policy::{ContextKey, ContextSlot, Counters, EntryKey, EventPlan, LearningTarget};
@@ -65,102 +65,155 @@ fn create_user_tables(connection: &Connection) -> Result<(), YivacyError> {
 }
 
 pub(super) fn load_overlay(
-    path: &Path,
+    connection: &Connection,
     parameters: std::sync::Arc<yivacy_rules::LearningParameters>,
 ) -> Result<UserOverlay, YivacyError> {
-    let connection = open_connection(&parameters, path)?;
-    let mut entries = read_entries(&connection)?;
-    // Apply the entry limit to recall and export while keeping stored rows available for deletion.
-    entries.retain(|entry| valid_entry(&entry.code, &entry.text));
-    Ok(overlay_from_export(
-        &UserDataExport {
-            entries,
-            context_unigrams: read_context_unigrams(&connection)?,
-            context_bigrams: read_context_bigrams(&connection)?,
-        },
-        parameters,
-    ))
-}
-
-fn read_entries(connection: &Connection) -> Result<Vec<UserDataEntry>, YivacyError> {
-    let mut statement = connection
-        .prepare(
-            "SELECT layer, code, text, frequency, effective_frequency, source, reading_json FROM ( \
-               SELECT 0 AS layer, code, text, frequency, effective_frequency, source, reading_json FROM user_entry \
-               UNION ALL \
-               SELECT 1 AS layer, code, text, frequency, effective_frequency, NULL, reading_json FROM user_permanent_entry \
-             ) ORDER BY layer, code, text",
-        )
-        .map_err(map_io)?;
-    let rows = statement
-        .query_map([], |row| {
-            let layer = match row.get::<_, i64>(0)? {
-                0 => UserDictionaryLayer::Frequency,
-                1 => UserDictionaryLayer::Permanent,
-                _ => return Err(rusqlite::Error::InvalidQuery),
-            };
-            let source = source_from_i64(row.get::<_, Option<i64>>(5)?)?;
-            let reading_json = row.get::<_, String>(6)?;
-            let reading =
-                serde_json::from_str(&reading_json).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            Ok(UserDataEntry {
-                layer,
-                code: row.get(1)?,
-                text: row.get(2)?,
-                reading,
-                frequency: row.get(3)?,
-                effective_frequency: row.get::<_, f64>(4)?,
-                source,
+    let mut overlay = UserOverlay {
+        parameters: std::sync::Arc::clone(&parameters),
+        ..UserOverlay::default()
+    };
+    {
+        let mut statement = connection
+            .prepare(
+                "SELECT code, text, frequency, effective_frequency, source, reading_json \
+                 FROM user_entry ORDER BY code, text",
+            )
+            .map_err(map_io)?;
+        let rows = statement
+            .query_map([], |row| {
+                let reading_json = row.get::<_, String>(5)?;
+                let reading = serde_json::from_str(&reading_json)
+                    .map_err(|_| rusqlite::Error::InvalidQuery)?;
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, f64>(3)?,
+                    source_from_i64(row.get::<_, Option<i64>>(4)?)?,
+                    reading,
+                ))
             })
-        })
-        .map_err(map_io)?;
-    rows.map(|row| row.map_err(map_io)).collect()
-}
-
-fn read_context_unigrams(connection: &Connection) -> Result<Vec<UserContextUnigram>, YivacyError> {
-    let mut statement = connection
-        .prepare(
-            "SELECT word, frequency, effective_frequency FROM user_context_unigram ORDER BY word",
-        )
-        .map_err(map_io)?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok(UserContextUnigram {
-                word: row.get(0)?,
-                frequency: row.get(1)?,
-                effective_frequency: row.get::<_, f64>(2)?,
+            .map_err(map_io)?;
+        for row in rows {
+            let (code, text, frequency, effective_frequency, source, reading) =
+                row.map_err(map_io)?;
+            if valid_entry(&code, &text) {
+                overlay.counts.insert(
+                    (code, text),
+                    OverlayEntry {
+                        counters: Counters::from_raw(
+                            frequency,
+                            effective_frequency,
+                            parameters.as_ref(),
+                        ),
+                        source: source.ok_or_else(|| YivacyError::new(ErrorCode::Io))?,
+                        reading,
+                    },
+                );
+            }
+        }
+    }
+    {
+        let mut statement = connection
+            .prepare(
+                "SELECT code, text, frequency, effective_frequency, reading_json \
+                 FROM user_permanent_entry ORDER BY code, text",
+            )
+            .map_err(map_io)?;
+        let rows = statement
+            .query_map([], |row| {
+                let reading_json = row.get::<_, String>(4)?;
+                let reading = serde_json::from_str(&reading_json)
+                    .map_err(|_| rusqlite::Error::InvalidQuery)?;
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, f64>(3)?,
+                    reading,
+                ))
             })
-        })
-        .map_err(map_io)?;
-    rows.map(|row| row.map_err(map_io)).collect()
-}
-
-fn read_context_bigrams(connection: &Connection) -> Result<Vec<UserContextBigram>, YivacyError> {
-    let mut statement = connection
-        .prepare("SELECT previous_word, next_word, frequency, effective_frequency FROM user_context_bigram ORDER BY previous_word, next_word")
-        .map_err(map_io)?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok(UserContextBigram {
-                previous_word: row.get(0)?,
-                next_word: row.get(1)?,
-                frequency: row.get(2)?,
-                effective_frequency: row.get::<_, f64>(3)?,
+            .map_err(map_io)?;
+        for row in rows {
+            let (code, text, frequency, effective_frequency, reading) = row.map_err(map_io)?;
+            if valid_entry(&code, &text) {
+                overlay.permanent_entries.insert(
+                    (code, text),
+                    PermanentOverlayEntry {
+                        counters: Counters::from_raw(
+                            frequency,
+                            effective_frequency,
+                            parameters.as_ref(),
+                        ),
+                        reading,
+                    },
+                );
+            }
+        }
+    }
+    {
+        let mut statement = connection
+            .prepare(
+                "SELECT word, frequency, effective_frequency \
+                 FROM user_context_unigram ORDER BY word LIMIT ?1",
+            )
+            .map_err(map_io)?;
+        let limit = i64::try_from(parameters.max_context_entries).unwrap_or(i64::MAX);
+        let rows = statement
+            .query_map(params![limit], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, f64>(2)?,
+                ))
             })
-        })
-        .map_err(map_io)?;
-    rows.map(|row| row.map_err(map_io)).collect()
+            .map_err(map_io)?;
+        for row in rows {
+            let (word, frequency, effective_frequency) = row.map_err(map_io)?;
+            overlay.context_unigrams.insert(
+                word,
+                Counters::from_raw(frequency, effective_frequency, parameters.as_ref()),
+            );
+        }
+    }
+    {
+        let mut statement = connection
+            .prepare(
+                "SELECT previous_word, next_word, frequency, effective_frequency \
+                 FROM user_context_bigram ORDER BY previous_word, next_word LIMIT ?1",
+            )
+            .map_err(map_io)?;
+        let limit = i64::try_from(parameters.max_context_entries).unwrap_or(i64::MAX);
+        let rows = statement
+            .query_map(params![limit], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, f64>(3)?,
+                ))
+            })
+            .map_err(map_io)?;
+        for row in rows {
+            let (previous_word, next_word, frequency, effective_frequency) = row.map_err(map_io)?;
+            overlay.context_bigrams.insert(
+                (previous_word, next_word),
+                Counters::from_raw(frequency, effective_frequency, parameters.as_ref()),
+            );
+        }
+    }
+    Ok(overlay)
 }
 
 pub(super) fn overlay_from_export(
-    export: &UserDataExport,
+    export: UserDataExport,
     parameters: std::sync::Arc<yivacy_rules::LearningParameters>,
 ) -> UserOverlay {
     let mut overlay = UserOverlay {
         parameters: std::sync::Arc::clone(&parameters),
         ..UserOverlay::default()
     };
-    for entry in &export.entries {
+    for entry in export.entries {
         let counters = Counters::from_raw(
             entry.frequency,
             entry.effective_frequency,
@@ -169,20 +222,20 @@ pub(super) fn overlay_from_export(
         match entry.layer {
             UserDictionaryLayer::Frequency => {
                 overlay.counts.insert(
-                    (entry.code.clone(), entry.text.clone()),
+                    (entry.code, entry.text),
                     OverlayEntry {
                         counters,
                         source: entry.source.expect("validated frequency entry has source"),
-                        reading: entry.reading.clone(),
+                        reading: entry.reading,
                     },
                 );
             }
             UserDictionaryLayer::Permanent => {
                 overlay.permanent_entries.insert(
-                    (entry.code.clone(), entry.text.clone()),
+                    (entry.code, entry.text),
                     PermanentOverlayEntry {
                         counters,
-                        reading: entry.reading.clone(),
+                        reading: entry.reading,
                     },
                 );
             }
@@ -190,11 +243,11 @@ pub(super) fn overlay_from_export(
     }
     for entry in export
         .context_unigrams
-        .iter()
+        .into_iter()
         .take(parameters.max_context_entries)
     {
         overlay.context_unigrams.insert(
-            entry.word.clone(),
+            entry.word,
             Counters::from_raw(
                 entry.frequency,
                 entry.effective_frequency,
@@ -204,11 +257,11 @@ pub(super) fn overlay_from_export(
     }
     for entry in export
         .context_bigrams
-        .iter()
+        .into_iter()
         .take(parameters.max_context_entries)
     {
         overlay.context_bigrams.insert(
-            (entry.previous_word.clone(), entry.next_word.clone()),
+            (entry.previous_word, entry.next_word),
             Counters::from_raw(
                 entry.frequency,
                 entry.effective_frequency,

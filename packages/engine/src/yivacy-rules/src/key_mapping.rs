@@ -119,6 +119,29 @@ pub enum CandidateNav {
     Page { delta: i8 },
 }
 
+/// Candidate viewport identities evaluated by engine key routing.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct KeyCandidateViewport {
+    pub visible_ids: Vec<u32>,
+    pub selected_id: Option<u32>,
+}
+
+/// Whether the host should consume or pass through a routed physical key.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyDisposition {
+    Consume,
+    PassThrough,
+}
+
+/// Non-text host effect requested alongside a routed key decision.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum KeyEffect {
+    ToggleInputMode,
+    Navigate { nav: CandidateNav },
+}
+
 impl KeyModifiers {
     /// Shift modifier bit.
     pub const SHIFT: u16 = 1 << 0;

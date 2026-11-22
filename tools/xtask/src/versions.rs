@@ -56,6 +56,21 @@ enum Owner {
 }
 
 impl Owner {
+    fn parse(input: &str) -> Result<Self, String> {
+        match input {
+            "engine" => Ok(Self::Engine),
+            "app" => Ok(Self::App),
+            _ => Err("set requires one version group: engine or app".to_owned()),
+        }
+    }
+
+    fn group(self) -> Group {
+        match self {
+            Self::App => Group::App,
+            Self::Engine => Group::Engine,
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::App => "APP",
@@ -90,7 +105,7 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<i32, String> {
         [command] if command == "show" => read(root)?,
         [command] if command == "check" => check(root)?,
         [command, group, version] if command == "set" => {
-            set(root, Group::parse(group)?, version)?
+            set(root, Owner::parse(group)?, version)?
         }
         [group, increment] => bump(root, Group::parse(group)?, increment)?,
         _ => {
@@ -389,33 +404,32 @@ fn bump(root: &Path, group: Group, level: &str) -> Result<Versions, String> {
     synchronize(root, group, versions)
 }
 
-fn set(root: &Path, group: Group, target: &str) -> Result<Versions, String> {
+fn set(root: &Path, owner: Owner, target: &str) -> Result<Versions, String> {
     let mut versions = check(root)?;
-    match group {
-        Group::Engine => versions.engine = parse_version(Some(target), "ENGINE")?,
-        Group::App => versions.app = parse_version(Some(target), "APP")?,
-        Group::Both => {
-            return Err("set requires one version group: engine or app".to_owned());
-        }
+    match owner {
+        Owner::Engine => versions.engine = parse_version(Some(target), "ENGINE")?,
+        Owner::App => versions.app = parse_version(Some(target), "APP")?,
     }
-    synchronize(root, group, versions)
+    synchronize(root, owner.group(), versions)
 }
 
 fn synchronize(root: &Path, group: Group, versions: Versions) -> Result<Versions, String> {
-    if group.engine() {
-        update_workspace_version(root, ENGINE_MANIFEST, &versions.engine)?;
-    }
-    if group.app() {
-        update_workspace_version(root, super::APP_MANIFEST, &versions.app)?;
-    }
+    let app_manifest_path = root.join(super::APP_MANIFEST);
+    let engine_manifest_path = root.join(ENGINE_MANIFEST);
 
-    // Reload only after every workspace manifest write above: the reloaded
-    // manifests must already carry the new workspace versions.
-    let app = load_workspace(root, super::APP_MANIFEST, Owner::App)?;
-    let engine = load_workspace(root, ENGINE_MANIFEST, Owner::Engine)?;
-    let local_owners = local_owners(&app, &engine);
     if group.app() {
-        update_app_dependency_versions(&app, &engine, &local_owners, &versions.app)?;
+        let app_root = canonicalize(root)?;
+        let mut document = read_toml(&app_manifest_path)?;
+        document["workspace"]["package"]["version"] = value(versions.app.to_string());
+        let member_dirs = workspace_member_dirs(&app_root, &document)?;
+        update_member_dependency_versions(
+            &app_root,
+            &app_manifest_path,
+            &mut document,
+            &member_dirs,
+            &versions.app,
+        )?;
+        write_toml(&app_manifest_path, &document)?;
 
         let path = root.join(FRONTEND_MANIFEST);
         let mut ui = read_toml(&path)?;
@@ -431,6 +445,12 @@ fn synchronize(root: &Path, group: Group, versions: Versions) -> Result<Versions
         if !status.success() {
             return Err("could not synchronize UI versions".to_owned());
         }
+    }
+
+    if group.engine() {
+        let mut document = read_toml(&engine_manifest_path)?;
+        document["workspace"]["package"]["version"] = value(versions.engine.to_string());
+        write_toml(&engine_manifest_path, &document)?;
     }
 
     for manifest in [super::APP_MANIFEST, ENGINE_MANIFEST, FRONTEND_MANIFEST] {
@@ -477,47 +497,57 @@ fn dependency_owner(
     Ok(local_owners.get(&target).copied())
 }
 
-fn update_app_dependency_versions(
-    app: &Workspace,
-    engine: &Workspace,
-    local_owners: &BTreeMap<PathBuf, Owner>,
+fn workspace_member_dirs(
+    workspace_root: &Path,
+    document: &Document,
+) -> Result<Vec<PathBuf>, String> {
+    let members = document["workspace"]["members"].as_array().ok_or_else(|| {
+        format!(
+            "[workspace].members missing in {}",
+            workspace_root.display()
+        )
+    })?;
+    members
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .ok_or_else(|| {
+                    format!(
+                        "workspace member must be a path in {}",
+                        workspace_root.display()
+                    )
+                })
+                .and_then(|path| canonicalize(&workspace_root.join(path)))
+        })
+        .collect()
+}
+
+fn update_member_dependency_versions(
+    workspace_root: &Path,
+    manifest_path: &Path,
+    document: &mut Document,
+    app_member_dirs: &[PathBuf],
     version: &Version,
 ) -> Result<(), String> {
-    for workspace in [app, engine] {
-        let mut document = workspace.document.clone();
-        let dependencies = document["workspace"]["dependencies"]
-            .as_table_like_mut()
-            .ok_or_else(|| {
-                format!(
-                    "[workspace.dependencies] missing in {}",
-                    workspace.manifest.display()
-                )
-            })?;
-        let mut changed = false;
-        for (_, dependency) in dependencies.iter_mut() {
-            if dependency_owner(workspace, dependency, local_owners)? == Some(Owner::App)
-                && dependency.get("version").is_some()
-            {
-                dependency["version"] = value(version.to_string());
-                changed = true;
-            }
-        }
-        if changed {
-            write_toml(&workspace.manifest, &document)?;
+    let dependencies = document["workspace"]["dependencies"]
+        .as_table_like_mut()
+        .ok_or_else(|| {
+            format!(
+                "[workspace.dependencies] missing in {}",
+                manifest_path.display()
+            )
+        })?;
+    for (_, dependency) in dependencies.iter_mut() {
+        let Some(path) = dependency.get("path").and_then(Item::as_str) else {
+            continue;
+        };
+        if dependency.get("version").is_some()
+            && app_member_dirs.contains(&canonicalize(&workspace_root.join(path))?)
+        {
+            dependency["version"] = value(version.to_string());
         }
     }
     Ok(())
-}
-
-fn update_workspace_version(
-    root: &Path,
-    relative_manifest: &str,
-    version: &Version,
-) -> Result<(), String> {
-    let path = root.join(relative_manifest);
-    let mut workspace = read_toml(&path)?;
-    workspace["workspace"]["package"]["version"] = value(version.to_string());
-    write_toml(&path, &workspace)
 }
 
 fn canonicalize(path: &Path) -> Result<PathBuf, String> {

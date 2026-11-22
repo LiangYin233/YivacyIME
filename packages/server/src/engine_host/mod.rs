@@ -1,8 +1,8 @@
 mod host;
 mod view;
 
-pub(crate) use host::{run_merge, HostStep, HostWork, QueryId, RequestId};
 pub use host::{ConnectionId, EngineHost, HostOptions};
+pub(crate) use host::{HostWork, QueryId, RequestId};
 
 use yivacy_ipc::engine::{EngineResponse, ErrorResponse};
 

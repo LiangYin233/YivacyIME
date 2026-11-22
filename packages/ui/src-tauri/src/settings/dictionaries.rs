@@ -147,7 +147,7 @@ fn publish(root: &DataRoot, built: &BuiltDictionary) -> Result<SettingsState, Ui
         transaction
             .write_dictionary_build(&built.image, &built.manifest)
             .map_err(|_| UiError::new("dictionary_write_failed"))?;
-        store::settings_for_transaction(transaction)
+        store::settings_for_transaction(transaction, store::SettingsResources::Dictionaries)
     })
 }
 

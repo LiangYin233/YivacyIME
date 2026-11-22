@@ -1,7 +1,7 @@
 use crate::host_file;
 use std::path::Path;
 use yivacy_rime_import::{build_directory, build_file, BuildReport, DiagnosticSeverity};
-use yivacy_types::{ErrorCode, YivacyError};
+use yivacy_types::ErrorCode;
 
 /// Compiled dictionary image written by `dict build`.
 const IMAGE_FILE: &str = "dictionary.bin";
@@ -10,59 +10,73 @@ const MANIFEST_FILE: &str = "manifest.json";
 
 /// Runs the `dict` subcommand; `args` holds the arguments after `dict`.
 pub(super) fn run_dictionary(args: &[String]) -> i32 {
-    match args.first().map(String::as_str) {
-        Some("check") => {
-            let Some(input) = args.get(1) else {
-                eprintln!("dict check requires a directory or a .dict.yaml file");
-                return 2;
-            };
-            let strict = args.iter().any(|argument| argument == "--strict");
-            check(Path::new(input), strict)
+    match args {
+        [cmd, input] if cmd == "check" && input != "--strict" => check(Path::new(input), false),
+        [cmd, input, flag] if cmd == "check" && flag == "--strict" && input != "--strict" => {
+            check(Path::new(input), true)
         }
-        Some("build") => {
-            let (Some(source), Some(out)) =
-                (option_value(args, "--source"), option_value(args, "--out"))
-            else {
-                eprintln!("dict build requires --source <dir> and --out <dir>");
-                return 2;
-            };
-            build(Path::new(&source), Path::new(&out))
+        [cmd, flag, input] if cmd == "check" && flag == "--strict" && input != "--strict" => {
+            check(Path::new(input), true)
         }
-        _ => 2,
+        [cmd, ..] if cmd == "check" => {
+            eprintln!("usage: yivacy dict check <dir|file> [--strict]");
+            2
+        }
+        [cmd, rest @ ..] if cmd == "build" => parse_build_args(rest)
+            .map(|(source, out)| build(source, out))
+            .unwrap_or_else(|()| {
+                eprintln!("dict build requires --source <dir> --out <dir>");
+                2
+            }),
+        _ => {
+            eprintln!("usage: yivacy dict check <dir|file> [--strict] | dict build --source <dir> --out <dir>");
+            2
+        }
     }
 }
 
-fn option_value(args: &[String], key: &str) -> Option<String> {
-    args.windows(2)
-        .find(|pair| pair[0] == key)
-        .map(|pair| pair[1].clone())
+fn parse_build_args(args: &[String]) -> Result<(&Path, &Path), ()> {
+    let mut source = None;
+    let mut out = None;
+    let mut index = 0;
+    while index < args.len() {
+        let Some(value) = args.get(index + 1) else {
+            return Err(());
+        };
+        match args[index].as_str() {
+            "--source" if source.is_none() => source = Some(Path::new(value)),
+            "--out" if out.is_none() => out = Some(Path::new(value)),
+            _ => return Err(()),
+        }
+        index += 2;
+    }
+    match (source, out) {
+        (Some(source), Some(out)) => Ok((source, out)),
+        _ => Err(()),
+    }
 }
 
-fn load(path: &Path) -> Result<BuildReport, i32> {
-    let report = if path.is_dir() {
-        build_directory(path)
-    } else {
+fn run_report(path: &Path, single_file_allowed: bool) -> Result<BuildReport, i32> {
+    let report = if single_file_allowed && !path.is_dir() {
         build_file(path)
-    };
-    report.map_err(failure)
-}
-
-fn failure(error: YivacyError) -> i32 {
-    eprintln!("dictionary build failed ({})", error.code().as_u32());
-    if error.code() == ErrorCode::Io {
-        4
     } else {
-        3
+        build_directory(path)
     }
-}
-
-fn print_diagnostics(report: &BuildReport) {
+    .map_err(|error| {
+        eprintln!("dictionary build failed ({})", error.code().as_u32());
+        if error.code() == ErrorCode::Io {
+            4
+        } else {
+            3
+        }
+    })?;
     for diagnostic in &report.diagnostics {
         eprintln!(
             "{}:{}: {:?}: {}",
             diagnostic.file, diagnostic.line, diagnostic.severity, diagnostic.message
         );
     }
+    Ok(report)
 }
 
 fn has_error(report: &BuildReport) -> bool {
@@ -73,11 +87,10 @@ fn has_error(report: &BuildReport) -> bool {
 }
 
 fn check(path: &Path, strict: bool) -> i32 {
-    let report = match load(path) {
+    let report = match run_report(path, true) {
         Ok(report) => report,
         Err(code) => return code,
     };
-    print_diagnostics(&report);
     if has_error(&report) || (strict && !report.diagnostics.is_empty()) {
         return 3;
     }
@@ -90,11 +103,10 @@ fn check(path: &Path, strict: bool) -> i32 {
 }
 
 fn build(source: &Path, out: &Path) -> i32 {
-    let report = match build_directory(source).map_err(failure) {
+    let report = match run_report(source, false) {
         Ok(report) => report,
         Err(code) => return code,
     };
-    print_diagnostics(&report);
     if has_error(&report) {
         return 3;
     }

@@ -5,7 +5,9 @@
 //! reconnects the main channel; every request blocks until its reply or a
 //! transport error.
 
-use parking_lot::{Condvar, Mutex as ConnectionMutex, MutexGuard};
+#[cfg(test)]
+use parking_lot::Condvar;
+use parking_lot::Mutex as ConnectionMutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -84,8 +86,8 @@ struct Shared {
     pipe_name: String,
     client_id: String,
     connection: ConnectionMutex<Option<Connection>>,
-    probe_connection: ConnectionMutex<Option<Connection>>,
     query_connection: ConnectionMutex<Option<Connection>>,
+    #[cfg(test)]
     connection_changed: Condvar,
     /// Lets health checks return promptly even while a request or probe owns the pipe.
     connected: AtomicBool,
@@ -108,6 +110,11 @@ impl Shared {
         if let Some(stream) = self.query_stream.lock().expect("query stream").take() {
             stream.shutdown();
         }
+    }
+
+    fn notify_connection_changed(&self) {
+        #[cfg(test)]
+        self.connection_changed.notify_all();
     }
 }
 
@@ -136,8 +143,8 @@ impl EngineClient {
             pipe_name,
             client_id: client_id.into(),
             connection: ConnectionMutex::new(None),
-            probe_connection: ConnectionMutex::new(None),
             query_connection: ConnectionMutex::new(None),
+            #[cfg(test)]
             connection_changed: Condvar::new(),
             connected: AtomicBool::new(false),
             generation: AtomicU64::new(0),
@@ -205,7 +212,7 @@ impl EngineClient {
     /// The call blocks until the reply arrives; only a transport error ends it
     /// early.
     pub fn request(&self, request: &EngineRequest) -> Result<EngineResponse, EngineClientError> {
-        request_shared(&self.shared, request, Instant::now() + REQUEST_WAIT)
+        request_shared(&self.shared, request)
     }
 
     /// Binds background candidate queries to the current engine connection.
@@ -235,12 +242,12 @@ impl EngineRequestHandle {
             client_id: self.shared.client_id.clone(),
             refresh_id,
         };
-        let deadline = Instant::now() + REQUEST_WAIT;
-        let mut slot = lock_until(&self.shared.query_connection, deadline)?;
+        let mut slot = self.shared.query_connection.lock();
         if !self.shared.is_connected_to(generation) {
             return Err(EngineClientError::NotConnected);
         }
-        let connection = Connection::for_generation(&mut slot, &self.shared, generation, deadline)?;
+        let connection =
+            Connection::for_generation(&mut slot, &self.shared, generation, REQUEST_WAIT)?;
         {
             let mut active = self.shared.query_stream.lock().expect("query stream");
             if !self.shared.is_connected_to(generation) {
@@ -248,12 +255,17 @@ impl EngineRequestHandle {
             }
             *active = Some(connection.stream.clone());
         }
+        let mut on_preview = |view| {
+            if self.shared.is_connected_to(generation) {
+                preview(view);
+            }
+        };
         let result = connection
-            .round_trip_engine_with_preview(&request, deadline, |view| {
-                if self.shared.is_connected_to(generation) {
-                    preview(view);
-                }
-            })
+            .round_trip_engine(
+                &request,
+                Instant::now() + REQUEST_WAIT,
+                Some(&mut on_preview),
+            )
             .and_then(|response| validate_response(&request, response));
         self.shared
             .query_stream
@@ -273,15 +285,14 @@ impl EngineRequestHandle {
 fn request_shared(
     shared: &Shared,
     request: &EngineRequest,
-    deadline: Instant,
 ) -> Result<EngineResponse, EngineClientError> {
-    let mut guard = lock_connection_until(shared, deadline)?;
+    let mut guard = shared.connection.lock();
     let Some(connection) = guard.as_mut() else {
         return Err(EngineClientError::NotConnected);
     };
 
     let result = connection
-        .round_trip_engine(request, deadline)
+        .round_trip_engine(request, Instant::now() + REQUEST_WAIT, None)
         .and_then(|response| validate_response(request, response));
     match result {
         Ok(EngineResponse::Error(error)) if error.code == error_code::HELLO_REQUIRED => {
@@ -313,13 +324,13 @@ impl Connection {
         slot: &'a mut Option<Self>,
         shared: &Shared,
         generation: u64,
-        deadline: Instant,
+        connect_timeout: Duration,
     ) -> Result<&'a mut Self, EngineClientError> {
         if let Some(previous) = slot.take_if(|connection| connection.generation != generation) {
             previous.stream.shutdown();
         }
         if slot.is_none() {
-            *slot = Some(Self::open(shared, remaining(deadline)?, generation)?);
+            *slot = Some(Self::open(shared, connect_timeout, generation)?);
         }
         Ok(slot.as_mut().expect("connection opened"))
     }
@@ -328,20 +339,7 @@ impl Connection {
         &mut self,
         request: &EngineRequest,
         deadline: Instant,
-    ) -> Result<EngineResponse, EngineClientError> {
-        let mut first_batch = Vec::new();
-        let mut response = self.round_trip_engine_with_preview(request, deadline, |view| {
-            first_batch = view.candidates;
-        })?;
-        merge_query_preview(&mut response, &mut first_batch)?;
-        Ok(response)
-    }
-
-    fn round_trip_engine_with_preview(
-        &mut self,
-        request: &EngineRequest,
-        deadline: Instant,
-        mut preview: impl FnMut(yivacy_ipc::engine::SessionView),
+        mut on_preview: Option<&mut dyn FnMut(yivacy_ipc::engine::SessionView)>,
     ) -> Result<EngineResponse, EngineClientError> {
         engine_transport::write_request(&mut self.stream, request, deadline)
             .map_err(map_exchange_error)?;
@@ -352,6 +350,9 @@ impl Connection {
                 .map_err(map_exchange_error)?;
             match response {
                 EngineResponse::CandidatePreview(update) => {
+                    let Some(preview) = on_preview.as_deref_mut() else {
+                        return Err(invalid_engine_response());
+                    };
                     if preview_sent
                         || !paged_candidates.is_empty()
                         || update.view.candidate_update != CandidateUpdateKind::Replace
@@ -413,52 +414,6 @@ fn response_view_mut(
     }
 }
 
-fn merge_query_preview(
-    response: &mut EngineResponse,
-    first_batch: &mut Vec<yivacy_ipc::CandidateItem>,
-) -> Result<(), EngineClientError> {
-    let Some(view) = response_view_mut(response) else {
-        return if first_batch.is_empty() {
-            Ok(())
-        } else {
-            Err(invalid_engine_response())
-        };
-    };
-    if view.candidate_update == CandidateUpdateKind::Append {
-        first_batch.append(&mut view.candidates);
-        view.candidates = std::mem::take(first_batch);
-        view.candidate_update = CandidateUpdateKind::Replace;
-    } else if !first_batch.is_empty() {
-        return Err(invalid_engine_response());
-    }
-    Ok(())
-}
-
-fn lock_until<'a, T>(
-    mutex: &'a ConnectionMutex<T>,
-    deadline: Instant,
-) -> Result<MutexGuard<'a, T>, EngineClientError> {
-    mutex
-        .try_lock_until(deadline)
-        .ok_or(EngineClientError::Timeout)
-}
-
-fn lock_connection_until<'a>(
-    shared: &'a Shared,
-    deadline: Instant,
-) -> Result<MutexGuard<'a, Option<Connection>>, EngineClientError> {
-    lock_until(&shared.connection, deadline)
-}
-
-fn remaining(deadline: Instant) -> Result<Duration, EngineClientError> {
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    if remaining.is_zero() {
-        Err(EngineClientError::Timeout)
-    } else {
-        Ok(remaining)
-    }
-}
-
 fn map_pipe_error(error: PipeError) -> EngineClientError {
     match error {
         PipeError::Io(error) if error.kind() == std::io::ErrorKind::TimedOut => {
@@ -503,11 +458,6 @@ fn validate_response(
         (EngineRequest::Hello(_), EngineResponse::Hello(_))
             | (EngineRequest::Attach(_), EngineResponse::Update(_))
             | (EngineRequest::Input(_), EngineResponse::Update(_))
-            | (EngineRequest::Edit(_), EngineResponse::Update(_))
-            | (
-                EngineRequest::RefreshCandidates { .. },
-                EngineResponse::Update(_)
-            )
             | (
                 EngineRequest::QueryCandidates { .. },
                 EngineResponse::Update(_)
@@ -553,15 +503,11 @@ fn disconnect(shared: &Shared, slot: &mut Option<Connection>) {
     set_active_stream(shared, None);
 }
 
-fn lock_connection(shared: &Shared) -> MutexGuard<'_, Option<Connection>> {
-    shared.connection.lock()
-}
-
 impl Drop for EngineClient {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Release);
         self.cancel_query();
-        self.shared.connection_changed.notify_all();
+        self.shared.notify_connection_changed();
         if let Some(worker) = self.worker.as_ref() {
             worker.thread().unpark();
         }
@@ -577,6 +523,7 @@ impl Drop for EngineClient {
 
 fn monitor(shared: Arc<Shared>) {
     let mut polls_since_probe = 0u32;
+    let mut probe_connection = None;
     while !shared.stop.load(Ordering::Acquire) {
         if !shared.connected.load(Ordering::Acquire) {
             greet(&shared);
@@ -585,7 +532,7 @@ fn monitor(shared: Arc<Shared>) {
             polls_since_probe += 1;
             if polls_since_probe >= POLLS_PER_PROBE {
                 polls_since_probe = 0;
-                probe(&shared);
+                probe(&shared, &mut probe_connection);
             }
         }
         sleep_or_stop(CONNECT_RETRY);
@@ -597,29 +544,26 @@ fn monitor(shared: Arc<Shared>) {
 /// A pipe connection left behind by a restarted backend looks healthy until
 /// something uses it, so an idle bridge would keep claiming keys for an engine
 /// that is gone. A bounded status probe detects that and drops the stream.
-fn probe(shared: &Shared) {
-    let deadline = Instant::now() + PROBE_TIMEOUT;
-    let Some(mut slot) = shared.probe_connection.try_lock() else {
-        return;
-    };
+fn probe(shared: &Shared, probe_connection: &mut Option<Connection>) {
     let generation = shared.generation.load(Ordering::Acquire);
     let outcome = (|| {
-        let connection = Connection::for_generation(&mut slot, shared, generation, deadline)?;
+        let connection =
+            Connection::for_generation(probe_connection, shared, generation, PROBE_TIMEOUT)?;
         *shared.probe_stream.lock().expect("probe stream") = Some(connection.stream.clone());
         engine_transport::exchange(
             &mut connection.stream,
             &EngineRequest::Probe {
                 client_id: shared.client_id.clone(),
             },
-            deadline,
+            Instant::now() + PROBE_TIMEOUT,
         )
         .map_err(map_exchange_error)
     })();
+    shared.probe_stream.lock().expect("probe stream").take();
     if !matches!(outcome, Ok(EngineResponse::Ack)) {
-        if let Some(connection) = slot.take() {
+        if let Some(connection) = probe_connection.take() {
             connection.stream.shutdown();
         }
-        shared.probe_stream.lock().expect("probe stream").take();
         shared.connected.store(false, Ordering::Release);
         shutdown_slot(&shared.active_stream);
         debug::log("engine", "liveness probe lost the main client");
@@ -631,14 +575,13 @@ fn greet(shared: &Shared) {
     if shared.stop.load(Ordering::Acquire) {
         return;
     }
-    let mut slot = lock_connection(shared);
-    if !shared.connected.load(Ordering::Acquire) {
-        disconnect(shared, &mut slot);
-    }
-    let already_connected = slot.is_some();
-    drop(slot);
-    if already_connected {
-        return;
+    {
+        let mut slot = shared.connection.lock();
+        if !shared.connected.load(Ordering::Acquire) {
+            disconnect(shared, &mut slot);
+        } else if slot.is_some() {
+            return;
+        }
     }
     let generation = shared.generation.load(Ordering::Acquire) + 1;
     let mut connection = match Connection::open(shared, CONNECT_RETRY, generation) {
@@ -659,22 +602,16 @@ fn greet(shared: &Shared) {
         .map_err(map_exchange_error);
     match greeting {
         Ok(_) => {
-            if shared.stop.load(Ordering::Acquire) {
-                connection.stream.shutdown();
-                set_active_stream(shared, None);
-                return;
-            }
-            let mut slot = lock_connection(shared);
+            let mut slot = shared.connection.lock();
             if slot.is_some() || shared.stop.load(Ordering::Acquire) {
                 connection.stream.shutdown();
                 set_active_stream(shared, None);
                 return;
             }
-            set_active_stream(shared, Some(connection.stream.clone()));
             shared.generation.store(generation, Ordering::Release);
             *slot = Some(connection);
             shared.connected.store(true, Ordering::Release);
-            shared.connection_changed.notify_all();
+            shared.notify_connection_changed();
             drop(slot);
             let wake = shared
                 .connection_waker

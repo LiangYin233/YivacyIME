@@ -56,7 +56,6 @@ pub(crate) fn is_app_container() -> bool {
     false
 }
 
-mod bridge;
 mod debug;
 
 #[cfg(windows)]

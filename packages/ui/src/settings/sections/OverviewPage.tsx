@@ -9,7 +9,7 @@ import { useSettings } from "../store";
 import { Toggle } from "../components/Toggle";
 import { SettingsSelect } from "../components/SettingsSelect";
 import { usePendingAction } from "../usePendingAction";
-import type { AbbreviationPresetId, OpenCcProfile, PagingShortcutId, ToggleShortcutKeyId } from "../../types";
+import type { OpenCcProfile, PagingShortcutId, ToggleShortcutKeyId } from "../../types";
 
 const PRIVACY_GUARANTEES = [
   {
@@ -144,22 +144,9 @@ export function OverviewPage() {
     runPending(() => update(...args));
 
   const saveExtensions = (
-    extensions: typeof settings.extensions,
+    patch: Partial<typeof settings.extensions>,
     message: string,
-  ) => saveInputPreference({ type: "extensions", extensions }, message);
-
-  const setPagingShortcut = async (id: PagingShortcutId, enabled: boolean) => {
-    await saveInputPreference({ type: "paging_shortcut", id, enabled }, "翻页快捷键已保存，重启引擎后生效");
-  };
-
-  const setAbbreviation = async (id: AbbreviationPresetId, enabled: boolean) => {
-    await saveInputPreference({ type: "abbreviation", id, enabled }, "简拼设置已保存，重启引擎后生效");
-  };
-
-  const setToggleShortcut = async (id: ToggleShortcutKeyId, enabled: boolean) => {
-    const keys = withToggled(TOGGLE_SHORTCUTS, settings.toggle_input_shortcuts, id, enabled);
-    await saveInputPreference({ type: "toggle_shortcuts", keys }, "切换快捷键已保存，重启引擎后生效");
-  };
+  ) => saveInputPreference({ type: "extensions", extensions: { ...settings.extensions, ...patch } }, message);
 
   return (
     <div className="overview-layout">
@@ -177,7 +164,10 @@ export function OverviewPage() {
                 ariaSuffix="切换中英文"
                 value={settings.toggle_input_shortcuts}
                 disabled={savingInputPreference}
-                onChange={(id, enabled) => void setToggleShortcut(id, enabled)}
+                onChange={(id, enabled) => {
+                  const keys = withToggled(TOGGLE_SHORTCUTS, settings.toggle_input_shortcuts, id, enabled);
+                  void saveInputPreference({ type: "toggle_shortcuts", keys }, "切换快捷键已保存，重启引擎后生效");
+                }}
               />
             </div>
             {settings.custom_toggle_keys.length > 0 ? (
@@ -194,7 +184,7 @@ export function OverviewPage() {
                 ariaSuffix="翻页"
                 value={settings.paging_shortcuts}
                 disabled={savingInputPreference}
-                onChange={(id, enabled) => void setPagingShortcut(id, enabled)}
+                onChange={(id, enabled) => void saveInputPreference({ type: "paging_shortcut", id, enabled }, "翻页快捷键已保存，重启引擎后生效")}
               />
             </div>
           </div>
@@ -206,7 +196,8 @@ export function OverviewPage() {
               id="learning-toggle"
               label="个性化学习"
               checked={settings.learning_enabled}
-              onChange={(enabled) => void update({ type: "learning", enabled }, enabled ? "个性化学习已开启，重启引擎后生效" : "个性化学习已关闭，重启引擎后生效")}
+              disabled={savingInputPreference}
+              onChange={(enabled) => void saveInputPreference({ type: "learning", enabled }, enabled ? "个性化学习已开启，重启引擎后生效" : "个性化学习已关闭，重启引擎后生效")}
             />
             <ToggleLine
               id="first-letter-abbreviation"
@@ -214,7 +205,7 @@ export function OverviewPage() {
               hint="例如 nh → 你好；重启引擎后生效"
               checked={settings.first_letter_abbreviation}
               disabled={savingInputPreference}
-              onChange={(enabled) => void setAbbreviation("first_letter", enabled)}
+              onChange={(enabled) => void saveInputPreference({ type: "abbreviation", id: "first_letter", enabled }, "简拼设置已保存，重启引擎后生效")}
             />
             <ToggleLine
               id="retroflex-abbreviation"
@@ -222,7 +213,7 @@ export function OverviewPage() {
               hint="使用双字母声母简拼；末尾拼音补全始终保留"
               checked={settings.retroflex_abbreviation}
               disabled={savingInputPreference}
-              onChange={(enabled) => void setAbbreviation("retroflex", enabled)}
+              onChange={(enabled) => void saveInputPreference({ type: "abbreviation", id: "retroflex", enabled }, "简拼设置已保存，重启引擎后生效")}
             />
             <ToggleLine
               id="emoji-enabled"
@@ -230,10 +221,7 @@ export function OverviewPage() {
               hint="完整词条匹配时显示 Emoji 候选；重启引擎后生效"
               checked={settings.extensions.emoji_enabled}
               disabled={savingInputPreference}
-              onChange={(enabled) => {
-                const extensions = { ...settings.extensions, emoji_enabled: enabled };
-                void saveExtensions(extensions, "表情联想设置已保存，重启引擎后生效");
-              }}
+              onChange={(emoji_enabled) => void saveExtensions({ emoji_enabled }, "表情联想设置已保存，重启引擎后生效")}
             />
             <ToggleLine
               id="symbol-enabled"
@@ -241,10 +229,7 @@ export function OverviewPage() {
               hint="完整词条匹配时显示符号候选；重启引擎后生效"
               checked={settings.extensions.symbol_enabled}
               disabled={savingInputPreference}
-              onChange={(enabled) => {
-                const extensions = { ...settings.extensions, symbol_enabled: enabled };
-                void saveExtensions(extensions, "符号联想设置已保存，重启引擎后生效");
-              }}
+              onChange={(symbol_enabled) => void saveExtensions({ symbol_enabled }, "符号联想设置已保存，重启引擎后生效")}
             />
             <label className="setting-line" htmlFor="opencc-profile">
               <span><strong>输出字形</strong><small>候选显示与上屏使用所选字形；重启引擎后生效</small></span>
@@ -253,13 +238,10 @@ export function OverviewPage() {
                 width="wide"
                 value={settings.extensions.opencc_profile}
                 disabled={savingInputPreference}
-                onChange={(event) => {
-                  const extensions = {
-                    ...settings.extensions,
-                    opencc_profile: event.currentTarget.value as typeof settings.extensions.opencc_profile,
-                  };
-                  void saveExtensions(extensions, "输出字形设置已保存，重启引擎后生效");
-                }}
+                onChange={(event) => void saveExtensions(
+                  { opencc_profile: event.currentTarget.value as typeof settings.extensions.opencc_profile },
+                  "输出字形设置已保存，重启引擎后生效",
+                )}
               >
                 <option value="unchanged">保持原文</option>
                 {OPENCC_OPTION_GROUPS.map((group) => (

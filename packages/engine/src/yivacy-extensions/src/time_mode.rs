@@ -3,22 +3,8 @@
 use crate::mode::{ModeCandidate, ModeProvider};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+pub use yivacy_rules::LocalDateTime;
 use yivacy_types::{is_cancelled, YivacyError};
-
-/// Platform-neutral local wall-clock snapshot consumed by [`TimeModeProvider`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct LocalDateTime {
-    pub year: i32,
-    pub month: u8,
-    pub day: u8,
-    /// Day of week where `0` is Sunday and `6` is Saturday.
-    pub weekday: u8,
-    pub hour: u8,
-    pub minute: u8,
-    pub second: u8,
-    pub utc_offset_minutes: i16,
-    pub unix_seconds: i64,
-}
 
 /// Built-in `time\` extension provider backed by an injected local clock.
 pub struct TimeModeProvider {

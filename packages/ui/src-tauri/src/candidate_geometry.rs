@@ -107,35 +107,33 @@ fn candidate_monitor_contains_point(monitor: &Monitor, point: (i32, i32)) -> boo
         && i64::from(point.1) < bottom
 }
 
+fn area_from_bounds(x: i32, y: i32, width: u32, height: u32) -> CandidateWorkArea {
+    CandidateWorkArea {
+        left: x,
+        top: y,
+        right: x.saturating_add(i32::try_from(width).unwrap_or(i32::MAX)),
+        bottom: y.saturating_add(i32::try_from(height).unwrap_or(i32::MAX)),
+    }
+}
+
 fn candidate_work_area(monitor: &Monitor) -> CandidateWorkArea {
     let work_area = monitor.work_area();
-    let mut area = CandidateWorkArea {
-        left: work_area.position.x,
-        top: work_area.position.y,
-        right: work_area
-            .position
-            .x
-            .saturating_add(i32::try_from(work_area.size.width).unwrap_or(i32::MAX)),
-        bottom: work_area
-            .position
-            .y
-            .saturating_add(i32::try_from(work_area.size.height).unwrap_or(i32::MAX)),
-    };
+    let area = area_from_bounds(
+        work_area.position.x,
+        work_area.position.y,
+        work_area.size.width,
+        work_area.size.height,
+    );
     if area.width() == 0 || area.height() == 0 {
         let position = monitor.position();
         let size = monitor.size();
-        area = CandidateWorkArea {
-            left: position.x,
-            top: position.y,
-            right: position
-                .x
-                .saturating_add(i32::try_from(size.width).unwrap_or(i32::MAX)),
-            bottom: position
-                .y
-                .saturating_add(i32::try_from(size.height).unwrap_or(i32::MAX)),
-        };
+        return area_from_bounds(position.x, position.y, size.width, size.height);
     }
     area
+}
+
+fn max_logical_extent(physical: u32, scale_factor: f64) -> u32 {
+    (f64::from(physical) / scale_factor).floor().max(1.0) as u32
 }
 
 pub(super) fn candidate_display(
@@ -143,36 +141,37 @@ pub(super) fn candidate_display(
     anchor: ScreenRect,
 ) -> Result<CandidateDisplay, UiError> {
     let monitors = window.available_monitors().unwrap_or_default();
-    let cursor = window
-        .cursor_position()
-        .ok()
-        .map(|position| (position.x.round() as i32, position.y.round() as i32));
-    let anchor_point = candidate_anchor_is_valid(anchor).then(|| candidate_anchor_center(anchor));
-    let anchor_monitor = anchor_point.and_then(|point| {
-        monitors
-            .iter()
-            .find(|monitor| candidate_monitor_contains_point(monitor, point))
-            .cloned()
-    });
-    let cursor_monitor = cursor.and_then(|point| {
-        monitors
-            .iter()
-            .find(|monitor| candidate_monitor_contains_point(monitor, point))
-            .cloned()
-    });
-    let anchor_monitor_is_valid = anchor_monitor.is_some();
-    let cursor_monitor_is_valid = cursor_monitor.is_some();
-    let monitor = anchor_monitor
-        .or(cursor_monitor)
-        .or_else(|| window.primary_monitor().ok().flatten())
-        .or_else(|| monitors.into_iter().next())
-        .ok_or_else(|| UiError::new("candidate_monitor_missing"))?;
-    let work_area = candidate_work_area(&monitor);
-    let effective_anchor = if candidate_anchor_is_valid(anchor) && anchor_monitor_is_valid {
-        anchor
+    let anchor_monitor = candidate_anchor_is_valid(anchor)
+        .then(|| candidate_anchor_center(anchor))
+        .and_then(|point| {
+            monitors
+                .iter()
+                .find(|monitor| candidate_monitor_contains_point(monitor, point))
+                .cloned()
+        });
+    let (monitor, anchor_override, fallback_cursor) = if let Some(monitor) = anchor_monitor {
+        (monitor, Some(anchor), None)
     } else {
-        candidate_fallback_anchor(cursor.filter(|_| cursor_monitor_is_valid), work_area)
+        let cursor = window
+            .cursor_position()
+            .ok()
+            .map(|position| (position.x.round() as i32, position.y.round() as i32));
+        let cursor_monitor = cursor.and_then(|point| {
+            monitors
+                .iter()
+                .find(|monitor| candidate_monitor_contains_point(monitor, point))
+                .cloned()
+        });
+        let valid_cursor = cursor.filter(|_| cursor_monitor.is_some());
+        let monitor = cursor_monitor
+            .or_else(|| window.primary_monitor().ok().flatten())
+            .or_else(|| monitors.into_iter().next())
+            .ok_or_else(|| UiError::new("candidate_monitor_missing"))?;
+        (monitor, None, valid_cursor)
     };
+    let work_area = candidate_work_area(&monitor);
+    let effective_anchor =
+        anchor_override.unwrap_or_else(|| candidate_fallback_anchor(fallback_cursor, work_area));
     let scale_factor = monitor.scale_factor();
     Ok(CandidateDisplay {
         work_area,
@@ -195,12 +194,8 @@ pub(super) fn candidate_window_limits_for_display(
             right: display.work_area.right,
             bottom: display.work_area.bottom,
         },
-        max_window_width: (f64::from(display.work_area.width()) / display.scale_factor)
-            .floor()
-            .max(1.0) as u32,
-        max_window_height: (f64::from(display.work_area.height()) / display.scale_factor)
-            .floor()
-            .max(1.0) as u32,
+        max_window_width: max_logical_extent(display.work_area.width(), display.scale_factor),
+        max_window_height: max_logical_extent(display.work_area.height(), display.scale_factor),
     }
 }
 
@@ -260,9 +255,14 @@ pub(super) fn candidate_physical_size(
     height: u32,
     display: CandidateDisplay,
 ) -> PhysicalSize<u32> {
-    let limits = candidate_window_limits_for_display(display);
-    let width = candidate_window_width(width, limits.max_window_width);
-    let height = candidate_window_height(height, limits.max_window_height);
+    let width = candidate_window_width(
+        width,
+        max_logical_extent(display.work_area.width(), display.scale_factor),
+    );
+    let height = candidate_window_height(
+        height,
+        max_logical_extent(display.work_area.height(), display.scale_factor),
+    );
     PhysicalSize::new(
         ((f64::from(width) * display.scale_factor).round() as u32)
             .min(display.work_area.width())

@@ -50,18 +50,20 @@ impl Session {
         context: &KeyRoutingContext,
     ) -> Result<KeyRoutingDecision, YivacyError> {
         self.ensure_owner_thread()?;
-        let mut refreshed = false;
-        let execution = loop {
-            let state = self.key_session_state();
-            match self.key_state.plan_key_event(event, context, state) {
-                KeyRoutePlan::Execute(execution) => break execution,
-                KeyRoutePlan::CandidatesRequired if !refreshed => {
-                    self.refresh_candidates_for_key()?;
-                    refreshed = true;
-                }
-                // A cancelled or empty refresh leaves the key consumed.
-                KeyRoutePlan::CandidatesRequired => {
-                    return Ok(self.consume_on_limit(KeyIdentity::from(event.stroke)));
+        let state = self.key_session_state();
+        let execution = match self.key_state.plan_key_event(event, context, state) {
+            KeyRoutePlan::Execute(execution) => execution,
+            KeyRoutePlan::CandidatesRequired => {
+                let computation = self.compute_candidates_sync()?;
+                self.publish_computation(computation, None);
+                match self
+                    .key_state
+                    .plan_key_event(event, context, self.key_session_state())
+                {
+                    KeyRoutePlan::Execute(execution) => execution,
+                    KeyRoutePlan::CandidatesRequired => {
+                        unreachable!("candidates were just computed for this revision")
+                    }
                 }
             }
         };
@@ -73,14 +75,6 @@ impl Session {
             self.clear_committed_gram_context();
         }
         Ok(decision)
-    }
-
-    /// Computes the candidates a key route needs, on the owner thread.
-    fn refresh_candidates_for_key(&mut self) -> Result<(), YivacyError> {
-        if let Some(computation) = self.run_sync_candidate_query()? {
-            self.publish_computation(computation, None);
-        }
-        Ok(())
     }
 
     fn key_session_state(&self) -> KeySessionState {
@@ -105,26 +99,28 @@ impl Session {
             KeyCommand::Decision {
                 disposition,
                 effect,
-            } => Ok(self.finish_decision(completion, disposition, effect, None, false)),
+                cancel_extension,
+            } => {
+                let snapshot = if cancel_extension {
+                    Some(self.handle(Action::Cancel)?.snapshot)
+                } else {
+                    None
+                };
+                let candidates_changed = snapshot.is_some();
+                Ok(self.finish_decision(
+                    completion,
+                    disposition,
+                    effect,
+                    snapshot,
+                    candidates_changed,
+                ))
+            }
             KeyCommand::EnterExtensionMode => {
                 let result = self.enter_extension_mode()?;
                 Ok(self.finish_decision(
                     completion,
                     KeyDisposition::Consume,
                     None,
-                    Some(result.snapshot),
-                    true,
-                ))
-            }
-            KeyCommand::Cancel {
-                disposition,
-                effect,
-            } => {
-                let result = self.handle(Action::Cancel)?;
-                Ok(self.finish_decision(
-                    completion,
-                    disposition,
-                    effect,
                     Some(result.snapshot),
                     true,
                 ))
@@ -194,16 +190,13 @@ impl Session {
         snapshot: Option<Snapshot>,
         candidates_changed: bool,
     ) -> KeyRoutingDecision {
-        let mut decision = self.decision(
+        let decision = self.decision(
             completion.identity,
             disposition,
             effect,
             snapshot,
             candidates_changed,
         );
-        if let Some(override_disposition) = completion.override_disposition {
-            decision.disposition = override_disposition;
-        }
         self.key_state
             .finish_execution(completion.alternating_mapping_index);
         decision
@@ -253,29 +246,16 @@ impl Session {
         self.finish_decision(completion, KeyDisposition::Consume, None, None, false)
     }
 
-    fn finish_commit_with_suffix(
+    fn commit_default_on_limit(
         &mut self,
         completion: KeyCompletion,
         suffix: &str,
         candidates_changed_on_clear: bool,
     ) -> Result<KeyRoutingDecision, YivacyError> {
-        let result = self.commit_with_suffix(suffix);
+        let result = self.commit_default_candidate(self.mode, suffix);
         self.finish_handle_on_limit(completion, result, |handled| {
             handled.committed.is_some() || candidates_changed_on_clear
         })
-    }
-
-    /// Commits a suffix whose candidate selection needs its list computed inline.
-    fn commit_with_computed_suffix(
-        &mut self,
-        completion: KeyCompletion,
-        suffix: &str,
-    ) -> Result<KeyRoutingDecision, YivacyError> {
-        let Some(computation) = self.run_sync_candidate_query()? else {
-            return Ok(self.consume_on_limit(completion.identity));
-        };
-        let result = self.commit_computed_candidates(computation, suffix);
-        self.finish_handle_on_limit(completion, result, |_| true)
     }
 
     fn commit_active_with_suffix(
@@ -289,26 +269,22 @@ impl Session {
             return Ok(self.consume_unchanged(completion));
         }
         if let Some(candidate_id) = self.active_candidate(context) {
-            let outcome = match self.select_candidate_deferred_with_suffix(candidate_id, suffix) {
-                Ok(result) if result.committed.is_none() && !suffix.is_empty() => {
-                    self.commit_with_computed_suffix(completion, suffix)
-                }
-                Ok(result) => {
+            let outcome = self
+                .commit_candidate_with_suffix(candidate_id, suffix)
+                .map(|result| {
                     let candidates_changed = result.committed.is_some() || !before_candidates_empty;
-                    Ok(self.finish_decision(
+                    self.finish_decision(
                         completion,
                         KeyDisposition::Consume,
                         None,
                         Some(result.snapshot),
                         candidates_changed,
-                    ))
-                }
-                Err(error) => Err(error),
-            };
+                    )
+                });
             return self.or_consume_on_limit(completion, outcome);
         }
 
-        self.finish_commit_with_suffix(completion, suffix, !before_candidates_empty)
+        self.commit_default_on_limit(completion, suffix, !before_candidates_empty)
     }
 
     fn select_current_candidate(
@@ -323,7 +299,7 @@ impl Session {
             if self.mode.is_extension() {
                 return Ok(self.consume_unchanged(completion));
             }
-            return self.finish_commit_with_suffix(completion, "", false);
+            return self.commit_default_on_limit(completion, "", false);
         };
 
         self.apply_deferred_candidate_selection(candidate_id, completion)

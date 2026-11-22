@@ -44,48 +44,41 @@ impl SharedState {
     }
 
     /// Classifies a key-down with the local preflight without IPC.
-    fn test_key_down(
-        &self,
-        context: &Ref<ITfContext>,
-        wparam: WPARAM,
-        lparam: LPARAM,
-    ) -> Option<PreparedKey> {
-        let _busy = self.enter_key_callback(context)?;
+    fn test_key_down(&self, context: &ITfContext, wparam: WPARAM, lparam: LPARAM) -> PreparedKey {
+        let context_key = edit_session::context_key(context);
         let (stroke, phase) = normalize_key(wparam, lparam);
         let identity = KeyIdentity::from(&stroke);
-        let offer = context
-            .ok()
-            .is_ok_and(|context| self.offers_key_to_engine(context, &stroke));
+        let offer = self.offers_key_to_engine(context_key, &stroke);
         if !offer {
             self.mark_tap_chorded(identity, stroke.repeat);
         }
-        Some(PreparedKey {
+        PreparedKey {
             identity,
+            context_key,
             stroke: offer.then_some((stroke, phase)),
-        })
+        }
     }
 
     /// The key-down half of the engine decision, answered without IPC.
-    fn offers_key_to_engine(&self, context: &ITfContext, stroke: &KeyStrokeView) -> bool {
-        let key = edit_session::context_key(context);
-        // The engine only cancels unmatched keys in an extension mode, so
-        // those keys stay claimed to keep the mode cancellable.
-        let extension_mode = self
+    fn offers_key_to_engine(&self, key: usize, stroke: &KeyStrokeView) -> bool {
+        let (composing, extension_mode) = self
             .active_context
             .borrow()
             .as_ref()
             .filter(|state| state.key == key)
             .and_then(|state| state.view.as_ref())
-            .is_some_and(|view| view.teardown_policy == TeardownPolicy::CancelComposition);
-        self.preflight.borrow().eats(
-            stroke,
-            self.mode.mode(),
-            self.composing(key),
-            extension_mode,
-        )
+            .map_or((false, false), |view| {
+                (
+                    view.composing,
+                    view.teardown_policy == TeardownPolicy::CancelComposition,
+                )
+            });
+        self.preflight
+            .borrow()
+            .eats(stroke, self.mode.mode(), composing, extension_mode)
     }
 
-    fn route_key_stroke(
+    fn route_key_release(
         &self,
         context: Ref<ITfContext>,
         stroke: KeyStrokeView,
@@ -276,9 +269,13 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         // Claim only the keys the engine consumes: a host that took a claimed
         // key does not reliably hand it back when OnKeyDown declines it.
         self.prepared_key.set(None);
-        let Some(prepared) = self.test_key_down(&context, wparam, lparam) else {
+        let Some(_busy) = self.enter_key_callback(&context) else {
             return Ok(false.into());
         };
+        let Ok(raw_context) = context.ok() else {
+            return Ok(false.into());
+        };
+        let prepared = self.test_key_down(raw_context, wparam, lparam);
         let offer = prepared.stroke.is_some();
         self.prepared_key.set(Some(prepared));
         Ok(offer.into())
@@ -303,17 +300,33 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         wparam: windows::Win32::Foundation::WPARAM,
         lparam: windows::Win32::Foundation::LPARAM,
     ) -> windows::core::Result<windows::core::BOOL> {
-        let identity = key_identity(wparam, lparam);
-        let prepared = self
-            .prepared_key
-            .take()
-            .filter(|prepared| prepared.identity == identity)
-            // Some hosts deliver a key without testing it first.
-            .or_else(|| self.test_key_down(&context, wparam, lparam));
-        let Some((stroke, phase)) = prepared.and_then(|prepared| prepared.stroke) else {
+        let Ok(raw_context) = context.ok() else {
+            self.prepared_key.set(None);
             return Ok(false.into());
         };
-        self.route_key_stroke(context, stroke, phase, false)
+        let identity = key_identity(wparam, lparam);
+        let ctx_key = edit_session::context_key(raw_context);
+        let Some(_busy) = self.enter_key_callback(&context) else {
+            self.prepared_key.set(None);
+            return Ok(false.into());
+        };
+        let stroke = match self
+            .prepared_key
+            .take()
+            .filter(|prepared| prepared.identity == identity && prepared.context_key == ctx_key)
+        {
+            Some(prepared) => prepared.stroke,
+            // Some hosts deliver a key without testing it first.
+            None => self.test_key_down(raw_context, wparam, lparam).stroke,
+        };
+        let Some((stroke, phase)) = stroke else {
+            return Ok(false.into());
+        };
+        self.apply_pending_candidate_actions();
+        let owned_context = raw_context.clone();
+        Ok(self
+            .apply_engine_key(&owned_context, ctx_key, stroke, phase, false)
+            .into())
     }
 
     fn OnKeyUp(
@@ -326,7 +339,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             return Ok(false.into());
         };
         let (stroke, phase) = normalize_key(wparam, lparam);
-        self.route_key_stroke(context, stroke, phase, tap.chorded)
+        self.route_key_release(context, stroke, phase, tap.chorded)
     }
 
     fn OnPreservedKey(

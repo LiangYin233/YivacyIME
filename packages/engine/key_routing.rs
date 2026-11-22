@@ -29,7 +29,6 @@ pub(super) enum KeyRoutePlan {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct KeyCompletion {
     pub(super) identity: KeyIdentity,
-    pub(super) override_disposition: Option<KeyDisposition>,
     pub(super) alternating_mapping_index: Option<usize>,
 }
 
@@ -44,12 +43,9 @@ pub(super) enum KeyCommand {
     Decision {
         disposition: KeyDisposition,
         effect: Option<KeyEffect>,
+        cancel_extension: bool,
     },
     EnterExtensionMode,
-    Cancel {
-        disposition: KeyDisposition,
-        effect: Option<KeyEffect>,
-    },
     Edit(Action),
     Action(Action),
     CommitActive,
@@ -182,11 +178,7 @@ impl KeyRouteState {
                 let intent = self.resolve_key_down_intent(event.stroke, context, state);
                 !context.navigation_pending && key_down_intent_requires_candidates(&intent, state)
             }
-            KeyEventPhase::Up => {
-                !context.tap_chorded
-                    && !context.navigation_pending
-                    && self.key_up_requires_candidates(event.stroke, state)
-            }
+            KeyEventPhase::Up => self.key_up_needs_candidates(event.stroke, context, state),
         }
     }
 
@@ -251,7 +243,14 @@ impl KeyRouteState {
                 index: mapping_index,
                 trigger: ConfigKeyMappingTrigger::Down,
                 output,
-            } => self.plan_output(mapping_index, output, context, state, stroke),
+            } => self.plan_output(
+                mapping_index,
+                output,
+                KeyEventPhase::Down,
+                context,
+                state,
+                stroke,
+            ),
             KeyIntent::ExtensionEntry => (KeyCommand::EnterExtensionMode, None),
             KeyIntent::Mapping {
                 trigger: ConfigKeyMappingTrigger::Tap,
@@ -261,20 +260,15 @@ impl KeyRouteState {
                 (consume_command(), None)
             }
             KeyIntent::Mapping { .. } => (pass_through_command(), None),
-            KeyIntent::Unmapped if state.extension_mode => (
-                KeyCommand::Cancel {
-                    disposition: KeyDisposition::PassThrough,
-                    effect: None,
-                },
-                None,
-            ),
+            KeyIntent::Unmapped if state.extension_mode => {
+                (KeyCommand::PassKeyToHost { stroke }, None)
+            }
             KeyIntent::Unmapped => (pass_through_command(), None),
         };
 
         KeyRoutePlan::Execute(KeyExecution {
             completion: KeyCompletion {
                 identity,
-                override_disposition: None,
                 alternating_mapping_index,
             },
             command,
@@ -288,10 +282,7 @@ impl KeyRouteState {
         context: &KeyRoutingContext,
         state: KeySessionState,
     ) -> KeyRoutePlan {
-        if !context.tap_chorded
-            && !context.navigation_pending
-            && self.key_up_requires_candidates(stroke, state)
-        {
+        if self.key_up_needs_candidates(stroke, context, state) {
             return KeyRoutePlan::CandidatesRequired;
         }
         let identity = KeyIdentity::from(stroke);
@@ -307,22 +298,23 @@ impl KeyRouteState {
             return KeyRoutePlan::Execute(KeyExecution {
                 completion: KeyCompletion {
                     identity,
-                    override_disposition: None,
                     alternating_mapping_index: None,
                 },
                 command: pass_through_command(),
             });
         };
 
-        // The host keeps seeing the modifier release that toggles the mode.
-        let override_disposition = matches!(output, ConfigKeyOutput::ToggleInputMode)
-            .then_some(KeyDisposition::PassThrough);
-        let (command, alternating_mapping_index) =
-            self.plan_output(mapping_index, output, context, state, stroke);
+        let (command, alternating_mapping_index) = self.plan_output(
+            mapping_index,
+            output,
+            KeyEventPhase::Up,
+            context,
+            state,
+            stroke,
+        );
         KeyRoutePlan::Execute(KeyExecution {
             completion: KeyCompletion {
                 identity,
-                override_disposition,
                 alternating_mapping_index,
             },
             command,
@@ -357,8 +349,15 @@ impl KeyRouteState {
         }
     }
 
-    fn key_up_requires_candidates(&self, stroke: KeyStroke, state: KeySessionState) -> bool {
-        state.composing
+    fn key_up_needs_candidates(
+        &self,
+        stroke: KeyStroke,
+        context: &KeyRoutingContext,
+        state: KeySessionState,
+    ) -> bool {
+        !context.tap_chorded
+            && !context.navigation_pending
+            && state.composing
             && !state.candidates_current
             && self
                 .tap_mapping_gesture
@@ -371,6 +370,7 @@ impl KeyRouteState {
         &self,
         mapping_index: usize,
         output: ConfigKeyOutput,
+        phase: KeyEventPhase,
         context: &KeyRoutingContext,
         state: KeySessionState,
         stroke: KeyStroke,
@@ -430,20 +430,20 @@ impl KeyRouteState {
                 KeyCommand::Decision {
                     disposition: KeyDisposition::Consume,
                     effect: Some(KeyEffect::Navigate { nav }),
-                },
-                None,
-            ),
-            ConfigKeyOutput::ToggleInputMode if state.extension_mode => (
-                KeyCommand::Cancel {
-                    disposition: KeyDisposition::Consume,
-                    effect: Some(KeyEffect::ToggleInputMode),
+                    cancel_extension: false,
                 },
                 None,
             ),
             ConfigKeyOutput::ToggleInputMode => (
                 KeyCommand::Decision {
-                    disposition: KeyDisposition::Consume,
+                    // The host keeps seeing a tap-release that toggles the mode.
+                    disposition: if phase == KeyEventPhase::Up {
+                        KeyDisposition::PassThrough
+                    } else {
+                        KeyDisposition::Consume
+                    },
                     effect: Some(KeyEffect::ToggleInputMode),
+                    cancel_extension: state.extension_mode,
                 },
                 None,
             ),
@@ -457,6 +457,7 @@ fn consume_command() -> KeyCommand {
     KeyCommand::Decision {
         disposition: KeyDisposition::Consume,
         effect: None,
+        cancel_extension: false,
     }
 }
 
@@ -475,6 +476,7 @@ fn pass_through_command() -> KeyCommand {
     KeyCommand::Decision {
         disposition: KeyDisposition::PassThrough,
         effect: None,
+        cancel_extension: false,
     }
 }
 

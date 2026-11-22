@@ -85,6 +85,10 @@ impl Selection {
         }
         InstallationPlan {
             operation: self.operation,
+            data_policy: self.data_policy,
+            location_locked: self.operation == Operation::Uninstall
+                && paths.registered_program_dir.is_some(),
+            moving,
             program_dir,
             data_dir: paths.data_dir.clone(),
             steps,
@@ -132,6 +136,9 @@ impl PlanStep {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct InstallationPlan {
     pub operation: Operation,
+    pub data_policy: DataPolicy,
+    pub location_locked: bool,
+    pub moving: bool,
     pub program_dir: PathBuf,
     pub data_dir: PathBuf,
     pub steps: Vec<PlanStep>,

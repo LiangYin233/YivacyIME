@@ -5,7 +5,7 @@ use super::scoring::{multi_syllable_length_penalty, subtract_prefix_penalties};
 use super::weights::{entry_score_q16, DictionaryWeightScale};
 use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::{DictionaryEntryView, MemoryDictionary, PrefixIndexNode, PrefixIndexSummary};
@@ -40,8 +40,8 @@ pub(crate) fn exact_candidates_and_texts_with_analysis(
     limit: usize,
     rank: impl FnMut(&mut Candidate),
     cancellation: Option<&AtomicBool>,
-) -> Option<(Vec<Candidate>, BTreeSet<String>)> {
-    let mut direct_texts = BTreeSet::new();
+) -> Option<(Vec<Candidate>, HashSet<String>)> {
+    let mut direct_texts = HashSet::new();
     let candidates = exact_candidates_inner(
         dictionary,
         analysis,
@@ -58,7 +58,7 @@ fn exact_candidates_inner(
     analysis: &SegmentationAnalysis,
     limit: usize,
     rank: impl FnMut(&mut Candidate),
-    mut direct_texts: Option<&mut BTreeSet<String>>,
+    mut direct_texts: Option<&mut HashSet<String>>,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<Candidate>> {
     let parameters = analysis.parameters();
@@ -660,20 +660,34 @@ pub(crate) fn prefix_unit_candidates_with_ranking(
 
 /// Keeps every single-character candidate and up to `limit` word or phrase candidates.
 /// The input must already be in the desired display order.
-pub(crate) fn retain_candidate_budget(candidates: &mut Vec<Candidate>, limit: usize) {
-    retain_budget_reserving_ascii(candidates, limit, 0);
+pub(crate) fn retain_candidate_budget_by<T>(
+    items: &mut Vec<T>,
+    limit: usize,
+    as_candidate: impl FnMut(&T) -> &Candidate,
+) {
+    retain_budget_reserving_ascii_by(items, limit, 0, as_candidate);
 }
 
-/// Keeps every single character and the first `limit` words. Up to
-/// `reserved_ascii` further non-abbreviated ASCII words survive the cap.
 fn retain_budget_reserving_ascii(
     candidates: &mut Vec<Candidate>,
     limit: usize,
     reserved_ascii: usize,
 ) {
+    retain_budget_reserving_ascii_by(candidates, limit, reserved_ascii, |candidate| candidate);
+}
+
+/// Keeps every single character and the first `limit` words. Up to
+/// `reserved_ascii` further non-abbreviated ASCII words survive the cap.
+fn retain_budget_reserving_ascii_by<T>(
+    items: &mut Vec<T>,
+    limit: usize,
+    reserved_ascii: usize,
+    mut as_candidate: impl FnMut(&T) -> &Candidate,
+) {
     let mut retained_words = 0usize;
     let mut reserved = 0usize;
-    candidates.retain(|candidate| {
+    items.retain(|item| {
+        let candidate = as_candidate(item);
         if yivacy_types::is_single_candidate_char(&candidate.text) {
             true
         } else if retained_words < limit {

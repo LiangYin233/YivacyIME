@@ -1,8 +1,11 @@
 //! TSF focus, input-context activation, and engine-session ownership.
 
-use super::super::bridge::{connection_changed, InputMode};
+use super::composition::EndSessionDisposition;
 use super::edit_session;
-use super::{tsf_debug, tsf_error, CompositionSlot, ContextState, KeyPreflight, SharedState};
+use super::{
+    connection_changed, tsf_debug, tsf_error, CompositionSlot, ContextState, KeyPreflight,
+    SharedState,
+};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows::core::Interface;
@@ -12,7 +15,7 @@ use windows::Win32::UI::TextServices::{
     ITfCompartmentMgr, ITfContext, ITfDocumentMgr, GUID_COMPARTMENT_EMPTYCONTEXT,
     GUID_COMPARTMENT_KEYBOARD_DISABLED,
 };
-use yivacy_ipc::engine::{AttachRequest, EngineRequest, EngineResponse};
+use yivacy_ipc::engine::{AttachRequest, EngineRequest, EngineResponse, InputMode};
 
 pub(super) fn is_disabled(context: &ITfContext) -> bool {
     context
@@ -62,29 +65,12 @@ impl SharedState {
 
     /// Cancels rather than committing pre-edit when the host disables input.
     pub(super) fn cancel_disabled_input(&self) {
-        self.tap_release.set(None);
-        self.prepared_key.set(None);
-        // Forget ownership before any COM/IPC call can dispatch a callback.
-        let active = self.active_context.borrow_mut().take();
-        self.refresh.cancel(self.engine.borrow().as_ref());
-        self.presenter.cancel_session(active.is_some());
-        let Some(state) = active else {
-            return;
-        };
-        if state.attached {
-            if let Some(client) = self.engine.borrow().as_ref() {
-                let _ = client.request(&EngineRequest::Detach);
-            }
-        }
-        if let Err(error) = edit_session::request_cancellation(
-            &state._context,
-            self.thread_id.get(),
-            state.composition.clone(),
-            self.self_weak.clone(),
-            state.key,
-        ) {
-            tsf_error("disabled context composition cancellation", &error);
-        }
+        self.end_session(
+            None,
+            EndSessionDisposition::CancelComposition,
+            true,
+            "disabled_input",
+        );
     }
 
     pub(super) fn is_active_context(&self, key: usize) -> bool {
@@ -108,7 +94,12 @@ impl SharedState {
             .map(|state| state._context.clone())
             .is_some_and(|context| is_disabled(&context));
         if self.mode.input_open() && !context_disabled {
-            self.degrade_all("input_mode_changed", false);
+            self.end_session(
+                None,
+                EndSessionDisposition::TeardownCached,
+                false,
+                "input_mode_changed",
+            );
         } else {
             self.cancel_disabled_input();
         }
@@ -138,21 +129,25 @@ impl SharedState {
                 ));
                 self.preflight.replace(KeyPreflight::load());
             }
-            self.degrade_all("engine_connection_changed", false);
+            drop(engine);
+            self.end_session(
+                None,
+                EndSessionDisposition::TeardownCached,
+                false,
+                "engine_connection_changed",
+            );
             self.generation.set(health.generation);
         }
     }
 
     /// Drops backend composition state when the host ends the TSF composition.
     pub(super) fn on_composition_terminated(&self, key: usize) {
-        if !self.is_active_context(key) {
-            return;
-        }
-        self.presenter.on_composition_terminated();
-        self.refresh.cancel(self.engine.borrow().as_ref());
-        self.publish_ended_view(key, "host_composition_terminated");
-        self.detach_context(key);
-        tsf_debug("host terminated the composition; session detached");
+        self.end_session(
+            Some(key),
+            EndSessionDisposition::None,
+            false,
+            "host_composition_terminated",
+        );
     }
 
     pub(super) fn on_document_focus(&self, focus: Option<&ITfDocumentMgr>) {
@@ -179,44 +174,23 @@ impl SharedState {
                 "document focus changed active_context={key:#x} matches_active_document={matches_active_document}"
             ));
             if !matches_active_document {
-                self.degrade_all("document_focus_left", true);
+                self.end_session(
+                    Some(key),
+                    EndSessionDisposition::TeardownCached,
+                    true,
+                    "document_focus_left",
+                );
             }
         }
     }
 
     pub(super) fn on_service_focus_lost(&self) {
-        self.degrade_all("service_focus_lost", true);
-    }
-
-    /// Drops one backend session and clears the cached view.
-    pub(super) fn detach_context(&self, key: usize) {
-        if self.is_active_context(key) {
-            self.refresh.cancel(self.engine.borrow().as_ref());
-        }
-        let attached = self
-            .active_context
-            .borrow()
-            .as_ref()
-            .is_some_and(|state| state.key == key && state.attached);
-        if attached {
-            if let Some(client) = self.engine.borrow().as_ref() {
-                let _ = client.request(&EngineRequest::Detach);
-            }
-        }
-        let mut reset_navigation = false;
-        if let Some(state) = self
-            .active_context
-            .borrow_mut()
-            .as_mut()
-            .filter(|state| state.key == key)
-        {
-            state.attached = false;
-            state.view = None;
-            reset_navigation = true;
-        }
-        if reset_navigation {
-            self.presenter.reset_navigation();
-        }
+        self.end_session(
+            None,
+            EndSessionDisposition::TeardownCached,
+            true,
+            "service_focus_lost",
+        );
     }
 
     /// Attaches the one engine session on first use.
@@ -242,7 +216,7 @@ impl SharedState {
         };
         match response {
             Ok(EngineResponse::Update(update)) => {
-                self.store_view(key, update.view);
+                let _ = self.store_view(key, update.view, yivacy_ipc::ScreenRect::default());
                 true
             }
             Ok(EngineResponse::Error(error)) => {
@@ -267,9 +241,15 @@ impl SharedState {
             return Ok(());
         }
         if self.active_context.borrow().is_some() {
-            self.degrade_all("context_identity_changed", true);
+            self.end_session(
+                None,
+                EndSessionDisposition::TeardownCached,
+                true,
+                "context_identity_changed",
+            );
+        } else {
+            self.presenter.reset_navigation();
         }
-        self.presenter.reset_navigation();
         let composition = Rc::new(RefCell::new(CompositionSlot::default()));
         let anchor = Rc::new(RefCell::new(RECT::default()));
         let cursor_utf16 = Rc::new(Cell::new(0));
@@ -303,6 +283,11 @@ impl SharedState {
     /// Drops every backend session and takes the candidate surface off
     /// screen, so a stopped text service cannot leave a window behind.
     pub(super) fn detach_all(&self) {
-        self.degrade_all("text_service_detached", true);
+        self.end_session(
+            None,
+            EndSessionDisposition::TeardownCached,
+            true,
+            "text_service_detached",
+        );
     }
 }

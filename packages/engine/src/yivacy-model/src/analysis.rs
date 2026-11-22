@@ -32,10 +32,11 @@ pub(crate) struct SegmentEdge {
 }
 
 impl SegmentEdge {
-    /// Literal-code edge without a resolved key, reading, or correction.
+    /// Literal-code edge without a reading or correction.
     pub(super) fn literal(
         start: usize,
         end: usize,
+        key_id: Option<u32>,
         code: String,
         kind: SegmentKind,
         penalty_q16: i32,
@@ -43,7 +44,7 @@ impl SegmentEdge {
         Self {
             start,
             end,
-            key_id: None,
+            key_id,
             code,
             reading: None,
             kind,
@@ -200,6 +201,8 @@ impl SegmentationAnalysis {
         if is_cancelled(cancellation) {
             return None;
         }
+        let max_correction_edits =
+            max_correction_edits.min(parameters.pinyin.correction_edit_limit);
         let previous = previous.filter(|old| {
             Arc::ptr_eq(&old.parameters, &parameters) || old.parameters == parameters
         });
@@ -219,7 +222,7 @@ impl SegmentationAnalysis {
             previous.map(|analysis| &analysis.pinyin_graph),
             Arc::clone(&spelling_rules),
         );
-        let (edges, pinyin_match_cache) = segment_edges_inner_with_graph(
+        let (edges, full_spelling_coverage, pinyin_match_cache) = segment_edges_inner_with_graph(
             dictionary,
             code,
             &graph,
@@ -227,7 +230,6 @@ impl SegmentationAnalysis {
             cancellation,
             previous.map(|analysis| &analysis.pinyin_match_cache),
         )?;
-        let full_spelling_coverage = has_zero_penalty_full_spelling_path(graph.input_len(), &edges);
         let effective_sentence_edits = if max_correction_edits == 0 {
             0
         } else if full_spelling_coverage {
@@ -319,29 +321,18 @@ impl SegmentationAnalysis {
     }
 
     fn reading_match_kind(&self, reading: &[String]) -> Option<CandidateMatchKind> {
-        // Every syllable consumes at least one input character.
-        if reading.len() > self.pinyin_graph.input_len() {
-            return None;
-        }
-        let mut best = None;
-        for matched in self.pinyin_graph.matches_reading(
-            reading,
-            0,
-            self.parameters().decoder.max_pinyin_graph_states_per_start,
-            self.parameters().decoder.max_pinyin_code_matches,
-        ) {
-            if matched.start != 0
-                || matched.end != self.pinyin_graph.input_len()
-                || matched.is_partial
-            {
-                continue;
-            }
-            if matched.match_penalty == 0 {
-                return Some(CandidateMatchKind::FullSpelling);
-            }
-            best = Some(CandidateMatchKind::Abbreviation);
-        }
-        best
+        self.pinyin_graph
+            .matches_reading_full_span(
+                reading,
+                self.parameters().decoder.max_pinyin_graph_states_per_start,
+            )
+            .map(|penalty| {
+                if penalty == 0 {
+                    CandidateMatchKind::FullSpelling
+                } else {
+                    CandidateMatchKind::Abbreviation
+                }
+            })
     }
 }
 
@@ -736,7 +727,7 @@ fn collect_literal_and_raw_edges(
             return None;
         }
         let mut has_exact_tail = false;
-        let mut last_was_literal_exact = false;
+        let mut last_literal_key_id = None;
         let mut key = String::with_capacity(chars.len() - start);
         let mut prefix_bounds = 0..dictionary.key_count();
         for end in (start + 1)..=chars.len() {
@@ -745,11 +736,12 @@ fn collect_literal_and_raw_edges(
             }
             let ch = chars[end - 1];
             if ch == '\'' {
-                if last_was_literal_exact {
+                if let Some(key_id) = last_literal_key_id {
                     has_exact_tail |= end == chars.len();
                     edges.push(SegmentEdge::literal(
                         start,
                         end,
+                        Some(key_id),
                         key.clone(),
                         SegmentKind::Exact,
                         0,
@@ -762,22 +754,24 @@ fn collect_literal_and_raw_edges(
                 dictionary.narrow_code_prefix(prefix_bounds, &key);
             prefix_bounds = next_prefix_bounds;
             let has_any_exact = !exact_range.is_empty();
-            let has_literal_exact = exact_range
+            let literal_key_id = exact_range
                 .into_iter()
-                .any(|key_id| !dictionary.key_is_authoritative(key_id as u32));
+                .find(|&key_id| !dictionary.key_is_authoritative(key_id as u32))
+                .map(|key_id| key_id as u32);
             if prefix_bounds.is_empty() {
                 // No dictionary code can match a longer substring from this
                 // start, so stop scanning the remaining suffixes.
                 break;
             }
-            last_was_literal_exact = has_literal_exact;
+            last_literal_key_id = literal_key_id;
             if has_any_exact {
                 has_exact_tail |= end == chars.len();
             }
-            if has_literal_exact {
+            if literal_key_id.is_some() {
                 edges.push(SegmentEdge::literal(
                     start,
                     end,
+                    literal_key_id,
                     key.clone(),
                     SegmentKind::Exact,
                     0,
@@ -791,6 +785,7 @@ fn collect_literal_and_raw_edges(
             edges.push(SegmentEdge::literal(
                 start,
                 chars.len(),
+                None,
                 key,
                 SegmentKind::Partial,
                 parameters.ranking.partial_prefix_penalty_q16,
@@ -801,6 +796,7 @@ fn collect_literal_and_raw_edges(
         edges.push(SegmentEdge::literal(
             start,
             start + 1,
+            None,
             chars[start].to_string(),
             SegmentKind::Raw,
             parameters.ranking.raw_segment_penalty_q16,
@@ -816,7 +812,7 @@ fn apply_segment_edge_budget(
     full_spelling_coverage: bool,
     parameters: &EngineParameters,
     cancellation: Option<&AtomicBool>,
-) -> Option<Vec<SegmentEdge>> {
+) -> Option<(Vec<SegmentEdge>, bool)> {
     let mut raw_edges = Vec::new();
     let mut ranked_edges = Vec::with_capacity(edges.len());
     for edge in edges {
@@ -830,18 +826,23 @@ fn apply_segment_edge_budget(
         .decoder
         .max_segment_edges
         .saturating_sub(raw_edges.len());
+    let mut post_full_spelling = full_spelling_coverage;
     // Raw coverage and an available complete route take priority over the total edge budget.
     // Keep this minimum set even when no budget remains for alternatives.
     if ranked_edges.len() > non_raw_limit {
         ranked_edges = if full_spelling_coverage {
-            retain_full_spelling_budget(
+            let (pruned, primary_pruned) = retain_full_spelling_budget(
                 dictionary,
                 ranked_edges,
                 input_len,
                 non_raw_limit,
                 parameters,
                 cancellation,
-            )?
+            )?;
+            if primary_pruned {
+                post_full_spelling = has_zero_penalty_full_spelling_path(input_len, &pruned);
+            }
+            pruned
         } else {
             prune_mixed_segment_edges(
                 dictionary,
@@ -855,7 +856,7 @@ fn apply_segment_edge_budget(
     }
     ranked_edges.extend(raw_edges);
     ranked_edges.sort_by(edge_order);
-    Some(ranked_edges)
+    Some((ranked_edges, post_full_spelling))
 }
 
 fn segment_edges_inner_with_graph(
@@ -865,9 +866,13 @@ fn segment_edges_inner_with_graph(
     parameters: &EngineParameters,
     cancellation: Option<&AtomicBool>,
     previous_match_cache: Option<&yivacy_dict::PinyinGraphMatchCache>,
-) -> Option<(Vec<SegmentEdge>, yivacy_dict::PinyinGraphMatchCache)> {
+) -> Option<(Vec<SegmentEdge>, bool, yivacy_dict::PinyinGraphMatchCache)> {
     if code.is_empty() {
-        return Some((Vec::new(), yivacy_dict::PinyinGraphMatchCache::default()));
+        return Some((
+            Vec::new(),
+            false,
+            yivacy_dict::PinyinGraphMatchCache::default(),
+        ));
     }
     if is_cancelled(cancellation) {
         return None;
@@ -894,7 +899,7 @@ fn segment_edges_inner_with_graph(
     });
     let full_spelling_coverage = has_zero_penalty_full_spelling_path(chars.len(), &edges);
     edges.sort_by(edge_order);
-    let budgeted = apply_segment_edge_budget(
+    let (budgeted, full_spelling_coverage) = apply_segment_edge_budget(
         dictionary,
         edges,
         chars.len(),
@@ -902,7 +907,7 @@ fn segment_edges_inner_with_graph(
         parameters,
         cancellation,
     )?;
-    Some((budgeted, pinyin_match_cache))
+    Some((budgeted, full_spelling_coverage, pinyin_match_cache))
 }
 
 /// Keeps all zero-penalty full-spelling edges when they fit, or prunes them
@@ -915,23 +920,24 @@ fn retain_full_spelling_budget(
     non_raw_limit: usize,
     parameters: &EngineParameters,
     cancellation: Option<&AtomicBool>,
-) -> Option<Vec<SegmentEdge>> {
+) -> Option<(Vec<SegmentEdge>, bool)> {
     let (mut primary, secondary): (Vec<_>, Vec<_>) = ranked_edges
         .into_iter()
         .partition(is_zero_penalty_full_spelling_edge);
     if primary.len() <= non_raw_limit {
         let remaining = non_raw_limit - primary.len();
         primary.extend(secondary.into_iter().take(remaining));
-        return Some(primary);
+        return Some((primary, false));
     }
-    prune_mixed_segment_edges(
+    let pruned = prune_mixed_segment_edges(
         dictionary,
         primary,
         input_len,
         non_raw_limit,
         parameters,
         cancellation,
-    )
+    )?;
+    Some((pruned, true))
 }
 
 pub(super) fn prune_mixed_segment_edges(
@@ -1069,17 +1075,16 @@ fn append_cross_boundary_transposition_edges(
                 continue;
             }
             let reading = vec![first.to_owned(), second.to_owned()];
-            if dictionary
-                .lookup_edge(&code, Some(&reading), 1)
-                .next()
-                .is_none()
-            {
+            let Some(key_id) = dictionary
+                .resolve_edge_key_id(&code, Some(&reading))
+                .filter(|&id| dictionary.lookup_key(id, 1).next().is_some())
+            else {
                 continue;
-            }
+            };
             let edge = SegmentEdge {
                 start,
                 end,
-                key_id: None,
+                key_id: Some(key_id),
                 code,
                 reading: Some(reading),
                 kind: SegmentKind::Exact,
@@ -1238,78 +1243,94 @@ fn best_segments_from_edges(
     }
     let code_len = code.chars().count();
     let mut by_start = vec![Vec::new(); code_len];
-    for (edge, score) in edges.iter().cloned().zip(edge_scores_q16.iter().copied()) {
+    for (edge_index, edge) in edges.iter().enumerate() {
         if edge.start < code_len {
-            by_start[edge.start].push((edge, score));
+            by_start[edge.start].push(edge_index);
         }
     }
     for values in &mut by_start {
         if is_cancelled(cancellation) {
             return Ok(None);
         }
-        values.sort_by(|left, right| edge_order(&left.0, &right.0));
+        values.sort_by(|&left, &right| edge_order(&edges[left], &edges[right]));
     }
 
-    #[derive(Clone)]
+    #[derive(Clone, Copy)]
     struct State {
         cost: i32,
         score_q16: i32,
-        edge_indexes: Vec<(usize, usize)>,
+        edge_count: usize,
+        prev_pos: usize,
+        edge_index: usize,
     }
     let mut states: Vec<Option<State>> = vec![None; code_len + 1];
     states[0] = Some(State {
         cost: 0,
         score_q16: 0,
-        edge_indexes: Vec::new(),
+        edge_count: 0,
+        prev_pos: 0,
+        edge_index: 0,
     });
     for start in 0..code_len {
         if is_cancelled(cancellation) {
             return Ok(None);
         }
-        let Some(state) = states[start].clone() else {
+        let Some(state) = states[start] else {
             continue;
         };
-        for (edge_index, (edge, score)) in by_start[start].iter().enumerate() {
+        for &edge_index in &by_start[start] {
             if is_cancelled(cancellation) {
                 return Ok(None);
             }
+            let edge = &edges[edge_index];
             let next = edge.end;
-            if next > code_len {
+            if next <= start || next > code_len {
                 continue;
             }
-            let mut edge_indexes = state.edge_indexes.clone();
-            edge_indexes.push((start, edge_index));
             let candidate = State {
                 cost: state.cost.saturating_add(edge.penalty_q16),
-                score_q16: state.score_q16.saturating_add(*score).saturating_sub(
-                    if state.edge_indexes.is_empty() {
+                score_q16: state
+                    .score_q16
+                    .saturating_add(edge_scores_q16[edge_index])
+                    .saturating_sub(if state.edge_count == 0 {
                         0
                     } else {
                         boundary_penalty_q16
-                    },
-                ),
-                edge_indexes,
+                    }),
+                edge_count: state.edge_count + 1,
+                prev_pos: start,
+                edge_index,
             };
-            let state_key =
-                |s: &State| (s.cost, std::cmp::Reverse(s.score_q16), s.edge_indexes.len());
-            let replace = states[next]
+            let state_key = |s: &State| (s.cost, std::cmp::Reverse(s.score_q16), s.edge_count);
+            if states[next]
                 .as_ref()
-                .is_none_or(|current| state_key(&candidate) < state_key(current));
-            if replace {
+                .is_none_or(|current| state_key(&candidate) < state_key(current))
+            {
                 states[next] = Some(candidate);
             }
         }
     }
 
-    let Some(state) = states[code_len].as_ref() else {
+    let Some(terminal) = states[code_len] else {
         return Ok(Some(Vec::new()));
     };
-    let mut segments = Vec::with_capacity(state.edge_indexes.len());
-    for (start, edge_index) in &state.edge_indexes {
+    let mut selected_edges = Vec::with_capacity(terminal.edge_count);
+    let mut cursor = code_len;
+    while cursor > 0 {
         if is_cancelled(cancellation) {
             return Ok(None);
         }
-        let edge = &by_start[*start][*edge_index].0;
+        let state = states[cursor].expect("backpointer chain must exist");
+        selected_edges.push(state.edge_index);
+        cursor = state.prev_pos;
+    }
+    selected_edges.reverse();
+    let mut segments = Vec::with_capacity(selected_edges.len());
+    for edge_index in selected_edges {
+        if is_cancelled(cancellation) {
+            return Ok(None);
+        }
+        let edge = &edges[edge_index];
         segments.push(Segment {
             start: u16::try_from(edge.start)
                 .map_err(|_| yivacy_types::ErrorCode::InputTooLong)

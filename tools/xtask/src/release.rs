@@ -9,6 +9,10 @@ use std::path::Path;
 /// Runs the repository's complete local checks before packaging a release.
 pub(super) fn verify(root: &Path) -> Result<i32, String> {
     preflight_checks(root)?;
+    verify_checked(root)
+}
+
+fn verify_checked(root: &Path) -> Result<i32, String> {
     let jobs = parallel_jobs(3)?;
     run_parallel_branches(vec![
         Box::new(|| verify_workspace(root, ENGINE_MANIFEST, &jobs)),
@@ -111,12 +115,14 @@ fn verify_frontend_and_ui(root: &Path, jobs: &str) -> Result<i32, String> {
 
 pub(super) fn release(root: &Path, group: Group) -> Result<i32, String> {
     super::ensure_windows("release packaging")?;
-    let tags = release_tags(root, group)?;
-    let code = verify(root)?;
+    let (tags, versions) = release_tags(root, group)?;
+    super::key_codes::run(root, true)?;
+    super::check_boundaries_inner(root)?;
+    let code = verify_checked(root)?;
     if code != 0 {
         return Ok(code);
     }
-    let code = package(root, false)?;
+    let code = package::package_with_versions(root, false, &versions, false)?;
     if code != 0 {
         return Ok(code);
     }
@@ -128,7 +134,7 @@ pub(super) fn release(root: &Path, group: Group) -> Result<i32, String> {
     Ok(0)
 }
 
-fn release_tags(root: &Path, group: Group) -> Result<Vec<String>, String> {
+fn release_tags(root: &Path, group: Group) -> Result<(Vec<String>, versions::Versions), String> {
     let versions = versions::check(root)?;
     if !git(root, &["status", "--porcelain"])?.is_empty() {
         return Err("commit the release changes before running `cargo xtask release`".to_owned());
@@ -141,7 +147,7 @@ fn release_tags(root: &Path, group: Group) -> Result<Vec<String>, String> {
             ));
         }
     }
-    Ok(tags)
+    Ok((tags, versions))
 }
 
 #[cfg(test)]

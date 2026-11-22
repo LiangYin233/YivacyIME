@@ -104,14 +104,6 @@ impl HistorySnapshot {
         }
     }
 
-    pub(super) fn cache_key(
-        &self,
-        model: &dyn ContextScoreSnapshot,
-    ) -> (&[String], u64, Option<usize>) {
-        let (_, window, history_hash) = self.window_and_hash(model);
-        (history_suffix(&self.tokens, window), history_hash, window)
-    }
-
     pub(super) fn rank_key(&self, model: &dyn ContextScoreSnapshot) -> HistoryRankKey {
         let (scorer_identity, window, hash) = self.window_and_hash(model);
         HistoryRankKey {
@@ -333,7 +325,6 @@ pub(super) struct BeamModelSettings {
 pub(super) struct PreparedEntryMetadata {
     score_q16: i32,
     octagram_word: Option<PreparedOctagramWord>,
-    code_text_hash: OnceLock<u64>,
     user_static_scores: OnceLock<PreparedUserStaticScores>,
 }
 
@@ -362,22 +353,12 @@ impl PreparedEntryMetadata {
         Self {
             score_q16,
             octagram_word: octagram.map(|model| model.prepare_word(entry.text())),
-            code_text_hash: OnceLock::new(),
             user_static_scores: OnceLock::new(),
         }
     }
 
     pub(super) fn score_q16(&self) -> i32 {
         self.score_q16
-    }
-
-    fn code_text_hash(&self, entry: BeamEntry<'_>) -> u64 {
-        *self.code_text_hash.get_or_init(|| {
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            entry.code().hash(&mut hasher);
-            entry.text().hash(&mut hasher);
-            hasher.finish()
-        })
     }
 
     fn user_score_q16(
@@ -457,18 +438,7 @@ impl Default for PreparedEntryCache<'_> {
 pub(super) struct BeamScoreCache {
     limit: usize,
     octagram_scores: OctagramScoreCache,
-    pub(super) user_scores: HashMap<u64, Vec<CachedUserScore>>,
-    pub(super) cached_user_score_count: usize,
-}
-
-pub(super) struct CachedUserScore {
-    history: Vec<String>,
-    history_window: Option<usize>,
-    code: String,
-    text: String,
-    weight_percent: u8,
-    scorer_identity: usize,
-    score_q16: i32,
+    pub(super) user_scores: HashMap<(HistoryRankKey, String, String, u8), i32>,
 }
 
 impl Default for BeamScoreCache {
@@ -483,7 +453,6 @@ impl BeamScoreCache {
             limit: cache.max_beam_user_scores,
             octagram_scores: OctagramScoreCache::new(cache.max_correction_scores),
             user_scores: HashMap::new(),
-            cached_user_score_count: 0,
         }
     }
 
@@ -505,49 +474,18 @@ impl BeamScoreCache {
         weight_percent: u8,
         prepared_entry: &PreparedEntryMetadata,
     ) -> i32 {
-        let code = entry.code();
-        let text = entry.text();
-        let scorer_identity = std::ptr::from_ref(model) as *const () as usize;
-        let (cache_history, history_hash, history_window) = history.cache_key(model);
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        history_hash.hash(&mut hasher);
-        history_window.hash(&mut hasher);
-        prepared_entry.code_text_hash(entry).hash(&mut hasher);
-        weight_percent.hash(&mut hasher);
-        scorer_identity.hash(&mut hasher);
-        let key = hasher.finish();
-        if let Some(score) = self.user_scores.get(&key).and_then(|bucket| {
-            bucket.iter().find(|cached| {
-                cached.history.as_slice() == cache_history
-                    && cached.history_window == history_window
-                    && cached.code == code
-                    && cached.text == text
-                    && cached.weight_percent == weight_percent
-                    && cached.scorer_identity == scorer_identity
-            })
-        }) {
-            return score.score_q16;
+        let key = (
+            history.rank_key(model),
+            entry.code().to_owned(),
+            entry.text().to_owned(),
+            weight_percent,
+        );
+        if let Some(&score_q16) = self.user_scores.get(&key) {
+            return score_q16;
         }
-        let cache_slot = if self.cached_user_score_count < self.limit {
-            Some((cache_history, history_window, key))
-        } else {
-            None
-        };
         let score_q16 = prepared_entry.user_score_q16(model, history, entry, weight_percent);
-        if let Some((cache_history, history_window, key)) = cache_slot {
-            self.user_scores
-                .entry(key)
-                .or_default()
-                .push(CachedUserScore {
-                    history: cache_history.to_vec(),
-                    history_window,
-                    code: code.to_owned(),
-                    text: text.to_owned(),
-                    weight_percent,
-                    scorer_identity,
-                    score_q16,
-                });
-            self.cached_user_score_count += 1;
+        if self.user_scores.len() < self.limit {
+            self.user_scores.insert(key, score_q16);
         }
         score_q16
     }

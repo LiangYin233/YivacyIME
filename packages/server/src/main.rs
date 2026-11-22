@@ -219,20 +219,11 @@ fn load_extension_resources(
     emoji_path: &Path,
     symbol_path: &Path,
 ) -> Result<Arc<yivacy_engine::ExtensionResources>, String> {
-    yivacy_engine::ExtensionResources::load_with_clock(emoji_path, symbol_path, || {
-        let now = log_timestamp::local_date_time();
-        yivacy_engine::LocalDateTime {
-            year: now.year,
-            month: now.month,
-            day: now.day,
-            weekday: now.weekday,
-            hour: now.hour,
-            minute: now.minute,
-            second: now.second,
-            utc_offset_minutes: now.utc_offset_minutes,
-            unix_seconds: now.unix_seconds,
-        }
-    })
+    yivacy_engine::ExtensionResources::load_with_clock(
+        emoji_path,
+        symbol_path,
+        log_timestamp::local_date_time,
+    )
     .map(Arc::new)
     .map_err(|error| {
         format!(

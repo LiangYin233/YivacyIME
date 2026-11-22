@@ -18,10 +18,9 @@ pub mod process;
 pub use config::{EngineConfig, RuntimeConfig, ServerParameters};
 pub use config_file::ConfigError;
 pub use data_root::{database_identity, default_data_dir, DataRoot};
-pub use data_transaction::{DataTransaction, PublishedResource, ResourceKind, StagedResource};
+pub use data_transaction::{DataTransaction, StagedResource};
 pub use installed_resources::{
-    BuildManifest, DiagnosticSeverity, DictionaryBundle, ImportDiagnostic, InstalledResources,
-    SourceFile,
+    BuildManifest, DiagnosticSeverity, ImportDiagnostic, InstalledResources, SourceFile,
 };
 pub use yivacy_rules::{AbbreviationConfig, ExtensionConfig, OpenCcProfile};
 

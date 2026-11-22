@@ -1,4 +1,3 @@
-use super::super::bridge::InputMode;
 use super::{request_settings_window, tsf_debug, variant_i4, ObjectLifetime, CLSID_YIVACY_IME};
 use crate::wide;
 use std::cell::{Cell, RefCell};
@@ -14,6 +13,7 @@ use windows::Win32::UI::TextServices::{
     TF_LBI_STATUS_BTN_TOGGLED, TF_LBI_STYLE_BTN_BUTTON, TF_LBI_STYLE_SHOWNINTRAY, TF_LBI_TEXT,
     TF_LBI_TOOLTIP,
 };
+use yivacy_ipc::engine::InputMode;
 
 #[derive(Clone)]
 pub(crate) struct LanguageBarRegistration {

@@ -79,6 +79,35 @@ pub struct PinyinCodeMatch {
     pub is_partial: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum GraphMatchMode {
+    #[default]
+    All,
+    CorrectionsOnly,
+}
+
+impl GraphMatchMode {
+    fn accepts_edits(self, edits: u8) -> bool {
+        match self {
+            Self::All => true,
+            Self::CorrectionsOnly => edits > 0,
+        }
+    }
+
+    fn include_abbreviations(self) -> bool {
+        matches!(self, Self::All)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct GraphSearchConfig<'a> {
+    max_edits: u8,
+    mode: GraphMatchMode,
+    max_states_per_start: usize,
+    limit: usize,
+    cancellation: Option<&'a AtomicBool>,
+}
+
 #[doc(hidden)]
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct PinyinGraphMatchCache {
@@ -87,7 +116,7 @@ pub struct PinyinGraphMatchCache {
     spelling_rules: Option<Arc<yivacy_pinyin::SpellingRules>>,
     graph_correction_edits: u8,
     max_edits: u8,
-    corrections_only: bool,
+    mode: GraphMatchMode,
     max_states_per_start: usize,
     result_limit: usize,
     starts: Vec<CachedPinyinStartMatches>,
@@ -631,12 +660,14 @@ impl MemoryDictionary {
     ) -> Option<(Vec<PinyinCodeMatch>, PinyinGraphMatchCache)> {
         self.codes_matching_pinyin_graph_inner(
             graph,
-            max_edits,
-            false,
-            max_states_per_start,
-            limit,
+            GraphSearchConfig {
+                max_edits,
+                mode: GraphMatchMode::All,
+                max_states_per_start,
+                limit,
+                cancellation,
+            },
             previous,
-            cancellation,
         )
     }
 
@@ -651,46 +682,43 @@ impl MemoryDictionary {
     ) -> Option<(Vec<PinyinCodeMatch>, PinyinGraphMatchCache)> {
         self.codes_matching_pinyin_graph_inner(
             graph,
-            max_edits,
-            true,
-            max_states_per_start,
-            limit,
+            GraphSearchConfig {
+                max_edits,
+                mode: GraphMatchMode::CorrectionsOnly,
+                max_states_per_start,
+                limit,
+                cancellation,
+            },
             previous,
-            cancellation,
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn codes_matching_pinyin_graph_inner(
         &self,
         graph: &PinyinGraph,
-        max_edits: u8,
-        corrections_only: bool,
-        max_states_per_start: usize,
-        limit: usize,
+        config: GraphSearchConfig<'_>,
         previous: Option<&PinyinGraphMatchCache>,
-        cancellation: Option<&AtomicBool>,
     ) -> Option<(Vec<PinyinCodeMatch>, PinyinGraphMatchCache)> {
         let make_cache = |starts| PinyinGraphMatchCache {
             input: graph.input().to_owned(),
             dictionary_identity: self.owner_id,
             spelling_rules: Some(Arc::clone(graph.rules())),
             graph_correction_edits: graph.max_correction_edits(),
-            max_edits,
-            corrections_only,
-            max_states_per_start,
-            result_limit: limit,
+            max_edits: config.max_edits,
+            mode: config.mode,
+            max_states_per_start: config.max_states_per_start,
+            result_limit: config.limit,
             starts,
         };
         if !self.layout.has_readings()
             || graph.input_len() == 0
-            || max_edits > graph.rules().effective_max_correction_edits()
-            || max_states_per_start == 0
-            || limit == 0
+            || config.max_edits > graph.rules().effective_max_correction_edits()
+            || config.max_states_per_start == 0
+            || config.limit == 0
         {
             return Some((Vec::new(), make_cache(Vec::new())));
         }
-        if is_cancelled(cancellation) {
+        if is_cancelled(config.cancellation) {
             return None;
         }
 
@@ -700,10 +728,10 @@ impl MemoryDictionary {
                     Arc::ptr_eq(cached_rules, graph.rules()) || cached_rules == graph.rules()
                 })
                 && cache.graph_correction_edits == graph.max_correction_edits()
-                && cache.max_edits == max_edits
-                && cache.corrections_only == corrections_only
-                && cache.max_states_per_start == max_states_per_start
-                && cache.result_limit >= limit
+                && cache.max_edits == config.max_edits
+                && cache.mode == config.mode
+                && cache.max_states_per_start == config.max_states_per_start
+                && cache.result_limit >= config.limit
         });
         let common_prefix = previous.map_or(0, |cache| {
             cache
@@ -727,7 +755,7 @@ impl MemoryDictionary {
         let mut search_scratch = PinyinGraphSearchScratch::default();
         let mut graph_edges_decoded = false;
         for start in 0..graph.input_len() {
-            if is_cancelled(cancellation) {
+            if is_cancelled(config.cancellation) {
                 return None;
             }
             let reusable = previous
@@ -747,24 +775,21 @@ impl MemoryDictionary {
                     search_scratch.decode_graph_edges(
                         graph,
                         self,
-                        !corrections_only,
-                        cancellation,
+                        config.mode.include_abbreviations(),
+                        config.cancellation,
                     )?;
                     graph_edges_decoded = true;
                 }
                 cached_starts.push(self.search_pinyin_graph_start(
                     start,
-                    max_edits,
-                    corrections_only,
-                    max_states_per_start,
-                    limit,
-                    cancellation,
+                    config,
                     &mut search_scratch,
                 )?);
             }
         }
 
-        let result = self.merge_ranked_start_matches(&cached_starts, limit, cancellation)?;
+        let result =
+            self.merge_ranked_start_matches(&cached_starts, config.limit, config.cancellation)?;
         Some((result, make_cache(cached_starts)))
     }
 
@@ -823,15 +848,10 @@ impl MemoryDictionary {
         Some(result)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn search_pinyin_graph_start(
         &self,
         start: usize,
-        max_edits: u8,
-        corrections_only: bool,
-        max_states_per_start: usize,
-        limit: usize,
-        cancellation: Option<&AtomicBool>,
+        config: GraphSearchConfig<'_>,
         scratch: &mut PinyinGraphSearchScratch,
     ) -> Option<CachedPinyinStartMatches> {
         let root = TrieCursor {
@@ -844,7 +864,7 @@ impl MemoryDictionary {
         scratch.matches.clear();
 
         while let Some(entry) = scratch.pending.pop() {
-            if is_cancelled(cancellation) {
+            if is_cancelled(config.cancellation) {
                 return None;
             }
             if scratch
@@ -854,13 +874,13 @@ impl MemoryDictionary {
             {
                 continue;
             }
-            if visited >= max_states_per_start {
+            if visited >= config.max_states_per_start {
                 break;
             }
             visited += 1;
             max_dependency_position = max_dependency_position.max(entry.position);
 
-            if !corrections_only || entry.edits > 0 {
+            if config.mode.accepts_edits(entry.edits) {
                 if let Some(key_id) = self.trie_terminal(entry.cursor) {
                     retain_graph_match(
                         &mut scratch.matches,
@@ -873,14 +893,7 @@ impl MemoryDictionary {
                     );
                 }
             }
-            self.expand_pinyin_graph_node(
-                entry,
-                max_edits,
-                corrections_only,
-                max_states_per_start,
-                cancellation,
-                scratch,
-            )?;
+            self.expand_pinyin_graph_node(entry, config, scratch)?;
         }
 
         let mut ranked: Vec<_> = scratch
@@ -900,7 +913,7 @@ impl MemoryDictionary {
                 },
             )
             .collect();
-        retain_top_sorted(&mut ranked, limit, |left, right| {
+        retain_top_sorted(&mut ranked, config.limit, |left, right| {
             compact_pinyin_match_order(self, left, start, right, start)
         });
         Some(CachedPinyinStartMatches {
@@ -912,21 +925,18 @@ impl MemoryDictionary {
     fn expand_pinyin_graph_node(
         &self,
         entry: GraphQueueEntry,
-        max_edits: u8,
-        corrections_only: bool,
-        max_states_per_start: usize,
-        cancellation: Option<&AtomicBool>,
+        config: GraphSearchConfig<'_>,
         scratch: &mut PinyinGraphSearchScratch,
     ) -> Option<()> {
         let edge_start = scratch.graph_edge_offsets[entry.position];
         let edge_end = scratch.graph_edge_offsets[entry.position + 1];
         for index in edge_start..edge_end {
-            if is_cancelled(cancellation) {
+            if is_cancelled(config.cancellation) {
                 return None;
             }
             let edge = scratch.graph_edges[index];
             let next_edits = entry.edits.saturating_add(edge.correction_edits);
-            if next_edits > max_edits {
+            if next_edits > config.max_edits {
                 continue;
             }
             let next_corrected_syllables = entry
@@ -935,7 +945,7 @@ impl MemoryDictionary {
             let next_penalty = entry.penalty.saturating_add(edge.match_penalty);
             let next_cursor = match edge.syllable {
                 IndexedGraphSyllable::Boundary => {
-                    if !corrections_only || next_edits > 0 {
+                    if config.mode.accepts_edits(next_edits) {
                         if let Some(key_id) = self.trie_terminal(entry.cursor) {
                             retain_graph_match(
                                 &mut scratch.matches,
@@ -952,7 +962,7 @@ impl MemoryDictionary {
                         (edge.end, entry.cursor, next_corrected_syllables),
                         (next_penalty, next_edits),
                         self.trie_max_weight(entry.cursor),
-                        max_states_per_start,
+                        config.max_states_per_start,
                     );
                     continue;
                 }
@@ -966,7 +976,7 @@ impl MemoryDictionary {
             };
 
             if edge.is_partial {
-                if !corrections_only || next_edits > 0 {
+                if config.mode.accepts_edits(next_edits) {
                     if let Some(key_id) = self.trie_terminal(next_cursor) {
                         retain_graph_match(
                             &mut scratch.matches,
@@ -985,7 +995,7 @@ impl MemoryDictionary {
                 (edge.end, next_cursor, next_corrected_syllables),
                 (next_penalty, next_edits),
                 self.trie_max_weight(next_cursor),
-                max_states_per_start,
+                config.max_states_per_start,
             );
         }
         Some(())

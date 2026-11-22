@@ -8,7 +8,7 @@
 //! `benchmark-timings` feature is enabled.
 
 use crate::analysis::{best_segments_with_analysis_settings, SegmentationAnalysis};
-use crate::beam::{BeamLattice, BeamSearchSettings, BeamStageTimings};
+use crate::beam::{BeamDecodeEnv, BeamLattice, BeamSearchSettings, BeamStageTimings};
 use crate::octagram::OctagramModel;
 use crate::ranking::CandidateRanker;
 pub use crate::ranking::{CandidateTextProjection, RefreshedCandidate};
@@ -81,6 +81,13 @@ fn canonicalize_query_code(code: &str) -> String {
         .join("'")
 }
 
+struct RefreshServices<'a> {
+    dictionary: &'a MemoryDictionary,
+    octagram: Option<&'a OctagramModel>,
+    learning: Option<&'a dyn LearningSink>,
+    projection: &'a dyn CandidateTextProjection,
+}
+
 /// Runs one complete candidate refresh.
 pub fn refresh(
     dictionary: &MemoryDictionary,
@@ -118,12 +125,15 @@ pub fn refresh(
     }) else {
         return Ok(None);
     };
-    let Some(ranked) = rank_candidates(
+    let services = RefreshServices {
         dictionary,
         octagram,
         learning,
-        input,
         projection,
+    };
+    let Some(ranked) = rank_candidates(
+        services,
+        input,
         &canonical_code,
         single_final_query,
         &analysis,
@@ -140,18 +150,20 @@ pub fn refresh(
     }))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn rank_candidates(
-    dictionary: &MemoryDictionary,
-    octagram: Option<&OctagramModel>,
-    learning: Option<&dyn LearningSink>,
+    services: RefreshServices<'_>,
     input: &CandidateInput<'_>,
-    projection: &dyn CandidateTextProjection,
     canonical_code: &str,
     single_final_query: bool,
     analysis: &SegmentationAnalysis,
     timings: &mut CandidateStageTimings,
 ) -> Result<Option<RankedBatch>, YivacyError> {
+    let RefreshServices {
+        dictionary,
+        octagram,
+        learning,
+        projection,
+    } = services;
     let code = input.code;
     let cancellation = input.cancellation;
     if is_cancelled(cancellation) {
@@ -228,13 +240,15 @@ fn rank_candidates(
     let mut beam_timings = BeamStageTimings::default();
     let decoded_sentences = yivacy_rules::measure_stage!(&mut *timings, decode_beam_ns, {
         BeamLattice::decode(
-            dictionary,
+            BeamDecodeEnv {
+                dictionary,
+                settings: &beam_model_settings,
+                scoring: &scoring,
+                cancellation,
+            },
             analysis,
             beam_settings,
-            &beam_model_settings,
-            &scoring,
             &mut prepared_entries,
-            cancellation,
             &mut beam_timings,
         )
     });

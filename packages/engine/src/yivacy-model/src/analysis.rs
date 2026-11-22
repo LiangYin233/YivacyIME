@@ -10,8 +10,7 @@ use yivacy_pinyin::{default_spelling_rules, PinyinGraph, SpellingRules};
 use yivacy_rules::EngineParameters;
 
 use yivacy_types::{
-    is_cancelled, Candidate, CandidateAttribute, CandidateSource, LearningToken, Segment,
-    SegmentKind, YivacyError,
+    is_cancelled, Candidate, CandidateSource, LearningToken, Segment, SegmentKind, YivacyError,
 };
 
 /// One bounded edge in the input segmentation DAG.
@@ -317,57 +316,7 @@ impl SegmentationAnalysis {
         self.pinyin_graph.input()
     }
 
-    /// Classifies the canonical reading before candidates are merged for display.
-    pub(crate) fn candidate_match_kind(
-        &self,
-        dictionary: &MemoryDictionary,
-        candidate: &Candidate,
-        token_path: Option<&[LearningToken]>,
-    ) -> CandidateMatchKind {
-        if usize::from(candidate.consumed_code_len) < self.pinyin_graph.input_len() {
-            return CandidateMatchKind::PartialSelection;
-        }
-        if let Some(tokens) = token_path
-            .filter(|tokens| !tokens.is_empty() && tokens.iter().all(|t| !t.reading.is_empty()))
-        {
-            let reading: Vec<String> = tokens
-                .iter()
-                .flat_map(|token| token.reading.iter().cloned())
-                .collect();
-            return self
-                .reading_match_kind(&reading)
-                .unwrap_or(CandidateMatchKind::PrefixCompletion);
-        }
-        let fallback = self.code_match_kind(&candidate.code);
-        let mut best_kind = None;
-        for key_index in dictionary.exact_code_range(&candidate.code) {
-            let key_id = key_index as u32;
-            if !dictionary
-                .key_rows(key_id)
-                .any(|row_id| dictionary.row_text(row_id) == candidate.text)
-            {
-                continue;
-            }
-            let kind = if dictionary.key_is_authoritative(key_id) {
-                let reading: Vec<String> = dictionary
-                    .key_syllables(key_id)
-                    .map(str::to_owned)
-                    .collect();
-                self.reading_match_kind(&reading)
-            } else {
-                (fallback == CandidateMatchKind::FullSpelling).then_some(fallback)
-            };
-            if kind == Some(CandidateMatchKind::FullSpelling) {
-                return CandidateMatchKind::FullSpelling;
-            }
-            if kind.is_some() {
-                best_kind = kind;
-            }
-        }
-        best_kind.unwrap_or(fallback)
-    }
-
-    pub(super) fn code_match_kind(&self, code: &str) -> CandidateMatchKind {
+    fn code_match_kind(&self, code: &str) -> CandidateMatchKind {
         if code == self.code().replace('\'', "") {
             CandidateMatchKind::FullSpelling
         } else {
@@ -375,7 +324,7 @@ impl SegmentationAnalysis {
         }
     }
 
-    pub(super) fn reading_match_kind(&self, reading: &[String]) -> Option<CandidateMatchKind> {
+    fn reading_match_kind(&self, reading: &[String]) -> Option<CandidateMatchKind> {
         // Every syllable consumes at least one input character.
         if reading.len() > self.pinyin_graph.input_len() {
             return None;
@@ -618,7 +567,7 @@ impl<'a> ReadingCache<'a> {
         Some(bucket.rows.get(text).copied())
     }
 
-    pub(super) fn match_kind(
+    fn match_kind(
         &mut self,
         analysis: &SegmentationAnalysis,
         code: &str,
@@ -637,6 +586,31 @@ impl<'a> ReadingCache<'a> {
             .unwrap_or(fallback)
     }
 
+    /// Classifies a candidate using its decoded reading when complete, falling
+    /// back to the cached homophone bucket for `(candidate.code, candidate.text)`.
+    pub(super) fn candidate_match_kind(
+        &mut self,
+        analysis: &SegmentationAnalysis,
+        candidate: &Candidate,
+        token_path: Option<&[LearningToken]>,
+    ) -> CandidateMatchKind {
+        if usize::from(candidate.consumed_code_len) < analysis.pinyin_graph.input_len() {
+            return CandidateMatchKind::PartialSelection;
+        }
+        if let Some(tokens) = token_path
+            .filter(|tokens| !tokens.is_empty() && tokens.iter().all(|t| !t.reading.is_empty()))
+        {
+            let reading: Vec<String> = tokens
+                .iter()
+                .flat_map(|token| token.reading.iter().cloned())
+                .collect();
+            return analysis
+                .reading_match_kind(&reading)
+                .unwrap_or(CandidateMatchKind::PrefixCompletion);
+        }
+        self.match_kind(analysis, &candidate.code, &candidate.text)
+    }
+
     pub(super) fn path_with_code(
         &mut self,
         candidate: &Candidate,
@@ -644,11 +618,7 @@ impl<'a> ReadingCache<'a> {
         text: &str,
         cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<LearningToken>> {
-        if candidate.source != CandidateSource::Dictionary
-            || candidate
-                .attributes
-                .contains(&CandidateAttribute::Correction)
-        {
+        if candidate.source != CandidateSource::Dictionary || candidate.is_correction() {
             return Some(Vec::new());
         }
         let reading = {
@@ -760,21 +730,12 @@ fn mark_embedded_literal_edges(chars: &[char], edges: &mut [SegmentEdge]) {
     }
 }
 
-fn segment_edges_inner_with_graph(
+fn collect_literal_and_raw_edges(
     dictionary: &MemoryDictionary,
-    code: &str,
-    graph: &PinyinGraph,
+    chars: &[char],
     parameters: &EngineParameters,
     cancellation: Option<&AtomicBool>,
-    previous_match_cache: Option<&yivacy_dict::PinyinGraphMatchCache>,
-) -> Option<(Vec<SegmentEdge>, yivacy_dict::PinyinGraphMatchCache)> {
-    if code.is_empty() {
-        return Some((Vec::new(), yivacy_dict::PinyinGraphMatchCache::default()));
-    }
-    if is_cancelled(cancellation) {
-        return None;
-    }
-    let chars: Vec<char> = code.chars().collect();
+) -> Option<Vec<SegmentEdge>> {
     let mut edges = Vec::new();
     for start in 0..chars.len() {
         if is_cancelled(cancellation) {
@@ -851,26 +812,17 @@ fn segment_edges_inner_with_graph(
             parameters.ranking.raw_segment_penalty_q16,
         ));
     }
-    let (pinyin_edges, pinyin_match_cache) = pinyin_code_edges_with_graph(
-        dictionary,
-        graph,
-        PinyinGraphEdgeMode::Exact,
-        parameters,
-        cancellation,
-        previous_match_cache,
-    )?;
-    edges.extend(pinyin_edges);
-    if is_cancelled(cancellation) {
-        return None;
-    }
-    mark_embedded_literal_edges(&chars, &mut edges);
-    edges.retain(|edge| {
-        edge.kind != SegmentKind::Exact
-            || edge.reading.is_some()
-            || lookup_edge_entries(dictionary, edge, 1).next().is_some()
-    });
-    let full_spelling_coverage = has_zero_penalty_full_spelling_path(chars.len(), &edges);
-    edges.sort_by(edge_order);
+    Some(edges)
+}
+
+fn apply_segment_edge_budget(
+    dictionary: &MemoryDictionary,
+    edges: Vec<SegmentEdge>,
+    input_len: usize,
+    full_spelling_coverage: bool,
+    parameters: &EngineParameters,
+    cancellation: Option<&AtomicBool>,
+) -> Option<Vec<SegmentEdge>> {
     let mut raw_edges = Vec::new();
     let mut ranked_edges = Vec::with_capacity(edges.len());
     for edge in edges {
@@ -891,7 +843,7 @@ fn segment_edges_inner_with_graph(
             retain_full_spelling_budget(
                 dictionary,
                 ranked_edges,
-                chars.len(),
+                input_len,
                 non_raw_limit,
                 parameters,
                 cancellation,
@@ -900,7 +852,7 @@ fn segment_edges_inner_with_graph(
             prune_mixed_segment_edges(
                 dictionary,
                 ranked_edges,
-                chars.len(),
+                input_len,
                 non_raw_limit,
                 parameters,
                 cancellation,
@@ -909,7 +861,54 @@ fn segment_edges_inner_with_graph(
     }
     ranked_edges.extend(raw_edges);
     ranked_edges.sort_by(edge_order);
-    Some((ranked_edges, pinyin_match_cache))
+    Some(ranked_edges)
+}
+
+fn segment_edges_inner_with_graph(
+    dictionary: &MemoryDictionary,
+    code: &str,
+    graph: &PinyinGraph,
+    parameters: &EngineParameters,
+    cancellation: Option<&AtomicBool>,
+    previous_match_cache: Option<&yivacy_dict::PinyinGraphMatchCache>,
+) -> Option<(Vec<SegmentEdge>, yivacy_dict::PinyinGraphMatchCache)> {
+    if code.is_empty() {
+        return Some((Vec::new(), yivacy_dict::PinyinGraphMatchCache::default()));
+    }
+    if is_cancelled(cancellation) {
+        return None;
+    }
+    let chars: Vec<char> = code.chars().collect();
+    let mut edges = collect_literal_and_raw_edges(dictionary, &chars, parameters, cancellation)?;
+    let (pinyin_edges, pinyin_match_cache) = pinyin_code_edges_with_graph(
+        dictionary,
+        graph,
+        PinyinGraphEdgeMode::Exact,
+        parameters,
+        cancellation,
+        previous_match_cache,
+    )?;
+    edges.extend(pinyin_edges);
+    if is_cancelled(cancellation) {
+        return None;
+    }
+    mark_embedded_literal_edges(&chars, &mut edges);
+    edges.retain(|edge| {
+        edge.kind != SegmentKind::Exact
+            || edge.reading.is_some()
+            || lookup_edge_entries(dictionary, edge, 1).next().is_some()
+    });
+    let full_spelling_coverage = has_zero_penalty_full_spelling_path(chars.len(), &edges);
+    edges.sort_by(edge_order);
+    let budgeted = apply_segment_edge_budget(
+        dictionary,
+        edges,
+        chars.len(),
+        full_spelling_coverage,
+        parameters,
+        cancellation,
+    )?;
+    Some((budgeted, pinyin_match_cache))
 }
 
 /// Keeps all zero-penalty full-spelling edges when they fit, or prunes them

@@ -23,9 +23,9 @@ use yivacy_host::{DataRoot, DataTransaction, ExtensionConfig};
 use yivacy_ipc::engine::{
     error_code, AttachRequest, ClientStatus, EditRequest, EngineAction, EngineRequest,
     EngineResponse, EngineStatus, HelloRequest, HelloResponse, InputRequest, KeyDecisionResponse,
-    KeyDisposition, KeyEffect, KeyRouteRequest, MergeCounts, SessionView, StatusResponse,
-    UpdateResponse, UserDataExportRequest, UserDataMergeReport, UserDataMergeRequest,
-    UserDictionaryEntry, UserDictionaryPageResponse,
+    KeyDisposition, KeyEffect, KeyRouteRequest, MergeCounts, StatusResponse, UpdateResponse,
+    UserDataExportRequest, UserDataMergeReport, UserDataMergeRequest, UserDictionaryEntry,
+    UserDictionaryPageResponse,
 };
 use yivacy_user::{
     LearningStore, MergeCounts as UserMergeCounts, UserDictionaryClearScope, UserDictionaryLayer,
@@ -940,14 +940,14 @@ impl EngineHost {
         let Some(database) = self.database.as_deref() else {
             return Err(error_response(error_code::INTERNAL));
         };
-        let requested =
-            yivacy_host::database_identity(std::path::Path::new(&request.database_path)).ok();
+        let db_path = std::path::Path::new(&request.database_path);
+        let input_path = std::path::Path::new(&request.input_path);
+        if !db_path.is_absolute() || !input_path.is_absolute() {
+            return Err(error_response(error_code::INVALID_INPUT));
+        }
+        let requested = yivacy_host::database_identity(db_path).ok();
         let expected = yivacy_host::database_identity(database).ok();
-        if !std::path::Path::new(&request.database_path).is_absolute()
-            || !std::path::Path::new(&request.input_path).is_absolute()
-            || requested.is_none()
-            || requested != expected
-        {
+        if requested.is_none() || requested != expected {
             return Err(error_response(error_code::INVALID_INPUT));
         }
         self.learning
@@ -1028,42 +1028,43 @@ fn key_decision_response(session: &Session, decision: KeyRoutingDecision) -> Key
         disposition,
         effect,
         view: decision.snapshot.as_ref().map(|snapshot| {
-            projected_view(
-                session,
-                snapshot,
-                decision.candidates_current,
-                decision.candidates_changed,
-            )
+            if decision.candidates_changed {
+                view::session_view(
+                    snapshot,
+                    decision.candidates_current,
+                    session.teardown_policy(),
+                )
+            } else {
+                view::retained_session_view(
+                    snapshot,
+                    decision.candidates_current,
+                    session.teardown_policy(),
+                )
+            }
         }),
         awaits_release: decision.awaits_release,
-    }
-}
-
-/// Projects one snapshot onto the wire contract, replacing or retaining candidates.
-fn projected_view(
-    session: &Session,
-    snapshot: &Snapshot,
-    candidates_selectable: bool,
-    replace: bool,
-) -> SessionView {
-    if replace {
-        view::session_view(snapshot, candidates_selectable, session.teardown_policy())
-    } else {
-        view::retained_session_view(snapshot, candidates_selectable, session.teardown_policy())
     }
 }
 
 /// Publishes `snapshot` and its current candidate rows.
 fn update(session: &Session, snapshot: &Snapshot) -> EngineResponse {
     EngineResponse::Update(UpdateResponse {
-        view: projected_view(session, snapshot, session.candidates_current(), true),
+        view: view::session_view(
+            snapshot,
+            session.candidates_current(),
+            session.teardown_policy(),
+        ),
     })
 }
 
 /// Publishes `snapshot`, keeping the candidate rows.
 fn retain_candidates(session: &Session, snapshot: &Snapshot) -> EngineResponse {
     EngineResponse::Update(UpdateResponse {
-        view: projected_view(session, snapshot, session.candidates_current(), false),
+        view: view::retained_session_view(
+            snapshot,
+            session.candidates_current(),
+            session.teardown_policy(),
+        ),
     })
 }
 

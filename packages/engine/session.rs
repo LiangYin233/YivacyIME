@@ -123,6 +123,15 @@ struct CompositionDraft {
     selection_history: Vec<PartialSelection>,
 }
 
+struct TransitionContext<'a> {
+    raw_input: &'a str,
+    code: String,
+    refresh: CandidateRefresh,
+    cursor_only: bool,
+    exits_extension_mode: bool,
+    clear_analysis_cache: bool,
+}
+
 fn make_snapshot(
     selected_text: &str,
     input: &InputBuffer,
@@ -597,6 +606,17 @@ impl Session {
         self.handle_with_candidate(action, CandidateRefresh::Deferred, "")
     }
 
+    /// Executes one synchronous, single-revision candidate query on the owner thread.
+    pub(super) fn run_sync_candidate_query(
+        &mut self,
+    ) -> Result<Option<CandidateComputation>, YivacyError> {
+        let query = self.prepare_candidate_query(Arc::new(AtomicBool::new(false)))?;
+        let Some(result) = query.run()? else {
+            return Ok(None);
+        };
+        Ok(self.accept_candidate_query(result))
+    }
+
     /// Recomputes the candidate list for the current input.
     ///
     /// # Errors
@@ -604,12 +624,10 @@ impl Session {
     /// Returns [`YivacyError`] if called off the session owner thread or if
     /// synchronous candidate computation fails.
     pub fn refresh_candidates(&mut self) -> Result<HandleResult, YivacyError> {
-        let query = self.prepare_candidate_query(Arc::new(AtomicBool::new(false)))?;
-        let result = query
-            .run()?
+        let computation = self
+            .run_sync_candidate_query()?
             .ok_or_else(|| YivacyError::new(ErrorCode::Internal))?;
-        self.apply_candidate_query(result)?
-            .ok_or_else(|| YivacyError::new(ErrorCode::Internal))
+        Ok(self.publish_computation(computation, None))
     }
 
     /// Recomputes candidates and leaves the session unchanged if cancelled.
@@ -678,69 +696,22 @@ impl Session {
         let resets_session = matches!(&action, Action::Reset);
         let draft = self.build_composition_draft(action)?;
         let code = draft.input.as_string();
-        let next_mode = if exits_extension_mode || code.is_empty() {
-            CompositionMode::Normal
-        } else if cursor_only || code == raw_input {
-            self.mode
-        } else {
-            self.engine
-                .resolve_mode(&code)
-                .map_or(CompositionMode::Normal, |resolved| {
-                    CompositionMode::Extension {
-                        query_start: resolved.command.chars().count() + 1,
-                    }
-                })
-        };
+        let next_mode =
+            self.resolve_next_mode(&code, &raw_input, cursor_only, exits_extension_mode);
         let is_extension = next_mode.is_extension();
         let clear_analysis_cache = exits_extension_mode
             || (refresh == CandidateRefresh::Immediate && (code.is_empty() || is_extension));
-        let composing = !code.is_empty() || !draft.selected_text.is_empty();
-        let clear_batch = |candidates_current| {
-            TransitionCandidates::Batch(BatchTransition::Clear {
-                next_candidate_id: None,
-                candidates_current,
+        let transition = self.plan_transition_candidates(
+            &draft,
+            TransitionContext {
+                raw_input: &raw_input,
+                code,
+                refresh,
+                cursor_only,
+                exits_extension_mode,
                 clear_analysis_cache,
-            })
-        };
-        let retain_snapshot = || {
-            TransitionCandidates::Batch(BatchTransition::Retain {
-                segments: self.snapshot.segments.clone(),
-                candidates: self.snapshot.candidates.clone(),
-                candidates_current: self.candidates_current,
-                clear_analysis_cache,
-            })
-        };
-        let transition = if exits_extension_mode {
-            clear_batch(false)
-        } else if !composing {
-            clear_batch(true)
-        } else if cursor_only {
-            retain_snapshot()
-        } else if refresh == CandidateRefresh::Deferred {
-            // Edits arrive on the foreground key path. Keep that path bounded:
-            // both segmentation and candidate ranking run once the input has
-            // settled in `refresh_candidates`.
-            TransitionCandidates::Batch(BatchTransition::Retain {
-                segments: Vec::new(),
-                candidates: self.snapshot.candidates.clone(),
-                candidates_current: false,
-                clear_analysis_cache,
-            })
-        } else if code.is_empty() {
-            clear_batch(true)
-        } else if code == raw_input
-            && draft.selected_text == self.selected_text
-            && self.candidates_current
-        {
-            retain_snapshot()
-        } else {
-            let input = self.candidate_input(code, &draft.selection_history);
-            let computed = self
-                .engine
-                .compute(&input, None)?
-                .ok_or_else(|| YivacyError::new(ErrorCode::Internal))?;
-            TransitionCandidates::Computed(Box::new(computed))
-        };
+            },
+        )?;
         self.set_composition(
             draft.input,
             draft.selected_text,
@@ -762,6 +733,79 @@ impl Session {
                 Ok((result, candidates_changed))
             }
         }
+    }
+
+    fn resolve_next_mode(
+        &self,
+        code: &str,
+        raw_input: &str,
+        cursor_only: bool,
+        exits_extension_mode: bool,
+    ) -> CompositionMode {
+        if exits_extension_mode || code.is_empty() {
+            CompositionMode::Normal
+        } else if cursor_only || code == raw_input {
+            self.mode
+        } else {
+            self.engine
+                .resolve_mode(code)
+                .map_or(CompositionMode::Normal, |resolved| {
+                    CompositionMode::Extension {
+                        query_start: resolved.command.chars().count() + 1,
+                    }
+                })
+        }
+    }
+
+    fn plan_transition_candidates(
+        &self,
+        draft: &CompositionDraft,
+        ctx: TransitionContext<'_>,
+    ) -> Result<TransitionCandidates, YivacyError> {
+        let composing = !ctx.code.is_empty() || !draft.selected_text.is_empty();
+        let clear_batch = |candidates_current| {
+            TransitionCandidates::Batch(BatchTransition::Clear {
+                next_candidate_id: None,
+                candidates_current,
+                clear_analysis_cache: ctx.clear_analysis_cache,
+            })
+        };
+        if ctx.exits_extension_mode {
+            return Ok(clear_batch(false));
+        }
+        if !composing || ctx.code.is_empty() {
+            return Ok(clear_batch(true));
+        }
+        if ctx.cursor_only
+            || (ctx.refresh == CandidateRefresh::Immediate
+                && ctx.code == ctx.raw_input
+                && draft.selected_text == self.selected_text
+                && self.candidates_current)
+        {
+            return Ok(TransitionCandidates::Batch(BatchTransition::Retain {
+                segments: self.snapshot.segments.clone(),
+                candidates: self.snapshot.candidates.clone(),
+                candidates_current: self.candidates_current,
+                clear_analysis_cache: ctx.clear_analysis_cache,
+            }));
+        }
+        if ctx.refresh == CandidateRefresh::Deferred {
+            // Edits arrive on the foreground key path. Keep that path bounded:
+            // both segmentation and candidate ranking run once the input has
+            // settled in `refresh_candidates`.
+            return Ok(TransitionCandidates::Batch(BatchTransition::Retain {
+                segments: Vec::new(),
+                candidates: self.snapshot.candidates.clone(),
+                candidates_current: false,
+                clear_analysis_cache: ctx.clear_analysis_cache,
+            }));
+        }
+        let input = self.candidate_input(ctx.code, &draft.selection_history);
+        let computed = self
+            .engine
+            .compute(&input, None)?
+            .ok_or_else(|| YivacyError::new(ErrorCode::Internal))?;
+        Ok(TransitionCandidates::Computed(Box::new(computed)))
     }
 
     fn normalize_extension_action(

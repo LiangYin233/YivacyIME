@@ -99,13 +99,7 @@ fn read_entries(connection: &Connection) -> Result<Vec<UserDataEntry>, YivacyErr
                 1 => UserDictionaryLayer::Permanent,
                 _ => return Err(rusqlite::Error::InvalidQuery),
             };
-            let source = match row.get::<_, Option<i64>>(5)? {
-                Some(1) => Some(CandidateSource::Dictionary),
-                Some(2) => Some(CandidateSource::Fallback),
-                Some(3) => Some(CandidateSource::Generated),
-                Some(_) => return Err(rusqlite::Error::InvalidQuery),
-                None => None,
-            };
+            let source = source_from_i64(row.get::<_, Option<i64>>(5)?)?;
             let reading_json = row.get::<_, String>(6)?;
             let reading =
                 serde_json::from_str(&reading_json).map_err(|_| rusqlite::Error::InvalidQuery)?;
@@ -178,7 +172,7 @@ pub(super) fn overlay_from_export(
                     (entry.code.clone(), entry.text.clone()),
                     OverlayEntry {
                         counters,
-                        source: entry.source.unwrap(),
+                        source: entry.source.expect("validated frequency entry has source"),
                         reading: entry.reading.clone(),
                     },
                 );
@@ -225,6 +219,37 @@ pub(super) fn overlay_from_export(
     overlay
 }
 
+const UPSERT_ENTRY_OVERWRITE_SQL: &str = "\
+    INSERT INTO user_entry(code, text, frequency, effective_frequency, source, reading_json) \
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+    ON CONFLICT(code, text) DO UPDATE SET \
+      frequency = excluded.frequency, effective_frequency = excluded.effective_frequency, \
+      source = excluded.source, reading_json = excluded.reading_json";
+
+const UPSERT_PERMANENT_OVERWRITE_SQL: &str = "\
+    INSERT INTO user_permanent_entry(code, text, frequency, effective_frequency, reading_json) \
+    VALUES (?1, ?2, ?3, ?4, ?5) \
+    ON CONFLICT(code, text) DO UPDATE SET \
+      frequency = excluded.frequency, effective_frequency = excluded.effective_frequency, \
+      reading_json = excluded.reading_json";
+
+const UPSERT_ENTRY_PRESERVE_READING_SQL: &str = "\
+    INSERT INTO user_entry(code, text, frequency, effective_frequency, source, reading_json) \
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+    ON CONFLICT(code, text) DO UPDATE SET \
+      frequency = excluded.frequency, effective_frequency = excluded.effective_frequency, \
+      source = excluded.source, \
+      reading_json = CASE WHEN excluded.reading_json != '[]' \
+                          THEN excluded.reading_json ELSE user_entry.reading_json END";
+
+const UPSERT_PERMANENT_PRESERVE_READING_SQL: &str = "\
+    INSERT INTO user_permanent_entry(code, text, frequency, effective_frequency, reading_json) \
+    VALUES (?1, ?2, ?3, ?4, ?5) \
+    ON CONFLICT(code, text) DO UPDATE SET \
+      frequency = excluded.frequency, effective_frequency = excluded.effective_frequency, \
+      reading_json = CASE WHEN excluded.reading_json != '[]' \
+                          THEN excluded.reading_json ELSE user_permanent_entry.reading_json END";
+
 const UPSERT_CONTEXT_UNIGRAM_SQL: &str = "\
     INSERT INTO user_context_unigram(word, frequency, effective_frequency) \
     VALUES (?1, ?2, ?3) \
@@ -245,13 +270,7 @@ pub(super) fn merge_data(
     let transaction = connection.transaction().map_err(map_io)?;
     {
         let mut entry_stmt = transaction
-            .prepare_cached(
-                "INSERT INTO user_entry(code, text, frequency, effective_frequency, source, reading_json) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
-                 ON CONFLICT(code, text) DO UPDATE SET \
-                   frequency = excluded.frequency, effective_frequency = excluded.effective_frequency, \
-                   source = excluded.source, reading_json = excluded.reading_json",
-            )
+            .prepare_cached(UPSERT_ENTRY_OVERWRITE_SQL)
             .map_err(map_io)?;
         for (key, row) in &merged.counts {
             let (code, text) = key;
@@ -271,13 +290,7 @@ pub(super) fn merge_data(
                 .map_err(map_io)?;
         }
         let mut permanent_stmt = transaction
-            .prepare_cached(
-                "INSERT INTO user_permanent_entry(code, text, frequency, effective_frequency, reading_json) \
-                 VALUES (?1, ?2, ?3, ?4, ?5) \
-                 ON CONFLICT(code, text) DO UPDATE SET \
-                   frequency = excluded.frequency, effective_frequency = excluded.effective_frequency, \
-                   reading_json = excluded.reading_json",
-            )
+            .prepare_cached(UPSERT_PERMANENT_OVERWRITE_SQL)
             .map_err(map_io)?;
         for (key, row) in &merged.permanent_entries {
             let (code, text) = key;
@@ -333,60 +346,68 @@ pub(super) fn replace_data(
 ) -> Result<(), YivacyError> {
     let transaction = connection.transaction().map_err(map_io)?;
     clear_tables(&transaction, &ALL_TABLES)?;
-    for entry in &export.entries {
-        let reading_json = reading_json(&entry.reading)?;
-        match entry.layer {
-            UserDictionaryLayer::Frequency => {
-                transaction
-                    .execute(
-                        "INSERT INTO user_entry(code, text, frequency, effective_frequency, source, reading_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                        params![
+    {
+        let mut entry_stmt = transaction
+            .prepare_cached(UPSERT_ENTRY_OVERWRITE_SQL)
+            .map_err(map_io)?;
+        let mut permanent_stmt = transaction
+            .prepare_cached(UPSERT_PERMANENT_OVERWRITE_SQL)
+            .map_err(map_io)?;
+        for entry in &export.entries {
+            let reading_json = reading_json(&entry.reading)?;
+            match entry.layer {
+                UserDictionaryLayer::Frequency => {
+                    entry_stmt
+                        .execute(params![
                             entry.code,
                             entry.text,
                             entry.frequency,
                             entry.effective_frequency,
-                            source_value(entry.source.unwrap()),
+                            source_value(
+                                entry.source.expect("validated frequency entry has source")
+                            ),
                             reading_json,
-                        ],
-                    )
-                    .map_err(map_io)?;
-            }
-            UserDictionaryLayer::Permanent => {
-                transaction
-                    .execute(
-                        "INSERT INTO user_permanent_entry(code, text, frequency, effective_frequency, reading_json) VALUES (?1, ?2, ?3, ?4, ?5)",
-                        params![
+                        ])
+                        .map_err(map_io)?;
+                }
+                UserDictionaryLayer::Permanent => {
+                    permanent_stmt
+                        .execute(params![
                             entry.code,
                             entry.text,
                             entry.frequency,
                             entry.effective_frequency,
                             reading_json
-                        ],
-                    )
-                    .map_err(map_io)?;
+                        ])
+                        .map_err(map_io)?;
+                }
             }
         }
-    }
-    for entry in &export.context_unigrams {
-        transaction
-            .execute(
-                "INSERT INTO user_context_unigram(word, frequency, effective_frequency) VALUES (?1, ?2, ?3)",
-                params![entry.word, entry.frequency, entry.effective_frequency],
-            )
+        let mut unigram_stmt = transaction
+            .prepare_cached(UPSERT_CONTEXT_UNIGRAM_SQL)
             .map_err(map_io)?;
-    }
-    for entry in &export.context_bigrams {
-        transaction
-            .execute(
-                "INSERT INTO user_context_bigram(previous_word, next_word, frequency, effective_frequency) VALUES (?1, ?2, ?3, ?4)",
-                params![
+        for entry in &export.context_unigrams {
+            unigram_stmt
+                .execute(params![
+                    entry.word,
+                    entry.frequency,
+                    entry.effective_frequency
+                ])
+                .map_err(map_io)?;
+        }
+        let mut bigram_stmt = transaction
+            .prepare_cached(UPSERT_CONTEXT_BIGRAM_SQL)
+            .map_err(map_io)?;
+        for entry in &export.context_bigrams {
+            bigram_stmt
+                .execute(params![
                     entry.previous_word,
                     entry.next_word,
                     entry.frequency,
                     entry.effective_frequency,
-                ],
-            )
-            .map_err(map_io)?;
+                ])
+                .map_err(map_io)?;
+        }
     }
     transaction.commit().map_err(map_io)
 }
@@ -491,6 +512,16 @@ fn source_value(source: CandidateSource) -> i64 {
     }
 }
 
+fn source_from_i64(value: Option<i64>) -> rusqlite::Result<Option<CandidateSource>> {
+    match value {
+        Some(1) => Ok(Some(CandidateSource::Dictionary)),
+        Some(2) => Ok(Some(CandidateSource::Fallback)),
+        Some(3) => Ok(Some(CandidateSource::Generated)),
+        Some(_) => Err(rusqlite::Error::InvalidQuery),
+        None => Ok(None),
+    }
+}
+
 pub(super) fn write_event(
     parameters: &yivacy_rules::LearningParameters,
     connection: &mut Connection,
@@ -536,13 +567,7 @@ impl LearningTarget for SqlTarget<'_, '_> {
         let reading_json = reading_json(&plan.reading)?;
         self.transaction
             .execute(
-                "INSERT INTO user_entry(code, text, frequency, effective_frequency, source, reading_json) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
-                 ON CONFLICT(code, text) DO UPDATE SET \
-                   frequency = excluded.frequency, effective_frequency = excluded.effective_frequency, \
-                   source = excluded.source, \
-                   reading_json = CASE WHEN excluded.reading_json != '[]' \
-                                       THEN excluded.reading_json ELSE user_entry.reading_json END",
+                UPSERT_ENTRY_PRESERVE_READING_SQL,
                 params![
                     key.0,
                     key.1,
@@ -576,12 +601,7 @@ impl LearningTarget for SqlTarget<'_, '_> {
         let reading_json = reading_json(&plan.reading)?;
         self.transaction
             .execute(
-                "INSERT INTO user_permanent_entry(code, text, frequency, effective_frequency, reading_json) \
-                 VALUES (?1, ?2, ?3, ?4, ?5) \
-                 ON CONFLICT(code, text) DO UPDATE SET \
-                   frequency = excluded.frequency, effective_frequency = excluded.effective_frequency, \
-                   reading_json = CASE WHEN excluded.reading_json != '[]' \
-                                       THEN excluded.reading_json ELSE user_permanent_entry.reading_json END",
+                UPSERT_PERMANENT_PRESERVE_READING_SQL,
                 params![
                     key.0,
                     key.1,

@@ -10,8 +10,8 @@ use yivacy_extensions::{ExtensionResources, ModeMatch};
 use yivacy_model::RefreshedCandidate;
 use yivacy_rules::OpenCcProfile;
 use yivacy_types::{
-    is_cancelled, Candidate, CandidateAttribute, CandidateSource, ErrorCode,
-    LearningSelectionSignal, LearningToken, Segment, YivacyError,
+    is_cancelled, Candidate, CandidateSource, ErrorCode, LearningSelectionSignal, LearningToken,
+    Segment, YivacyError,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -187,9 +187,7 @@ pub(super) fn default_commit_candidate(
     candidates.iter().find(|candidate| {
         usize::from(candidate.consumed_code_len) == input_code_len
             && candidate.source != CandidateSource::Generated
-            && !candidate
-                .attributes
-                .contains(&CandidateAttribute::Correction)
+            && !candidate.is_correction()
     })
 }
 
@@ -204,11 +202,9 @@ pub(super) fn candidate_selection_signal(
         .saturating_add(1);
     let default_candidate_id = default_commit_candidate(candidates, input_code_len)
         .or_else(|| {
-            candidates.iter().find(|candidate| {
-                !candidate
-                    .attributes
-                    .contains(&CandidateAttribute::Correction)
-            })
+            candidates
+                .iter()
+                .find(|candidate| !candidate.is_correction())
         })
         .map(|candidate| candidate.id);
     Some(LearningSelectionSignal {

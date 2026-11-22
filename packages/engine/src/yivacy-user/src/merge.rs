@@ -105,7 +105,7 @@ pub(super) fn prepare_merge(
                 Entry::Vacant(entry) => {
                     entry.insert(OverlayEntry {
                         counters: incoming,
-                        source: row.source.unwrap(),
+                        source: row.source.expect("validated frequency entry has source"),
                         reading: row.reading,
                     });
                     report.frequency.added += 1;

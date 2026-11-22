@@ -50,12 +50,6 @@ pub fn load_image_file(path: &Path) -> Result<MemoryDictionary, YivacyError> {
     MemoryDictionary::from_backing(Arc::new(ImageBacking::Mapped(mapping)))
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct EntryIdentity {
-    pub owner_id: u64,
-    pub row_id: u32,
-}
-
 #[derive(Clone, Copy)]
 pub struct DictionaryEntryView<'a> {
     dictionary: &'a MemoryDictionary,
@@ -69,13 +63,6 @@ impl<'a> DictionaryEntryView<'a> {
             dictionary,
             key_id,
             row_id,
-        }
-    }
-
-    pub fn identity(self) -> EntryIdentity {
-        EntryIdentity {
-            owner_id: self.dictionary.owner_id,
-            row_id: self.row_id,
         }
     }
 
@@ -365,12 +352,6 @@ impl MemoryDictionary {
 
     pub fn entries(&self) -> impl Iterator<Item = DictionaryEntryView<'_>> {
         (0..self.layout.key_count).flat_map(|key_id| self.lookup_key(key_id as u32, usize::MAX))
-    }
-
-    /// Returns whether any key code starts with `prefix`.
-    pub fn has_code_with_prefix(&self, prefix: &str) -> bool {
-        let pos = self.lower_bound_code(prefix);
-        pos < self.layout.key_count && self.key_code(pos as u32).starts_with(prefix)
     }
 
     /// Returns the key range covered by a lexical code prefix.

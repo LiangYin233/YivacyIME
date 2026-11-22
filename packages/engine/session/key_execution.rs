@@ -6,8 +6,6 @@ use crate::key_routing::{
     is_non_editing_key, is_text_key, KeyCommand, KeyCompletion, KeyExecution, KeyIdentity,
     KeyRoutePlan, KeySessionState,
 };
-use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
 use yivacy_types::{
     Action, CandidateSource, ErrorCode, HandleResult, KeyDisposition, KeyEffect, KeyEventPhase,
     KeyInputEvent, KeyRoutingContext, KeyRoutingDecision, KeyStroke, Snapshot, YivacyError,
@@ -79,9 +77,8 @@ impl Session {
 
     /// Computes the candidates a key route needs, on the owner thread.
     fn refresh_candidates_for_key(&mut self) -> Result<(), YivacyError> {
-        let query = self.prepare_candidate_query(Arc::new(AtomicBool::new(false)))?;
-        if let Some(result) = query.run()? {
-            self.apply_candidate_query(result)?;
+        if let Some(computation) = self.run_sync_candidate_query()? {
+            self.publish_computation(computation, None);
         }
         Ok(())
     }
@@ -274,11 +271,7 @@ impl Session {
         completion: KeyCompletion,
         suffix: &str,
     ) -> Result<KeyRoutingDecision, YivacyError> {
-        let query = self.prepare_candidate_query(Arc::new(AtomicBool::new(false)))?;
-        let Some(query_result) = query.run()? else {
-            return Ok(self.consume_on_limit(completion.identity));
-        };
-        let Some(computation) = self.accept_candidate_query(query_result) else {
+        let Some(computation) = self.run_sync_candidate_query()? else {
             return Ok(self.consume_on_limit(completion.identity));
         };
         let result = self.commit_computed_candidates(computation, suffix);

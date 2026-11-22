@@ -335,6 +335,8 @@ impl OctagramModel {
     /// Opens and validates an Octagram grammar file using a read-only mapping.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, YivacyError> {
         let file = File::open(path).map_err(|_| YivacyError::new(ErrorCode::Io))?;
+        // SAFETY: the file handle stays open while creating the read-only map, and
+        // `parse_metadata` validates the header and Darts bounds before returning.
         let mapping = unsafe { MmapOptions::new().map(&file) }
             .map_err(|_| YivacyError::new(ErrorCode::Io))?;
         let (array_offset, array_units) = parse_metadata(&mapping)?;

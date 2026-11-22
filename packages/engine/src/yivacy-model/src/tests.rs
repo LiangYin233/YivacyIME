@@ -1358,7 +1358,16 @@ macro_rules! yivacy_tests {
             assert!(second.cache_hit);
             assert!(!second.saturation_fallback);
 
-            assert_eq!(cached_bucket_prefix_bounds(-100, 50_000, -100, 50_000, 10, 20), (-130, 50_000));
+            assert_eq!(
+                TestRelativeScoreBounds {
+                    min_prefix: -100,
+                    max_prefix: 50_000,
+                    min_total: -100,
+                    max_total: 50_000,
+                }
+                .prefix_bounds(10, 20),
+                (-130, 50_000)
+            );
             assert!(!relative_rank_is_exact(i32::MIN + 10, -130, 50_000));
             let overflowing = test_path(&["远A", "前"], "远A", "前", 1, 2, i32::MIN + 10);
             let req_overflow = TestEdgeRankRequest {

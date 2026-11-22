@@ -254,6 +254,26 @@ pub struct Candidate {
     pub annotation: Option<String>,
 }
 
+impl Candidate {
+    /// Returns whether this candidate carries `attribute`.
+    #[must_use]
+    pub fn has_attribute(&self, attribute: CandidateAttribute) -> bool {
+        self.attributes.contains(&attribute)
+    }
+
+    /// Returns whether this candidate was produced via spelling correction.
+    #[must_use]
+    pub fn is_correction(&self) -> bool {
+        self.has_attribute(CandidateAttribute::Correction)
+    }
+
+    /// Returns whether this candidate matched via a spelling abbreviation.
+    #[must_use]
+    pub fn is_abbreviation(&self) -> bool {
+        self.has_attribute(CandidateAttribute::Abbreviation)
+    }
+}
+
 /// Exact, unparsed segment range in Unicode-scalar offsets.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Segment {

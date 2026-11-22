@@ -37,9 +37,9 @@ pub(super) use path::{
 };
 #[cfg(test)]
 pub(super) use ranking::{
-    beam_rank_cache_key, cached_bucket_prefix_bounds, rank_edge_entries as test_rank_edge_entries,
-    relative_rank_is_exact, BeamRankCache as TestBeamRankCache,
-    EdgeRankRequest as TestEdgeRankRequest, RankEdgeScratch as TestRankEdgeScratch,
+    beam_rank_cache_key, rank_edge_entries as test_rank_edge_entries, relative_rank_is_exact,
+    BeamRankCache as TestBeamRankCache, EdgeRankRequest as TestEdgeRankRequest,
+    RankEdgeScratch as TestRankEdgeScratch, RelativeScoreBounds as TestRelativeScoreBounds,
 };
 
 /// A decoded candidate paired with its internal word-level path.
@@ -224,6 +224,15 @@ impl StartDiversification {
     }
 }
 
+/// Encapsulates shared read-only services and cancellation for one beam decode.
+#[derive(Clone, Copy)]
+pub(super) struct BeamDecodeEnv<'a, 'cache, 'user> {
+    pub(super) dictionary: &'cache MemoryDictionary,
+    pub(super) settings: &'a BeamModelSettings,
+    pub(super) scoring: &'a BeamScoringContext<'user>,
+    pub(super) cancellation: Option<&'a AtomicBool>,
+}
+
 /// Encapsulates beam expansion, batch pruning, and score-floor invariants.
 pub(super) struct BeamLattice {
     beams: Vec<Vec<PartialPath>>,
@@ -340,15 +349,11 @@ impl BeamLattice {
     }
 
     /// Decodes complete paths reusing a caller-owned prepared-entry cache.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn decode<'cache>(
-        dictionary: &'cache MemoryDictionary,
+        env: BeamDecodeEnv<'_, 'cache, '_>,
         analysis: &SegmentationAnalysis,
         search: BeamSearchSettings,
-        settings: &BeamModelSettings,
-        scoring: &BeamScoringContext<'_>,
         prepared_entries: &mut PreparedEntryCache<'cache>,
-        cancellation: Option<&AtomicBool>,
         #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
         timings: &mut BeamStageTimings,
     ) -> Option<Vec<DecodedCandidate>> {
@@ -357,7 +362,7 @@ impl BeamLattice {
         if code.is_empty() || search.beam_width == 0 || search.limit == 0 {
             return Some(Vec::new());
         }
-        if is_cancelled(cancellation) {
+        if is_cancelled(env.cancellation) {
             return None;
         }
         let code_len = code.chars().count();
@@ -373,8 +378,8 @@ impl BeamLattice {
                 code_len,
                 max_correction_edits,
                 parameters,
-                scoring,
-                cancellation,
+                env.scoring,
+                env.cancellation,
             )?
         });
 
@@ -382,27 +387,19 @@ impl BeamLattice {
             code_len,
             search,
             analysis,
-            scoring,
+            env.scoring,
             &edges_by_start,
             reserve,
         );
         let root = PartialPath::root(
-            scoring.initial_context,
-            scoring.octagram_context,
+            env.scoring.initial_context,
+            env.scoring.octagram_context,
             &mut |text| prepared_entries.intern_text_id(text),
         );
         let mut lattice = Self::new(code_len, search, analysis, reserve, start, root);
-        lattice.expand_positions(
-            dictionary,
-            settings,
-            scoring,
-            &edges_by_start,
-            prepared_entries,
-            timings,
-            cancellation,
-        )?;
+        lattice.expand_positions(env, &edges_by_start, prepared_entries, timings)?;
         let candidates = yivacy_rules::measure_stage!(timings, finish_ns, {
-            lattice.collect_decoded(code, scoring, cancellation)?
+            lattice.collect_decoded(code, env.scoring, env.cancellation)?
         });
         #[cfg(feature = "benchmark-timings")]
         {
@@ -417,24 +414,20 @@ impl BeamLattice {
         Some(candidates)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn expand_positions<'cache, 'user>(
         &mut self,
-        dictionary: &'cache MemoryDictionary,
-        settings: &BeamModelSettings,
-        scoring: &BeamScoringContext<'user>,
+        env: BeamDecodeEnv<'_, 'cache, 'user>,
         edges_by_start: &[Vec<BeamEdge<'user>>],
         prepared_entries: &mut PreparedEntryCache<'cache>,
         #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
         timings: &mut BeamStageTimings,
-        cancellation: Option<&AtomicBool>,
     ) -> Option<()> {
         let code_len = edges_by_start.len();
         let mut prepared_by_position: Vec<Vec<PreparedBeamEdgeData<'cache>>> =
             (0..code_len).map(|_| Vec::new()).collect();
         let mut prepared_iter = prepared_by_position.iter_mut();
         let mut learned_prepared = HashMap::<usize, Arc<PreparedEntryMetadata>>::new();
-        let mut score_cache = BeamScoreCache::from_cache(&settings.parameters.cache);
+        let mut score_cache = BeamScoreCache::from_cache(&env.settings.parameters.cache);
         let mut rank_cache = BeamRankCache::default();
         let mut rank_scratch = RankEdgeScratch::new();
 
@@ -444,7 +437,7 @@ impl BeamLattice {
             .chain(std::iter::once(None))
             .enumerate()
         {
-            if is_cancelled(cancellation) {
+            if is_cancelled(env.cancellation) {
                 return None;
             }
             // Forward edges finish appending before a position is read. The
@@ -468,22 +461,22 @@ impl BeamLattice {
             yivacy_rules::measure_stage!(timings, prepare_ns, {
                 prepared_edges.reserve(search_edges.len());
                 for search_edge in search_edges {
-                    if is_cancelled(cancellation) {
+                    if is_cancelled(env.cancellation) {
                         return None;
                     }
                     let dictionary_entries = prepared_entries.get_or_prepare_bucket(
-                        dictionary,
+                        env.dictionary,
                         &search_edge.edge,
-                        settings,
-                        scoring.octagram,
-                        scoring.user_context.is_some(),
+                        env.settings,
+                        env.scoring.octagram,
+                        env.scoring.user_context.is_some(),
                     );
                     let learned_metadata = prepare_learned_metadata(
                         search_edge.learned_bucket.as_ref(),
                         prepared_entries,
                         &mut learned_prepared,
-                        settings,
-                        scoring.octagram,
+                        env.settings,
+                        env.scoring.octagram,
                     );
                     let shared_reading: Arc<[String]> = match &search_edge.edge.reading {
                         Some(syllables) => Arc::from(syllables.as_slice()),
@@ -498,13 +491,14 @@ impl BeamLattice {
             });
             let prepared_edges: &[PreparedBeamEdgeData<'cache>] = &*prepared_edges;
             for path in current {
-                if is_cancelled(cancellation) {
+                if is_cancelled(env.cancellation) {
                     return None;
                 }
-                let prepared_context =
-                    scoring.prepared_octagram_context(&path, Some(&mut score_cache));
+                let prepared_context = env
+                    .scoring
+                    .prepared_octagram_context(&path, Some(&mut score_cache));
                 for (search_edge, prepared_data) in search_edges.iter().zip(prepared_edges.iter()) {
-                    if is_cancelled(cancellation) {
+                    if is_cancelled(env.cancellation) {
                         return None;
                     }
                     if path
@@ -515,7 +509,7 @@ impl BeamLattice {
                         continue;
                     }
                     let request = EdgeRankRequest {
-                        scoring,
+                        scoring: env.scoring,
                         path: &path,
                         edge: BeamEdgeView {
                             beam_edge: search_edge,
@@ -523,7 +517,7 @@ impl BeamLattice {
                             learned_metadata: &prepared_data.learned_metadata,
                         },
                         ends_input: search_edge.edge.end == code_len,
-                        settings,
+                        settings: env.settings,
                         prepared_context: prepared_context.as_ref(),
                     };
                     let rank_status = yivacy_rules::measure_stage!(
@@ -534,7 +528,7 @@ impl BeamLattice {
                             &mut score_cache,
                             &mut rank_cache,
                             &mut rank_scratch,
-                            cancellation,
+                            env.cancellation,
                         )
                     )?;
                     #[cfg(feature = "benchmark-timings")]
@@ -695,13 +689,15 @@ pub(crate) fn beam_candidates_with_analysis(
     let mut prepared_entries = PreparedEntryCache::default();
     let mut timings = BeamStageTimings::default();
     BeamLattice::decode(
-        dictionary,
+        BeamDecodeEnv {
+            dictionary,
+            settings: &settings,
+            scoring: &scoring,
+            cancellation,
+        },
         analysis,
         search,
-        &settings,
-        &scoring,
         &mut prepared_entries,
-        cancellation,
         &mut timings,
     )
 }

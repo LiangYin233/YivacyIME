@@ -6,8 +6,8 @@ use crate::candidates::{
     LearningPolicy,
 };
 use yivacy_types::{
-    Candidate, CandidateAttribute, CandidateSource, CommitResult, ErrorCode, HandleResult,
-    LearningEvent, LearningToken, SnapshotStatus, YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
+    Candidate, CandidateSource, CommitResult, ErrorCode, HandleResult, LearningEvent,
+    LearningToken, SnapshotStatus, YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
 };
 
 pub(super) enum CommitSelection<'a> {
@@ -25,10 +25,7 @@ struct PreparedCommit {
 }
 
 fn is_correction_candidate(candidate: &Candidate) -> bool {
-    candidate.source == CandidateSource::Dictionary
-        && candidate
-            .attributes
-            .contains(&CandidateAttribute::Correction)
+    candidate.source == CandidateSource::Dictionary && candidate.is_correction()
 }
 
 impl Session {

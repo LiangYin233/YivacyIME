@@ -226,7 +226,7 @@ macro_rules! yivacy_tests {
             assert_eq!(leaves.len(), 3);
 
             for (prefix, exact) in [("xi", false), ("xian", true), ("xo", true), ("xz", false)] {
-                assert_eq!(dict.has_code_with_prefix(prefix), prefix != "xz");
+                assert_eq!(!dict.prefix_code_range(prefix).is_empty(), prefix != "xz");
                 let range = if exact {
                     dict.exact_code_range(prefix)
                 } else {
@@ -234,14 +234,14 @@ macro_rules! yivacy_tests {
                 };
                 let actual: Vec<_> = leaves
                     .iter()
-                    .flat_map(|leaf| leaf.rows(range.clone()).map(|r| r.identity()))
+                    .flat_map(|leaf| leaf.rows(range.clone()).map(|r| r.row_id))
                     .collect();
                 let expected: Vec<_> = if exact {
-                    dict.lookup(prefix, usize::MAX).map(|r| r.identity()).collect()
+                    dict.lookup(prefix, usize::MAX).map(|r| r.row_id).collect()
                 } else {
                     (0..dict.key_count())
                         .filter(|&k| dict.key_code(k as u32).starts_with(prefix))
-                        .flat_map(|k| dict.lookup_key(k as u32, usize::MAX).map(|r| r.identity()))
+                        .flat_map(|k| dict.lookup_key(k as u32, usize::MAX).map(|r| r.row_id))
                         .collect()
                 };
                 assert_eq!(actual, expected, "prefix={prefix}");

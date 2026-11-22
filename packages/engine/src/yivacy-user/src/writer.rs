@@ -9,6 +9,7 @@ use super::storage::{
     clear_user_rows, delete_dictionary_entry, merge_data, open_connection, overlay_from_export,
     read_dictionary_page, replace_data, write_event,
 };
+use rusqlite::Connection;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -51,17 +52,211 @@ pub(super) enum WriterMessage {
     Shutdown,
 }
 
+enum NextMessage {
+    Message(WriterMessage),
+    RetryDue,
+    Disconnected,
+}
+
+struct WriterWorker {
+    path: PathBuf,
+    parameters: Arc<yivacy_rules::LearningParameters>,
+    connection: Connection,
+    overlay: UserOverlay,
+    context_snapshot: PublishedContextSnapshot,
+    stats: Arc<QueueCounters>,
+    available: Arc<std::sync::atomic::AtomicBool>,
+    pending: VecDeque<LearningEvent>,
+    retry_delay: Duration,
+    retry_at: Instant,
+    deferred_message: Option<WriterMessage>,
+}
+
+impl WriterWorker {
+    fn try_flush_front(&mut self) -> bool {
+        let Some(event) = self.pending.front() else {
+            return false;
+        };
+        if Instant::now() < self.retry_at {
+            return false;
+        }
+        match write_event(&self.parameters, &mut self.connection, event) {
+            Ok(()) => {
+                self.pending.pop_front();
+                self.available.store(true, Ordering::Release);
+                self.stats.persisted.fetch_add(1, Ordering::Relaxed);
+                self.stats.pending.fetch_sub(1, Ordering::AcqRel);
+                self.retry_delay = Duration::from_millis(self.parameters.retry_initial_ms);
+                self.retry_at = Instant::now();
+                true
+            }
+            Err(_) => {
+                self.available.store(false, Ordering::Release);
+                self.retry_at = Instant::now() + self.retry_delay;
+                self.retry_delay = self
+                    .retry_delay
+                    .saturating_mul(self.parameters.retry_multiplier)
+                    .min(Duration::from_millis(self.parameters.retry_max_ms));
+                if let Ok(reopened) = open_connection(&self.parameters, &self.path) {
+                    self.connection = reopened;
+                }
+                false
+            }
+        }
+    }
+
+    fn recv_next(&mut self, receiver: &mpsc::Receiver<WriterMessage>) -> NextMessage {
+        if let Some(message) = self.deferred_message.take() {
+            return NextMessage::Message(message);
+        }
+        if self.pending.is_empty() {
+            return match receiver.recv() {
+                Ok(message) => NextMessage::Message(message),
+                Err(_) => NextMessage::Disconnected,
+            };
+        }
+        let timeout = self.retry_at.saturating_duration_since(Instant::now());
+        match receiver.recv_timeout(timeout) {
+            Ok(message) => NextMessage::Message(message),
+            Err(mpsc::RecvTimeoutError::Timeout) => NextMessage::RetryDue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => NextMessage::Disconnected,
+        }
+    }
+
+    fn handle_message(
+        &mut self,
+        message: WriterMessage,
+        receiver: &mpsc::Receiver<WriterMessage>,
+    ) -> bool {
+        match message {
+            WriterMessage::Event(event) => self.handle_event_batch(event, receiver),
+            WriterMessage::Flush(ack) => {
+                let _ = ack.send(require_idle(self.pending.is_empty()));
+            }
+            WriterMessage::Export(ack) => {
+                let result = require_idle(self.pending.is_empty())
+                    .and_then(|()| export_overlay(&self.overlay));
+                let _ = ack.send(result);
+            }
+            #[cfg(test)]
+            WriterMessage::Overlay(ack) => {
+                let _ = ack.send(self.overlay.clone());
+            }
+            WriterMessage::Page {
+                layer,
+                offset,
+                page_size,
+                ack,
+            } => {
+                let result = require_idle(self.pending.is_empty()).and_then(|()| {
+                    read_dictionary_page(&self.connection, layer, offset, page_size)
+                });
+                let _ = ack.send(result);
+            }
+            WriterMessage::Delete {
+                layer,
+                code,
+                text,
+                ack,
+            } => {
+                let result = self.apply_idle_mutation(
+                    |connection| delete_dictionary_entry(connection, layer, &code, &text),
+                    |overlay| overlay.remove_entry(layer, &code, &text),
+                );
+                let _ = ack.send(result);
+            }
+            WriterMessage::Clear { scope, ack } => {
+                let result = self.apply_idle_mutation(
+                    |connection| clear_user_rows(connection, scope),
+                    |overlay| match scope {
+                        UserDictionaryClearScope::Frequency => overlay.clear_frequency(),
+                        UserDictionaryClearScope::Permanent => overlay.permanent_entries.clear(),
+                        UserDictionaryClearScope::All => overlay.clear(),
+                    },
+                );
+                let _ = ack.send(result);
+            }
+            WriterMessage::Replace { export, ack } => {
+                let parameters = Arc::clone(&self.parameters);
+                let result = self.apply_idle_mutation(
+                    |connection| replace_data(connection, &export),
+                    |overlay| *overlay = overlay_from_export(&export, parameters),
+                );
+                let _ = ack.send(result);
+            }
+            WriterMessage::Merge { export, ack } => {
+                let _ = ack.send(self.handle_merge(export));
+            }
+            WriterMessage::Shutdown => return false,
+        }
+        true
+    }
+
+    fn handle_event_batch(
+        &mut self,
+        first: LearningEvent,
+        receiver: &mpsc::Receiver<WriterMessage>,
+    ) {
+        let mut events = Vec::with_capacity(self.parameters.event_publication_batch);
+        events.push(first);
+        while events.len() < self.parameters.event_publication_batch {
+            match receiver.try_recv() {
+                Ok(WriterMessage::Event(event)) => events.push(event),
+                Ok(message) => {
+                    self.deferred_message = Some(message);
+                    break;
+                }
+                Err(mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected) => break,
+            }
+        }
+        for event in events {
+            self.overlay.increment(&event);
+            self.pending.push_back(event);
+        }
+        publish_context_snapshot(&self.overlay, &self.context_snapshot);
+    }
+
+    fn apply_idle_mutation(
+        &mut self,
+        write_db: impl FnOnce(&mut Connection) -> Result<(), YivacyError>,
+        update_overlay: impl FnOnce(&mut UserOverlay),
+    ) -> Result<(), YivacyError> {
+        require_idle(self.pending.is_empty())?;
+        write_db(&mut self.connection)?;
+        update_overlay(&mut self.overlay);
+        publish_context_snapshot(&self.overlay, &self.context_snapshot);
+        Ok(())
+    }
+
+    fn handle_merge(
+        &mut self,
+        export: UserDataExport,
+    ) -> Result<super::UserDataMergeReport, YivacyError> {
+        require_idle(self.pending.is_empty())?;
+        let local = self.overlay.clone();
+        let (merged, report) = super::merge::prepare_merge(&local, export)?;
+        // Allocate both publications before committing SQLite.
+        let snapshot = Arc::new(merged.context_snapshot());
+        merge_data(&mut self.connection, &local, &merged)?;
+        let previous = std::mem::replace(&mut self.overlay, merged);
+        let previous_context = publish_snapshot(&self.context_snapshot, snapshot);
+        drop(previous);
+        drop(previous_context);
+        Ok(report)
+    }
+}
+
 pub(super) fn writer_loop(
     path: PathBuf,
     receiver: mpsc::Receiver<WriterMessage>,
     ready_sender: SyncSender<Result<(), YivacyError>>,
-    mut overlay: UserOverlay,
+    overlay: UserOverlay,
     context_snapshot: PublishedContextSnapshot,
     stats: Arc<QueueCounters>,
     available: Arc<std::sync::atomic::AtomicBool>,
 ) {
     let parameters = Arc::clone(&overlay.parameters);
-    let mut connection = match open_connection(&parameters, &path) {
+    let connection = match open_connection(&parameters, &path) {
         Ok(connection) => {
             available.store(true, Ordering::Release);
             connection
@@ -71,150 +266,33 @@ pub(super) fn writer_loop(
             return;
         }
     };
-    let mut pending = VecDeque::<LearningEvent>::new();
-    let mut retry_delay = Duration::from_millis(parameters.retry_initial_ms);
-    let mut retry_at = Instant::now();
-    let mut deferred_message = None;
-    publish_context_snapshot(&overlay, &context_snapshot);
+    let retry_delay = Duration::from_millis(parameters.retry_initial_ms);
+    let mut worker = WriterWorker {
+        path,
+        parameters,
+        connection,
+        overlay,
+        context_snapshot,
+        stats,
+        available,
+        pending: VecDeque::new(),
+        retry_delay,
+        retry_at: Instant::now(),
+        deferred_message: None,
+    };
+    publish_context_snapshot(&worker.overlay, &worker.context_snapshot);
     let _ = ready_sender.send(Ok(()));
     loop {
-        if let Some(event) = pending.front() {
-            if Instant::now() >= retry_at {
-                match write_event(&parameters, &mut connection, event) {
-                    Ok(()) => {
-                        pending.pop_front();
-                        available.store(true, Ordering::Release);
-                        stats.persisted.fetch_add(1, Ordering::Relaxed);
-                        stats.pending.fetch_sub(1, Ordering::AcqRel);
-                        retry_delay = Duration::from_millis(parameters.retry_initial_ms);
-                        retry_at = Instant::now();
-                        continue;
-                    }
-                    Err(_) => {
-                        available.store(false, Ordering::Release);
-                        retry_at = Instant::now() + retry_delay;
-                        retry_delay = retry_delay
-                            .saturating_mul(parameters.retry_multiplier)
-                            .min(Duration::from_millis(parameters.retry_max_ms));
-                        if let Ok(reopened) = open_connection(&parameters, &path) {
-                            connection = reopened;
-                        }
-                    }
-                }
-            }
+        if worker.try_flush_front() {
+            continue;
         }
-
-        let message = if let Some(message) = deferred_message.take() {
-            message
-        } else if pending.is_empty() {
-            match receiver.recv() {
-                Ok(message) => message,
-                Err(_) => break,
-            }
-        } else {
-            let timeout = retry_at.saturating_duration_since(Instant::now());
-            match receiver.recv_timeout(timeout) {
-                Ok(message) => message,
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            }
+        let message = match worker.recv_next(&receiver) {
+            NextMessage::Message(message) => message,
+            NextMessage::RetryDue => continue,
+            NextMessage::Disconnected => break,
         };
-
-        match message {
-            WriterMessage::Event(event) => {
-                let mut events = Vec::with_capacity(parameters.event_publication_batch);
-                events.push(event);
-                while events.len() < parameters.event_publication_batch {
-                    match receiver.try_recv() {
-                        Ok(WriterMessage::Event(event)) => events.push(event),
-                        Ok(message) => {
-                            deferred_message = Some(message);
-                            break;
-                        }
-                        Err(mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected) => break,
-                    }
-                }
-                for event in events {
-                    overlay.increment(&event);
-                    pending.push_back(event);
-                }
-                publish_context_snapshot(&overlay, &context_snapshot);
-            }
-            WriterMessage::Flush(ack) => {
-                let _ = ack.send(require_idle(pending.is_empty()));
-            }
-            WriterMessage::Export(ack) => {
-                let result =
-                    require_idle(pending.is_empty()).and_then(|()| export_overlay(&overlay));
-                let _ = ack.send(result);
-            }
-            #[cfg(test)]
-            WriterMessage::Overlay(ack) => {
-                let _ = ack.send(overlay.clone());
-            }
-            WriterMessage::Page {
-                layer,
-                offset,
-                page_size,
-                ack,
-            } => {
-                let result = require_idle(pending.is_empty())
-                    .and_then(|()| read_dictionary_page(&connection, layer, offset, page_size));
-                let _ = ack.send(result);
-            }
-            WriterMessage::Delete {
-                layer,
-                code,
-                text,
-                ack,
-            } => {
-                let result = require_idle(pending.is_empty())
-                    .and_then(|()| delete_dictionary_entry(&mut connection, layer, &code, &text));
-                if result.is_ok() {
-                    overlay.remove_entry(layer, &code, &text);
-                    publish_context_snapshot(&overlay, &context_snapshot);
-                }
-                let _ = ack.send(result);
-            }
-            WriterMessage::Clear { scope, ack } => {
-                let result = require_idle(pending.is_empty())
-                    .and_then(|()| clear_user_rows(&mut connection, scope));
-                if result.is_ok() {
-                    match scope {
-                        UserDictionaryClearScope::Frequency => overlay.clear_frequency(),
-                        UserDictionaryClearScope::Permanent => overlay.permanent_entries.clear(),
-                        UserDictionaryClearScope::All => overlay.clear(),
-                    }
-                    publish_context_snapshot(&overlay, &context_snapshot);
-                }
-                let _ = ack.send(result);
-            }
-            WriterMessage::Replace { export, ack } => {
-                let result = require_idle(pending.is_empty())
-                    .and_then(|()| replace_data(&mut connection, &export));
-                if result.is_ok() {
-                    overlay = overlay_from_export(&export, Arc::clone(&parameters));
-                    publish_context_snapshot(&overlay, &context_snapshot);
-                }
-                let _ = ack.send(result);
-            }
-            WriterMessage::Merge { export, ack } => {
-                let result = (|| {
-                    require_idle(pending.is_empty())?;
-                    let local = overlay.clone();
-                    let (merged, report) = super::merge::prepare_merge(&local, export)?;
-                    // Allocate both publications before committing SQLite.
-                    let snapshot = Arc::new(merged.context_snapshot());
-                    merge_data(&mut connection, &local, &merged)?;
-                    let previous = std::mem::replace(&mut overlay, merged);
-                    let previous_context = publish_snapshot(&context_snapshot, snapshot);
-                    drop(previous);
-                    drop(previous_context);
-                    Ok(report)
-                })();
-                let _ = ack.send(result);
-            }
-            WriterMessage::Shutdown => break,
+        if !worker.handle_message(message, &receiver) {
+            break;
         }
     }
 }

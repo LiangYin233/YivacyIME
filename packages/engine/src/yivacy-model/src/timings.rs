@@ -10,8 +10,6 @@ pub struct CandidateStageTimings {
     #[cfg(feature = "benchmark-timings")]
     pub exact_candidates_ns: u64,
     #[cfg(feature = "benchmark-timings")]
-    pub direct_texts_ns: u64,
-    #[cfg(feature = "benchmark-timings")]
     pub decode_beam_ns: u64,
     #[cfg(feature = "benchmark-timings")]
     pub abbreviation_ns: u64,

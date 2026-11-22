@@ -680,9 +680,7 @@ fn retain_budget_reserving_ascii(
             retained_words += 1;
             true
         } else if reserved < reserved_ascii
-            && !candidate
-                .attributes
-                .contains(&CandidateAttribute::Abbreviation)
+            && !candidate.is_abbreviation()
             && is_ascii_word_text(&candidate.text)
         {
             reserved += 1;

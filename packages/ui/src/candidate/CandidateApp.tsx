@@ -1,7 +1,8 @@
 import ChevronLeftRoundedIcon from "@mui/icons-material/ChevronLeftRounded";
 import ChevronRightRoundedIcon from "@mui/icons-material/ChevronRightRounded";
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef } from "react";
-import { candidateAppearanceStyle, useCandidateAppearance } from "./appearance";
+import { candidateAppearanceStyle } from "./appearance";
+import { useCandidateAppearance } from "./useCandidateAppearance";
 import {
   hasTauri,
   finishCandidateExit,

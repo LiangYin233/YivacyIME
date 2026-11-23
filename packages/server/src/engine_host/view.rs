@@ -35,6 +35,7 @@ pub fn retained_session_view(
         end_composition: matches!(snapshot.status, SnapshotStatus::Idle),
         teardown_policy,
         candidates_selectable,
+        generation: snapshot.generation,
         candidate_update: CandidateUpdateKind::Keep,
         candidates: Vec::new(),
     }

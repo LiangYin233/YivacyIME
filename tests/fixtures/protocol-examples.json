@@ -71,6 +71,7 @@
             "teardown_policy": "commit_preedit",
             "candidates": [],
             "candidates_selectable": true,
+            "generation": 1,
             "candidate_update": "replace"
           }
         }
@@ -121,6 +122,7 @@
             "teardown_policy": "commit_preedit",
             "candidates": [],
             "candidates_selectable": true,
+            "generation": 1,
             "candidate_update": "replace"
           }
         }
@@ -242,6 +244,7 @@
           "type": "snapshot",
           "snapshot": {
             "revision": 1,
+            "generation": 1,
             "selected_id": 1,
             "visible": true,
             "anchor": {
@@ -293,6 +296,7 @@
           "type": "snapshot",
           "snapshot": {
             "revision": 2,
+            "generation": 2,
             "visible": false,
             "anchor": {
               "left": 0,
@@ -397,10 +401,11 @@
           "type": "viewport",
           "viewport": {
             "page_index": 0,
-            "visible_ids": [
-              1
+            "generation": 1,
+            "seats": [
+              0
             ],
-            "selected_id": 1,
+            "selected_index": 0,
             "navigation_id": 1,
             "page_starts": [
               0
@@ -419,6 +424,7 @@
           "type": "snapshot",
           "snapshot": {
             "revision": 3,
+            "generation": 3,
             "visible": true,
             "selectable": false,
             "anchor": {
@@ -459,11 +465,12 @@
           "context": {
             "input_mode": "chinese",
             "viewport": {
-              "visible_ids": [
-                2,
-                3
+              "generation": 1,
+              "seats": [
+                0,
+                1
               ],
-              "selected_id": 2
+              "selected_index": 0
             },
             "navigation_pending": false
           }
@@ -530,11 +537,12 @@
           "context": {
             "input_mode": "chinese",
             "viewport": {
-              "visible_ids": [
-                2,
-                3
+              "generation": 1,
+              "seats": [
+                0,
+                1
               ],
-              "selected_id": 2
+              "selected_index": 0
             },
             "navigation_pending": false,
             "tap_chorded": true
@@ -579,6 +587,7 @@
               }
             ],
             "candidates_selectable": true,
+            "generation": 1,
             "candidate_update": "replace"
           }
         }
@@ -603,6 +612,7 @@
             "end_composition": true,
             "teardown_policy": "commit_preedit",
             "candidates_selectable": true,
+            "generation": 1,
             "candidates": [],
             "candidate_update": "replace"
           }
@@ -817,10 +827,11 @@
       "arguments": {
         "viewport": {
           "page_index": 0,
-          "visible_ids": [
-            1
+          "generation": 1,
+          "seats": [
+            0
           ],
-          "selected_id": 1,
+          "selected_index": 0,
           "navigation_id": 1,
           "page_starts": [
             0
@@ -847,6 +858,7 @@
       "direction": "Rust event -> WebView",
       "payload": {
         "revision": 1,
+        "generation": 1,
         "native_revision": 4,
         "snapshot_revision": 4,
         "visible": true,

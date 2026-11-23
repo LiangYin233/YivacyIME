@@ -119,11 +119,16 @@ pub enum CandidateNav {
     Page { delta: i8 },
 }
 
-/// Candidate viewport identities evaluated by engine key routing.
+/// Candidate page the host currently shows, expressed as positions in the
+/// engine's candidate table rather than as candidate identities.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct KeyCandidateViewport {
-    pub visible_ids: Vec<u32>,
-    pub selected_id: Option<u32>,
+    /// Candidate batch the page belongs to.
+    pub generation: u64,
+    /// Candidate-table indices shown on the page, in display order.
+    pub seats: Vec<u32>,
+    /// Highlighted candidate as a zero-based offset inside `seats`.
+    pub selected_index: Option<u32>,
 }
 
 /// Whether the host should consume or pass through a routed physical key.

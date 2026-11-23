@@ -62,6 +62,7 @@ import type {
 // `visible` permits presentation. The native window opens only after this
 // surface has measured a nonempty page and synchronized its content size.
 const INITIAL_SNAPSHOT: CandidateSnapshot = {
+  generation: 0,
   selected_id: null,
   visible: false,
   selectable: false,
@@ -775,21 +776,25 @@ export function CandidateApp() {
   // Report the viewport so the bridge can resolve numbered and Enter commits.
   useEffect(() => {
     if (!hasTauri || !snapshot.selectable || !presentation || !presented || pageCount === 0) return;
-    const visibleIds = snapshot.candidates
-      .slice(pageStart, pageEnd)
-      .map((item) => item.id);
+    const pageCandidates = snapshot.candidates.slice(pageStart, pageEnd);
+    const selectedIndex =
+      navigation.selectedId === null
+        ? null
+        : pageCandidates.findIndex((item) => item.id === navigation.selectedId);
     const viewport: CandidateViewport = {
       page_starts: pageStarts.slice(0, -1),
       navigation_id: navigation.navigationId,
       page_index: navigation.pageIndex,
-      visible_ids: visibleIds,
-      selected_id: navigation.selectedId,
+      generation: snapshot.generation,
+      seats: Array.from({ length: pageEnd - pageStart }, (_, offset) => pageStart + offset),
+      selected_index: selectedIndex === null || selectedIndex < 0 ? null : selectedIndex,
     };
     const previous = lastViewport.current;
     if (previous && sameCandidateViewport(previous, viewport)) return;
     lastViewport.current = viewport;
     sendViewport(viewport);
-    // `visibleIds` is derived from the listed values, so it is not listed.
+    // The page span is derived from `pageStarts`, and the highlight from
+    // `navigation.selectedId`, so both are listed through those values.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [snapshot, surfaceShown, activePresentation, presentation, navigation, pageCount, pageStart, pageEnd, pageStarts]);
 

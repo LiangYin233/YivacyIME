@@ -13,6 +13,7 @@ function snapshotPayload(overrides = {}) {
   return {
     native_revision: 1,
     snapshot_revision: 1,
+    generation: 1,
     selected_id: 11,
     visible: true,
     selectable: true,
@@ -77,7 +78,9 @@ test("CandidateApp measures pages, navigates via intents, appends tail, and gate
       );
 
       const viewportCalls = () => dom.bridge.invokeCalls.filter((c) => c.cmd === "candidate_viewport");
-      assert.equal(viewportCalls().at(-1)?.args.viewport.selected_id, 11);
+      const viewport = viewportCalls().at(-1)?.args.viewport;
+      assert.deepEqual(viewport.seats, [0, 1]);
+      assert.equal(viewport.selected_index, 0);
 
       // Move right onto candidate 12, then turn to page 2 (candidate 13).
       await act(async () => {

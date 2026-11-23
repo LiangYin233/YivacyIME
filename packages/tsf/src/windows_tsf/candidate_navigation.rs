@@ -5,6 +5,7 @@ use windows::Win32::Foundation::E_INVALIDARG;
 use yivacy_ipc::engine::{KeyCandidateViewport, SessionView};
 use yivacy_ipc::{
     CandidateNav, CandidateSnapshot, CandidateStateUpdate, CandidateViewport, ScreenRect,
+    MAX_CANDIDATES,
 };
 
 #[derive(Default)]
@@ -125,42 +126,39 @@ impl CandidateNavigationState {
         }
         self.navigation_id = navigation_id;
         let viewport = self.page_viewport();
-        let selected_id = viewport.selected_id;
+        let selected_id = self.selected_candidate_id();
         self.viewport = Some(viewport);
         Some((navigation_id, selected_id))
     }
 
     /// Accepts the viewport measured for the latest projected navigation,
-    /// provided its pages and highlight still describe rows the model holds.
+    /// provided its page and highlight still describe rows the model holds.
     /// Updates the model's measured page and selection as one transition.
     pub(super) fn accept_custom_viewport(&mut self, viewport: CandidateViewport) -> bool {
         if viewport.navigation_id != self.navigation_id {
             return false;
         }
         let page = usize::from(viewport.page_index);
-        let Some(&start) = viewport.page_starts.get(page) else {
+        if viewport.page_starts.get(page).is_none()
+            || viewport.seats.is_empty()
+            || viewport.seats.len() > MAX_CANDIDATES
+            || viewport
+                .seats
+                .iter()
+                .any(|seat| *seat as usize >= self.count())
+            || viewport
+                .selected_index
+                .is_some_and(|index| index as usize >= viewport.seats.len())
+        {
             return false;
-        };
-        let end = viewport
-            .page_starts
-            .get(page + 1)
-            .map_or(self.count(), |&end| end as usize);
-        let Some(candidates) = self.snapshot.candidates.get(start as usize..end) else {
-            return false;
-        };
-        let matches_page = candidates
-            .iter()
-            .map(|item| item.id)
-            .eq(viewport.visible_ids.iter().copied());
-        if !matches_page || self.set_pages(&viewport.page_starts).is_err() {
+        }
+        if self.set_pages(&viewport.page_starts).is_err() {
             return false;
         }
         self.page = page;
-        self.selection = self
-            .snapshot
-            .candidates
-            .iter()
-            .position(|item| Some(item.id) == viewport.selected_id);
+        self.selection = viewport
+            .selected_index
+            .map(|index| viewport.seats[index as usize] as usize);
         self.viewport = Some(viewport);
         true
     }
@@ -172,15 +170,12 @@ impl CandidateNavigationState {
         if !view.is_some_and(|view| view.composing && view.candidates_selectable) {
             return None;
         }
-        let viewport = self.current_viewport()?;
+        let viewport = self.viewport.as_ref()?;
         Some(KeyCandidateViewport {
-            visible_ids: viewport.visible_ids.clone(),
-            selected_id: viewport.selected_id,
+            generation: viewport.generation,
+            seats: viewport.seats.clone(),
+            selected_index: viewport.selected_index,
         })
-    }
-
-    pub(super) fn current_viewport(&self) -> Option<&CandidateViewport> {
-        self.viewport.as_ref()
     }
 
     pub(super) fn reset_view(&mut self) {
@@ -283,20 +278,30 @@ impl CandidateNavigationState {
         }
     }
 
-    pub(super) fn page_viewport(&self) -> CandidateViewport {
+    fn page_span(&self) -> (usize, usize) {
         let start = self.pages.get(self.page).copied().unwrap_or(0) as usize;
         let end = self
             .pages
             .get(self.page + 1)
             .copied()
             .map_or(self.count(), |end| end as usize);
-        let candidates = &self.snapshot.candidates;
+        (start, end.max(start))
+    }
+
+    pub(super) fn page_viewport(&self) -> CandidateViewport {
+        let (start, end) = self.page_span();
         CandidateViewport {
             page_starts: self.pages.clone(),
             navigation_id: self.navigation_id,
-            page_index: self.page as u16,
-            visible_ids: candidates[start..end].iter().map(|item| item.id).collect(),
-            selected_id: self.selection.map(|index| candidates[index].id),
+            page_index: u16::try_from(self.page).unwrap_or(u16::MAX),
+            generation: self.snapshot.generation,
+            seats: (start..end)
+                .map(|index| u32::try_from(index).unwrap_or(u32::MAX))
+                .collect(),
+            selected_index: self
+                .selection
+                .filter(|index| *index >= start && *index < end)
+                .and_then(|index| u32::try_from(index - start).ok()),
         }
     }
 }

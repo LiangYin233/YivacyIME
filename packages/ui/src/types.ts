@@ -15,6 +15,8 @@ export type CandidateItem = {
 export type CandidateSnapshot = {
   native_revision?: number;
   snapshot_revision?: number;
+  /** Candidate batch the rows belong to, as published by the engine. */
+  generation: number;
   selected_id: number | null;
   visible: boolean;
   selectable: boolean;
@@ -48,8 +50,12 @@ export type CandidateViewport = {
   page_starts: number[];
   navigation_id: number;
   page_index: number;
-  visible_ids: number[];
-  selected_id?: number | null;
+  /** Candidate batch the page was measured against. */
+  generation: number;
+  /** Candidate-table indices shown on the page, in display order. */
+  seats: number[];
+  /** Highlighted candidate as a zero-based offset inside the page. */
+  selected_index?: number | null;
 };
 
 /** Anchor-only update for the current candidate snapshot. */

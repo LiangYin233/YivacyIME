@@ -576,6 +576,10 @@ pub struct Snapshot {
     pub segments: Vec<Segment>,
     /// Full ordered candidate result set; the window paginates it.
     pub candidates: Vec<Candidate>,
+    /// Monotonic identifier of this candidate batch. Every replacement of
+    /// `candidates` advances it, so a host-reported page from an older batch is
+    /// recognized without comparing candidate identities.
+    pub generation: u64,
     /// State-machine state derived from the buffer.
     pub status: SnapshotStatus,
     /// Commit produced by this action, if it committed a candidate.

@@ -4,8 +4,10 @@
 //! The window owns pagination and the highlight. The bridge publishes the full
 //! ordered candidate list in batches plus the live composition and anchor; the window
 //! measures each row, decides the page breaks, and reports back the viewport it
-//! shows (`page_index`, `page_starts`, `visible_ids`, `selected_id`). When the
-//! TSF host draws the list, the bridge supplies its viewport locally instead.
+//! shows (`page_index`, `page_starts`, `seats`, `selected_index`).
+//! Selection resolves that position inside the engine's own candidate table, so a
+//! page never carries candidate identities that can go stale.
+//! When the TSF host draws the list, the bridge supplies its viewport locally instead.
 //! The host key path never blocks on the custom window.
 //!
 //! Transport: one long-lived loopback connection carrying length-prefixed JSON
@@ -14,7 +16,7 @@
 use crate::ProtocolErrorCode;
 use serde::{Deserialize, Serialize};
 
-/// Maximum number of candidate ids in one viewport.
+/// Maximum number of candidate seats in one viewport.
 pub const MAX_CANDIDATES: usize = 64;
 /// Candidate rows carried by one transfer page, independent of display pagination.
 pub const CANDIDATES_PER_TRANSFER_PAGE: usize = 64;
@@ -83,6 +85,8 @@ pub struct CandidateItem {
 pub struct CandidateSnapshot {
     /// Candidate list revision within the bridge's transport.
     pub revision: u64,
+    /// Candidate batch the rows belong to, as published by the engine.
+    pub generation: u64,
     /// Initial highlight requested by the TSF UIElement host.
     #[serde(deserialize_with = "Option::<u32>::deserialize")]
     pub selected_id: Option<u32>,
@@ -160,10 +164,12 @@ pub struct CandidateViewport {
     /// Last navigation applied to this candidate state, or zero for its initial page.
     pub navigation_id: u32,
     pub page_index: u16,
-    /// Candidate ids on the shown page, in display order.
-    pub visible_ids: Vec<u32>,
-    /// Highlighted candidate id, if the window highlights one.
-    pub selected_id: Option<u32>,
+    /// Candidate batch the page was measured against.
+    pub generation: u64,
+    /// Candidate-table indices shown on the page, in display order.
+    pub seats: Vec<u32>,
+    /// Highlighted candidate as a zero-based offset inside `seats`.
+    pub selected_index: Option<u32>,
 }
 
 /// One verdict the window sends that ends or commits a candidate.

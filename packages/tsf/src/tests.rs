@@ -83,6 +83,7 @@ macro_rules! yivacy_tests {
                         end_composition: false,
                         teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
                         candidates_selectable: true,
+                        generation: 1,
                         candidate_update: CandidateUpdateKind::Replace,
                         candidates: vec![item(1)],
                     };
@@ -208,8 +209,9 @@ macro_rules! yivacy_tests {
                             page_starts: vec![0],
                             navigation_id: 1,
                             page_index: 0,
-                            visible_ids: vec![1, 2],
-                            selected_id: Some(1),
+                            generation: 1,
+                            seats: vec![0, 1],
+                            selected_index: Some(0),
                         },
                     });
                     write_frame_timeout(&mut stream, &encode_ui_message(&vp).unwrap(), Duration::from_secs(2)).unwrap();
@@ -247,6 +249,7 @@ macro_rules! yivacy_tests {
 
             let snap = CandidateSnapshot {
                 revision: 0,
+                generation: 1,
                 selected_id: Some(1),
                 visible: true,
                 selectable: true,

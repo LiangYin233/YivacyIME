@@ -156,6 +156,7 @@ macro_rules! yivacy_tests {
                     end_composition: false,
                     teardown_policy: yivacy_rules::TeardownPolicy::CommitPreedit,
                     candidates_selectable: true,
+                    generation: 1,
                     candidate_update: CandidateUpdateKind::Replace,
                     candidates: vec![crate::CandidateItem {
                         id: 1,

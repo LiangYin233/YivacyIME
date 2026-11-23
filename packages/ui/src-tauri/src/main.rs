@@ -28,6 +28,7 @@ use yivacy_ipc::{CandidateSnapshot, ScreenRect};
 fn preview_snapshot() -> CandidateSnapshot {
     CandidateSnapshot {
         revision: 0,
+        generation: 0,
         selected_id: Some(1),
         visible: true,
         selectable: true,

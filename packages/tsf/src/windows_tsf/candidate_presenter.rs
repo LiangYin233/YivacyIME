@@ -419,9 +419,9 @@ impl CandidatePresenter {
     }
 
     fn apply_viewport(&self, viewport: CandidateViewport, selectable: bool) {
-        let selected_id = viewport.selected_id;
         let accepted = selectable && self.accept_custom_viewport(viewport);
         if accepted {
+            let selected_id = self.navigation.borrow().selected_candidate_id();
             if let Some(transport) = self.transport.borrow().as_ref() {
                 transport.remember_selection(selected_id);
             }

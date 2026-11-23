@@ -11,8 +11,8 @@ macro_rules! yivacy_tests {
         };
         use yivacy_types::{
             Action, CandidateSource, ErrorCode, KeyCandidateViewport, KeyDisposition, KeyEffect,
-            KeyEventPhase, KeyInputEvent, KeyRoutingContext, KeyStroke, LearningEvent,
-            LearningSink, SnapshotStatus, MAX_PREEDIT_UTF16,
+            KeyEventPhase, KeyInputEvent, KeyRoutingContext, KeyRoutingDecision, KeyStroke,
+            LearningEvent, LearningSink, SnapshotStatus, MAX_PREEDIT_UTF16,
         };
         use yivacy_user::LearningStore;
 
@@ -377,7 +377,11 @@ macro_rules! yivacy_tests {
                 KeyInputEvent { phase: KeyEventPhase::Down, stroke: right },
                 &KeyRoutingContext {
                     input_mode: InputMode::Chinese,
-                    viewport: Some(KeyCandidateViewport { visible_ids: vec![], selected_id: None }),
+                    viewport: Some(KeyCandidateViewport {
+                        generation: session.snapshot().generation,
+                        seats: Vec::new(),
+                        selected_index: None,
+                    }),
                     navigation_pending: false,
                     tap_chorded: false,
                 },
@@ -703,6 +707,222 @@ macro_rules! yivacy_tests {
             // Mixed sentence composition with Chinese words + mixed dictionary word.
             let sentence = session.handle(Action::InsertText("woyaoheadgainai".into())).unwrap();
             assert!(sentence.snapshot.candidates.iter().any(|c| c.text == "我要喝AD钙奶"));
+        }
+
+        fn numbered_mapping(virtual_key: u16, ordinal: u8) -> KeyMapping {
+            KeyMapping {
+                key: KeyPattern {
+                    virtual_key,
+                    scan_code: None,
+                    extended: None,
+                    unicode: None,
+                    modifiers: KeyModifiers(0),
+                    input_mode: Some(InputMode::Chinese),
+                    when_composing: Some(true),
+                },
+                trigger: KeyMappingTrigger::Down,
+                output: KeyOutput::SelectCandidateAt { ordinal },
+            }
+        }
+
+        fn route_numbered(
+            session: &mut Session,
+            ordinal: u8,
+            viewport: Option<KeyCandidateViewport>,
+        ) -> KeyRoutingDecision {
+            session
+                .route_key_event(
+                    KeyInputEvent {
+                        phase: KeyEventPhase::Down,
+                        stroke: KeyStroke {
+                            virtual_key: key_codes::VK_1 + u16::from(ordinal) - 1,
+                            unicode: Some(char::from(b'0' + ordinal)),
+                            ..KeyStroke::text('1')
+                        },
+                    },
+                    &KeyRoutingContext {
+                        input_mode: InputMode::Chinese,
+                        viewport,
+                        navigation_pending: false,
+                        tap_chorded: false,
+                    },
+                )
+                .unwrap()
+        }
+
+        fn test_candidates(session: &Session) -> Vec<String> {
+            session
+                .snapshot()
+                .candidates
+                .iter()
+                .map(|candidate| candidate.text.clone())
+                .collect()
+        }
+
+        #[test]
+        fn numbered_keys_resolve_through_the_current_page_seats() {
+            let engine = make_engine(Arc::new(RecordingSink::default()), ExtensionConfig::default());
+            let mut session = engine.new_session_with_key_mappings(vec![
+                numbered_mapping(key_codes::VK_1, 1),
+                numbered_mapping(key_codes::VK_2, 2),
+            ]);
+            session.handle(Action::InsertText("nihao".into())).unwrap();
+            let candidates = test_candidates(&session);
+            assert!(candidates.len() >= 2, "fixture needs at least two candidates");
+            let generation = session.snapshot().generation;
+
+            let decision = route_numbered(
+                &mut session,
+                1,
+                Some(KeyCandidateViewport {
+                    generation,
+                    seats: vec![1, 2],
+                    selected_index: None,
+                }),
+            );
+            assert_eq!(decision.disposition, KeyDisposition::Consume);
+            assert_eq!(
+                decision
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.committed.as_ref())
+                    .map(|commit| commit.text.as_str()),
+                Some(candidates[1].as_str())
+            );
+        }
+
+        #[test]
+        fn stale_generation_resolves_the_same_ordinal_in_the_fresh_table() {
+            let engine = make_engine(Arc::new(RecordingSink::default()), ExtensionConfig::default());
+            let mut session = engine.new_session_with_key_mappings(vec![
+                numbered_mapping(key_codes::VK_1, 1),
+                numbered_mapping(key_codes::VK_2, 2),
+            ]);
+            session.handle(Action::InsertText("ni".into())).unwrap();
+            let stale_generation = session.snapshot().generation;
+            session.handle(Action::InsertText("hao".into())).unwrap();
+            let candidates = test_candidates(&session);
+            assert!(candidates.len() >= 2, "fresh table needs two candidates");
+
+            let decision = route_numbered(
+                &mut session,
+                2,
+                Some(KeyCandidateViewport {
+                    generation: stale_generation,
+                    seats: vec![5, 6],
+                    selected_index: None,
+                }),
+            );
+            assert_eq!(decision.disposition, KeyDisposition::Consume);
+            assert_eq!(
+                decision
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.committed.as_ref())
+                    .map(|commit| commit.text.as_str()),
+                Some(candidates[1].as_str())
+            );
+        }
+
+        #[test]
+        fn ordinal_beyond_the_page_cancels_and_releases_the_digit() {
+            let engine = make_engine(Arc::new(RecordingSink::default()), ExtensionConfig::default());
+            let mut session = engine.new_session_with_key_mappings(vec![numbered_mapping(key_codes::VK_3, 3)]);
+            session.handle(Action::InsertText("ni".into())).unwrap();
+            let generation = session.snapshot().generation;
+
+            let decision = route_numbered(
+                &mut session,
+                3,
+                Some(KeyCandidateViewport {
+                    generation,
+                    seats: vec![0, 1],
+                    selected_index: None,
+                }),
+            );
+            assert_eq!(decision.disposition, KeyDisposition::PassThrough);
+            let snapshot = decision.snapshot.expect("cancel publishes a snapshot");
+            assert!(snapshot.committed.is_none());
+            assert!(snapshot.preedit.is_empty());
+            assert!(session.snapshot().preedit.is_empty());
+        }
+
+        #[test]
+        fn stale_generation_out_of_range_releases_the_digit_without_committing_pinyin() {
+            let engine = make_engine(Arc::new(RecordingSink::default()), ExtensionConfig::default());
+            let mut session = engine.new_session_with_key_mappings(vec![numbered_mapping(key_codes::VK_9, 9)]);
+            session.handle(Action::InsertText("ni".into())).unwrap();
+            let stale_generation = session.snapshot().generation;
+            session.handle(Action::InsertText("hao".into())).unwrap();
+            assert!(session.snapshot().candidates.len() < 9);
+
+            let decision = route_numbered(
+                &mut session,
+                9,
+                Some(KeyCandidateViewport {
+                    generation: stale_generation,
+                    seats: vec![0, 1, 2, 3, 4, 5, 6, 7],
+                    selected_index: None,
+                }),
+            );
+            assert_eq!(decision.disposition, KeyDisposition::PassThrough);
+            let snapshot = decision.snapshot.expect("cancel publishes a snapshot");
+            assert!(snapshot.committed.is_none());
+            assert!(snapshot.preedit.is_empty());
+        }
+
+        #[test]
+        fn space_commits_the_highlighted_page_relative_candidate() {
+            let engine = make_engine(Arc::new(RecordingSink::default()), ExtensionConfig::default());
+            let mut session = engine.new_session_with_key_mappings(vec![KeyMapping {
+                key: KeyPattern {
+                    virtual_key: key_codes::VK_SPACE,
+                    scan_code: None,
+                    extended: None,
+                    unicode: Some(' '),
+                    modifiers: KeyModifiers(0),
+                    input_mode: Some(InputMode::Chinese),
+                    when_composing: Some(true),
+                },
+                trigger: KeyMappingTrigger::Down,
+                output: KeyOutput::Commit,
+            }]);
+            session.handle(Action::InsertText("nihao".into())).unwrap();
+            let candidates = test_candidates(&session);
+            assert!(candidates.len() >= 2, "fixture needs at least two candidates");
+            let generation = session.snapshot().generation;
+
+            let decision = session
+                .route_key_event(
+                    KeyInputEvent {
+                        phase: KeyEventPhase::Down,
+                        stroke: KeyStroke {
+                            virtual_key: key_codes::VK_SPACE,
+                            unicode: Some(' '),
+                            ..KeyStroke::text(' ')
+                        },
+                    },
+                    &KeyRoutingContext {
+                        input_mode: InputMode::Chinese,
+                        viewport: Some(KeyCandidateViewport {
+                            generation,
+                            seats: vec![0, 1],
+                            selected_index: Some(1),
+                        }),
+                        navigation_pending: false,
+                        tap_chorded: false,
+                    },
+                )
+                .unwrap();
+            assert_eq!(decision.disposition, KeyDisposition::Consume);
+            assert_eq!(
+                decision
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.committed.as_ref())
+                    .map(|commit| commit.text.as_str()),
+                Some(candidates[1].as_str())
+            );
         }
     };
     (engine) => {

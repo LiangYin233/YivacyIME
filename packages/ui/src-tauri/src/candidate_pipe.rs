@@ -6,6 +6,7 @@ use std::time::Duration;
 use yivacy_ipc::{
     decode_ui_message, encode_ui_message, CandidateAction, CandidateIntent, CandidateMessage,
     CandidateSnapshot, CandidateStateUpdate, CandidateViewport, ScreenRect, UiMessage,
+    MAX_CANDIDATES,
 };
 use yivacy_winpipe::{read_frame, read_frame_timeout, write_frame_timeout, PipeStream};
 
@@ -235,11 +236,14 @@ impl CandidateRouting {
 
     pub fn send_candidate_viewport(&self, viewport: CandidateViewport) -> Result<(), RoutingError> {
         let snapshot = self.snapshot.as_ref().ok_or(RoutingError::Unavailable)?;
-        if viewport
-            .visible_ids
-            .iter()
-            .any(|id| !snapshot.candidates.iter().any(|item| item.id == *id))
-        {
+        let count = u32::try_from(snapshot.candidates.len()).unwrap_or(u32::MAX);
+        let valid = !viewport.seats.is_empty()
+            && viewport.seats.len() <= MAX_CANDIDATES
+            && viewport.seats.iter().all(|seat| *seat < count)
+            && viewport
+                .selected_index
+                .is_none_or(|index| (index as usize) < viewport.seats.len());
+        if !valid {
             return Err(RoutingError::Invalid);
         }
         self.send_candidate_message(CandidateMessage::Viewport { viewport })

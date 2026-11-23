@@ -55,7 +55,6 @@ pub(super) enum KeyCommand {
     SelectCurrentCandidate,
     SelectCandidateAt {
         ordinal: usize,
-        fallback_stroke: KeyStroke,
     },
     PassKeyToHost {
         stroke: KeyStroke,
@@ -417,7 +416,6 @@ impl KeyRouteState {
             ConfigKeyOutput::SelectCandidateAt { ordinal } => (
                 KeyCommand::SelectCandidateAt {
                     ordinal: usize::from(ordinal),
-                    fallback_stroke: stroke,
                 },
                 None,
             ),

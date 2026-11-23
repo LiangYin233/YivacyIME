@@ -161,10 +161,9 @@ impl Session {
             KeyCommand::SelectCurrentCandidate => {
                 self.select_current_candidate(context, completion)
             }
-            KeyCommand::SelectCandidateAt {
-                ordinal,
-                fallback_stroke,
-            } => self.select_candidate_at(context, ordinal, fallback_stroke, completion),
+            KeyCommand::SelectCandidateAt { ordinal } => {
+                self.select_candidate_at(context, ordinal, completion)
+            }
             KeyCommand::PassKeyToHost { stroke } => self.pass_key_to_host(stroke, completion),
         }
     }
@@ -309,16 +308,34 @@ impl Session {
         &mut self,
         context: &KeyRoutingContext,
         ordinal: usize,
-        fallback_stroke: KeyStroke,
         completion: KeyCompletion,
     ) -> Result<KeyRoutingDecision, YivacyError> {
         if let Some(outcome) = self.guard_current_candidates(completion) {
             return Ok(outcome);
         }
-        let Some(candidate_id) = self.candidate_at(context, ordinal) else {
-            return self.pass_key_to_host(fallback_stroke, completion);
+        let candidate_id = ordinal
+            .checked_sub(1)
+            .and_then(|offset| self.candidate_id_at(context, offset));
+        let Some(candidate_id) = candidate_id else {
+            return self.cancel_and_release_digit(completion);
         };
         self.apply_deferred_candidate_selection(candidate_id, completion)
+    }
+
+    /// Ends the composition without committing its raw code and lets the host
+    /// insert the digit itself: a numbered key is a selection intent, never text.
+    fn cancel_and_release_digit(
+        &mut self,
+        completion: KeyCompletion,
+    ) -> Result<KeyRoutingDecision, YivacyError> {
+        let snapshot = Some(self.handle(Action::Cancel)?.snapshot);
+        Ok(self.finish_decision(
+            completion,
+            KeyDisposition::PassThrough,
+            None,
+            snapshot,
+            true,
+        ))
     }
 
     fn apply_deferred_candidate_selection(
@@ -378,25 +395,33 @@ impl Session {
     }
 
     fn selected_candidate(&self, context: &KeyRoutingContext) -> Option<u32> {
-        let selected_id = context.viewport.as_ref()?.selected_id?;
-        self.snapshot
-            .candidates
-            .iter()
-            .any(|candidate| candidate.id == selected_id)
-            .then_some(selected_id)
+        let offset = usize::try_from(context.viewport.as_ref()?.selected_index?).ok()?;
+        self.candidate_id_at(context, offset)
     }
 
-    fn candidate_at(&self, context: &KeyRoutingContext, ordinal: usize) -> Option<u32> {
-        let index = ordinal.checked_sub(1)?;
-        let candidate_id = match context.viewport.as_ref() {
-            Some(viewport) => *viewport.visible_ids.get(index)?,
-            None => self.snapshot.candidates.get(index)?.id,
+    /// Candidate-table index of the candidate the host shows at `offset`.
+    ///
+    /// A page from the current generation is resolved through its seats; a page
+    /// from an older generation is ignored and the same offset is used against
+    /// the fresh table, because the host still shows replaced candidates.
+    fn seat_at(&self, context: &KeyRoutingContext, offset: usize) -> Option<usize> {
+        let Some(viewport) = context.viewport.as_ref() else {
+            return Some(offset);
         };
+        if viewport.generation != self.snapshot.generation {
+            return Some(offset);
+        }
+        viewport
+            .seats
+            .get(offset)
+            .and_then(|seat| usize::try_from(*seat).ok())
+    }
+
+    fn candidate_id_at(&self, context: &KeyRoutingContext, offset: usize) -> Option<u32> {
         self.snapshot
             .candidates
-            .iter()
-            .any(|candidate| candidate.id == candidate_id)
-            .then_some(candidate_id)
+            .get(self.seat_at(context, offset)?)
+            .map(|candidate| candidate.id)
     }
 
     fn decision(

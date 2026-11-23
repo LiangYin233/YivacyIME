@@ -84,6 +84,7 @@ pub(super) fn literal_commit_view(preedit_utf16: Vec<u16>, cursor_utf16: u32) ->
         end_composition: true,
         teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
         candidates_selectable: false,
+        generation: 0,
         candidate_update: CandidateUpdateKind::Replace,
         candidates: Vec::new(),
     }
@@ -98,6 +99,7 @@ pub(super) fn ended_view() -> SessionView {
         end_composition: true,
         teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
         candidates_selectable: false,
+        generation: 0,
         candidate_update: CandidateUpdateKind::Replace,
         candidates: Vec::new(),
     }
@@ -106,6 +108,7 @@ pub(super) fn ended_view() -> SessionView {
 pub(super) fn candidate_snapshot(view: &SessionView, anchor: ScreenRect) -> CandidateSnapshot {
     CandidateSnapshot {
         revision: 0,
+        generation: view.generation,
         selected_id: None,
         visible: view.composing,
         selectable: view.candidates_selectable,

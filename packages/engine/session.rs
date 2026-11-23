@@ -101,6 +101,7 @@ fn make_snapshot(
     input: &InputBuffer,
     segments: Vec<Segment>,
     candidates: Vec<Candidate>,
+    generation: u64,
     status: SnapshotStatus,
     committed: Option<CommitResult>,
 ) -> Snapshot {
@@ -110,6 +111,7 @@ fn make_snapshot(
         cursor_utf16,
         segments,
         candidates,
+        generation,
         status,
         committed,
     }
@@ -171,6 +173,7 @@ impl Session {
                 cursor_utf16: 0,
                 segments: Vec::new(),
                 candidates: Vec::new(),
+                generation: 0,
                 status: SnapshotStatus::Idle,
                 committed: None,
             },
@@ -285,6 +288,8 @@ impl Session {
         self.candidate_learning = batch.learning;
         self.analysis_cache = analysis_cache;
         self.candidates_current = true;
+        self.snapshot.generation = self.snapshot.generation.wrapping_add(1);
+        let generation = self.snapshot.generation;
         let snapshot =
             yivacy_rules::measure_stage!(&mut self.last_candidate_timings, snapshot_ns, {
                 make_snapshot(
@@ -292,6 +297,7 @@ impl Session {
                     &self.input,
                     batch.segments,
                     batch.candidates,
+                    generation,
                     status,
                     None,
                 )
@@ -317,6 +323,7 @@ impl Session {
         }
         self.snapshot.segments.clear();
         self.snapshot.candidates.clear();
+        self.snapshot.generation = self.snapshot.generation.wrapping_add(1);
         self.publish_in_place(candidates_current, clear_analysis_cache, status, committed)
     }
 

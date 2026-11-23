@@ -16,12 +16,18 @@ test("candidate navigation matches tests/fixtures/candidate-navigation.json cont
     let nav = layout.initialCandidateNavigation(navFixture.snapshot, starts);
     const toViewport = (state) => {
       const [start, end] = layout.pageRange(starts, state.pageIndex);
+      const pageCandidates = candidates.slice(start, end);
+      const selectedIndex =
+        state.selectedId === null || state.selectedId === undefined
+          ? null
+          : pageCandidates.findIndex((item) => item.id === state.selectedId);
       return {
         page_starts: starts.slice(0, -1),
         navigation_id: state.navigationId,
         page_index: state.pageIndex,
-        visible_ids: candidates.slice(start, end).map((item) => item.id),
-        selected_id: state.selectedId,
+        generation: navFixture.snapshot.generation,
+        seats: candidates.slice(start, end).map((_, offset) => start + offset),
+        selected_index: selectedIndex === -1 ? null : selectedIndex,
       };
     };
 

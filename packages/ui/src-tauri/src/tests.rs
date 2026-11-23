@@ -117,6 +117,7 @@ macro_rules! yivacy_tests {
         fn snapshot(revision: u64, visible: bool, selectable: bool) -> CandidateSnapshot {
             CandidateSnapshot {
                 revision,
+                generation: 1,
                 selected_id: Some(101),
                 visible,
                 selectable,
@@ -246,8 +247,9 @@ macro_rules! yivacy_tests {
                     page_starts: vec![0],
                     navigation_id: 0,
                     page_index: 0,
-                    visible_ids: vec![999],
-                    selected_id: Some(999),
+                    generation: 1,
+                    seats: vec![999],
+                    selected_index: None,
                 }),
                 Err(RoutingError::Invalid)
             );
@@ -286,6 +288,7 @@ macro_rules! yivacy_tests {
         fn content_size_validity_tracks_layout_generation_window() {
             let visible_snap = CandidateSnapshot {
                 revision: 5,
+                generation: 1,
                 selected_id: Some(1),
                 visible: true,
                 selectable: true,

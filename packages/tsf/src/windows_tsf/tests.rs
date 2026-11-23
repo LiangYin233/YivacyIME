@@ -162,6 +162,7 @@ macro_rules! yivacy_tests {
             let raw = include_str!("../../../../tests/fixtures/candidate-navigation.json");
             let doc: serde_json::Value = serde_json::from_str(raw).unwrap();
             let snapshot: CandidateSnapshot = serde_json::from_value(doc["snapshot"].clone()).unwrap();
+            let candidate_ids: Vec<u32> = snapshot.candidates.iter().map(|item| item.id).collect();
             let initial: CandidateViewport = serde_json::from_value(doc["initial"].clone()).unwrap();
 
             let presenter = CandidatePresenter::new();
@@ -173,15 +174,60 @@ macro_rules! yivacy_tests {
             for step in doc["steps"].as_array().unwrap() {
                 let intent: CandidateIntent = serde_json::from_value(step["intent"].clone()).unwrap();
                 let expected: CandidateViewport = serde_json::from_value(step["expected"].clone()).unwrap();
+                let expected_id = expected
+                    .selected_index
+                    .map(|index| candidate_ids[expected.seats[index as usize] as usize]);
                 let (nav_id, selected_id) = presenter
                     .project_custom_navigation_for_test(intent.nav)
                     .expect("navigation projects inside snapshot bounds");
                 assert_eq!(nav_id, intent.navigation_id);
-                assert_eq!(selected_id, expected.selected_id);
+                assert_eq!(selected_id, expected_id);
             }
 
             presenter.set_visible_for_test(false);
             assert!(!presenter.is_visible());
+        }
+
+        #[test]
+        fn key_context_projects_the_measured_page_seats_and_relative_highlight() {
+            let candidate = |id: u32| yivacy_ipc::CandidateItem {
+                id,
+                text: format!("候{id}"),
+                annotation: None,
+            };
+            let snapshot = CandidateSnapshot {
+                revision: 1,
+                generation: 7,
+                selected_id: Some(103),
+                visible: true,
+                selectable: true,
+                anchor: ScreenRect::default(),
+                candidates: (101..=110).map(candidate).collect(),
+            };
+            let view = SessionView {
+                composing: true,
+                preedit_utf16: vec![b'n' as u16],
+                cursor_utf16: 1,
+                commit_utf16: None,
+                end_composition: false,
+                teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
+                candidates_selectable: true,
+                generation: 7,
+                candidate_update: yivacy_ipc::engine::CandidateUpdateKind::Replace,
+                candidates: Vec::new(),
+            };
+
+            let presenter = CandidatePresenter::new();
+            assert!(presenter.present(CandidatePresentation::Replace(Arc::new(snapshot))));
+            let context = presenter.key_context(Some(&view)).expect("first page context");
+            assert_eq!(context.generation, 7);
+            assert_eq!(context.seats, (0..7).collect::<Vec<u32>>());
+            assert_eq!(context.selected_index, Some(2));
+
+            presenter.navigate(CandidateNav::Page { delta: 1 }, true);
+            let context = presenter.key_context(Some(&view)).expect("second page context");
+            assert_eq!(context.seats, vec![7, 8, 9]);
+            assert_eq!(context.selected_index, None);
         }
     };
     (com_server) => {

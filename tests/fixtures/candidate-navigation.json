@@ -1,6 +1,7 @@
 {
   "snapshot": {
     "revision": 1,
+    "generation": 1,
     "selected_id": 102,
     "visible": true,
     "selectable": true,
@@ -13,16 +14,16 @@
       { "id": 105, "text": "五", "annotation": null }
     ]
   },
-  "initial": { "page_starts": [0, 2, 4], "navigation_id": 0, "page_index": 0, "visible_ids": [101, 102], "selected_id": 102 },
+  "initial": { "page_starts": [0, 2, 4], "navigation_id": 0, "page_index": 0, "generation": 1, "seats": [0, 1], "selected_index": 1 },
   "steps": [
-    { "intent": { "navigation_id": 1, "nav": { "move": { "delta": 1 } } }, "expected": { "page_starts": [0, 2, 4], "navigation_id": 1, "page_index": 1, "visible_ids": [103, 104], "selected_id": 103 } },
-    { "intent": { "navigation_id": 2, "nav": { "page": { "delta": 1 } } }, "expected": { "page_starts": [0, 2, 4], "navigation_id": 2, "page_index": 2, "visible_ids": [105], "selected_id": 105 } },
-    { "intent": { "navigation_id": 3, "nav": { "move": { "delta": 1 } } }, "expected": { "page_starts": [0, 2, 4], "navigation_id": 3, "page_index": 2, "visible_ids": [105], "selected_id": 105 } },
-    { "intent": { "navigation_id": 4, "nav": { "page": { "delta": 1 } } }, "expected": { "page_starts": [0, 2, 4], "navigation_id": 4, "page_index": 2, "visible_ids": [105], "selected_id": 105 } },
-    { "intent": { "navigation_id": 5, "nav": { "move": { "delta": -4 } } }, "expected": { "page_starts": [0, 2, 4], "navigation_id": 5, "page_index": 0, "visible_ids": [101, 102], "selected_id": 101 } },
-    { "intent": { "navigation_id": 6, "nav": { "page": { "delta": -1 } } }, "expected": { "page_starts": [0, 2, 4], "navigation_id": 6, "page_index": 0, "visible_ids": [101, 102], "selected_id": 101 } },
-    { "intent": { "navigation_id": 7, "nav": { "move": { "delta": 3 } } }, "expected": { "page_starts": [0, 2, 4], "navigation_id": 7, "page_index": 1, "visible_ids": [103, 104], "selected_id": 104 } },
-    { "intent": { "navigation_id": 8, "nav": { "page": { "delta": -1 } } }, "expected": { "page_starts": [0, 2, 4], "navigation_id": 8, "page_index": 0, "visible_ids": [101, 102], "selected_id": 101 } },
-    { "intent": { "navigation_id": 9, "nav": { "move": { "delta": -1 } } }, "expected": { "page_starts": [0, 2, 4], "navigation_id": 9, "page_index": 0, "visible_ids": [101, 102], "selected_id": 101 } }
+    { "intent": { "navigation_id": 1, "nav": { "move": { "delta": 1 } } }, "expected": { "page_starts": [0, 2, 4], "navigation_id": 1, "page_index": 1, "generation": 1, "seats": [2, 3], "selected_index": 0 } },
+    { "intent": { "navigation_id": 2, "nav": { "page": { "delta": 1 } } }, "expected": { "page_starts": [0, 2, 4], "navigation_id": 2, "page_index": 2, "generation": 1, "seats": [4], "selected_index": 0 } },
+    { "intent": { "navigation_id": 3, "nav": { "move": { "delta": 1 } } }, "expected": { "page_starts": [0, 2, 4], "navigation_id": 3, "page_index": 2, "generation": 1, "seats": [4], "selected_index": 0 } },
+    { "intent": { "navigation_id": 4, "nav": { "page": { "delta": 1 } } }, "expected": { "page_starts": [0, 2, 4], "navigation_id": 4, "page_index": 2, "generation": 1, "seats": [4], "selected_index": 0 } },
+    { "intent": { "navigation_id": 5, "nav": { "move": { "delta": -4 } } }, "expected": { "page_starts": [0, 2, 4], "navigation_id": 5, "page_index": 0, "generation": 1, "seats": [0, 1], "selected_index": 0 } },
+    { "intent": { "navigation_id": 6, "nav": { "page": { "delta": -1 } } }, "expected": { "page_starts": [0, 2, 4], "navigation_id": 6, "page_index": 0, "generation": 1, "seats": [0, 1], "selected_index": 0 } },
+    { "intent": { "navigation_id": 7, "nav": { "move": { "delta": 3 } } }, "expected": { "page_starts": [0, 2, 4], "navigation_id": 7, "page_index": 1, "generation": 1, "seats": [2, 3], "selected_index": 1 } },
+    { "intent": { "navigation_id": 8, "nav": { "page": { "delta": -1 } } }, "expected": { "page_starts": [0, 2, 4], "navigation_id": 8, "page_index": 0, "generation": 1, "seats": [0, 1], "selected_index": 0 } },
+    { "intent": { "navigation_id": 9, "nav": { "move": { "delta": -1 } } }, "expected": { "page_starts": [0, 2, 4], "navigation_id": 9, "page_index": 0, "generation": 1, "seats": [0, 1], "selected_index": 0 } }
   ]
 }

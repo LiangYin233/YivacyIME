@@ -37,10 +37,10 @@ macro_rules! yivacy_tests {
         use super::*;
         use std::sync::atomic::AtomicBool;
         use yivacy_ipc::engine::{
-            AttachRequest, EngineAction, HelloRequest, InputRequest, KeyContext, KeyRouteRequest,
-            KeyStrokeView, UserDataExportRequest, UserDictionaryClearRequest,
-            UserDictionaryClearScope, UserDictionaryDeleteRequest, UserDictionaryLayer,
-            UserDictionaryPageRequest,
+            AttachRequest, EngineAction, HelloRequest, InputRequest, KeyCandidateViewport,
+            KeyContext, KeyRouteRequest, KeyStrokeView, UserDataExportRequest,
+            UserDictionaryClearRequest, UserDictionaryClearScope, UserDictionaryDeleteRequest,
+            UserDictionaryLayer, UserDictionaryPageRequest,
         };
         use yivacy_engine::{
             ConfigInputMode as InputMode, ConfigKeyMapping as KeyMapping,
@@ -116,6 +116,114 @@ macro_rules! yivacy_tests {
                     tap_chorded: false,
                 },
             }
+        }
+
+        fn numbered_key_mappings() -> Vec<KeyMapping> {
+            let mut mappings = test_key_mappings();
+            mappings.push(KeyMapping {
+                key: KeyPattern {
+                    virtual_key: 0x31,
+                    scan_code: None,
+                    extended: None,
+                    unicode: None,
+                    modifiers: KeyModifiers(0),
+                    input_mode: Some(InputMode::Chinese),
+                    when_composing: Some(true),
+                },
+                trigger: KeyMappingTrigger::Down,
+                output: KeyOutput::SelectCandidateAt { ordinal: 1 },
+            });
+            mappings
+        }
+
+        fn route_digit_one(generation: u64) -> KeyRouteRequest {
+            KeyRouteRequest {
+                phase: KeyEventPhase::Down,
+                stroke: KeyStrokeView {
+                    virtual_key: 0x31,
+                    unicode: Some('1'),
+                    ..Default::default()
+                },
+                context: KeyContext {
+                    input_mode: InputMode::Chinese,
+                    viewport: Some(KeyCandidateViewport {
+                        generation,
+                        seats: vec![0],
+                        selected_index: None,
+                    }),
+                    navigation_pending: false,
+                    tap_chorded: false,
+                },
+            }
+        }
+
+        #[test]
+        fn deferred_digit_key_replays_with_stale_generation_and_commits_candidate() {
+            let engine = Engine::with_dictionary(test_dict());
+            let mut host = EngineHost::new(engine, None, "commit-digit")
+                .with_key_mappings(numbered_key_mappings());
+            let _ = host.handle(1, EngineRequest::Hello(HelloRequest { client_id: "c".into() }));
+            let _ = host.handle(1, EngineRequest::Attach(AttachRequest {}));
+
+            // The first letter publishes a candidate batch and its generation.
+            let _ = host.handle(1, route_text('n'));
+            let mut first = host.handle_request(
+                50,
+                1,
+                std::process::id(),
+                EngineRequest::QueryCandidates {
+                    client_id: "c".into(),
+                    refresh_id: 1,
+                },
+                None,
+            );
+            let work = first.work.take().expect("expected the first query work");
+            let finished =
+                host.finish_query(work.owner, work.query_id, work.request_id, work.query.run());
+            let generation = match &finished.replies[0].1 {
+                EngineResponse::Update(update) => update.view.generation,
+                other => panic!("expected an update, got {other:?}"),
+            };
+
+            // The next letter invalidates that page and starts a new query.
+            let _ = host.handle(1, route_text('i'));
+            let mut second = host.handle_request(
+                51,
+                1,
+                std::process::id(),
+                EngineRequest::QueryCandidates {
+                    client_id: "c".into(),
+                    refresh_id: 2,
+                },
+                None,
+            );
+            let work = second.work.take().expect("expected the second query work");
+
+            // The digit joins the in-flight query and is replayed with the stale page.
+            let deferred = host.handle_request(
+                52,
+                1,
+                std::process::id(),
+                EngineRequest::RouteKeyEvent(route_digit_one(generation)),
+                None,
+            );
+            assert!(deferred.replies.is_empty());
+
+            let finished =
+                host.finish_query(work.owner, work.query_id, work.request_id, work.query.run());
+            assert_eq!(finished.replies.len(), 2);
+            let committed = match &finished.replies[1].1 {
+                EngineResponse::KeyDecision(decision) => decision
+                    .view
+                    .as_ref()
+                    .and_then(|view| view.commit_utf16.clone()),
+                other => panic!("expected a key decision, got {other:?}"),
+            };
+            assert_eq!(
+                committed,
+                Some("你".encode_utf16().collect::<Vec<_>>()),
+                "the replay must commit the fresh first candidate, never the raw code plus digit"
+            );
         }
 
         #[test]
@@ -496,6 +604,7 @@ macro_rules! yivacy_tests {
                     ],
                     annotation: Some("hint".into()),
                 }],
+                generation: 7,
                 status: SnapshotStatus::CandidateVisible,
                 committed: Some(CommitResult {
                     text: "😀".into(),

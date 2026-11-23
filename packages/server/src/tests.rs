@@ -94,6 +94,7 @@ macro_rules! yivacy_tests {
                 end_composition: false,
                 teardown_policy: yivacy_engine::TeardownPolicy::CommitPreedit,
                 candidates_selectable: selectable,
+                generation: 0,
                 candidate_update: CandidateUpdateKind::Replace,
                 candidates: (1..=count as u32)
                     .map(|id| CandidateItem {

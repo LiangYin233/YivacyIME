@@ -339,6 +339,9 @@ pub struct SessionView {
     pub teardown_policy: TeardownPolicy,
     /// False while candidates describe an earlier composition state.
     pub candidates_selectable: bool,
+    /// Candidate batch these rows belong to; a page reported for an older
+    /// generation is resolved against the engine's fresh table instead.
+    pub generation: u64,
     /// How this message changes the receiver's candidate contents.
     pub candidate_update: CandidateUpdateKind,
     /// Ordered result set; CandidatePreview carries its first transfer batch.

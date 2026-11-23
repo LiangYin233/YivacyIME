@@ -96,11 +96,12 @@ export function sameCandidateAnchor(left: ScreenRect, right: ScreenRect): boolea
 export function sameCandidateViewport(left: CandidateViewport, right: CandidateViewport): boolean {
   return left.navigation_id === right.navigation_id
     && left.page_index === right.page_index
-    && left.selected_id === right.selected_id
+    && left.generation === right.generation
+    && (left.selected_index ?? null) === (right.selected_index ?? null)
+    && left.seats.length === right.seats.length
+    && left.seats.every((seat, index) => seat === right.seats[index])
     && left.page_starts.length === right.page_starts.length
-    && left.page_starts.every((start, index) => start === right.page_starts[index])
-    && left.visible_ids.length === right.visible_ids.length
-    && left.visible_ids.every((id, index) => id === right.visible_ids[index]);
+    && left.page_starts.every((start, index) => start === right.page_starts[index]);
 }
 
 export function candidateLimitsContainAnchor(limits: CandidateWindowLimits, anchor: ScreenRect): boolean {

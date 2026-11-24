@@ -1,20 +1,20 @@
 //! Candidate-window channel between the TSF bridge and the UI process.
 //!
 //! The UI owns the named-pipe listener. Each TSF text service connects as a
-//! client, sends its current candidate state, and receives actions and
+//! client, sends its current candidate state, and receives selections and
 //! viewports on the same long-lived connection.
 
 use crate::debug;
 use std::collections::VecDeque;
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use yivacy_ipc::UI_PIPE_NAME;
 use yivacy_ipc::{
-    decode_ui_message, CandidateAction, CandidateIntent, CandidateMessage, CandidateSnapshot,
-    CandidateStateUpdate, CandidateViewport, ScreenRect, UiMessage,
+    decode_ui_server_message, CandidateIntent, CandidateItem, CandidateSnapshot,
+    CandidateStateUpdate, CandidateViewport, UiClientMessage, UiServerMessage,
 };
 use yivacy_winpipe::{read_frame, ui as ui_transport, PipeStream};
 
@@ -27,10 +27,9 @@ const WRITE_TIMEOUT: Duration = Duration::from_millis(250);
 type ActionWaker = Arc<dyn Fn() + Send + Sync>;
 
 enum OutboundMessage {
-    Append(Vec<yivacy_ipc::CandidateItem>),
+    Append(Vec<CandidateItem>),
     Snapshot(Arc<CandidateSnapshot>),
     State(CandidateStateUpdate),
-    Anchor(ScreenRect),
     Intent(CandidateIntent),
 }
 
@@ -79,7 +78,6 @@ impl OutboundQueue {
             (Some(OutboundMessage::State(queued)), OutboundMessage::State(state)) => {
                 queued.visible == state.visible
             }
-            (Some(OutboundMessage::Anchor(_)), OutboundMessage::Anchor(_)) => true,
             _ => false,
         };
         if replace_tail {
@@ -151,7 +149,7 @@ pub struct CandidateTransport {
 
 struct Shared {
     snapshot: Mutex<Option<Arc<CandidateSnapshot>>>,
-    actions: Mutex<VecDeque<(u64, CandidateAction)>>,
+    selects: Mutex<VecDeque<(u64, u32)>>,
     viewports: Mutex<VecDeque<CandidateViewport>>,
     outbound: OutboundQueue,
     wake: Mutex<Option<ActionWaker>>,
@@ -164,7 +162,7 @@ impl Shared {
     fn new() -> Self {
         Self {
             snapshot: Mutex::new(None),
-            actions: Mutex::new(VecDeque::with_capacity(ACTION_QUEUE_CAPACITY)),
+            selects: Mutex::new(VecDeque::with_capacity(ACTION_QUEUE_CAPACITY)),
             viewports: Mutex::new(VecDeque::with_capacity(1)),
             outbound: OutboundQueue::new(),
             wake: Mutex::new(None),
@@ -176,7 +174,7 @@ impl Shared {
 }
 
 impl CandidateTransport {
-    pub fn append_candidates(&self, candidates: Vec<yivacy_ipc::CandidateItem>) -> bool {
+    pub fn append_candidates(&self, candidates: Vec<CandidateItem>) -> bool {
         let Ok(mut latest) = self.shared.snapshot.lock() else {
             return false;
         };
@@ -193,19 +191,20 @@ impl CandidateTransport {
         drop(latest);
         self.finish_outbound_push(result)
     }
-    pub fn start() -> io::Result<Self> {
-        Self::start_at(UI_PIPE_NAME).map(|(transport, _)| transport)
+
+    pub fn start(client_id: impl Into<String>) -> io::Result<Self> {
+        Self::start_at(UI_PIPE_NAME, client_id).map(|(transport, _)| transport)
     }
 
-    pub fn start_at(pipe_name: &str) -> io::Result<(Self, String)> {
+    pub fn start_at(pipe_name: &str, client_id: impl Into<String>) -> io::Result<(Self, String)> {
         let shared = Arc::new(Shared::new());
         let name = pipe_name.to_owned();
         let worker_name = name.clone();
+        let client_id = client_id.into();
         let worker_shared = Arc::clone(&shared);
         let worker = thread::Builder::new()
             .name("yivacy-candidate-client".to_owned())
             .spawn(move || {
-                let client_id = next_client_id();
                 while !worker_shared.stop.load(Ordering::Acquire) {
                     match PipeStream::connect(&worker_name, CONNECT_TIMEOUT) {
                         Ok(stream) => {
@@ -253,19 +252,6 @@ impl CandidateTransport {
             .shared
             .outbound
             .push(OutboundMessage::Snapshot(snapshot));
-        drop(latest);
-        self.finish_outbound_push(result)
-    }
-
-    /// Queues a caret anchor update in order with candidate snapshots and intents.
-    pub fn send_anchor(&self, anchor: ScreenRect) -> bool {
-        let Ok(mut latest) = self.shared.snapshot.lock() else {
-            return false;
-        };
-        if let Some(snapshot) = latest.as_mut() {
-            Arc::make_mut(snapshot).anchor = anchor;
-        }
-        let result = self.shared.outbound.push(OutboundMessage::Anchor(anchor));
         drop(latest);
         self.finish_outbound_push(result)
     }
@@ -330,9 +316,9 @@ impl CandidateTransport {
         }
     }
 
-    pub fn drain_actions(&self) -> Vec<(u64, CandidateAction)> {
+    pub fn drain_selects(&self) -> Vec<(u64, u32)> {
         self.shared
-            .actions
+            .selects
             .lock()
             .map(|mut queue| queue.drain(..).collect())
             .unwrap_or_default()
@@ -423,22 +409,22 @@ fn serve_connection(mut reader: PipeStream, client_id: &str, shared: Arc<Shared>
             Ok(Some(frame)) => frame,
             Ok(None) | Err(_) => break,
         };
-        let Ok(message) = decode_ui_message(&frame) else {
+        let Ok(message) = decode_ui_server_message(&frame) else {
             break;
         };
         match message {
-            UiMessage::Candidate(CandidateMessage::Action {
-                action,
+            UiServerMessage::Select {
+                candidate_id,
                 snapshot_revision,
-            }) => {
+            } => {
                 let inserted = shared
-                    .actions
+                    .selects
                     .lock()
                     .map(|mut queue| {
                         if queue.len() == ACTION_QUEUE_CAPACITY {
                             false
                         } else {
-                            queue.push_back((snapshot_revision, action));
+                            queue.push_back((snapshot_revision, candidate_id));
                             true
                         }
                     })
@@ -450,7 +436,7 @@ fn serve_connection(mut reader: PipeStream, client_id: &str, shared: Arc<Shared>
                 }
                 wake_owner(&shared);
             }
-            UiMessage::Candidate(CandidateMessage::Viewport { viewport }) => {
+            UiServerMessage::Viewport(viewport) => {
                 let inserted = if let Ok(mut queue) = shared.viewports.lock() {
                     // Navigation IDs restart with each candidate view. The
                     // pipe preserves message order, so the latest viewport
@@ -466,7 +452,6 @@ fn serve_connection(mut reader: PipeStream, client_id: &str, shared: Arc<Shared>
                     wake_owner(&shared);
                 }
             }
-            UiMessage::Hello { .. } | UiMessage::Candidate(_) => break,
         }
     }
 
@@ -477,8 +462,8 @@ fn serve_connection(mut reader: PipeStream, client_id: &str, shared: Arc<Shared>
 }
 
 fn reset_inbound_for_reconnect(shared: &Shared) {
-    if let Ok(mut actions) = shared.actions.lock() {
-        actions.clear();
+    if let Ok(mut selects) = shared.selects.lock() {
+        selects.clear();
     }
     if let Ok(mut viewports) = shared.viewports.lock() {
         viewports.clear();
@@ -486,28 +471,17 @@ fn reset_inbound_for_reconnect(shared: &Shared) {
 }
 
 fn run_writer(mut stream: PipeStream, shared: Arc<Shared>) {
-    while let Some(message) = shared.outbound.pop(&shared.stop) {
-        let messages = match message {
-            OutboundMessage::Append(candidates) => {
-                CandidateSnapshot::candidate_pages(candidates.into_iter())
-            }
-            OutboundMessage::Snapshot(snapshot) => (*snapshot).clone().into_messages(),
-            OutboundMessage::State(state) => vec![CandidateMessage::State { state }],
-            OutboundMessage::Intent(intent) => vec![CandidateMessage::Intent { intent }],
-            OutboundMessage::Anchor(anchor) => vec![CandidateMessage::Anchor { anchor }],
+    while let Some(outbound) = shared.outbound.pop(&shared.stop) {
+        let message = match outbound {
+            OutboundMessage::Append(candidates) => UiClientMessage::Append { candidates },
+            OutboundMessage::Snapshot(snapshot) => UiClientMessage::Snapshot((*snapshot).clone()),
+            OutboundMessage::State(state) => UiClientMessage::State(state),
+            OutboundMessage::Intent(intent) => UiClientMessage::Intent(intent),
         };
-        for message in messages {
-            if ui_transport::write_message(
-                &mut stream,
-                &UiMessage::Candidate(message),
-                WRITE_TIMEOUT,
-            )
-            .is_err()
-            {
-                shared.outbound.disconnect_current();
-                stream.shutdown();
-                return;
-            }
+        if ui_transport::write_message(&mut stream, &message, WRITE_TIMEOUT).is_err() {
+            shared.outbound.disconnect_current();
+            stream.shutdown();
+            return;
         }
     }
 }
@@ -530,15 +504,6 @@ fn wait_for_retry(stop: &AtomicBool) {
     while !stop.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
         thread::sleep(Duration::from_millis(20));
     }
-}
-
-fn next_client_id() -> String {
-    static NEXT_CLIENT: AtomicU64 = AtomicU64::new(1);
-    format!(
-        "tsf-{:x}-{:x}",
-        std::process::id(),
-        NEXT_CLIENT.fetch_add(1, Ordering::Relaxed)
-    )
 }
 
 #[cfg(test)]

@@ -2,12 +2,11 @@
 
 use serde::{Deserialize, Serialize};
 use yivacy_host::key_mappings::{
-    default_paging_mappings, default_toggle_mappings, page_navigation_mapping,
+    default_paging_mappings, default_toggle_mappings, page_navigation_mapping, virtual_key_label,
+    KEY_MODIFIER_LABELS,
 };
 use yivacy_ipc::engine::key_codes::{VK_OEM_MINUS, VK_OEM_PLUS};
-use yivacy_ipc::engine::{
-    virtual_key_label, KeyMapping, KeyOutput, KeyPattern, KEY_MODIFIER_LABELS,
-};
+use yivacy_ipc::engine::{KeyMapping, KeyOutput, KeyPattern};
 
 pub(crate) const LEFT_SHIFT: &str = "left_shift";
 pub(crate) const RIGHT_SHIFT: &str = "right_shift";

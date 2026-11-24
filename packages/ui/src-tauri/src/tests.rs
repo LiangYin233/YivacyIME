@@ -96,19 +96,19 @@ macro_rules! yivacy_tests {
     (candidate_pipe) => {
         use super::*;
         use std::sync::mpsc;
-        use yivacy_ipc::CandidateItem;
+        use yivacy_ipc::{CandidateItem, ScreenRect};
 
         fn test_peer(
             connection: u64,
             client_id: &str,
             capacity: usize,
-        ) -> (PeerSender, mpsc::Receiver<UiMessage>) {
+        ) -> (PeerSender, mpsc::Receiver<UiServerMessage>) {
             let (tx, rx) = mpsc::sync_channel(capacity);
             (
                 PeerSender {
                     connection,
                     client_id: client_id.to_owned(),
-                    sender: Arc::new(Mutex::new(Some(tx))),
+                    sender: Arc::new(Mutex::new(Some(PeerSink::Test(tx)))),
                 },
                 rx,
             )
@@ -226,7 +226,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn routing_validates_actions_viewports_and_queue_backpressure() {
+        fn routing_validates_selects_viewports_and_queue_backpressure() {
             let mut routing = CandidateRouting::default();
             let (peer, rx) = test_peer(10, "client-main", 1);
             routing.connected(&peer);
@@ -234,12 +234,11 @@ macro_rules! yivacy_tests {
             let snap_rev = routing.snapshot_revision();
 
             assert_eq!(
-                routing.send_candidate_action(CandidateAction::Cancel, snap_rev.saturating_sub(1)),
+                routing.send_candidate_select(101, snap_rev.saturating_sub(1)),
                 Err(RoutingError::Stale)
             );
             assert_eq!(
-                routing
-                    .send_candidate_action(CandidateAction::Select { candidate_id: 999 }, snap_rev),
+                routing.send_candidate_select(999, snap_rev),
                 Err(RoutingError::Invalid)
             );
             assert_eq!(
@@ -248,7 +247,6 @@ macro_rules! yivacy_tests {
                     navigation_id: 0,
                     page_index: 0,
                     generation: 2,
-                    seats: vec![0],
                     selected_index: None,
                 }),
                 Err(RoutingError::Stale)
@@ -257,35 +255,40 @@ macro_rules! yivacy_tests {
                 routing.send_candidate_viewport(CandidateViewport {
                     page_starts: vec![0],
                     navigation_id: 0,
+                    page_index: 1,
+                    generation: 1,
+                    selected_index: None,
+                }),
+                Err(RoutingError::Invalid)
+            );
+            assert_eq!(
+                routing.send_candidate_viewport(CandidateViewport {
+                    page_starts: vec![0],
+                    navigation_id: 0,
                     page_index: 0,
                     generation: 1,
-                    seats: vec![999],
-                    selected_index: None,
+                    selected_index: Some(99),
                 }),
                 Err(RoutingError::Invalid)
             );
 
             // Capacity 1 accepts first message, then reports Full on second without blocking.
+            assert_eq!(routing.send_candidate_select(102, snap_rev), Ok(()));
             assert_eq!(
-                routing
-                    .send_candidate_action(CandidateAction::Select { candidate_id: 102 }, snap_rev),
-                Ok(())
-            );
-            assert_eq!(
-                routing.send_candidate_action(CandidateAction::Cancel, snap_rev),
+                routing.send_candidate_select(101, snap_rev),
                 Err(RoutingError::Full)
             );
             assert!(matches!(
                 rx.try_recv(),
-                Ok(UiMessage::Candidate(CandidateMessage::Action {
-                    action: CandidateAction::Select { candidate_id: 102 },
+                Ok(UiServerMessage::Select {
+                    candidate_id: 102,
                     snapshot_revision: 7,
-                }))
+                })
             ));
 
             drop(rx);
             assert_eq!(
-                routing.send_candidate_action(CandidateAction::Cancel, snap_rev),
+                routing.send_candidate_select(101, snap_rev),
                 Err(RoutingError::Disconnected)
             );
         }

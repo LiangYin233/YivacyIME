@@ -6,16 +6,13 @@ import { useCandidateAppearance } from "./useCandidateAppearance";
 import {
   hasTauri,
   finishCandidateExit,
-  getCandidateWindowLimits,
   selectCandidate,
   sendCandidateTimingMark,
   sendViewport,
   syncCandidateContentSize,
   watchCandidateTiming,
   subscribeCandidate,
-  subscribeCandidateAnchor,
   subscribeCandidateDisplayChanged,
-  subscribeCandidateHide,
   subscribeCandidateIntent,
   subscribeCandidateAppend,
   subscribeCandidateState,
@@ -24,7 +21,6 @@ import {
   applyCandidateIntent,
   candidateNavigationForLayout,
   candidateListBudget,
-  candidateLimitsContainAnchor,
   CandidateRowWidths,
   candidateRowKey,
   candidatePresentation,
@@ -56,7 +52,6 @@ import type {
   CandidateStateUpdate,
   CandidateViewport,
   CandidateWindowLimits,
-  ScreenRect,
 } from "../types";
 
 // `visible` permits presentation. The native window opens only after this
@@ -88,7 +83,6 @@ type CandidateAppState = {
   pendingState: CandidateStateEvent | null;
   pendingAppends: CandidateAppendEvent[];
   windowLimits: CandidateWindowLimits;
-  limitsAnchor: ScreenRect | null;
   pageLayout: CandidatePageLayout | null;
   appendedFrom: CandidateItem[] | null;
   preserveNavigation: boolean;
@@ -106,12 +100,15 @@ type CandidateAppState = {
 
 type CandidateAction =
   | { type: "snapshot"; snapshot: CandidateSnapshot }
-  | { type: "state"; stateUpdate: CandidateStateUpdate; nativeRevision: number }
+  | {
+      type: "state";
+      stateUpdate: CandidateStateUpdate;
+      nativeRevision: number;
+      limits?: CandidateWindowLimits | null;
+      hideGeneration?: number | null;
+    }
   | { type: "append"; batches: CandidateAppendEvent[] }
-  | { type: "anchor"; anchor: ScreenRect; revision: number }
-  | { type: "hide"; generation: number; nativeRevision: number }
-  | { type: "display_changed" }
-  | { type: "window_limits"; limits: CandidateWindowLimits | null; anchor: ScreenRect }
+  | { type: "display_changed"; limits: CandidateWindowLimits | null }
   | { type: "layout_computed"; layout: CandidatePageLayout; preserve: boolean }
   | { type: "intent"; intent: CandidateIntent }
   | { type: "page_change"; delta: -1 | 1 }
@@ -125,7 +122,6 @@ function initialCandidateState(): CandidateAppState {
     pendingState: null,
     pendingAppends: [],
     windowLimits: hasTauri ? FALLBACK_WINDOW_LIMITS : DEFAULT_WINDOW_LIMITS,
-    limitsAnchor: null,
     pageLayout: null,
     appendedFrom: null,
     preserveNavigation: false,
@@ -204,8 +200,16 @@ function candidateReducer(state: CandidateAppState, action: CandidateAction): Ca
       }
       let next = incoming;
       const incomingRevision = incoming.native_revision ?? 0;
+      let resolvedLimits = incoming.limits ?? null;
+      let resolvedHideGen = incoming.hide_generation ?? null;
       if (state.pendingState && state.pendingState.native_revision > incomingRevision) {
         next = { ...next, ...state.pendingState.state, native_revision: state.pendingState.native_revision };
+        if (state.pendingState.limits !== undefined && state.pendingState.limits !== null) {
+          resolvedLimits = state.pendingState.limits;
+        }
+        if (state.pendingState.hide_generation !== undefined) {
+          resolvedHideGen = state.pendingState.hide_generation;
+        }
       }
       for (const append of state.pendingAppends) {
         if (append.native_revision > incomingRevision) {
@@ -222,6 +226,8 @@ function candidateReducer(state: CandidateAppState, action: CandidateAction): Ca
       return {
         ...state,
         ...vis,
+        hideGeneration: hasContent ? null : (resolvedHideGen ?? vis.hideGeneration),
+        windowLimits: updateCandidateWindowLimits(state.windowLimits, resolvedLimits),
         snapshot: next,
         pendingState: null,
         pendingAppends: [],
@@ -237,21 +243,49 @@ function candidateReducer(state: CandidateAppState, action: CandidateAction): Ca
     }
 
     case "state": {
-      const { stateUpdate, nativeRevision } = action;
+      const { stateUpdate, nativeRevision, limits, hideGeneration } = action;
       const current = state.snapshot;
       if (current.native_revision === undefined && current.candidates.length === 0) {
         if (!state.pendingState || state.pendingState.native_revision < nativeRevision) {
-          return { ...state, pendingState: { state: stateUpdate, native_revision: nativeRevision } };
+          return {
+            ...state,
+            pendingState: {
+              state: stateUpdate,
+              native_revision: nativeRevision,
+              limits,
+              hide_generation: hideGeneration,
+            },
+            windowLimits: updateCandidateWindowLimits(state.windowLimits, limits ?? null),
+            hideGeneration: hideGeneration ?? state.hideGeneration,
+          };
         }
         return state;
       }
-      if (current.native_revision !== undefined && nativeRevision <= current.native_revision) return state;
+      if (current.native_revision !== undefined && nativeRevision < current.native_revision) return state;
+      if (
+        current.native_revision !== undefined
+        && nativeRevision === current.native_revision
+        && (hideGeneration === undefined || hideGeneration === null)
+      ) {
+        return state;
+      }
+      const anchorChanged = !sameCandidateAnchor(current.anchor, stateUpdate.anchor);
+      const nextLimits = updateCandidateWindowLimits(state.windowLimits, limits ?? null);
+      const limitsChanged = nextLimits !== state.windowLimits;
       const next: CandidateSnapshot = { ...current, ...stateUpdate, native_revision: nativeRevision };
+      const vis = transitionVisibility(state, next);
+      const hasContent = hasVisibleContent(next, state.phase);
+      const keepSurface = hasContent && next.candidates.length > 0;
       return {
         ...state,
-        ...transitionVisibility(state, next),
+        ...vis,
+        windowLimits: nextLimits,
+        hideGeneration: hasContent ? null : (hideGeneration ?? vis.hideGeneration),
         snapshot: next,
-        pageLayout: next.candidates.length === 0 ? null : state.pageLayout,
+        pageLayout: next.candidates.length === 0 || limitsChanged ? null : state.pageLayout,
+        appendedFrom: limitsChanged ? null : state.appendedFrom,
+        preserveNavigation: keepSurface && (anchorChanged || limitsChanged) ? true : state.preserveNavigation,
+        animatedHighlightNavigationId: keepSurface && anchorChanged ? null : state.animatedHighlightNavigationId,
       };
     }
 
@@ -287,43 +321,11 @@ function candidateReducer(state: CandidateAppState, action: CandidateAction): Ca
       };
     }
 
-    case "anchor": {
-      const current = state.snapshot;
-      if (!current.visible || current.candidates.length === 0 || sameCandidateAnchor(current.anchor, action.anchor)) {
-        return state;
-      }
-      return {
-        ...state,
-        snapshot: { ...current, anchor: action.anchor, native_revision: action.revision },
-        animatedHighlightNavigationId: null,
-        preserveNavigation: true,
-        geometryEpoch: state.geometryEpoch + 1,
-      };
-    }
-
-    case "hide": {
-      const current = state.snapshot;
-      if (current.native_revision !== undefined && action.nativeRevision < current.native_revision) return state;
-      const next: CandidateSnapshot = current.visible
-        ? { ...current, visible: false, selectable: false, native_revision: action.nativeRevision }
-        : current;
-      const vis = current.visible
-        ? transitionVisibility(state, next)
-        : {};
-      return {
-        ...state,
-        ...vis,
-        snapshot: next,
-        hideGeneration: action.generation,
-      };
-    }
-
     case "display_changed": {
       return {
         ...state,
         snapshot: state.snapshot.visible ? { ...state.snapshot } : state.snapshot,
-        windowLimits: { ...state.windowLimits, displayBounds: undefined },
-        limitsAnchor: null,
+        windowLimits: updateCandidateWindowLimits(state.windowLimits, action.limits),
         pageLayout: null,
         appendedFrom: null,
         preserveNavigation: state.snapshot.candidates.length > 0 ? true : state.preserveNavigation,
@@ -332,13 +334,6 @@ function candidateReducer(state: CandidateAppState, action: CandidateAction): Ca
         appliedGeometryResetEpoch: state.appliedGeometryResetEpoch + 1,
       };
     }
-
-    case "window_limits":
-      return {
-        ...state,
-        windowLimits: updateCandidateWindowLimits(state.windowLimits, action.limits),
-        limitsAnchor: action.anchor,
-      };
 
     case "layout_computed": {
       const initial = candidateNavigationForLayout(state.snapshot, action.layout.starts, state.navigation, action.preserve);
@@ -518,7 +513,6 @@ export function CandidateApp() {
   const {
     snapshot,
     windowLimits,
-    limitsAnchor,
     pageLayout,
     appendedFrom,
     preserveNavigation,
@@ -546,13 +540,10 @@ export function CandidateApp() {
     applied: CandidateWindowGeometry | null;
   }>({ pending: null, applied: null });
 
-  const limitsReady = !hasTauri
-    || (limitsAnchor !== null && sameCandidateAnchor(limitsAnchor, snapshot.anchor))
-    || candidateLimitsContainAnchor(windowLimits, snapshot.anchor);
   const pageStarts = pageLayout?.candidates === snapshot.candidates ? pageLayout.starts : [];
   const presentation = useMemo(
-    () => limitsReady ? candidatePresentation(snapshot, pageLayout, windowLimits, navigation) : null,
-    [snapshot, pageLayout, windowLimits, navigation, limitsReady],
+    () => candidatePresentation(snapshot, pageLayout, windowLimits, navigation),
+    [snapshot, pageLayout, windowLimits, navigation],
   );
   const surfaceShown = phase !== "hidden";
   const entering = phase === "entering";
@@ -569,81 +560,43 @@ export function CandidateApp() {
   }, [snapshot.candidates, cacheRevision, pageLayout]);
 
   useEffect(() => {
-    const pendingAppends: CandidateAppendEvent[] = [];
-    let appendTimer: number | null = null;
-    const clearAppendTimer = () => {
-      if (appendTimer !== null) {
-        window.clearTimeout(appendTimer);
-        appendTimer = null;
-      }
-    };
-    const flushAppends = () => {
-      appendTimer = null;
-      if (pendingAppends.length === 0) return;
-      dispatch({ type: "append", batches: pendingAppends.splice(0) });
-    };
-    const flushPendingAppends = () => {
-      clearAppendTimer();
-      flushAppends();
-    };
-
     const unsubscribes = [
       subscribeCandidate((incoming) => {
-        flushPendingAppends();
         lastViewport.current = null;
         dispatch({ type: "snapshot", snapshot: incoming });
         sendCandidateTimingMark("snapshot", incoming.native_revision);
       }),
       subscribeCandidateAppend(({ candidates, native_revision }) => {
         lastViewport.current = null;
-        pendingAppends.push({ candidates, native_revision });
+        dispatch({ type: "append", batches: [{ candidates, native_revision }] });
         sendCandidateTimingMark("snapshot", native_revision);
-        if (appendTimer === null) appendTimer = window.setTimeout(flushAppends, 0);
       }),
-      subscribeCandidateState(({ state: stateUpdate, native_revision }) => {
-        flushPendingAppends();
-        dispatch({ type: "state", stateUpdate, nativeRevision: native_revision });
-      }),
-      subscribeCandidateAnchor((anchor, revision) => {
-        flushPendingAppends();
-        dispatch({ type: "anchor", anchor, revision });
-      }),
-      subscribeCandidateHide((generation, nativeRevision) => {
-        flushPendingAppends();
-        dispatch({ type: "hide", generation, nativeRevision });
+      subscribeCandidateState(({ state: stateUpdate, native_revision, limits, hide_generation }) => {
+        dispatch({
+          type: "state",
+          stateUpdate,
+          nativeRevision: native_revision,
+          limits,
+          hideGeneration: hide_generation,
+        });
       }),
       subscribeCandidateIntent((intent) => {
         dispatch({ type: "intent", intent });
       }),
       ...(hasTauri
         ? [
-            subscribeCandidateDisplayChanged(() => {
+            subscribeCandidateDisplayChanged((limits) => {
               rowWidths.current.clear();
               layoutWidths.current = { candidates: null, widths: [] };
-              dispatch({ type: "display_changed" });
+              dispatch({ type: "display_changed", limits });
             }),
           ]
         : []),
     ];
     return () => {
-      clearAppendTimer();
       for (const unsubscribe of unsubscribes) unsubscribe();
     };
   }, []);
-
-  useEffect(() => {
-    if (!snapshot.visible || !hasTauri) return;
-    if (limitsAnchor && sameCandidateAnchor(limitsAnchor, snapshot.anchor)) return;
-    if (candidateLimitsContainAnchor(windowLimits, snapshot.anchor)) return;
-    let cancelled = false;
-    void getCandidateWindowLimits(snapshot.anchor).then((limits) => {
-      if (cancelled) return;
-      dispatch({ type: "window_limits", limits, anchor: snapshot.anchor });
-    });
-    return () => { cancelled = true; };
-    // `snapshot.anchor` properties capture the value without churning on cloned anchor wrappers.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [snapshot.visible, snapshot.anchor.left, snapshot.anchor.top, snapshot.anchor.right, snapshot.anchor.bottom, limitsAnchor, windowLimits]);
 
   useEffect(() => {
     if (phase !== "exiting") return;
@@ -684,7 +637,6 @@ export function CandidateApp() {
       layoutWidths.current = { candidates: null, widths: [] };
       return;
     }
-    if (!limitsReady) return;
     const candidatesPerPage = appearance.candidates_per_page;
     if (
       pageLayout?.candidates === candidates
@@ -720,7 +672,7 @@ export function CandidateApp() {
       layout: { candidates, limits: windowLimits, candidatesPerPage, starts },
       preserve: preserveNavigation || pageLayout?.candidates === candidates,
     });
-  }, [snapshot.candidates, windowLimits, limitsReady, appearance.candidates_per_page, pageLayout, appendedFrom, preserveNavigation, measurementRows]);
+  }, [snapshot.candidates, windowLimits, appearance.candidates_per_page, pageLayout, appendedFrom, preserveNavigation, measurementRows]);
 
   // Invalidate cached native geometry when surface hides, resets, or moves anchor.
   useLayoutEffect(() => {
@@ -795,7 +747,6 @@ export function CandidateApp() {
       navigation_id: navigation.navigationId,
       page_index: navigation.pageIndex,
       generation: snapshot.generation,
-      seats: Array.from({ length: pageEnd - pageStart }, (_, offset) => pageStart + offset),
       selected_index: selectedIndex === null || selectedIndex < 0 ? null : selectedIndex,
     };
     const previous = lastViewport.current;

@@ -15,7 +15,7 @@ use windows::Win32::UI::TextServices::{
     ITfCompartmentMgr, ITfContext, ITfDocumentMgr, GUID_COMPARTMENT_EMPTYCONTEXT,
     GUID_COMPARTMENT_KEYBOARD_DISABLED,
 };
-use yivacy_ipc::engine::{AttachRequest, EngineRequest, EngineResponse, InputMode};
+use yivacy_ipc::engine::{EngineRequest, EngineResponse, InputMode};
 
 pub(super) fn is_disabled(context: &ITfContext) -> bool {
     context
@@ -119,6 +119,7 @@ impl SharedState {
         let Some(client) = engine.as_ref() else {
             return;
         };
+        client.check_connected();
         let health = client.health();
         if connection_changed(self.generation.get(), health.generation, health.connected) {
             if health.connected {
@@ -212,15 +213,15 @@ impl SharedState {
             let Some(client) = engine.as_ref() else {
                 return false;
             };
-            client.request(&EngineRequest::Attach(AttachRequest {}))
+            client.request(&EngineRequest::Attach)
         };
         match response {
-            Ok(EngineResponse::Update(update)) => {
-                let _ = self.store_view(key, update.view, yivacy_ipc::ScreenRect::default());
+            Ok(EngineResponse::Update(view)) => {
+                let _ = self.store_view(key, view, yivacy_ipc::ScreenRect::default());
                 true
             }
-            Ok(EngineResponse::Error(error)) => {
-                tsf_debug(&format!("attach rejected ({})", error.code));
+            Ok(EngineResponse::Error { code }) => {
+                tsf_debug(&format!("attach rejected ({code})"));
                 false
             }
             Ok(_) => false,

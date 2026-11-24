@@ -18,9 +18,15 @@ use windows::Win32::UI::TextServices::{
 };
 use yivacy_ipc::engine::{KeyCandidateViewport, SessionView};
 use yivacy_ipc::{
-    CandidateAction, CandidateIntent, CandidateItem, CandidateNav, CandidateSnapshot,
-    CandidateStateUpdate, CandidateViewport, ScreenRect,
+    CandidateIntent, CandidateItem, CandidateNav, CandidateSnapshot, CandidateStateUpdate,
+    CandidateViewport, ScreenRect,
 };
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum LocalCandidateAction {
+    Select { candidate_id: u32 },
+    Cancel,
+}
 
 const VIEWPORT_UPDATED: u32 = TF_CLUIE_CURRENTPAGE | TF_CLUIE_PAGEINDEX | TF_CLUIE_SELECTION;
 const UPDATED: u32 = TF_CLUIE_COUNT | TF_CLUIE_DOCUMENTMGR | TF_CLUIE_STRING | VIEWPORT_UPDATED;
@@ -50,7 +56,7 @@ pub(super) struct CandidatePresenter {
     updated_flags: Cell<u32>,
     epoch: Cell<u64>,
     lifetime_id: Cell<u64>,
-    actions: RefCell<VecDeque<(u64, CandidateAction)>>,
+    actions: RefCell<VecDeque<(u64, LocalCandidateAction)>>,
     waker: Cell<Option<ThreadWaker>>,
 }
 
@@ -209,12 +215,13 @@ impl ITfCandidateListUIElementBehavior_Impl for CandidateElement_Impl {
             }
             navigation.selected_candidate_id().ok_or(E_FAIL)?
         };
-        owner.queue_host_action(CandidateAction::Select { candidate_id: id });
+        owner.queue_host_action(LocalCandidateAction::Select { candidate_id: id });
         Ok(())
     }
 
     fn Abort(&self) -> windows::core::Result<()> {
-        self.owner()?.queue_host_action(CandidateAction::Cancel);
+        self.owner()?
+            .queue_host_action(LocalCandidateAction::Cancel);
         Ok(())
     }
 }
@@ -241,8 +248,21 @@ impl CandidatePresenter {
     pub(super) fn activate(&self, manager: &ITfThreadMgr) {
         self.ui_element_mgr
             .replace(manager.cast::<ITfUIElementMgr>().ok());
-        match CandidateTransport::start() {
+    }
+
+    pub(super) fn ensure_transport_started(&self, client_id: &str) {
+        if self.transport.borrow().is_some() {
+            return;
+        }
+        match CandidateTransport::start(client_id) {
             Ok(transport) => {
+                if let Some(waker) = self.waker.get() {
+                    transport.set_action_waker(move || {
+                        if !waker.wake() {
+                            tsf_debug("candidate wake lost; the click waits for the next key");
+                        }
+                    });
+                }
                 runtime::runtime_log("candidate transport started");
                 self.transport.borrow_mut().replace(transport);
             }
@@ -339,15 +359,19 @@ impl CandidatePresenter {
     }
 
     pub(super) fn update_anchor(&self, anchor: ScreenRect) {
-        let updated = {
+        let state = {
             let mut navigation = self.navigation.borrow_mut();
-            navigation.visible() && navigation.update_anchor(anchor)
+            if !navigation.visible() || !navigation.update_anchor(anchor) {
+                return;
+            }
+            CandidateStateUpdate {
+                visible: self.custom_ui.get(),
+                selectable: navigation.selectable(),
+                anchor,
+            }
         };
-        if !updated {
-            return;
-        }
         if let Some(transport) = self.transport.borrow().as_ref() {
-            let _ = transport.send_anchor(anchor);
+            let _ = transport.send_state(state);
         }
     }
 
@@ -376,7 +400,7 @@ impl CandidatePresenter {
         self.navigation.borrow().current_key_context(view)
     }
 
-    pub(super) fn collect_pending_actions(&self, selectable: bool) -> Vec<CandidateAction> {
+    pub(super) fn collect_pending_actions(&self, selectable: bool) -> Vec<LocalCandidateAction> {
         let mut pending = Vec::new();
         let current_epoch = self.epoch.get();
         let host_actions: Vec<_> = self.actions.borrow_mut().drain(..).collect();
@@ -390,12 +414,12 @@ impl CandidatePresenter {
             return pending;
         }
 
-        let (reconnected, actions, viewports) = {
+        let (reconnected, selects, viewports) = {
             let transport = self.transport.borrow();
             match transport.as_ref() {
                 Some(transport) => (
                     transport.take_reconnected(),
-                    transport.drain_actions(),
+                    transport.drain_selects(),
                     transport.drain_viewports(),
                 ),
                 None => (false, Vec::new(), Vec::new()),
@@ -406,9 +430,9 @@ impl CandidatePresenter {
         }
 
         if let Some(transport) = self.transport.borrow().as_ref() {
-            for (revision, action) in actions {
+            for (revision, candidate_id) in selects {
                 if transport.is_current_snapshot(revision) {
-                    pending.push(action);
+                    pending.push(LocalCandidateAction::Select { candidate_id });
                 }
             }
         }
@@ -431,7 +455,7 @@ impl CandidatePresenter {
 
     pub(super) fn drain_transport_queues(&self) {
         if let Some(transport) = self.transport.borrow().as_ref() {
-            transport.drain_actions();
+            transport.drain_selects();
             transport.drain_viewports();
         }
     }
@@ -614,7 +638,7 @@ impl CandidatePresenter {
         true
     }
 
-    fn queue_host_action(&self, action: CandidateAction) {
+    fn queue_host_action(&self, action: LocalCandidateAction) {
         self.actions
             .borrow_mut()
             .push_back((self.epoch.get(), action));

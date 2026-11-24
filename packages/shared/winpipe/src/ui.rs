@@ -1,21 +1,21 @@
 //! Client helpers for the UI named-pipe channel.
 
 use crate::engine::ExchangeError;
-use crate::{write_frame_timeout, PipeStream};
+use crate::{write_preframed_timeout, PipeStream};
 use std::time::Duration;
-use yivacy_ipc::{encode_ui_message, CandidateMessage, UiMessage, UI_PIPE_NAME};
+use yivacy_ipc::{encode_framed_message, UiClientMessage, UI_PIPE_NAME};
 
-/// Encodes and writes one `UiMessage` frame before `timeout`.
+/// Encodes and writes one `UiClientMessage` frame before `timeout`.
 pub fn write_message(
     stream: &mut PipeStream,
-    message: &UiMessage,
+    message: &UiClientMessage,
     timeout: Duration,
 ) -> Result<(), ExchangeError> {
-    let payload = encode_ui_message(message).map_err(ExchangeError::Encode)?;
-    write_frame_timeout(stream, &payload, timeout).map_err(ExchangeError::Write)
+    let frame = encode_framed_message(message).map_err(ExchangeError::Encode)?;
+    write_preframed_timeout(stream, &frame, timeout).map_err(ExchangeError::Write)
 }
 
-/// Sends the initial `UiMessage::Hello` greeting over an open UI pipe stream.
+/// Sends the initial `UiClientMessage::Hello` greeting over an open UI pipe stream.
 pub fn handshake(
     stream: &mut PipeStream,
     client_id: &str,
@@ -23,22 +23,22 @@ pub fn handshake(
 ) -> Result<(), ExchangeError> {
     write_message(
         stream,
-        &UiMessage::Hello {
+        &UiClientMessage::Hello {
             client_id: client_id.to_owned(),
         },
         timeout,
     )
 }
 
-/// Connects to [`UI_PIPE_NAME`], performs the `Hello` handshake, and writes one candidate message.
-pub fn send_candidate_message(
+/// Connects to [`UI_PIPE_NAME`], performs the `Hello` handshake, and writes one message.
+pub fn send_ui_message(
     client_id: &str,
-    message: CandidateMessage,
+    message: UiClientMessage,
     timeout: Duration,
 ) -> Result<(), ExchangeError> {
     let mut stream = PipeStream::connect(UI_PIPE_NAME, timeout).map_err(ExchangeError::Connect)?;
     handshake(&mut stream, client_id, timeout)?;
-    write_message(&mut stream, &UiMessage::Candidate(message), timeout)
+    write_message(&mut stream, &message, timeout)
 }
 
 #[cfg(test)]

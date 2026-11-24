@@ -17,8 +17,8 @@ use crate::application::{
     acquire_single_instance, configure_settings_backdrop, disable_candidate_dwm_transitions,
 };
 use crate::candidate_window::{
-    schedule_candidate_window_hide_at_revision, set_candidate_snapshot_inner,
-    set_candidate_window_visible, start_candidate_server, CandidateState,
+    set_candidate_snapshot_inner, set_candidate_window_visible, start_candidate_server,
+    CandidateState,
 };
 use crate::diagnostics::ui_debug;
 use crate::settings::SettingsStateStore;
@@ -82,11 +82,10 @@ fn main() {
         .manage(SettingsStateStore::default())
         .invoke_handler(tauri::generate_handler![
             candidate_window::get_candidate_snapshot,
-            candidate_window::candidate_window_limits,
             candidate_window::candidate_content_size,
             candidate_window::candidate_timing_enabled,
             candidate_window::candidate_timing_mark,
-            candidate_window::candidate_action,
+            candidate_window::candidate_select,
             candidate_window::candidate_viewport,
             settings::commands::settings_get_state,
             settings::commands::settings_get_recovery_state,
@@ -114,9 +113,14 @@ fn main() {
                 window.set_always_on_top(true)?;
                 let candidate_app = app.handle().clone();
                 let candidate_state = state.clone();
+                let candidate_win = window.clone();
                 window.on_window_event(move |event| {
                     if matches!(event, WindowEvent::ScaleFactorChanged { .. }) {
-                        let _ = candidate_app.emit("candidate-display-changed", ());
+                        let limits = candidate_window::current_display_limits(
+                            &candidate_win,
+                            &candidate_state,
+                        );
+                        let _ = candidate_win.emit("candidate-display-changed", limits);
                     }
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();
@@ -127,7 +131,7 @@ fn main() {
                             .ok()
                             .and_then(|mut routing| routing.hide_active_snapshot())
                         {
-                            schedule_candidate_window_hide_at_revision(
+                            candidate_window::emit_candidate_hide(
                                 &candidate_app,
                                 &candidate_state,
                                 revision,

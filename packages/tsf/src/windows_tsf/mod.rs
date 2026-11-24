@@ -1,4 +1,3 @@
-use yivacy_ipc::UI_PIPE_NAME;
 mod candidate_navigation;
 mod candidate_presenter;
 mod candidate_refresh;
@@ -64,8 +63,7 @@ use windows::Win32::UI::TextServices::{
     TF_SELECTIONSTYLE,
 };
 use yivacy_ipc::engine::{CandidateUpdateKind, SessionView};
-use yivacy_ipc::{CandidateMessage, CandidateSnapshot, ScreenRect};
-use yivacy_winpipe::PipeStream;
+use yivacy_ipc::{CandidateSnapshot, ScreenRect};
 
 pub(super) const fn connection_changed(
     cached_generation: u64,
@@ -75,12 +73,13 @@ pub(super) const fn connection_changed(
     !connected || cached_generation != current_generation
 }
 
-pub(super) fn literal_commit_view(preedit_utf16: Vec<u16>, cursor_utf16: u32) -> SessionView {
+pub(super) fn literal_commit_view(preedit: String, cursor_utf16: u32) -> SessionView {
+    let utf16_len = preedit.encode_utf16().count() as u32;
     SessionView {
         composing: false,
-        cursor_utf16: cursor_utf16.min(preedit_utf16.len() as u32),
-        commit_utf16: Some(preedit_utf16.clone()),
-        preedit_utf16,
+        cursor_utf16: cursor_utf16.min(utf16_len),
+        commit: Some(preedit.clone()),
+        preedit,
         end_composition: true,
         teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
         candidates_selectable: false,
@@ -93,9 +92,9 @@ pub(super) fn literal_commit_view(preedit_utf16: Vec<u16>, cursor_utf16: u32) ->
 pub(super) fn ended_view() -> SessionView {
     SessionView {
         composing: false,
-        preedit_utf16: Vec::new(),
+        preedit: String::new(),
         cursor_utf16: 0,
-        commit_utf16: None,
+        commit: None,
         end_composition: true,
         teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
         candidates_selectable: false,
@@ -392,7 +391,7 @@ impl SharedState {
 
     fn client_id() -> String {
         format!(
-            "{:x}{:x}",
+            "tsf-{:x}-{:x}",
             std::process::id(),
             CLIENT_SERIAL.fetch_add(1, Ordering::SeqCst)
         )

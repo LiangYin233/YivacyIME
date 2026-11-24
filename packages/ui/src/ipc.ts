@@ -4,14 +4,12 @@ import type { CommandArgs, CommandResult, SettingsCommand } from "./commands";
 import { MAX_DICTIONARY_SOURCE_MIB } from "./runtimeContracts";
 import { invokePreviewSettings } from "./settings/previewData";
 import type {
-  CandidateAnchorEvent,
   CandidateAppendEvent,
   CandidateIntent,
   CandidateSnapshot,
   CandidateStateEvent,
   CandidateViewport,
   CandidateWindowLimits,
-  ScreenRect,
 } from "./types";
 
 /** True when the page runs inside the Tauri window rather than a plain browser. */
@@ -78,8 +76,8 @@ export async function invokeSettings<K extends SettingsCommand>(
 
 export function selectCandidate(candidateId: number, snapshotRevision: number | undefined) {
   if (hasTauri && snapshotRevision !== undefined) {
-    void invoke("candidate_action", { action: { type: "select", candidate_id: candidateId }, snapshotRevision })
-      .catch((error) => uiDebug(`candidate action failed: ${String(error)}`));
+    void invoke("candidate_select", { candidateId, snapshotRevision })
+      .catch((error) => uiDebug(`candidate select failed: ${String(error)}`));
   }
 }
 
@@ -98,7 +96,7 @@ export function subscribeCandidateIntent(handler: (intent: CandidateIntent) => v
   return subscribeEvent("candidate-intent", handler);
 }
 
-export function subscribeCandidateDisplayChanged(handler: () => void): () => void {
+export function subscribeCandidateDisplayChanged(handler: (limits: CandidateWindowLimits | null) => void): () => void {
   return subscribeEvent("candidate-display-changed", handler);
 }
 
@@ -116,18 +114,6 @@ function subscribeEvent<T>(name: string, handler: (payload: T) => void): () => v
     disposed = true;
     unlisten?.();
   };
-}
-
-export async function getCandidateWindowLimits(
-  anchor: CandidateSnapshot["anchor"],
-): Promise<CandidateWindowLimits | null> {
-  if (!hasTauri) return null;
-  try {
-    return await invoke<CandidateWindowLimits>("candidate_window_limits", { anchor });
-  } catch (error) {
-    uiDebug(`candidate bounds query failed: ${String(error)}`);
-    return null;
-  }
 }
 
 export function syncCandidateContentSize(
@@ -209,18 +195,6 @@ export function subscribeCandidate(handler: (snapshot: CandidateSnapshot) => voi
     window.removeEventListener("message", onMessage);
     unlisten?.();
   };
-}
-
-/** Notifies the candidate surface when the native window must close without a snapshot. */
-export function subscribeCandidateHide(handler: (generation: number, nativeRevision: number) => void): () => void {
-  return subscribeEvent<{ generation: number; native_revision: number }>("candidate-hide-request", (request) => {
-    handler(request.generation, request.native_revision);
-  });
-}
-
-/** Subscribes to anchor-only updates for the current candidate snapshot. */
-export function subscribeCandidateAnchor(handler: (anchor: ScreenRect, revision: number) => void): () => void {
-  return subscribeEvent<CandidateAnchorEvent>("candidate-anchor", (payload) => handler(payload.anchor, payload.native_revision));
 }
 
 export function subscribeCandidateAppend(handler: (payload: CandidateAppendEvent) => void): () => void {

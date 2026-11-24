@@ -119,15 +119,18 @@ pub enum CandidateNav {
     Page { delta: i8 },
 }
 
-/// Candidate page the host currently shows, expressed as positions in the
+/// Candidate page the host currently shows, expressed as a slice of the
 /// engine's candidate table rather than as candidate identities.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct KeyCandidateViewport {
     /// Candidate batch the page belongs to.
     pub generation: u64,
-    /// Candidate-table indices shown on the page, in display order.
-    pub seats: Vec<u32>,
-    /// Highlighted candidate as a zero-based offset inside `seats`.
+    /// Starting candidate-table index shown on the page.
+    pub page_start: u32,
+    /// Number of candidate rows shown on the page.
+    pub page_len: u16,
+    /// Highlighted candidate as a zero-based offset inside the page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_index: Option<u32>,
 }
 

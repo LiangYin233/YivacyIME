@@ -271,7 +271,8 @@ pub(super) fn request_update(params: UpdateSession<'_>) -> windows::core::Result
         context_key,
         force_async,
     } = params;
-    cursor.set(preedit_cursor_offset(update.cursor_utf16, &update.preedit_utf16) as u32);
+    let preedit_utf16_len = update.preedit.encode_utf16().count() as u32;
+    cursor.set(update.cursor_utf16.min(preedit_utf16_len));
     let asynchronous = force_async
         || state
             .upgrade()
@@ -397,7 +398,7 @@ fn apply_update(ec: u32, session: &EditSession) -> windows::core::Result<()> {
     }
     let current = if let Some(current) = existing {
         current
-    } else if update.preedit_utf16.is_empty() && update.commit_utf16.is_none() {
+    } else if update.preedit.is_empty() && update.commit.is_none() {
         return Ok(());
     } else {
         let mut selections = [TF_SELECTION {
@@ -431,8 +432,9 @@ fn apply_update(ec: u32, session: &EditSession) -> windows::core::Result<()> {
         started
     };
 
-    if let Some(commit) = &update.commit_utf16 {
-        return commit_composition(ec, context, composition, &current, commit);
+    if let Some(commit) = &update.commit {
+        let commit_utf16: Vec<u16> = commit.encode_utf16().collect();
+        return commit_composition(ec, context, composition, &current, &commit_utf16);
     }
     let range: ITfRange = tsf_result("Composition.GetRange", unsafe { current.GetRange() })?;
     if update.end_composition {
@@ -442,14 +444,15 @@ fn apply_update(ec: u32, session: &EditSession) -> windows::core::Result<()> {
         }
         composition.borrow_mut().composition = None;
     } else {
+        let preedit_utf16: Vec<u16> = update.preedit.encode_utf16().collect();
         tsf_result("Range.SetText(preedit)", unsafe {
-            range.SetText(ec, 0, &update.preedit_utf16)
+            range.SetText(ec, 0, &preedit_utf16)
         })?;
         tsf_result(
             "Range.SetCompositionAttribute",
             apply_display_attribute(context, ec, &range),
         )?;
-        let cursor_offset = preedit_cursor_offset(update.cursor_utf16, &update.preedit_utf16);
+        let cursor_offset = preedit_cursor_offset(update.cursor_utf16, &preedit_utf16);
         let caret_range = tsf_result(
             "Range.SetCaretPosition",
             composition_caret_range(ec, &current, cursor_offset as u32),

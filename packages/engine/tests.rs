@@ -277,7 +277,6 @@ macro_rules! yivacy_tests {
             let ctx = KeyRoutingContext {
                 input_mode: InputMode::Chinese,
                 viewport: None,
-                navigation_pending: false,
                 tap_chorded: false,
             };
 
@@ -368,8 +367,7 @@ macro_rules! yivacy_tests {
             assert_eq!(q2.snapshot.as_ref().and_then(|s| s.committed.as_ref()).map(|c| c.text.as_str()), Some("”"));
 
             // Navigation dispatches immediately; candidate-requiring Commit computes its
-            // candidates inline when navigation_pending == false, and suppresses the wait
-            // when navigation_pending == true.
+            // candidates inline.
             session.handle(Action::Cancel).unwrap();
             session.edit(Action::InsertText("nihao".into())).unwrap();
             let right = KeyStroke { virtual_key: key_codes::VK_RIGHT, unicode: None, modifiers: KeyModifiers(0), ..KeyStroke::text('\0') };
@@ -379,10 +377,10 @@ macro_rules! yivacy_tests {
                     input_mode: InputMode::Chinese,
                     viewport: Some(KeyCandidateViewport {
                         generation: session.snapshot().generation,
-                        seats: Vec::new(),
+                        page_start: 0,
+                        page_len: 0,
                         selected_index: None,
                     }),
-                    navigation_pending: false,
                     tap_chorded: false,
                 },
             ).unwrap();
@@ -393,18 +391,6 @@ macro_rules! yivacy_tests {
             );
 
             let space = KeyStroke { virtual_key: key_codes::VK_SPACE, unicode: Some(' '), modifiers: KeyModifiers(0), ..KeyStroke::text(' ') };
-            let suppressed = session.route_key_event(
-                KeyInputEvent { phase: KeyEventPhase::Down, stroke: space },
-                &KeyRoutingContext {
-                    input_mode: InputMode::Chinese,
-                    viewport: None,
-                    navigation_pending: true,
-                    tap_chorded: false,
-                },
-            ).unwrap();
-            assert_eq!(suppressed.disposition, KeyDisposition::Consume);
-            assert!(suppressed.effect.is_none());
-
             session.handle(Action::Cancel).unwrap();
             session.edit(Action::InsertText("nihao".into())).unwrap();
             let committed = session.route_key_event(
@@ -412,7 +398,6 @@ macro_rules! yivacy_tests {
                 &KeyRoutingContext {
                     input_mode: InputMode::Chinese,
                     viewport: None,
-                    navigation_pending: false,
                     tap_chorded: false,
                 },
             ).unwrap();
@@ -528,7 +513,6 @@ macro_rules! yivacy_tests {
             let routing_ctx = KeyRoutingContext {
                 input_mode: InputMode::Chinese,
                 viewport: None,
-                navigation_pending: false,
                 tap_chorded: false,
             };
             let shift_down = KeyInputEvent {
@@ -644,7 +628,6 @@ macro_rules! yivacy_tests {
             let ctx = KeyRoutingContext {
                 input_mode: InputMode::Chinese,
                 viewport: None,
-                navigation_pending: false,
                 tap_chorded: false,
             };
             let shift_a = KeyStroke {
@@ -743,7 +726,6 @@ macro_rules! yivacy_tests {
                     &KeyRoutingContext {
                         input_mode: InputMode::Chinese,
                         viewport,
-                        navigation_pending: false,
                         tap_chorded: false,
                     },
                 )
@@ -776,7 +758,8 @@ macro_rules! yivacy_tests {
                 1,
                 Some(KeyCandidateViewport {
                     generation,
-                    seats: vec![1, 2],
+                    page_start: 1,
+                    page_len: 2,
                     selected_index: None,
                 }),
             );
@@ -809,7 +792,8 @@ macro_rules! yivacy_tests {
                 2,
                 Some(KeyCandidateViewport {
                     generation: stale_generation,
-                    seats: vec![5, 6],
+                    page_start: 5,
+                    page_len: 2,
                     selected_index: None,
                 }),
             );
@@ -836,7 +820,8 @@ macro_rules! yivacy_tests {
                 3,
                 Some(KeyCandidateViewport {
                     generation,
-                    seats: vec![0, 1],
+                    page_start: 0,
+                    page_len: 2,
                     selected_index: None,
                 }),
             );
@@ -861,7 +846,8 @@ macro_rules! yivacy_tests {
                 9,
                 Some(KeyCandidateViewport {
                     generation: stale_generation,
-                    seats: vec![0, 1, 2, 3, 4, 5, 6, 7],
+                    page_start: 0,
+                    page_len: 8,
                     selected_index: None,
                 }),
             );
@@ -906,10 +892,10 @@ macro_rules! yivacy_tests {
                         input_mode: InputMode::Chinese,
                         viewport: Some(KeyCandidateViewport {
                             generation,
-                            seats: vec![0, 1],
+                            page_start: 0,
+                            page_len: 2,
                             selected_index: Some(1),
                         }),
-                        navigation_pending: false,
                         tap_chorded: false,
                     },
                 )
@@ -962,10 +948,10 @@ macro_rules! yivacy_tests {
                         input_mode: InputMode::Chinese,
                         viewport: Some(KeyCandidateViewport {
                             generation: stale_generation,
-                            seats: vec![0, 1],
+                            page_start: 0,
+                            page_len: 2,
                             selected_index: Some(1),
                         }),
-                        navigation_pending: false,
                         tap_chorded: false,
                     },
                 )
@@ -1002,10 +988,10 @@ macro_rules! yivacy_tests {
                         input_mode: InputMode::Chinese,
                         viewport: Some(KeyCandidateViewport {
                             generation: stale_generation,
-                            seats: (0..=gen_index as u32).collect(),
+                            page_start: 0,
+                            page_len: gen_index as u16 + 1,
                             selected_index: Some(gen_index as u32),
                         }),
-                        navigation_pending: false,
                         tap_chorded: false,
                     },
                 )

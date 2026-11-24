@@ -3,9 +3,9 @@
 //!
 //! Frames are length-prefixed JSON and bounded by [`crate::MAX_REQUEST_BYTES`].
 //! A connection starts with [`EngineRequest::Hello`]; the backend answers with
-//! [`EngineResponse::Hello`]. A session-view response can be preceded by bounded
-//! candidate pages; clients assemble them under the same request lock and see
-//! one logical response.
+//! [`EngineResponse::Ack`]. A background candidate query can emit one
+//! [`EngineResponse::CandidatePreview`] batch before the terminal
+//! [`EngineResponse::Update`].
 //!
 //! The wire request/response types here stay independent from internal
 //! `yivacy-types` values, sharing stable rule types from `yivacy-rules`.
@@ -15,8 +15,6 @@ use crate::ProtocolErrorCode;
 use serde::{Deserialize, Serialize};
 
 pub const ENGINE_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Engine";
-/// Maximum encoded key mappings carried in a runtime configuration.
-pub const MAX_KEY_MAPPINGS_JSON_BYTES: usize = 32 * 1024;
 /// Maximum entries returned by one user-dictionary page, keeping responses
 /// comfortably below the engine frame limit.
 pub const MAX_USER_DICTIONARY_PAGE_SIZE: u8 = 8;
@@ -43,118 +41,50 @@ pub use yivacy_rules::{
     UserDictionaryRow as UserDictionaryEntry,
 };
 
-/// Display labels for named virtual keys shared by settings and key-mapping views.
-pub const VIRTUAL_KEY_LABELS: &[(u16, &str)] = &[
-    (key_codes::VK_BACK, "Backspace"),
-    (key_codes::VK_TAB, "Tab"),
-    (key_codes::VK_RETURN, "Enter"),
-    (key_codes::VK_SHIFT, "Shift"),
-    (key_codes::VK_CONTROL, "Ctrl"),
-    (key_codes::VK_MENU, "Alt"),
-    (key_codes::VK_CAPITAL, "Caps Lock"),
-    (key_codes::VK_ESCAPE, "Esc"),
-    (key_codes::VK_SPACE, "Space"),
-    (key_codes::VK_PRIOR, "Page Up"),
-    (key_codes::VK_NEXT, "Page Down"),
-    (key_codes::VK_END, "End"),
-    (key_codes::VK_HOME, "Home"),
-    (key_codes::VK_LEFT, "←"),
-    (key_codes::VK_UP, "↑"),
-    (key_codes::VK_RIGHT, "→"),
-    (key_codes::VK_DOWN, "↓"),
-    (key_codes::VK_SNAPSHOT, "Print Screen"),
-    (key_codes::VK_INSERT, "Insert"),
-    (key_codes::VK_DELETE, "Delete"),
-    (key_codes::VK_LWIN, "Win"),
-    (key_codes::VK_RWIN, "Win"),
-    (key_codes::VK_LSHIFT, "左 Shift"),
-    (key_codes::VK_RSHIFT, "右 Shift"),
-    (key_codes::VK_LCONTROL, "左 Ctrl"),
-    (key_codes::VK_RCONTROL, "右 Ctrl"),
-    (key_codes::VK_LMENU, "左 Alt"),
-    (key_codes::VK_RMENU, "右 Alt"),
-    (key_codes::VK_OEM_1, ";"),
-    (key_codes::VK_OEM_PLUS, "="),
-    (key_codes::VK_OEM_COMMA, ","),
-    (key_codes::VK_OEM_MINUS, "-"),
-    (key_codes::VK_OEM_PERIOD, "."),
-    (key_codes::VK_OEM_2, "/"),
-    (key_codes::VK_OEM_3, "`"),
-    (key_codes::VK_OEM_4, "["),
-    (key_codes::VK_OEM_5, "\\"),
-    (key_codes::VK_OEM_6, "]"),
-    (key_codes::VK_OEM_7, "'"),
-];
+fn is_zero_u16(value: &u16) -> bool {
+    *value == 0
+}
 
-/// Display order and labels for key modifier bits.
-pub const KEY_MODIFIER_LABELS: &[(u16, &str)] = &[
-    (KeyModifiers::CONTROL, "Ctrl"),
-    (KeyModifiers::ALT, "Alt"),
-    (KeyModifiers::SHIFT, "Shift"),
-    (KeyModifiers::SUPER, "Win"),
-];
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
 
-/// Formats one non-zero virtual-key code using the shared display table.
-pub fn virtual_key_label(virtual_key: u16) -> std::borrow::Cow<'static, str> {
-    if matches!(
-        virtual_key,
-        key_codes::VK_0..=key_codes::VK_9 | key_codes::VK_A..=key_codes::VK_Z
-    ) {
-        return std::borrow::Cow::Owned((virtual_key as u8 as char).to_string());
-    }
-    if matches!(virtual_key, key_codes::VK_F1..=key_codes::VK_F24) {
-        return std::borrow::Cow::Owned(format!("F{}", virtual_key - key_codes::VK_F1 + 1));
-    }
-    if let Some((_, label)) = VIRTUAL_KEY_LABELS
-        .iter()
-        .find(|(code, _)| *code == virtual_key)
-    {
-        return std::borrow::Cow::Borrowed(label);
-    }
-    std::borrow::Cow::Owned(format!("VK {:02X}", virtual_key))
+fn is_empty_modifiers(value: &KeyModifiers) -> bool {
+    value.0 == 0
 }
 
 /// One normalized platform key-down event; key-up is routed only for a key whose release the engine awaits.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct KeyStrokeView {
     /// Native virtual-key code when available.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
     pub virtual_key: u16,
     /// Hardware scan code from the key message's lParam.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
     pub scan_code: u16,
     /// Extended-key bit from the key message's lParam.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub extended: bool,
     /// True when Windows marked this key-down as an autorepeat.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub repeat: bool,
     /// CapsLock toggle state observed for this key-down.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub caps_lock: bool,
     /// Unicode scalar associated with this key, if it is printable text.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unicode: Option<char>,
     /// Platform modifier flags.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_empty_modifiers")]
     pub modifiers: KeyModifiers,
-}
-
-/// One action applied to a backend session.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum EngineAction {
-    Cancel,
-    CommitCandidateId { candidate_id: u32 },
 }
 
 /// Engine-side context required to resolve a key against the shown page.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct KeyContext {
     pub input_mode: InputMode,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewport: Option<KeyCandidateViewport>,
-    pub navigation_pending: bool,
     /// True when the host saw another key press while awaiting this tap release.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tap_chorded: bool,
@@ -200,14 +130,15 @@ pub struct UserDataExportRequest {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
 pub enum EngineRequest {
-    /// Sideband liveness check for an already greeted main client.
-    Probe {
+    Hello {
         client_id: String,
     },
-    Hello(HelloRequest),
-    Attach(AttachRequest),
+    Attach,
     Detach,
-    Input(InputRequest),
+    Cancel,
+    CommitCandidate {
+        candidate_id: u32,
+    },
     /// A complete key-down or key-up event for engine-side routing.
     RouteKeyEvent(KeyRouteRequest),
     /// Background query for the active session owned by this main client.
@@ -227,34 +158,20 @@ pub enum EngineRequest {
     Shutdown,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct HelloRequest {
-    pub client_id: String,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct AttachRequest {}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct InputRequest {
-    pub action: EngineAction,
-}
-
-/// One response frame; candidate pages precede the terminal session-view response.
+/// One response frame; a preview batch precedes the terminal session-view update.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
 pub enum EngineResponse {
-    Hello(HelloResponse),
     /// First selectable candidate batch; the terminal Update follows.
-    CandidatePreview(UpdateResponse),
-    /// One page of candidates preceding the terminal response for a session
-    /// view. The client reads pages while holding the request connection lock.
-    CandidatePage(CandidatePageResponse),
-    Update(UpdateResponse),
+    CandidatePreview(SessionView),
+    Update(SessionView),
     KeyDecision(KeyDecisionResponse),
-    Error(ErrorResponse),
-    Status(StatusResponse),
-    /// The request changed backend state without producing a session view.
+    Error {
+        /// Stable numeric code, see [`error_code`].
+        code: u32,
+    },
+    Status(EngineStatus),
+    /// The request completed without returning a session view.
     Ack,
     /// One bounded user dictionary page.
     UserDictionaryPage(UserDictionaryPageResponse),
@@ -270,46 +187,19 @@ pub struct UserDictionaryPageResponse {
     pub entries: Vec<UserDictionaryEntry>,
 }
 
-/// One bounded candidate page carried before an Update or KeyDecision.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct CandidatePageResponse {
-    pub candidates: Vec<CandidateItem>,
-}
-
 /// Result of routing one key. A pass-through result may carry a view that
 /// commits the current raw pre-edit before Windows receives the original key.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct KeyDecisionResponse {
     pub disposition: KeyDisposition,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effect: Option<KeyEffect>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<SessionView>,
     /// True when the engine waits for this key's release (a tap mapping), so
     /// the host routes that release with `KeyEventPhase::Up`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub awaits_release: bool,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct HelloResponse {
-    pub started_ms: u64,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct UpdateResponse {
-    pub view: SessionView,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct ErrorResponse {
-    /// Stable numeric code, see [`error_code`].
-    pub code: u32,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct StatusResponse {
-    pub status: EngineStatus,
 }
 
 /// How a session update changes the receiver's candidate contents.
@@ -326,13 +216,15 @@ pub enum CandidateUpdateKind {
 pub struct SessionView {
     /// True while the session holds an uncommitted code buffer.
     pub composing: bool,
-    /// Pre-edit text as UTF-16 code units.
-    pub preedit_utf16: Vec<u16>,
+    /// Pre-edit text as UTF-8.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub preedit: String,
     /// Caret offset inside the pre-edit, in UTF-16 code units.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub cursor_utf16: u32,
-    /// Text to insert when this action committed, as UTF-16 code units.
-    #[serde(default)]
-    pub commit_utf16: Option<Vec<u16>>,
+    /// Text to insert when this action committed, as UTF-8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
     /// True when the host composition must be ended by this update.
     pub end_composition: bool,
     /// How the host should finish this composition if an update fails.
@@ -345,6 +237,7 @@ pub struct SessionView {
     /// How this message changes the receiver's candidate contents.
     pub candidate_update: CandidateUpdateKind,
     /// Ordered result set; CandidatePreview carries its first transfer batch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub candidates: Vec<CandidateItem>,
 }
 
@@ -353,127 +246,12 @@ pub struct SessionView {
 pub struct EngineStatus {
     pub engine_version: String,
     pub engine_commit: String,
-    pub started_ms: u64,
     pub learning_available: bool,
     pub learning_accepted: u64,
     pub learning_persisted: u64,
     pub learning_pending: u64,
-    #[serde(default)]
-    pub pack_id: Option<String>,
     pub dictionary_size: usize,
     pub session_count: usize,
-    pub clients: Vec<ClientStatus>,
-}
-
-/// One connected client as reported by the backend.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct ClientStatus {
-    pub client_id: String,
-}
-
-/// Validates bounded key mappings and rejects patterns that can overlap.
-pub fn validate_key_mappings(mappings: &[KeyMapping]) -> bool {
-    if mappings.len() > 256
-        || serde_json::to_vec(mappings)
-            .map_or(true, |bytes| bytes.len() > MAX_KEY_MAPPINGS_JSON_BYTES)
-    {
-        return false;
-    }
-    for (index, mapping) in mappings.iter().enumerate() {
-        let key = mapping.key;
-        if key.virtual_key == 0
-            || key.virtual_key > 0xff
-            || key.scan_code.is_some_and(|scan| scan > 0xff)
-            || !key.modifiers.is_valid()
-            || mappings[..index].iter().any(|prior| {
-                key_patterns_overlap(&prior.key, &key)
-                    && !identical_modifier_alias_mappings(prior, mapping)
-            })
-        {
-            return false;
-        }
-        match &mapping.output {
-            KeyOutput::InsertCode { text }
-            | KeyOutput::CommitText { text }
-            | KeyOutput::CommitTextAfterComposition { text }
-            | KeyOutput::EnterExtensionOrCommitText { text } => {
-                if !valid_mapped_text(text) {
-                    return false;
-                }
-            }
-            KeyOutput::AlternateTextAfterComposition { first, second } => {
-                if !valid_mapped_text(first) || !valid_mapped_text(second) {
-                    return false;
-                }
-            }
-            KeyOutput::MoveCursor { delta: 0 } => return false,
-            KeyOutput::SelectCandidateAt { ordinal: 0 } => return false,
-            KeyOutput::Navigate {
-                nav: crate::CandidateNav::Move { delta: 0 } | crate::CandidateNav::Page { delta: 0 },
-            } => return false,
-            _ => {}
-        }
-    }
-    true
-}
-
-fn valid_mapped_text(text: &str) -> bool {
-    !text.is_empty() && text.chars().count() <= 256 && !text.chars().any(char::is_control)
-}
-
-fn key_patterns_overlap(left: &KeyPattern, right: &KeyPattern) -> bool {
-    use key_codes::*;
-    let modifier_overlap = [
-        (VK_SHIFT, SC_LSHIFT, false),
-        (VK_SHIFT, SC_RSHIFT, false),
-        (VK_CONTROL, SC_CONTROL, false),
-        (VK_CONTROL, SC_CONTROL, true),
-        (VK_MENU, SC_ALT, false),
-        (VK_MENU, SC_ALT, true),
-    ]
-    .into_iter()
-    .any(|(virtual_key, scan_code, extended)| {
-        yivacy_rules::virtual_key_matches(left.virtual_key, virtual_key, scan_code, extended)
-            && yivacy_rules::virtual_key_matches(
-                right.virtual_key,
-                virtual_key,
-                scan_code,
-                extended,
-            )
-            && left.scan_code.is_none_or(|value| value == scan_code)
-            && right.scan_code.is_none_or(|value| value == scan_code)
-            && left.extended.is_none_or(|value| value == extended)
-            && right.extended.is_none_or(|value| value == extended)
-    });
-
-    (left.virtual_key == right.virtual_key || modifier_overlap)
-        && left.modifiers == right.modifiers
-        && left
-            .scan_code
-            .zip(right.scan_code)
-            .is_none_or(|(a, b)| a == b)
-        && left
-            .extended
-            .zip(right.extended)
-            .is_none_or(|(a, b)| a == b)
-        && left.unicode.zip(right.unicode).is_none_or(|(a, b)| a == b)
-        && left
-            .when_composing
-            .zip(right.when_composing)
-            .is_none_or(|(a, b)| a == b)
-        && left
-            .input_mode
-            .zip(right.input_mode)
-            .is_none_or(|(a, b)| a == b)
-}
-
-fn identical_modifier_alias_mappings(left: &KeyMapping, right: &KeyMapping) -> bool {
-    let mut left_key = left.key;
-    left_key.virtual_key = right.key.virtual_key;
-    left.key.virtual_key != right.key.virtual_key
-        && left_key == right.key
-        && left.trigger == right.trigger
-        && left.output == right.output
 }
 
 /// Encodes one JSON payload without its length prefix.

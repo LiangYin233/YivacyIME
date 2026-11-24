@@ -26,12 +26,12 @@ pub fn retained_session_view(
 ) -> SessionView {
     SessionView {
         composing: !snapshot.preedit.is_empty(),
-        preedit_utf16: snapshot.preedit.encode_utf16().collect(),
+        preedit: snapshot.preedit.clone(),
         cursor_utf16: snapshot.cursor_utf16,
-        commit_utf16: snapshot
+        commit: snapshot
             .committed
             .as_ref()
-            .map(|commit| commit.text.encode_utf16().collect()),
+            .map(|commit| commit.text.clone()),
         end_composition: matches!(snapshot.status, SnapshotStatus::Idle),
         teardown_policy,
         candidates_selectable,

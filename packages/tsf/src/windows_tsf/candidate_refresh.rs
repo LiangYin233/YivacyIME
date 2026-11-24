@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
-use yivacy_ipc::engine::{EngineResponse, SessionView, UpdateResponse};
+use yivacy_ipc::engine::{EngineResponse, SessionView};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum RefreshFlight {
@@ -129,7 +129,7 @@ impl CandidateRefresh {
             && self.matches(target.id)
             && view.is_some_and(|view| {
                 view.composing
-                    && view.preedit_utf16 == target.preedit_utf16
+                    && view.preedit == target.preedit
                     && view.cursor_utf16 == target.cursor_utf16
             })
     }
@@ -138,13 +138,13 @@ impl CandidateRefresh {
 #[derive(Clone)]
 struct RefreshTarget {
     id: u64,
-    preedit_utf16: Vec<u16>,
+    preedit: String,
     cursor_utf16: u32,
 }
 
 pub(super) struct RefreshStartTarget {
     pub(super) key: usize,
-    pub(super) preedit_utf16: Vec<u16>,
+    pub(super) preedit: String,
     pub(super) cursor_utf16: u32,
 }
 
@@ -161,7 +161,7 @@ impl RefreshCompletion {
     }
 
     pub(super) fn preedit_utf16_len(&self) -> usize {
-        self.refresh.preedit_utf16.len()
+        self.refresh.preedit.encode_utf16().count()
     }
 
     #[cfg(test)]
@@ -170,7 +170,7 @@ impl RefreshCompletion {
             key,
             refresh: RefreshTarget {
                 id,
-                preedit_utf16: vec![115],
+                preedit: "s".to_owned(),
                 cursor_utf16: 1,
             },
             result: None,
@@ -224,7 +224,7 @@ impl RefreshWorkerTask {
                         RefreshCompletion {
                             key,
                             refresh: refresh.clone(),
-                            result: Some(Ok(EngineResponse::Update(UpdateResponse { view }))),
+                            result: Some(Ok(EngineResponse::Update(view))),
                             finished: false,
                         },
                     );
@@ -326,13 +326,13 @@ impl CandidateRefreshCoordinator {
         self.scheduler.set(refresh_state);
         let refresh = RefreshTarget {
             id: refresh_id,
-            preedit_utf16: target.preedit_utf16,
+            preedit: target.preedit,
             cursor_utf16: target.cursor_utf16,
         };
         let key = target.key;
         tsf_debug(&format!(
             "candidate refresh started refresh_id={refresh_id} context={key:#x} preedit_utf16_len={}",
-            refresh.preedit_utf16.len()
+            refresh.preedit.encode_utf16().count()
         ));
         let cancellation = Arc::new(AtomicBool::new(false));
         self.cancellation.replace(Some(Arc::clone(&cancellation)));

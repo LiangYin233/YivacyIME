@@ -25,34 +25,11 @@
       }
     },
     {
-      "label": "hello",
-      "channel": "engine",
-      "direction": "server -> client",
-      "message": {
-        "kind": "hello",
-        "payload": {
-          "started_ms": 1791799200000
-        }
-      }
-    },
-    {
-      "label": "probe",
-      "channel": "engine",
-      "direction": "TSF -> server",
-      "message": {
-        "kind": "probe",
-        "payload": {
-          "client_id": "tsf-2a-1"
-        }
-      }
-    },
-    {
       "label": "attach",
       "channel": "engine",
       "direction": "TSF -> server",
       "message": {
-        "kind": "attach",
-        "payload": {}
+        "kind": "attach"
       }
     },
     {
@@ -62,45 +39,32 @@
       "message": {
         "kind": "update",
         "payload": {
-          "view": {
-            "composing": false,
-            "preedit_utf16": [],
-            "cursor_utf16": 0,
-            "commit_utf16": null,
-            "end_composition": true,
-            "teardown_policy": "commit_preedit",
-            "candidates": [],
-            "candidates_selectable": true,
-            "generation": 1,
-            "candidate_update": "replace"
-          }
+          "composing": false,
+          "cursor_utf16": 0,
+          "end_composition": true,
+          "teardown_policy": "commit_preedit",
+          "candidates_selectable": true,
+          "generation": 1,
+          "candidate_update": "replace"
         }
       }
     },
     {
-      "label": "input-cancel",
+      "label": "cancel",
       "channel": "engine",
       "direction": "TSF -> server",
       "message": {
-        "kind": "input",
-        "payload": {
-          "action": {
-            "type": "cancel"
-          }
-        }
+        "kind": "cancel"
       }
     },
     {
-      "label": "input-commit-candidate",
+      "label": "commit-candidate",
       "channel": "engine",
       "direction": "TSF -> server",
       "message": {
-        "kind": "input",
+        "kind": "commit_candidate",
         "payload": {
-          "action": {
-            "type": "commit_candidate_id",
-            "candidate_id": 1
-          }
+          "candidate_id": 1
         }
       }
     },
@@ -111,20 +75,13 @@
       "message": {
         "kind": "update",
         "payload": {
-          "view": {
-            "composing": false,
-            "preedit_utf16": [],
-            "cursor_utf16": 0,
-            "commit_utf16": [
-              20070
-            ],
-            "end_composition": true,
-            "teardown_policy": "commit_preedit",
-            "candidates": [],
-            "candidates_selectable": true,
-            "generation": 1,
-            "candidate_update": "replace"
-          }
+          "composing": false,
+          "commit": "中",
+          "end_composition": true,
+          "teardown_policy": "commit_preedit",
+          "candidates_selectable": true,
+          "generation": 1,
+          "candidate_update": "replace"
         }
       }
     },
@@ -159,23 +116,14 @@
       "message": {
         "kind": "status",
         "payload": {
-          "status": {
-            "engine_version": "0.1.0",
-            "engine_commit": "abcdef0",
-            "started_ms": 1791799200000,
-            "learning_available": true,
-            "learning_accepted": 12,
-            "learning_persisted": 11,
-            "learning_pending": 1,
-            "pack_id": "example",
-            "dictionary_size": 2,
-            "session_count": 1,
-            "clients": [
-              {
-                "client_id": "tsf-2a-1"
-              }
-            ]
-          }
+          "engine_version": "0.1.0",
+          "engine_commit": "abcdef0",
+          "learning_available": true,
+          "learning_accepted": 12,
+          "learning_persisted": 11,
+          "learning_pending": 1,
+          "dictionary_size": 2,
+          "session_count": 1
         }
       }
     },
@@ -211,26 +159,9 @@
       "channel": "ui",
       "direction": "TSF -> UI",
       "message": {
-        "channel": "hello",
+        "type": "hello",
         "payload": {
           "client_id": "tsf-2a-1"
-        }
-      }
-    },
-    {
-      "label": "layout-anchor",
-      "channel": "ui",
-      "direction": "TSF -> UI",
-      "message": {
-        "channel": "candidate",
-        "payload": {
-          "type": "anchor",
-          "anchor": {
-            "left": 240,
-            "top": 360,
-            "right": 240,
-            "bottom": 384
-          }
         }
       }
     },
@@ -239,29 +170,26 @@
       "channel": "ui",
       "direction": "TSF -> UI",
       "message": {
-        "channel": "candidate",
+        "type": "snapshot",
         "payload": {
-          "type": "snapshot",
-          "snapshot": {
-            "revision": 1,
-            "generation": 1,
-            "selected_id": 1,
-            "visible": true,
-            "anchor": {
-              "left": 240,
-              "top": 180,
-              "right": 280,
-              "bottom": 210
-            },
-            "candidates": [
-              {
-                "id": 1,
-                "text": "书",
-                "annotation": null
-              }
-            ],
-            "selectable": true
-          }
+          "revision": 1,
+          "generation": 1,
+          "selected_id": 1,
+          "visible": true,
+          "anchor": {
+            "left": 240,
+            "top": 180,
+            "right": 280,
+            "bottom": 210
+          },
+          "candidates": [
+            {
+              "id": 1,
+              "text": "书",
+              "annotation": null
+            }
+          ],
+          "selectable": true
         }
       }
     },
@@ -270,18 +198,15 @@
       "channel": "ui",
       "direction": "TSF -> UI",
       "message": {
-        "channel": "candidate",
+        "type": "state",
         "payload": {
-          "type": "state",
-          "state": {
-            "visible": true,
-            "selectable": false,
-            "anchor": {
-              "left": 240,
-              "top": 180,
-              "right": 280,
-              "bottom": 210
-            }
+          "visible": true,
+          "selectable": false,
+          "anchor": {
+            "left": 240,
+            "top": 180,
+            "right": 280,
+            "bottom": 210
           }
         }
       }
@@ -291,23 +216,20 @@
       "channel": "ui",
       "direction": "TSF -> UI",
       "message": {
-        "channel": "candidate",
+        "type": "snapshot",
         "payload": {
-          "type": "snapshot",
-          "snapshot": {
-            "revision": 2,
-            "generation": 2,
-            "visible": false,
-            "anchor": {
-              "left": 0,
-              "top": 0,
-              "right": 0,
-              "bottom": 0
-            },
-            "candidates": [],
-            "selectable": false,
-            "selected_id": null
-          }
+          "revision": 2,
+          "generation": 2,
+          "visible": false,
+          "anchor": {
+            "left": 0,
+            "top": 0,
+            "right": 0,
+            "bottom": 0
+          },
+          "candidates": [],
+          "selectable": false,
+          "selected_id": null
         }
       }
     },
@@ -316,17 +238,14 @@
       "channel": "ui",
       "direction": "TSF -> UI",
       "message": {
-        "channel": "candidate",
+        "type": "intent",
         "payload": {
-          "type": "intent",
-          "intent": {
-            "nav": {
-              "move": {
-                "delta": 1
-              }
-            },
-            "navigation_id": 1
-          }
+          "nav": {
+            "move": {
+              "delta": 1
+            }
+          },
+          "navigation_id": 1
         }
       }
     },
@@ -335,17 +254,14 @@
       "channel": "ui",
       "direction": "TSF -> UI",
       "message": {
-        "channel": "candidate",
+        "type": "intent",
         "payload": {
-          "type": "intent",
-          "intent": {
-            "nav": {
-              "page": {
-                "delta": 1
-              }
-            },
-            "navigation_id": 1
-          }
+          "nav": {
+            "page": {
+              "delta": 1
+            }
+          },
+          "navigation_id": 1
         }
       }
     },
@@ -354,40 +270,18 @@
       "channel": "ui",
       "direction": "TSF -> UI",
       "message": {
-        "channel": "candidate",
-        "payload": {
-          "type": "settings_open"
-        }
+        "type": "settings_open"
       }
     },
     {
-      "label": "action-select",
+      "label": "select",
       "channel": "ui",
       "direction": "UI -> owning TSF",
       "message": {
-        "channel": "candidate",
+        "type": "select",
         "payload": {
-          "type": "action",
-          "snapshot_revision": 1,
-          "action": {
-            "type": "select",
-            "candidate_id": 1
-          }
-        }
-      }
-    },
-    {
-      "label": "action-cancel",
-      "channel": "ui",
-      "direction": "UI -> owning TSF",
-      "message": {
-        "channel": "candidate",
-        "payload": {
-          "type": "action",
-          "snapshot_revision": 1,
-          "action": {
-            "type": "cancel"
-          }
+          "candidate_id": 1,
+          "snapshot_revision": 1
         }
       }
     },
@@ -396,21 +290,15 @@
       "channel": "ui",
       "direction": "UI -> owning TSF",
       "message": {
-        "channel": "candidate",
+        "type": "viewport",
         "payload": {
-          "type": "viewport",
-          "viewport": {
-            "page_index": 0,
-            "generation": 1,
-            "seats": [
-              0
-            ],
-            "selected_index": 0,
-            "navigation_id": 1,
-            "page_starts": [
-              0
-            ]
-          }
+          "page_index": 0,
+          "generation": 1,
+          "selected_index": 0,
+          "navigation_id": 1,
+          "page_starts": [
+            0
+          ]
         }
       }
     },
@@ -419,29 +307,26 @@
       "channel": "ui",
       "direction": "TSF -> UI",
       "message": {
-        "channel": "candidate",
+        "type": "snapshot",
         "payload": {
-          "type": "snapshot",
-          "snapshot": {
-            "revision": 3,
-            "generation": 3,
-            "visible": true,
-            "selectable": false,
-            "anchor": {
-              "left": 240,
-              "top": 180,
-              "right": 280,
-              "bottom": 210
-            },
-            "candidates": [
-              {
-                "id": 1,
-                "text": "书",
-                "annotation": null
-              }
-            ],
-            "selected_id": null
-          }
+          "revision": 3,
+          "generation": 3,
+          "visible": true,
+          "selectable": false,
+          "anchor": {
+            "left": 240,
+            "top": 180,
+            "right": 280,
+            "bottom": 210
+          },
+          "candidates": [
+            {
+              "id": 1,
+              "text": "书",
+              "annotation": null
+            }
+          ],
+          "selected_id": null
         }
       }
     },
@@ -453,26 +338,17 @@
         "kind": "route_key_event",
         "payload": {
           "stroke": {
-            "virtual_key": 39,
-            "scan_code": 0,
-            "extended": false,
-            "repeat": false,
-            "caps_lock": false,
-            "unicode": null,
-            "modifiers": 0
+            "virtual_key": 39
           },
           "phase": "down",
           "context": {
             "input_mode": "chinese",
             "viewport": {
               "generation": 1,
-              "seats": [
-                0,
-                1
-              ],
+              "page_start": 0,
+              "page_len": 2,
               "selected_index": 0
-            },
-            "navigation_pending": false
+            }
           }
         }
       }
@@ -486,19 +362,11 @@
         "payload": {
           "stroke": {
             "virtual_key": 160,
-            "scan_code": 42,
-            "extended": false,
-            "repeat": false,
-            "caps_lock": false,
-            "unicode": null,
-            "modifiers": 0
+            "scan_code": 42
           },
           "phase": "down",
           "context": {
-            "input_mode": "chinese",
-            "viewport": null,
-            "navigation_pending": false,
-            "tap_chorded": false
+            "input_mode": "chinese"
           }
         }
       }
@@ -511,8 +379,6 @@
         "kind": "key_decision",
         "payload": {
           "disposition": "consume",
-          "effect": null,
-          "view": null,
           "awaits_release": true
         }
       }
@@ -525,26 +391,17 @@
         "kind": "route_key_event",
         "payload": {
           "stroke": {
-            "virtual_key": 39,
-            "scan_code": 0,
-            "extended": false,
-            "repeat": false,
-            "caps_lock": false,
-            "unicode": null,
-            "modifiers": 0
+            "virtual_key": 39
           },
           "phase": "up",
           "context": {
             "input_mode": "chinese",
             "viewport": {
               "generation": 1,
-              "seats": [
-                0,
-                1
-              ],
+              "page_start": 0,
+              "page_len": 2,
               "selected_index": 0
             },
-            "navigation_pending": false,
             "tap_chorded": true
           }
         }
@@ -569,27 +426,21 @@
       "message": {
         "kind": "candidate_preview",
         "payload": {
-          "view": {
-            "composing": true,
-            "preedit_utf16": [
-              115,
-              104
-            ],
-            "cursor_utf16": 2,
-            "commit_utf16": null,
-            "end_composition": false,
-            "teardown_policy": "commit_preedit",
-            "candidates": [
-              {
-                "id": 1,
-                "text": "书",
-                "annotation": null
-              }
-            ],
-            "candidates_selectable": true,
-            "generation": 1,
-            "candidate_update": "replace"
-          }
+          "composing": true,
+          "preedit": "sh",
+          "cursor_utf16": 2,
+          "end_composition": false,
+          "teardown_policy": "commit_preedit",
+          "candidates": [
+            {
+              "id": 1,
+              "text": "书",
+              "annotation": null
+            }
+          ],
+          "candidates_selectable": true,
+          "generation": 1,
+          "candidate_update": "replace"
         }
       }
     },
@@ -604,16 +455,11 @@
           "effect": null,
           "view": {
             "composing": false,
-            "preedit_utf16": [],
-            "cursor_utf16": 0,
-            "commit_utf16": [
-              20320
-            ],
+            "commit": "你",
             "end_composition": true,
             "teardown_policy": "commit_preedit",
             "candidates_selectable": true,
             "generation": 1,
-            "candidates": [],
             "candidate_update": "replace"
           }
         }
@@ -634,8 +480,7 @@
                 "delta": 1
               }
             }
-          },
-          "view": null
+          }
         }
       }
     },
@@ -765,12 +610,17 @@
       }
     },
     {
-      "label": "candidate-page",
+      "label": "append-update",
       "channel": "engine",
       "direction": "server -> client",
       "message": {
-        "kind": "candidate_page",
+        "kind": "update",
         "payload": {
+          "composing": true,
+          "preedit": "sh",
+          "cursor_utf16": 2,
+          "end_composition": false,
+          "teardown_policy": "commit_preedit",
           "candidates": [
             {
               "id": 1,
@@ -782,18 +632,20 @@
               "text": "数",
               "annotation": null
             }
-          ]
+          ],
+          "candidates_selectable": true,
+          "generation": 1,
+          "candidate_update": "append"
         }
       }
     },
     {
-      "label": "candidate-page",
+      "label": "append",
       "channel": "ui",
       "direction": "TSF -> UI",
       "message": {
-        "channel": "candidate",
+        "type": "append",
         "payload": {
-          "type": "candidate_page",
           "candidates": [
             {
               "id": 1,
@@ -812,6 +664,15 @@
   ],
   "tauri_examples": [
     {
+      "name": "candidate_select",
+      "direction": "WebView invoke -> Rust",
+      "arguments": {
+        "candidateId": 1,
+        "snapshotRevision": 1
+      },
+      "result": null
+    },
+    {
       "name": "candidate_content_size",
       "direction": "WebView invoke -> Rust",
       "arguments": {
@@ -828,9 +689,6 @@
         "viewport": {
           "page_index": 0,
           "generation": 1,
-          "seats": [
-            0
-          ],
           "selected_index": 0,
           "navigation_id": 1,
           "page_starts": [
@@ -839,19 +697,6 @@
         }
       },
       "result": null
-    },
-    {
-      "name": "candidate-anchor",
-      "direction": "Rust event -> WebView",
-      "payload": {
-        "anchor": {
-          "left": 240,
-          "top": 360,
-          "right": 240,
-          "bottom": 384
-        },
-        "native_revision": 4
-      }
     },
     {
       "name": "candidate-snapshot",

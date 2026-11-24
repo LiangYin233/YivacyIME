@@ -11,7 +11,6 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use yivacy_engine::{
     Action, CandidateQuery, CandidateQueryResult, ConfigKeyMapping, Engine, EngineOpenOptions,
@@ -20,10 +19,10 @@ use yivacy_engine::{
 };
 use yivacy_host::{DataRoot, DataTransaction, ExtensionConfig};
 use yivacy_ipc::engine::{
-    error_code, AttachRequest, ClientStatus, EngineAction, EngineRequest, EngineResponse,
-    EngineStatus, HelloRequest, HelloResponse, InputRequest, KeyDecisionResponse, KeyRouteRequest,
-    StatusResponse, UpdateResponse, UserDataExportRequest, UserDictionaryPageResponse,
+    error_code, EngineRequest, EngineResponse, EngineStatus, KeyDecisionResponse, KeyRouteRequest,
+    UserDataExportRequest, UserDictionaryPageResponse,
 };
+use yivacy_ipc::{validate_identifier, ProtocolErrorCode};
 use yivacy_user::LearningStore;
 
 use super::{error_response, view};
@@ -194,7 +193,6 @@ pub struct EngineHost {
     engine: Engine,
     pack_id: Option<String>,
     engine_commit: String,
-    started_ms: u64,
     session: Option<ActiveSession>,
     clients: HashMap<ConnectionId, Client>,
     key_mappings: Vec<ConfigKeyMapping>,
@@ -211,7 +209,6 @@ impl EngineHost {
             engine,
             pack_id,
             engine_commit: engine_commit.into(),
-            started_ms: now_ms(),
             session: None,
             clients: HashMap::new(),
             key_mappings: Vec::new(),
@@ -281,7 +278,6 @@ impl EngineHost {
             engine,
             pack_id,
             engine_commit: options.engine_commit,
-            started_ms: now_ms(),
             session: None,
             clients: HashMap::new(),
             key_mappings: options.key_mappings,
@@ -289,6 +285,10 @@ impl EngineHost {
             learning_enabled: options.parameters.learning.enabled,
             next_query_id: 1,
         })
+    }
+
+    pub fn pack_id(&self) -> Option<&str> {
+        self.pack_id.as_deref()
     }
 
     fn allocate_query_id(&mut self) -> QueryId {
@@ -304,12 +304,6 @@ impl EngineHost {
 
     fn has_client(&self, connection: ConnectionId) -> bool {
         self.clients.contains_key(&connection)
-    }
-
-    fn has_client_id(&self, process_id: u32, client_id: &str) -> bool {
-        self.clients
-            .values()
-            .any(|client| client.process_id == process_id && client.id == client_id)
     }
 
     /// Synchronously drives one validated request for unit tests.
@@ -360,14 +354,6 @@ impl EngineHost {
         cancellation: Option<Arc<AtomicBool>>,
     ) -> HostStep {
         match request {
-            EngineRequest::Probe { client_id } => {
-                let response = if self.has_client_id(process_id, &client_id) {
-                    EngineResponse::Ack
-                } else {
-                    error_response(error_code::HELLO_REQUIRED)
-                };
-                return HostStep::reply(request_id, response);
-            }
             // Auxiliary connections query without sending `Hello`; session ownership checks `client_id`.
             EngineRequest::QueryCandidates {
                 client_id,
@@ -381,8 +367,8 @@ impl EngineHost {
                     cancellation,
                 );
             }
-            EngineRequest::Hello(hello) => {
-                return self.hello(request_id, connection, process_id, hello);
+            EngineRequest::Hello { client_id } => {
+                return self.hello(request_id, connection, process_id, client_id);
             }
             _ => {}
         }
@@ -392,20 +378,20 @@ impl EngineHost {
         }
 
         match request {
-            EngineRequest::Attach(attach) => self.attach(request_id, connection, attach),
+            EngineRequest::Attach => self.attach(request_id, connection),
             EngineRequest::Detach => self.detach(request_id, connection),
-            EngineRequest::Input(input) => {
-                HostStep::reply(request_id, self.input(connection, input))
+            EngineRequest::Cancel => {
+                HostStep::reply(request_id, self.apply_action(connection, Action::Cancel))
+            }
+            EngineRequest::CommitCandidate { candidate_id } => {
+                HostStep::reply(request_id, self.commit_candidate(connection, candidate_id))
             }
             EngineRequest::RouteKeyEvent(route) => {
                 self.start_route_key(request_id, connection, route)
             }
-            EngineRequest::Status => HostStep::reply(
-                request_id,
-                EngineResponse::Status(StatusResponse {
-                    status: self.status(),
-                }),
-            ),
+            EngineRequest::Status => {
+                HostStep::reply(request_id, EngineResponse::Status(self.status()))
+            }
             EngineRequest::UserDictionaryPage(page) => HostStep::reply(
                 request_id,
                 self.user_dictionary_page(page.layer, page.offset, page.page_size),
@@ -430,9 +416,9 @@ impl EngineHost {
                 work: None,
                 shutdown_requested: true,
             },
-            EngineRequest::Probe { .. }
-            | EngineRequest::QueryCandidates { .. }
-            | EngineRequest::Hello(_) => unreachable!("handled before authentication gate"),
+            EngineRequest::QueryCandidates { .. } | EngineRequest::Hello { .. } => {
+                unreachable!("handled before authentication gate")
+            }
         }
     }
 
@@ -483,21 +469,12 @@ impl EngineHost {
         let mut status = EngineStatus {
             engine_version: yivacy_engine::VERSION.to_owned(),
             engine_commit: self.engine_commit.clone(),
-            started_ms: self.started_ms,
             learning_available: false,
             learning_accepted: 0,
             learning_persisted: 0,
             learning_pending: 0,
-            pack_id: self.pack_id.clone(),
             dictionary_size: self.engine.dictionary_size(),
             session_count: self.session_count(),
-            clients: self
-                .clients
-                .values()
-                .map(|client| ClientStatus {
-                    client_id: client.id.clone(),
-                })
-                .collect(),
         };
         if self.learning_enabled {
             if let Some(learning) = &self.learning {
@@ -532,24 +509,25 @@ impl EngineHost {
         request_id: RequestId,
         connection: ConnectionId,
         process_id: u32,
-        hello: HelloRequest,
+        client_id: String,
     ) -> HostStep {
+        if !validate_identifier(&client_id) {
+            return HostStep::reply(
+                request_id,
+                error_response(ProtocolErrorCode::InvalidPayload.as_u32()),
+            );
+        }
         // A repeated hello means the connection is reusing its identity after
         // a restart. A session never survives re-registration by its owner.
         let mut step = self.disconnect(connection);
         self.clients.insert(
             connection,
             Client {
-                id: hello.client_id,
+                id: client_id,
                 process_id,
             },
         );
-        step.replies.push((
-            request_id,
-            EngineResponse::Hello(HelloResponse {
-                started_ms: self.started_ms,
-            }),
-        ));
+        step.replies.push((request_id, EngineResponse::Ack));
         step
     }
 
@@ -578,12 +556,7 @@ impl EngineHost {
         }
     }
 
-    fn attach(
-        &mut self,
-        request_id: RequestId,
-        connection: ConnectionId,
-        _attach: AttachRequest,
-    ) -> HostStep {
+    fn attach(&mut self, request_id: RequestId, connection: ConnectionId) -> HostStep {
         let mut step = HostStep::default();
         self.clear_session(&mut step);
         let session = self
@@ -726,17 +699,21 @@ impl EngineHost {
         }
     }
 
-    fn input(&mut self, connection: ConnectionId, input: InputRequest) -> EngineResponse {
+    fn apply_action(&mut self, connection: ConnectionId, action: Action) -> EngineResponse {
         let Some(session) = self.active_session(connection) else {
             return error_response(error_code::NO_ACTIVE_SESSION);
         };
-        let result = match input.action {
-            EngineAction::Cancel => session.handle(Action::Cancel),
-            EngineAction::CommitCandidateId { candidate_id } => {
-                session.select_candidate_deferred(candidate_id)
-            }
+        match session.handle(action) {
+            Ok(result) => update(session, &result.snapshot),
+            Err(failure) => error_response(failure.code().as_u32()),
+        }
+    }
+
+    fn commit_candidate(&mut self, connection: ConnectionId, candidate_id: u32) -> EngineResponse {
+        let Some(session) = self.active_session(connection) else {
+            return error_response(error_code::NO_ACTIVE_SESSION);
         };
-        match result {
+        match session.select_candidate_deferred(candidate_id) {
             Ok(result) => update(session, &result.snapshot),
             Err(failure) => error_response(failure.code().as_u32()),
         }
@@ -789,8 +766,7 @@ fn key_routing_input(route: &KeyRouteRequest) -> (KeyInputEvent, KeyRoutingConte
         },
         KeyRoutingContext {
             input_mode: route.context.input_mode,
-            viewport: route.context.viewport.clone(),
-            navigation_pending: route.context.navigation_pending,
+            viewport: route.context.viewport,
             tap_chorded: route.context.tap_chorded,
         },
     )
@@ -822,24 +798,20 @@ fn key_decision_response(session: &Session, decision: KeyRoutingDecision) -> Key
 
 /// Publishes `snapshot` and its current candidate rows.
 fn update(session: &Session, snapshot: &Snapshot) -> EngineResponse {
-    EngineResponse::Update(UpdateResponse {
-        view: view::session_view(
-            snapshot,
-            session.candidates_current(),
-            session.teardown_policy(),
-        ),
-    })
+    EngineResponse::Update(view::session_view(
+        snapshot,
+        session.candidates_current(),
+        session.teardown_policy(),
+    ))
 }
 
 /// Publishes `snapshot`, keeping the candidate rows.
 fn retain_candidates(session: &Session, snapshot: &Snapshot) -> EngineResponse {
-    EngineResponse::Update(UpdateResponse {
-        view: view::retained_session_view(
-            snapshot,
-            session.candidates_current(),
-            session.teardown_policy(),
-        ),
-    })
+    EngineResponse::Update(view::retained_session_view(
+        snapshot,
+        session.candidates_current(),
+        session.teardown_policy(),
+    ))
 }
 
 fn open_learning(
@@ -848,13 +820,6 @@ fn open_learning(
 ) -> Option<Arc<LearningStore>> {
     let store = LearningStore::open_with_parameters(root.user_db(), parameters.learning).ok()?;
     Some(Arc::new(store))
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

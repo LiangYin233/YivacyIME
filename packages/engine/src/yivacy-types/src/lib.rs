@@ -607,7 +607,6 @@ pub struct KeyInputEvent {
 pub struct KeyRoutingContext {
     pub input_mode: InputMode,
     pub viewport: Option<KeyCandidateViewport>,
-    pub navigation_pending: bool,
     pub tap_chorded: bool,
 }
 

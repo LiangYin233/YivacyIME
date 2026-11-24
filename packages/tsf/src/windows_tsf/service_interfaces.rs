@@ -3,10 +3,37 @@ use windows::Win32::Foundation::{LPARAM, WPARAM};
 use yivacy_ipc::engine::{KeyEventPhase, KeyStrokeView, TeardownPolicy};
 
 impl SharedState {
+    fn ensure_connections(&self) {
+        if self.engine.borrow().is_none() {
+            match EngineClient::start(self.client_id.clone()) {
+                Ok(client) => {
+                    tsf_debug(&format!(
+                        "engine client started for client {}",
+                        client.client_id()
+                    ));
+                    if let Some(waker) = self.action_waker.get() {
+                        client.set_connection_waker(move || {
+                            let _ = waker.wake();
+                        });
+                    }
+                    self.engine.borrow_mut().replace(client);
+                }
+                Err(error) => {
+                    tsf_debug(&format!(
+                        "engine client startup failed (error {})",
+                        error.raw_os_error().unwrap_or_default()
+                    ));
+                }
+            }
+        }
+        self.presenter.ensure_transport_started(&self.client_id);
+    }
+
     /// Common entry of every key callback; `None` when the context takes no
     /// input.
     fn enter_key_callback(&self, context: &Ref<ITfContext>) -> Option<CallbackGuard<'_>> {
         let busy = self.enter_callback();
+        self.ensure_connections();
         self.reconcile();
         self.allow_input_context(context.ok().ok()).then_some(busy)
     }
@@ -174,26 +201,6 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             }
             None => tsf_debug("candidate wake window unavailable; clicks wait for a key"),
         }
-        match EngineClient::start(self.client_id.clone()) {
-            Ok(client) => {
-                tsf_debug(&format!(
-                    "engine client started for client {}",
-                    client.client_id()
-                ));
-                if let Some(waker) = self.action_waker.get() {
-                    client.set_connection_waker(move || {
-                        let _ = waker.wake();
-                    });
-                }
-                self.engine.borrow_mut().replace(client);
-            }
-            Err(error) => {
-                tsf_debug(&format!(
-                    "engine client startup failed (error {})",
-                    error.raw_os_error().unwrap_or_default()
-                ));
-            }
-        }
         self.reconcile();
         tsf_debug("Activate completed");
         runtime::runtime_log("Activate completed");
@@ -253,6 +260,7 @@ impl windows::Win32::UI::TextServices::ITfTextInputProcessorEx_Impl for TextServ
 impl ITfKeyEventSink_Impl for TextService_Impl {
     fn OnSetFocus(&self, foreground: windows::core::BOOL) -> windows::core::Result<()> {
         if foreground.as_bool() {
+            self.ensure_connections();
             self.reconcile();
         } else {
             self.on_service_focus_lost();

@@ -1,7 +1,7 @@
 //! Engine views applied to the host document and composition teardown.
 
 use super::super::engine_client::EngineClientError;
-use super::candidate_presenter::CandidatePresentation;
+use super::candidate_presenter::{CandidatePresentation, LocalCandidateAction};
 use super::candidate_refresh::RefreshStartTarget;
 use super::edit_session;
 use super::{
@@ -13,10 +13,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use windows::Win32::Foundation::RECT;
 use yivacy_ipc::engine::{
-    CandidateUpdateKind, EngineAction, EngineRequest, EngineResponse, InputRequest, SessionView,
-    TeardownPolicy,
+    CandidateUpdateKind, EngineRequest, EngineResponse, SessionView, TeardownPolicy,
 };
-use yivacy_ipc::{CandidateAction, ScreenRect};
+use yivacy_ipc::ScreenRect;
 
 pub(super) enum EndSessionDisposition {
     None,
@@ -37,7 +36,7 @@ fn screen_rect(rect: RECT) -> ScreenRect {
 fn teardown_update(view: &SessionView) -> SessionView {
     match view.teardown_policy {
         TeardownPolicy::CommitPreedit => {
-            literal_commit_view(view.preedit_utf16.clone(), view.cursor_utf16)
+            literal_commit_view(view.preedit.clone(), view.cursor_utf16)
         }
         TeardownPolicy::CancelComposition => ended_view(),
     }
@@ -45,9 +44,9 @@ fn teardown_update(view: &SessionView) -> SessionView {
 
 fn same_text_update(left: &SessionView, right: &SessionView) -> bool {
     left.composing == right.composing
-        && left.preedit_utf16 == right.preedit_utf16
+        && left.preedit == right.preedit
         && left.cursor_utf16 == right.cursor_utf16
-        && left.commit_utf16 == right.commit_utf16
+        && left.commit == right.commit
         && left.end_composition == right.end_composition
 }
 
@@ -58,8 +57,8 @@ pub(super) fn failed_update_teardown(
     previous: Option<&SessionView>,
     mut incoming: SessionView,
 ) -> Option<SessionView> {
-    if let Some(commit_utf16) = incoming.commit_utf16.take() {
-        return Some(literal_commit_view(commit_utf16, incoming.cursor_utf16));
+    if let Some(commit) = incoming.commit.take() {
+        return Some(literal_commit_view(commit, incoming.cursor_utf16));
     }
     let view = if incoming.composing {
         &incoming
@@ -128,7 +127,7 @@ impl SharedState {
         let composing = cached_view.as_ref().is_some_and(|view| view.composing);
         let preedit_utf16_len = cached_view
             .as_ref()
-            .map_or(0, |view| view.preedit_utf16.len());
+            .map_or(0, |view| view.preedit.encode_utf16().count());
         tsf_debug(&format!(
             "session ended reason={reason} context={target_key:#x} attached={attached} composing={composing} preedit_utf16_len={preedit_utf16_len} clear_context={clear_context}"
         ));
@@ -171,14 +170,14 @@ impl SharedState {
             EndSessionDisposition::ExplicitTeardown(update) => Some(update),
         };
         if let Some(update) = teardown_view {
-            let action = if update.commit_utf16.is_some() {
+            let action = if update.commit.is_some() {
                 "literal preedit commit"
             } else {
                 "composition cancellation"
             };
             tsf_debug(&format!(
                 "{action} reason={reason} context={target_key:#x} preedit_utf16_len={}",
-                update.preedit_utf16.len()
+                update.preedit.encode_utf16().count()
             ));
             if let Err(error) = edit_session::request_update(edit_session::UpdateSession {
                 context: &context,
@@ -325,13 +324,13 @@ impl SharedState {
                 Rc::clone(&state.cursor_utf16),
                 state.view.as_ref().is_none_or(|previous| {
                     previous.composing != view.composing
-                        || previous.preedit_utf16 != view.preedit_utf16
+                        || previous.preedit != view.preedit
                         || previous.cursor_utf16 != view.cursor_utf16
                 }),
             )
         };
         let (context, composition, anchor, cursor, input_changed) = prepared;
-        let needs_edit = input_changed || view.commit_utf16.is_some() || view.end_composition;
+        let needs_edit = input_changed || view.commit.is_some() || view.end_composition;
         let anchor = match if needs_edit {
             edit_session::request_update(edit_session::UpdateSession {
                 context: &context,
@@ -355,7 +354,7 @@ impl SharedState {
                     view.composing,
                     view.candidates_selectable,
                     view.candidates.len(),
-                    view.preedit_utf16.len()
+                    view.preedit.encode_utf16().count()
                 ));
                 let teardown = {
                     let active = self.active_context.borrow();
@@ -379,7 +378,7 @@ impl SharedState {
         };
         let anchor = screen_rect(anchor);
         let composing = view.composing;
-        let preedit_utf16_len = view.preedit_utf16.len();
+        let preedit_utf16_len = view.preedit.encode_utf16().count();
         let candidate_refresh_pending = composing && !view.candidates_selectable;
         let candidate_count = view.candidates.len();
         let selectable = view.candidates_selectable;
@@ -452,13 +451,10 @@ impl SharedState {
         self.start_candidate_refresh();
     }
 
-    fn apply_candidate_action(&self, action: &CandidateAction) {
-        let is_select = matches!(action, CandidateAction::Select { .. });
-        let engine_action = match *action {
-            CandidateAction::Select { candidate_id } => {
-                EngineAction::CommitCandidateId { candidate_id }
-            }
-            CandidateAction::Cancel => EngineAction::Cancel,
+    fn apply_candidate_action(&self, action: &LocalCandidateAction) {
+        let selected_id = match *action {
+            LocalCandidateAction::Select { candidate_id } => Some(candidate_id),
+            LocalCandidateAction::Cancel => None,
         };
         // Actions from the active pipe apply to the current composition. A
         // select still has to name a candidate in its current selectable list.
@@ -468,15 +464,16 @@ impl SharedState {
                 let current = state.attached
                     && state.view.as_ref().is_some_and(|view| {
                         view.composing
-                            && (!is_select
-                                || (view.candidates_selectable
-                                    && match engine_action {
-                                        EngineAction::CommitCandidateId { candidate_id } => view
+                            && match selected_id {
+                                Some(candidate_id) => {
+                                    view.candidates_selectable
+                                        && view
                                             .candidates
                                             .iter()
-                                            .any(|candidate| candidate.id == candidate_id),
-                                        _ => false,
-                                    }))
+                                            .any(|candidate| candidate.id == candidate_id)
+                                }
+                                None => true,
+                            }
                     });
                 current.then_some(state.key)
             })
@@ -490,17 +487,18 @@ impl SharedState {
             let Some(client) = engine.as_ref() else {
                 return;
             };
-            let request = EngineRequest::Input(InputRequest {
-                action: engine_action,
-            });
+            let request = match selected_id {
+                Some(candidate_id) => EngineRequest::CommitCandidate { candidate_id },
+                None => EngineRequest::Cancel,
+            };
             client.request(&request)
         };
         match response {
-            Ok(EngineResponse::Update(update)) => {
-                let _ = self.apply_view_with_query(key, update.view, false);
+            Ok(EngineResponse::Update(view)) => {
+                let _ = self.apply_view_with_query(key, view, false);
             }
-            Ok(EngineResponse::Error(error)) => {
-                tsf_debug(&format!("candidate action rejected ({})", error.code));
+            Ok(EngineResponse::Error { code }) => {
+                tsf_debug(&format!("candidate action rejected ({code})"));
             }
             Ok(_) | Err(EngineClientError::NotConnected) => {}
             Err(error) => tsf_debug(&format!("candidate action failed: {error}")),
@@ -513,7 +511,7 @@ impl SharedState {
             (state.attached && view.composing && !view.candidates_selectable).then(|| {
                 RefreshStartTarget {
                     key: state.key,
-                    preedit_utf16: view.preedit_utf16.clone(),
+                    preedit: view.preedit.clone(),
                     cursor_utf16: view.cursor_utf16,
                 }
             })
@@ -546,34 +544,34 @@ impl SharedState {
                 return;
             }
             match completion.result {
-                Some(Ok(EngineResponse::Update(update))) if update.view.candidates_selectable => {
+                Some(Ok(EngineResponse::Update(view))) if view.candidates_selectable => {
                     tsf_debug(&format!(
                         "candidate refresh completed refresh_id={refresh_id} context={:#x} composing={} selectable={} candidates={} preedit_utf16_len={}",
                         completion.key,
-                        update.view.composing,
-                        update.view.candidates_selectable,
-                        update.view.candidates.len(),
-                        update.view.preedit_utf16.len()
+                        view.composing,
+                        view.candidates_selectable,
+                        view.candidates.len(),
+                        view.preedit.encode_utf16().count()
                     ));
                     let _ = self.apply_view_with_query(
                         completion.key,
-                        update.view,
+                        view,
                         !completion.finished,
                     );
                 }
-                Some(Ok(EngineResponse::Update(update))) => {
+                Some(Ok(EngineResponse::Update(view))) => {
                     tsf_debug(&format!(
                         "candidate refresh returned nonselectable view refresh_id={refresh_id} context={:#x} composing={} candidates={} preedit_utf16_len={}",
                         completion.key,
-                        update.view.composing,
-                        update.view.candidates.len(),
-                        update.view.preedit_utf16.len()
+                        view.composing,
+                        view.candidates.len(),
+                        view.preedit.encode_utf16().count()
                     ));
                 }
-                Some(Ok(EngineResponse::Error(error))) => {
+                Some(Ok(EngineResponse::Error { code })) => {
                     tsf_debug(&format!(
                         "candidate refresh rejected refresh_id={refresh_id} context={:#x} code={}",
-                        completion.key, error.code
+                        completion.key, code
                     ));
                     self.end_session(
                         None,

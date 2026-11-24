@@ -1,15 +1,12 @@
 //! Persisted engine configuration and its defaults.
 
-use crate::key_mappings::default_key_mappings;
+use crate::key_mappings::{default_key_mappings, validate_key_mappings};
 use garde::Validate;
 use serde::{Deserialize, Serialize};
-use yivacy_ipc::{
-    engine::{validate_key_mappings, KeyMapping},
-    validate_identifier,
-};
+use yivacy_ipc::validate_identifier;
 use yivacy_rules::{
-    CacheParameters, DecoderParameters, EngineParameters, ExtensionConfig, LearningParameters,
-    OctagramParameters, PinyinParameters, RankingParameters,
+    CacheParameters, DecoderParameters, EngineParameters, ExtensionConfig, KeyMapping,
+    LearningParameters, OctagramParameters, PinyinParameters, RankingParameters,
 };
 
 /// The saved log level that enables verbose host diagnostics.

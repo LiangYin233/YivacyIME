@@ -1,12 +1,9 @@
 //! Engine greetings and request exchanges over the shared framed transport.
 
-use crate::{read_frame_timeout, write_frame_timeout, PipeError, PipeStream};
+use crate::{read_frame_timeout, write_preframed_timeout, PipeError, PipeStream};
 use std::time::{Duration, Instant};
-use yivacy_ipc::engine::{
-    decode_engine_response, encode_engine_request, EngineRequest, EngineResponse, HelloRequest,
-    HelloResponse, ENGINE_PIPE_NAME,
-};
-use yivacy_ipc::ProtocolErrorCode;
+use yivacy_ipc::engine::{decode_engine_response, EngineRequest, EngineResponse, ENGINE_PIPE_NAME};
+use yivacy_ipc::{encode_framed_message, ProtocolErrorCode};
 
 #[derive(Debug)]
 pub enum ExchangeError {
@@ -63,10 +60,10 @@ pub fn write_request(
     request: &EngineRequest,
     deadline: Instant,
 ) -> Result<(), ExchangeError> {
-    let payload = encode_engine_request(request).map_err(ExchangeError::Encode)?;
-    write_frame_timeout(
+    let frame = encode_framed_message(request).map_err(ExchangeError::Encode)?;
+    write_preframed_timeout(
         stream,
-        &payload,
+        &frame,
         remaining(deadline).map_err(ExchangeError::Write)?,
     )
     .map_err(ExchangeError::Write)
@@ -101,16 +98,16 @@ pub fn handshake(
     stream: &mut PipeStream,
     client_id: &str,
     deadline: Instant,
-) -> Result<HelloResponse, ExchangeError> {
+) -> Result<(), ExchangeError> {
     match exchange(
         stream,
-        &EngineRequest::Hello(HelloRequest {
+        &EngineRequest::Hello {
             client_id: client_id.to_owned(),
-        }),
+        },
         deadline,
     )? {
-        EngineResponse::Hello(hello) => Ok(hello),
-        EngineResponse::Error(error) => Err(ExchangeError::Rejected(error.code)),
+        EngineResponse::Ack => Ok(()),
+        EngineResponse::Error { code } => Err(ExchangeError::Rejected(code)),
         _ => Err(ExchangeError::UnexpectedGreeting),
     }
 }

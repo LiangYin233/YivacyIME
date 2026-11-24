@@ -201,7 +201,7 @@ fn run(options: Options) -> ExitCode {
             status.engine_version,
             status.engine_commit,
             status.dictionary_size,
-            status.pack_id.as_deref().unwrap_or("none"),
+            host.pack_id().unwrap_or("none"),
             status.learning_available,
             status.learning_pending
         ))

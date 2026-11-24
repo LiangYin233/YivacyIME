@@ -37,10 +37,9 @@ macro_rules! yivacy_tests {
         use super::*;
         use std::sync::atomic::AtomicBool;
         use yivacy_ipc::engine::{
-            AttachRequest, EngineAction, HelloRequest, InputRequest, KeyCandidateViewport,
-            KeyContext, KeyRouteRequest, KeyStrokeView, UserDataExportRequest,
-            UserDictionaryClearRequest, UserDictionaryClearScope, UserDictionaryDeleteRequest,
-            UserDictionaryLayer, UserDictionaryPageRequest,
+            KeyCandidateViewport, KeyContext, KeyRouteRequest, KeyStrokeView,
+            UserDataExportRequest, UserDictionaryClearRequest, UserDictionaryClearScope,
+            UserDictionaryDeleteRequest, UserDictionaryLayer, UserDictionaryPageRequest,
         };
         use yivacy_engine::{
             ConfigInputMode as InputMode, ConfigKeyMapping as KeyMapping,
@@ -60,7 +59,6 @@ macro_rules! yivacy_tests {
                 context: KeyContext {
                     input_mode: InputMode::Chinese,
                     viewport: None,
-                    navigation_pending: false,
                     tap_chorded: false,
                 },
             })
@@ -112,7 +110,6 @@ macro_rules! yivacy_tests {
                 context: KeyContext {
                     input_mode: InputMode::Chinese,
                     viewport: None,
-                    navigation_pending: false,
                     tap_chorded: false,
                 },
             }
@@ -148,10 +145,10 @@ macro_rules! yivacy_tests {
                     input_mode: InputMode::Chinese,
                     viewport: Some(KeyCandidateViewport {
                         generation,
-                        seats: vec![0],
+                        page_start: 0,
+                        page_len: 1,
                         selected_index: None,
                     }),
-                    navigation_pending: false,
                     tap_chorded: false,
                 },
             }
@@ -162,8 +159,8 @@ macro_rules! yivacy_tests {
             let engine = Engine::with_dictionary(test_dict());
             let mut host = EngineHost::new(engine, None, "commit-digit")
                 .with_key_mappings(numbered_key_mappings());
-            let _ = host.handle(1, EngineRequest::Hello(HelloRequest { client_id: "c".into() }));
-            let _ = host.handle(1, EngineRequest::Attach(AttachRequest {}));
+            let _ = host.handle(1, EngineRequest::Hello { client_id: "c".into() });
+            let _ = host.handle(1, EngineRequest::Attach);
 
             // The first letter publishes a candidate batch and its generation.
             let _ = host.handle(1, route_text('n'));
@@ -181,7 +178,7 @@ macro_rules! yivacy_tests {
             let finished =
                 host.finish_query(work.owner, work.query_id, work.request_id, work.query.run());
             let generation = match &finished.replies[0].1 {
-                EngineResponse::Update(update) => update.view.generation,
+                EngineResponse::Update(view) => view.generation,
                 other => panic!("expected an update, got {other:?}"),
             };
 
@@ -216,64 +213,60 @@ macro_rules! yivacy_tests {
                 EngineResponse::KeyDecision(decision) => decision
                     .view
                     .as_ref()
-                    .and_then(|view| view.commit_utf16.clone()),
+                    .and_then(|view| view.commit.clone()),
                 other => panic!("expected a key decision, got {other:?}"),
             };
             assert_eq!(
-                committed,
-                Some("你".encode_utf16().collect::<Vec<_>>()),
+                committed.as_deref(),
+                Some("你"),
                 "the replay must commit the fresh first candidate, never the raw code plus digit"
             );
         }
 
         #[test]
-        fn hello_gate_probe_session_takeover_and_shutdown_enforce_protocol() {
+        fn hello_gate_session_takeover_and_shutdown_enforce_protocol() {
             let engine = Engine::with_dictionary(test_dict());
             let mut host = EngineHost::new(engine, None, "commit-1").with_key_mappings(test_key_mappings());
 
             // Attach before Hello is rejected with HELLO_REQUIRED.
             assert!(matches!(
-                host.handle(1, EngineRequest::Attach(AttachRequest {})),
-                EngineResponse::Error(e) if e.code == error_code::HELLO_REQUIRED
+                host.handle(1, EngineRequest::Attach),
+                EngineResponse::Error { code: error_code::HELLO_REQUIRED }
+            ));
+
+            // Invalid client_id is rejected.
+            assert!(matches!(
+                host.handle(1, EngineRequest::Hello { client_id: "BAD ID".into() }),
+                EngineResponse::Error { code } if code == yivacy_ipc::ProtocolErrorCode::InvalidPayload.as_u32()
             ));
 
             assert!(matches!(
-                host.handle(1, EngineRequest::Hello(HelloRequest { client_id: "tsf-1".into() })),
-                EngineResponse::Hello(_)
-            ));
-            assert!(matches!(
-                host.handle(2, EngineRequest::Hello(HelloRequest { client_id: "tsf-2".into() })),
-                EngineResponse::Hello(_)
-            ));
-
-            // Probe succeeds for matching client_id + PID, fails for unknown id with HELLO_REQUIRED.
-            assert!(matches!(
-                host.handle(99, EngineRequest::Probe { client_id: "tsf-1".into() }),
+                host.handle(1, EngineRequest::Hello { client_id: "tsf-1".into() }),
                 EngineResponse::Ack
             ));
             assert!(matches!(
-                host.handle(99, EngineRequest::Probe { client_id: "unknown".into() }),
-                EngineResponse::Error(e) if e.code == error_code::HELLO_REQUIRED
+                host.handle(2, EngineRequest::Hello { client_id: "tsf-2".into() }),
+                EngineResponse::Ack
             ));
 
             // Attach on conn 1, type "n", then conn 2 takes over the session.
             assert!(matches!(
-                host.handle(1, EngineRequest::Attach(AttachRequest {})),
+                host.handle(1, EngineRequest::Attach),
                 EngineResponse::Update(_)
             ));
             assert!(matches!(
                 host.handle(1, route_text('n')),
                 EngineResponse::KeyDecision(ref d)
-                    if d.view.as_ref().is_some_and(|v| v.preedit_utf16 == vec![b'n' as u16])
+                    if d.view.as_ref().is_some_and(|v| v.preedit == "n")
             ));
             assert!(matches!(
-                host.handle(2, EngineRequest::Attach(AttachRequest {})),
-                EngineResponse::Update(ref u) if u.view.end_composition
+                host.handle(2, EngineRequest::Attach),
+                EngineResponse::Update(ref v) if v.end_composition
             ));
             // Connection 1 now lost the active session.
             assert!(matches!(
-                host.handle(1, EngineRequest::Input(InputRequest { action: EngineAction::Cancel })),
-                EngineResponse::Error(e) if e.code == error_code::NO_ACTIVE_SESSION
+                host.handle(1, EngineRequest::Cancel),
+                EngineResponse::Error { code: error_code::NO_ACTIVE_SESSION }
             ));
 
             let step = host.handle_request(10, 2, std::process::id(), EngineRequest::Shutdown, None);
@@ -302,11 +295,11 @@ macro_rules! yivacy_tests {
                 .unwrap()
                 .with_key_mappings(test_key_mappings());
             assert!(matches!(
-                host.handle(1, EngineRequest::Hello(HelloRequest { client_id: "cli".into() })),
-                EngineResponse::Hello(_)
+                host.handle(1, EngineRequest::Hello { client_id: "cli".into() }),
+                EngineResponse::Ack
             ));
             assert!(matches!(
-                host.handle(1, EngineRequest::Attach(AttachRequest {})),
+                host.handle(1, EngineRequest::Attach),
                 EngineResponse::Update(_)
             ));
 
@@ -318,7 +311,7 @@ macro_rules! yivacy_tests {
             assert!(matches!(
                 commit_resp,
                 EngineResponse::KeyDecision(ref d)
-                    if d.view.as_ref().and_then(|v| v.commit_utf16.as_ref()).is_some()
+                    if d.view.as_ref().and_then(|v| v.commit.as_ref()).is_some()
             ));
             host.learning_store().flush().unwrap();
 
@@ -383,8 +376,8 @@ macro_rules! yivacy_tests {
             let engine = Engine::with_dictionary(test_dict());
             let mut host =
                 EngineHost::new(engine, None, "commit-2").with_key_mappings(test_key_mappings());
-            let _ = host.handle(1, EngineRequest::Hello(HelloRequest { client_id: "c".into() }));
-            let _ = host.handle(1, EngineRequest::Attach(AttachRequest {}));
+            let _ = host.handle(1, EngineRequest::Hello { client_id: "c".into() });
+            let _ = host.handle(1, EngineRequest::Attach);
 
             // Deferred edit leaves candidates stale until QueryCandidates completes.
             assert!(matches!(
@@ -407,7 +400,7 @@ macro_rules! yivacy_tests {
             );
             assert!(matches!(
                 cancelled_step.replies.as_slice(),
-                [(20, EngineResponse::Update(ref u))] if !u.view.candidates_selectable
+                [(20, EngineResponse::Update(ref v))] if !v.candidates_selectable
             ));
             assert!(cancelled_step.work.is_none());
             assert!(matches!(
@@ -420,7 +413,7 @@ macro_rules! yivacy_tests {
                     },
                     Some(Arc::new(AtomicBool::new(true))),
                 ),
-                EngineResponse::Update(ref u) if !u.view.candidates_selectable
+                EngineResponse::Update(ref v) if !v.candidates_selectable
             ));
 
             // RouteKeyEvent computes the candidates it needs and replies in the same step.
@@ -438,7 +431,7 @@ macro_rules! yivacy_tests {
             assert!(matches!(
                 route_step.replies.as_slice(),
                 [(30, EngineResponse::KeyDecision(ref d))]
-                    if d.view.as_ref().and_then(|v| v.commit_utf16.as_ref()).is_some()
+                    if d.view.as_ref().and_then(|v| v.commit.as_ref()).is_some()
             ));
 
             // When a background refresh is already in flight for the current revision,
@@ -475,7 +468,7 @@ macro_rules! yivacy_tests {
             assert!(matches!(
                 &finished_step.replies[1],
                 (41, EngineResponse::KeyDecision(ref d))
-                    if d.view.as_ref().and_then(|v| v.commit_utf16.as_ref()).is_some()
+                    if d.view.as_ref().and_then(|v| v.commit.as_ref()).is_some()
             ));
         }
 
@@ -484,8 +477,8 @@ macro_rules! yivacy_tests {
             // 1. disconnect while holding a deferred_key fails it with NO_ACTIVE_SESSION.
             let mut host = EngineHost::new(Engine::with_dictionary(test_dict()), None, "c")
                 .with_key_mappings(test_key_mappings());
-            let _ = host.handle(1, EngineRequest::Hello(HelloRequest { client_id: "c1".into() }));
-            let _ = host.handle(1, EngineRequest::Attach(AttachRequest {}));
+            let _ = host.handle(1, EngineRequest::Hello { client_id: "c1".into() });
+            let _ = host.handle(1, EngineRequest::Attach);
             let _ = host.handle(1, route_text('n'));
             let mut bg = host.handle_request(
                 10,
@@ -509,19 +502,19 @@ macro_rules! yivacy_tests {
             let disc = host.disconnect(1);
             assert!(matches!(
                 disc.replies.as_slice(),
-                [(11, EngineResponse::Error(e))] if e.code == error_code::NO_ACTIVE_SESSION
+                [(11, EngineResponse::Error { code: error_code::NO_ACTIVE_SESSION })]
             ));
             let work = bg.work.take().expect("expected query");
             let finished =
                 host.finish_query(work.owner, work.query_id, work.request_id, work.query.run());
             assert!(matches!(
                 finished.replies.as_slice(),
-                [(10, EngineResponse::Error(e))] if e.code == error_code::NO_ACTIVE_SESSION
+                [(10, EngineResponse::Error { code: error_code::NO_ACTIVE_SESSION })]
             ));
 
             // 2. Detach fails deferred_key and clears refresh state so re-attach refresh_id=1 is not superseded.
-            let _ = host.handle(1, EngineRequest::Hello(HelloRequest { client_id: "c1".into() }));
-            let _ = host.handle(1, EngineRequest::Attach(AttachRequest {}));
+            let _ = host.handle(1, EngineRequest::Hello { client_id: "c1".into() });
+            let _ = host.handle(1, EngineRequest::Attach);
             let _ = host.handle(1, route_text('n'));
             let _ = host.handle_request(
                 20,
@@ -543,9 +536,9 @@ macro_rules! yivacy_tests {
             let detach_step = host.handle_request(22, 1, std::process::id(), EngineRequest::Detach, None);
             assert!(matches!(
                 detach_step.replies.as_slice(),
-                [(21, EngineResponse::Error(e)), (22, EngineResponse::Ack)] if e.code == error_code::NO_ACTIVE_SESSION
+                [(21, EngineResponse::Error { code: error_code::NO_ACTIVE_SESSION }), (22, EngineResponse::Ack)]
             ));
-            let _ = host.handle(1, EngineRequest::Attach(AttachRequest {}));
+            let _ = host.handle(1, EngineRequest::Attach);
             let _ = host.handle(1, route_text('n'));
             let next_bg = host.handle_request(
                 23,
@@ -560,7 +553,7 @@ macro_rules! yivacy_tests {
             assert!(next_bg.work.is_some());
 
             // 3. Attach takeover by another connection fails old owner's deferred_key.
-            let _ = host.handle(2, EngineRequest::Hello(HelloRequest { client_id: "c2".into() }));
+            let _ = host.handle(2, EngineRequest::Hello { client_id: "c2".into() });
             let _ = host.handle_request(
                 24,
                 1,
@@ -568,10 +561,10 @@ macro_rules! yivacy_tests {
                 EngineRequest::RouteKeyEvent(route_space()),
                 None,
             );
-            let takeover = host.handle_request(25, 2, std::process::id(), EngineRequest::Attach(AttachRequest {}), None);
+            let takeover = host.handle_request(25, 2, std::process::id(), EngineRequest::Attach, None);
             assert!(matches!(
                 takeover.replies.as_slice(),
-                [(24, EngineResponse::Error(e)), (25, EngineResponse::Update(_))] if e.code == error_code::NO_ACTIVE_SESSION
+                [(24, EngineResponse::Error { code: error_code::NO_ACTIVE_SESSION }), (25, EngineResponse::Update(_))]
             ));
         }
     };
@@ -584,7 +577,7 @@ macro_rules! yivacy_tests {
         use yivacy_ipc::engine::CandidateUpdateKind;
 
         #[test]
-        fn utf16_projection_and_annotations_preserve_surrogates() {
+        fn utf8_projection_and_annotations_preserve_surrogates() {
             let snapshot = Snapshot {
                 preedit: "😀ab".into(),
                 cursor_utf16: 3, // 😀 (2 UTF-16 units) + 'a' (1)
@@ -614,9 +607,9 @@ macro_rules! yivacy_tests {
             };
 
             let view = session_view(&snapshot, true, TeardownPolicy::CommitPreedit);
-            assert_eq!(view.preedit_utf16, "😀ab".encode_utf16().collect::<Vec<_>>());
+            assert_eq!(view.preedit, "😀ab");
             assert_eq!(view.cursor_utf16, 3);
-            assert_eq!(view.commit_utf16.as_deref(), Some("😀".encode_utf16().collect::<Vec<_>>().as_slice()));
+            assert_eq!(view.commit.as_deref(), Some("😀"));
             assert_eq!(view.candidate_update, CandidateUpdateKind::Replace);
             assert_eq!(view.candidates[0].annotation.as_deref(), Some("纠错 · gram · user · hint"));
 

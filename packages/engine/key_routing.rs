@@ -175,7 +175,7 @@ impl KeyRouteState {
         match event.phase {
             KeyEventPhase::Down => {
                 let intent = self.resolve_key_down_intent(event.stroke, context, state);
-                !context.navigation_pending && key_down_intent_requires_candidates(&intent, state)
+                key_down_intent_requires_candidates(&intent, state)
             }
             KeyEventPhase::Up => self.key_up_needs_candidates(event.stroke, context, state),
         }
@@ -219,7 +219,7 @@ impl KeyRouteState {
         state: KeySessionState,
     ) -> KeyRoutePlan {
         let intent = self.resolve_key_down_intent(stroke, context, state);
-        if !context.navigation_pending && key_down_intent_requires_candidates(&intent, state) {
+        if key_down_intent_requires_candidates(&intent, state) {
             return KeyRoutePlan::CandidatesRequired;
         }
         let identity = KeyIdentity::from(stroke);
@@ -242,22 +242,8 @@ impl KeyRouteState {
                 index: mapping_index,
                 trigger: ConfigKeyMappingTrigger::Down,
                 output,
-            } => self.plan_output(
-                mapping_index,
-                output,
-                KeyEventPhase::Down,
-                context,
-                state,
-                stroke,
-            ),
+            } => self.plan_output(mapping_index, output, KeyEventPhase::Down, state, stroke),
             KeyIntent::ExtensionEntry => (KeyCommand::EnterExtensionMode, None),
-            KeyIntent::Mapping {
-                trigger: ConfigKeyMappingTrigger::Tap,
-                output,
-                ..
-            } if context.navigation_pending && state.composing && is_candidate_action(&output) => {
-                (consume_command(), None)
-            }
             KeyIntent::Mapping { .. } => (pass_through_command(), None),
             KeyIntent::Unmapped if state.extension_mode => {
                 (KeyCommand::PassKeyToHost { stroke }, None)
@@ -303,14 +289,8 @@ impl KeyRouteState {
             });
         };
 
-        let (command, alternating_mapping_index) = self.plan_output(
-            mapping_index,
-            output,
-            KeyEventPhase::Up,
-            context,
-            state,
-            stroke,
-        );
+        let (command, alternating_mapping_index) =
+            self.plan_output(mapping_index, output, KeyEventPhase::Up, state, stroke);
         KeyRoutePlan::Execute(KeyExecution {
             completion: KeyCompletion {
                 identity,
@@ -355,7 +335,6 @@ impl KeyRouteState {
         state: KeySessionState,
     ) -> bool {
         !context.tap_chorded
-            && !context.navigation_pending
             && state.composing
             && !state.candidates_current
             && self
@@ -370,13 +349,9 @@ impl KeyRouteState {
         mapping_index: usize,
         output: ConfigKeyOutput,
         phase: KeyEventPhase,
-        context: &KeyRoutingContext,
         state: KeySessionState,
         stroke: KeyStroke,
     ) -> (KeyCommand, Option<usize>) {
-        if context.navigation_pending && state.composing && is_candidate_action(&output) {
-            return (consume_command(), None);
-        }
         match output {
             ConfigKeyOutput::CommitTextAfterComposition { text }
             | ConfigKeyOutput::EnterExtensionOrCommitText { text } => {

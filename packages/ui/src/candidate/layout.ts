@@ -98,17 +98,8 @@ export function sameCandidateViewport(left: CandidateViewport, right: CandidateV
     && left.page_index === right.page_index
     && left.generation === right.generation
     && (left.selected_index ?? null) === (right.selected_index ?? null)
-    && left.seats.length === right.seats.length
-    && left.seats.every((seat, index) => seat === right.seats[index])
     && left.page_starts.length === right.page_starts.length
     && left.page_starts.every((start, index) => start === right.page_starts[index]);
-}
-
-export function candidateLimitsContainAnchor(limits: CandidateWindowLimits, anchor: ScreenRect): boolean {
-  const bounds = limits.displayBounds;
-  if (!bounds || (anchor.right <= anchor.left && anchor.bottom <= anchor.top)) return false;
-  const x = (anchor.left + anchor.right) / 2, y = (anchor.top + anchor.bottom) / 2;
-  return x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom;
 }
 
 export function candidateRowKey(item: CandidateItem): string {

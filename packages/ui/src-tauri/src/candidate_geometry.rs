@@ -1,7 +1,7 @@
 use crate::error::UiError;
 use serde::Serialize;
 use tauri::{Monitor, PhysicalPosition, PhysicalSize, WebviewWindow};
-use yivacy_ipc::candidate::{
+use yivacy_host::ui_contracts::{
     CANDIDATE_SHADOW_PADDING_BOTTOM_PX, CANDIDATE_SHADOW_PADDING_TOP_PX,
     CANDIDATE_SHADOW_PADDING_X_PX, CANDIDATE_SURFACE_MIN_HEIGHT_PX, CANDIDATE_SURFACE_MIN_WIDTH_PX,
     CANDIDATE_WINDOW_MAX_HEIGHT_PX,

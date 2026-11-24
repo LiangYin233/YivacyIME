@@ -347,6 +347,9 @@ macro_rules! yivacy_tests {
             let page = reopened.dictionary_page(UserDictionaryLayer::Permanent, 0, 8).unwrap();
             assert_eq!(page.total_count, 1);
             assert_eq!(page.entries[0].frequency, Some(3));
+            let count_only = reopened.dictionary_page(UserDictionaryLayer::Permanent, 0, 0).unwrap();
+            assert_eq!(count_only.total_count, 1);
+            assert!(count_only.entries.is_empty());
             drop(reopened);
 
             // Follow-up non-permanent commit increments permanent frequency without writing to user_entry,

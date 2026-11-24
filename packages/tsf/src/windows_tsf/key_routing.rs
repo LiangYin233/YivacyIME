@@ -221,7 +221,6 @@ impl SharedState {
                 context: KeyContext {
                     input_mode,
                     viewport,
-                    navigation_pending: false,
                     tap_chorded,
                 },
             },
@@ -248,13 +247,13 @@ impl SharedState {
                 }
                 return self.apply_key_decision(key, decision);
             }
-            Some(Ok(EngineResponse::Error(error)))
-                if error.code == yivacy_ipc::engine::error_code::RESOURCE_LIMIT =>
+            Some(Ok(EngineResponse::Error { code }))
+                if code == yivacy_ipc::engine::error_code::RESOURCE_LIMIT =>
             {
                 return phase == KeyEventPhase::Down;
             }
-            Some(Ok(EngineResponse::Error(error))) => {
-                ("key_routing_rejected", Some(format!("code={}", error.code)))
+            Some(Ok(EngineResponse::Error { code })) => {
+                ("key_routing_rejected", Some(format!("code={code}")))
             }
             Some(Ok(_)) => ("key_routing_unexpected_response", None),
             Some(Err(error)) => ("key_routing_transport_failed", Some(error.to_string())),

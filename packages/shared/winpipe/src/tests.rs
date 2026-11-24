@@ -127,10 +127,7 @@ macro_rules! yivacy_tests {
     (engine) => {
         use super::*;
         use crate::{read_frame_timeout, write_frame_timeout};
-        use yivacy_ipc::engine::{
-            decode_engine_request, encode_engine_response, ErrorResponse, HelloResponse,
-            StatusResponse, EngineStatus,
-        };
+        use yivacy_ipc::engine::{decode_engine_request, encode_engine_response, EngineStatus};
 
         #[cfg(windows)]
         fn unique_pipe(tag: &str) -> String {
@@ -156,10 +153,10 @@ macro_rules! yivacy_tests {
                 move || {
                     let mut stream = PipeStream::server_timeout(&pipe, true, Duration::from_secs(2)).unwrap();
                     let hello = decode_engine_request(&read_frame_timeout(&mut stream, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
-                    assert!(matches!(hello, EngineRequest::Hello(ref h) if h.client_id == "cli-1"));
+                    assert!(matches!(hello, EngineRequest::Hello { ref client_id } if client_id == "cli-1"));
                     write_frame_timeout(
                         &mut stream,
-                        &encode_engine_response(&EngineResponse::Hello(HelloResponse { started_ms: 42 })).unwrap(),
+                        &encode_engine_response(&EngineResponse::Ack).unwrap(),
                         Duration::from_secs(2),
                     )
                     .unwrap();
@@ -168,20 +165,15 @@ macro_rules! yivacy_tests {
                     assert!(matches!(req, EngineRequest::Status));
                     write_frame_timeout(
                         &mut stream,
-                        &encode_engine_response(&EngineResponse::Status(StatusResponse {
-                            status: EngineStatus {
-                                engine_version: "0.14.10".into(),
-                                engine_commit: "abc".into(),
-                                started_ms: 42,
-                                learning_available: true,
-                                learning_accepted: 0,
-                                learning_persisted: 0,
-                                learning_pending: 0,
-                                pack_id: None,
-                                dictionary_size: 1,
-                                session_count: 0,
-                                clients: vec![],
-                            },
+                        &encode_engine_response(&EngineResponse::Status(EngineStatus {
+                            engine_version: "0.14.10".into(),
+                            engine_commit: "abc".into(),
+                            learning_available: true,
+                            learning_accepted: 0,
+                            learning_persisted: 0,
+                            learning_pending: 0,
+                            dictionary_size: 1,
+                            session_count: 0,
                         }))
                         .unwrap(),
                         Duration::from_secs(2),
@@ -198,7 +190,7 @@ macro_rules! yivacy_tests {
                 Duration::from_secs(2),
             )
             .unwrap();
-            assert!(matches!(resp, EngineResponse::Status(s) if s.status.dictionary_size == 1));
+            assert!(matches!(resp, EngineResponse::Status(s) if s.dictionary_size == 1));
             srv.join().unwrap();
 
             // 2. Rejected greeting and unexpected greeting
@@ -210,9 +202,9 @@ macro_rules! yivacy_tests {
                     let _ = read_frame_timeout(&mut stream, Duration::from_secs(2)).unwrap();
                     write_frame_timeout(
                         &mut stream,
-                        &encode_engine_response(&EngineResponse::Error(ErrorResponse {
+                        &encode_engine_response(&EngineResponse::Error {
                             code: yivacy_ipc::engine::error_code::RESOURCE_LIMIT,
-                        }))
+                        })
                         .unwrap(),
                         Duration::from_secs(2),
                     )
@@ -237,7 +229,7 @@ macro_rules! yivacy_tests {
     (ui) => {
         use super::*;
         use crate::read_frame_timeout;
-        use yivacy_ipc::{decode_ui_message, CandidateMessage, CandidateStateUpdate, ScreenRect};
+        use yivacy_ipc::{decode_ui_client_message, CandidateStateUpdate, ScreenRect};
 
         #[cfg(windows)]
         #[test]
@@ -253,27 +245,25 @@ macro_rules! yivacy_tests {
                 let pipe = pipe.clone();
                 move || {
                     let mut stream = PipeStream::server_timeout(&pipe, true, Duration::from_secs(2)).unwrap();
-                    let m1 = decode_ui_message(&read_frame_timeout(&mut stream, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
-                    let m2 = decode_ui_message(&read_frame_timeout(&mut stream, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
+                    let m1 = decode_ui_client_message(&read_frame_timeout(&mut stream, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
+                    let m2 = decode_ui_client_message(&read_frame_timeout(&mut stream, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
                     (m1, m2)
                 }
             });
 
             let mut client = PipeStream::connect(&pipe, Duration::from_secs(2)).unwrap();
             handshake(&mut client, "tsf-1", Duration::from_secs(2)).unwrap();
-            let update = CandidateMessage::State {
-                state: CandidateStateUpdate {
-                    visible: true,
-                    selectable: true,
-                    anchor: ScreenRect { left: 10, top: 20, right: 30, bottom: 40 },
-                },
+            let update = CandidateStateUpdate {
+                visible: true,
+                selectable: true,
+                anchor: ScreenRect { left: 10, top: 20, right: 30, bottom: 40 },
             };
-            write_message(&mut client, &UiMessage::Candidate(update.clone()), Duration::from_secs(2)).unwrap();
+            write_message(&mut client, &UiClientMessage::State(update), Duration::from_secs(2)).unwrap();
             drop(client);
 
             let (m1, m2) = srv.join().unwrap();
-            assert_eq!(m1, UiMessage::Hello { client_id: "tsf-1".into() });
-            assert_eq!(m2, UiMessage::Candidate(update));
+            assert_eq!(m1, UiClientMessage::Hello { client_id: "tsf-1".into() });
+            assert_eq!(m2, UiClientMessage::State(update));
         }
     };
 }

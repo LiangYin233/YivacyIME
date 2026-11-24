@@ -516,6 +516,12 @@ pub(super) fn read_dictionary_page(
             row.get(0)
         })
         .map_err(map_io)?;
+    if page_size == 0 {
+        return Ok(UserDictionaryPage {
+            total_count: total_count as u64,
+            entries: Vec::new(),
+        });
+    }
     let mut statement = connection
         .prepare(&format!(
             "SELECT code, text, frequency FROM {table} ORDER BY code, text LIMIT ?1 OFFSET ?2"

@@ -146,13 +146,13 @@ impl CandidateNavigationState {
         };
         let count = u32::try_from(self.count()).unwrap_or(u32::MAX);
         let end = viewport.page_starts.get(page + 1).copied().unwrap_or(count);
+        let page_len = end.saturating_sub(start);
         if end > count
-            || viewport.seats.is_empty()
-            || viewport.seats.len() > MAX_CANDIDATES
-            || !viewport.seats.iter().copied().eq(start..end)
+            || page_len == 0
+            || page_len as usize > MAX_CANDIDATES
             || viewport
                 .selected_index
-                .is_some_and(|index| index as usize >= viewport.seats.len())
+                .is_some_and(|index| index >= page_len)
         {
             return false;
         }
@@ -162,7 +162,7 @@ impl CandidateNavigationState {
         self.page = page;
         self.selection = viewport
             .selected_index
-            .map(|index| viewport.seats[index as usize] as usize);
+            .map(|index| (start + index) as usize);
         self.viewport = Some(viewport);
         true
     }
@@ -175,9 +175,15 @@ impl CandidateNavigationState {
             return None;
         }
         let viewport = self.viewport.as_ref()?;
+        let page = usize::from(viewport.page_index);
+        let &page_start = viewport.page_starts.get(page)?;
+        let count = u32::try_from(self.count()).unwrap_or(u32::MAX);
+        let end = viewport.page_starts.get(page + 1).copied().unwrap_or(count);
+        let page_len = u16::try_from(end.checked_sub(page_start)?).ok()?;
         Some(KeyCandidateViewport {
             generation: viewport.generation,
-            seats: viewport.seats.clone(),
+            page_start,
+            page_len,
             selected_index: viewport.selected_index,
         })
     }
@@ -299,9 +305,6 @@ impl CandidateNavigationState {
             navigation_id: self.navigation_id,
             page_index: u16::try_from(self.page).unwrap_or(u16::MAX),
             generation: self.snapshot.generation,
-            seats: (start..end)
-                .map(|index| u32::try_from(index).unwrap_or(u32::MAX))
-                .collect(),
             selected_index: self
                 .selection
                 .filter(|index| *index >= start && *index < end)

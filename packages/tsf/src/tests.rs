@@ -4,8 +4,7 @@ macro_rules! yivacy_tests {
         use std::sync::atomic::AtomicU64;
         use yivacy_ipc::engine::{
             decode_engine_request, encode_engine_response, CandidateUpdateKind, EngineResponse,
-            EngineStatus, ErrorResponse, HelloResponse, KeyDisposition, KeyDecisionResponse,
-            SessionView, StatusResponse, UpdateResponse,
+            EngineStatus, KeyDisposition, KeyDecisionResponse, SessionView,
         };
         use yivacy_ipc::CandidateItem;
         use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeStream};
@@ -25,7 +24,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn engine_client_connects_routes_keys_and_merges_preview_batches() {
+        fn engine_client_connects_routes_keys_and_streams_preview_update() {
             let pipe = unique_pipe("ok");
             let server_thread = std::thread::spawn({
                 let pipe = pipe.clone();
@@ -33,30 +32,25 @@ macro_rules! yivacy_tests {
                     // Connection 1: monitor handshake + main request / key-route / status.
                     let mut main_conn = PipeStream::server_timeout(&pipe, false, Duration::from_secs(3)).unwrap();
                     let hello = decode_engine_request(&read_frame_timeout(&mut main_conn, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
-                    assert!(matches!(hello, EngineRequest::Hello(_)));
-                    respond(&mut main_conn, &EngineResponse::Hello(HelloResponse { started_ms: 1 }));
+                    assert!(matches!(hello, EngineRequest::Hello { .. }));
+                    respond(&mut main_conn, &EngineResponse::Ack);
 
                     // First request: Status
                     let _ = decode_engine_request(&read_frame_timeout(&mut main_conn, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
-                    respond(&mut main_conn, &EngineResponse::Status(StatusResponse {
-                        status: EngineStatus {
-                            engine_version: "0.14.10".into(),
-                            engine_commit: "test".into(),
-                            started_ms: 1,
-                            learning_available: true,
-                            learning_accepted: 0,
-                            learning_persisted: 0,
-                            learning_pending: 0,
-                            pack_id: None,
-                            dictionary_size: 1,
-                            session_count: 1,
-                            clients: vec![],
-                        },
+                    respond(&mut main_conn, &EngineResponse::Status(EngineStatus {
+                        engine_version: "0.14.10".into(),
+                        engine_commit: "test".into(),
+                        learning_available: true,
+                        learning_accepted: 0,
+                        learning_persisted: 0,
+                        learning_pending: 0,
+                        dictionary_size: 1,
+                        session_count: 1,
                     }));
 
                     // Second request: Detach -> Error rejected OR Ack
                     let _ = decode_engine_request(&read_frame_timeout(&mut main_conn, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
-                    respond(&mut main_conn, &EngineResponse::Error(ErrorResponse { code: 2002 }));
+                    respond(&mut main_conn, &EngineResponse::Error { code: 2002 });
 
                     // A slow key reply must be applied instead of degrading
                     // the key to passthrough.
@@ -77,9 +71,9 @@ macro_rules! yivacy_tests {
                     let item = |id: u32| CandidateItem { id, text: format!("候{id}"), annotation: None };
                     let preview_view = SessionView {
                         composing: true,
-                        preedit_utf16: vec![b'a' as u16],
+                        preedit: "a".into(),
                         cursor_utf16: 1,
-                        commit_utf16: None,
+                        commit: None,
                         end_composition: false,
                         teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
                         candidates_selectable: true,
@@ -87,16 +81,11 @@ macro_rules! yivacy_tests {
                         candidate_update: CandidateUpdateKind::Replace,
                         candidates: vec![item(1)],
                     };
-                    respond(&mut query_conn, &EngineResponse::CandidatePreview(UpdateResponse { view: preview_view.clone() }));
-                    respond(&mut query_conn, &EngineResponse::CandidatePage(yivacy_ipc::engine::CandidatePageResponse {
-                        candidates: vec![item(2)],
-                    }));
-                    respond(&mut query_conn, &EngineResponse::Update(UpdateResponse {
-                        view: SessionView {
-                            candidate_update: CandidateUpdateKind::Append,
-                            candidates: vec![item(3)],
-                            ..preview_view
-                        },
+                    respond(&mut query_conn, &EngineResponse::CandidatePreview(preview_view.clone()));
+                    respond(&mut query_conn, &EngineResponse::Update(SessionView {
+                        candidate_update: CandidateUpdateKind::Append,
+                        candidates: vec![item(2), item(3)],
+                        ..preview_view
                     }));
                 }
             });
@@ -105,9 +94,10 @@ macro_rules! yivacy_tests {
             assert_eq!(client.client_id(), "tsf-test");
             assert!(client.wait_connected(Duration::from_secs(3)));
             assert!(client.health().connected);
+            assert!(client.check_connected());
 
             assert!(matches!(client.request(&EngineRequest::Status).unwrap(), EngineResponse::Status(_)));
-            assert!(matches!(client.request(&EngineRequest::Detach).unwrap(), EngineResponse::Error(ref e) if e.code == 2002));
+            assert!(matches!(client.request(&EngineRequest::Detach).unwrap(), EngineResponse::Error { code: 2002 }));
             let key_req = EngineRequest::RouteKeyEvent(yivacy_ipc::engine::KeyRouteRequest {
                 phase: yivacy_ipc::engine::KeyEventPhase::Down,
                 stroke: yivacy_ipc::engine::KeyStrokeView {
@@ -117,24 +107,23 @@ macro_rules! yivacy_tests {
                 context: yivacy_ipc::engine::KeyContext {
                     input_mode: yivacy_ipc::engine::InputMode::Chinese,
                     viewport: None,
-                    navigation_pending: false,
                     tap_chorded: false,
                 },
             });
             assert!(matches!(client.request(&key_req).unwrap(), EngineResponse::KeyDecision(_)));
 
             let mut previews = Vec::new();
-            let merged = client
+            let tail = client
                 .request_handle()
                 .query_candidates_with_preview(7, |view| previews.push(view))
                 .unwrap();
             assert_eq!(previews.len(), 1);
             assert_eq!(previews[0].candidates.iter().map(|c| c.id).collect::<Vec<_>>(), [1]);
             assert!(matches!(
-                merged,
-                EngineResponse::Update(ref u)
-                    if u.view.candidate_update == CandidateUpdateKind::Append
-                        && u.view.candidates.iter().map(|c| c.id).collect::<Vec<_>>() == [2, 3]
+                tail,
+                EngineResponse::Update(ref v)
+                    if v.candidate_update == CandidateUpdateKind::Append
+                        && v.candidates.iter().map(|c| c.id).collect::<Vec<_>>() == [2, 3]
             ));
 
             drop(client);
@@ -184,11 +173,14 @@ macro_rules! yivacy_tests {
     };
     (transport) => {
         use super::*;
-        use yivacy_ipc::{decode_ui_message, encode_ui_message, CandidateNav, UiMessage, CANDIDATES_PER_TRANSFER_PAGE};
+        use yivacy_ipc::{
+            decode_ui_client_message, encode_ui_server_message, CandidateNav, UiClientMessage,
+            UiServerMessage, CANDIDATES_PER_TRANSFER_PAGE,
+        };
         use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeStream};
 
         #[test]
-        fn candidate_transport_connects_splits_large_batches_and_receives_actions_and_viewports() {
+        fn candidate_transport_connects_forwards_batches_and_receives_selects_and_viewports() {
             use std::sync::atomic::AtomicU64;
             static TEST_PIPE_SEQ: AtomicU64 = AtomicU64::new(1);
             let pipe = format!(
@@ -200,32 +192,29 @@ macro_rules! yivacy_tests {
                 let pipe = pipe.clone();
                 move || {
                     let mut stream = PipeStream::server_timeout(&pipe, true, Duration::from_secs(3)).unwrap();
-                    let hello = decode_ui_message(&read_frame_timeout(&mut stream, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
-                    assert!(matches!(hello, UiMessage::Hello { .. }));
+                    let hello = decode_ui_client_message(&read_frame_timeout(&mut stream, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
+                    assert_eq!(hello, UiClientMessage::Hello { client_id: "tsf-test-1".into() });
 
-                    // Reply with a Viewport and an Action right away.
-                    let vp = UiMessage::Candidate(CandidateMessage::Viewport {
-                        viewport: CandidateViewport {
-                            page_starts: vec![0],
-                            navigation_id: 1,
-                            page_index: 0,
-                            generation: 1,
-                            seats: vec![0, 1],
-                            selected_index: Some(0),
-                        },
+                    // Reply with a Viewport and a Select right away.
+                    let vp = UiServerMessage::Viewport(CandidateViewport {
+                        page_starts: vec![0],
+                        navigation_id: 1,
+                        page_index: 0,
+                        generation: 1,
+                        selected_index: Some(0),
                     });
-                    write_frame_timeout(&mut stream, &encode_ui_message(&vp).unwrap(), Duration::from_secs(2)).unwrap();
-                    let act = UiMessage::Candidate(CandidateMessage::Action {
-                        action: CandidateAction::Select { candidate_id: 1 },
+                    write_frame_timeout(&mut stream, &encode_ui_server_message(&vp).unwrap(), Duration::from_secs(2)).unwrap();
+                    let select = UiServerMessage::Select {
+                        candidate_id: 1,
                         snapshot_revision: 1,
-                    });
-                    write_frame_timeout(&mut stream, &encode_ui_message(&act).unwrap(), Duration::from_secs(2)).unwrap();
+                    };
+                    write_frame_timeout(&mut stream, &encode_ui_server_message(&select).unwrap(), Duration::from_secs(2)).unwrap();
 
-                    // Read outbound messages sent by transport.
+                    // Read outbound messages sent by transport (Snapshot + Intent, no re-splitting).
                     let mut received = Vec::new();
-                    for _ in 0..3 {
+                    for _ in 0..2 {
                         if let Some(frame) = read_frame_timeout(&mut stream, Duration::from_secs(2)).unwrap() {
-                            received.push(decode_ui_message(&frame).unwrap());
+                            received.push(decode_ui_client_message(&frame).unwrap());
                         }
                     }
                     received
@@ -233,19 +222,19 @@ macro_rules! yivacy_tests {
             });
 
             let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-            let (transport, _) = CandidateTransport::start_at(&pipe).unwrap();
+            let (transport, _) = CandidateTransport::start_at(&pipe, "tsf-test-1").unwrap();
             transport.set_action_waker(move || {
                 let _ = ready_tx.send(());
             });
-            // Wait until serve_connection has passed reset_for_reconnect and received Viewport/Action.
-            let actions = loop {
-                let drained = transport.drain_actions();
+            // Wait until serve_connection has passed reset_for_reconnect and received Viewport/Select.
+            let selects = loop {
+                let drained = transport.drain_selects();
                 if !drained.is_empty() {
                     break drained;
                 }
                 ready_rx.recv_timeout(Duration::from_secs(3)).unwrap();
             };
-            assert_eq!(actions, vec![(1, CandidateAction::Select { candidate_id: 1 })]);
+            assert_eq!(selects, vec![(1, 1)]);
 
             let snap = CandidateSnapshot {
                 revision: 0,
@@ -253,9 +242,9 @@ macro_rules! yivacy_tests {
                 selected_id: Some(1),
                 visible: true,
                 selectable: true,
-                anchor: ScreenRect::default(),
+                anchor: yivacy_ipc::ScreenRect::default(),
                 candidates: (1..=(CANDIDATES_PER_TRANSFER_PAGE as u32 + 2))
-                    .map(|id| yivacy_ipc::CandidateItem {
+                    .map(|id| CandidateItem {
                         id,
                         text: format!("候{id}"),
                         annotation: None,
@@ -268,9 +257,8 @@ macro_rules! yivacy_tests {
             transport.remember_selection(Some(2));
 
             let frames = ui_server.join().unwrap();
-            assert!(matches!(&frames[0], UiMessage::Candidate(CandidateMessage::Snapshot { snapshot }) if snapshot.candidates.len() == CANDIDATES_PER_TRANSFER_PAGE));
-            assert!(matches!(&frames[1], UiMessage::Candidate(CandidateMessage::CandidatePage { candidates }) if candidates.len() == 2));
-            assert!(matches!(&frames[2], UiMessage::Candidate(CandidateMessage::Intent { .. })));
+            assert!(matches!(&frames[0], UiClientMessage::Snapshot(snapshot) if snapshot.candidates.len() == CANDIDATES_PER_TRANSFER_PAGE + 2));
+            assert!(matches!(&frames[1], UiClientMessage::Intent(_)));
 
             let viewports = transport.drain_viewports();
             assert_eq!(viewports.len(), 1);

@@ -200,31 +200,29 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn accept_custom_viewport_rejects_stale_generation_and_mismatched_seats() {
+        fn accept_custom_viewport_rejects_stale_generation_and_invalid_page_bounds() {
             let mut nav = CandidateNavigationState::default();
             nav.update(nav_snapshot(2, 4));
             let initial_pages = nav.page_starts().to_vec();
             let initial_selection = nav.selection();
 
-            // Stale generation (even with navigation_id = 0 and in-bounds seats) must be rejected.
+            // Stale generation (even with navigation_id = 0 and valid bounds) must be rejected.
             assert!(!nav.accept_custom_viewport(CandidateViewport {
                 page_starts: vec![0, 2],
                 navigation_id: 0,
                 page_index: 1,
                 generation: 1,
-                seats: vec![2, 3],
                 selected_index: Some(0),
             }));
             assert_eq!(nav.page_starts(), initial_pages);
             assert_eq!(nav.selection(), initial_selection);
 
-            // Non-contiguous or span-mismatched seats on the current generation must be rejected.
+            // Out-of-bounds page_index or selected_index on the current generation must be rejected.
             assert!(!nav.accept_custom_viewport(CandidateViewport {
                 page_starts: vec![0, 2],
                 navigation_id: 0,
-                page_index: 0,
+                page_index: 2,
                 generation: 2,
-                seats: vec![0, 2],
                 selected_index: Some(0),
             }));
             assert!(!nav.accept_custom_viewport(CandidateViewport {
@@ -232,18 +230,16 @@ macro_rules! yivacy_tests {
                 navigation_id: 0,
                 page_index: 0,
                 generation: 2,
-                seats: vec![0],
-                selected_index: Some(0),
+                selected_index: Some(2),
             }));
             assert_eq!(nav.page_starts(), initial_pages);
 
-            // Matching generation with contiguous page span is accepted.
+            // Matching generation with valid page bounds is accepted.
             assert!(nav.accept_custom_viewport(CandidateViewport {
                 page_starts: vec![0, 2],
                 navigation_id: 0,
                 page_index: 0,
                 generation: 2,
-                seats: vec![0, 1],
                 selected_index: Some(1),
             }));
             assert_eq!(nav.page_starts(), &[0, 2]);
@@ -270,9 +266,10 @@ macro_rules! yivacy_tests {
             for step in doc["steps"].as_array().unwrap() {
                 let intent: CandidateIntent = serde_json::from_value(step["intent"].clone()).unwrap();
                 let expected: CandidateViewport = serde_json::from_value(step["expected"].clone()).unwrap();
+                let page_start = expected.page_starts[expected.page_index as usize] as usize;
                 let expected_id = expected
                     .selected_index
-                    .map(|index| candidate_ids[expected.seats[index as usize] as usize]);
+                    .map(|index| candidate_ids[page_start + index as usize]);
                 let (nav_id, selected_id) = presenter
                     .project_custom_navigation_for_test(intent.nav)
                     .expect("navigation projects inside snapshot bounds");
@@ -285,7 +282,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn key_context_projects_the_measured_page_seats_and_relative_highlight() {
+        fn key_context_projects_the_measured_page_span_and_relative_highlight() {
             let candidate = |id: u32| yivacy_ipc::CandidateItem {
                 id,
                 text: format!("候{id}"),
@@ -302,9 +299,9 @@ macro_rules! yivacy_tests {
             };
             let view = SessionView {
                 composing: true,
-                preedit_utf16: vec![b'n' as u16],
+                preedit: "n".into(),
                 cursor_utf16: 1,
-                commit_utf16: None,
+                commit: None,
                 end_composition: false,
                 teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
                 candidates_selectable: true,
@@ -317,12 +314,14 @@ macro_rules! yivacy_tests {
             assert!(presenter.present(CandidatePresentation::Replace(Arc::new(snapshot))));
             let context = presenter.key_context(Some(&view)).expect("first page context");
             assert_eq!(context.generation, 7);
-            assert_eq!(context.seats, (0..7).collect::<Vec<u32>>());
+            assert_eq!(context.page_start, 0);
+            assert_eq!(context.page_len, 7);
             assert_eq!(context.selected_index, Some(2));
 
             presenter.navigate(CandidateNav::Page { delta: 1 }, true);
             let context = presenter.key_context(Some(&view)).expect("second page context");
-            assert_eq!(context.seats, vec![7, 8, 9]);
+            assert_eq!(context.page_start, 7);
+            assert_eq!(context.page_len, 3);
             assert_eq!(context.selected_index, None);
         }
     };
@@ -416,12 +415,12 @@ macro_rules! yivacy_tests {
             assert!(connection_changed(1, 2, true));
             assert!(!connection_changed(2, 2, true));
 
-            let preedit = vec![b'n' as u16, b'i' as u16];
+            let preedit = "ni".to_owned();
             let lit = literal_commit_view(preedit.clone(), 99);
             assert!(!lit.composing);
             assert!(lit.end_composition);
             assert_eq!(lit.cursor_utf16, 2);
-            assert_eq!(lit.commit_utf16, Some(preedit));
+            assert_eq!(lit.commit, Some(preedit));
 
             let mut active = ended_view();
             active.composing = true;

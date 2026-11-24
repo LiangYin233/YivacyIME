@@ -55,6 +55,36 @@ pub fn write_frame<W: Write>(writer: &mut W, payload: &[u8]) -> Result<(), PipeE
     Ok(())
 }
 
+/// Writes an already length-prefixed frame before `timeout` expires without copying.
+pub fn write_preframed_timeout(
+    writer: &mut PipeStream,
+    frame: &[u8],
+    timeout: Duration,
+) -> Result<(), PipeError> {
+    let header: [u8; FRAME_HEADER_BYTES] = frame
+        .get(..FRAME_HEADER_BYTES)
+        .and_then(|slice| slice.try_into().ok())
+        .ok_or(PipeError::InvalidFrame)?;
+    let length = frame_length_from_header(header)?;
+    if frame.len() != FRAME_HEADER_BYTES + length {
+        return Err(PipeError::InvalidFrame);
+    }
+    #[cfg(windows)]
+    {
+        let deadline = InstantDeadline::after(timeout);
+        let result = writer.write_all_until(frame, deadline);
+        if result.is_err() {
+            writer.shutdown();
+        }
+        result
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (writer, timeout, frame);
+        Err(PipeError::Unsupported)
+    }
+}
+
 pub fn read_frame<R: Read>(reader: &mut R) -> Result<Option<Vec<u8>>, PipeError> {
     read_frame_with(|target| reader.read(target), [0; FRAME_HEADER_BYTES], 0)
 }
@@ -729,11 +759,8 @@ mod windows_pipe {
             } else {
                 None
             };
-            let pipe_mode = if admin_worker {
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS
-            } else {
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT
-            };
+            let pipe_mode =
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
             let mut open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
             if first_instance {
                 open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;

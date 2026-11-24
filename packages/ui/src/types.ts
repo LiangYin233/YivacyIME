@@ -22,6 +22,8 @@ export type CandidateSnapshot = {
   selectable: boolean;
   anchor: ScreenRect;
   candidates: CandidateItem[];
+  limits?: CandidateWindowLimits | null;
+  hide_generation?: number | null;
 };
 
 export type CandidateStateUpdate = {
@@ -52,16 +54,8 @@ export type CandidateViewport = {
   page_index: number;
   /** Candidate batch the page was measured against. */
   generation: number;
-  /** Candidate-table indices shown on the page, in display order. */
-  seats: number[];
   /** Highlighted candidate as a zero-based offset inside the page. */
   selected_index?: number | null;
-};
-
-/** Anchor-only update for the current candidate snapshot. */
-export type CandidateAnchorEvent = {
-  anchor: ScreenRect;
-  native_revision: number;
 };
 
 /** Candidates appended to the current snapshot by a later revision. */
@@ -74,6 +68,8 @@ export type CandidateAppendEvent = {
 export type CandidateStateEvent = {
   state: CandidateStateUpdate;
   native_revision: number;
+  limits?: CandidateWindowLimits | null;
+  hide_generation?: number | null;
 };
 
 /** One flat `dictionary/*.dict.yaml` source merged into the shared image. */

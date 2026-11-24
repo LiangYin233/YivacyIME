@@ -42,7 +42,7 @@ fn expect_response<T>(
     pick: impl FnOnce(EngineResponse) -> Option<T>,
 ) -> Result<T, UiError> {
     match response {
-        EngineResponse::Error(error) => Err(UiError::new(format!("{prefix}_{}", error.code))),
+        EngineResponse::Error { code } => Err(UiError::new(format!("{prefix}_{code}"))),
         response => {
             pick(response).ok_or_else(|| UiError::new(format!("{prefix}_invalid_response")))
         }
@@ -56,7 +56,7 @@ pub(crate) fn query_engine_status() -> Result<EngineStatus, UiError> {
         DEFAULT_EXCHANGE_TIMEOUT,
     )?;
     expect_response(response, "engine_status", |response| match response {
-        EngineResponse::Status(response) => Some(response.status),
+        EngineResponse::Status(status) => Some(status),
         _ => None,
     })
 }
@@ -99,7 +99,7 @@ pub(crate) fn query_user_dictionary_counts() -> Result<UserDictionaryCounts, UiE
     .map_err(exchange_error)?;
     let deadline = std::time::Instant::now() + DEFAULT_EXCHANGE_TIMEOUT;
     let mut fetch_total = |layer| -> Result<u64, UiError> {
-        let response = engine::exchange(&mut stream, &page_request(layer, 0, 1), deadline)
+        let response = engine::exchange(&mut stream, &page_request(layer, 0, 0), deadline)
             .map_err(exchange_error)?;
         Ok(expect_page(response)?.total_count)
     };

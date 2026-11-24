@@ -14,6 +14,7 @@ pub mod key_mappings;
 pub mod log_timestamp;
 pub mod package;
 pub mod process;
+pub mod ui_contracts;
 
 pub use config::{EngineConfig, RuntimeConfig, ServerParameters};
 pub use config_file::ConfigError;

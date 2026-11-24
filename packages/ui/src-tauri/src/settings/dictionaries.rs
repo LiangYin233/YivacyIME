@@ -12,8 +12,8 @@ use std::io::Read;
 use std::path::Path;
 #[cfg(not(test))]
 use std::sync::atomic::{AtomicU64, Ordering};
+use yivacy_host::ui_contracts::MAX_DICTIONARY_SOURCE_BYTES;
 use yivacy_host::DataRoot;
-use yivacy_ipc::candidate::MAX_DICTIONARY_SOURCE_BYTES;
 
 /// Compiled bytes ready to publish under the data-root transaction.
 pub(crate) struct BuiltDictionary {

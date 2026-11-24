@@ -6,7 +6,9 @@ use crate::candidate_geometry::{
     candidate_window_limits_for_display, CandidateWindowLimits,
 };
 use crate::candidate_pipe;
-use crate::candidate_pipe::{CandidatePipeEvent, CandidateRouting, RoutingError};
+#[cfg(windows)]
+use crate::candidate_pipe::CandidatePipeEvent;
+use crate::candidate_pipe::{CandidateRouting, RoutingError};
 use crate::diagnostics::ui_debug;
 use crate::error::UiError;
 use crate::settings::SettingsStateStore;
@@ -14,11 +16,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
-use yivacy_ipc::UI_PIPE_NAME;
-use yivacy_ipc::{
-    CandidateAction, CandidateMessage, CandidateSnapshot, CandidateStateUpdate, CandidateViewport,
-    ScreenRect,
-};
+use yivacy_ipc::{CandidateSnapshot, CandidateStateUpdate, CandidateViewport, ScreenRect};
+#[cfg(windows)]
+use yivacy_ipc::{UiClientMessage, UI_PIPE_NAME};
 
 #[derive(Clone, Default)]
 pub(crate) struct CandidateState {
@@ -33,51 +33,91 @@ pub(crate) struct CandidateView<T> {
     snapshot: T,
     native_revision: u64,
     snapshot_revision: u64,
-}
-
-#[derive(serde::Serialize, Clone)]
-struct CandidateAnchorUpdate {
-    anchor: ScreenRect,
-    native_revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limits: Option<CandidateWindowLimits>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hide_generation: Option<u64>,
 }
 
 #[derive(serde::Serialize, Clone)]
 struct CandidateStateEvent {
     state: CandidateStateUpdate,
     native_revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limits: Option<CandidateWindowLimits>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hide_generation: Option<u64>,
 }
 
-#[derive(serde::Serialize, Clone)]
-struct CandidateHideRequest {
-    generation: u64,
-    native_revision: u64,
+fn candidate_window(app: &AppHandle) -> Result<WebviewWindow, UiError> {
+    app.get_webview_window("candidate")
+        .ok_or_else(|| UiError::new("candidate_window_missing"))
+}
+
+fn update_display_limits(
+    state: &CandidateState,
+    limits: CandidateWindowLimits,
+) -> Result<bool, UiError> {
+    let mut last_limits = state
+        .display_limits
+        .lock()
+        .map_err(|_| UiError::new("state_lock"))?;
+    let changed = last_limits.is_some_and(|previous| previous != limits);
+    *last_limits = Some(limits);
+    Ok(changed)
+}
+
+pub(crate) fn current_display_limits(
+    window: &WebviewWindow,
+    state: &CandidateState,
+) -> Option<CandidateWindowLimits> {
+    let anchor = state
+        .routing
+        .lock()
+        .ok()
+        .and_then(|routing| routing.snapshot().map(|snapshot| snapshot.anchor))
+        .unwrap_or_default();
+    let limits = candidate_display(window, anchor)
+        .ok()
+        .map(candidate_window_limits_for_display)?;
+    if let Ok(mut last_limits) = state.display_limits.lock() {
+        *last_limits = Some(limits);
+    }
+    Some(limits)
 }
 
 #[tauri::command]
 pub(crate) fn get_candidate_snapshot(
+    app: AppHandle,
     state: State<'_, CandidateState>,
 ) -> Result<Option<CandidateView<CandidateSnapshot>>, UiError> {
-    let routing = state
-        .routing
-        .lock()
-        .map_err(|_| UiError::new("state_lock"))?;
-    Ok(routing.snapshot().cloned().map(|snapshot| CandidateView {
+    let (snapshot, native_revision, snapshot_revision) = {
+        let routing = state
+            .routing
+            .lock()
+            .map_err(|_| UiError::new("state_lock"))?;
+        let Some(snapshot) = routing.snapshot().cloned() else {
+            return Ok(None);
+        };
+        (snapshot, routing.revision(), routing.snapshot_revision())
+    };
+    let limits = if snapshot.visible && !(snapshot.selectable && snapshot.candidates.is_empty()) {
+        candidate_window(&app).ok().and_then(|window| {
+            let display = candidate_display(&window, snapshot.anchor).ok()?;
+            let limits = candidate_window_limits_for_display(display);
+            let _ = update_display_limits(&state, limits);
+            Some(limits)
+        })
+    } else {
+        None
+    };
+    Ok(Some(CandidateView {
         snapshot,
-        native_revision: routing.revision(),
-        snapshot_revision: routing.snapshot_revision(),
+        native_revision,
+        snapshot_revision,
+        limits,
+        hide_generation: None,
     }))
-}
-
-#[tauri::command]
-pub(crate) fn candidate_window_limits(
-    app: AppHandle,
-    anchor: ScreenRect,
-) -> Result<CandidateWindowLimits, UiError> {
-    let window = app
-        .get_webview_window("candidate")
-        .ok_or_else(|| UiError::new("candidate_window_missing"))?;
-    let display = candidate_display(&window, anchor)?;
-    Ok(candidate_window_limits_for_display(display))
 }
 
 #[tauri::command]
@@ -88,9 +128,7 @@ pub(crate) fn candidate_content_size(
     width: u32,
     height: u32,
 ) -> Result<bool, UiError> {
-    let window = app
-        .get_webview_window("candidate")
-        .ok_or_else(|| UiError::new("candidate_window_missing"))?;
+    let window = candidate_window(&app)?;
     let anchor = {
         let routing = state
             .routing
@@ -110,17 +148,8 @@ pub(crate) fn candidate_content_size(
     let size = candidate_physical_size(width, height, display);
     apply_candidate_window_geometry(&window, display, size)?;
     let limits = candidate_window_limits_for_display(display);
-    let changed = {
-        let mut last_limits = state
-            .display_limits
-            .lock()
-            .map_err(|_| UiError::new("state_lock"))?;
-        let changed = last_limits.is_some_and(|previous| previous != limits);
-        *last_limits = Some(limits);
-        changed
-    };
-    if changed {
-        let _ = window.emit("candidate-display-changed", ());
+    if update_display_limits(&state, limits)? {
+        let _ = window.emit("candidate-display-changed", Some(limits));
     }
     show_candidate_window(&state, &window).map_err(|_| UiError::new("candidate_show_failed"))?;
     Ok(true)
@@ -160,16 +189,16 @@ pub(crate) fn candidate_timing_mark(mark: String, native_revision: u64) {
 }
 
 #[tauri::command]
-pub(crate) fn candidate_action(
+pub(crate) fn candidate_select(
     state: State<'_, CandidateState>,
-    action: CandidateAction,
+    candidate_id: u32,
     snapshot_revision: u64,
 ) -> Result<(), UiError> {
     state
         .routing
         .lock()
         .map_err(|_| UiError::new("state_lock"))?
-        .send_candidate_action(action, snapshot_revision)
+        .send_candidate_select(candidate_id, snapshot_revision)
         .map_err(routing_error)
 }
 
@@ -200,6 +229,17 @@ fn routing_error(error: RoutingError) -> UiError {
     })
 }
 
+fn inline_limits(
+    window: &WebviewWindow,
+    state: &CandidateState,
+    anchor: ScreenRect,
+) -> Option<CandidateWindowLimits> {
+    let display = candidate_display(window, anchor).ok()?;
+    let limits = candidate_window_limits_for_display(display);
+    let _ = update_display_limits(state, limits);
+    Some(limits)
+}
+
 #[cfg(windows)]
 pub(crate) fn start_candidate_server(app: AppHandle, state: CandidateState) {
     if let Err(error) = candidate_pipe::start_listener(UI_PIPE_NAME, move |event| {
@@ -228,11 +268,11 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                     "candidate window hidden reason=candidate_owner_connected connection={}",
                     peer.connection
                 ));
-                schedule_candidate_window_hide(&target, &current);
+                emit_candidate_hide_current(&target, &current);
             }
         }
         CandidatePipeEvent::Message { peer, message } => match message {
-            CandidateMessage::CandidatePage { candidates } => {
+            UiClientMessage::Append { candidates } => {
                 let revision = current
                     .routing
                     .lock()
@@ -244,27 +284,28 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                         candidates: Vec<yivacy_ipc::CandidateItem>,
                         native_revision: u64,
                     }
-                    let _ = target.emit(
-                        "candidate-append",
-                        Append {
-                            candidates,
-                            native_revision,
-                        },
-                    );
+                    if let Ok(window) = candidate_window(&target) {
+                        let _ = window.emit(
+                            "candidate-append",
+                            Append {
+                                candidates,
+                                native_revision,
+                            },
+                        );
+                    }
                 }
             }
-            CandidateMessage::Snapshot { snapshot } => {
-                let result = current
-                    .routing
-                    .lock()
-                    .map(|mut routing| {
-                        routing
-                            .apply_snapshot(&peer, &snapshot)
-                            .then(|| routing.snapshot_revision())
-                    });
+            UiClientMessage::Snapshot(snapshot) => {
+                let result = current.routing.lock().map(|mut routing| {
+                    routing
+                        .apply_snapshot(&peer, &snapshot)
+                        .then(|| routing.snapshot_revision())
+                });
                 match result {
                     Ok(Some(revision)) => {
-                        if let Err(error) = render_candidate_snapshot(&target, &current, &snapshot, revision) {
+                        if let Err(error) =
+                            render_candidate_snapshot(&target, &current, &snapshot, revision)
+                        {
                             ui_debug(&format!("snapshot apply failed {}", error.code));
                         }
                     }
@@ -272,7 +313,7 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                     Err(error) => ui_debug(&format!("snapshot routing lock failed: {error}")),
                 }
             }
-            CandidateMessage::State { state } => {
+            UiClientMessage::State(state) => {
                 let state_update = current.routing.lock().ok().and_then(|mut routing| {
                     let native_revision = routing.apply_state(&peer, state)?;
                     let empty_selectable = routing.snapshot().is_some_and(|snapshot| {
@@ -281,58 +322,48 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                     Some((native_revision, !state.visible || empty_selectable))
                 });
                 if let Some((native_revision, should_hide)) = state_update {
-                    if !should_hide {
+                    let Ok(window) = candidate_window(&target) else {
+                        return;
+                    };
+                    let (limits, hide_generation) = if should_hide {
+                        (None, Some(arm_hide_fallback(&target, &current)))
+                    } else {
                         current.visibility_generation.fetch_add(1, Ordering::SeqCst);
-                    }
-                    let _ = target.emit(
+                        (inline_limits(&window, &current, state.anchor), None)
+                    };
+                    let _ = window.emit(
                         "candidate-state",
                         CandidateStateEvent {
                             state,
                             native_revision,
+                            limits,
+                            hide_generation,
                         },
                     );
-                    if should_hide {
-                        schedule_candidate_window_hide_at_revision(
-                            &target,
-                            &current,
-                            native_revision,
-                        );
-                    }
                 }
             }
-            CandidateMessage::Anchor { anchor } => {
-                let update = current.routing.lock().ok().and_then(|mut routing| {
-                    routing
-                        .apply_anchor(&peer, anchor)
-                        .then(|| CandidateAnchorUpdate {
-                            anchor,
-                            native_revision: routing.revision(),
-                        })
-                });
-                if let Some(update) = update {
-                    let _ = target.emit("candidate-anchor", update);
-                }
-            }
-            CandidateMessage::Intent { intent } => {
+            UiClientMessage::Intent(intent) => {
                 let intent = current
                     .routing
                     .lock()
                     .ok()
                     .and_then(|routing| routing.route_intent(&peer, &intent));
                 if let Some(intent) = intent {
-                    let _ = target.emit("candidate-intent", intent);
+                    if let Ok(window) = candidate_window(&target) {
+                        let _ = window.emit("candidate-intent", intent);
+                    }
                 }
             }
-            CandidateMessage::SettingsOpen => {
+            UiClientMessage::SettingsOpen => {
                 if let Err(error) = show_settings_window(&target) {
                     ui_debug(&format!("settings signal failed {}", error.code));
                 }
             }
-            CandidateMessage::Shutdown => {
+            UiClientMessage::Shutdown => {
                 ui_debug("candidate UI shutdown requested");
                 target.exit(0);
             }
-            CandidateMessage::Action { .. } | CandidateMessage::Viewport { .. } => {}
+            UiClientMessage::Hello { .. } => {}
         },
         CandidatePipeEvent::Disconnected {
             connection,
@@ -347,7 +378,7 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                 ui_debug(&format!(
                     "candidate window hidden reason=candidate_owner_disconnected connection={connection}"
                 ));
-                schedule_candidate_window_hide(&target, &current);
+                emit_candidate_hide_current(&target, &current);
             }
         }
     });
@@ -380,40 +411,15 @@ pub(crate) fn candidate_finish_exit(
     if state.visibility_generation.load(Ordering::SeqCst) != generation {
         return Ok(());
     }
-    if let Some(window) = app.get_webview_window("candidate") {
+    if let Ok(window) = candidate_window(&app) {
         set_candidate_window_visible(&window, false)
             .map_err(|_| UiError::new("candidate_hide_failed"))?;
     }
     Ok(())
 }
 
-pub(crate) fn schedule_candidate_window_hide(app: &AppHandle, state: &CandidateState) {
-    let native_revision = state
-        .routing
-        .lock()
-        .map(|routing| routing.revision())
-        .expect("candidate routing lock");
-    schedule_candidate_window_hide_at_revision(app, state, native_revision);
-}
-
-pub(crate) fn schedule_candidate_window_hide_at_revision(
-    app: &AppHandle,
-    state: &CandidateState,
-    native_revision: u64,
-) {
+fn arm_hide_fallback(app: &AppHandle, state: &CandidateState) -> u64 {
     let generation = state.visibility_generation.fetch_add(1, Ordering::SeqCst) + 1;
-    if let Some(window) = app.get_webview_window("candidate") {
-        if let Err(error) = window.emit(
-            "candidate-hide-request",
-            CandidateHideRequest {
-                generation,
-                native_revision,
-            },
-        ) {
-            ui_debug(&format!("candidate hide animation event failed: {error}"));
-        }
-    }
-
     let delay = u64::from(app.state::<SettingsStateStore>().candidate_ui().exit_ms);
     let target = app.clone();
     let current = state.clone();
@@ -424,7 +430,7 @@ pub(crate) fn schedule_candidate_window_hide_at_revision(
             if current.visibility_generation.load(Ordering::SeqCst) != generation {
                 return;
             }
-            if let Some(window) = main_app.get_webview_window("candidate") {
+            if let Ok(window) = candidate_window(&main_app) {
                 if let Err(error) = set_candidate_window_visible(&window, false) {
                     ui_debug(&format!(
                         "candidate window hide failed after fade-out: {error}"
@@ -433,6 +439,38 @@ pub(crate) fn schedule_candidate_window_hide_at_revision(
             }
         });
     });
+    generation
+}
+
+#[cfg(windows)]
+fn emit_candidate_hide_current(app: &AppHandle, state: &CandidateState) {
+    let native_revision = state
+        .routing
+        .lock()
+        .map(|routing| routing.revision())
+        .expect("candidate routing lock");
+    emit_candidate_hide(app, state, native_revision);
+}
+
+pub(crate) fn emit_candidate_hide(app: &AppHandle, state: &CandidateState, native_revision: u64) {
+    let generation = arm_hide_fallback(app, state);
+    if let Ok(window) = candidate_window(app) {
+        if let Err(error) = window.emit(
+            "candidate-state",
+            CandidateStateEvent {
+                state: CandidateStateUpdate {
+                    visible: false,
+                    selectable: false,
+                    anchor: ScreenRect::default(),
+                },
+                native_revision,
+                limits: None,
+                hide_generation: Some(generation),
+            },
+        ) {
+            ui_debug(&format!("candidate hide state event failed: {error}"));
+        }
+    }
 }
 
 /// Controls the candidate surface while keeping keyboard focus in the host.
@@ -469,27 +507,25 @@ fn render_candidate_snapshot(
     snapshot: &CandidateSnapshot,
     revision: u64,
 ) -> Result<(), UiError> {
-    let window = app
-        .get_webview_window("candidate")
-        .ok_or_else(|| UiError::new("candidate_window_missing"))?;
+    let window = candidate_window(app)?;
     let was_visible = window.is_visible().ok();
     let should_hide = !snapshot.visible || (snapshot.selectable && snapshot.candidates.is_empty());
-    if !should_hide {
+    let (limits, hide_generation) = if should_hide {
+        (None, Some(arm_hide_fallback(app, state)))
+    } else {
         state.visibility_generation.fetch_add(1, Ordering::SeqCst);
-    }
+        (inline_limits(&window, state, snapshot.anchor), None)
+    };
     let emit_result = window.emit(
         "candidate-snapshot",
         CandidateView {
             snapshot,
             native_revision: revision,
             snapshot_revision: revision,
+            limits,
+            hide_generation,
         },
     );
-    // A pending query keeps the current surface. Empty completed results and
-    // ended compositions close it; only measured nonempty pages can open it.
-    if should_hide {
-        schedule_candidate_window_hide(app, state);
-    }
     match &emit_result {
         Err(error) => ui_debug(&format!(
             "candidate snapshot event failed visible={} selectable={} candidates={}: {error}",

@@ -91,9 +91,9 @@ pub(super) fn schedule_runtime_start_on_demand() {
 }
 
 pub(super) fn request_settings_window() {
-    let sent = yivacy_winpipe::ui::send_candidate_message(
+    let sent = yivacy_winpipe::ui::send_ui_message(
         "tsf-control",
-        CandidateMessage::SettingsOpen,
+        yivacy_ipc::UiClientMessage::SettingsOpen,
         Duration::from_millis(120),
     )
     .is_ok();
@@ -208,20 +208,16 @@ fn ensure_runtime_processes() {
     let root = DataRoot::from_path(yivacy_host::default_data_dir())
         .expect("the host data directory should be absolute");
     let _ = root.ensure_layout();
-    let engine_ready =
-        yivacy_winpipe::engine::probe_ready("runtime-supervisor", Duration::from_millis(100));
+    let engine_running = ProcessMutex::exists(ENGINE_SERVER_MUTEX_NAME);
     let server_path = directory.join("yivacy-server.exe");
     runtime_log(&format!(
-        "server path={} exists={} endpoint_ready={}",
+        "server path={} exists={} running={}",
         server_path.display(),
         server_path.is_file(),
-        engine_ready
+        engine_running
     ));
-    if !engine_ready {
-        if ProcessMutex::exists(ENGINE_SERVER_MUTEX_NAME) {
-            runtime_log("engine endpoint unavailable while server process is running");
-            tsf_debug("runtime engine process exists but its Named Pipe is unavailable");
-        } else if server_path.is_file() {
+    if !engine_running {
+        if server_path.is_file() {
             let result =
                 yivacy_host::process::logged_engine_server_command(&server_path, directory, &root)
                     .and_then(|mut command| command.spawn());
@@ -244,19 +240,16 @@ fn ensure_runtime_processes() {
         }
     }
 
-    let candidate_ready = PipeStream::connect(UI_PIPE_NAME, Duration::from_millis(50)).is_ok();
+    let ui_running = ProcessMutex::exists(UI_MUTEX_NAME);
     let window_path = directory.join("yivacy-ui.exe");
     runtime_log(&format!(
-        "ui path={} exists={} endpoint_ready={}",
+        "ui path={} exists={} running={}",
         window_path.display(),
         window_path.is_file(),
-        candidate_ready
+        ui_running
     ));
-    if !candidate_ready {
-        if ProcessMutex::exists(UI_MUTEX_NAME) {
-            runtime_log("ui endpoint unavailable while UI process is running");
-            tsf_debug("runtime UI process exists but its Named Pipe is unavailable");
-        } else if window_path.is_file() {
+    if !ui_running {
+        if window_path.is_file() {
             let log_path = root.logs_dir().join("ui.log");
             let result = yivacy_host::process::logged_command(&window_path, directory, &log_path)
                 .and_then(|mut command| command.spawn());

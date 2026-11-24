@@ -18,6 +18,11 @@ function snapshotPayload(overrides = {}) {
     visible: true,
     selectable: true,
     anchor: { left: 100, top: 200, right: 120, bottom: 224 },
+    limits: {
+      displayBounds: { left: 0, top: 0, right: 1920, bottom: 1080 },
+      maxWindowWidth: 1064,
+      maxWindowHeight: 360,
+    },
     candidates: [
       { id: 11, text: "一", annotation: null },
       { id: 12, text: "二", annotation: "序" },
@@ -33,13 +38,6 @@ test("CandidateApp measures pages, navigates via intents, appends tail, and gate
     invokeHandler: async (cmd) => {
       if (cmd === "candidate_get_ui_config") {
         return { ...createDefaultCandidateUi(), candidates_per_page: 2, enter_ms: 0, exit_ms: 10 };
-      }
-      if (cmd === "candidate_window_limits") {
-        return {
-          displayBounds: { left: 0, top: 0, right: 1920, bottom: 1080 },
-          maxWindowWidth: 1064,
-          maxWindowHeight: 360,
-        };
       }
       if (cmd === "candidate_content_size") return true;
       if (cmd === "candidate_timing_enabled") return false;
@@ -79,7 +77,8 @@ test("CandidateApp measures pages, navigates via intents, appends tail, and gate
 
       const viewportCalls = () => dom.bridge.invokeCalls.filter((c) => c.cmd === "candidate_viewport");
       const viewport = viewportCalls().at(-1)?.args.viewport;
-      assert.deepEqual(viewport.seats, [0, 1]);
+      assert.deepEqual(viewport.page_starts, [0, 2]);
+      assert.equal(viewport.page_index, 0);
       assert.equal(viewport.selected_index, 0);
 
       // Move right onto candidate 12, then turn to page 2 (candidate 13).
@@ -125,10 +124,10 @@ test("CandidateApp measures pages, navigates via intents, appends tail, and gate
       };
       const firstRow = mounted.container.querySelector(`${primarySurface} .candidate-row`);
       await pressCandidateRow(firstRow);
-      const actions = () => dom.bridge.invokeCalls.filter((c) => c.cmd === "candidate_action");
-      assert.equal(actions().length, 1);
-      assert.deepEqual(actions()[0].args, {
-        action: { type: "select", candidate_id: 13 },
+      const selects = () => dom.bridge.invokeCalls.filter((c) => c.cmd === "candidate_select");
+      assert.equal(selects().length, 1);
+      assert.deepEqual(selects()[0].args, {
+        candidateId: 13,
         snapshotRevision: 1,
       });
 
@@ -141,11 +140,15 @@ test("CandidateApp measures pages, navigates via intents, appends tail, and gate
       });
       await flushUi(2);
       await pressCandidateRow(mounted.container.querySelector(`${primarySurface} .candidate-row`));
-      assert.equal(actions().length, 1);
+      assert.equal(selects().length, 1);
 
-      // Native hide request triggers exit acknowledgment after the exit duration.
+      // Native hide state triggers exit acknowledgment after the exit duration.
       await act(async () => {
-        dom.bridge.emit("candidate-hide-request", { generation: 9, native_revision: 4 });
+        dom.bridge.emit("candidate-state", {
+          native_revision: 4,
+          hide_generation: 9,
+          state: { visible: false, selectable: false, anchor: snapshotPayload().anchor },
+        });
       });
       await act(async () => {
         await new Promise((resolvePromise) => setTimeout(resolvePromise, 100));
@@ -159,7 +162,11 @@ test("CandidateApp measures pages, navigates via intents, appends tail, and gate
       // Batched hide + identical snapshot must still trigger native content-size sync.
       const sizeCallsBeforeBatch = dom.bridge.invokeCalls.filter((c) => c.cmd === "candidate_content_size").length;
       await act(async () => {
-        dom.bridge.emit("candidate-hide-request", { generation: 10, native_revision: 5 });
+        dom.bridge.emit("candidate-state", {
+          native_revision: 5,
+          hide_generation: 10,
+          state: { visible: false, selectable: false, anchor: snapshotPayload().anchor },
+        });
         dom.bridge.emit("candidate-snapshot", snapshotPayload({ native_revision: 6, generation: 2 }));
       });
       await flushUi(4);

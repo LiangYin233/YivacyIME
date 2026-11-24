@@ -12,19 +12,19 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
-use yivacy_ipc::engine::ENGINE_PIPE_NAME;
-
 #[path = "engine_host/mod.rs"]
 pub(crate) mod engine_host;
 
 use engine_host::{ConnectionId, HostWork, QueryId, RequestId};
 pub use engine_host::{EngineHost, HostOptions};
 use yivacy_ipc::engine::{
-    decode_engine_request, encode_engine_response, error_code, CandidatePageResponse,
-    CandidateUpdateKind, EngineRequest, EngineResponse,
+    decode_engine_request, error_code, CandidateUpdateKind, EngineRequest, EngineResponse,
+    ENGINE_PIPE_NAME,
 };
-use yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE;
-use yivacy_winpipe::{read_frame_after_idle, read_frame_timeout, write_frame_timeout, PipeStream};
+use yivacy_ipc::{encode_framed_message, CANDIDATES_PER_TRANSFER_PAGE};
+use yivacy_winpipe::{
+    read_frame_after_idle, read_frame_timeout, write_preframed_timeout, PipeStream,
+};
 
 #[derive(Clone)]
 struct HostReply {
@@ -260,7 +260,12 @@ fn serve_connection(
                 break;
             }
         };
-        let query_cancellation = matches!(request, EngineRequest::QueryCandidates { .. })
+        let request_kind = if matches!(request, EngineRequest::QueryCandidates { .. }) {
+            RequestKind::QueryCandidates
+        } else {
+            RequestKind::Other
+        };
+        let query_cancellation = matches!(request_kind, RequestKind::QueryCandidates)
             .then(|| Arc::new(AtomicBool::new(false)));
         let shutdown = matches!(request, EngineRequest::Shutdown);
         let (written_tx, written_rx) = if shutdown {
@@ -294,18 +299,16 @@ fn serve_connection(
         let close_after_response = matches!(
             &response,
             EngineResponse::Shutdown
-                | EngineResponse::Error(yivacy_ipc::engine::ErrorResponse {
+                | EngineResponse::Error {
                     code: error_code::HELLO_REQUIRED,
-                })
+                }
         );
-        let encoded =
-            encode_response_frames(response).map_err(|error| format!("encode {}", error.as_u32()));
-        if let Err(error) = encoded.and_then(|frames| {
-            frames.into_iter().try_for_each(|payload| {
-                write_frame_timeout(&mut stream, &payload, write_timeout)
-                    .map_err(|error| error.to_string())
-            })
-        }) {
+        if let Err(error) = write_response_frames(
+            response,
+            &mut stream,
+            write_timeout,
+            matches!(request_kind, RequestKind::QueryCandidates),
+        ) {
             logger.connection_warn(connection, format_args!("frame write failed ({error})"));
             break;
         }
@@ -320,49 +323,39 @@ fn serve_connection(
     let _ = tx.send(HostMessage::Disconnect { connection });
 }
 
-fn encode_response_frames(
-    mut response: EngineResponse,
-) -> Result<Vec<Vec<u8>>, yivacy_ipc::ProtocolErrorCode> {
-    let selectable_preview = matches!(
-        &response,
-        EngineResponse::Update(update)
-            if update.view.candidates_selectable && update.view.commit_utf16.is_none()
-    );
-    let mut frames = Vec::new();
-    if let Some(view) = response_view_mut(&mut response).filter(|view| {
-        view.candidate_update == CandidateUpdateKind::Replace
-            && view.candidates.len() > CANDIDATES_PER_TRANSFER_PAGE
-    }) {
-        let mut rows = std::mem::take(&mut view.candidates).into_iter();
-        if selectable_preview {
-            let mut preview = view.clone();
-            preview.candidates = rows.by_ref().take(CANDIDATES_PER_TRANSFER_PAGE).collect();
-            frames.push(encode_engine_response(&EngineResponse::CandidatePreview(
-                yivacy_ipc::engine::UpdateResponse { view: preview },
-            ))?);
-            view.candidate_update = CandidateUpdateKind::Append;
-        }
-        while rows.len() > CANDIDATES_PER_TRANSFER_PAGE {
-            frames.push(encode_engine_response(&EngineResponse::CandidatePage(
-                CandidatePageResponse {
-                    candidates: rows.by_ref().take(CANDIDATES_PER_TRANSFER_PAGE).collect(),
-                },
-            ))?);
-        }
-        view.candidates = rows.collect();
-    }
-    frames.push(encode_engine_response(&response)?);
-    Ok(frames)
+#[derive(Clone, Copy)]
+enum RequestKind {
+    Other,
+    QueryCandidates,
 }
 
-fn response_view_mut(
-    response: &mut EngineResponse,
-) -> Option<&mut yivacy_ipc::engine::SessionView> {
-    match response {
-        EngineResponse::Update(update) => Some(&mut update.view),
-        EngineResponse::KeyDecision(decision) => decision.view.as_mut(),
-        _ => None,
+fn write_response_frames(
+    mut response: EngineResponse,
+    stream: &mut PipeStream,
+    write_timeout: Duration,
+    allow_preview: bool,
+) -> Result<(), String> {
+    if allow_preview {
+        if let EngineResponse::Update(ref mut view) = response {
+            if view.candidates_selectable
+                && view.commit.is_none()
+                && view.candidate_update == CandidateUpdateKind::Replace
+                && view.candidates.len() > CANDIDATES_PER_TRANSFER_PAGE
+            {
+                let tail = view.candidates.split_off(CANDIDATES_PER_TRANSFER_PAGE);
+                let preview_frame =
+                    encode_framed_message(&EngineResponse::CandidatePreview(view.clone()))
+                        .map_err(|error| format!("encode {}", error.as_u32()))?;
+                write_preframed_timeout(stream, &preview_frame, write_timeout)
+                    .map_err(|error| error.to_string())?;
+                view.candidate_update = CandidateUpdateKind::Append;
+                view.candidates = tail;
+            }
+        }
     }
+    let frame =
+        encode_framed_message(&response).map_err(|error| format!("encode {}", error.as_u32()))?;
+    write_preframed_timeout(stream, &frame, write_timeout).map_err(|error| error.to_string())
 }
 
 fn disconnect_owner(

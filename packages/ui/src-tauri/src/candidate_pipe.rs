@@ -3,23 +3,39 @@ use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[cfg(windows)]
+use yivacy_ipc::{decode_ui_client_message, validate_identifier, CandidateIntent};
 use yivacy_ipc::{
-    decode_ui_message, encode_ui_message, CandidateAction, CandidateIntent, CandidateMessage,
-    CandidateSnapshot, CandidateStateUpdate, CandidateViewport, ScreenRect, UiMessage,
-    MAX_CANDIDATES,
+    encode_framed_message, CandidateSnapshot, CandidateStateUpdate, CandidateViewport,
+    UiClientMessage, UiServerMessage,
 };
-use yivacy_winpipe::{read_frame, read_frame_timeout, write_frame_timeout, PipeStream};
+#[cfg(windows)]
+use yivacy_winpipe::{read_frame, read_frame_timeout, write_preframed_timeout, PipeStream};
 
+#[cfg(windows)]
 const HELLO_TIMEOUT: Duration = Duration::from_secs(2);
+#[cfg(windows)]
 const WRITE_TIMEOUT: Duration = Duration::from_millis(100);
+#[cfg(windows)]
 const LISTENER_RETRY: Duration = Duration::from_millis(200);
 const OUTBOUND_QUEUE: usize = 32;
+
+#[derive(Clone)]
+enum PeerSink {
+    #[cfg(windows)]
+    Pipe {
+        stream: PipeStream,
+        writer: SyncSender<(PipeStream, Vec<u8>)>,
+    },
+    #[cfg(test)]
+    Test(SyncSender<UiServerMessage>),
+}
 
 #[derive(Clone)]
 pub struct PeerSender {
     pub connection: u64,
     pub client_id: String,
-    sender: Arc<Mutex<Option<SyncSender<UiMessage>>>>,
+    sender: Arc<Mutex<Option<PeerSink>>>,
 }
 
 #[derive(Default)]
@@ -183,21 +199,6 @@ impl CandidateRouting {
         Some(self.revision)
     }
 
-    pub fn apply_anchor(&mut self, peer: &PeerSender, anchor: ScreenRect) -> bool {
-        if self.visible_owner().map(|owner| owner.connection) != Some(peer.connection) {
-            return false;
-        }
-        let Some(snapshot) = self.snapshot.as_mut() else {
-            return false;
-        };
-        if snapshot.anchor == anchor {
-            return false;
-        }
-        snapshot.anchor = anchor;
-        self.publish_layout_change();
-        true
-    }
-
     pub fn route_intent(
         &self,
         peer: &PeerSender,
@@ -207,29 +208,27 @@ impl CandidateRouting {
     }
 
     /// Checks the window's list before addressing the bridge's copy of it.
-    pub fn send_candidate_action(
+    pub fn send_candidate_select(
         &self,
-        action: CandidateAction,
-        revision: u64,
+        candidate_id: u32,
+        snapshot_revision: u64,
     ) -> Result<(), RoutingError> {
         let snapshot = self.snapshot.as_ref().ok_or(RoutingError::Unavailable)?;
-        if revision != self.snapshot_revision {
+        if snapshot_revision != self.snapshot_revision {
             return Err(RoutingError::Stale);
         }
-        if let CandidateAction::Select { candidate_id } = action {
-            if !snapshot.selectable {
-                return Err(RoutingError::Stale);
-            }
-            if !snapshot
-                .candidates
-                .iter()
-                .any(|item| item.id == candidate_id)
-            {
-                return Err(RoutingError::Invalid);
-            }
+        if !snapshot.selectable {
+            return Err(RoutingError::Stale);
         }
-        self.send_candidate_message(CandidateMessage::Action {
-            action,
+        if !snapshot
+            .candidates
+            .iter()
+            .any(|item| item.id == candidate_id)
+        {
+            return Err(RoutingError::Invalid);
+        }
+        self.send_ui_message(UiServerMessage::Select {
+            candidate_id,
             snapshot_revision: snapshot.revision,
         })
     }
@@ -239,32 +238,57 @@ impl CandidateRouting {
         if viewport.generation != snapshot.generation {
             return Err(RoutingError::Stale);
         }
-        let count = u32::try_from(snapshot.candidates.len()).unwrap_or(u32::MAX);
-        let valid = !viewport.seats.is_empty()
-            && viewport.seats.len() <= MAX_CANDIDATES
-            && viewport.seats.iter().all(|seat| *seat < count)
+        let count = snapshot.candidates.len();
+        let page_index = usize::from(viewport.page_index);
+        let valid = !viewport.page_starts.is_empty()
+            && viewport.page_starts.windows(2).all(|w| w[0] < w[1])
             && viewport
-                .selected_index
-                .is_none_or(|index| (index as usize) < viewport.seats.len());
+                .page_starts
+                .get(page_index)
+                .is_some_and(|&page_start| {
+                    let page_start = page_start as usize;
+                    let next_start = viewport
+                        .page_starts
+                        .get(page_index + 1)
+                        .map_or(count, |&next| next as usize);
+                    page_start < count
+                        && next_start <= count
+                        && next_start > page_start
+                        && viewport
+                            .selected_index
+                            .is_none_or(|index| (index as usize) < next_start - page_start)
+                });
         if !valid {
             return Err(RoutingError::Invalid);
         }
-        self.send_candidate_message(CandidateMessage::Viewport { viewport })
+        self.send_ui_message(UiServerMessage::Viewport(viewport))
     }
 
-    fn send_candidate_message(&self, message: CandidateMessage) -> Result<(), RoutingError> {
+    fn send_ui_message(&self, message: UiServerMessage) -> Result<(), RoutingError> {
         let active = self.visible_owner().ok_or(RoutingError::Unavailable)?;
         let sender = active
             .sender
             .lock()
             .map_err(|_| RoutingError::Disconnected)?;
-        let Some(sender) = sender.as_ref() else {
+        let Some(sink) = sender.as_ref() else {
             return Err(RoutingError::Disconnected);
         };
-        match sender.try_send(UiMessage::Candidate(message)) {
-            Ok(()) => Ok(()),
-            Err(TrySendError::Full(_)) => Err(RoutingError::Full),
-            Err(TrySendError::Disconnected(_)) => Err(RoutingError::Disconnected),
+        fn map_send_error<T>(error: TrySendError<T>) -> RoutingError {
+            match error {
+                TrySendError::Full(_) => RoutingError::Full,
+                TrySendError::Disconnected(_) => RoutingError::Disconnected,
+            }
+        }
+        match sink {
+            #[cfg(windows)]
+            PeerSink::Pipe { stream, writer } => {
+                let framed = encode_framed_message(&message).map_err(|_| RoutingError::Invalid)?;
+                writer
+                    .try_send((stream.clone(), framed))
+                    .map_err(map_send_error)
+            }
+            #[cfg(test)]
+            PeerSink::Test(tx) => tx.try_send(message).map_err(map_send_error),
         }
     }
 
@@ -283,13 +307,14 @@ impl CandidateRouting {
     }
 }
 
+#[cfg(windows)]
 pub enum CandidatePipeEvent {
     Connected {
         peer: PeerSender,
     },
     Message {
         peer: PeerSender,
-        message: CandidateMessage,
+        message: UiClientMessage,
     },
     Disconnected {
         connection: u64,
@@ -307,6 +332,16 @@ pub fn start_listener(
     let pipe_name = pipe_name.into();
     let callback = Arc::new(callback);
     let peers = Arc::new(Mutex::new(HashMap::<String, (u64, PipeStream)>::new()));
+    let (writer_tx, writer_rx) = mpsc::sync_channel::<(PipeStream, Vec<u8>)>(OUTBOUND_QUEUE);
+    thread::Builder::new()
+        .name("yivacy-ui-writer".to_owned())
+        .spawn(move || {
+            while let Ok((mut stream, framed)) = writer_rx.recv() {
+                if write_preframed_timeout(&mut stream, &framed, WRITE_TIMEOUT).is_err() {
+                    stream.shutdown();
+                }
+            }
+        })?;
     thread::Builder::new()
         .name("yivacy-ui-pipe-listener".to_owned())
         .spawn(move || {
@@ -317,9 +352,10 @@ pub fn start_listener(
                 |connection, stream| {
                     let handler = Arc::clone(&callback);
                     let registry = Arc::clone(&peers);
+                    let writer = writer_tx.clone();
                     if let Err(error) = thread::Builder::new()
                         .name(format!("yivacy-ui-peer-{connection}"))
-                        .spawn(move || serve_peer(connection, stream, registry, handler))
+                        .spawn(move || serve_peer(connection, stream, registry, writer, handler))
                     {
                         crate::diagnostics::ui_debug(&format!(
                             "could not start candidate peer {connection}: {error}"
@@ -328,17 +364,6 @@ pub fn start_listener(
                 },
             );
         })
-}
-
-#[cfg(not(windows))]
-pub fn start_listener(
-    _pipe_name: impl Into<String>,
-    _callback: impl Fn(CandidatePipeEvent) + Send + Sync + 'static,
-) -> std::io::Result<std::thread::JoinHandle<()>> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "named pipe listener is only available on Windows",
-    ))
 }
 
 #[cfg(windows)]
@@ -362,16 +387,21 @@ fn serve_peer(
     connection: u64,
     mut stream: PipeStream,
     peers: Arc<Mutex<HashMap<String, (u64, PipeStream)>>>,
+    writer: SyncSender<(PipeStream, Vec<u8>)>,
     callback: Arc<dyn Fn(CandidatePipeEvent) + Send + Sync>,
 ) {
     let Ok(Some(hello_frame)) = read_frame_timeout(&mut stream, HELLO_TIMEOUT) else {
         stream.shutdown();
         return;
     };
-    let Ok(UiMessage::Hello { client_id }) = decode_ui_message(&hello_frame) else {
+    let Ok(UiClientMessage::Hello { client_id }) = decode_ui_client_message(&hello_frame) else {
         stream.shutdown();
         return;
     };
+    if !validate_identifier(&client_id) {
+        stream.shutdown();
+        return;
+    }
     let replaced = {
         let Ok(mut peers) = peers.lock() else {
             stream.shutdown();
@@ -388,36 +418,13 @@ fn serve_peer(
         }
         peers.insert(client_id.clone(), (connection, stream.clone()))
     };
-    let (sender, receiver) = mpsc::sync_channel(OUTBOUND_QUEUE);
     let peer = PeerSender {
         connection,
         client_id: client_id.clone(),
-        sender: Arc::new(Mutex::new(Some(sender))),
-    };
-    let mut writer_stream = stream.clone();
-    let writer = std::thread::Builder::new()
-        .name(format!("yivacy-ui-writer-{connection}"))
-        .spawn(move || {
-            while let Ok(message) = receiver.recv() {
-                let Ok(payload) = encode_ui_message(&message) else {
-                    break;
-                };
-                if write_frame_timeout(&mut writer_stream, &payload, WRITE_TIMEOUT).is_err() {
-                    break;
-                }
-            }
-            writer_stream.shutdown();
-        });
-    let writer = match writer {
-        Ok(writer) => writer,
-        Err(_) => {
-            stream.shutdown();
-            if let Some((_, old_stream)) = replaced {
-                old_stream.shutdown();
-            }
-            forget_peer(&peers, &client_id, connection);
-            return;
-        }
+        sender: Arc::new(Mutex::new(Some(PeerSink::Pipe {
+            stream: stream.clone(),
+            writer,
+        }))),
     };
 
     callback(CandidatePipeEvent::Connected { peer: peer.clone() });
@@ -425,18 +432,17 @@ fn serve_peer(
         old_stream.shutdown();
     }
 
-    while let Some(UiMessage::Candidate(
-        message @ (CandidateMessage::Snapshot { .. }
-        | CandidateMessage::CandidatePage { .. }
-        | CandidateMessage::State { .. }
-        | CandidateMessage::Anchor { .. }
-        | CandidateMessage::Intent { .. }
-        | CandidateMessage::SettingsOpen
-        | CandidateMessage::Shutdown),
-    )) = read_frame(&mut stream)
+    while let Some(
+        message @ (UiClientMessage::Snapshot(_)
+        | UiClientMessage::Append { .. }
+        | UiClientMessage::State(_)
+        | UiClientMessage::Intent(_)
+        | UiClientMessage::SettingsOpen
+        | UiClientMessage::Shutdown),
+    ) = read_frame(&mut stream)
         .ok()
         .flatten()
-        .and_then(|frame| decode_ui_message(&frame).ok())
+        .and_then(|frame| decode_ui_client_message(&frame).ok())
     {
         callback(CandidatePipeEvent::Message {
             peer: peer.clone(),
@@ -448,7 +454,6 @@ fn serve_peer(
     if let Ok(mut sender) = peer.sender.lock() {
         sender.take();
     }
-    let _ = writer.join();
     forget_peer(&peers, &client_id, connection);
     callback(CandidatePipeEvent::Disconnected {
         connection,

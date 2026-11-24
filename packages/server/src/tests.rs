@@ -80,17 +80,16 @@ macro_rules! yivacy_tests {
     };
     (server) => {
         use super::*;
-        use yivacy_ipc::engine::{
-            decode_engine_response, CandidateUpdateKind, SessionView, UpdateResponse,
-        };
+        use yivacy_ipc::engine::{decode_engine_response, CandidateUpdateKind, SessionView};
         use yivacy_ipc::CandidateItem;
+        use yivacy_winpipe::read_frame_timeout;
 
-        fn sample_view(count: usize, selectable: bool, commit: Option<Vec<u16>>) -> SessionView {
+        fn sample_view(count: usize, selectable: bool, commit: Option<&str>) -> SessionView {
             SessionView {
                 composing: true,
-                preedit_utf16: vec![b'a' as u16],
+                preedit: "a".into(),
                 cursor_utf16: 1,
-                commit_utf16: commit,
+                commit: commit.map(str::to_owned),
                 end_composition: false,
                 teardown_policy: yivacy_engine::TeardownPolicy::CommitPreedit,
                 candidates_selectable: selectable,
@@ -107,51 +106,73 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn encode_response_frames_splits_selectable_updates_into_preview_page_and_append() {
-            // 130 candidates -> 64 CandidatePreview + 64 CandidatePage + 2 Update (Append).
+        fn write_response_frames_streams_preview_and_tail_for_query_candidates() {
+            let pipe_name = format!(r"\\.\pipe\YivacyIme.Test.SrvFrames.{}", std::process::id());
+            let cli_handle = std::thread::spawn({
+                let pipe_name = pipe_name.clone();
+                move || PipeStream::connect(&pipe_name, Duration::from_secs(2)).unwrap()
+            });
+            let mut srv_stream =
+                PipeStream::server_timeout(&pipe_name, true, Duration::from_secs(2)).unwrap();
+            let mut cli_stream = cli_handle.join().unwrap();
+
+            // 130 candidates on QueryCandidates -> 64 CandidatePreview + 66 Update (Append).
             let total = CANDIDATES_PER_TRANSFER_PAGE * 2 + 2;
-            let frames = encode_response_frames(EngineResponse::Update(UpdateResponse {
-                view: sample_view(total, true, None),
-            }))
+            write_response_frames(
+                EngineResponse::Update(sample_view(total, true, None)),
+                &mut srv_stream,
+                Duration::from_secs(2),
+                true,
+            )
             .unwrap();
-            assert_eq!(frames.len(), 3);
-
-            let first = decode_engine_response(&frames[0]).unwrap();
-            let middle = decode_engine_response(&frames[1]).unwrap();
-            let last = decode_engine_response(&frames[2]).unwrap();
-
+            let first = decode_engine_response(
+                &read_frame_timeout(&mut cli_stream, Duration::from_secs(2))
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap();
+            let last = decode_engine_response(
+                &read_frame_timeout(&mut cli_stream, Duration::from_secs(2))
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap();
             assert!(matches!(
                 first,
-                EngineResponse::CandidatePreview(ref u)
-                    if u.view.candidates.len() == CANDIDATES_PER_TRANSFER_PAGE
-                        && u.view.candidate_update == CandidateUpdateKind::Replace
-            ));
-            assert!(matches!(
-                middle,
-                EngineResponse::CandidatePage(ref p) if p.candidates.len() == CANDIDATES_PER_TRANSFER_PAGE
+                EngineResponse::CandidatePreview(ref v)
+                    if v.candidates.len() == CANDIDATES_PER_TRANSFER_PAGE
+                        && v.candidate_update == CandidateUpdateKind::Replace
             ));
             assert!(matches!(
                 last,
-                EngineResponse::Update(ref u)
-                    if u.view.candidates.len() == 2
-                        && u.view.candidate_update == CandidateUpdateKind::Append
+                EngineResponse::Update(ref v)
+                    if v.candidates.len() == CANDIDATES_PER_TRANSFER_PAGE + 2
+                        && v.candidate_update == CandidateUpdateKind::Append
             ));
 
-            // Commit responses do NOT emit CandidatePreview and retain Replace on the final Update.
-            let commit_frames = encode_response_frames(EngineResponse::Update(UpdateResponse {
-                view: sample_view(CANDIDATES_PER_TRANSFER_PAGE + 1, true, Some(vec![b'x' as u16])),
-            }))
+            // Commit responses or non-query responses emit a single Update frame.
+            write_response_frames(
+                EngineResponse::Update(sample_view(
+                    CANDIDATES_PER_TRANSFER_PAGE + 1,
+                    true,
+                    Some("x"),
+                )),
+                &mut srv_stream,
+                Duration::from_secs(2),
+                true,
+            )
             .unwrap();
-            assert_eq!(commit_frames.len(), 2);
+            let single = decode_engine_response(
+                &read_frame_timeout(&mut cli_stream, Duration::from_secs(2))
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap();
             assert!(matches!(
-                decode_engine_response(&commit_frames[0]).unwrap(),
-                EngineResponse::CandidatePage(p) if p.candidates.len() == CANDIDATES_PER_TRANSFER_PAGE
-            ));
-            assert!(matches!(
-                decode_engine_response(&commit_frames[1]).unwrap(),
-                EngineResponse::Update(u)
-                    if u.view.candidates.len() == 1
-                        && u.view.candidate_update == CandidateUpdateKind::Replace
+                single,
+                EngineResponse::Update(v)
+                    if v.candidates.len() == CANDIDATES_PER_TRANSFER_PAGE + 1
+                        && v.candidate_update == CandidateUpdateKind::Replace
             ));
         }
 
@@ -186,9 +207,9 @@ macro_rules! yivacy_tests {
             tx.send(HostMessage::Request {
                 connection: 1,
                 process_id: std::process::id(),
-                request: EngineRequest::Hello(yivacy_ipc::engine::HelloRequest {
+                request: EngineRequest::Hello {
                     client_id: "srv-test".into(),
-                }),
+                },
                 refresh_cancellation: None,
                 reply: HostReply {
                     sender: reply_tx.clone(),
@@ -199,7 +220,7 @@ macro_rules! yivacy_tests {
             .unwrap();
             assert!(matches!(
                 reply_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
-                EngineResponse::Hello(_)
+                EngineResponse::Ack
             ));
 
             drop(tx);
@@ -214,9 +235,7 @@ macro_rules! yivacy_tests {
                 ConfigKeyModifiers as KeyModifiers, ConfigKeyOutput as KeyOutput,
                 ConfigKeyPattern as KeyPattern, KeyEventPhase,
             };
-            use yivacy_ipc::engine::{
-                AttachRequest, HelloRequest, KeyContext, KeyRouteRequest, KeyStrokeView,
-            };
+            use yivacy_ipc::engine::{KeyContext, KeyRouteRequest, KeyStrokeView};
 
             let mappings = vec![
                 KeyMapping {
@@ -297,10 +316,10 @@ macro_rules! yivacy_tests {
                 reply_rx
             };
 
-            let _ = send_req(1, &srv_owner, EngineRequest::Hello(HelloRequest { client_id: "c1".into() }))
+            let _ = send_req(1, &srv_owner, EngineRequest::Hello { client_id: "c1".into() })
                 .recv_timeout(Duration::from_secs(2))
                 .unwrap();
-            let _ = send_req(1, &srv_owner, EngineRequest::Attach(AttachRequest {}))
+            let _ = send_req(1, &srv_owner, EngineRequest::Attach)
                 .recv_timeout(Duration::from_secs(2))
                 .unwrap();
             let _ = send_req(
@@ -316,7 +335,6 @@ macro_rules! yivacy_tests {
                     context: KeyContext {
                         input_mode: yivacy_engine::ConfigInputMode::Chinese,
                         viewport: None,
-                        navigation_pending: false,
                         tap_chorded: false,
                     },
                 }),
@@ -349,14 +367,13 @@ macro_rules! yivacy_tests {
                     context: KeyContext {
                         input_mode: yivacy_engine::ConfigInputMode::Chinese,
                         viewport: None,
-                        navigation_pending: false,
                         tap_chorded: false,
                     },
                 }),
             );
             // Synchronize FIFO queue so RouteKeyEvent is registered before closing owner's pipe.
             assert!(matches!(
-                send_req(2, &srv_aux, EngineRequest::Probe { client_id: "c1".into() })
+                send_req(3, &srv_aux, EngineRequest::Hello { client_id: "aux-sync".into() })
                     .recv_timeout(Duration::from_secs(2))
                     .unwrap(),
                 EngineResponse::Ack
@@ -368,11 +385,11 @@ macro_rules! yivacy_tests {
 
             assert!(matches!(
                 key_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
-                EngineResponse::Error(e) if e.code == error_code::NO_ACTIVE_SESSION
+                EngineResponse::Error { code: error_code::NO_ACTIVE_SESSION }
             ));
             assert!(matches!(
                 aux_query_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
-                EngineResponse::Error(e) if e.code == error_code::NO_ACTIVE_SESSION
+                EngineResponse::Error { code: error_code::NO_ACTIVE_SESSION }
             ));
 
             drop(tx);
@@ -428,9 +445,9 @@ macro_rules! yivacy_tests {
             tx.send(HostMessage::Request {
                 connection: 1,
                 process_id: std::process::id(),
-                request: EngineRequest::Hello(yivacy_ipc::engine::HelloRequest {
+                request: EngineRequest::Hello {
                     client_id: "srv-shutdown-test".into(),
-                }),
+                },
                 refresh_cancellation: None,
                 reply: HostReply {
                     sender: hello_tx,
@@ -441,7 +458,7 @@ macro_rules! yivacy_tests {
             .unwrap();
             assert!(matches!(
                 hello_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
-                EngineResponse::Hello(_)
+                EngineResponse::Ack
             ));
 
             tx.send(HostMessage::Request {

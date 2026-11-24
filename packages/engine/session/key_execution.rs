@@ -400,7 +400,8 @@ impl Session {
             return None;
         }
         let offset = usize::try_from(viewport.selected_index?).ok()?;
-        let seat = usize::try_from(*viewport.seats.get(offset)?).ok()?;
+        let seat = (offset < usize::from(viewport.page_len))
+            .then(|| viewport.page_start as usize + offset)?;
         self.snapshot
             .candidates
             .get(seat)
@@ -409,9 +410,9 @@ impl Session {
 
     /// Candidate-table index of the candidate the host shows at `offset`.
     ///
-    /// A page from the current generation is resolved through its seats; a page
-    /// from an older generation is ignored and the same offset is used against
-    /// the fresh table, because the host still shows replaced candidates.
+    /// A page from the current generation is resolved through its page slice;
+    /// a page from an older generation is ignored and the same offset is used
+    /// against the fresh table, because the host still shows replaced candidates.
     fn seat_at(&self, context: &KeyRoutingContext, offset: usize) -> Option<usize> {
         let Some(viewport) = context.viewport.as_ref() else {
             return Some(offset);
@@ -419,10 +420,7 @@ impl Session {
         if viewport.generation != self.snapshot.generation {
             return Some(offset);
         }
-        viewport
-            .seats
-            .get(offset)
-            .and_then(|seat| usize::try_from(*seat).ok())
+        (offset < usize::from(viewport.page_len)).then(|| viewport.page_start as usize + offset)
     }
 
     fn candidate_id_at(&self, context: &KeyRoutingContext, offset: usize) -> Option<u32> {

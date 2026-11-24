@@ -22,15 +22,13 @@ pub(super) fn engine_command(command: &str) -> i32 {
             Duration::from_millis(500),
             Duration::from_secs(5),
         ) {
-            Ok(EngineResponse::Status(status)) => {
-                match serde_json::to_string_pretty(&status.status) {
-                    Ok(json) => {
-                        println!("{json}");
-                        0
-                    }
-                    Err(_) => 2,
+            Ok(EngineResponse::Status(status)) => match serde_json::to_string_pretty(&status) {
+                Ok(json) => {
+                    println!("{json}");
+                    0
                 }
-            }
+                Err(_) => 2,
+            },
             Ok(EngineResponse::Shutdown) => {
                 println!("engine shutdown requested on the Named Pipe");
                 0

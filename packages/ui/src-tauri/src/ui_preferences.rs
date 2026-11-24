@@ -8,12 +8,12 @@
 use crate::error::UiError;
 use garde::Validate;
 use serde::{Deserialize, Serialize};
-use yivacy_host::DataRoot;
-use yivacy_ipc::candidate::{
+use yivacy_host::ui_contracts::{
     DEFAULT_CANDIDATES_PER_PAGE, DEFAULT_CANDIDATE_ENTER_MS, DEFAULT_CANDIDATE_EXIT_MS,
     DEFAULT_CANDIDATE_HIGHLIGHT_MS, MAX_CANDIDATES_PER_PAGE, MAX_CANDIDATE_ANIMATION_MS,
     MAX_CANDIDATE_HIGHLIGHT_MS, MIN_CANDIDATES_PER_PAGE,
 };
+use yivacy_host::DataRoot;
 
 #[derive(Deserialize)]
 struct CandidateTheme {

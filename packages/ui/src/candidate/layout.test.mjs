@@ -26,7 +26,6 @@ test("candidate navigation matches tests/fixtures/candidate-navigation.json cont
         navigation_id: state.navigationId,
         page_index: state.pageIndex,
         generation: navFixture.snapshot.generation,
-        seats: candidates.slice(start, end).map((_, offset) => start + offset),
         selected_index: selectedIndex === -1 ? null : selectedIndex,
       };
     };

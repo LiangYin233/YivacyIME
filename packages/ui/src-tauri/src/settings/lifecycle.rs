@@ -53,14 +53,11 @@ fn spawn_engine_server(server_path: &Path, root: &DataRoot) -> Result<Child, UiE
 fn wait_for_engine_stop(timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
-        match query_engine_status() {
-            Ok(_) => std::thread::sleep(Duration::from_millis(80)),
-            Err(error) if is_engine_offline(&error) => {
-                std::thread::sleep(Duration::from_millis(150));
-                return true;
-            }
-            Err(_) => std::thread::sleep(Duration::from_millis(80)),
+        if !yivacy_winpipe::ProcessMutex::exists(yivacy_winpipe::ENGINE_SERVER_MUTEX_NAME) {
+            std::thread::sleep(Duration::from_millis(50));
+            return true;
         }
+        std::thread::sleep(Duration::from_millis(50));
     }
     false
 }
@@ -88,9 +85,6 @@ fn start_engine_for_lifecycle(
 fn wait_for_engine_start(child: &mut Child, timeout: Duration) -> Result<EngineStatus, UiError> {
     let deadline = Instant::now() + timeout;
     loop {
-        if let Ok(status) = query_engine_status() {
-            return Ok(status);
-        }
         if let Some(exit) = child
             .try_wait()
             .map_err(|_| UiError::new("engine_start_failed"))?
@@ -99,6 +93,11 @@ fn wait_for_engine_start(child: &mut Child, timeout: Duration) -> Result<EngineS
                 "engine_start_failed_{}",
                 exit.code().unwrap_or_default()
             )));
+        }
+        if yivacy_winpipe::ProcessMutex::exists(yivacy_winpipe::ENGINE_SERVER_MUTEX_NAME) {
+            if let Ok(status) = query_engine_status() {
+                return Ok(status);
+            }
         }
         if Instant::now() >= deadline {
             return Err(UiError::new("engine_start_timeout"));

@@ -41,7 +41,7 @@ mod windows_platform {
     };
     use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
     use yivacy_ipc::engine::{EngineRequest, EngineResponse, ENGINE_PIPE_NAME};
-    use yivacy_ipc::{CandidateMessage, UiMessage, UI_PIPE_NAME};
+    use yivacy_ipc::{UiClientMessage, UI_PIPE_NAME};
     use yivacy_winpipe::{
         engine as engine_transport, read_frame_after_idle, read_frame_timeout, write_frame_timeout,
         PipeStream, ProcessMutex, ENGINE_SERVER_MUTEX_NAME, RUNTIME_SUPERVISOR_MUTEX_NAME,
@@ -1349,11 +1349,8 @@ mod windows_platform {
         else {
             return;
         };
-        let _ = yivacy_winpipe::ui::write_message(
-            &mut pipe,
-            &UiMessage::Candidate(CandidateMessage::Shutdown),
-            IPC_TIMEOUT,
-        );
+        let _ =
+            yivacy_winpipe::ui::write_message(&mut pipe, &UiClientMessage::Shutdown, IPC_TIMEOUT);
     }
 
     fn system_ctfmon_path() -> io::Result<PathBuf> {

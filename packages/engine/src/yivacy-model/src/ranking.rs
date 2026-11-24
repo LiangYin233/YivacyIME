@@ -151,8 +151,12 @@ impl<'a> CandidateRanker<'a> {
         self.single_syllable_query
     }
 
+    pub(crate) fn direct_texts(&self) -> &HashSet<String> {
+        &self.direct_texts
+    }
+
     pub(crate) fn score_dictionary_candidate(
-        &mut self,
+        &self,
         candidate: &mut Candidate,
         cancellation: Option<&AtomicBool>,
     ) {
@@ -222,7 +226,7 @@ impl<'a> CandidateRanker<'a> {
             self.compute_best_complete_score(&decoded_entries)
         });
 
-        let mut supplemental = yivacy_rules::measure_stage!(timings, decoded_merge_ns, {
+        let supplemental = yivacy_rules::measure_stage!(timings, decoded_merge_ns, {
             self.merge_decoded_beam_results(decoded_entries)
         });
         self.best_full_pinyin_score =
@@ -234,14 +238,6 @@ impl<'a> CandidateRanker<'a> {
                 })
             };
 
-        if let Some(full_score) = self.best_full_pinyin_score {
-            if self.single_syllable_query {
-                shift_below_cap(&mut self.exact_candidates, full_score, |_, entry| {
-                    !entry.candidate.is_correction() && entry.candidate.is_abbreviation()
-                });
-            }
-            self.shift_supplemental_candidates(&mut supplemental, full_score);
-        }
         self.supplemental_candidates = supplemental;
         self.complete_code_exists = self
             .exact_candidates
@@ -328,43 +324,91 @@ impl<'a> CandidateRanker<'a> {
             .min()
     }
 
-    fn shift_supplemental_candidates(
-        &mut self,
-        supplemental_candidates: &mut [RankedEntry],
-        full_score: i32,
-    ) {
-        let groups: Vec<Option<ShiftGroup>> = supplemental_candidates
+    fn apply_unified_role_caps(&mut self) {
+        let Some(full_score) = self.best_full_pinyin_score else {
+            return;
+        };
+        let exact_groups: Vec<Option<ShiftGroup>> = self
+            .exact_candidates
             .iter()
             .map(|entry| {
-                if entry.candidate.is_correction() {
-                    return None;
-                }
-                match entry.match_kind? {
+                (self.single_syllable_query
+                    && !entry.candidate.is_correction()
+                    && entry.candidate.is_abbreviation())
+                .then_some(ShiftGroup::Abbreviation)
+            })
+            .collect();
+        let analysis = self.analysis;
+        let flattened_code_len = self.flattened_code_len;
+        let single_syllable_query = self.single_syllable_query;
+        let user_context = self.scoring.user_context;
+        let mut supplemental_groups = Vec::with_capacity(self.supplemental_candidates.len());
+        for entry in &mut self.supplemental_candidates {
+            let group = if entry.candidate.is_correction() {
+                None
+            } else {
+                match entry.match_kind(analysis, &mut self.reading_cache) {
                     CandidateMatchKind::Abbreviation => Some(ShiftGroup::Abbreviation),
                     CandidateMatchKind::PrefixCompletion => {
-                        if self.prefix_has_learning_preference(
-                            &entry.candidate,
-                            entry.token_path_opt(),
-                        ) {
-                            Some(ShiftGroup::LearnedPrefix)
-                        } else {
+                        let extends_input =
+                            entry.candidate.code.chars().count() > flattened_code_len;
+                        let learned = !single_syllable_query
+                            && candidate_has_learning_preference(
+                                &entry.candidate,
+                                entry.token_path_opt(),
+                                user_context,
+                            );
+                        if extends_input && !learned {
                             Some(ShiftGroup::BasePrefix)
+                        } else {
+                            Some(ShiftGroup::LearnedPrefix)
                         }
                     }
                     _ => None,
                 }
-            })
-            .collect();
-        shift_below_cap(supplemental_candidates, full_score, |index, _| {
-            groups[index] == Some(ShiftGroup::Abbreviation)
-        });
+            };
+            supplemental_groups.push(group);
+        }
         let prefix_cap = self.prefix_base_cap().unwrap_or(full_score);
-        shift_below_cap(supplemental_candidates, prefix_cap, |index, _| {
-            groups[index] == Some(ShiftGroup::BasePrefix)
-        });
-        shift_below_cap(supplemental_candidates, full_score, |index, _| {
-            groups[index] == Some(ShiftGroup::LearnedPrefix)
-        });
+        for (group, cap) in [
+            (ShiftGroup::Abbreviation, full_score),
+            (ShiftGroup::BasePrefix, prefix_cap),
+            (ShiftGroup::LearnedPrefix, full_score),
+        ] {
+            let max_score = self
+                .exact_candidates
+                .iter()
+                .zip(exact_groups.iter())
+                .chain(
+                    self.supplemental_candidates
+                        .iter()
+                        .zip(supplemental_groups.iter()),
+                )
+                .filter_map(|(entry, entry_group)| {
+                    (*entry_group == Some(group)).then_some(entry.candidate.score_q16)
+                })
+                .max();
+            let Some(max_score) = max_score else {
+                continue;
+            };
+            if max_score >= cap {
+                let delta = max_score.saturating_sub(cap).saturating_add(1);
+                for (entry, entry_group) in self
+                    .exact_candidates
+                    .iter_mut()
+                    .zip(exact_groups.iter())
+                    .chain(
+                        self.supplemental_candidates
+                            .iter_mut()
+                            .zip(supplemental_groups.iter()),
+                    )
+                {
+                    if *entry_group == Some(group) {
+                        entry.candidate.score_q16 = entry.candidate.score_q16.saturating_sub(delta);
+                    }
+                }
+            }
+        }
     }
 
     pub(crate) fn record_abbreviations(&mut self, abbreviations: Vec<Candidate>) {
@@ -377,17 +421,6 @@ impl<'a> CandidateRanker<'a> {
             })
             .collect();
         retain_non_direct(&mut entries, self.input_code_len, &self.direct_texts);
-        if let Some(full_score) = self.best_full_pinyin_score {
-            let is_abbr: Vec<bool> = entries
-                .iter_mut()
-                .map(|entry| {
-                    !entry.candidate.is_correction()
-                        && entry.match_kind(self.analysis, &mut self.reading_cache)
-                            == CandidateMatchKind::Abbreviation
-                })
-                .collect();
-            shift_below_cap(&mut entries, full_score, |index, _| is_abbr[index]);
-        }
         self.supplemental_candidates.extend(entries);
     }
 
@@ -422,7 +455,7 @@ impl<'a> CandidateRanker<'a> {
     }
 
     pub(crate) fn score_prefix_candidate(
-        &mut self,
+        &self,
         candidate: &mut Candidate,
         cancellation: Option<&AtomicBool>,
     ) {
@@ -441,35 +474,6 @@ impl<'a> CandidateRanker<'a> {
             .map(|candidate| RankedEntry::from_candidate(candidate, None, false))
             .collect();
         retain_non_direct(&mut entries, self.input_code_len, &self.direct_texts);
-        if let Some(base_cap) = self.prefix_base_cap() {
-            let groups: Vec<Option<ShiftGroup>> = entries
-                .iter_mut()
-                .map(|entry| {
-                    if entry.candidate.is_correction()
-                        || entry.match_kind(self.analysis, &mut self.reading_cache)
-                            != CandidateMatchKind::PrefixCompletion
-                    {
-                        return None;
-                    }
-                    let extends_input =
-                        entry.candidate.code.chars().count() > self.flattened_code_len;
-                    if extends_input && !self.prefix_has_learning_preference(&entry.candidate, None)
-                    {
-                        Some(ShiftGroup::BasePrefix)
-                    } else {
-                        Some(ShiftGroup::LearnedPrefix)
-                    }
-                })
-                .collect();
-            shift_below_cap(&mut entries, base_cap, |index, _| {
-                groups[index] == Some(ShiftGroup::BasePrefix)
-            });
-            if let Some(full_score) = self.best_full_pinyin_score {
-                shift_below_cap(&mut entries, full_score, |index, _| {
-                    groups[index] == Some(ShiftGroup::LearnedPrefix)
-                });
-            }
-        }
         for entry in &mut entries {
             if entry.candidate.code.chars().count() > self.flattened_code_len
                 && !self
@@ -481,6 +485,10 @@ impl<'a> CandidateRanker<'a> {
             }
         }
         self.supplemental_candidates.extend(entries);
+    }
+
+    pub(crate) fn finish_supplemental_candidates(&mut self) {
+        self.apply_unified_role_caps();
         if self.single_final_query {
             self.prune_for_single_final_query();
         }
@@ -558,6 +566,7 @@ impl<'a> CandidateRanker<'a> {
                 .flatten();
             let merged = merge_regular_and_corrections(
                 all_candidates,
+                code,
                 self.canonical_code,
                 parameters,
                 None,
@@ -674,7 +683,7 @@ impl<'a> CandidateRanker<'a> {
     }
 
     fn apply_dictionary_context_rank(
-        &mut self,
+        &self,
         candidate: &mut Candidate,
         cancellation: Option<&AtomicBool>,
     ) {
@@ -892,29 +901,6 @@ enum ShiftGroup {
     Abbreviation,
     BasePrefix,
     LearnedPrefix,
-}
-
-fn shift_below_cap(
-    entries: &mut [RankedEntry],
-    cap: i32,
-    matches: impl Fn(usize, &RankedEntry) -> bool,
-) {
-    let Some(max_score) = entries
-        .iter()
-        .enumerate()
-        .filter_map(|(index, entry)| matches(index, entry).then_some(entry.candidate.score_q16))
-        .max()
-    else {
-        return;
-    };
-    if max_score >= cap {
-        let delta = max_score.saturating_sub(cap).saturating_add(1);
-        for (index, entry) in entries.iter_mut().enumerate() {
-            if matches(index, entry) {
-                entry.candidate.score_q16 = entry.candidate.score_q16.saturating_sub(delta);
-            }
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1166,12 +1152,16 @@ fn code_len_without_separators(code: &str) -> usize {
 fn is_committable(
     candidate: &Candidate,
     input_code: &str,
+    canonical_code: &str,
     flattened_input_code: &str,
+    flattened_canonical_code: &str,
     input_code_len: usize,
 ) -> bool {
     candidate.code == input_code
         || (usize::from(candidate.consumed_code_len) == input_code_len
-            && candidate.code == flattened_input_code)
+            && (candidate.code == flattened_input_code
+                || candidate.code == canonical_code
+                || candidate.code == flattened_canonical_code))
         || candidate.is_abbreviation()
 }
 
@@ -1220,12 +1210,14 @@ fn merge_entry_winner(current: &mut RankedEntry, incoming: RankedEntry) {
 fn merge_candidates(
     mut entries: Vec<RankedEntry>,
     input_code: &str,
+    canonical_code: &str,
     limit: Option<usize>,
 ) -> Vec<RankedEntry> {
     if entries.is_empty() {
         return Vec::new();
     }
     let flattened_input_code = yivacy_pinyin::strip_code_separators(input_code);
+    let flattened_canonical_code = yivacy_pinyin::strip_code_separators(canonical_code);
     let input_code_len = input_code.chars().count();
     entries.sort_by(|left, right| {
         left.candidate
@@ -1240,7 +1232,9 @@ fn merge_candidates(
     let mut can_commit = is_committable(
         &current.candidate,
         input_code,
+        canonical_code,
         &flattened_input_code,
+        &flattened_canonical_code,
         input_code_len,
     );
     let mut gram_score = initial_gram_score(&current.candidate);
@@ -1250,7 +1244,9 @@ fn merge_candidates(
             can_commit |= is_committable(
                 &entry.candidate,
                 input_code,
+                canonical_code,
                 &flattened_input_code,
+                &flattened_canonical_code,
                 input_code_len,
             );
             if let Some(score) = initial_gram_score(&entry.candidate) {
@@ -1263,7 +1259,9 @@ fn merge_candidates(
             can_commit = is_committable(
                 &current.candidate,
                 input_code,
+                canonical_code,
                 &flattened_input_code,
+                &flattened_canonical_code,
                 input_code_len,
             );
             gram_score = initial_gram_score(&current.candidate);
@@ -1370,6 +1368,7 @@ fn append_correction_candidates(
 fn merge_regular_and_corrections(
     entries: Vec<RankedEntry>,
     input_code: &str,
+    canonical_code: &str,
     parameters: &EngineParameters,
     budget_limit: Option<usize>,
     correction_edit_penalty_q16: i32,
@@ -1378,10 +1377,11 @@ fn merge_regular_and_corrections(
     let (corrections, regular): (Vec<_>, Vec<_>) = entries
         .into_iter()
         .partition(|entry| entry.candidate.is_correction());
-    let regular = merge_candidates(regular, input_code, budget_limit);
+    let regular = merge_candidates(regular, input_code, canonical_code, budget_limit);
     let corrections = merge_candidates(
         corrections,
         input_code,
+        canonical_code,
         Some(parameters.decoder.max_correction_candidates),
     );
     append_correction_candidates(
@@ -1426,6 +1426,7 @@ pub(crate) fn rank_final_candidates(
         .collect();
     merge_regular_and_corrections(
         entries,
+        input_code,
         input_code,
         parameters,
         Some(parameters.decoder.max_word_candidates),

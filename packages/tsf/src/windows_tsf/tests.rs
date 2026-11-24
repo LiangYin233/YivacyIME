@@ -448,6 +448,37 @@ macro_rules! yivacy_tests {
             slot.borrow_mut().generation = 1;
             assert!(!state.should_run_async_edit(0x1234, &slot, 0, true));
             assert!(state.should_run_async_edit(0x1234, &slot, 1, true));
+
+            let key_stroke = |vk: u16, modifiers: u16| yivacy_ipc::engine::KeyStrokeView {
+                virtual_key: vk,
+                modifiers: yivacy_ipc::engine::KeyModifiers(modifiers),
+                ..Default::default()
+            };
+            state.note_unclaimed_key_down(&key_stroke(yivacy_ipc::engine::key_codes::VK_3, 0), false);
+            assert!(state.last_key_was_digit.get());
+            // Modifier keys leave `last_key_was_digit` intact (e.g. Shift before `:`).
+            state.note_unclaimed_key_down(
+                &key_stroke(
+                    yivacy_ipc::engine::key_codes::VK_SHIFT,
+                    yivacy_ipc::engine::KeyModifiers::SHIFT,
+                ),
+                false,
+            );
+            assert!(state.last_key_was_digit.get());
+            // Numpad digits while idle also arm `last_key_was_digit`; composing/non-digit/teardown clears it.
+            state.note_unclaimed_key_down(
+                &key_stroke(yivacy_ipc::engine::key_codes::VK_NUMPAD7, 0),
+                false,
+            );
+            assert!(state.last_key_was_digit.get());
+            state.note_unclaimed_key_down(&key_stroke(yivacy_ipc::engine::key_codes::VK_A, 0), false);
+            assert!(!state.last_key_was_digit.get());
+            state.note_unclaimed_key_down(&key_stroke(yivacy_ipc::engine::key_codes::VK_3, 0), true);
+            assert!(!state.last_key_was_digit.get());
+            state.note_unclaimed_key_down(&key_stroke(yivacy_ipc::engine::key_codes::VK_3, 0), false);
+            assert!(state.last_key_was_digit.get());
+            state.end_session(None, EndSessionDisposition::TeardownCached, false, "reset");
+            assert!(!state.last_key_was_digit.get());
         }
     };
     (runtime) => {

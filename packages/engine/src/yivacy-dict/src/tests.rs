@@ -72,7 +72,7 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_syllables("卢尔", ["lu", "er"], 10),
             ]);
             assert_eq!(dict.lookup("ci", 8).next().unwrap().text(), "词");
-            assert_eq!(dict.lookup("ci", 8).next().unwrap().weight(), 5);
+            assert_eq!(dict.lookup("ci", 8).next().unwrap().weight(), 9);
             assert!(dict.lookup("m", 8).next().is_none());
             assert!(dict.lookup("ng", 8).next().is_none());
             assert_eq!(dict.lookup("nve", 8).next().unwrap().text(), "女");

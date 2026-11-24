@@ -1,6 +1,6 @@
 import type {
   AbbreviationPresetId, CandidateUiConfig, ConfigIssue, EngineRuntimeStatus, ExtensionConfig,
-  PagingShortcutId, SettingsState, ToggleShortcutKeyId, UserDictionaryCounts,
+  FuzzyPinyinConfig, PagingShortcutId, SettingsState, ToggleShortcutKeyId, UserDictionaryCounts,
   UserDictionaryLayer, UserDictionaryPage,
 } from "./types";
 
@@ -16,6 +16,7 @@ export type SettingsChange =
   | { type: "toggle_shortcuts"; keys: ToggleShortcutKeyId[] }
   | { type: "paging_shortcut"; id: PagingShortcutId; enabled: boolean }
   | { type: "abbreviation"; id: AbbreviationPresetId; enabled: boolean }
+  | { type: "fuzzy_pinyin"; fuzzy_pinyin: FuzzyPinyinConfig }
   | { type: "reset_key_mappings" }
   | { type: "import_dictionary"; path: string }
   | { type: "remove_dictionary"; file: string }

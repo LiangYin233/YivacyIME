@@ -2,6 +2,7 @@ macro_rules! yivacy_tests {
     (emoji) => {
         use super::*;
         use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        use yivacy_types::ErrorCode;
 
         struct TempDir(std::path::PathBuf);
         impl TempDir {
@@ -157,6 +158,22 @@ macro_rules! yivacy_tests {
             let dec_hits = NumModeProvider.query("ershi'dian'wu", None).unwrap();
             assert!(dec_hits.iter().any(|c| c.text == "贰拾点伍"));
 
+            let arabic_int = NumModeProvider.query("1234", None).unwrap();
+            assert_eq!(arabic_int[0].text, "壹仟贰佰叁拾肆");
+            assert!(arabic_int.iter().any(|c| c.text == "壹仟贰佰叁拾肆元整"));
+
+            let arabic_dec = NumModeProvider.query("1234.56", None).unwrap();
+            assert_eq!(arabic_dec[0].text, "壹仟贰佰叁拾肆点伍陆");
+            assert!(arabic_dec.iter().any(|c| c.text == "壹仟贰佰叁拾肆元伍角陆分"));
+
+            let arabic_neg = NumModeProvider.query("-100.5", None).unwrap();
+            assert_eq!(arabic_neg[0].text, "负壹佰点伍");
+            assert!(arabic_neg.iter().any(|c| c.text == "负壹佰元伍角"));
+
+            let arabic_small = NumModeProvider.query("0.05", None).unwrap();
+            assert_eq!(arabic_small[0].text, "零点零伍");
+            assert!(arabic_small.iter().any(|c| c.text == "零元零伍分"));
+
             let cancelled = AtomicBool::new(true);
             assert!(NumModeProvider
                 .query("123", Some(&cancelled))
@@ -264,6 +281,7 @@ macro_rules! yivacy_tests {
     (symbol) => {
         use super::*;
         use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        use yivacy_types::ErrorCode;
 
         struct TempDir(std::path::PathBuf);
         impl TempDir {

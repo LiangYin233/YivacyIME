@@ -480,6 +480,61 @@ impl LearnedWordIndex {
             .get(code)
             .is_some_and(|texts| texts.contains(text))
     }
+
+    /// Inserts or updates a single learned phrase in place, preserving all invariants.
+    pub fn upsert(&mut self, word: LearnedWord) {
+        if word.code.is_empty() || !is_valid_entry_text(&word.text) {
+            return;
+        }
+        if word.permanent {
+            self.permanent_phrases
+                .entry(word.code.clone())
+                .or_default()
+                .insert(word.text.clone());
+        }
+        if word.reading.is_empty() {
+            return;
+        }
+        if let Some(first) = word.reading.first() {
+            if yivacy_rules::PINYIN_RULES
+                .syllables
+                .binary_search(&first.as_str())
+                .is_err()
+            {
+                if let Err(pos) = self.non_pinyin_first_tokens.binary_search(first) {
+                    self.non_pinyin_first_tokens.insert(pos, first.clone());
+                }
+            }
+        }
+        match self
+            .groups
+            .binary_search_by(|group| group.reading.cmp(&word.reading))
+        {
+            Ok(idx) => {
+                let words = &mut self.groups[idx].words;
+                if let Some(existing) = words
+                    .iter_mut()
+                    .find(|existing| existing.code == word.code && existing.text == word.text)
+                {
+                    existing.preference_q16 = existing.preference_q16.max(word.preference_q16);
+                    existing.permanent |= word.permanent;
+                } else {
+                    words.push(word);
+                }
+                words.sort_by(LearnedWord::preference_order);
+            }
+            Err(idx) => {
+                let reading = word.reading.clone();
+                self.groups.insert(
+                    idx,
+                    LearnedWordGroup {
+                        reading,
+                        words: vec![word],
+                    },
+                );
+            }
+        }
+    }
 }
 
 /// Immutable user-context scorer acquired once before a beam search.
@@ -608,6 +663,7 @@ pub struct KeyRoutingContext {
     pub input_mode: InputMode,
     pub viewport: Option<KeyCandidateViewport>,
     pub tap_chorded: bool,
+    pub preceded_by_digit: bool,
 }
 
 /// Engine decision produced for one routed key event.

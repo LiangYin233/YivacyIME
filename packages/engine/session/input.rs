@@ -1,6 +1,6 @@
 //! Unicode-safe code-buffer editing primitives for the core hot path.
 
-use yivacy_pinyin::{normalize_code_char, MAX_CODE_LENGTH};
+use yivacy_pinyin::MAX_CODE_LENGTH;
 use yivacy_types::{Action, ErrorCode, KeyStroke, YivacyError};
 
 /// Mutable session-local code buffer. It never stores dictionary text.
@@ -156,8 +156,7 @@ impl InputBuffer {
         if self.symbols.len().saturating_add(count) > self.limit {
             return Err(YivacyError::new(ErrorCode::InputTooLong));
         }
-        self.symbols
-            .splice(self.cursor..self.cursor, chars.map(normalize_code_char));
+        self.symbols.splice(self.cursor..self.cursor, chars);
         self.cursor += count;
         Ok(true)
     }

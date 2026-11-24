@@ -5,7 +5,7 @@ use crate::settings::abbreviations::AbbreviationPreset;
 use crate::settings::shortcuts::PagingShortcut;
 use crate::ui_preferences::CandidateUiConfig;
 use serde::{Deserialize, Serialize};
-use yivacy_host::ExtensionConfig;
+use yivacy_host::{ExtensionConfig, FuzzyPinyinConfig};
 
 pub(crate) mod abbreviations;
 pub(crate) mod catalog;
@@ -86,6 +86,9 @@ pub(crate) enum SettingsChange {
         id: AbbreviationPreset,
         enabled: bool,
     },
+    FuzzyPinyin {
+        fuzzy_pinyin: FuzzyPinyinConfig,
+    },
     ResetKeyMappings,
     ImportDictionary {
         path: String,
@@ -117,6 +120,7 @@ pub(crate) struct SettingsState {
     octagram_context_enabled: bool,
     first_letter_abbreviation: bool,
     retroflex_abbreviation: bool,
+    fuzzy_pinyin: FuzzyPinyinConfig,
     data_dir: String,
     log_level: String,
     #[serde(skip_serializing_if = "Option::is_none")]

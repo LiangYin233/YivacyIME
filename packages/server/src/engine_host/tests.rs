@@ -58,8 +58,7 @@ macro_rules! yivacy_tests {
                 },
                 context: KeyContext {
                     input_mode: InputMode::Chinese,
-                    viewport: None,
-                    tap_chorded: false,
+                    ..Default::default()
                 },
             })
         }
@@ -109,8 +108,7 @@ macro_rules! yivacy_tests {
                 },
                 context: KeyContext {
                     input_mode: InputMode::Chinese,
-                    viewport: None,
-                    tap_chorded: false,
+                    ..Default::default()
                 },
             }
         }
@@ -149,7 +147,7 @@ macro_rules! yivacy_tests {
                         page_len: 1,
                         selected_index: None,
                     }),
-                    tap_chorded: false,
+                    ..Default::default()
                 },
             }
         }

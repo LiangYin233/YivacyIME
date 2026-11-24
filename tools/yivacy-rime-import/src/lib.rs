@@ -364,7 +364,7 @@ impl BuildState {
                 entry.text.clone(),
             );
             if !self.seen.insert(key) {
-                self.warn(file, line_number, "duplicate_merged_average");
+                self.warn(file, line_number, "duplicate_merged_max");
             }
             self.entries.push(entry);
         }

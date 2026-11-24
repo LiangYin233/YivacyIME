@@ -768,6 +768,7 @@ fn key_routing_input(route: &KeyRouteRequest) -> (KeyInputEvent, KeyRoutingConte
             input_mode: route.context.input_mode,
             viewport: route.context.viewport,
             tap_chorded: route.context.tap_chorded,
+            preceded_by_digit: route.context.preceded_by_digit,
         },
     )
 }

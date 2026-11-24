@@ -15,6 +15,7 @@ use yivacy_types::{
 pub(super) struct KeySessionState {
     pub composing: bool,
     pub extension_mode: bool,
+    pub num_extension_mode: bool,
     pub can_enter_extension: bool,
     pub candidates_current: bool,
 }
@@ -64,6 +65,7 @@ pub(super) enum KeyCommand {
 #[derive(Clone, Debug)]
 enum KeyIntent {
     ExtensionEntry,
+    InsertExtensionText(&'static str),
     Mapping {
         index: usize,
         trigger: ConfigKeyMappingTrigger,
@@ -244,6 +246,9 @@ impl KeyRouteState {
                 output,
             } => self.plan_output(mapping_index, output, KeyEventPhase::Down, state, stroke),
             KeyIntent::ExtensionEntry => (KeyCommand::EnterExtensionMode, None),
+            KeyIntent::InsertExtensionText(text) => {
+                (KeyCommand::Edit(Action::InsertText(text.to_owned())), None)
+            }
             KeyIntent::Mapping { .. } => (pass_through_command(), None),
             KeyIntent::Unmapped if state.extension_mode => {
                 (KeyCommand::PassKeyToHost { stroke }, None)
@@ -307,6 +312,11 @@ impl KeyRouteState {
         context: &KeyRoutingContext,
         state: KeySessionState,
     ) -> KeyIntent {
+        if state.num_extension_mode && stroke.modifiers.0 == 0 {
+            if let Some(text) = num_mode_numpad_text(stroke.virtual_key) {
+                return KeyIntent::InsertExtensionText(text);
+            }
+        }
         let Some((index, mapping)) = self.key_mappings.iter().enumerate().find(|(_, mapping)| {
             key_matches(&mapping.key, stroke, context.input_mode, state.composing)
         }) else {
@@ -455,13 +465,31 @@ fn pass_through_command() -> KeyCommand {
 
 fn key_down_intent_requires_candidates(intent: &KeyIntent, state: KeySessionState) -> bool {
     match intent {
-        KeyIntent::ExtensionEntry => false,
+        KeyIntent::ExtensionEntry | KeyIntent::InsertExtensionText(_) => false,
         KeyIntent::Mapping {
             trigger: ConfigKeyMappingTrigger::Down,
             output,
             ..
         } => state.composing && !state.candidates_current && output_requires_candidates(output),
         KeyIntent::Mapping { .. } | KeyIntent::Unmapped => false,
+    }
+}
+
+fn num_mode_numpad_text(virtual_key: u16) -> Option<&'static str> {
+    match virtual_key {
+        VK_NUMPAD0 => Some("0"),
+        VK_NUMPAD1 => Some("1"),
+        VK_NUMPAD2 => Some("2"),
+        VK_NUMPAD3 => Some("3"),
+        VK_NUMPAD4 => Some("4"),
+        VK_NUMPAD5 => Some("5"),
+        VK_NUMPAD6 => Some("6"),
+        VK_NUMPAD7 => Some("7"),
+        VK_NUMPAD8 => Some("8"),
+        VK_NUMPAD9 => Some("9"),
+        VK_DECIMAL => Some("."),
+        VK_SUBTRACT => Some("-"),
+        _ => None,
     }
 }
 

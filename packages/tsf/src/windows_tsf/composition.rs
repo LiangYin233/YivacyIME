@@ -84,6 +84,7 @@ impl SharedState {
 
         self.tap_release.set(None);
         self.prepared_key.set(None);
+        self.last_key_was_digit.set(false);
 
         let (cleared_state, target) = {
             let mut active = self.active_context.borrow_mut();

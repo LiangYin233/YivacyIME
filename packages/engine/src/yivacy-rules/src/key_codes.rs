@@ -45,8 +45,17 @@ macro_rules! with_virtual_keys {
             VK_LWIN = 0x5b;
             VK_RWIN = 0x5c;
             VK_NUMPAD0 = 0x60;
+            VK_NUMPAD1 = 0x61;
+            VK_NUMPAD2 = 0x62;
+            VK_NUMPAD3 = 0x63;
+            VK_NUMPAD4 = 0x64;
+            VK_NUMPAD5 = 0x65;
+            VK_NUMPAD6 = 0x66;
+            VK_NUMPAD7 = 0x67;
             VK_NUMPAD8 = 0x68;
             VK_NUMPAD9 = 0x69;
+            VK_SUBTRACT = 0x6d;
+            VK_DECIMAL = 0x6e;
             VK_DIVIDE = 0x6f;
             VK_F1 = 0x70;
             VK_F2 = 0x71;

@@ -144,6 +144,7 @@ impl Session {
             .iter()
             .any(|step| step.is_correction);
         let mut trailing_tokens: &[LearningToken] = &[];
+        let mut permanent_learning = !composition.selection_history.is_empty();
         let commit = match selection {
             CommitSelection::Candidate(candidate) => {
                 let (metadata, signal) = learning.selection_learning(
@@ -157,6 +158,13 @@ impl Session {
                         canonical_text.push_str(&metadata.canonical_text);
                         is_correction |= is_correction_candidate(candidate);
                         trailing_tokens = &metadata.token_path;
+                    }
+                    None if candidate.source == CandidateSource::Generated
+                        && !self.mode.is_extension()
+                        && composition.selection_history.is_empty() =>
+                    {
+                        canonical_text.push_str(&candidate.text);
+                        permanent_learning = false;
                     }
                     None => skip_learning = true,
                 }
@@ -199,14 +207,15 @@ impl Session {
                     "{}{}",
                     composition.selected_code,
                     composition.input.as_string()
-                );
+                )
+                .to_ascii_lowercase();
                 Some(LearningEvent {
                     code,
                     text: canonical_text.clone(),
                     source: commit.source,
                     token_path,
                     selection_signals,
-                    permanent: !composition.selection_history.is_empty(),
+                    permanent: permanent_learning,
                 })
             } else {
                 None

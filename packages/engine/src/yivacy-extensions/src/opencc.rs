@@ -1,20 +1,21 @@
 //! Reusable in-memory `OpenCC` candidate text projection.
 
 use opencc_fmmseg::{OpenCC, OpenccConfig};
+use std::sync::OnceLock;
 use yivacy_rules::OpenCcProfile;
 
 /// Reusable in-memory `OpenCC` converter for complete candidate strings.
 pub(crate) struct CandidateTextConverter {
-    converter: OpenCC,
+    converter: OnceLock<OpenCC>,
 }
 
 impl CandidateTextConverter {
-    /// Creates an in-memory `OpenCC` converter configured for single-threaded candidate projection.
+    /// Creates an in-memory `OpenCC` converter configured for lazy single-threaded projection.
     #[must_use]
     pub(crate) fn new() -> Self {
-        let mut converter = OpenCC::new();
-        converter.set_parallel(false);
-        Self { converter }
+        Self {
+            converter: OnceLock::new(),
+        }
     }
 
     /// Converts `text` according to `profile`.
@@ -41,7 +42,12 @@ impl CandidateTextConverter {
             OpenCcProfile::Hk2t => OpenccConfig::Hk2t,
             OpenCcProfile::Hk2tp => OpenccConfig::Hk2tp,
         };
-        self.converter.convert_with_config(text, profile, false)
+        let converter = self.converter.get_or_init(|| {
+            let mut converter = OpenCC::new();
+            converter.set_parallel(false);
+            converter
+        });
+        converter.convert_with_config(text, profile, false)
     }
 }
 

@@ -13,6 +13,9 @@ use yivacy_types::{CandidateSource, LearningEvent, LearningToken, YivacyError};
 /// Phrase identity shared by the entry layer and the permanent layer.
 pub(super) type EntryKey = (String, String);
 
+const AUTO_PERMANENT_MAX_CHARS: usize = 6;
+const AUTO_PERMANENT_MIN_FREQUENCY: i64 = 2;
+
 /// Counters recorded for one learned entry or one context key.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Counters {
@@ -119,6 +122,8 @@ pub(super) trait LearningTarget {
         counters: Counters,
     ) -> Result<(), YivacyError>;
 
+    fn remove_entry(&mut self, key: &EntryKey) -> Result<(), YivacyError>;
+
     fn permanent_entry(&self, key: &EntryKey) -> Result<Option<Counters>, YivacyError>;
 
     fn store_permanent(
@@ -145,9 +150,14 @@ pub(super) fn apply_event<T: LearningTarget>(
     if let Some(previous) = target.permanent_entry(&key)? {
         let counters = previous.advanced(parameters, plan.weight);
         target.store_permanent(&key, &plan, counters)?;
-    } else if plan.permanent {
-        let counters = Counters::default().advanced(parameters, plan.weight);
-        target.store_permanent(&key, &plan, counters)?;
+    } else if plan.permanent && plan.text.chars().count() <= AUTO_PERMANENT_MAX_CHARS {
+        let counters = target.entry(&key)?.advanced(parameters, plan.weight);
+        if counters.frequency >= AUTO_PERMANENT_MIN_FREQUENCY {
+            target.store_permanent(&key, &plan, counters)?;
+            target.remove_entry(&key)?;
+        } else {
+            target.store_entry(&key, &plan, counters)?;
+        }
     } else {
         let counters = target.entry(&key)?.advanced(parameters, plan.weight);
         target.store_entry(&key, &plan, counters)?;

@@ -244,7 +244,6 @@ pub(super) struct BeamLattice {
     search: BeamSearchSettings,
     parameters: Arc<EngineParameters>,
     max_correction_edits: u8,
-    correction_edit_penalty_q16: i32,
     reserve: BeamPathReserve,
     start: StartDiversification,
 }
@@ -269,7 +268,6 @@ impl BeamLattice {
             search,
             parameters: Arc::clone(analysis.parameters()),
             max_correction_edits: analysis.max_sentence_correction_edits,
-            correction_edit_penalty_q16: analysis.correction_edit_penalty_q16(),
             reserve,
             start,
         }
@@ -558,7 +556,6 @@ impl BeamLattice {
         yivacy_rules::measure_stage!(timings, expand_prune_ns, {
             let end = search_edge.edge.end;
             let is_correction = path.correction_edits > 0 || search_edge.edge.correction_edits > 0;
-            let correction_edit_penalty_q16 = self.correction_edit_penalty_q16;
             for scored in rank_scratch.drain_ranked() {
                 // A full destination beam already has enough eligible
                 // paths ahead of this entry and the rest of this edge.
@@ -570,13 +567,8 @@ impl BeamLattice {
                     timings.expanded_paths += 1;
                 }
                 let interned_word = prepared_entries.intern_word(scored.entry.text());
-                let next_path = path.extend_edge(
-                    search_edge,
-                    shared_reading,
-                    scored,
-                    interned_word,
-                    correction_edit_penalty_q16,
-                );
+                let next_path =
+                    path.extend_edge(search_edge, shared_reading, scored, interned_word);
                 self.push_and_maybe_prune(end, next_path);
             }
         });

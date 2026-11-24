@@ -78,9 +78,15 @@ impl Session {
     }
 
     fn key_session_state(&self) -> KeySessionState {
+        let num_extension_mode = self.mode.is_extension()
+            && self
+                .engine
+                .resolve_mode(&self.input.as_string().to_ascii_lowercase())
+                .is_some_and(|mode| mode.command == "num");
         KeySessionState {
             composing: self.is_composing(),
             extension_mode: self.mode.is_extension(),
+            num_extension_mode,
             can_enter_extension: self.can_enter_extension_mode(),
             candidates_current: self.candidates_current,
         }
@@ -150,6 +156,11 @@ impl Session {
             }
             KeyCommand::MappedText { text } => {
                 if !self.is_composing() {
+                    let text = if context.preceded_by_digit {
+                        smart_digit_punctuation(text)
+                    } else {
+                        text
+                    };
                     let result = self.handle(Action::CommitText(text));
                     self.finish_handle_on_limit(completion, result, |_| false)
                 } else if !self.candidates_current {
@@ -446,5 +457,14 @@ impl Session {
             candidates_changed,
             awaits_release: self.key_state.awaits_release(identity),
         }
+    }
+}
+
+fn smart_digit_punctuation(text: String) -> String {
+    match text.as_str() {
+        "。" => ".".to_owned(),
+        "：" => ":".to_owned(),
+        "，" => ",".to_owned(),
+        _ => text,
     }
 }

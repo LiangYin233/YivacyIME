@@ -2,7 +2,7 @@
 
 use super::analysis::{lookup_edge_entries, SegmentationAnalysis};
 use super::scoring::{multi_syllable_length_penalty, subtract_prefix_penalties};
-use super::weights::{entry_score_q16, DictionaryWeightScale};
+use super::weights::{entry_score_q16_with_length_bonus, DictionaryWeightScale};
 use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
 use std::collections::{BinaryHeap, HashMap, HashSet};
@@ -89,7 +89,7 @@ fn exact_candidates_inner(
             if limit == 0 {
                 continue;
             }
-            let attributes = if edge.penalty_q16 > 0 && edge.correction_edits == 0 {
+            let attributes = if edge.is_abbreviation {
                 vec![CandidateAttribute::Abbreviation]
             } else {
                 Vec::new()
@@ -116,16 +116,29 @@ fn exact_candidates_inner(
     (!is_cancelled(cancellation)).then_some(collector.candidates)
 }
 
+/// Shared options for supplemental abbreviation and prefix recall.
+pub(crate) struct RecallOptions<'a> {
+    pub(crate) parameters: &'a EngineParameters,
+    pub(crate) limit: usize,
+    pub(crate) excluded_texts: Option<&'a HashSet<String>>,
+    pub(crate) cancellation: Option<&'a AtomicBool>,
+}
+
 /// Recalls complete entries through bounded mixed spelling paths.
 pub(crate) fn abbreviation_candidates(
     dictionary: &MemoryDictionary,
     abbreviation: &str,
-    parameters: &EngineParameters,
     rules: &SpellingRules,
-    limit: usize,
+    options: RecallOptions<'_>,
     rank: impl FnMut(&mut Candidate),
-    cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<Candidate>> {
+    let RecallOptions {
+        parameters,
+        limit,
+        excluded_texts,
+        cancellation,
+    } = options;
+    let excluded_texts = excluded_texts.expect("abbreviation recall expects exclusion set");
     let limit = limit.min(parameters.decoder.max_prefix_entries);
     if abbreviation.is_empty() || limit == 0 {
         return Some(Vec::new());
@@ -158,7 +171,9 @@ pub(crate) fn abbreviation_candidates(
                     if is_cancelled(cancellation) {
                         return None;
                     }
-                    if !yivacy_types::is_single_candidate_char(entry.text()) {
+                    if !yivacy_types::is_single_candidate_char(entry.text())
+                        || excluded_texts.contains(entry.text())
+                    {
                         continue;
                     }
                     collector.push_entry(
@@ -191,7 +206,9 @@ pub(crate) fn abbreviation_candidates(
             if is_cancelled(cancellation) {
                 return None;
             }
-            if single_initial && !yivacy_types::is_single_candidate_char(entry.text()) {
+            if (single_initial && !yivacy_types::is_single_candidate_char(entry.text()))
+                || excluded_texts.contains(entry.text())
+            {
                 continue;
             }
             collector.push_entry(
@@ -304,12 +321,16 @@ impl PrefixScoreBounds {
 pub(crate) fn prefix_candidates(
     dictionary: &MemoryDictionary,
     code: &str,
-    parameters: &EngineParameters,
-    limit: usize,
-    rank: impl FnMut(&mut Candidate),
+    options: RecallOptions<'_>,
     bounds: Option<PrefixScoreBounds>,
-    cancellation: Option<&AtomicBool>,
+    rank: impl FnMut(&mut Candidate),
 ) -> Option<Vec<Candidate>> {
+    let RecallOptions {
+        parameters,
+        limit,
+        excluded_texts,
+        cancellation,
+    } = options;
     let limit = limit.min(parameters.decoder.max_prefix_entries);
     if code.is_empty() || limit == 0 {
         return Some(Vec::new());
@@ -338,9 +359,16 @@ pub(crate) fn prefix_candidates(
     }
     let input_len = code.chars().count();
     let stripped_len = stripped_code.chars().count();
-    let mut recall =
-        PrefixRecall::new(dictionary, parameters, input_len, limit, rank, cancellation)
-            .with_stripped_query(stripped_len, &boundary_offsets);
+    let mut recall = PrefixRecall::new(
+        dictionary,
+        parameters,
+        input_len,
+        limit,
+        excluded_texts,
+        rank,
+        cancellation,
+    )
+    .with_stripped_query(stripped_len, &boundary_offsets);
     if input_len == 1 {
         for full_code in dictionary
             .single_syllable_codes_for_initial(code.chars().next().expect("single char exists"))
@@ -419,6 +447,7 @@ fn entry_respects_boundaries(entry: DictionaryEntryView<'_>, boundary_offsets: &
 struct PrefixRecall<'a, Rank> {
     scoring: PrefixBaseScore<'a>,
     boundary_offsets: &'a [usize],
+    excluded_texts: Option<&'a HashSet<String>>,
     selection: RecallSelection,
     rank: Rank,
     cancellation: Option<&'a AtomicBool>,
@@ -432,18 +461,25 @@ impl<'a, Rank: FnMut(&mut Candidate)> PrefixRecall<'a, Rank> {
         parameters: &'a EngineParameters,
         input_len: usize,
         limit: usize,
+        excluded_texts: Option<&'a HashSet<String>>,
         rank: Rank,
         cancellation: Option<&'a AtomicBool>,
     ) -> Self {
         Self {
             scoring: PrefixBaseScore::new(dictionary, parameters, input_len),
             boundary_offsets: &[],
+            excluded_texts,
             selection: RecallSelection::new(limit),
             rank,
             cancellation,
             #[cfg(test)]
             visited_word_rows: 0,
         }
+    }
+
+    fn is_excluded(&self, text: &str) -> bool {
+        self.excluded_texts
+            .is_some_and(|texts| texts.contains(text))
     }
 
     fn with_stripped_query(mut self, stripped_len: usize, boundary_offsets: &'a [usize]) -> Self {
@@ -473,7 +509,9 @@ impl<'a, Rank: FnMut(&mut Candidate)> PrefixRecall<'a, Rank> {
                 if is_cancelled(self.cancellation) {
                     return None;
                 }
-                if !entry_respects_boundaries(entry, self.boundary_offsets) {
+                if !entry_respects_boundaries(entry, self.boundary_offsets)
+                    || self.is_excluded(entry.text())
+                {
                     continue;
                 }
                 let is_single = yivacy_types::is_single_candidate_char(entry.text());
@@ -536,6 +574,7 @@ impl<'a, Rank: FnMut(&mut Candidate)> PrefixRecall<'a, Rank> {
                 }
                 if yivacy_types::is_single_candidate_char(entry.text())
                     || !entry_respects_boundaries(entry, self.boundary_offsets)
+                    || self.is_excluded(entry.text())
                 {
                     continue;
                 }
@@ -705,18 +744,18 @@ fn retain_budget_reserving_ascii_by<T>(
     });
 }
 
-struct RecallCollector<'a, F> {
-    dictionary: &'a MemoryDictionary,
-    parameters: &'a EngineParameters,
+struct RecallCollector<F> {
+    weight_scale: DictionaryWeightScale,
+    bonus_per_character_q16: i32,
     rank: F,
     candidates: Vec<Candidate>,
 }
 
-impl<'a, F: FnMut(&mut Candidate)> RecallCollector<'a, F> {
-    fn new(dictionary: &'a MemoryDictionary, parameters: &'a EngineParameters, rank: F) -> Self {
+impl<F: FnMut(&mut Candidate)> RecallCollector<F> {
+    fn new(dictionary: &MemoryDictionary, parameters: &EngineParameters, rank: F) -> Self {
         Self {
-            dictionary,
-            parameters,
+            weight_scale: DictionaryWeightScale::new(dictionary, &parameters.ranking),
+            bonus_per_character_q16: parameters.ranking.length_bonus_per_character_q16,
             rank,
             candidates: Vec::new(),
         }
@@ -730,11 +769,11 @@ impl<'a, F: FnMut(&mut Candidate)> RecallCollector<'a, F> {
         penalty_q16: i32,
         attributes: Vec<CandidateAttribute>,
     ) {
-        let score = entry_score_q16(
-            self.dictionary,
-            &self.parameters.ranking,
+        let score = entry_score_q16_with_length_bonus(
             entry.weight(),
             entry.text(),
+            self.bonus_per_character_q16,
+            self.weight_scale,
         )
         .saturating_sub(penalty_q16);
         let mut candidate = recall_candidate(entry, consumed_code_len, code, score, attributes);

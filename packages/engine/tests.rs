@@ -276,8 +276,7 @@ macro_rules! yivacy_tests {
             let mut session = engine.new_session_with_key_mappings(mappings);
             let ctx = KeyRoutingContext {
                 input_mode: InputMode::Chinese,
-                viewport: None,
-                tap_chorded: false,
+                ..KeyRoutingContext::default()
             };
 
             let shift = KeyStroke {
@@ -381,7 +380,7 @@ macro_rules! yivacy_tests {
                         page_len: 0,
                         selected_index: None,
                     }),
-                    tap_chorded: false,
+                    ..KeyRoutingContext::default()
                 },
             ).unwrap();
             assert_eq!(nav_res.disposition, KeyDisposition::Consume);
@@ -397,8 +396,7 @@ macro_rules! yivacy_tests {
                 KeyInputEvent { phase: KeyEventPhase::Down, stroke: space },
                 &KeyRoutingContext {
                     input_mode: InputMode::Chinese,
-                    viewport: None,
-                    tap_chorded: false,
+                    ..KeyRoutingContext::default()
                 },
             ).unwrap();
             assert_eq!(committed.disposition, KeyDisposition::Consume);
@@ -512,8 +510,7 @@ macro_rules! yivacy_tests {
 
             let routing_ctx = KeyRoutingContext {
                 input_mode: InputMode::Chinese,
-                viewport: None,
-                tap_chorded: false,
+                ..KeyRoutingContext::default()
             };
             let shift_down = KeyInputEvent {
                 phase: KeyEventPhase::Down,
@@ -627,8 +624,7 @@ macro_rules! yivacy_tests {
             // Idle Shift+A still passes through untouched.
             let ctx = KeyRoutingContext {
                 input_mode: InputMode::Chinese,
-                viewport: None,
-                tap_chorded: false,
+                ..KeyRoutingContext::default()
             };
             let shift_a = KeyStroke {
                 virtual_key: key_codes::VK_A,
@@ -726,7 +722,7 @@ macro_rules! yivacy_tests {
                     &KeyRoutingContext {
                         input_mode: InputMode::Chinese,
                         viewport,
-                        tap_chorded: false,
+                        ..KeyRoutingContext::default()
                     },
                 )
                 .unwrap()
@@ -896,7 +892,7 @@ macro_rules! yivacy_tests {
                             page_len: 2,
                             selected_index: Some(1),
                         }),
-                        tap_chorded: false,
+                        ..KeyRoutingContext::default()
                     },
                 )
                 .unwrap();
@@ -952,7 +948,7 @@ macro_rules! yivacy_tests {
                             page_len: 2,
                             selected_index: Some(1),
                         }),
-                        tap_chorded: false,
+                        ..KeyRoutingContext::default()
                     },
                 )
                 .unwrap();
@@ -992,7 +988,7 @@ macro_rules! yivacy_tests {
                             page_len: gen_index as u16 + 1,
                             selected_index: Some(gen_index as u32),
                         }),
-                        tap_chorded: false,
+                        ..KeyRoutingContext::default()
                     },
                 )
                 .unwrap();
@@ -1003,6 +999,343 @@ macro_rules! yivacy_tests {
                     .and_then(|snapshot| snapshot.committed.as_ref())
                     .map(|commit| (commit.text.as_str(), commit.source)),
                 Some(("jia", CandidateSource::Fallback))
+            );
+        }
+
+        #[test]
+        fn presentation_linking_learning_placement_opencc_and_num_mode_numpad_work() {
+            let db = TempDb::new("presentation-learning");
+            let store = Arc::new(
+                LearningStore::open_with_parameters(db.path(), LearningParameters::DEFAULT).unwrap(),
+            );
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("家", ["jia"], 2_000),
+                DictionaryEntry::from_syllables("加", ["jia"], 1_000),
+                DictionaryEntry::from_syllables("开心", ["kai", "xin"], 2_000),
+                DictionaryEntry::from_syllables("看戏", ["kan", "xi"], 500),
+                DictionaryEntry::from_syllables("开信", ["kai", "xin"], 100),
+            ]);
+            let resources = Arc::new(ExtensionResources::builtin());
+            let engine = Engine::with_dictionary(dict)
+                .with_extension_resources(
+                    Arc::clone(&resources),
+                    ExtensionConfig {
+                        emoji_enabled: true,
+                        symbol_enabled: true,
+                        opencc_profile: OpenCcProfile::S2t,
+                    },
+                )
+                .with_learning_sink(Arc::clone(&store));
+            let mut session = engine.new_session();
+
+            // Single-syllable query puts presentation candidates after regular candidates.
+            let jia = session.handle(Action::InsertText("jia".into())).unwrap();
+            let first_generated_pos = jia
+                .snapshot
+                .candidates
+                .iter()
+                .position(|c| c.source == CandidateSource::Generated)
+                .expect("jia has generated symbol");
+            let last_regular_pos = jia
+                .snapshot
+                .candidates
+                .iter()
+                .rposition(|c| c.source == CandidateSource::Dictionary)
+                .expect("jia has dictionary candidates");
+            assert!(first_generated_pos > last_regular_pos);
+            session.handle(Action::Cancel).unwrap();
+
+            // Multi-syllable abbreviation `kx` links top reading `kaixin` -> emojis,
+            // projects annotations with OpenCC (开心 -> 開心), and keeps <=2 ahead of tail.
+            let kx = session.handle(Action::InsertText("kx".into())).unwrap();
+            let kx_gen_count = kx
+                .snapshot
+                .candidates
+                .iter()
+                .filter(|c| c.source == CandidateSource::Generated)
+                .count();
+            assert!(kx_gen_count >= 2);
+            let happy_emoji = kx
+                .snapshot
+                .candidates
+                .iter()
+                .find(|c| c.text == "😊")
+                .expect("kx links to kaixin emoji 😊");
+            assert_eq!(happy_emoji.annotation.as_deref(), Some("開心"));
+
+            // Committing a presentation candidate outside extension mode records non-permanent
+            // learning and promotes that emoji ahead of other emojis on the next query.
+            let second_emoji_id = kx
+                .snapshot
+                .candidates
+                .iter()
+                .filter(|c| c.source == CandidateSource::Generated)
+                .nth(1)
+                .expect("kx has at least two emojis")
+                .text
+                .clone();
+            let second_id = kx
+                .snapshot
+                .candidates
+                .iter()
+                .find(|c| c.text == second_emoji_id)
+                .unwrap()
+                .id;
+            session.commit_candidate(second_id).unwrap();
+            assert_eq!(session.gram_context(), "");
+            store.flush().unwrap();
+
+            let kx_after = session.handle(Action::InsertText("kx".into())).unwrap();
+            let top_emoji_after = kx_after
+                .snapshot
+                .candidates
+                .iter()
+                .find(|c| c.source == CandidateSource::Generated)
+                .unwrap();
+            assert_eq!(top_emoji_after.text, second_emoji_id);
+            session.handle(Action::Cancel).unwrap();
+
+            // `num\` mode accepts numpad digits, decimal, and minus, while main-row `1` selects candidate #1.
+            let num_mappings = vec![
+                KeyMapping {
+                    key: KeyPattern {
+                        virtual_key: key_codes::VK_OEM_5,
+                        scan_code: None,
+                        extended: None,
+                        unicode: None,
+                        modifiers: KeyModifiers(0),
+                        input_mode: Some(InputMode::Chinese),
+                        when_composing: None,
+                    },
+                    trigger: KeyMappingTrigger::Down,
+                    output: KeyOutput::EnterExtensionOrCommitText {
+                        text: "、".to_owned(),
+                    },
+                },
+                numbered_mapping(key_codes::VK_1, 1),
+            ];
+            let mut num_session = engine.new_session_with_key_mappings(num_mappings);
+            let ctx = KeyRoutingContext {
+                input_mode: InputMode::Chinese,
+                ..KeyRoutingContext::default()
+            };
+            num_session.handle(Action::InsertText("num".into())).unwrap();
+            let backslash = KeyStroke::text('\\');
+            num_session
+                .route_key_event(
+                    KeyInputEvent {
+                        phase: KeyEventPhase::Down,
+                        stroke: KeyStroke {
+                            virtual_key: key_codes::VK_OEM_5,
+                            ..backslash
+                        },
+                    },
+                    &ctx,
+                )
+                .unwrap();
+
+            for vk in [
+                key_codes::VK_SUBTRACT,
+                key_codes::VK_NUMPAD1,
+                key_codes::VK_NUMPAD0,
+                key_codes::VK_NUMPAD0,
+                key_codes::VK_DECIMAL,
+                key_codes::VK_NUMPAD5,
+            ] {
+                let res = num_session
+                    .route_key_event(
+                        KeyInputEvent {
+                            phase: KeyEventPhase::Down,
+                            stroke: KeyStroke {
+                                virtual_key: vk,
+                                scan_code: 0,
+                                extended: false,
+                                repeat: false,
+                                caps_lock: false,
+                                unicode: None,
+                                modifiers: KeyModifiers(0),
+                            },
+                        },
+                        &ctx,
+                    )
+                    .unwrap();
+                assert_eq!(res.disposition, KeyDisposition::Consume);
+            }
+            let query = num_session
+                .prepare_candidate_query(Arc::new(std::sync::atomic::AtomicBool::new(false)))
+                .unwrap();
+            let query_result = query.run().unwrap().unwrap();
+            num_session.apply_candidate_query(query_result).unwrap().unwrap();
+            let num_snap = num_session.snapshot();
+            assert_eq!(num_snap.preedit, "num\\-100.5");
+            assert_eq!(num_snap.candidates[0].text, "負壹佰點伍");
+
+            let select_one = num_session
+                .route_key_event(
+                    KeyInputEvent {
+                        phase: KeyEventPhase::Down,
+                        stroke: KeyStroke {
+                            virtual_key: key_codes::VK_1,
+                            unicode: Some('1'),
+                            ..KeyStroke::text('1')
+                        },
+                    },
+                    &ctx,
+                )
+                .unwrap();
+            assert_eq!(
+                select_one
+                    .snapshot
+                    .as_ref()
+                    .and_then(|s| s.committed.as_ref())
+                    .map(|c| c.text.as_str()),
+                Some("負壹佰點伍")
+            );
+
+            // Smart halfwidth punctuation after a preceding digit when idle, vs fullwidth when not.
+            let punct_mappings = vec![
+                KeyMapping {
+                    key: KeyPattern {
+                        virtual_key: key_codes::VK_OEM_PERIOD,
+                        scan_code: None,
+                        extended: None,
+                        unicode: None,
+                        modifiers: KeyModifiers(0),
+                        input_mode: Some(InputMode::Chinese),
+                        when_composing: None,
+                    },
+                    trigger: KeyMappingTrigger::Down,
+                    output: KeyOutput::CommitTextAfterComposition {
+                        text: "。".to_owned(),
+                    },
+                },
+                KeyMapping {
+                    key: KeyPattern {
+                        virtual_key: key_codes::VK_OEM_1,
+                        scan_code: None,
+                        extended: None,
+                        unicode: None,
+                        modifiers: KeyModifiers(KeyModifiers::SHIFT),
+                        input_mode: Some(InputMode::Chinese),
+                        when_composing: None,
+                    },
+                    trigger: KeyMappingTrigger::Down,
+                    output: KeyOutput::CommitTextAfterComposition {
+                        text: "：".to_owned(),
+                    },
+                },
+                KeyMapping {
+                    key: KeyPattern {
+                        virtual_key: key_codes::VK_OEM_COMMA,
+                        scan_code: None,
+                        extended: None,
+                        unicode: None,
+                        modifiers: KeyModifiers(0),
+                        input_mode: Some(InputMode::Chinese),
+                        when_composing: None,
+                    },
+                    trigger: KeyMappingTrigger::Down,
+                    output: KeyOutput::CommitTextAfterComposition {
+                        text: "，".to_owned(),
+                    },
+                },
+            ];
+            let mut punct_session = engine.new_session_with_key_mappings(punct_mappings);
+            let digit_ctx = KeyRoutingContext {
+                input_mode: InputMode::Chinese,
+                preceded_by_digit: true,
+                ..KeyRoutingContext::default()
+            };
+            for (vk, modifiers, expected_half, expected_full) in [
+                (key_codes::VK_OEM_PERIOD, 0u16, ".", "。"),
+                (key_codes::VK_OEM_1, KeyModifiers::SHIFT, ":", "："),
+                (key_codes::VK_OEM_COMMA, 0u16, ",", "，"),
+            ] {
+                let half = punct_session
+                    .route_key_event(
+                        KeyInputEvent {
+                            phase: KeyEventPhase::Down,
+                            stroke: KeyStroke {
+                                virtual_key: vk,
+                                scan_code: 0,
+                                extended: false,
+                                repeat: false,
+                                caps_lock: false,
+                                unicode: None,
+                                modifiers: KeyModifiers(modifiers),
+                            },
+                        },
+                        &digit_ctx,
+                    )
+                    .unwrap();
+                assert_eq!(
+                    half.snapshot
+                        .as_ref()
+                        .and_then(|s| s.committed.as_ref())
+                        .map(|c| c.text.as_str()),
+                    Some(expected_half)
+                );
+                let full = punct_session
+                    .route_key_event(
+                        KeyInputEvent {
+                            phase: KeyEventPhase::Down,
+                            stroke: KeyStroke {
+                                virtual_key: vk,
+                                scan_code: 0,
+                                extended: false,
+                                repeat: false,
+                                caps_lock: false,
+                                unicode: None,
+                                modifiers: KeyModifiers(modifiers),
+                            },
+                        },
+                        &ctx,
+                    )
+                    .unwrap();
+                assert_eq!(
+                    full.snapshot
+                        .as_ref()
+                        .and_then(|s| s.committed.as_ref())
+                        .map(|c| c.text.as_str()),
+                    Some(expected_full)
+                );
+            }
+            // While composing, `.` after Chinese keeps fullwidth `。` even if `preceded_by_digit` were set.
+            punct_session.handle(Action::InsertText("jia".into())).unwrap();
+            let composing_period = punct_session
+                .route_key_event(
+                    KeyInputEvent {
+                        phase: KeyEventPhase::Down,
+                        stroke: KeyStroke {
+                            virtual_key: key_codes::VK_OEM_PERIOD,
+                            ..KeyStroke::text('.')
+                        },
+                    },
+                    &digit_ctx,
+                )
+                .unwrap();
+            assert_eq!(
+                composing_period
+                    .snapshot
+                    .as_ref()
+                    .and_then(|s| s.committed.as_ref())
+                    .map(|c| c.text.as_str()),
+                Some("家。")
+            );
+
+            // Mixed-case composition preserves casing in `preedit` and fallback commit
+            // while lowercasing dictionary lookup (`KaiXin` -> `开心`).
+            let mixed_lookup = session.handle(Action::InsertText("KaiXin".into())).unwrap();
+            assert_eq!(mixed_lookup.snapshot.preedit, "KaiXin");
+            assert_eq!(mixed_lookup.snapshot.candidates[0].text, "開心");
+            session.handle(Action::Cancel).unwrap();
+
+            let iphone = session.handle(Action::InsertText("iPhone".into())).unwrap();
+            assert_eq!(iphone.snapshot.preedit, "iPhone");
+            let iphone_commit = session.handle(Action::Commit).unwrap();
+            assert_eq!(
+                iphone_commit.committed.as_ref().map(|c| c.text.as_str()),
+                Some("iPhone")
             );
         }
     };

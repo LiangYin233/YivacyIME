@@ -49,6 +49,16 @@ export function createSampleSettings(overrides = {}) {
     octagram_context_enabled: true,
     first_letter_abbreviation: true,
     retroflex_abbreviation: true,
+    fuzzy_pinyin: {
+      zh_z: false,
+      ch_c: false,
+      sh_s: false,
+      an_ang: false,
+      en_eng: false,
+      in_ing: false,
+      n_l: false,
+      f_h: false,
+    },
     data_dir: "C:\\Users\\test\\AppData\\Local\\YivacyIME",
     log_level: "warn",
     dictionaries: [
@@ -58,7 +68,7 @@ export function createSampleSettings(overrides = {}) {
     key_mappings: [],
     toggle_input_shortcuts: ["left_shift", "right_shift"],
     custom_toggle_keys: [],
-    paging_shortcuts: ["page_up_down"],
+    paging_shortcuts: ["page_up_down", "minus_equals"],
     ...overrides,
   };
 }

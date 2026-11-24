@@ -20,23 +20,28 @@ pub const MAX_CODE_LENGTH: usize = PinyinParameters::DEFAULT_MAX_CODE_LENGTH;
 pub(crate) static PINYIN_SYLLABLES: LazyLock<HashSet<&'static str>> =
     LazyLock::new(|| PINYIN_RULES.syllables.iter().copied().collect());
 
-pub(crate) static PINYIN_STRICT_PREFIXES: LazyLock<BTreeMap<String, Vec<String>>> =
+pub(crate) static PINYIN_STRICT_PREFIXES: LazyLock<BTreeMap<&'static str, Vec<&'static str>>> =
     LazyLock::new(|| {
-        let mut prefixes = BTreeMap::<String, Vec<String>>::new();
+        let mut prefixes = BTreeMap::<&'static str, Vec<&'static str>>::new();
         for syllable in PINYIN_RULES.syllables.iter().copied() {
             for length in 1..syllable.len() {
                 prefixes
-                    .entry(syllable[..length].to_owned())
+                    .entry(&syllable[..length])
                     .or_default()
-                    .push(syllable.to_owned());
+                    .push(syllable);
             }
         }
         for targets in prefixes.values_mut() {
-            targets.sort();
+            targets.sort_unstable();
             targets.dedup();
         }
         prefixes
     });
+
+#[inline]
+pub(crate) fn intern_syllable(syllable: &str) -> Option<&'static str> {
+    PINYIN_SYLLABLES.get(syllable).copied()
+}
 
 /// Returns whether a complete dictionary spelling is erased from pinyin lookup.
 #[doc(hidden)]
@@ -206,6 +211,29 @@ pub fn infer_reading(text: &str, code: &str) -> Option<Vec<String>> {
         .or_else(|| paths.into_iter().next())
 }
 
+fn can_split_with_terminal_prefix(code: &str) -> bool {
+    if code.is_empty() || !code.bytes().all(|byte| byte.is_ascii_lowercase()) {
+        return false;
+    }
+    let mut reachable = vec![false; code.len() + 1];
+    reachable[0] = true;
+    for start in 0..code.len() {
+        if !reachable[start] {
+            continue;
+        }
+        let max_end = (start + MAX_PINYIN_SYLLABLE_LENGTH).min(code.len());
+        for end in start + 1..=max_end {
+            let slice = &code[start..end];
+            if PINYIN_SYLLABLES.contains(slice)
+                || (end == code.len() && PINYIN_STRICT_PREFIXES.contains_key(slice))
+            {
+                reachable[end] = true;
+            }
+        }
+    }
+    reachable[code.len()]
+}
+
 fn rewrite_pinyin_aliases(code: &str) -> String {
     if !PINYIN_RULES
         .uv_aliases
@@ -214,35 +242,57 @@ fn rewrite_pinyin_aliases(code: &str) -> String {
     {
         return code.to_owned();
     }
-    let chars: Vec<char> = code.chars().collect();
-    let mut rewritten = String::with_capacity(code.len());
-    let mut index = 0;
-    while index < chars.len() {
-        let initial = chars[index];
-        let next = chars.get(index + 1).copied();
-
-        let matching_rule = PINYIN_RULES.uv_aliases.iter().find(|rule| {
-            let suffix_length = rule.final_suffix.chars().count();
-            let suffix_end = index + 2 + suffix_length;
-            rule.initials.contains(initial)
-                && next == Some(rule.typed_vowel)
-                && chars
-                    .get(index + 2..suffix_end)
-                    .is_some_and(|suffix| suffix.iter().copied().eq(rule.final_suffix.chars()))
-        });
-        if let Some(rule) = matching_rule {
-            rewritten.push(initial);
-            rewritten.push(rule.canonical_vowel);
-            let suffix_length = rule.final_suffix.chars().count();
-            rewritten.extend(chars[index + 2..index + 2 + suffix_length].iter());
-            index += 2 + suffix_length;
-            continue;
+    let mut output = String::with_capacity(code.len());
+    for (seg_idx, segment) in code.split('\'').enumerate() {
+        if seg_idx > 0 {
+            output.push('\'');
         }
+        rewrite_segment_aliases(segment, &mut output);
+    }
+    output
+}
 
-        rewritten.push(initial);
+fn rewrite_segment_aliases(segment: &str, out: &mut String) {
+    // First apply `jqxy + v -> u`, which never crosses a syllable boundary because
+    // `v` is never a Pinyin initial.
+    let mut chars: Vec<char> = segment.chars().collect();
+    for i in 0..chars.len().saturating_sub(1) {
+        if matches!(chars[i], 'j' | 'q' | 'x' | 'y') && chars[i + 1] == 'v' {
+            chars[i + 1] = 'u';
+        }
+    }
+    let normalized: String = chars.into_iter().collect();
+    if !normalized.is_ascii() || (!normalized.contains("lue") && !normalized.contains("nue")) {
+        out.push_str(&normalized);
+        return;
+    }
+    // Apply `l/n + ue -> ve` only at valid syllable boundaries so `luer` (`lu` + `er`)
+    // and `nuer` (`nu` + `er`) stay intact while `lue`, `luehao`, and `lueshi` become `lve*`.
+    let mut bytes = normalized.into_bytes();
+    let mut index = 0usize;
+    while index + 3 <= bytes.len() {
+        let is_ln_ue = matches!(bytes[index], b'l' | b'n')
+            && bytes[index + 1] == b'u'
+            && bytes[index + 2] == b'e';
+        if is_ln_ue {
+            let prefix_ok =
+                index == 0 || can_split_pinyin(std::str::from_utf8(&bytes[..index]).unwrap_or(""));
+            if prefix_ok {
+                let after_ue = std::str::from_utf8(&bytes[index + 3..]).unwrap_or("");
+                let from_e = std::str::from_utf8(&bytes[index + 2..]).unwrap_or("");
+                let starts_new_syllable = after_ue.is_empty()
+                    || can_split_pinyin(after_ue)
+                    || !can_split_with_terminal_prefix(from_e);
+                if starts_new_syllable {
+                    bytes[index + 1] = b'v';
+                    index += 3;
+                    continue;
+                }
+            }
+        }
         index += 1;
     }
-    rewritten
+    out.push_str(std::str::from_utf8(&bytes).expect("ASCII alias rewrite preserves UTF-8"));
 }
 
 /// Returns whether a valid full syllable has exactly one written vowel final.

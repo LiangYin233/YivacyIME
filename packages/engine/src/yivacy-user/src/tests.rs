@@ -81,18 +81,39 @@ macro_rules! yivacy_tests {
             assert_eq!(overlay.frequency("shu", "数"), 3);
             assert!((overlay.ranked_frequency("shu", "数") - 4.0).abs() < 1e-12);
 
-            // Permanent phrase writes only to permanent_entries, not counts, and
-            // subsequent non-permanent commits keep incrementing permanent_entries.
+            // Partial-selection commits enter the frequency layer first and promote to
+            // permanent_entries once frequency reaches 2 (for phrases <= 6 chars).
             let mut perm = path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]);
             perm.permanent = true;
             overlay.increment(&perm);
             assert_eq!(overlay.frequency("jiayi", "甲乙"), 1);
+            assert!(overlay.counts.contains_key(&("jiayi".into(), "甲乙".into())));
+            assert!(!overlay
+                .permanent_entries
+                .contains_key(&("jiayi".into(), "甲乙".into())));
+
+            overlay.increment(&perm);
+            assert_eq!(overlay.frequency("jiayi", "甲乙"), 2);
             assert!(!overlay.counts.contains_key(&("jiayi".into(), "甲乙".into())));
+            assert!(overlay
+                .permanent_entries
+                .contains_key(&("jiayi".into(), "甲乙".into())));
+
+            // Longer partial-selection phrases (> 6 chars) stay in frequency layer.
+            let mut long_perm = path_event("cjm", "七个字以上长句", &[]);
+            long_perm.permanent = true;
+            overlay.increment(&long_perm);
+            overlay.increment(&long_perm);
+            assert_eq!(overlay.frequency("cjm", "七个字以上长句"), 2);
+            assert!(overlay.counts.contains_key(&("cjm".into(), "七个字以上长句".into())));
+            assert!(!overlay
+                .permanent_entries
+                .contains_key(&("cjm".into(), "七个字以上长句".into())));
 
             let mut follow_up = path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]);
             follow_up.permanent = false;
             overlay.increment(&follow_up);
-            assert_eq!(overlay.frequency("jiayi", "甲乙"), 2);
+            assert_eq!(overlay.frequency("jiayi", "甲乙"), 3);
             assert!(!overlay.counts.contains_key(&("jiayi".into(), "甲乙".into())));
 
             // Zero-effective permanent entries still honor permanent_preference_q16 floor.
@@ -112,7 +133,7 @@ macro_rules! yivacy_tests {
             assert!(snapshot.score_q16("甲", "乙") > 0);
             assert_eq!(
                 snapshot.phrase_bonus_q16("jiayi", "甲乙"),
-                preference_q16_with_parameters(&LearningParameters::DEFAULT, 2.0)
+                preference_q16_with_parameters(&LearningParameters::DEFAULT, 3.0)
             );
             assert!(
                 snapshot.phrase_bonus_q16("jiayi", "甲乙")
@@ -122,6 +143,34 @@ macro_rules! yivacy_tests {
                 snapshot.phrase_bonus_q16("baodi", "保底"),
                 LearningParameters::DEFAULT.permanent_preference_q16
             );
+
+            // Incremental apply_events matches full context_snapshot() across mixed batches.
+            let mut inc_overlay = UserOverlay::default();
+            let mut inc_snapshot = inc_overlay.context_snapshot();
+            let batch1 = [
+                path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]),
+                path_event("shu", "数", &[]),
+            ];
+            for e in &batch1 {
+                inc_overlay.increment(e);
+            }
+            inc_snapshot = inc_snapshot.apply_events(&inc_overlay, &batch1);
+            let mut batch2 = [path_event(
+                "jy",
+                "甲乙",
+                &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])],
+            )];
+            batch2[0].permanent = true;
+            inc_overlay.increment(&batch2[0]);
+            inc_snapshot = inc_snapshot.apply_events(&inc_overlay, &batch2);
+            let rebuilt = inc_overlay.context_snapshot();
+            assert_eq!(inc_snapshot.unigram, rebuilt.unigram);
+            assert_eq!(inc_snapshot.total_unigrams, rebuilt.total_unigrams);
+            assert_eq!(inc_snapshot.word_preference, rebuilt.word_preference);
+            assert_eq!(inc_snapshot.phrase_preference, rebuilt.phrase_preference);
+            assert_eq!(inc_snapshot.learned_word_index, rebuilt.learned_word_index);
+            assert_eq!(inc_snapshot.score_q16("甲", "乙"), rebuilt.score_q16("甲", "乙"));
+
             overlay.clear();
             assert!(!overlay.context_score_snapshot().has_ranking_data());
             assert!(snapshot.has_ranking_data());
@@ -200,6 +249,7 @@ macro_rules! yivacy_tests {
             local.increment(&path_event("shu", "数", &[("shu", "数", &["shu"])]));
             let mut perm = path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]);
             perm.permanent = true;
+            local.increment(&perm);
             local.increment(&perm);
 
             let mut backup = UserDataExport {
@@ -378,6 +428,7 @@ macro_rules! yivacy_tests {
             let mut perm = plain_event("perm", "永久");
             perm.permanent = true;
             assert!(store.record(plain_event("shu", "数")));
+            assert!(store.record(perm.clone()));
             assert!(store.record(perm));
             store.flush().unwrap();
 

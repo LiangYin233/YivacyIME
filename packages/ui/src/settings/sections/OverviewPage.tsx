@@ -9,7 +9,7 @@ import { useSettings } from "../store";
 import { Toggle } from "../components/Toggle";
 import { SettingsSelect } from "../components/SettingsSelect";
 import { usePendingAction } from "../usePendingAction";
-import type { OpenCcProfile, PagingShortcutId, ToggleShortcutKeyId } from "../../types";
+import type { FuzzyPinyinConfig, OpenCcProfile, PagingShortcutId, ToggleShortcutKeyId } from "../../types";
 
 const PRIVACY_GUARANTEES = [
   {
@@ -83,6 +83,17 @@ const TOGGLE_SHORTCUTS: { id: ToggleShortcutKeyId; label: string }[] = [
 const PAGING_SHORTCUTS: { id: PagingShortcutId; label: string }[] = [
   { id: "page_up_down", label: "Page Up / Page Down" },
   { id: "minus_equals", label: "- / =" },
+];
+
+const FUZZY_PINYIN_OPTIONS: { id: keyof FuzzyPinyinConfig; label: string }[] = [
+  { id: "zh_z", label: "zh / z" },
+  { id: "ch_c", label: "ch / c" },
+  { id: "sh_s", label: "sh / s" },
+  { id: "an_ang", label: "an / ang" },
+  { id: "en_eng", label: "en / eng" },
+  { id: "in_ing", label: "in / ing" },
+  { id: "n_l", label: "n / l" },
+  { id: "f_h", label: "f / h" },
 ];
 
 function withToggled<T extends string>(all: readonly { id: T }[], current: readonly T[], id: T, enabled: boolean): T[] {
@@ -215,6 +226,20 @@ export function OverviewPage() {
               disabled={savingInputPreference}
               onChange={(enabled) => void saveInputPreference({ type: "abbreviation", id: "retroflex", enabled }, "简拼设置已保存，重启引擎后生效")}
             />
+            <div className="setting-line shortcut-setting">
+              <span><strong>模糊音</strong><small>关闭时仅匹配标准拼音；重启引擎后生效</small></span>
+              <ShortcutToggleGroup
+                catalog={FUZZY_PINYIN_OPTIONS}
+                idPrefix="fuzzy-pinyin"
+                ariaSuffix="模糊音"
+                value={FUZZY_PINYIN_OPTIONS.filter((opt) => settings.fuzzy_pinyin[opt.id]).map((opt) => opt.id)}
+                disabled={savingInputPreference}
+                onChange={(id, enabled) => {
+                  const fuzzy_pinyin = { ...settings.fuzzy_pinyin, [id]: enabled };
+                  void saveInputPreference({ type: "fuzzy_pinyin", fuzzy_pinyin }, "模糊音设置已保存，重启引擎后生效");
+                }}
+              />
+            </div>
             <ToggleLine
               id="emoji-enabled"
               label="表情联想"

@@ -210,11 +210,19 @@ impl WriterWorker {
                 Err(mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected) => break,
             }
         }
-        for event in events {
-            self.overlay.increment(&event);
-            self.pending.push_back(event);
+        for event in &events {
+            self.overlay.increment(event);
         }
-        publish_context_snapshot(&self.overlay, &self.context_snapshot);
+        let next_snapshot = {
+            let current = self
+                .context_snapshot
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Arc::new(current.apply_events(&self.overlay, &events))
+        };
+        let previous = publish_snapshot(&self.context_snapshot, next_snapshot);
+        drop(previous);
+        self.pending.extend(events);
     }
 
     fn apply_idle_mutation(

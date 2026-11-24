@@ -18,7 +18,7 @@ use candidate_refresh::CandidateRefreshCoordinator;
 use com_server::spawn_background_task;
 pub use com_server::{DllCanUnloadNow, DllGetClassObject};
 use key_preflight::KeyPreflight;
-use key_routing::{key_identity, normalize_key, KeyIdentity};
+use key_routing::{is_modifier_key, key_identity, normalize_key, KeyIdentity};
 pub use registration::{
     activate_current_user, disable_current_user, enable_current_user, register_current_user_at,
     register_privileged, registered_dll, unregister_current_user, unregister_privileged,
@@ -261,6 +261,9 @@ struct SharedState {
     prepared_key: Cell<Option<PreparedKey>>,
     /// The key whose release the engine awaits to finish a tap gesture.
     tap_release: Cell<Option<TapRelease>>,
+    /// True when the immediately preceding non-modifier host key-down was an
+    /// unmodified ASCII digit while not composing.
+    last_key_was_digit: Cell<bool>,
     /// Number of asynchronous edit sessions still ordered ahead of new writes.
     pending_edit_sessions: Cell<u32>,
 }
@@ -335,8 +338,28 @@ impl SharedState {
             preflight: RefCell::new(KeyPreflight::default()),
             prepared_key: Cell::new(None),
             tap_release: Cell::new(None),
+            last_key_was_digit: Cell::new(false),
             pending_edit_sessions: Cell::new(0),
         })
+    }
+
+    pub(super) fn note_unclaimed_key_down(
+        &self,
+        stroke: &yivacy_ipc::engine::KeyStrokeView,
+        composing: bool,
+    ) {
+        if is_modifier_key(stroke.virtual_key) {
+            return;
+        }
+        let is_plain_digit = !composing
+            && stroke.modifiers.0 == 0
+            && matches!(
+                stroke.virtual_key,
+                yivacy_ipc::engine::key_codes::VK_0..=yivacy_ipc::engine::key_codes::VK_9
+                    | yivacy_ipc::engine::key_codes::VK_NUMPAD0
+                        ..=yivacy_ipc::engine::key_codes::VK_NUMPAD9
+            );
+        self.last_key_was_digit.set(is_plain_digit);
     }
 
     pub(super) fn begin_pending_edit(&self) {

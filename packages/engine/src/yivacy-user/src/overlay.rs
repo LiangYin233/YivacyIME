@@ -210,15 +210,15 @@ impl UserOverlay {
                 true,
             );
         }
-        let learned_word_index = LearnedWordIndex::new(learned.into_values().collect());
+        let learned_word_index = Arc::new(LearnedWordIndex::new(learned.into_values().collect()));
         UserContextSnapshot {
             parameters: Arc::clone(&self.parameters),
-            unigram,
-            outgoing,
+            unigram: Arc::new(unigram),
+            outgoing: Arc::new(outgoing),
             total_unigrams,
-            word_preference,
+            word_preference: Arc::new(word_preference),
             max_word_preference_q16,
-            phrase_preference,
+            phrase_preference: Arc::new(phrase_preference),
             learned_word_index,
         }
     }
@@ -310,6 +310,11 @@ impl LearningTarget for OverlayTarget<'_> {
         Ok(())
     }
 
+    fn remove_entry(&mut self, key: &EntryKey) -> Result<(), YivacyError> {
+        self.0.counts.remove(key);
+        Ok(())
+    }
+
     fn permanent_entry(&self, key: &EntryKey) -> Result<Option<Counters>, YivacyError> {
         Ok(self
             .0
@@ -378,13 +383,164 @@ impl LearningTarget for OverlayTarget<'_> {
 #[derive(Clone, Debug, Default)]
 pub(super) struct UserContextSnapshot {
     pub(super) parameters: Arc<yivacy_rules::LearningParameters>,
-    pub(super) unigram: BTreeMap<String, f64>,
-    pub(super) outgoing: BTreeMap<String, OutgoingContext>,
+    pub(super) unigram: Arc<BTreeMap<String, f64>>,
+    pub(super) outgoing: Arc<BTreeMap<String, OutgoingContext>>,
     pub(super) total_unigrams: f64,
-    pub(super) word_preference: BTreeMap<String, i32>,
+    pub(super) word_preference: Arc<BTreeMap<String, i32>>,
     pub(super) max_word_preference_q16: i32,
-    pub(super) phrase_preference: BTreeMap<String, BTreeMap<String, i32>>,
-    pub(super) learned_word_index: LearnedWordIndex,
+    pub(super) phrase_preference: Arc<BTreeMap<String, BTreeMap<String, i32>>>,
+    pub(super) learned_word_index: Arc<LearnedWordIndex>,
+}
+
+impl UserContextSnapshot {
+    /// Incrementally updates only the derived maps touched by `events`, sharing untouched
+    /// sub-structures via `Arc`.
+    pub(super) fn apply_events(&self, overlay: &UserOverlay, events: &[LearningEvent]) -> Self {
+        let mut touched_phrases = std::collections::BTreeSet::<EntryKey>::new();
+        let mut touched_unigrams = std::collections::BTreeSet::<String>::new();
+        let mut touched_bigrams = std::collections::BTreeSet::<(String, String)>::new();
+
+        for event in events {
+            if !valid_entry(&event.code, &event.text) {
+                continue;
+            }
+            let plan = EventPlan::new(&overlay.parameters, event);
+            touched_phrases.insert((plan.code.clone(), plan.text.to_owned()));
+            for context in plan.context_keys() {
+                match context {
+                    ContextKey::Unigram(word) => {
+                        touched_unigrams.insert(word.to_owned());
+                    }
+                    ContextKey::Bigram(prev, next) => {
+                        touched_bigrams.insert((prev.to_owned(), next.to_owned()));
+                    }
+                }
+            }
+        }
+
+        if touched_phrases.is_empty() && touched_unigrams.is_empty() && touched_bigrams.is_empty() {
+            return self.clone();
+        }
+
+        let mut next = self.clone();
+        let mut unigram_stats_changed = false;
+        if !touched_unigrams.is_empty() {
+            let mut updated_any_unigram = false;
+            for word in &touched_unigrams {
+                let Some(count) = overlay.context_unigrams.get(word) else {
+                    continue;
+                };
+                let effective = count.effective_frequency.max(0.0);
+                let unigram_map = Arc::make_mut(&mut next.unigram);
+                let word_pref_map = Arc::make_mut(&mut next.word_preference);
+                unigram_map.insert(word.clone(), effective);
+                let preference = preference_q16_with_parameters(&next.parameters, effective);
+                next.max_word_preference_q16 = next.max_word_preference_q16.max(preference);
+                word_pref_map.insert(word.clone(), preference);
+                updated_any_unigram = true;
+            }
+            if updated_any_unigram {
+                next.total_unigrams = next.unigram.values().sum();
+                unigram_stats_changed = true;
+            }
+        }
+
+        if !touched_bigrams.is_empty() || unigram_stats_changed {
+            let mut updated_bigram = false;
+            for (prev, next_word) in &touched_bigrams {
+                let Some(count) = overlay
+                    .context_bigrams
+                    .get(&(prev.clone(), next_word.clone()))
+                else {
+                    continue;
+                };
+                let outgoing_map = Arc::make_mut(&mut next.outgoing);
+                let context = outgoing_map.entry(prev.clone()).or_default();
+                let effective = count.effective_frequency.max(0.0);
+                context.transitions.insert(next_word.clone(), effective);
+                context.count = context.transitions.values().sum();
+                updated_bigram = true;
+            }
+            if (updated_bigram || unigram_stats_changed) && !next.outgoing.is_empty() {
+                let vocabulary = next.unigram.len().max(1) as f64;
+                let total_unigrams = next.total_unigrams;
+                let parameters = Arc::clone(&next.parameters);
+                let outgoing_map = Arc::make_mut(&mut next.outgoing);
+                for outgoing_context in outgoing_map.values_mut() {
+                    outgoing_context.missing_transition_and_unigram_score_q16 =
+                        context_score_q16_from_counts(
+                            &parameters,
+                            0.0,
+                            outgoing_context.count,
+                            0.0,
+                            vocabulary,
+                            total_unigrams,
+                        );
+                }
+            }
+        }
+
+        if !touched_phrases.is_empty() {
+            let phrase_map = Arc::make_mut(&mut next.phrase_preference);
+            let learned_index = Arc::make_mut(&mut next.learned_word_index);
+            for key in touched_phrases {
+                let freq = overlay.counts.get(&key);
+                let perm = overlay.permanent_entries.get(&key);
+                let (preference, reading, permanent) = match (freq, perm) {
+                    (None, None) => continue,
+                    (Some(entry), None) => (
+                        preference_q16_with_parameters(
+                            &next.parameters,
+                            entry.counters.effective_frequency,
+                        ),
+                        entry.reading.clone(),
+                        false,
+                    ),
+                    (None, Some(entry)) => (
+                        preference_q16_with_parameters(
+                            &next.parameters,
+                            entry.counters.effective_frequency,
+                        )
+                        .max(next.parameters.permanent_preference_q16),
+                        entry.reading.clone(),
+                        true,
+                    ),
+                    (Some(freq_entry), Some(perm_entry)) => {
+                        let fp = preference_q16_with_parameters(
+                            &next.parameters,
+                            freq_entry.counters.effective_frequency,
+                        );
+                        let pp = preference_q16_with_parameters(
+                            &next.parameters,
+                            perm_entry.counters.effective_frequency,
+                        )
+                        .max(next.parameters.permanent_preference_q16);
+                        let reading = if !freq_entry.reading.is_empty() {
+                            freq_entry.reading.clone()
+                        } else {
+                            perm_entry.reading.clone()
+                        };
+                        (fp.max(pp), reading, true)
+                    }
+                };
+                let entry_pref = phrase_map
+                    .entry(key.0.clone())
+                    .or_default()
+                    .entry(key.1.clone())
+                    .or_default();
+                *entry_pref = (*entry_pref).max(preference);
+                learned_index.upsert(LearnedWord {
+                    code: key.0,
+                    text: key.1,
+                    reading,
+                    preference_q16: *entry_pref,
+                    permanent,
+                });
+            }
+        }
+
+        next
+    }
 }
 
 impl ContextScoreSnapshot for UserContextSnapshot {

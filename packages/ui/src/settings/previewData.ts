@@ -72,6 +72,16 @@ const defaultSettings: SettingsState = {
   octagram_context_enabled: true,
   first_letter_abbreviation: true,
   retroflex_abbreviation: true,
+  fuzzy_pinyin: {
+    zh_z: false,
+    ch_c: false,
+    sh_s: false,
+    an_ang: false,
+    en_eng: false,
+    in_ing: false,
+    n_l: false,
+    f_h: false,
+  },
   data_dir: previewDataDirectory,
   log_level: "warn",
   dictionaries: [{
@@ -84,7 +94,7 @@ const defaultSettings: SettingsState = {
   key_mappings: __YIVACY_DEFAULT_KEY_MAPPINGS__,
   toggle_input_shortcuts: ["left_shift", "right_shift"],
   custom_toggle_keys: [],
-  paging_shortcuts: ["page_up_down"],
+  paging_shortcuts: ["page_up_down", "minus_equals"],
 };
 
 function cloneDefault(): SettingsState {

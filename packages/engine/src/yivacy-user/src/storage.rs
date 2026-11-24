@@ -640,6 +640,16 @@ impl LearningTarget for SqlTarget<'_, '_> {
             .map_err(map_io)
     }
 
+    fn remove_entry(&mut self, key: &EntryKey) -> Result<(), YivacyError> {
+        self.transaction
+            .execute(
+                "DELETE FROM user_entry WHERE code = ?1 AND text = ?2",
+                params![key.0, key.1],
+            )
+            .map(|_| ())
+            .map_err(map_io)
+    }
+
     fn permanent_entry(&self, key: &EntryKey) -> Result<Option<Counters>, YivacyError> {
         self.transaction
             .query_row(

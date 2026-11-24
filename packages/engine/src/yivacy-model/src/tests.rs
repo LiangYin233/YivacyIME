@@ -541,7 +541,7 @@ macro_rules! yivacy_tests {
             let params = EngineParameters::default();
 
             let keys = dict.prefix_code_range("ni");
-            let mut recall = PrefixRecall::new(&dict, &params, 2, 1, |_| {}, None);
+            let mut recall = PrefixRecall::new(&dict, &params, 2, 1, None, |_| {}, None);
             recall
                 .collect(dict.prefix_index_root().unwrap(), &keys, PrefixRowClass::Any)
                 .unwrap();
@@ -555,7 +555,19 @@ macro_rules! yivacy_tests {
             assert_eq!(winners[0].text, "你好");
 
             let cancelled = AtomicBool::new(true);
-            assert!(prefix_candidates(&dict, "ni", &params, 4, |_| {}, None, Some(&cancelled)).is_none());
+            assert!(prefix_candidates(
+                &dict,
+                "ni",
+                RecallOptions {
+                    parameters: &params,
+                    limit: 4,
+                    excluded_texts: None,
+                    cancellation: Some(&cancelled),
+                },
+                None,
+                |_| {},
+            )
+            .is_none());
         }
 
         #[test]
@@ -569,19 +581,25 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_literal_code("AI", "ai", 1_000),
             ]);
             let params = EngineParameters::default();
+            let opts = |limit| RecallOptions {
+                parameters: &params,
+                limit,
+                excluded_texts: None,
+                cancellation: None,
+            };
 
-            let xian_sep = prefix_candidates(&dict, "xi'an", &params, 8, |_| {}, None, None).unwrap();
+            let xian_sep = prefix_candidates(&dict, "xi'an", opts(8), None, |_| {}).unwrap();
             assert!(xian_sep.iter().any(|c| c.text == "西安"));
             assert!(!xian_sep.iter().any(|c| c.text == "现代"));
 
-            let wug_prefix = prefix_candidates(&dict, "wu'g", &params, 8, |_| {}, None, None).unwrap();
+            let wug_prefix = prefix_candidates(&dict, "wu'g", opts(8), None, |_| {}).unwrap();
             assert!(wug_prefix.iter().any(|c| c.text == "5G手机"));
 
-            let ad_prefix = prefix_candidates(&dict, "ad'ga", &params, 8, |_| {}, None, None).unwrap();
+            let ad_prefix = prefix_candidates(&dict, "ad'ga", opts(8), None, |_| {}).unwrap();
             assert!(ad_prefix.iter().any(|c| c.text == "AD钙奶"));
 
             // Literal single-letter ASCII "A" is retained via word budget rather than SingleChar.
-            let a_hits = prefix_candidates(&dict, "ai", &params, 8, |_| {}, None, None).unwrap();
+            let a_hits = prefix_candidates(&dict, "ai", opts(8), None, |_| {}).unwrap();
             assert!(a_hits.iter().any(|c| c.text == "AI"));
         }
     };
@@ -981,6 +999,7 @@ macro_rules! yivacy_tests {
                     prior_char_len: 0,
                     parameters: &params,
                     previous_analysis: None,
+                    include_segments: true,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -1016,6 +1035,7 @@ macro_rules! yivacy_tests {
                     prior_char_len: 0,
                     parameters: &params,
                     previous_analysis: None,
+                    include_segments: true,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -1092,6 +1112,7 @@ macro_rules! yivacy_tests {
                 penalty_q16: 0,
                 correction_edits: 0,
                 correction_syllables: 0,
+                is_abbreviation: false,
                 penalize_embedded_ascii: false,
             };
             let yi_bucket =
@@ -1113,6 +1134,7 @@ macro_rules! yivacy_tests {
                 penalty_q16: 0,
                 correction_edits: 0,
                 correction_syllables: 0,
+                is_abbreviation: false,
                 penalize_embedded_ascii: false,
             };
             let yishi_bucket =
@@ -1135,6 +1157,7 @@ macro_rules! yivacy_tests {
                 penalty_q16: 0,
                 correction_edits: 0,
                 correction_syllables: 0,
+                is_abbreviation: false,
                 penalize_embedded_ascii: false,
             };
             let xian_bucket =
@@ -1199,6 +1222,7 @@ macro_rules! yivacy_tests {
                 penalty_q16: 0,
                 correction_edits: 0,
                 correction_syllables: 0,
+                is_abbreviation: false,
                 penalize_embedded_ascii: false,
             };
             let beam_edge = crate::learned::BeamEdge {
@@ -1713,6 +1737,7 @@ macro_rules! yivacy_tests {
                     prior_char_len: 0,
                     parameters: &params,
                     previous_analysis: None,
+                    include_segments: true,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -1737,6 +1762,7 @@ macro_rules! yivacy_tests {
                     prior_char_len: 0,
                     parameters: &params,
                     previous_analysis: Some(&out.analysis),
+                    include_segments: true,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -1759,6 +1785,7 @@ macro_rules! yivacy_tests {
                     prior_char_len: 0,
                     parameters: &params,
                     previous_analysis: None,
+                    include_segments: true,
                     cancellation: Some(&cancelled),
                 },
                 &IdentityProjection,
@@ -1806,6 +1833,7 @@ macro_rules! yivacy_tests {
                     prior_char_len: 0,
                     parameters: &params,
                     previous_analysis: None,
+                    include_segments: true,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -1851,6 +1879,7 @@ macro_rules! yivacy_tests {
                     prior_char_len: 0,
                     parameters: &params,
                     previous_analysis: None,
+                    include_segments: true,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -1885,6 +1914,7 @@ macro_rules! yivacy_tests {
                     prior_char_len: 0,
                     parameters: &params,
                     previous_analysis: None,
+                    include_segments: true,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -1954,6 +1984,7 @@ macro_rules! yivacy_tests {
                         prior_char_len: 0,
                         parameters: &params,
                         previous_analysis: None,
+                        include_segments: true,
                         cancellation: None,
                     },
                     &IdentityProjection,
@@ -2123,6 +2154,7 @@ macro_rules! yivacy_tests {
                         prior_char_len: 0,
                         parameters: &params,
                         previous_analysis: None,
+                        include_segments: true,
                         cancellation: None,
                     },
                     &IdentityProjection,
@@ -2165,6 +2197,7 @@ macro_rules! yivacy_tests {
                     prior_char_len: 0,
                     parameters: &disabled,
                     previous_analysis: None,
+                    include_segments: true,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2216,6 +2249,7 @@ macro_rules! yivacy_tests {
                         prior_char_len: 0,
                         parameters: custom_params,
                         previous_analysis: None,
+                        include_segments: true,
                         cancellation: None,
                     },
                     &IdentityProjection,
@@ -2283,6 +2317,7 @@ macro_rules! yivacy_tests {
                     prior_char_len: 0,
                     parameters: &cap_params,
                     previous_analysis: None,
+                    include_segments: true,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2331,6 +2366,7 @@ macro_rules! yivacy_tests {
                         prior_char_len: 0,
                         parameters: params,
                         previous_analysis: None,
+                        include_segments: true,
                         cancellation: None,
                     },
                     &IdentityProjection,
@@ -2386,6 +2422,7 @@ macro_rules! yivacy_tests {
                     prior_char_len: 0,
                     parameters: &narrow,
                     previous_analysis: None,
+                    include_segments: true,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2411,6 +2448,7 @@ macro_rules! yivacy_tests {
                     prior_char_len: 0,
                     parameters: &widened,
                     previous_analysis: None,
+                    include_segments: true,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2491,6 +2529,7 @@ macro_rules! yivacy_tests {
                         prior_char_len: 0,
                         parameters: &params,
                         previous_analysis: None,
+                        include_segments: true,
                         cancellation: None,
                     },
                     &IdentityProjection,
@@ -2601,6 +2640,122 @@ macro_rules! yivacy_tests {
 
             let bengtai = run("bengtai", None);
             assert_eq!(bengtai.candidates[0].candidate.text, "本港台");
+        }
+
+        #[test]
+        fn unified_caps_preserve_cross_source_order_and_decode_luv_and_fuzzy() {
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("卢尔", ["lu", "er"], 500),
+                DictionaryEntry::from_syllables("略施", ["lve", "shi"], 500),
+                DictionaryEntry::from_syllables("知道", ["zhi", "dao"], 2_000),
+                DictionaryEntry::from_syllables("自导", ["zi", "dao"], 10),
+                DictionaryEntry::from_syllables("背景", ["bei", "jing"], 5_000),
+                DictionaryEntry::from_syllables("备", ["be"], 5),
+                DictionaryEntry::from_literal_code("ij", "ij", 5),
+                DictionaryEntry::from_literal_code("ing", "ing", 5),
+            ]);
+            let params = Arc::new(EngineParameters::default());
+
+            // `luer` stays `lu + er` (`卢尔`), while `lueshi` resolves `lve + shi` (`略施`).
+            let luer = refresh(
+                &dict,
+                None,
+                None,
+                &CandidateInput {
+                    code: "luer",
+                    context: &[],
+                    octagram_context: "",
+                    prior_utf16_len: 0,
+                    prior_char_len: 0,
+                    parameters: &params,
+                    previous_analysis: None,
+                    include_segments: false,
+                    cancellation: None,
+                },
+                &IdentityProjection,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(luer.candidates[0].candidate.text, "卢尔");
+            assert_eq!(luer.candidates[0].candidate.code, "luer");
+
+            let lueshi = refresh(
+                &dict,
+                None,
+                None,
+                &CandidateInput {
+                    code: "lueshi",
+                    context: &[],
+                    octagram_context: "",
+                    prior_utf16_len: 0,
+                    prior_char_len: 0,
+                    parameters: &params,
+                    previous_analysis: None,
+                    include_segments: false,
+                    cancellation: None,
+                },
+                &IdentityProjection,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(lueshi.candidates[0].candidate.text, "略施");
+            assert_eq!(lueshi.candidates[0].candidate.code, "lueshi");
+
+            // Cross-boundary transposition remains reachable even under accidental full_spelling_coverage.
+            let bejiing = refresh(
+                &dict,
+                None,
+                None,
+                &CandidateInput {
+                    code: "bejiing",
+                    context: &[],
+                    octagram_context: "",
+                    prior_utf16_len: 0,
+                    prior_char_len: 0,
+                    parameters: &params,
+                    previous_analysis: None,
+                    include_segments: false,
+                    cancellation: None,
+                },
+                &IdentityProjection,
+            )
+            .unwrap()
+            .unwrap();
+            assert!(bejiing
+                .candidates
+                .iter()
+                .any(|c| c.candidate.text == "背景" && c.candidate.is_correction()));
+
+            // Fuzzy pinyin disabled: `zidao` keeps `自导` only; enabled (`zh_z`): `知道` surfaces as FullSpelling.
+            let mut fuzzy_raw = EngineParameters::default();
+            fuzzy_raw.pinyin.fuzzy.zh_z = true;
+            let fuzzy_params = Arc::new(fuzzy_raw);
+            let fuzzy = refresh(
+                &dict,
+                None,
+                None,
+                &CandidateInput {
+                    code: "zidao",
+                    context: &[],
+                    octagram_context: "",
+                    prior_utf16_len: 0,
+                    prior_char_len: 0,
+                    parameters: &fuzzy_params,
+                    previous_analysis: None,
+                    include_segments: false,
+                    cancellation: None,
+                },
+                &IdentityProjection,
+            )
+            .unwrap()
+            .unwrap();
+            let zhidao = fuzzy
+                .candidates
+                .iter()
+                .find(|c| c.candidate.text == "知道")
+                .expect("fuzzy zh_z should surface 知道 for zidao");
+            assert!(!zhidao.candidate.is_abbreviation());
+            assert!(!zhidao.candidate.is_correction());
         }
     };
     (octagram) => {
@@ -2726,6 +2881,7 @@ macro_rules! yivacy_tests {
                     prior_char_len: 0,
                     parameters: &params,
                     previous_analysis: None,
+                    include_segments: true,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2746,6 +2902,7 @@ macro_rules! yivacy_tests {
                     prior_char_len: 0,
                     parameters: &params,
                     previous_analysis: None,
+                    include_segments: true,
                     cancellation: None,
                 },
                 &IdentityProjection,

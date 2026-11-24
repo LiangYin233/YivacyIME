@@ -167,6 +167,16 @@ export type ExtensionConfig = {
 export type ToggleShortcutKeyId = "left_shift" | "right_shift";
 export type PagingShortcutId = "page_up_down" | "minus_equals";
 export type AbbreviationPresetId = "first_letter" | "retroflex";
+export type FuzzyPinyinConfig = {
+  zh_z: boolean;
+  ch_c: boolean;
+  sh_s: boolean;
+  an_ang: boolean;
+  en_eng: boolean;
+  in_ing: boolean;
+  n_l: boolean;
+  f_h: boolean;
+};
 
 export type KeyMapping = {
   key: {
@@ -195,6 +205,7 @@ export type SettingsState = {
   octagram_context_enabled: boolean;
   first_letter_abbreviation: boolean;
   retroflex_abbreviation: boolean;
+  fuzzy_pinyin: FuzzyPinyinConfig;
   data_dir: string;
   log_level: string;
   dictionaries: DictionaryItem[];

@@ -3,39 +3,43 @@
 use crate::correction::build_syllable_variants_with_rules;
 use crate::rules::{default_spelling_rules, SpellingRules};
 use crate::{
-    canonicalize_code, is_pinyin_syllable, MAX_PINYIN_SYLLABLE_LENGTH, PINYIN_RULES,
+    intern_syllable, is_pinyin_syllable, MAX_PINYIN_SYLLABLE_LENGTH, PINYIN_RULES,
     PINYIN_STRICT_PREFIXES, PINYIN_SYLLABLES,
 };
 use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::sync::Arc;
 
 /// One legal full, abbreviated, partial, or apostrophe-boundary graph edge.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PinyinGraphEdge {
     /// Inclusive input offset in Unicode scalar values.
     pub start: usize,
     /// Exclusive input offset in Unicode scalar values.
     pub end: usize,
     /// Canonical target syllable; `None` marks a hard apostrophe boundary.
-    pub syllable: Option<String>,
+    pub syllable: Option<&'static str>,
     /// Number of spelling corrections used to produce this syllable.
     pub correction_edits: u8,
     /// Number of syllables whose spelling was corrected.
     pub correction_syllables: u8,
-    /// Fixed abbreviation cost or terminal-prefix completion cost in Q16 units.
+    /// Fixed abbreviation, fuzzy, or terminal-prefix completion cost in Q16 units.
     pub match_penalty: i32,
     /// True only for a strict syllable prefix at the end of the input.
     pub is_partial: bool,
+    /// True when produced by an enabled fuzzy-pinyin equivalence.
+    pub is_fuzzy: bool,
 }
 
 impl PinyinGraphEdge {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         start: usize,
         end: usize,
-        syllable: Option<String>,
+        syllable: Option<&'static str>,
         correction_edits: u8,
         match_penalty: i32,
         is_partial: bool,
+        is_fuzzy: bool,
     ) -> Self {
         Self {
             start,
@@ -45,6 +49,7 @@ impl PinyinGraphEdge {
             correction_syllables: u8::from(correction_edits > 0),
             match_penalty,
             is_partial,
+            is_fuzzy,
         }
     }
 }
@@ -350,12 +355,12 @@ impl PinyinGraph {
         result
     }
 
-    /// Returns the minimum match penalty for a complete zero-edit match across the entire input.
+    /// Returns `(penalty, used_abbreviation)` for a complete zero-edit match across the entire input.
     pub fn matches_reading_full_span(
         &self,
         reading: &[String],
         max_states_per_start: usize,
-    ) -> Option<i32> {
+    ) -> Option<(i32, bool)> {
         if reading.is_empty()
             || self.input_len == 0
             || reading.len() > self.input_len
@@ -367,15 +372,17 @@ impl PinyinGraph {
 
         let mut pending = BinaryHeap::new();
         let mut best_seen = HashMap::new();
-        pending.push(std::cmp::Reverse((0i32, 0usize, 0usize)));
-        best_seen.insert((0usize, 0usize), 0i32);
+        pending.push(std::cmp::Reverse((0i32, false, 0usize, 0usize)));
+        best_seen.insert((0usize, 0usize), (0i32, false));
         let mut scheduled = 1usize;
         let mut visited = 0usize;
 
-        while let Some(std::cmp::Reverse((penalty, position, reading_index))) = pending.pop() {
+        while let Some(std::cmp::Reverse((penalty, used_abbr, position, reading_index))) =
+            pending.pop()
+        {
             if best_seen
                 .get(&(position, reading_index))
-                .is_some_and(|&best| best < penalty)
+                .is_some_and(|&best| best < (penalty, used_abbr))
             {
                 continue;
             }
@@ -384,14 +391,14 @@ impl PinyinGraph {
             }
             visited += 1;
             if reading_index == reading.len() && position == self.input_len {
-                return Some(penalty);
+                return Some((penalty, used_abbr));
             }
 
             for edge in self.matching_edges_from(position) {
                 if edge.correction_edits > 0 || edge.is_partial {
                     continue;
                 }
-                let next_reading_index = match edge.syllable.as_deref() {
+                let next_reading_index = match edge.syllable {
                     None => reading_index,
                     Some(syllable)
                         if reading_index < reading.len() && reading[reading_index] == syllable =>
@@ -400,12 +407,13 @@ impl PinyinGraph {
                     }
                     Some(_) => continue,
                 };
+                let next_used_abbr = used_abbr || (!edge.is_fuzzy && edge.match_penalty > 0);
                 schedule_full_span_state(
                     &mut pending,
                     &mut best_seen,
                     &mut scheduled,
                     (edge.end, next_reading_index),
-                    penalty.saturating_add(edge.match_penalty),
+                    (penalty.saturating_add(edge.match_penalty), next_used_abbr),
                     max_states_per_start,
                 );
             }
@@ -421,7 +429,7 @@ impl PinyinGraph {
                         &mut best_seen,
                         &mut scheduled,
                         (end, reading_index + 1),
-                        penalty,
+                        (penalty, used_abbr),
                         max_states_per_start,
                     );
                 }
@@ -448,7 +456,7 @@ impl PinyinGraph {
             if edge.correction_edits > max_edits {
                 return false;
             }
-            let Some(syllable) = edge.syllable.as_deref() else {
+            let Some(syllable) = edge.syllable else {
                 return true;
             };
             syllable == first
@@ -539,7 +547,7 @@ impl PinyinGraph {
                 .corrected_syllables
                 .saturating_add(edge.correction_syllables);
             let next_penalty = state.penalty.saturating_add(edge.match_penalty);
-            let Some(syllable) = edge.syllable.as_deref() else {
+            let Some(syllable) = edge.syllable else {
                 if state.reading_index == reading.len() {
                     scratch.record_best(
                         (state.start, edge.end, false),
@@ -704,7 +712,15 @@ fn build_graph_edges_for_start(
     let mut edges = Vec::new();
     let mut abbreviation_edges = Vec::new();
     if chars[start] == PINYIN_RULES.syllable_separator {
-        edges.push(PinyinGraphEdge::new(start, start + 1, None, 0, 0, false));
+        edges.push(PinyinGraphEdge::new(
+            start,
+            start + 1,
+            None,
+            0,
+            0,
+            false,
+            false,
+        ));
         return (edges, abbreviation_edges);
     }
     if !chars[start].is_ascii_lowercase() {
@@ -714,51 +730,84 @@ fn build_graph_edges_for_start(
     let max_slice_len = MAX_PINYIN_SYLLABLE_LENGTH + usize::from(max_correction_edits > 0);
     let mut end = start;
     let mut typed = String::new();
+    let mut normalized_buf = String::new();
     while end < chars.len() && chars[end].is_ascii_lowercase() && end - start < max_slice_len {
         typed.push(chars[end]);
         end += 1;
-        let variants = build_syllable_variants_with_rules(&typed, max_correction_edits, rules);
+        let query = if typed
+            .as_bytes()
+            .first()
+            .is_some_and(|b| matches!(b, b'j' | b'q' | b'x' | b'y'))
+            && typed.contains('v')
+        {
+            normalized_buf.clear();
+            normalized_buf.extend(typed.chars().map(|ch| if ch == 'v' { 'u' } else { ch }));
+            normalized_buf.as_str()
+        } else {
+            typed.as_str()
+        };
+        let variants = build_syllable_variants_with_rules(query, max_correction_edits, rules);
         for (variant, correction_edits, match_penalty) in variants {
-            let variant = canonicalize_code(&variant);
-            if PINYIN_SYLLABLES.contains(variant.as_str()) {
+            let canonical = match variant.as_ref() {
+                "lue" => "lve",
+                "nue" => "nve",
+                other => other,
+            };
+            if let Some(syllable) = intern_syllable(canonical) {
                 edges.push(PinyinGraphEdge::new(
                     start,
                     end,
-                    Some(variant.clone()),
+                    Some(syllable),
                     correction_edits,
                     match_penalty,
                     false,
+                    false,
                 ));
+                if correction_edits == 0 && rules.fuzzy.is_any_enabled() {
+                    for &fuzzy_target in rules.fuzzy_equivalents(syllable) {
+                        edges.push(PinyinGraphEdge::new(
+                            start,
+                            end,
+                            Some(fuzzy_target),
+                            0,
+                            rules.fuzzy_penalty_q16,
+                            false,
+                            true,
+                        ));
+                    }
+                }
             }
 
             if correction_edits == 0 {
-                if let Some(targets) = rules.abbreviations.get(&variant) {
-                    for target in targets {
+                if let Some(targets) = rules.abbreviations.get(canonical) {
+                    for &target in targets {
                         abbreviation_edges.push(PinyinGraphEdge::new(
                             start,
                             end,
-                            Some(target.clone()),
+                            Some(target),
                             correction_edits,
                             rules.spelling_abbreviation_penalty_q16,
+                            false,
                             false,
                         ));
                     }
                 }
             }
 
-            if end == chars.len() && (correction_edits == 0 || variant.len() >= 2) {
-                if let Some(targets) = PINYIN_STRICT_PREFIXES.get(&variant) {
-                    for target in targets {
+            if end == chars.len() && (correction_edits == 0 || canonical.len() >= 2) {
+                if let Some(targets) = PINYIN_STRICT_PREFIXES.get(canonical) {
+                    for &target in targets {
                         edges.push(PinyinGraphEdge::new(
                             start,
                             end,
-                            Some(target.clone()),
+                            Some(target),
                             correction_edits,
-                            (target.len().saturating_sub(variant.len()) as i32)
+                            (target.len().saturating_sub(canonical.len()) as i32)
                                 .saturating_mul(rules.spelling_omission_penalty_q16)
                                 .saturating_add(rules.partial_prefix_penalty_q16)
                                 .saturating_add(match_penalty),
                             true,
+                            false,
                         ));
                     }
                 }
@@ -781,6 +830,7 @@ fn dedup_and_sort_edges(
             .then_with(|| left.is_partial.cmp(&right.is_partial))
             .then_with(|| left.syllable.cmp(&right.syllable))
             .then_with(|| left.correction_edits.cmp(&right.correction_edits))
+            .then_with(|| left.is_fuzzy.cmp(&right.is_fuzzy))
             .then_with(|| left.match_penalty.cmp(&right.match_penalty))
     });
     edges.dedup_by(|right, left| {
@@ -792,6 +842,7 @@ fn dedup_and_sort_edges(
         left.end
             .cmp(&right.end)
             .then_with(|| left.correction_edits.cmp(&right.correction_edits))
+            .then_with(|| left.is_fuzzy.cmp(&right.is_fuzzy))
             .then_with(|| left.match_penalty.cmp(&right.match_penalty))
             .then_with(|| left.is_partial.cmp(&right.is_partial))
             .then_with(|| left.syllable.cmp(&right.syllable))
@@ -859,24 +910,24 @@ impl ReadingSearchScratch {
 }
 
 fn schedule_full_span_state(
-    pending: &mut BinaryHeap<std::cmp::Reverse<(i32, usize, usize)>>,
-    best_seen: &mut HashMap<(usize, usize), i32>,
+    pending: &mut BinaryHeap<std::cmp::Reverse<(i32, bool, usize, usize)>>,
+    best_seen: &mut HashMap<(usize, usize), (i32, bool)>,
     scheduled: &mut usize,
     state: (usize, usize),
-    penalty: i32,
+    score: (i32, bool),
     max_states: usize,
 ) {
     if let Some(best) = best_seen.get_mut(&state) {
-        if *best <= penalty {
+        if *best <= score {
             return;
         }
-        *best = penalty;
+        *best = score;
     } else {
         if *scheduled >= max_states {
             return;
         }
-        best_seen.insert(state, penalty);
+        best_seen.insert(state, score);
         *scheduled += 1;
     }
-    pending.push(std::cmp::Reverse((penalty, state.0, state.1)));
+    pending.push(std::cmp::Reverse((score.0, score.1, state.0, state.1)));
 }

@@ -6,7 +6,7 @@ use super::ranking::ScoredBeamEntry;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
-use yivacy_types::{ContextScoreSnapshot, LearningToken, SegmentKind};
+use yivacy_types::{ContextScoreSnapshot, LearningToken};
 
 #[derive(Clone, Debug)]
 pub(in super::super) struct PartialPath {
@@ -58,7 +58,6 @@ impl PartialPath {
         shared_reading: &Arc<[String]>,
         scored: ScoredBeamEntry<'_>,
         interned_word: (usize, Arc<str>),
-        correction_edit_penalty_q16: i32,
     ) -> Self {
         let edge = &beam_edge.edge;
         let (word_id, word) = interned_word;
@@ -78,11 +77,7 @@ impl PartialPath {
             user_score_q16,
             edge_count: self.edge_count.saturating_add(1),
             correction_edits: self.correction_edits.saturating_add(edge.correction_edits),
-            abbreviation_used: self.abbreviation_used
-                || (edge.kind == SegmentKind::Exact
-                    && edge.penalty_q16
-                        > i32::from(edge.correction_syllables)
-                            .saturating_mul(correction_edit_penalty_q16)),
+            abbreviation_used: self.abbreviation_used || edge.is_abbreviation,
             uses_penalized_embedded_literal: self.uses_penalized_embedded_literal
                 || (edge.penalize_embedded_ascii && scored.entry.text().is_ascii()),
             last_word: word,

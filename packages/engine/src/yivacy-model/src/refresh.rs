@@ -14,7 +14,7 @@ use crate::ranking::CandidateRanker;
 pub use crate::ranking::{CandidateTextProjection, RefreshedCandidate};
 use crate::recall::{
     abbreviation_candidates, exact_candidates_and_texts_with_analysis, prefix_candidates,
-    prefix_unit_candidates_with_ranking,
+    prefix_unit_candidates_with_ranking, RecallOptions,
 };
 use crate::scoring::{BeamScoringContext, PreparedEntryCache};
 use crate::timings::CandidateStageTimings;
@@ -38,6 +38,7 @@ pub struct CandidateInput<'a> {
     pub prior_char_len: usize,
     pub parameters: &'a Arc<EngineParameters>,
     pub previous_analysis: Option<&'a SegmentationAnalysis>,
+    pub include_segments: bool,
     pub cancellation: Option<&'a AtomicBool>,
 }
 
@@ -167,14 +168,20 @@ fn rank_candidates(
         return Ok(None);
     }
     let parameters = input.parameters;
-    let Some(mut segments) = yivacy_rules::measure_stage!(&mut *timings, segments_ns, {
-        best_segments_with_analysis_settings(
-            analysis,
-            parameters.ranking.boundary_penalty_units,
-            cancellation,
-        )?
-    }) else {
-        return Ok(None);
+    let mut segments = if input.include_segments {
+        let Some(segments) = yivacy_rules::measure_stage!(&mut *timings, segments_ns, {
+            best_segments_with_analysis_settings(
+                dictionary,
+                analysis,
+                parameters.ranking.boundary_penalty_units,
+                cancellation,
+            )?
+        }) else {
+            return Ok(None);
+        };
+        segments
+    } else {
+        Vec::new()
     };
     let user_context_snapshot = learning.and_then(|sink| sink.context_score_snapshot());
     let user_context_for_ranking = user_context_snapshot
@@ -262,48 +269,57 @@ fn rank_candidates(
     };
     ranker.merge_beam_results(decoded_sentences, timings);
 
-    let Some(abbreviations) = yivacy_rules::measure_stage!(&mut *timings, abbreviation_ns, {
-        abbreviation_candidates(
-            dictionary,
-            code,
-            parameters,
-            analysis.spelling_rules(),
-            parameters.decoder.max_prefix_entries,
-            |candidate| {
-                #[cfg(feature = "benchmark-timings")]
-                {
-                    timings.abbreviation_rows_scored += 1;
-                }
-                ranker.score_dictionary_candidate(candidate, cancellation);
-            },
-            cancellation,
-        )
-    }) else {
-        return Ok(None);
-    };
-    ranker.record_abbreviations(abbreviations);
+    if !single_final_query || user_context_for_ranking.is_some() {
+        let Some(abbreviations) = yivacy_rules::measure_stage!(&mut *timings, abbreviation_ns, {
+            abbreviation_candidates(
+                dictionary,
+                code,
+                analysis.spelling_rules(),
+                RecallOptions {
+                    parameters,
+                    limit: parameters.decoder.max_prefix_entries,
+                    excluded_texts: Some(ranker.direct_texts()),
+                    cancellation,
+                },
+                |candidate| {
+                    #[cfg(feature = "benchmark-timings")]
+                    {
+                        timings.abbreviation_rows_scored += 1;
+                    }
+                    ranker.score_dictionary_candidate(candidate, cancellation);
+                },
+            )
+        }) else {
+            return Ok(None);
+        };
+        ranker.record_abbreviations(abbreviations);
 
-    let Some(prefixes) = yivacy_rules::measure_stage!(&mut *timings, prefix_recall_ns, {
-        let bounds = ranker.prefix_score_bounds();
-        prefix_candidates(
-            dictionary,
-            analysis.code(),
-            parameters,
-            parameters.decoder.max_prefix_entries,
-            |candidate| {
-                #[cfg(feature = "benchmark-timings")]
-                {
-                    timings.prefix_rows_scored += 1;
-                }
-                ranker.score_prefix_candidate(candidate, cancellation);
-            },
-            bounds,
-            cancellation,
-        )
-    }) else {
-        return Ok(None);
-    };
-    ranker.record_prefixes(prefixes);
+        let Some(prefixes) = yivacy_rules::measure_stage!(&mut *timings, prefix_recall_ns, {
+            let bounds = ranker.prefix_score_bounds();
+            prefix_candidates(
+                dictionary,
+                analysis.code(),
+                RecallOptions {
+                    parameters,
+                    limit: parameters.decoder.max_prefix_entries,
+                    excluded_texts: Some(ranker.direct_texts()),
+                    cancellation,
+                },
+                bounds,
+                |candidate| {
+                    #[cfg(feature = "benchmark-timings")]
+                    {
+                        timings.prefix_rows_scored += 1;
+                    }
+                    ranker.score_prefix_candidate(candidate, cancellation);
+                },
+            )
+        }) else {
+            return Ok(None);
+        };
+        ranker.record_prefixes(prefixes);
+    }
+    ranker.finish_supplemental_candidates();
 
     if !ranker.is_single_syllable_query() {
         let Some(candidates) =

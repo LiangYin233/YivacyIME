@@ -26,7 +26,7 @@ pub(super) fn suppress_redundant_beam_abbreviations(edges_by_start: &mut [Vec<Be
             .any(|edge| is_single_syllable_exact(&edge.edge) && edge.edge.penalty_q16 == 0);
         if has_full_spelling {
             edges.retain(|edge| {
-                !(is_single_syllable_exact(&edge.edge) && edge.edge.penalty_q16 > 0)
+                !(is_single_syllable_exact(&edge.edge) && edge.edge.is_abbreviation)
             });
         }
     }
@@ -239,7 +239,7 @@ fn collect_matched_learned_words<'a>(
         possible_first_syllables.extend(
             matching_graph
                 .matching_edges_from(position)
-                .filter_map(|edge| edge.syllable.as_deref()),
+                .filter_map(|edge| edge.syllable),
         );
     }
     for token in learned_index.non_pinyin_first_tokens() {
@@ -336,6 +336,7 @@ fn emit_learned_edges<'a>(
                     penalty_q16,
                     correction_edits: matched.correction_edits,
                     correction_syllables: matched.correction_syllables,
+                    is_abbreviation: !matched.is_partial && matched.match_penalty > 0,
                     penalize_embedded_ascii: false,
                 };
                 edges.push((edge, vec![learned]));

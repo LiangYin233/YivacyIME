@@ -118,7 +118,6 @@ pub(crate) struct Section {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PrefixRowMetric {
     pub(crate) unit_len: u16,
-    pub(crate) is_single_char: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -314,7 +313,6 @@ impl ImageLayout {
             row_metrics.push(PrefixRowMetric {
                 unit_len: u16::try_from(yivacy_types::text_unit_len(text))
                     .map_err(|_| corrupt())?,
-                is_single_char: yivacy_types::is_single_candidate_char(text),
             });
             let weight = self.i32_at(bytes, section::ROW_WEIGHTS, row);
             if weight < 0 {

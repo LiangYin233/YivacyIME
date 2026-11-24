@@ -32,6 +32,7 @@ test("OverviewPage dispatches typed shortcut, abbreviation, extension, and learn
         if (change.type === "abbreviation" && change.id === "retroflex") {
           state = { ...state, retroflex_abbreviation: change.enabled };
         }
+        if (change.type === "fuzzy_pinyin") state = { ...state, fuzzy_pinyin: change.fuzzy_pinyin };
         if (change.type === "extensions") state = { ...state, extensions: change.extensions };
         if (change.type === "learning") state = { ...state, learning_enabled: change.enabled };
         return state;
@@ -61,6 +62,7 @@ test("OverviewPage dispatches typed shortcut, abbreviation, extension, and learn
       await clickElement(mounted.container.querySelector("#toggle-shortcut-left_shift"));
       await clickElement(mounted.container.querySelector("#paging-shortcut-minus_equals"));
       await clickElement(mounted.container.querySelector("#retroflex-abbreviation"));
+      await clickElement(mounted.container.querySelector("#fuzzy-pinyin-zh_z"));
       await clickElement(mounted.container.querySelector("#learning-toggle"));
       await setSelectValue(mounted.container.querySelector("#opencc-profile"), "s2t");
 
@@ -70,8 +72,21 @@ test("OverviewPage dispatches typed shortcut, abbreviation, extension, and learn
 
       assert.deepEqual(updates, [
         { type: "toggle_shortcuts", keys: ["right_shift"] },
-        { type: "paging_shortcut", id: "minus_equals", enabled: true },
+        { type: "paging_shortcut", id: "minus_equals", enabled: false },
         { type: "abbreviation", id: "retroflex", enabled: false },
+        {
+          type: "fuzzy_pinyin",
+          fuzzy_pinyin: {
+            zh_z: true,
+            ch_c: false,
+            sh_s: false,
+            an_ang: false,
+            en_eng: false,
+            in_ing: false,
+            n_l: false,
+            f_h: false,
+          },
+        },
         { type: "learning", enabled: false },
         { type: "extensions", extensions: { emoji_enabled: true, symbol_enabled: true, opencc_profile: "s2t" } },
       ]);

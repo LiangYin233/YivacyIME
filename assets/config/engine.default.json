@@ -17,6 +17,16 @@
         ]
       }
     ],
+    "fuzzy": {
+      "zh_z": false,
+      "ch_c": false,
+      "sh_s": false,
+      "an_ang": false,
+      "en_eng": false,
+      "in_ing": false,
+      "n_l": false,
+      "f_h": false
+    },
     "keyboard_rows": [
       "qwertyuiop",
       "asdfghjkl",
@@ -361,7 +371,15 @@
       {
         "initials": [
           "n",
-          "l",
+          "l"
+        ],
+        "canonical_suffix": "ve",
+        "misspellings": [
+          "eu"
+        ]
+      },
+      {
+        "initials": [
           "y",
           "j",
           "q",

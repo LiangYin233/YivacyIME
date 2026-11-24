@@ -194,7 +194,7 @@ impl Session {
             && self
                 .engine
                 .extension_resources
-                .contains_mode_command(&self.input.as_string())
+                .contains_mode_command(&self.input.as_string().to_ascii_lowercase())
     }
 
     /// Appends the mode separator once and invalidates the old ordinary query.

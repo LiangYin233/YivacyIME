@@ -75,7 +75,7 @@ pub(super) fn key_identity(
 }
 
 /// Modifier keys type no character, so they skip the layout translation.
-fn is_modifier_key(virtual_key: u16) -> bool {
+pub(super) fn is_modifier_key(virtual_key: u16) -> bool {
     matches!(
         VIRTUAL_KEY(virtual_key),
         VK_SHIFT
@@ -206,14 +206,20 @@ impl SharedState {
             self.fail_key_event_to_host(key, phase, "attach_failed");
             return false;
         }
-        let viewport = self
+        let (viewport, composing) = self
             .active_context
             .borrow()
             .as_ref()
             .filter(|state| state.key == key)
-            .and_then(|state| self.presenter.key_context(state.view.as_ref()));
+            .map_or((None, false), |state| {
+                (
+                    self.presenter.key_context(state.view.as_ref()),
+                    state.composing(),
+                )
+            });
         let input_mode = self.mode.mode();
-        self.route_key_event(
+        let preceded_by_digit = phase == KeyEventPhase::Down && self.last_key_was_digit.get();
+        let consumed = self.route_key_event(
             key,
             KeyRouteRequest {
                 stroke,
@@ -222,9 +228,18 @@ impl SharedState {
                     input_mode,
                     viewport,
                     tap_chorded,
+                    preceded_by_digit,
                 },
             },
-        )
+        );
+        if phase == KeyEventPhase::Down {
+            if consumed {
+                self.last_key_was_digit.set(false);
+            } else {
+                self.note_unclaimed_key_down(&stroke, composing);
+            }
+        }
+        consumed
     }
 
     pub(super) fn route_key_event(&self, key: usize, route: KeyRouteRequest) -> bool {

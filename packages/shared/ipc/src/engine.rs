@@ -88,6 +88,9 @@ pub struct KeyContext {
     /// True when the host saw another key press while awaiting this tap release.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tap_chorded: bool,
+    /// True when the immediately preceding host key event inserted an unmodified ASCII digit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preceded_by_digit: bool,
 }
 
 /// One synchronous physical key event routing request from the TSF callback.

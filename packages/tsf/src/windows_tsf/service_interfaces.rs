@@ -73,6 +73,13 @@ impl SharedState {
         let identity = KeyIdentity::from(&stroke);
         let offer = self.offers_key_to_engine(context_key, &stroke);
         if !offer {
+            let composing = self
+                .active_context
+                .borrow()
+                .as_ref()
+                .filter(|state| state.key == context_key)
+                .is_some_and(ContextState::composing);
+            self.note_unclaimed_key_down(&stroke, composing);
             self.mark_tap_chorded(identity, stroke.repeat);
         }
         PreparedKey {
@@ -145,6 +152,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         self.active_context.borrow_mut().take();
         self.tap_release.set(None);
         self.prepared_key.set(None);
+        self.last_key_was_digit.set(false);
         self.preflight.replace(KeyPreflight::load());
         self.generation.set(0);
         self.thread_id.set(thread_id);
@@ -213,6 +221,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         self.set_action_waker(None);
         self.busy.set(false);
         self.prepared_key.set(None);
+        self.last_key_was_digit.set(false);
         self.detach_all();
         self.presenter.deactivate();
         self.remove_language_bar();

@@ -286,6 +286,10 @@ pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
         default_key_mapping(VK_RETURN, KeyModifiers::SHIFT, chinese, Down, Commit),
     ]);
     mappings.extend(default_paging_mappings());
+    mappings.extend([
+        page_navigation_mapping(VK_OEM_MINUS, 0, -1),
+        page_navigation_mapping(VK_OEM_PLUS, 0, 1),
+    ]);
     mappings.extend([(VK_LEFT, -1), (VK_RIGHT, 1)].map(|(virtual_key, delta)| {
         default_composing_key_mapping(virtual_key, 0, chinese, Down, MoveCursor { delta })
     }));
@@ -391,10 +395,15 @@ pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
         mappings.push(mapping);
     }
     for letter in b'a'..=b'z' {
-        for (modifiers, unicode, when_composing) in [
-            (0, Some(char::from(letter)), Some(false)),
-            (0, None, Some(true)),
-            (KeyModifiers::SHIFT, None, Some(true)),
+        for (modifiers, unicode, when_composing, code_char) in [
+            (0, Some(char::from(letter)), Some(false), char::from(letter)),
+            (0, None, Some(true), char::from(letter)),
+            (
+                KeyModifiers::SHIFT,
+                None,
+                Some(true),
+                char::from(letter.to_ascii_uppercase()),
+            ),
         ] {
             let mut mapping = default_key_mapping(
                 u16::from(letter.to_ascii_uppercase()),
@@ -402,7 +411,7 @@ pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
                 chinese,
                 Down,
                 InsertCode {
-                    text: char::from(letter).to_string(),
+                    text: code_char.to_string(),
                 },
             );
             mapping.key.unicode = unicode;

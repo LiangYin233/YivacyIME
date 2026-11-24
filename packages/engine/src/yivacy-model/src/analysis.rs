@@ -1,6 +1,6 @@
 //! Pinyin segmentation graph construction and candidate match classification.
 
-use super::weights::entry_score_q16;
+use super::weights::{entry_score_q16_with_length_bonus, DictionaryWeightScale};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
@@ -28,6 +28,7 @@ pub(crate) struct SegmentEdge {
     pub(crate) penalty_q16: i32,
     pub(crate) correction_edits: u8,
     pub(crate) correction_syllables: u8,
+    pub(crate) is_abbreviation: bool,
     pub(crate) penalize_embedded_ascii: bool,
 }
 
@@ -51,6 +52,7 @@ impl SegmentEdge {
             penalty_q16,
             correction_edits: 0,
             correction_syllables: 0,
+            is_abbreviation: false,
             penalize_embedded_ascii: false,
         }
     }
@@ -136,7 +138,6 @@ pub(super) fn lookup_edge_entries<'a: 'e, 'e>(
 pub struct SegmentationAnalysis {
     parameters: Arc<EngineParameters>,
     pub(super) edges: Vec<SegmentEdge>,
-    segmentation_scores_q16: Vec<i32>,
     pub(super) correction_edges: Vec<SegmentEdge>,
     pub(super) full_spelling_coverage: bool,
     pub(super) max_sentence_correction_edits: u8,
@@ -268,23 +269,18 @@ impl SegmentationAnalysis {
                 correction_match_caches[cache_slot].as_ref(),
             )?;
             correction_match_caches[cache_slot] = Some(correction_match_cache);
-            if !full_spelling_coverage {
-                append_cross_boundary_transposition_edges(
-                    dictionary,
-                    &correction_graph,
-                    &parameters,
-                    &mut correction_edges,
-                    cancellation,
-                )?;
-            }
+            append_cross_boundary_transposition_edges(
+                dictionary,
+                &correction_graph,
+                correction_edit_penalty_q16,
+                &mut correction_edges,
+                cancellation,
+            )?;
             (Some(correction_graph), correction_edges)
         };
-        let segmentation_scores_q16 =
-            score_segmentation_edges(dictionary, &edges, &parameters, cancellation)?;
         Some(Self {
             parameters,
             edges,
-            segmentation_scores_q16,
             correction_edges,
             full_spelling_coverage,
             max_sentence_correction_edits: effective_sentence_edits,
@@ -326,8 +322,8 @@ impl SegmentationAnalysis {
                 reading,
                 self.parameters().decoder.max_pinyin_graph_states_per_start,
             )
-            .map(|penalty| {
-                if penalty == 0 {
+            .map(|(_, used_abbreviation)| {
+                if !used_abbreviation {
                     CandidateMatchKind::FullSpelling
                 } else {
                     CandidateMatchKind::Abbreviation
@@ -950,6 +946,7 @@ pub(super) fn prune_mixed_segment_edges(
 ) -> Option<Vec<SegmentEdge>> {
     let mut by_start = vec![Vec::new(); input_len];
     let mut scores = Vec::with_capacity(edges.len());
+    let weight_scale = DictionaryWeightScale::new(dictionary, &parameters.ranking);
     for (index, edge) in edges.iter().enumerate() {
         if is_cancelled(cancellation) {
             return None;
@@ -958,7 +955,7 @@ pub(super) fn prune_mixed_segment_edges(
         scores.push(
             lookup_edge_entries(dictionary, edge, usize::MAX)
                 .map(|entry| {
-                    edge_entry_score_q16(dictionary, &parameters.ranking, edge, entry)
+                    edge_entry_score_q16(weight_scale, &parameters.ranking, edge, entry)
                         .saturating_sub(edge.penalty_q16)
                 })
                 .max()
@@ -1042,7 +1039,7 @@ pub(super) fn prune_mixed_segment_edges(
 fn append_cross_boundary_transposition_edges(
     dictionary: &MemoryDictionary,
     graph: &PinyinGraph,
-    parameters: &EngineParameters,
+    penalty_q16: i32,
     edges: &mut Vec<SegmentEdge>,
     cancellation: Option<&AtomicBool>,
 ) -> Option<()> {
@@ -1059,7 +1056,6 @@ fn append_cross_boundary_transposition_edges(
             })
             .or_insert((index, score.0, score.1));
     }
-    let penalty_q16 = parameters.ranking.correction_edit_penalty_q16;
     for start in 0..graph.input_len() {
         if is_cancelled(cancellation) {
             return None;
@@ -1091,6 +1087,7 @@ fn append_cross_boundary_transposition_edges(
                 penalty_q16,
                 correction_edits: 1,
                 correction_syllables: 1,
+                is_abbreviation: false,
                 penalize_embedded_ascii: false,
             };
             let target_idx = if let Some((idx, _, _)) = existing {
@@ -1167,6 +1164,7 @@ fn pinyin_code_edges_with_graph(
                     .saturating_add(matched.match_penalty),
                 correction_edits: matched.correction_edits,
                 correction_syllables: matched.correction_syllables,
+                is_abbreviation: matched.is_abbreviation,
                 penalize_embedded_ascii: false,
             })
             .collect(),
@@ -1177,10 +1175,19 @@ fn pinyin_code_edges_with_graph(
 /// Selects spelling-valid segments using the same corpus prior and boundary cost
 /// as candidate decoding. Raw tails remain available when no dictionary path covers them.
 pub(crate) fn best_segments_with_analysis_settings(
+    dictionary: &MemoryDictionary,
     analysis: &SegmentationAnalysis,
     boundary_penalty_units: u8,
     cancellation: Option<&AtomicBool>,
 ) -> Result<Option<Vec<Segment>>, YivacyError> {
+    let Some(segmentation_scores_q16) = score_segmentation_edges(
+        dictionary,
+        &analysis.edges,
+        analysis.parameters(),
+        cancellation,
+    ) else {
+        return Ok(None);
+    };
     let penalty = i32::from(
         boundary_penalty_units.min(analysis.parameters().ranking.max_boundary_penalty_units),
     )
@@ -1188,14 +1195,14 @@ pub(crate) fn best_segments_with_analysis_settings(
     best_segments_from_edges(
         analysis.code(),
         &analysis.edges,
-        &analysis.segmentation_scores_q16,
+        &segmentation_scores_q16,
         penalty,
         cancellation,
     )
 }
 
 fn edge_entry_score_q16(
-    dictionary: &MemoryDictionary,
+    weight_scale: DictionaryWeightScale,
     ranking: &yivacy_rules::RankingParameters,
     edge: &SegmentEdge,
     entry: DictionaryEntryView<'_>,
@@ -1205,7 +1212,13 @@ fn edge_entry_score_q16(
     } else {
         0
     };
-    entry_score_q16(dictionary, ranking, entry.weight(), entry.text()).saturating_sub(ascii_penalty)
+    entry_score_q16_with_length_bonus(
+        entry.weight(),
+        entry.text(),
+        ranking.length_bonus_per_character_q16,
+        weight_scale,
+    )
+    .saturating_sub(ascii_penalty)
 }
 
 fn score_segmentation_edges(
@@ -1214,13 +1227,14 @@ fn score_segmentation_edges(
     parameters: &EngineParameters,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<i32>> {
+    let weight_scale = DictionaryWeightScale::new(dictionary, &parameters.ranking);
     let mut scores = Vec::with_capacity(edges.len());
     for edge in edges {
         if is_cancelled(cancellation) {
             return None;
         }
         let score = lookup_edge_entries(dictionary, edge, parameters.decoder.max_edge_entries)
-            .map(|entry| edge_entry_score_q16(dictionary, &parameters.ranking, edge, entry))
+            .map(|entry| edge_entry_score_q16(weight_scale, &parameters.ranking, edge, entry))
             .max()
             .unwrap_or(parameters.ranking.unknown_context_penalty_q16);
         scores.push(score);

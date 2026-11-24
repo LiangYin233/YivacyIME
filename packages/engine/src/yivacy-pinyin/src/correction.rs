@@ -1,14 +1,15 @@
 //! Single-edit and bounded multi-edit pinyin spelling correction generation.
 
 use crate::rules::SpellingRules;
-use crate::{is_erased_spelling, PINYIN_RULES, PINYIN_SYLLABLES};
+use crate::{intern_syllable, is_erased_spelling, PINYIN_RULES, PINYIN_SYLLABLES};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use yivacy_rules::EngineParameters;
 
 const LENGTH_CHANGING_CORRECTION_PENALTY_Q16: i32 = 32_768;
 const CROSS_ROW_NEIGHBOR_PENALTY_Q16: i32 = 20_480;
 
-type OneEditTable = HashMap<String, Vec<(String, i32)>>;
+type OneEditTable = HashMap<String, Vec<(&'static str, i32)>>;
 
 fn insert_one_edit_variant(
     table: &mut OneEditTable,
@@ -16,22 +17,21 @@ fn insert_one_edit_variant(
     canonical: &str,
     match_penalty: i32,
 ) {
-    if typed.is_empty()
-        || typed == canonical
-        || is_erased_spelling(canonical)
-        || !PINYIN_SYLLABLES.contains(canonical)
-    {
+    let Some(canonical) = intern_syllable(canonical) else {
+        return;
+    };
+    if typed.is_empty() || typed == canonical || is_erased_spelling(canonical) {
         return;
     }
     table
         .entry(typed)
         .or_default()
-        .push((canonical.to_owned(), match_penalty));
+        .push((canonical, match_penalty));
 }
 
 pub(crate) fn build_one_edit_table(
     parameters: &EngineParameters,
-    abbreviations: &BTreeMap<String, Vec<String>>,
+    abbreviations: &BTreeMap<&'static str, Vec<&'static str>>,
 ) -> OneEditTable {
     let mut table = OneEditTable::new();
     let keyboard_rows = &parameters.pinyin.keyboard_rows;
@@ -52,7 +52,7 @@ pub(crate) fn build_one_edit_table(
     add_explicit_derivation_variants(&mut table, parameters);
 
     for targets in table.values_mut() {
-        targets.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+        targets.sort_by(|left, right| left.0.cmp(right.0).then_with(|| left.1.cmp(&right.1)));
         targets.dedup_by(|right, left| left.0 == right.0);
     }
     table
@@ -151,7 +151,7 @@ fn add_omission_variants(
     table: &mut OneEditTable,
     syllable: &str,
     bytes: &[u8],
-    abbreviations: &BTreeMap<String, Vec<String>>,
+    abbreviations: &BTreeMap<&'static str, Vec<&'static str>>,
 ) {
     if bytes.len() < 3 {
         return;
@@ -160,7 +160,7 @@ fn add_omission_variants(
         let mut candidate = bytes.to_vec();
         candidate.remove(pos);
         if let Ok(typed) = String::from_utf8(candidate) {
-            if !abbreviations.contains_key(&typed) {
+            if !abbreviations.contains_key(typed.as_str()) {
                 insert_one_edit_variant(
                     table,
                     typed,
@@ -199,23 +199,23 @@ fn add_explicit_derivation_variants(table: &mut OneEditTable, parameters: &Engin
     }
 }
 
-pub(crate) fn build_syllable_variants_with_rules(
-    typed: &str,
+pub(crate) fn build_syllable_variants_with_rules<'a>(
+    typed: &'a str,
     max_edits: u8,
-    rules: &SpellingRules,
-) -> Vec<(String, u8, i32)> {
+    rules: &'a SpellingRules,
+) -> Vec<(Cow<'a, str>, u8, i32)> {
     if max_edits == 0 {
-        return vec![(typed.to_owned(), 0, 0)];
+        return vec![(Cow::Borrowed(typed), 0, 0)];
     }
     if max_edits == 1 {
         let mut variants =
             Vec::with_capacity(1 + rules.one_edit_variants.get(typed).map_or(0, Vec::len));
-        variants.push((typed.to_owned(), 0, 0));
+        variants.push((Cow::Borrowed(typed), 0, 0));
         if let Some(targets) = rules.one_edit_variants.get(typed) {
             variants.extend(
                 targets
                     .iter()
-                    .map(|(target, penalty)| (target.clone(), 1, *penalty)),
+                    .map(|&(target, penalty)| (Cow::Borrowed(target), 1, penalty)),
             );
         }
         return variants;
@@ -244,8 +244,26 @@ pub(crate) fn build_syllable_variants_with_rules(
 
     best_edits
         .into_iter()
-        .map(|(spelling, (edits, match_penalty))| (spelling, edits, match_penalty))
+        .map(|(spelling, (edits, match_penalty))| (Cow::Owned(spelling), edits, match_penalty))
         .collect()
+}
+
+fn enqueue_ascii_bytes(
+    bytes: &[u8],
+    edits: u8,
+    match_penalty: i32,
+    best_edits: &mut BTreeMap<String, (u8, i32)>,
+    pending: &mut VecDeque<(String, u8, i32)>,
+) {
+    if let Ok(candidate) = std::str::from_utf8(bytes) {
+        enqueue_spelling_variant(
+            candidate.to_owned(),
+            edits,
+            match_penalty,
+            best_edits,
+            pending,
+        );
+    }
 }
 
 fn expand_multi_edit_step(
@@ -257,42 +275,37 @@ fn expand_multi_edit_step(
     pending: &mut VecDeque<(String, u8, i32)>,
 ) {
     let bytes = spelling.as_bytes();
+    let next_edits = edits + 1;
+    let mut buf = Vec::with_capacity(bytes.len());
     if bytes.len() >= 3 {
+        let dedup = rules.deduplicate_letters.as_bytes();
         for position in 1..bytes.len() {
-            if bytes[position - 1] == bytes[position]
-                && rules
-                    .deduplicate_letters
-                    .as_bytes()
-                    .contains(&bytes[position])
-            {
-                let mut candidate = bytes.to_vec();
-                candidate.remove(position);
-                let candidate = String::from_utf8(candidate)
-                    .expect("doubling correction preserves ASCII pinyin");
-                enqueue_spelling_variant(candidate, edits + 1, match_penalty, best_edits, pending);
+            if bytes[position - 1] == bytes[position] && dedup.contains(&bytes[position]) {
+                buf.clear();
+                buf.extend_from_slice(&bytes[..position]);
+                buf.extend_from_slice(&bytes[position + 1..]);
+                enqueue_ascii_bytes(&buf, next_edits, match_penalty, best_edits, pending);
             }
         }
     }
     if bytes.len() >= 2 {
         for position in 0..bytes.len() - 1 {
             if bytes[position] != bytes[position + 1] {
-                let mut candidate = bytes.to_vec();
-                candidate.swap(position, position + 1);
-                let candidate =
-                    String::from_utf8(candidate).expect("transposition preserves ASCII pinyin");
-                enqueue_spelling_variant(candidate, edits + 1, match_penalty, best_edits, pending);
+                buf.clear();
+                buf.extend_from_slice(bytes);
+                buf.swap(position, position + 1);
+                enqueue_ascii_bytes(&buf, next_edits, match_penalty, best_edits, pending);
             }
         }
         for (position, &byte) in bytes.iter().enumerate() {
             let (neighbors, neighbor_count) = qwerty_neighbors_in_rows(byte, &rules.keyboard_rows);
             for (neighbor, row_penalty) in neighbors.into_iter().take(neighbor_count) {
-                let mut candidate = bytes.to_vec();
-                candidate[position] = neighbor;
-                let candidate = String::from_utf8(candidate)
-                    .expect("keyboard substitutions preserve ASCII pinyin");
-                enqueue_spelling_variant(
-                    candidate,
-                    edits + 1,
+                buf.clear();
+                buf.extend_from_slice(bytes);
+                buf[position] = neighbor;
+                enqueue_ascii_bytes(
+                    &buf,
+                    next_edits,
                     match_penalty.saturating_add(row_penalty),
                     best_edits,
                     pending,
@@ -301,14 +314,14 @@ fn expand_multi_edit_step(
         }
     }
     for candidate in collect_spelling_derivations(spelling, rules) {
-        enqueue_spelling_variant(candidate, edits + 1, match_penalty, best_edits, pending);
+        enqueue_spelling_variant(candidate, next_edits, match_penalty, best_edits, pending);
     }
     if let Some(targets) = rules.one_edit_variants.get(spelling) {
-        for (target, step_penalty) in targets {
+        for &(target, step_penalty) in targets {
             enqueue_spelling_variant(
-                target.clone(),
-                edits + 1,
-                match_penalty.saturating_add(*step_penalty),
+                target.to_owned(),
+                next_edits,
+                match_penalty.saturating_add(step_penalty),
                 best_edits,
                 pending,
             );

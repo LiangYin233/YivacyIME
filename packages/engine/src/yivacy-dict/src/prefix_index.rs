@@ -1,7 +1,6 @@
 //! Row-block summaries for lexical code-prefix searches.
 
 use crate::dictionary::{DictionaryEntryView, MemoryDictionary};
-use crate::image::PrefixRowMetric;
 use std::ops::Range;
 
 const PREFIX_BLOCK_ROWS: usize = 64;
@@ -105,7 +104,7 @@ pub(crate) struct LexicalPrefixIndex {
 }
 
 impl LexicalPrefixIndex {
-    pub(crate) fn build(dictionary: &MemoryDictionary, row_metrics: &[PrefixRowMetric]) -> Self {
+    pub(crate) fn build_lazy(dictionary: &MemoryDictionary) -> Self {
         let leaf_count = dictionary.candidate_count().div_ceil(PREFIX_BLOCK_ROWS);
         let mut nodes = Vec::with_capacity(leaf_count.saturating_mul(2).saturating_sub(1));
         let mut block = None;
@@ -113,8 +112,8 @@ impl LexicalPrefixIndex {
         for key_id in 0..dictionary.key_count() {
             let code_len = dictionary.key_code(key_id as u32).chars().count();
             let rows = dictionary.key_rows(key_id as u32);
-            for (offset, &metric) in row_metrics[rows.clone()].iter().enumerate() {
-                let row_id = rows.start + offset;
+            for row_id in rows {
+                let text = dictionary.row_text(row_id);
                 let current = block.get_or_insert_with(|| RowBlock {
                     first_key: key_id,
                     first_row: row_id,
@@ -125,8 +124,8 @@ impl LexicalPrefixIndex {
                 current.end_key = key_id + 1;
                 current.last_row_end = row_id + 1;
                 current.summary.include_row(
-                    metric.is_single_char,
-                    usize::from(metric.unit_len),
+                    yivacy_types::is_single_candidate_char(text),
+                    yivacy_types::text_unit_len(text),
                     code_len,
                     dictionary.row_weight(row_id),
                 );
@@ -177,12 +176,12 @@ pub struct PrefixIndexNode<'a> {
 
 impl<'a> PrefixIndexNode<'a> {
     pub(crate) fn root(dictionary: &'a MemoryDictionary) -> Option<Self> {
-        let index = dictionary.prefix_index.nodes.len().checked_sub(1)?;
+        let index = dictionary.prefix_index().nodes.len().checked_sub(1)?;
         Some(Self { dictionary, index })
     }
 
     fn node(self) -> &'a Node {
-        &self.dictionary.prefix_index.nodes[self.index]
+        &self.dictionary.prefix_index().nodes[self.index]
     }
 
     /// Returns the lexical key positions covered by this node.

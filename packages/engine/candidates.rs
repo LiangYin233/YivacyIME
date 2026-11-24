@@ -3,7 +3,7 @@
 #[cfg(feature = "benchmark-timings")]
 use super::engine::CandidateStageTimings;
 use super::engine::Engine;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_extensions::{ExtensionResources, ModeMatch};
@@ -257,10 +257,11 @@ impl Engine {
                 analysis_cache: None,
             }));
         }
-        if let Some(mode) = self.resolve_mode(&input.code) {
+        let lookup_code = input.code.to_ascii_lowercase();
+        if let Some(mode) = self.resolve_mode(&lookup_code) {
             let Some(batch) = self.rank_extension_candidates(
                 &mode,
-                &input.code,
+                &lookup_code,
                 input.next_candidate_id,
                 cancellation,
             )?
@@ -277,13 +278,14 @@ impl Engine {
             profile: self.extension_config.opencc_profile,
         };
         let refresh_input = yivacy_model::CandidateInput {
-            code: &input.code,
+            code: &lookup_code,
             context: &input.context,
             octagram_context: &input.octagram_context,
             prior_utf16_len: input.prior_utf16_len,
             prior_char_len: input.prior_char_len,
             parameters: &self.parameters,
             previous_analysis: input.analysis_cache.as_deref(),
+            include_segments: false,
             cancellation,
         };
         let Some(output) = yivacy_model::refresh(
@@ -303,10 +305,17 @@ impl Engine {
             Vec::with_capacity(output.candidates.len() + 1);
         for refreshed in output.candidates {
             let RefreshedCandidate {
-                candidate,
-                canonical_text,
+                mut candidate,
+                mut canonical_text,
                 token_path,
             } = refreshed;
+            if candidate.source == CandidateSource::Fallback
+                && usize::from(candidate.consumed_code_len) == input.code.chars().count()
+                && candidate.text.eq_ignore_ascii_case(&input.code)
+            {
+                candidate.text = input.code.clone();
+                canonical_text = input.code.clone();
+            }
             pending.push((
                 candidate,
                 Some(CandidateMetadata {
@@ -317,7 +326,7 @@ impl Engine {
         }
         if !self.inject_presentation_candidates(
             &mut pending,
-            &input.code,
+            &lookup_code,
             input.prior_utf16_len,
             cancellation,
         )? {
@@ -348,46 +357,104 @@ impl Engine {
         selected_utf16: usize,
         cancellation: Option<&AtomicBool>,
     ) -> Result<bool, YivacyError> {
-        let Some(symbols) = self.extension_resources.symbol_candidates(
-            code,
-            selected_utf16,
-            self.extension_config,
-            cancellation,
-        )?
-        else {
-            return Ok(false);
-        };
-        let Some(emojis) = self.extension_resources.emoji_candidates(
-            code,
-            selected_utf16,
-            self.extension_config,
-            cancellation,
-        )?
-        else {
-            return Ok(false);
-        };
-        if symbols.is_empty() && emojis.is_empty() {
-            return Ok(true);
-        }
         let input_code_len = code.chars().count();
-        let mut presentation = symbols;
-        for emoji in emojis {
-            if !presentation
-                .iter()
-                .any(|candidate| candidate.text == emoji.text)
-            {
-                presentation.push(emoji);
+        let consumed_code_len = u16::try_from(input_code_len)
+            .map_err(|_| YivacyError::new(ErrorCode::ResourceLimit))?;
+
+        let top_reading = pending.first().and_then(|(cand, meta)| {
+            (usize::from(cand.consumed_code_len) == input_code_len)
+                .then_some(meta.as_ref())
+                .flatten()
+                .map(|meta| {
+                    let syllable_count = meta
+                        .token_path
+                        .iter()
+                        .map(|token| token.reading.len())
+                        .sum::<usize>();
+                    let joined: String = meta
+                        .token_path
+                        .iter()
+                        .flat_map(|token| token.reading.iter())
+                        .map(String::as_str)
+                        .collect();
+                    (syllable_count, joined)
+                })
+        });
+        let (is_multi_syllable, linked_code) = match top_reading {
+            Some((syllables, joined)) if syllables >= 2 => {
+                let extra = (!joined.is_empty() && joined != code).then_some(joined);
+                (true, extra)
+            }
+            Some(_) => (false, None),
+            None => (true, None),
+        };
+
+        let mut existing_regular: HashSet<String> =
+            pending.iter().map(|(c, _)| c.text.clone()).collect();
+        let mut presentation = Vec::new();
+
+        for query_code in std::iter::once(code).chain(linked_code.as_deref()) {
+            let Some(symbols) = self.extension_resources.symbol_candidates(
+                query_code,
+                selected_utf16,
+                self.extension_config,
+                cancellation,
+            )?
+            else {
+                return Ok(false);
+            };
+            let Some(emojis) = self.extension_resources.emoji_candidates(
+                query_code,
+                selected_utf16,
+                self.extension_config,
+                cancellation,
+            )?
+            else {
+                return Ok(false);
+            };
+            for mut item in symbols.into_iter().chain(emojis) {
+                if query_code != code {
+                    item.consumed_code_len = consumed_code_len;
+                    item.code = code.to_owned();
+                }
+                if existing_regular.insert(item.text.clone()) {
+                    presentation.push(item);
+                }
             }
         }
-        pending.retain(|(candidate, _)| {
-            usize::from(candidate.consumed_code_len) != input_code_len
-                || !presentation.iter().any(|item| item.text == candidate.text)
-        });
-        let position = pending.len().min(2);
-        pending.splice(
-            position..position,
-            presentation.into_iter().map(|candidate| (candidate, None)),
-        );
+
+        if presentation.is_empty() {
+            return Ok(true);
+        }
+
+        if let Some(snapshot) = self
+            .learning_sink
+            .as_deref()
+            .and_then(|sink| sink.context_score_snapshot())
+        {
+            presentation.sort_by(|left, right| {
+                let right_pref = snapshot
+                    .phrase_bonus_q16(&right.code, &right.text)
+                    .max(snapshot.word_preference_q16(&right.text));
+                let left_pref = snapshot
+                    .phrase_bonus_q16(&left.code, &left.text)
+                    .max(snapshot.word_preference_q16(&left.text));
+                right_pref.cmp(&left_pref)
+            });
+        }
+
+        if is_multi_syllable {
+            let front_count = presentation.len().min(2);
+            let mut rest = presentation.split_off(front_count);
+            let position = pending.len().min(2);
+            pending.splice(
+                position..position,
+                presentation.into_iter().map(|candidate| (candidate, None)),
+            );
+            pending.extend(rest.drain(..).map(|candidate| (candidate, None)));
+        } else {
+            pending.extend(presentation.into_iter().map(|candidate| (candidate, None)));
+        }
         Ok(true)
     }
 }

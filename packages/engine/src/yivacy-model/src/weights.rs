@@ -67,20 +67,6 @@ impl DictionaryWeightScale {
     }
 }
 
-pub(super) fn entry_score_q16(
-    dictionary: &MemoryDictionary,
-    ranking: &RankingParameters,
-    weight: i32,
-    text: &str,
-) -> i32 {
-    entry_score_q16_with_length_bonus(
-        weight,
-        text,
-        ranking.length_bonus_per_character_q16,
-        DictionaryWeightScale::new(dictionary, ranking),
-    )
-}
-
 pub(super) fn entry_score_q16_with_length_bonus(
     weight: i32,
     text: &str,

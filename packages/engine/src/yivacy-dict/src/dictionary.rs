@@ -8,7 +8,7 @@ use crate::DictionaryEntry;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use yivacy_types::{ErrorCode, YivacyError};
 
 static NEXT_DICTIONARY_OWNER_ID: AtomicU64 = AtomicU64::new(1);
@@ -151,7 +151,7 @@ pub struct MemoryDictionary {
     backing: Arc<ImageBacking>,
     pub(crate) layout: ImageLayout,
     pub(crate) owner_id: u64,
-    pub(crate) prefix_index: Arc<LexicalPrefixIndex>,
+    pub(crate) prefix_index: Arc<OnceLock<LexicalPrefixIndex>>,
     pub(crate) non_pinyin_tokens: Arc<NonPinyinTokenIndex>,
     pub(crate) key_uniform_unit_len: Arc<[bool]>,
 }
@@ -203,7 +203,7 @@ impl MemoryDictionary {
             backing,
             layout,
             owner_id: next_dictionary_owner_id(),
-            prefix_index: Arc::new(LexicalPrefixIndex::default()),
+            prefix_index: Arc::new(OnceLock::new()),
             non_pinyin_tokens: Arc::new(NonPinyinTokenIndex::default()),
             key_uniform_unit_len: Arc::from([]),
         };
@@ -215,9 +215,13 @@ impl MemoryDictionary {
             uniform.push(slice.iter().all(|metric| metric.unit_len == first_len));
         }
         dictionary.key_uniform_unit_len = uniform.into();
-        dictionary.prefix_index = Arc::new(LexicalPrefixIndex::build(&dictionary, &row_metrics));
         dictionary.non_pinyin_tokens = Arc::new(NonPinyinTokenIndex::build(&dictionary));
         Ok(dictionary)
+    }
+
+    pub(crate) fn prefix_index(&self) -> &LexicalPrefixIndex {
+        self.prefix_index
+            .get_or_init(|| LexicalPrefixIndex::build_lazy(self))
     }
 
     pub fn to_image_bytes(&self) -> &[u8] {

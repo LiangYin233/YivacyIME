@@ -4,6 +4,7 @@ mod emoji;
 mod mode;
 mod num_mode;
 mod opencc;
+mod presentation;
 mod symbol;
 mod time_mode;
 
@@ -175,8 +176,11 @@ impl ExtensionResources {
         if !config.emoji_enabled {
             return Ok(Some(Vec::new()));
         }
-        self.emoji_table
-            .candidates_for_code(code, selected_utf16, cancellation)
+        self.project_presentation_annotations(
+            self.emoji_table
+                .candidates_for_code(code, selected_utf16, cancellation)?,
+            config.opencc_profile,
+        )
     }
 
     /// Builds presentation-only symbol candidates when `config.symbol_enabled` is true.
@@ -196,8 +200,29 @@ impl ExtensionResources {
         if !config.symbol_enabled {
             return Ok(Some(Vec::new()));
         }
-        self.symbol_table
-            .candidates_for_code(code, selected_utf16, cancellation)
+        self.project_presentation_annotations(
+            self.symbol_table
+                .candidates_for_code(code, selected_utf16, cancellation)?,
+            config.opencc_profile,
+        )
+    }
+
+    fn project_presentation_annotations(
+        &self,
+        candidates: Option<Vec<Candidate>>,
+        profile: OpenCcProfile,
+    ) -> Result<Option<Vec<Candidate>>, YivacyError> {
+        let Some(mut candidates) = candidates else {
+            return Ok(None);
+        };
+        if profile != OpenCcProfile::Unchanged {
+            for candidate in &mut candidates {
+                if let Some(annotation) = candidate.annotation.as_mut() {
+                    *annotation = self.convert_text(annotation, profile);
+                }
+            }
+        }
+        Ok(Some(candidates))
     }
 }
 

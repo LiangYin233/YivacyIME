@@ -51,6 +51,33 @@ pub struct MissingVowelConfig {
     pub canonical_finals: Vec<String>,
 }
 
+/// Configurable fuzzy-pinyin equivalences, all disabled by default.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FuzzyPinyinConfig {
+    pub zh_z: bool,
+    pub ch_c: bool,
+    pub sh_s: bool,
+    pub an_ang: bool,
+    pub en_eng: bool,
+    pub in_ing: bool,
+    pub n_l: bool,
+    pub f_h: bool,
+}
+
+impl FuzzyPinyinConfig {
+    pub const fn is_any_enabled(&self) -> bool {
+        self.zh_z
+            || self.ch_c
+            || self.sh_s
+            || self.an_ang
+            || self.en_eng
+            || self.in_ing
+            || self.n_l
+            || self.f_h
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(default, deny_unknown_fields)]
 pub struct PinyinParameters {
@@ -69,6 +96,8 @@ pub struct PinyinParameters {
     pub max_sentence_correction_edits: u8,
     #[garde(dive)]
     pub abbreviations: Vec<AbbreviationConfig>,
+    #[garde(skip)]
+    pub fuzzy: FuzzyPinyinConfig,
     #[garde(custom(validate_keyboard_rows))]
     pub keyboard_rows: Vec<String>,
     #[garde(custom(validate_letters))]
@@ -100,6 +129,7 @@ impl Default for PinyinParameters {
                     prefixes: strings(&["zh", "ch", "sh"]),
                 },
             ],
+            fuzzy: FuzzyPinyinConfig::default(),
             deduplicate_letters: "abcdefghijklmnopqrstuvwxyz".into(),
             keyboard_rows: strings(&["qwertyuiop", "asdfghjkl", "zxcvbnm"]),
             // Active untoned typo derivations from Ice and Wanxiang, mapped back to the
@@ -164,7 +194,8 @@ impl Default for PinyinParameters {
                     "un",
                     &["nu"],
                 ),
-                final_derivation(&["n", "l", "y", "j", "q", "x"], "ue", &["eu"]),
+                final_derivation(&["n", "l"], "ve", &["eu"]),
+                final_derivation(&["y", "j", "q", "x"], "ue", &["eu"]),
                 final_derivation(
                     &["g", "h", "k", "zh", "ch", "sh"],
                     "uang",

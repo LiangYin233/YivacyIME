@@ -61,6 +61,10 @@ impl SettingsStateStore {
             ToggleShortcuts { keys } => self.set_toggle_shortcuts(keys),
             PagingShortcut { id, enabled } => self.set_paging_shortcut(id, enabled),
             Abbreviation { id, enabled } => self.set_abbreviation(id, enabled),
+            FuzzyPinyin { fuzzy_pinyin } => self.update_engine_parameters(|engine| {
+                engine.pinyin.fuzzy = fuzzy_pinyin;
+                Ok(())
+            }),
             ResetKeyMappings => self.reset_key_mappings(),
             ImportDictionary { path } => {
                 dictionaries::import_dictionary_from_path(self.root(), std::path::Path::new(&path))
@@ -321,6 +325,7 @@ fn settings_from_parts(
         octagram_context_enabled: engine.octagram.context_enabled,
         first_letter_abbreviation,
         retroflex_abbreviation,
+        fuzzy_pinyin: engine.pinyin.fuzzy,
         data_dir: root.path().to_string_lossy().into_owned(),
         log_level: config.log_level.clone(),
         dictionaries: None,

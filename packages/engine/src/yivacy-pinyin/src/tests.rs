@@ -16,6 +16,10 @@ fn canonicalization_and_splitting_preserve_boundaries_and_aliases() {
         ("qvnue", "qunve"),
         ("jv'xv", "ju'xu"),
         ("lu'e", "lu'e"),
+        ("luer", "luer"),
+        ("nuer", "nuer"),
+        ("nuerzi", "nuerzi"),
+        ("lueshiluer", "lveshiluer"),
     ] {
         assert_eq!(canonicalize_code(raw), canonical, "raw={raw}");
     }
@@ -70,14 +74,13 @@ fn apostrophes_enforce_hard_boundaries_and_max_syllable_length() {
     assert!(sep
         .edges_from(3)
         .iter()
-        .any(|edge| edge.syllable.as_deref() == Some("an")));
+        .any(|edge| edge.syllable == Some("an")));
 
     let long = PinyinGraph::new("zhuangn", 0);
     assert!(long
         .edges_from(0)
         .iter()
-        .any(|edge| edge.end == MAX_PINYIN_SYLLABLE_LENGTH
-            && edge.syllable.as_deref() == Some("zhuang")));
+        .any(|edge| edge.end == MAX_PINYIN_SYLLABLE_LENGTH && edge.syllable == Some("zhuang")));
     assert!(!long.edges_from(0).iter().any(|edge| edge.end == 7));
     assert!(PinyinGraph::new("xqz", 0).edges_from(0).is_empty());
 }
@@ -159,20 +162,20 @@ fn corrections_cover_keyboard_neighbors_doubled_i_rimes_and_edit_budgets() {
     assert!(sji
         .edges_from(0)
         .iter()
-        .any(|e| e.end == 3 && e.syllable.as_deref() == Some("shi") && e.correction_edits == 1));
+        .any(|e| e.end == 3 && e.syllable == Some("shi") && e.correction_edits == 1));
     assert!(!PinyinGraph::new("xian", 1)
         .edges_from(0)
         .iter()
-        .any(|e| e.end == 4 && e.syllable.as_deref() == Some("jian")));
+        .any(|e| e.end == 4 && e.syllable == Some("jian")));
 
     // Doubled 'i' deduplication
     let xii = PinyinGraph::new("xii", 1);
     assert!(xii
         .matching_edges_from(0)
-        .any(|e| e.end == 3 && e.syllable.as_deref() == Some("xi") && e.correction_edits == 1));
+        .any(|e| e.end == 3 && e.syllable == Some("xi") && e.correction_edits == 1));
     assert!(!xii
         .matching_edges_from(0)
-        .any(|e| e.end == 3 && e.syllable.as_deref() == Some("xi") && e.correction_edits == 0));
+        .any(|e| e.end == 3 && e.syllable == Some("xi") && e.correction_edits == 0));
 
     // Edit depth vs corrected syllable count
     let one_syl_two_edits = PinyinGraph::new("dji", 2).matches_reading(&["shi".into()], 2, 128, 16);
@@ -199,7 +202,7 @@ fn corrections_cover_keyboard_neighbors_doubled_i_rimes_and_edit_budgets() {
             PinyinGraph::new(typed, 1)
                 .edges_from(0)
                 .iter()
-                .any(|e| e.syllable.as_deref() == Some(canonical) && e.correction_edits == 1),
+                .any(|e| e.syllable == Some(canonical) && e.correction_edits == 1),
             "{typed} -> {canonical}"
         );
     }
@@ -208,7 +211,7 @@ fn corrections_cover_keyboard_neighbors_doubled_i_rimes_and_edit_budgets() {
         assert!(lng
             .edges_from(0)
             .iter()
-            .any(|e| e.syllable.as_deref() == Some(canonical) && e.correction_edits == 1));
+            .any(|e| e.syllable == Some(canonical) && e.correction_edits == 1));
     }
     assert!(PinyinGraph::new("ǎn", 1).edges_from(0).is_empty());
     assert!(PinyinGraph::new("xiǎn", 1)
@@ -240,13 +243,17 @@ fn corrections_cover_keyboard_neighbors_doubled_i_rimes_and_edit_budgets() {
         ("zeh", "zhe"),
         ("hsi", "shi"),
         ("jui", "jiu"),
+        ("jev", "jue"),
+        ("qnv", "qun"),
+        ("leu", "lve"),
+        ("neu", "nve"),
     ] {
         assert!(
             PinyinGraph::new(typed, 1)
                 .edges_from(0)
                 .iter()
                 .any(|e| e.end == typed.len()
-                    && e.syllable.as_deref() == Some(canonical)
+                    && e.syllable == Some(canonical)
                     && e.correction_edits == 1),
             "{typed} -> {canonical}"
         );
@@ -322,4 +329,42 @@ fn syllable_canonicalization_preserves_non_pinyin_and_matches_mixed_readings() {
     assert!(partial_matches
         .iter()
         .any(|m| m.start == 0 && m.end == 9 && m.is_partial));
+}
+
+#[test]
+fn fuzzy_pinyin_respects_flags_and_combines_initial_with_final() {
+    let disabled = PinyinGraph::new("zidao", 0);
+    assert!(!disabled
+        .edges_from(0)
+        .iter()
+        .any(|e| e.is_fuzzy || e.syllable == Some("zhi")));
+
+    let mut params = EngineParameters::default();
+    params.pinyin.fuzzy.zh_z = true;
+    params.pinyin.fuzzy.an_ang = true;
+    params.pinyin.fuzzy.n_l = true;
+    let rules = Arc::new(SpellingRules::new(&params));
+
+    let zhan = PinyinGraph::new_incremental_with_rules("zhan", 0, None, Arc::clone(&rules));
+    let targets: BTreeSet<&str> = zhan
+        .edges_from(0)
+        .iter()
+        .filter(|e| e.end == 4 && e.is_fuzzy)
+        .filter_map(|e| e.syllable)
+        .collect();
+    assert_eq!(targets, BTreeSet::from(["zan", "zang", "zhang"]));
+    assert!(!zhan
+        .edges_from(0)
+        .iter()
+        .any(|e| e.end == 4 && e.syllable == Some("zhan") && e.is_fuzzy));
+
+    let zidao = PinyinGraph::new_incremental_with_rules("zidao", 0, None, Arc::clone(&rules));
+    let span = zidao.matches_reading_full_span(&["zhi".into(), "dao".into()], 128);
+    assert!(matches!(span, Some((penalty, false)) if penalty > 0));
+
+    let lue = PinyinGraph::new_incremental_with_rules("lue", 0, None, rules);
+    assert!(lue
+        .edges_from(0)
+        .iter()
+        .any(|e| e.end == 3 && e.syllable == Some("nve") && e.is_fuzzy));
 }

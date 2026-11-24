@@ -137,19 +137,8 @@ macro_rules! yivacy_tests {
             let mut mappings = RuntimeConfig::default().key_mappings;
             assert_eq!(
                 paging_selection(&mappings),
-                vec![PagingShortcut::PageUpDown]
-            );
-
-            apply_paging_shortcut(&mut mappings, PagingShortcut::MinusEquals, true);
-            assert_eq!(
-                paging_selection(&mappings),
                 vec![PagingShortcut::PageUpDown, PagingShortcut::MinusEquals]
             );
-            assert!(!mappings.iter().any(|m| {
-                matches!(m.output, KeyOutput::PassThrough)
-                    && m.key.modifiers.0 == 0
-                    && (m.key.virtual_key == VK_OEM_MINUS || m.key.virtual_key == VK_OEM_PLUS)
-            }));
 
             // Disabling -/= restores unshifted PassThrough instead of silently dropping -/= keys.
             apply_paging_shortcut(&mut mappings, PagingShortcut::MinusEquals, false);
@@ -169,6 +158,17 @@ macro_rules! yivacy_tests {
                     .count(),
                 2
             );
+
+            apply_paging_shortcut(&mut mappings, PagingShortcut::MinusEquals, true);
+            assert_eq!(
+                paging_selection(&mappings),
+                vec![PagingShortcut::PageUpDown, PagingShortcut::MinusEquals]
+            );
+            assert!(!mappings.iter().any(|m| {
+                matches!(m.output, KeyOutput::PassThrough)
+                    && m.key.modifiers.0 == 0
+                    && (m.key.virtual_key == VK_OEM_MINUS || m.key.virtual_key == VK_OEM_PLUS)
+            }));
         }
     };
 
@@ -373,6 +373,25 @@ macro_rules! yivacy_tests {
                 "runtime_config_read_failed"
             );
             assert!(!broken_root.ui_preferences_path().exists());
+
+            // Fuzzy pinyin settings round-trip through engine.json.
+            let initial = store.get().unwrap();
+            assert_eq!(
+                initial.fuzzy_pinyin,
+                yivacy_host::FuzzyPinyinConfig::default()
+            );
+            let next_fuzzy = yivacy_host::FuzzyPinyinConfig {
+                zh_z: true,
+                n_l: true,
+                ..yivacy_host::FuzzyPinyinConfig::default()
+            };
+            let updated_fuzzy = store
+                .apply(SettingsChange::FuzzyPinyin {
+                    fuzzy_pinyin: next_fuzzy,
+                })
+                .unwrap();
+            assert_eq!(updated_fuzzy.fuzzy_pinyin, next_fuzzy);
+            assert_eq!(store.get().unwrap().fuzzy_pinyin, next_fuzzy);
         }
     };
 

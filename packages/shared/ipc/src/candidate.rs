@@ -51,7 +51,6 @@ pub struct CandidateSnapshot {
     /// Candidate batch the rows belong to, as published by the engine.
     pub generation: u64,
     /// Initial highlight requested by the TSF UIElement host.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_id: Option<u32>,
     /// Permits the window to show a nonempty, measured candidate page.
     ///
@@ -64,7 +63,6 @@ pub struct CandidateSnapshot {
     /// False while the displayed candidates are retained from an older input.
     pub selectable: bool,
     pub anchor: ScreenRect,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub candidates: Vec<CandidateItem>,
 }
 

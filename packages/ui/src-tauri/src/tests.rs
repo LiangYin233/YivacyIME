@@ -353,6 +353,29 @@ macro_rules! yivacy_tests {
             assert!(!candidate_content_size_is_current(Some(&empty), 5, 5, 5));
             assert!(!candidate_content_size_is_current(None, 5, 5, 5));
         }
+
+        #[test]
+        fn empty_candidate_view_serializes_candidates_array_and_null_selected_id() {
+            let snapshot = CandidateSnapshot {
+                revision: 1,
+                generation: 0,
+                selected_id: None,
+                visible: false,
+                selectable: false,
+                anchor: ScreenRect::default(),
+                candidates: Vec::new(),
+            };
+            let view = CandidateView {
+                snapshot: &snapshot,
+                native_revision: 1,
+                snapshot_revision: 1,
+                limits: None,
+                hide_generation: Some(1),
+            };
+            let value = serde_json::to_value(&view).unwrap();
+            assert_eq!(value["candidates"], serde_json::json!([]));
+            assert_eq!(value.get("selected_id"), Some(&serde_json::Value::Null));
+        }
     };
 
     (ui_preferences) => {

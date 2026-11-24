@@ -1,6 +1,6 @@
 [package]
 name = "yivacy-ui"
-version = "0.22.10"
+version = "0.22.11"
 description = "Tauri candidate window for Yivacy IME"
 authors = ["Yivacy IME"]
 edition = "2021"

@@ -373,6 +373,9 @@ impl SharedState {
 
     fn set_action_waker(&self, waker: Option<ThreadWaker>) {
         self.action_waker.set(waker);
+        if let Some(client) = self.engine.borrow().as_ref() {
+            client.set_connection_waker(waker);
+        }
         self.presenter.set_waker(waker);
         if self.refresh.set_waker(waker) {
             self.wake_candidate_actions();

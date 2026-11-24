@@ -11,11 +11,7 @@ impl SharedState {
                         "engine client started for client {}",
                         client.client_id()
                     ));
-                    if let Some(waker) = self.action_waker.get() {
-                        client.set_connection_waker(move || {
-                            let _ = waker.wake();
-                        });
-                    }
+                    client.set_connection_waker(self.action_waker.get());
                     self.engine.borrow_mut().replace(client);
                 }
                 Err(error) => {

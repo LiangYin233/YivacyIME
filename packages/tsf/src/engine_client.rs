@@ -19,6 +19,7 @@ use yivacy_ipc::engine::{
 use yivacy_winpipe::{engine as engine_transport, PipeError, PipeStream};
 
 use crate::debug;
+use crate::notify::ThreadWaker;
 
 /// Retry interval while the backend process is not listening.
 pub const CONNECT_RETRY: Duration = Duration::from_millis(250);
@@ -91,7 +92,7 @@ struct Shared {
     active_stream: Mutex<Option<PipeStream>>,
     query_stream: Mutex<Option<PipeStream>>,
     worker_thread: Mutex<Option<thread::Thread>>,
-    connection_waker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    connection_waker: Mutex<Option<ThreadWaker>>,
 }
 
 impl Shared {
@@ -170,15 +171,14 @@ impl EngineClient {
         &self.shared.client_id
     }
 
-    pub fn set_connection_waker(&self, wake: impl Fn() + Send + Sync + 'static) {
-        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
+    pub fn set_connection_waker(&self, waker: Option<ThreadWaker>) {
         *self
             .shared
             .connection_waker
             .lock()
-            .expect("connection waker lock") = Some(Arc::clone(&wake));
-        if self.health().connected {
-            wake();
+            .expect("connection waker lock") = waker;
+        if let Some(waker) = waker.filter(|_| self.health().connected) {
+            let _ = waker.wake();
         }
     }
 
@@ -576,13 +576,9 @@ fn greet(shared: &Shared) {
             shared.connected.store(true, Ordering::Release);
             shared.notify_connection_changed();
             drop(slot);
-            let wake = shared
-                .connection_waker
-                .lock()
-                .ok()
-                .and_then(|slot| slot.clone());
+            let wake = shared.connection_waker.lock().ok().and_then(|slot| *slot);
             if let Some(wake) = wake {
-                wake();
+                let _ = wake.wake();
             }
             debug::log(
                 "engine",

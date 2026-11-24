@@ -187,6 +187,45 @@ test("CandidateApp measures pages, navigates via intents, appends tail, and gate
       await flushUi(4);
       assert.deepEqual(visibleTexts(), ["甲"]);
       assert.equal(mounted.container.querySelector(`${primarySurface} .page-indicator`)?.textContent, "1 / 1");
+
+      // A hidden empty snapshot closes the surface cleanly and later visible snapshots still render.
+      const sizeCallsBeforeHidden = dom.bridge.invokeCalls.filter((c) => c.cmd === "candidate_content_size").length;
+      await act(async () => {
+        dom.bridge.emit("candidate-snapshot", snapshotPayload({
+          native_revision: 8,
+          snapshot_revision: 8,
+          generation: 0,
+          selected_id: null,
+          visible: false,
+          selectable: false,
+          hide_generation: 11,
+          limits: null,
+          candidates: [],
+        }));
+      });
+      await act(async () => {
+        await new Promise((resolvePromise) => setTimeout(resolvePromise, 100));
+      });
+      await flushUi(2);
+      assert.equal(
+        dom.bridge.invokeCalls.some((c) => c.cmd === "candidate_finish_exit" && c.args.generation === 11),
+        true,
+      );
+      assert.equal(mounted.container.querySelector(primarySurface), null);
+
+      await act(async () => {
+        dom.bridge.emit("candidate-snapshot", snapshotPayload({
+          native_revision: 9,
+          snapshot_revision: 9,
+          generation: 4,
+          selected_id: 31,
+          candidates: [{ id: 31, text: "乙", annotation: null }],
+        }));
+      });
+      await flushUi(4);
+      assert.deepEqual(visibleTexts(), ["乙"]);
+      const sizeCallsAfterReopen = dom.bridge.invokeCalls.filter((c) => c.cmd === "candidate_content_size").length;
+      assert.equal(sizeCallsAfterReopen, sizeCallsBeforeHidden + 1);
     } finally {
       await mounted.unmount();
     }

@@ -378,5 +378,95 @@ macro_rules! yivacy_tests {
             drop(tx);
             assert!(!host_thread.join().unwrap());
         }
+
+        #[test]
+        fn run_host_shuts_down_host_before_sending_shutdown_reply() {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            use std::sync::Arc;
+            use yivacy_engine::{LearningEvent, LearningSink};
+
+            struct DropSentinelSink(Arc<AtomicBool>);
+            impl LearningSink for DropSentinelSink {
+                fn record(&self, _event: LearningEvent) -> bool {
+                    false
+                }
+            }
+            impl Drop for DropSentinelSink {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::SeqCst);
+                }
+            }
+
+            let host_dropped = Arc::new(AtomicBool::new(false));
+            let engine = yivacy_engine::Engine::with_dictionary(yivacy_dict::MemoryDictionary::default())
+                .with_learning_sink(Arc::new(DropSentinelSink(Arc::clone(&host_dropped))));
+            let host = EngineHost::new(engine, None, "test-commit");
+            let (tx, rx) = mpsc::channel::<HostMessage>();
+            let (comp_tx, _comp_rx) = mpsc::channel::<HostMessage>();
+            let (reply_tx, reply_rx) = mpsc::channel::<EngineResponse>();
+            let (written_tx, written_rx) = mpsc::channel::<()>();
+
+            let pipe_name = format!(r"\\.\pipe\YivacyIme.Test.SrvShutdown.{}", std::process::id());
+            let cli_handle = std::thread::spawn({
+                let pipe_name = pipe_name.clone();
+                move || PipeStream::connect(&pipe_name, Duration::from_secs(2)).unwrap()
+            });
+            let srv_stream = PipeStream::server_timeout(&pipe_name, true, Duration::from_secs(2)).unwrap();
+            let _cli_stream = cli_handle.join().unwrap();
+
+            let host_thread = std::thread::spawn(move || {
+                run_host(
+                    yivacy_host::ServerParameters::DEFAULT,
+                    host,
+                    rx,
+                    Logger::new(None, "warn"),
+                    comp_tx,
+                )
+            });
+
+            let (hello_tx, hello_rx) = mpsc::channel::<EngineResponse>();
+            tx.send(HostMessage::Request {
+                connection: 1,
+                process_id: std::process::id(),
+                request: EngineRequest::Hello(yivacy_ipc::engine::HelloRequest {
+                    client_id: "srv-shutdown-test".into(),
+                }),
+                refresh_cancellation: None,
+                reply: HostReply {
+                    sender: hello_tx,
+                    stream: srv_stream.clone(),
+                },
+                shutdown_written: None,
+            })
+            .unwrap();
+            assert!(matches!(
+                hello_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+                EngineResponse::Hello(_)
+            ));
+
+            tx.send(HostMessage::Request {
+                connection: 1,
+                process_id: std::process::id(),
+                request: EngineRequest::Shutdown,
+                refresh_cancellation: None,
+                reply: HostReply {
+                    sender: reply_tx,
+                    stream: srv_stream,
+                },
+                shutdown_written: Some(written_rx),
+            })
+            .unwrap();
+
+            assert!(matches!(
+                reply_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+                EngineResponse::Shutdown
+            ));
+            assert!(
+                host_dropped.load(Ordering::SeqCst),
+                "host.shutdown() must finish before Shutdown response is sent"
+            );
+            let _ = written_tx.send(());
+            assert!(host_thread.join().unwrap());
+        }
     };
 }

@@ -446,6 +446,28 @@ impl QueryWorker {
     }
 }
 
+fn dispatch_request_replies(
+    request_id: RequestId,
+    connection: ConnectionId,
+    reply: HostReply,
+    replies: Vec<(RequestId, EngineResponse)>,
+    pending_replies: &mut HashMap<RequestId, (ConnectionId, HostReply)>,
+) {
+    let mut deferred = Some((connection, reply));
+    for (reply_id, response) in replies {
+        if reply_id == request_id {
+            if let Some((_, current_reply)) = deferred.take() {
+                let _ = current_reply.send(response);
+            }
+        } else if let Some((_, pending)) = pending_replies.remove(&reply_id) {
+            let _ = pending.send(response);
+        }
+    }
+    if let Some(pending) = deferred {
+        pending_replies.insert(request_id, pending);
+    }
+}
+
 fn dispatch_query_work(
     host: &mut EngineHost,
     work: Option<HostWork>,
@@ -528,19 +550,6 @@ fn run_host(
                     request,
                     refresh_cancellation,
                 );
-                let mut deferred = Some((connection, reply));
-                for (reply_id, response) in step.replies {
-                    if reply_id == request_id {
-                        if let Some((_, current_reply)) = deferred.take() {
-                            let _ = current_reply.send(response);
-                        }
-                    } else if let Some((_, pending)) = pending_replies.remove(&reply_id) {
-                        let _ = pending.send(response);
-                    }
-                }
-                if let Some(pending) = deferred {
-                    pending_replies.insert(request_id, pending);
-                }
                 if step.shutdown_requested {
                     let teardown = host.shutdown();
                     logger.log(
@@ -550,6 +559,13 @@ fn run_host(
                             teardown.sessions_closed, teardown.learning
                         ),
                     );
+                    dispatch_request_replies(
+                        request_id,
+                        connection,
+                        reply,
+                        step.replies,
+                        &mut pending_replies,
+                    );
                     if let Some(written) = shutdown_written {
                         let _ = written.recv_timeout(Duration::from_millis(
                             parameters.shutdown_ack_timeout_ms,
@@ -557,6 +573,13 @@ fn run_host(
                     }
                     return true;
                 }
+                dispatch_request_replies(
+                    request_id,
+                    connection,
+                    reply,
+                    step.replies,
+                    &mut pending_replies,
+                );
                 dispatch_query_work(&mut host, step.work, &mut pending_replies, &query_worker);
             }
         }

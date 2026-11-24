@@ -1610,6 +1610,49 @@ macro_rules! yivacy_tests {
                     .uses_penalized_embedded_literal
             );
         }
+
+        #[test]
+        fn learned_word_merges_into_matching_dictionary_beam_edge() {
+            let dict = make_dict(&[("ni", "你", 1_000, &["ni"])]);
+            let params = Arc::new(EngineParameters::default());
+            let analysis = SegmentationAnalysis::new_incremental(
+                &dict,
+                "ni",
+                0,
+                None,
+                Arc::clone(&params),
+                None,
+            )
+            .unwrap();
+            let user_context = TestUserContext {
+                active: true,
+                learned_words: Some(LearnedWordIndex::new(vec![LearnedWord {
+                    code: "ni".into(),
+                    text: "拟".into(),
+                    reading: vec!["ni".into()],
+                    preference_q16: 12_000,
+                    permanent: false,
+                }])),
+                ..Default::default()
+            };
+            let scoring = BeamScoringContext {
+                octagram: None,
+                initial_context: &[],
+                octagram_context: "",
+                user_context: Some(&user_context),
+            };
+            let edges_by_start = build_beam_edges(&analysis, 2, 0, &params, &scoring, None).unwrap();
+            let ni_edges: Vec<_> = edges_by_start[0]
+                .iter()
+                .filter(|edge| edge.edge.code == "ni" && edge.edge.end == 2)
+                .collect();
+            assert_eq!(ni_edges.len(), 1);
+            assert!(ni_edges[0].edge.key_id.is_some());
+            assert_eq!(
+                ni_edges[0].learned_bucket.as_ref().map(|b| b.len()),
+                Some(1)
+            );
+        }
     };
     (refresh) => {
         yivacy_tests!(support);

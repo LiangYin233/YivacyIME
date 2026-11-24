@@ -356,6 +356,23 @@ macro_rules! yivacy_tests {
             );
             // Live in-memory candidate UI must stay at last valid persisted config.
             assert_eq!(store.candidate_ui().candidates_per_page, 5);
+
+            // Corrupt sibling config must fail before writing ui.json to disk.
+            let broken_dir = crate::settings::tests::TempDir::new("store-sibling-err");
+            let broken_root = DataRoot::from_path(broken_dir.0.join("data")).unwrap();
+            broken_root.ensure_layout().unwrap();
+            std::fs::write(broken_root.desired_config_path(), "{ invalid json").unwrap();
+            let broken_store = SettingsStateStore::for_root(broken_root.clone());
+            let mut updated_ui = broken_store.candidate_ui();
+            updated_ui.candidates_per_page = 6;
+            assert_eq!(
+                broken_store
+                    .apply(SettingsChange::CandidateUi { config: updated_ui })
+                    .unwrap_err()
+                    .code,
+                "runtime_config_read_failed"
+            );
+            assert!(!broken_root.ui_preferences_path().exists());
         }
     };
 

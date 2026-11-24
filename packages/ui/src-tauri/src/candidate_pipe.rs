@@ -236,6 +236,9 @@ impl CandidateRouting {
 
     pub fn send_candidate_viewport(&self, viewport: CandidateViewport) -> Result<(), RoutingError> {
         let snapshot = self.snapshot.as_ref().ok_or(RoutingError::Unavailable)?;
+        if viewport.generation != snapshot.generation {
+            return Err(RoutingError::Stale);
+        }
         let count = u32::try_from(snapshot.candidates.len()).unwrap_or(u32::MAX);
         let valid = !viewport.seats.is_empty()
             && viewport.seats.len() <= MAX_CANDIDATES

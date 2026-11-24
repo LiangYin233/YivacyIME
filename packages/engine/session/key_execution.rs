@@ -395,8 +395,16 @@ impl Session {
     }
 
     fn selected_candidate(&self, context: &KeyRoutingContext) -> Option<u32> {
-        let offset = usize::try_from(context.viewport.as_ref()?.selected_index?).ok()?;
-        self.candidate_id_at(context, offset)
+        let viewport = context.viewport.as_ref()?;
+        if viewport.generation != self.snapshot.generation {
+            return None;
+        }
+        let offset = usize::try_from(viewport.selected_index?).ok()?;
+        let seat = usize::try_from(*viewport.seats.get(offset)?).ok()?;
+        self.snapshot
+            .candidates
+            .get(seat)
+            .map(|candidate| candidate.id)
     }
 
     /// Candidate-table index of the candidate the host shows at `offset`.

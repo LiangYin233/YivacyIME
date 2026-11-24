@@ -769,6 +769,8 @@ pub fn run(paths: InstallerPaths) -> io::Result<UiExit> {
 
 /// Retries source-package cleanup in the background and shows its final result.
 pub fn finish_move(context: MoveCompletion) -> io::Result<()> {
-    let mut app = App::for_move_finish(context);
-    ratatui::run(|terminal: &mut DefaultTerminal| app.run_loop(terminal))
+    ratatui::run(|terminal: &mut DefaultTerminal| {
+        let mut app = App::for_move_finish(context);
+        app.run_loop(terminal)
+    })
 }

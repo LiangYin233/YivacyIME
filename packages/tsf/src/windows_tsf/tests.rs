@@ -153,6 +153,102 @@ macro_rules! yivacy_tests {
             coord.clear_mailbox_for_test();
             assert!(coord.pop_current_for_test().is_none());
         }
+
+        #[test]
+        fn pop_current_delivers_preview_before_terminal_completion_when_both_are_queued() {
+            let coord = CandidateRefreshCoordinator::default();
+            let mut sched = CandidateRefresh::default();
+            sched.schedule();
+            let id = sched.start().unwrap();
+            coord.set_scheduler(sched);
+
+            {
+                let mut mailbox = coord.mailbox().lock().unwrap();
+                mailbox.completions.push_back(RefreshCompletion::for_test(1, id, false));
+                mailbox.completions.push_back(RefreshCompletion::for_test(1, id, true));
+            }
+
+            let first = coord.pop_current_for_test().expect("preview must not be dropped");
+            assert!(!first.finished);
+            assert_eq!(first.id(), id);
+
+            let second = coord.pop_current_for_test().expect("terminal completion follows preview");
+            assert!(second.finished);
+            assert_eq!(second.id(), id);
+            assert!(coord.pop_current_for_test().is_none());
+        }
+    };
+    (candidate_navigation) => {
+        use super::*;
+
+        fn nav_snapshot(generation: u64, count: u32) -> Arc<CandidateSnapshot> {
+            Arc::new(CandidateSnapshot {
+                revision: generation,
+                generation,
+                selected_id: Some(1),
+                visible: true,
+                selectable: true,
+                anchor: ScreenRect::default(),
+                candidates: (1..=count)
+                    .map(|id| yivacy_ipc::CandidateItem {
+                        id,
+                        text: format!("候{id}"),
+                        annotation: None,
+                    })
+                    .collect(),
+            })
+        }
+
+        #[test]
+        fn accept_custom_viewport_rejects_stale_generation_and_mismatched_seats() {
+            let mut nav = CandidateNavigationState::default();
+            nav.update(nav_snapshot(2, 4));
+            let initial_pages = nav.page_starts().to_vec();
+            let initial_selection = nav.selection();
+
+            // Stale generation (even with navigation_id = 0 and in-bounds seats) must be rejected.
+            assert!(!nav.accept_custom_viewport(CandidateViewport {
+                page_starts: vec![0, 2],
+                navigation_id: 0,
+                page_index: 1,
+                generation: 1,
+                seats: vec![2, 3],
+                selected_index: Some(0),
+            }));
+            assert_eq!(nav.page_starts(), initial_pages);
+            assert_eq!(nav.selection(), initial_selection);
+
+            // Non-contiguous or span-mismatched seats on the current generation must be rejected.
+            assert!(!nav.accept_custom_viewport(CandidateViewport {
+                page_starts: vec![0, 2],
+                navigation_id: 0,
+                page_index: 0,
+                generation: 2,
+                seats: vec![0, 2],
+                selected_index: Some(0),
+            }));
+            assert!(!nav.accept_custom_viewport(CandidateViewport {
+                page_starts: vec![0, 2],
+                navigation_id: 0,
+                page_index: 0,
+                generation: 2,
+                seats: vec![0],
+                selected_index: Some(0),
+            }));
+            assert_eq!(nav.page_starts(), initial_pages);
+
+            // Matching generation with contiguous page span is accepted.
+            assert!(nav.accept_custom_viewport(CandidateViewport {
+                page_starts: vec![0, 2],
+                navigation_id: 0,
+                page_index: 0,
+                generation: 2,
+                seats: vec![0, 1],
+                selected_index: Some(1),
+            }));
+            assert_eq!(nav.page_starts(), &[0, 2]);
+            assert_eq!(nav.selection(), Some(1));
+        }
     };
     (candidate_presenter) => {
         use super::*;

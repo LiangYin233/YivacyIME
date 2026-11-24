@@ -247,6 +247,17 @@ macro_rules! yivacy_tests {
                     page_starts: vec![0],
                     navigation_id: 0,
                     page_index: 0,
+                    generation: 2,
+                    seats: vec![0],
+                    selected_index: None,
+                }),
+                Err(RoutingError::Stale)
+            );
+            assert_eq!(
+                routing.send_candidate_viewport(CandidateViewport {
+                    page_starts: vec![0],
+                    navigation_id: 0,
+                    page_index: 0,
                     generation: 1,
                     seats: vec![999],
                     selected_index: None,

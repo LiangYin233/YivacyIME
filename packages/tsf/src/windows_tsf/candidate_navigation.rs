@@ -132,20 +132,24 @@ impl CandidateNavigationState {
     }
 
     /// Accepts the viewport measured for the latest projected navigation,
-    /// provided its page and highlight still describe rows the model holds.
-    /// Updates the model's measured page and selection as one transition.
+    /// provided its generation, page span, and highlight still describe rows
+    /// the model holds. Updates the model's measured page and selection as one transition.
     pub(super) fn accept_custom_viewport(&mut self, viewport: CandidateViewport) -> bool {
-        if viewport.navigation_id != self.navigation_id {
+        if viewport.generation != self.snapshot.generation
+            || viewport.navigation_id != self.navigation_id
+        {
             return false;
         }
         let page = usize::from(viewport.page_index);
-        if viewport.page_starts.get(page).is_none()
+        let Some(&start) = viewport.page_starts.get(page) else {
+            return false;
+        };
+        let count = u32::try_from(self.count()).unwrap_or(u32::MAX);
+        let end = viewport.page_starts.get(page + 1).copied().unwrap_or(count);
+        if end > count
             || viewport.seats.is_empty()
             || viewport.seats.len() > MAX_CANDIDATES
-            || viewport
-                .seats
-                .iter()
-                .any(|seat| *seat as usize >= self.count())
+            || !viewport.seats.iter().copied().eq(start..end)
             || viewport
                 .selected_index
                 .is_some_and(|index| index as usize >= viewport.seats.len())
@@ -304,4 +308,10 @@ impl CandidateNavigationState {
                 .and_then(|index| u32::try_from(index - start).ok()),
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(candidate_navigation);
 }

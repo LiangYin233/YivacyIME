@@ -417,7 +417,7 @@ fn synchronize(root: &Path, group: Group, versions: Versions) -> Result<Versions
     let app_manifest_path = root.join(super::APP_MANIFEST);
     let engine_manifest_path = root.join(ENGINE_MANIFEST);
 
-    if group.app() {
+    let app_member_dirs = if group.app() {
         let app_root = canonicalize(root)?;
         let mut document = read_toml(&app_manifest_path)?;
         document["workspace"]["package"]["version"] = value(versions.app.to_string());
@@ -445,12 +445,33 @@ fn synchronize(root: &Path, group: Group, versions: Versions) -> Result<Versions
         if !status.success() {
             return Err("could not synchronize UI versions".to_owned());
         }
-    }
+        Some(member_dirs)
+    } else {
+        None
+    };
 
-    if group.engine() {
+    if group.engine() || group.app() {
+        let engine_root = canonicalize(engine_manifest_path.parent().ok_or_else(|| {
+            format!("{} has no parent directory", engine_manifest_path.display())
+        })?)?;
         let mut document = read_toml(&engine_manifest_path)?;
-        document["workspace"]["package"]["version"] = value(versions.engine.to_string());
-        write_toml(&engine_manifest_path, &document)?;
+        let mut changed = false;
+        if group.engine() {
+            document["workspace"]["package"]["version"] = value(versions.engine.to_string());
+            changed = true;
+        }
+        if let Some(member_dirs) = app_member_dirs.as_deref() {
+            changed |= update_member_dependency_versions(
+                &engine_root,
+                &engine_manifest_path,
+                &mut document,
+                member_dirs,
+                &versions.app,
+            )?;
+        }
+        if changed {
+            write_toml(&engine_manifest_path, &document)?;
+        }
     }
 
     for manifest in [super::APP_MANIFEST, ENGINE_MANIFEST, FRONTEND_MANIFEST] {
@@ -528,7 +549,7 @@ fn update_member_dependency_versions(
     document: &mut Document,
     app_member_dirs: &[PathBuf],
     version: &Version,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let dependencies = document["workspace"]["dependencies"]
         .as_table_like_mut()
         .ok_or_else(|| {
@@ -537,6 +558,7 @@ fn update_member_dependency_versions(
                 manifest_path.display()
             )
         })?;
+    let mut updated = false;
     for (_, dependency) in dependencies.iter_mut() {
         let Some(path) = dependency.get("path").and_then(Item::as_str) else {
             continue;
@@ -545,9 +567,10 @@ fn update_member_dependency_versions(
             && app_member_dirs.contains(&canonicalize(&workspace_root.join(path))?)
         {
             dependency["version"] = value(version.to_string());
+            updated = true;
         }
     }
-    Ok(())
+    Ok(updated)
 }
 
 fn canonicalize(path: &Path) -> Result<PathBuf, String> {

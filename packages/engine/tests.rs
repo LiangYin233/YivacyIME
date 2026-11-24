@@ -924,6 +924,101 @@ macro_rules! yivacy_tests {
                 Some(candidates[1].as_str())
             );
         }
+
+        #[test]
+        fn space_ignores_stale_generation_viewport_selection() {
+            let engine = make_engine(Arc::new(RecordingSink::default()), ExtensionConfig::default());
+            let mut session = engine.new_session_with_key_mappings(vec![KeyMapping {
+                key: KeyPattern {
+                    virtual_key: key_codes::VK_SPACE,
+                    scan_code: None,
+                    extended: None,
+                    unicode: Some(' '),
+                    modifiers: KeyModifiers(0),
+                    input_mode: Some(InputMode::Chinese),
+                    when_composing: Some(true),
+                },
+                trigger: KeyMappingTrigger::Down,
+                output: KeyOutput::Commit,
+            }]);
+            session.handle(Action::InsertText("ni".into())).unwrap();
+            let stale_generation = session.snapshot().generation;
+            session.handle(Action::InsertText("hao".into())).unwrap();
+            let candidates = test_candidates(&session);
+            assert!(candidates.len() >= 2, "fixture needs at least two candidates");
+
+            let space_event = KeyInputEvent {
+                phase: KeyEventPhase::Down,
+                stroke: KeyStroke {
+                    virtual_key: key_codes::VK_SPACE,
+                    unicode: Some(' '),
+                    ..KeyStroke::text(' ')
+                },
+            };
+            let decision = session
+                .route_key_event(
+                    space_event,
+                    &KeyRoutingContext {
+                        input_mode: InputMode::Chinese,
+                        viewport: Some(KeyCandidateViewport {
+                            generation: stale_generation,
+                            seats: vec![0, 1],
+                            selected_index: Some(1),
+                        }),
+                        navigation_pending: false,
+                        tap_chorded: false,
+                    },
+                )
+                .unwrap();
+            assert_eq!(decision.disposition, KeyDisposition::Consume);
+            assert_eq!(
+                decision
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.committed.as_ref())
+                    .map(|commit| commit.text.as_str()),
+                Some(candidates[0].as_str())
+            );
+
+            // Stale `selected_index` pointing at a Generated candidate must be ignored.
+            session.handle(Action::InsertText("jia".into())).unwrap();
+            let gen_index = session
+                .snapshot()
+                .candidates
+                .iter()
+                .position(|c| c.source == CandidateSource::Generated)
+                .expect("jia should include a generated symbol candidate");
+            let generated_decision = session
+                .route_key_event(
+                    KeyInputEvent {
+                        phase: KeyEventPhase::Down,
+                        stroke: KeyStroke {
+                            virtual_key: key_codes::VK_SPACE,
+                            unicode: Some(' '),
+                            ..KeyStroke::text(' ')
+                        },
+                    },
+                    &KeyRoutingContext {
+                        input_mode: InputMode::Chinese,
+                        viewport: Some(KeyCandidateViewport {
+                            generation: stale_generation,
+                            seats: (0..=gen_index as u32).collect(),
+                            selected_index: Some(gen_index as u32),
+                        }),
+                        navigation_pending: false,
+                        tap_chorded: false,
+                    },
+                )
+                .unwrap();
+            assert_eq!(
+                generated_decision
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.committed.as_ref())
+                    .map(|commit| (commit.text.as_str(), commit.source)),
+                Some(("jia", CandidateSource::Fallback))
+            );
+        }
     };
     (engine) => {
         use super::*;

@@ -357,12 +357,24 @@ fn emit_learned_edges<'a>(
                     bucket
                 }
             };
-            let shared_code = Arc::from(edge.code.as_str());
-            target_edges.push(BeamEdge {
-                edge,
-                learned_bucket: Some(learned_bucket),
-                shared_code,
-            });
+            if let Some(existing) = target_edges.iter_mut().find(|existing| {
+                existing.edge.start == edge.start
+                    && existing.edge.end == edge.end
+                    && existing.edge.code == edge.code
+                    && existing.edge.reading == edge.reading
+                    && existing.edge.kind == edge.kind
+                    && existing.edge.penalty_q16 == edge.penalty_q16
+                    && existing.edge.correction_edits == edge.correction_edits
+            }) {
+                existing.learned_bucket = Some(learned_bucket);
+            } else {
+                let shared_code = Arc::from(edge.code.as_str());
+                target_edges.push(BeamEdge {
+                    edge,
+                    learned_bucket: Some(learned_bucket),
+                    shared_code,
+                });
+            }
         }
     }
     Some(())

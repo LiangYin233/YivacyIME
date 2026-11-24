@@ -97,7 +97,7 @@ type CandidateAppState = {
   animatedHighlightNavigationId: number | null;
   cacheRevision: number;
   geometryEpoch: number;
-  keepAppliedGeometry: boolean;
+  appliedGeometryResetEpoch: number;
   phase: SurfacePhase;
   hideGeneration: number | null;
   exitedGeneration: number | null;
@@ -134,7 +134,7 @@ function initialCandidateState(): CandidateAppState {
     animatedHighlightNavigationId: null,
     cacheRevision: 0,
     geometryEpoch: 0,
-    keepAppliedGeometry: false,
+    appliedGeometryResetEpoch: 0,
     phase: "hidden",
     hideGeneration: null,
     exitedGeneration: null,
@@ -150,7 +150,7 @@ function hasVisibleContent(snapshot: CandidateSnapshot, phase: SurfacePhase): bo
 function transitionVisibility(
   state: CandidateAppState,
   snapshot: CandidateSnapshot,
-): Pick<CandidateAppState, "phase" | "hideGeneration" | "exitedGeneration" | "geometryEpoch" | "keepAppliedGeometry"> {
+): Pick<CandidateAppState, "phase" | "hideGeneration" | "exitedGeneration" | "geometryEpoch" | "appliedGeometryResetEpoch"> {
   const hasContent = hasVisibleContent(snapshot, state.phase);
   const phase: SurfacePhase = hasContent
     ? (state.phase === "exiting" ? "shown" : state.phase)
@@ -160,7 +160,9 @@ function transitionVisibility(
     hideGeneration: hasContent ? null : state.hideGeneration,
     exitedGeneration: phase === "hidden" ? state.exitedGeneration : null,
     geometryEpoch: state.geometryEpoch + 1,
-    keepAppliedGeometry: hasContent,
+    appliedGeometryResetEpoch: hasContent
+      ? state.appliedGeometryResetEpoch
+      : state.appliedGeometryResetEpoch + 1,
   };
 }
 
@@ -296,7 +298,6 @@ function candidateReducer(state: CandidateAppState, action: CandidateAction): Ca
         animatedHighlightNavigationId: null,
         preserveNavigation: true,
         geometryEpoch: state.geometryEpoch + 1,
-        keepAppliedGeometry: true,
       };
     }
 
@@ -328,7 +329,7 @@ function candidateReducer(state: CandidateAppState, action: CandidateAction): Ca
         preserveNavigation: state.snapshot.candidates.length > 0 ? true : state.preserveNavigation,
         cacheRevision: state.cacheRevision + 1,
         geometryEpoch: state.geometryEpoch + 1,
-        keepAppliedGeometry: false,
+        appliedGeometryResetEpoch: state.appliedGeometryResetEpoch + 1,
       };
     }
 
@@ -372,7 +373,12 @@ function candidateReducer(state: CandidateAppState, action: CandidateAction): Ca
     }
 
     case "page_change": {
-      if (!state.snapshot.selectable || !state.pageLayout) return state;
+      if (
+        !state.snapshot.selectable
+        || state.pageLayout?.candidates !== state.snapshot.candidates
+      ) {
+        return state;
+      }
       const pageCount = Math.max(state.pageLayout.starts.length - 1, 0);
       if (pageCount < 2) return state;
       const nextPageIndex = Math.min(Math.max(state.navigation.pageIndex + action.delta, 0), pageCount - 1);
@@ -412,7 +418,7 @@ function candidateReducer(state: CandidateAppState, action: CandidateAction): Ca
         exitedGeneration: state.hideGeneration,
         hideGeneration: null,
         geometryEpoch: state.geometryEpoch + 1,
-        keepAppliedGeometry: false,
+        appliedGeometryResetEpoch: state.appliedGeometryResetEpoch + 1,
       };
   }
 }
@@ -520,7 +526,7 @@ export function CandidateApp() {
     animatedHighlightNavigationId,
     cacheRevision,
     geometryEpoch,
-    keepAppliedGeometry,
+    appliedGeometryResetEpoch,
     phase,
     exitedGeneration,
     activePresentation,
@@ -534,6 +540,7 @@ export function CandidateApp() {
   const measureRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const lastViewport = useRef<CandidateViewport | null>(null);
+  const lastAppliedResetEpoch = useRef(0);
   const geometrySync = useRef<{
     pending: { geometry: CandidateWindowGeometry; presentation: CandidatePresentation } | null;
     applied: CandidateWindowGeometry | null;
@@ -718,11 +725,13 @@ export function CandidateApp() {
   // Invalidate cached native geometry when surface hides, resets, or moves anchor.
   useLayoutEffect(() => {
     if (geometryEpoch === 0) return;
+    const resetApplied = appliedGeometryResetEpoch !== lastAppliedResetEpoch.current;
+    lastAppliedResetEpoch.current = appliedGeometryResetEpoch;
     geometrySync.current = {
       pending: null,
-      applied: keepAppliedGeometry ? geometrySync.current.applied : null,
+      applied: resetApplied ? null : geometrySync.current.applied,
     };
-  }, [geometryEpoch, keepAppliedGeometry]);
+  }, [geometryEpoch, appliedGeometryResetEpoch]);
 
   const syncGeometry = useRef(() => {});
   syncGeometry.current = () => {

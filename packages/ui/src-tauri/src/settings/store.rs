@@ -116,9 +116,7 @@ impl SettingsStateStore {
     }
 
     pub(crate) fn get(&self) -> Result<SettingsState, UiError> {
-        self.in_transaction(|transaction| {
-            project_state(transaction, None, None, None, SettingsResources::All)
-        })
+        self.in_transaction(|transaction| project_state(transaction, SettingsResources::All))
     }
 
     pub(crate) fn update_engine_parameters(
@@ -126,16 +124,18 @@ impl SettingsStateStore {
         update: impl FnOnce(&mut EngineConfig) -> Result<(), UiError>,
     ) -> Result<SettingsState, UiError> {
         self.in_transaction(|transaction| {
+            let config = read_runtime_config(transaction)?;
+            let candidate_ui = read_candidate_ui(transaction)?;
             let engine = transaction
                 .update_engine_parameters(|engine| update(engine).map_err(UpdateError::Change))
                 .map_err(|error| map_update_error(error, "engine_parameters"))?;
-            project_state(
+            Ok(settings_from_parts(
                 transaction,
-                None,
-                Some(&engine),
-                None,
+                &config,
+                &engine,
+                candidate_ui,
                 SettingsResources::None,
-            )
+            ))
         })
     }
 
@@ -144,16 +144,11 @@ impl SettingsStateStore {
         update: impl FnOnce(&mut StoredRuntimeConfig) -> Result<(), UiError>,
     ) -> Result<SettingsState, UiError> {
         self.in_transaction(|transaction| {
-            let config = transaction
-                .update_runtime_config(|config| update(config).map_err(UpdateError::Change))
-                .map_err(|error| map_update_error(error, "runtime_config"))?;
-            project_state(
-                transaction,
-                Some(&config),
-                None,
-                None,
-                SettingsResources::None,
-            )
+            project_runtime_change(transaction, SettingsResources::None, |transaction| {
+                transaction
+                    .update_runtime_config(|config| update(config).map_err(UpdateError::Change))
+                    .map_err(|error| map_update_error(error, "runtime_config"))
+            })
         })
     }
 
@@ -172,6 +167,8 @@ impl SettingsStateStore {
         candidate_ui: CandidateUiConfig,
     ) -> Result<SettingsState, UiError> {
         let next = self.in_transaction(|transaction| {
+            let config = read_runtime_config(transaction)?;
+            let engine = read_engine_parameters(transaction)?;
             transaction
                 .write_ui_document(&UiPreferences {
                     candidate_ui: candidate_ui.clone(),
@@ -183,13 +180,13 @@ impl SettingsStateStore {
                         UiError::new("ui_preferences_write_failed")
                     }
                 })?;
-            project_state(
+            Ok(settings_from_parts(
                 transaction,
-                None,
-                None,
-                Some(candidate_ui.clone()),
+                &config,
+                &engine,
+                candidate_ui.clone(),
                 SettingsResources::None,
-            )
+            ))
         })?;
         self.publish_candidate_ui(candidate_ui);
         Ok(next)
@@ -249,7 +246,7 @@ pub(crate) fn settings_for_transaction(
     resources: SettingsResources,
 ) -> Result<SettingsState, UiError> {
     ensure_layout(transaction)?;
-    project_state(transaction, None, None, None, resources)
+    project_state(transaction, resources)
 }
 
 pub(crate) fn project_runtime_change(
@@ -258,33 +255,29 @@ pub(crate) fn project_runtime_change(
     apply: impl FnOnce(&mut DataTransaction<'_>) -> Result<StoredRuntimeConfig, UiError>,
 ) -> Result<SettingsState, UiError> {
     ensure_layout(transaction)?;
+    let engine = read_engine_parameters(transaction)?;
+    let candidate_ui = read_candidate_ui(transaction)?;
     let config = apply(transaction)?;
-    project_state(transaction, Some(&config), None, None, resources)
+    Ok(settings_from_parts(
+        transaction,
+        &config,
+        &engine,
+        candidate_ui,
+        resources,
+    ))
 }
 
 fn project_state(
     transaction: &DataTransaction<'_>,
-    runtime: Option<&StoredRuntimeConfig>,
-    engine: Option<&EngineConfig>,
-    candidate_ui: Option<CandidateUiConfig>,
     resources: SettingsResources,
 ) -> Result<SettingsState, UiError> {
-    let owned_runtime = match runtime {
-        Some(_) => None,
-        None => Some(read_runtime_config(transaction)?),
-    };
-    let owned_engine = match engine {
-        Some(_) => None,
-        None => Some(read_engine_parameters(transaction)?),
-    };
-    let candidate_ui = match candidate_ui {
-        Some(ui) => ui,
-        None => read_candidate_ui(transaction)?,
-    };
+    let config = read_runtime_config(transaction)?;
+    let engine = read_engine_parameters(transaction)?;
+    let candidate_ui = read_candidate_ui(transaction)?;
     Ok(settings_from_parts(
         transaction,
-        runtime.or(owned_runtime.as_ref()).expect("runtime loaded"),
-        engine.or(owned_engine.as_ref()).expect("engine loaded"),
+        &config,
+        &engine,
         candidate_ui,
         resources,
     ))

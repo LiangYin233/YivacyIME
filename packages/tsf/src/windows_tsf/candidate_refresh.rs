@@ -418,19 +418,7 @@ impl CandidateRefreshCoordinator {
 
     fn pop_current(&self) -> Option<RefreshCompletion> {
         loop {
-            let (completion, superseded_preview) = {
-                let mut mailbox = self.mailbox.lock().ok()?;
-                let completion = mailbox.completions.pop_front()?;
-                let superseded_preview = !completion.finished
-                    && mailbox
-                        .completions
-                        .iter()
-                        .any(|later| later.refresh.id == completion.refresh.id && later.finished);
-                (completion, superseded_preview)
-            };
-            if superseded_preview {
-                continue;
-            }
+            let completion = self.mailbox.lock().ok()?.completions.pop_front()?;
             if self.scheduler.get().matches(completion.refresh.id) {
                 return Some(completion);
             }

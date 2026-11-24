@@ -155,6 +155,31 @@ test("CandidateApp measures pages, navigates via intents, appends tail, and gate
         dom.bridge.invokeCalls.some((c) => c.cmd === "candidate_finish_exit"),
         true,
       );
+
+      // Batched hide + identical snapshot must still trigger native content-size sync.
+      const sizeCallsBeforeBatch = dom.bridge.invokeCalls.filter((c) => c.cmd === "candidate_content_size").length;
+      await act(async () => {
+        dom.bridge.emit("candidate-hide-request", { generation: 10, native_revision: 5 });
+        dom.bridge.emit("candidate-snapshot", snapshotPayload({ native_revision: 6, generation: 2 }));
+      });
+      await flushUi(4);
+      const sizeCallsAfterBatch = dom.bridge.invokeCalls.filter((c) => c.cmd === "candidate_content_size").length;
+      assert.equal(sizeCallsAfterBatch, sizeCallsBeforeBatch + 1);
+
+      // Clicking page navigation while a shorter snapshot is pending layout must not throw.
+      await act(async () => {
+        dom.bridge.emit("candidate-snapshot", snapshotPayload({
+          native_revision: 7,
+          generation: 3,
+          selected_id: 21,
+          candidates: [{ id: 21, text: "甲", annotation: null }],
+        }));
+        const nextBtn = mounted.container.querySelector(`${primarySurface} button[aria-label="下一页"]`);
+        nextBtn?.click();
+      });
+      await flushUi(4);
+      assert.deepEqual(visibleTexts(), ["甲"]);
+      assert.equal(mounted.container.querySelector(`${primarySurface} .page-indicator`)?.textContent, "1 / 1");
     } finally {
       await mounted.unmount();
     }

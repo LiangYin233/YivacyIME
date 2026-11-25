@@ -104,7 +104,10 @@ pub(super) fn ended_view() -> SessionView {
     }
 }
 
-pub(super) fn candidate_snapshot(view: &SessionView, anchor: ScreenRect) -> CandidateSnapshot {
+pub(super) fn candidate_snapshot_from(
+    view: &mut SessionView,
+    anchor: ScreenRect,
+) -> CandidateSnapshot {
     CandidateSnapshot {
         revision: 0,
         generation: view.generation,
@@ -112,7 +115,7 @@ pub(super) fn candidate_snapshot(view: &SessionView, anchor: ScreenRect) -> Cand
         visible: view.composing,
         selectable: view.candidates_selectable,
         anchor,
-        candidates: view.candidates.clone(),
+        candidates: std::mem::take(&mut view.candidates),
     }
 }
 

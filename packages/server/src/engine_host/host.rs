@@ -353,24 +353,8 @@ impl EngineHost {
         request: EngineRequest,
         cancellation: Option<Arc<AtomicBool>>,
     ) -> HostStep {
-        match request {
-            // Auxiliary connections query without sending `Hello`; session ownership checks `client_id`.
-            EngineRequest::QueryCandidates {
-                client_id,
-                refresh_id,
-            } => {
-                return self.start_background_query(
-                    request_id,
-                    process_id,
-                    &client_id,
-                    refresh_id,
-                    cancellation,
-                );
-            }
-            EngineRequest::Hello { client_id } => {
-                return self.hello(request_id, connection, process_id, client_id);
-            }
-            _ => {}
+        if let EngineRequest::Hello { client_id } = request {
+            return self.hello(request_id, connection, process_id, client_id);
         }
 
         if !self.has_client(connection) {
@@ -389,6 +373,17 @@ impl EngineHost {
             EngineRequest::RouteKeyEvent(route) => {
                 self.start_route_key(request_id, connection, route)
             }
+            EngineRequest::QueryCandidates {
+                client_id,
+                refresh_id,
+            } => self.start_background_query(
+                request_id,
+                connection,
+                process_id,
+                &client_id,
+                refresh_id,
+                cancellation,
+            ),
             EngineRequest::Status => {
                 HostStep::reply(request_id, EngineResponse::Status(self.status()))
             }
@@ -416,7 +411,7 @@ impl EngineHost {
                 work: None,
                 shutdown_requested: true,
             },
-            EngineRequest::QueryCandidates { .. } | EngineRequest::Hello { .. } => {
+            EngineRequest::Hello { .. } => {
                 unreachable!("handled before authentication gate")
             }
         }
@@ -611,6 +606,7 @@ impl EngineHost {
     fn start_background_query(
         &mut self,
         request_id: RequestId,
+        connection: ConnectionId,
         process_id: u32,
         client_id: &str,
         refresh_id: u64,
@@ -620,9 +616,10 @@ impl EngineHost {
             .session
             .as_ref()
             .filter(|active| {
-                self.clients
-                    .get(&active.owner)
-                    .is_some_and(|client| client.process_id == process_id && client.id == client_id)
+                active.owner == connection
+                    && self.clients.get(&active.owner).is_some_and(|client| {
+                        client.process_id == process_id && client.id == client_id
+                    })
             })
             .map(|active| active.owner)
         else {

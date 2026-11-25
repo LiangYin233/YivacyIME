@@ -80,9 +80,12 @@ macro_rules! yivacy_tests {
     };
     (server) => {
         use super::*;
-        use yivacy_ipc::engine::{decode_engine_response, CandidateUpdateKind, SessionView};
-        use yivacy_ipc::CandidateItem;
-        use yivacy_winpipe::read_frame_timeout;
+        use yivacy_ipc::engine::{
+            decode_engine_response_envelope, encode_framed_engine_request_into,
+            CandidateUpdateKind, EngineResponseEnvelope, SessionView,
+        };
+        use yivacy_ipc::{CandidateItem, FRAME_HEADER_BYTES};
+        use yivacy_winpipe::{read_frame_timeout, write_preframed_timeout, PipeStream};
 
         fn sample_view(count: usize, selectable: bool, commit: Option<&str>) -> SessionView {
             SessionView {
@@ -105,71 +108,61 @@ macro_rules! yivacy_tests {
             }
         }
 
-        #[test]
-        fn write_response_frames_streams_preview_and_tail_for_query_candidates() {
-            let pipe_name = format!(r"\\.\pipe\YivacyIme.Test.SrvFrames.{}", std::process::id());
-            let cli_handle = std::thread::spawn({
-                let pipe_name = pipe_name.clone();
-                move || PipeStream::connect(&pipe_name, Duration::from_secs(2)).unwrap()
-            });
-            let mut srv_stream =
-                PipeStream::server_timeout(&pipe_name, true, Duration::from_secs(2)).unwrap();
-            let mut cli_stream = cli_handle.join().unwrap();
+        fn decode_framed_envelope(bytes: &[u8]) -> (EngineResponseEnvelope, usize) {
+            let len = u32::from_be_bytes(bytes[..FRAME_HEADER_BYTES].try_into().unwrap()) as usize;
+            let env = decode_engine_response_envelope(
+                &bytes[FRAME_HEADER_BYTES..FRAME_HEADER_BYTES + len],
+            )
+            .unwrap();
+            (env, FRAME_HEADER_BYTES + len)
+        }
 
-            // 130 candidates on QueryCandidates -> 64 CandidatePreview + 66 Update (Append).
+        #[test]
+        fn encode_response_frames_into_streams_preview_and_tail_for_query_candidates() {
             let total = CANDIDATES_PER_TRANSFER_PAGE * 2 + 2;
-            write_response_frames(
-                EngineResponse::Update(sample_view(total, true, None)),
-                &mut srv_stream,
-                Duration::from_secs(2),
+            let mut out = Vec::new();
+            encode_response_frames_into(
+                11,
+                &EngineResponse::Update(sample_view(total, true, None)),
                 true,
+                &mut out,
             )
             .unwrap();
-            let first = decode_engine_response(
-                &read_frame_timeout(&mut cli_stream, Duration::from_secs(2))
-                    .unwrap()
-                    .unwrap(),
-            )
-            .unwrap();
-            let last = decode_engine_response(
-                &read_frame_timeout(&mut cli_stream, Duration::from_secs(2))
-                    .unwrap()
-                    .unwrap(),
-            )
-            .unwrap();
+            let (first, used) = decode_framed_envelope(&out);
+            let (last, used2) = decode_framed_envelope(&out[used..]);
+            assert_eq!(used + used2, out.len());
+            assert_eq!(first.request_id, 11);
+            assert_eq!(last.request_id, 11);
             assert!(matches!(
-                first,
+                first.response,
                 EngineResponse::CandidatePreview(ref v)
                     if v.candidates.len() == CANDIDATES_PER_TRANSFER_PAGE
                         && v.candidate_update == CandidateUpdateKind::Replace
             ));
             assert!(matches!(
-                last,
+                last.response,
                 EngineResponse::Update(ref v)
                     if v.candidates.len() == CANDIDATES_PER_TRANSFER_PAGE + 2
                         && v.candidate_update == CandidateUpdateKind::Append
             ));
 
             // Commit responses or non-query responses emit a single Update frame.
-            write_response_frames(
-                EngineResponse::Update(sample_view(
+            encode_response_frames_into(
+                12,
+                &EngineResponse::Update(sample_view(
                     CANDIDATES_PER_TRANSFER_PAGE + 1,
                     true,
                     Some("x"),
                 )),
-                &mut srv_stream,
-                Duration::from_secs(2),
                 true,
+                &mut out,
             )
             .unwrap();
-            let single = decode_engine_response(
-                &read_frame_timeout(&mut cli_stream, Duration::from_secs(2))
-                    .unwrap()
-                    .unwrap(),
-            )
-            .unwrap();
+            let (single, single_used) = decode_framed_envelope(&out);
+            assert_eq!(single_used, out.len());
+            assert_eq!(single.request_id, 12);
             assert!(matches!(
-                single,
+                single.response,
                 EngineResponse::Update(v)
                     if v.candidates.len() == CANDIDATES_PER_TRANSFER_PAGE + 1
                         && v.candidate_update == CandidateUpdateKind::Replace
@@ -177,65 +170,26 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn run_host_dispatches_requests_and_honors_shutdown() {
-            let dict = yivacy_dict::MemoryDictionary::default();
-            let engine = yivacy_engine::Engine::with_dictionary(dict);
-            let host = EngineHost::new(engine, Some("pack-1".into()), "test-commit");
-            let (tx, rx) = mpsc::channel::<HostMessage>();
-            let (comp_tx, comp_rx) = mpsc::channel::<HostMessage>();
-            let (reply_tx, reply_rx) = mpsc::channel::<EngineResponse>();
-
-            // Create an isolated loopback pipe just to satisfy HostReply::stream without touching product pipes.
-            let pipe_name = format!(r"\\.\pipe\YivacyIme.Test.SrvHost.{}", std::process::id());
-            let cli_handle = std::thread::spawn({
-                let pipe_name = pipe_name.clone();
-                move || PipeStream::connect(&pipe_name, Duration::from_secs(2)).unwrap()
-            });
-            let srv_stream = PipeStream::server_timeout(&pipe_name, true, Duration::from_secs(2)).unwrap();
-            let _cli_stream = cli_handle.join().unwrap();
-
-            let host_thread = std::thread::spawn(move || {
-                run_host(
-                    yivacy_host::ServerParameters::DEFAULT,
-                    host,
-                    rx,
-                    Logger::new(None, "warn"),
-                    comp_tx,
-                )
-            });
-
-            tx.send(HostMessage::Request {
-                connection: 1,
-                process_id: std::process::id(),
-                request: EngineRequest::Hello {
-                    client_id: "srv-test".into(),
-                },
-                refresh_cancellation: None,
-                reply: HostReply {
-                    sender: reply_tx.clone(),
-                    stream: srv_stream,
-                },
-                shutdown_written: None,
-            })
-            .unwrap();
-            assert!(matches!(
-                reply_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
-                EngineResponse::Ack
-            ));
-
-            drop(tx);
-            let _ = comp_rx.try_recv();
-            assert!(!host_thread.join().unwrap());
-        }
-
-        #[test]
-        fn run_host_fails_deferred_key_and_clears_pending_replies_when_owner_pipe_closes() {
+        fn iocp_server_multiplexes_query_and_keys_on_one_pipe_and_honors_shutdown() {
+            use std::sync::atomic::AtomicBool;
             use yivacy_engine::{
                 ConfigKeyMapping as KeyMapping, ConfigKeyMappingTrigger as KeyMappingTrigger,
                 ConfigKeyModifiers as KeyModifiers, ConfigKeyOutput as KeyOutput,
-                ConfigKeyPattern as KeyPattern, KeyEventPhase,
+                ConfigKeyPattern as KeyPattern, KeyEventPhase, LearningEvent, LearningSink,
             };
             use yivacy_ipc::engine::{KeyContext, KeyRouteRequest, KeyStrokeView};
+
+            struct DropSentinelSink(Arc<AtomicBool>);
+            impl LearningSink for DropSentinelSink {
+                fn record(&self, _event: LearningEvent) -> bool {
+                    false
+                }
+            }
+            impl Drop for DropSentinelSink {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::SeqCst);
+                }
+            }
 
             let mappings = vec![
                 KeyMapping {
@@ -265,67 +219,62 @@ macro_rules! yivacy_tests {
                     output: KeyOutput::Commit,
                 },
             ];
+            let host_dropped = Arc::new(AtomicBool::new(false));
             let dict = yivacy_dict::MemoryDictionary::new([
                 yivacy_dict::DictionaryEntry::from_syllables("你", ["ni"], 1_000),
             ]);
-            let engine = yivacy_engine::Engine::with_dictionary(dict);
+            let engine = yivacy_engine::Engine::with_dictionary(dict)
+                .with_learning_sink(Arc::new(DropSentinelSink(Arc::clone(&host_dropped))));
             let host = EngineHost::new(engine, None, "test-commit").with_key_mappings(mappings);
-            let (tx, rx) = mpsc::channel::<HostMessage>();
-            let (comp_tx, comp_rx) = mpsc::channel::<HostMessage>();
-
-            let open_pipe = |suffix: &str| {
-                let pipe_name = format!(
-                    r"\\.\pipe\YivacyIme.Test.SrvDeferred.{suffix}.{}",
-                    std::process::id()
-                );
-                let cli_handle = std::thread::spawn({
-                    let pipe_name = pipe_name.clone();
-                    move || PipeStream::connect(&pipe_name, Duration::from_secs(2)).unwrap()
-                });
-                let srv = PipeStream::server_timeout(&pipe_name, true, Duration::from_secs(2)).unwrap();
-                let cli = cli_handle.join().unwrap();
-                (srv, cli)
-            };
-            let (srv_owner, cli_owner) = open_pipe("owner");
-            let (srv_aux, _cli_aux) = open_pipe("aux");
-
-            let host_thread = std::thread::spawn(move || {
-                run_host(
-                    yivacy_host::ServerParameters::DEFAULT,
-                    host,
-                    rx,
-                    Logger::new(None, "warn"),
-                    comp_tx,
-                )
+            let pipe_name = format!(r"\\.\pipe\YivacyIme.Test.SrvIocp.{}", std::process::id());
+            let mut core = ServerCore::new(
+                yivacy_host::ServerParameters::DEFAULT,
+                host,
+                Logger::new(None, "warn"),
+            )
+            .unwrap();
+            let server_thread = thread::spawn({
+                let pipe_name = pipe_name.clone();
+                move || {
+                    PipeReactor::run(
+                        ReactorConfig {
+                            pipe_name,
+                            first_instance: true,
+                            accept_retry: Duration::from_millis(20),
+                            first_frame_timeout: Some(Duration::from_secs(2)),
+                            inter_frame_timeout: Some(Duration::from_secs(2)),
+                            write_timeout: Duration::from_secs(2),
+                        },
+                        &mut core,
+                    )
+                    .unwrap();
+                    core.host.is_none()
+                }
             });
 
-            let send_req = |conn: ConnectionId, stream: &PipeStream, req: EngineRequest| {
-                let (reply_tx, reply_rx) = mpsc::channel::<EngineResponse>();
-                tx.send(HostMessage::Request {
-                    connection: conn,
-                    process_id: std::process::id(),
-                    request: req,
-                    refresh_cancellation: None,
-                    reply: HostReply {
-                        sender: reply_tx,
-                        stream: stream.clone(),
-                    },
-                    shutdown_written: None,
-                })
-                .unwrap();
-                reply_rx
+            let mut client = PipeStream::connect(&pipe_name, Duration::from_secs(2)).unwrap();
+            let send = |stream: &mut PipeStream, id: u64, req: &EngineRequest| {
+                let mut buf = Vec::new();
+                encode_framed_engine_request_into(id, req, &mut buf).unwrap();
+                write_preframed_timeout(stream, &buf, Duration::from_secs(2)).unwrap();
+            };
+            let recv = |stream: &mut PipeStream| {
+                let bytes = read_frame_timeout(stream, Duration::from_secs(2))
+                    .unwrap()
+                    .unwrap();
+                decode_engine_response_envelope(&bytes).unwrap()
             };
 
-            let _ = send_req(1, &srv_owner, EngineRequest::Hello { client_id: "c1".into() })
-                .recv_timeout(Duration::from_secs(2))
-                .unwrap();
-            let _ = send_req(1, &srv_owner, EngineRequest::Attach)
-                .recv_timeout(Duration::from_secs(2))
-                .unwrap();
-            let _ = send_req(
-                1,
-                &srv_owner,
-                EngineRequest::RouteKeyEvent(KeyRouteRequest {
+            send(&mut client, 1, &EngineRequest::Hello { client_id: "c1".into() });
+            assert_eq!(recv(&mut client), EngineResponseEnvelope { request_id: 1, response: EngineResponse::Ack });
+
+            send(&mut client, 2, &EngineRequest::Attach);
+            assert!(matches!(recv(&mut client), EngineResponseEnvelope { request_id: 2, response: EngineResponse::Update(_) }));
+
+            send(
+                &mut client,
+                3,
+                &EngineRequest::RouteKeyEvent(KeyRouteRequest {
                     phase: KeyEventPhase::Down,
                     stroke: KeyStrokeView {
                         virtual_key: b'N' as u16,
@@ -337,26 +286,15 @@ macro_rules! yivacy_tests {
                         ..Default::default()
                     },
                 }),
-            )
-            .recv_timeout(Duration::from_secs(2))
-            .unwrap();
-
-            // Auxiliary connection starts background query; completion goes to comp_rx so we control ordering.
-            let aux_query_rx = send_req(
-                2,
-                &srv_aux,
-                EngineRequest::QueryCandidates {
-                    client_id: "c1".into(),
-                    refresh_id: 1,
-                },
             );
-            let query_complete = comp_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert!(matches!(recv(&mut client), EngineResponseEnvelope { request_id: 3, response: EngineResponse::KeyDecision(_) }));
 
-            // Owner queues a deferred_key while QueryComplete is still buffered in comp_rx.
-            let key_rx = send_req(
-                1,
-                &srv_owner,
-                EngineRequest::RouteKeyEvent(KeyRouteRequest {
+            // Send QueryCandidates (id 4) and Space RouteKeyEvent (id 5) back-to-back on the SAME pipe.
+            send(&mut client, 4, &EngineRequest::QueryCandidates { client_id: "c1".into(), refresh_id: 1 });
+            send(
+                &mut client,
+                5,
+                &EngineRequest::RouteKeyEvent(KeyRouteRequest {
                     phase: KeyEventPhase::Down,
                     stroke: KeyStrokeView {
                         virtual_key: 0x20,
@@ -369,119 +307,18 @@ macro_rules! yivacy_tests {
                     },
                 }),
             );
-            // Synchronize FIFO queue so RouteKeyEvent is registered before closing owner's pipe.
-            assert!(matches!(
-                send_req(3, &srv_aux, EngineRequest::Hello { client_id: "aux-sync".into() })
-                    .recv_timeout(Duration::from_secs(2))
-                    .unwrap(),
-                EngineResponse::Ack
-            ));
+            let r_a = recv(&mut client);
+            let r_b = recv(&mut client);
+            let mut responses = std::collections::HashMap::new();
+            responses.insert(r_a.request_id, r_a.response);
+            responses.insert(r_b.request_id, r_b.response);
+            assert!(matches!(responses.get(&4), Some(EngineResponse::Update(v)) if v.candidates_selectable));
+            assert!(matches!(responses.get(&5), Some(EngineResponse::KeyDecision(d)) if d.view.as_ref().and_then(|v| v.commit.as_deref()) == Some("你")));
 
-            drop(cli_owner);
-            assert!(!srv_owner.is_connected());
-            tx.send(query_complete).unwrap();
-
-            assert!(matches!(
-                key_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
-                EngineResponse::Error { code: error_code::NO_ACTIVE_SESSION }
-            ));
-            assert!(matches!(
-                aux_query_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
-                EngineResponse::Error { code: error_code::NO_ACTIVE_SESSION }
-            ));
-
-            drop(tx);
-            assert!(!host_thread.join().unwrap());
-        }
-
-        #[test]
-        fn run_host_shuts_down_host_before_sending_shutdown_reply() {
-            use std::sync::atomic::{AtomicBool, Ordering};
-            use std::sync::Arc;
-            use yivacy_engine::{LearningEvent, LearningSink};
-
-            struct DropSentinelSink(Arc<AtomicBool>);
-            impl LearningSink for DropSentinelSink {
-                fn record(&self, _event: LearningEvent) -> bool {
-                    false
-                }
-            }
-            impl Drop for DropSentinelSink {
-                fn drop(&mut self) {
-                    self.0.store(true, Ordering::SeqCst);
-                }
-            }
-
-            let host_dropped = Arc::new(AtomicBool::new(false));
-            let engine = yivacy_engine::Engine::with_dictionary(yivacy_dict::MemoryDictionary::default())
-                .with_learning_sink(Arc::new(DropSentinelSink(Arc::clone(&host_dropped))));
-            let host = EngineHost::new(engine, None, "test-commit");
-            let (tx, rx) = mpsc::channel::<HostMessage>();
-            let (comp_tx, _comp_rx) = mpsc::channel::<HostMessage>();
-            let (reply_tx, reply_rx) = mpsc::channel::<EngineResponse>();
-            let (written_tx, written_rx) = mpsc::channel::<()>();
-
-            let pipe_name = format!(r"\\.\pipe\YivacyIme.Test.SrvShutdown.{}", std::process::id());
-            let cli_handle = std::thread::spawn({
-                let pipe_name = pipe_name.clone();
-                move || PipeStream::connect(&pipe_name, Duration::from_secs(2)).unwrap()
-            });
-            let srv_stream = PipeStream::server_timeout(&pipe_name, true, Duration::from_secs(2)).unwrap();
-            let _cli_stream = cli_handle.join().unwrap();
-
-            let host_thread = std::thread::spawn(move || {
-                run_host(
-                    yivacy_host::ServerParameters::DEFAULT,
-                    host,
-                    rx,
-                    Logger::new(None, "warn"),
-                    comp_tx,
-                )
-            });
-
-            let (hello_tx, hello_rx) = mpsc::channel::<EngineResponse>();
-            tx.send(HostMessage::Request {
-                connection: 1,
-                process_id: std::process::id(),
-                request: EngineRequest::Hello {
-                    client_id: "srv-shutdown-test".into(),
-                },
-                refresh_cancellation: None,
-                reply: HostReply {
-                    sender: hello_tx,
-                    stream: srv_stream.clone(),
-                },
-                shutdown_written: None,
-            })
-            .unwrap();
-            assert!(matches!(
-                hello_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
-                EngineResponse::Ack
-            ));
-
-            tx.send(HostMessage::Request {
-                connection: 1,
-                process_id: std::process::id(),
-                request: EngineRequest::Shutdown,
-                refresh_cancellation: None,
-                reply: HostReply {
-                    sender: reply_tx,
-                    stream: srv_stream,
-                },
-                shutdown_written: Some(written_rx),
-            })
-            .unwrap();
-
-            assert!(matches!(
-                reply_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
-                EngineResponse::Shutdown
-            ));
-            assert!(
-                host_dropped.load(Ordering::SeqCst),
-                "host.shutdown() must finish before Shutdown response is sent"
-            );
-            let _ = written_tx.send(());
-            assert!(host_thread.join().unwrap());
+            send(&mut client, 6, &EngineRequest::Shutdown);
+            assert_eq!(recv(&mut client), EngineResponseEnvelope { request_id: 6, response: EngineResponse::Shutdown });
+            assert!(host_dropped.load(Ordering::SeqCst));
+            assert!(server_thread.join().unwrap());
         }
     };
 }

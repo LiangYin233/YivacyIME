@@ -22,7 +22,6 @@ impl SharedState {
                 }
             }
         }
-        self.presenter.ensure_transport_started(&self.client_id);
     }
 
     /// Common entry of every key callback; `None` when the context takes no
@@ -140,7 +139,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         thread_id: u32,
     ) -> windows::core::Result<()> {
         tsf_debug("Activate entered");
-        self.refresh.cancel(self.engine.borrow().as_ref());
+        self.refresh.cancel();
         self.wake_pending.set(false);
         runtime::runtime_log(&format!("Activate entered thread_id={thread_id}"));
         self.remove_language_bar();
@@ -213,7 +212,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
 
     fn Deactivate(&self) -> windows::core::Result<()> {
         tsf_debug("Deactivate entered");
-        self.refresh.cancel(self.engine.borrow().as_ref());
+        self.refresh.cancel();
         self.wake_pending.set(false);
         // Drop the wake window first, so a message that is already queued
         // cannot apply an action while the transport is being torn down.

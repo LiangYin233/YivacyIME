@@ -10,7 +10,7 @@
 //! When the TSF host draws the list, the bridge supplies its viewport locally instead.
 //! The host key path never blocks on the custom window.
 //!
-//! Transport: one long-lived loopback connection carrying length-prefixed JSON
+//! Transport: one long-lived loopback connection carrying length-prefixed binary
 //! frames. The single-instance window listens; each bridge text service connects.
 
 use crate::ProtocolErrorCode;
@@ -134,20 +134,26 @@ pub enum UiServerMessage {
     Viewport(CandidateViewport),
 }
 
+pub use crate::codec::{
+    encode_framed_ui_append_into, encode_framed_ui_client_into, encode_framed_ui_intent_into,
+    encode_framed_ui_server_into, encode_framed_ui_snapshot_parts_into,
+    encode_framed_ui_state_into,
+};
+
 pub fn encode_ui_client_message(message: &UiClientMessage) -> Result<Vec<u8>, ProtocolErrorCode> {
-    crate::encode_message(message)
+    crate::codec::encode_ui_client_bytes(message)
 }
 
 pub fn decode_ui_client_message(bytes: &[u8]) -> Result<UiClientMessage, ProtocolErrorCode> {
-    crate::decode_message(bytes)
+    crate::codec::decode_ui_client_bytes(bytes)
 }
 
 pub fn encode_ui_server_message(message: &UiServerMessage) -> Result<Vec<u8>, ProtocolErrorCode> {
-    crate::encode_message(message)
+    crate::codec::encode_ui_server_bytes(message)
 }
 
 pub fn decode_ui_server_message(bytes: &[u8]) -> Result<UiServerMessage, ProtocolErrorCode> {
-    crate::decode_message(bytes)
+    crate::codec::decode_ui_server_bytes(bytes)
 }
 
 #[cfg(test)]

@@ -2,9 +2,11 @@ macro_rules! yivacy_tests {
     (engine_client) => {
         use super::*;
         use std::sync::atomic::AtomicU64;
+        use std::sync::mpsc;
         use yivacy_ipc::engine::{
-            decode_engine_request, encode_engine_response, CandidateUpdateKind, EngineResponse,
-            EngineStatus, KeyDisposition, KeyDecisionResponse, SessionView,
+            decode_engine_request_envelope, encode_engine_response_envelope, CandidateUpdateKind,
+            EngineResponse, EngineResponseEnvelope, EngineStatus, KeyDecisionResponse,
+            KeyDisposition, SessionView,
         };
         use yivacy_ipc::CandidateItem;
         use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeStream};
@@ -18,8 +20,12 @@ macro_rules! yivacy_tests {
             )
         }
 
-        fn respond(stream: &mut PipeStream, resp: &EngineResponse) {
-            let bytes = encode_engine_response(resp).unwrap();
+        fn respond(stream: &mut PipeStream, request_id: u64, resp: EngineResponse) {
+            let bytes = encode_engine_response_envelope(&EngineResponseEnvelope {
+                request_id,
+                response: resp,
+            })
+            .unwrap();
             write_frame_timeout(stream, &bytes, Duration::from_secs(2)).unwrap();
         }
 
@@ -29,46 +35,91 @@ macro_rules! yivacy_tests {
             let server_thread = std::thread::spawn({
                 let pipe = pipe.clone();
                 move || {
-                    // Connection 1: monitor handshake + main request / key-route / status.
-                    let mut main_conn = PipeStream::server_timeout(&pipe, false, Duration::from_secs(3)).unwrap();
-                    let hello = decode_engine_request(&read_frame_timeout(&mut main_conn, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
-                    assert!(matches!(hello, EngineRequest::Hello { .. }));
-                    respond(&mut main_conn, &EngineResponse::Ack);
+                    // Single multiplexed pipe carries handshake, sync requests, and QueryCandidates.
+                    let mut conn =
+                        PipeStream::server_timeout(&pipe, false, Duration::from_secs(3)).unwrap();
+                    let hello = decode_engine_request_envelope(
+                        &read_frame_timeout(&mut conn, Duration::from_secs(2))
+                            .unwrap()
+                            .unwrap(),
+                    )
+                    .unwrap();
+                    assert!(matches!(hello.request, EngineRequest::Hello { .. }));
+                    respond(&mut conn, hello.request_id, EngineResponse::Ack);
 
                     // First request: Status
-                    let _ = decode_engine_request(&read_frame_timeout(&mut main_conn, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
-                    respond(&mut main_conn, &EngineResponse::Status(EngineStatus {
-                        engine_version: "0.14.10".into(),
-                        engine_commit: "test".into(),
-                        learning_available: true,
-                        learning_accepted: 0,
-                        learning_persisted: 0,
-                        learning_pending: 0,
-                        dictionary_size: 1,
-                        session_count: 1,
-                    }));
+                    let status_req = decode_engine_request_envelope(
+                        &read_frame_timeout(&mut conn, Duration::from_secs(2))
+                            .unwrap()
+                            .unwrap(),
+                    )
+                    .unwrap();
+                    assert!(matches!(status_req.request, EngineRequest::Status));
+                    respond(
+                        &mut conn,
+                        status_req.request_id,
+                        EngineResponse::Status(EngineStatus {
+                            engine_version: "0.14.10".into(),
+                            engine_commit: "test".into(),
+                            learning_available: true,
+                            learning_accepted: 0,
+                            learning_persisted: 0,
+                            learning_pending: 0,
+                            dictionary_size: 1,
+                            session_count: 1,
+                        }),
+                    );
 
-                    // Second request: Detach -> Error rejected OR Ack
-                    let _ = decode_engine_request(&read_frame_timeout(&mut main_conn, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
-                    respond(&mut main_conn, &EngineResponse::Error { code: 2002 });
+                    // Second request: Detach -> Error rejected
+                    let detach_req = decode_engine_request_envelope(
+                        &read_frame_timeout(&mut conn, Duration::from_secs(2))
+                            .unwrap()
+                            .unwrap(),
+                    )
+                    .unwrap();
+                    respond(
+                        &mut conn,
+                        detach_req.request_id,
+                        EngineResponse::Error { code: 2002 },
+                    );
 
-                    // A slow key reply must be applied instead of degrading
-                    // the key to passthrough.
-                    let _ = decode_engine_request(&read_frame_timeout(&mut main_conn, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
+                    // A slow key reply must be applied instead of degrading to passthrough.
+                    let key_req = decode_engine_request_envelope(
+                        &read_frame_timeout(&mut conn, Duration::from_secs(2))
+                            .unwrap()
+                            .unwrap(),
+                    )
+                    .unwrap();
                     std::thread::sleep(Duration::from_millis(1200));
-                    respond(&mut main_conn, &EngineResponse::KeyDecision(KeyDecisionResponse {
-                        disposition: KeyDisposition::PassThrough,
-                        effect: None,
-                        view: None,
-                        awaits_release: false,
-                    }));
+                    respond(
+                        &mut conn,
+                        key_req.request_id,
+                        EngineResponse::KeyDecision(KeyDecisionResponse {
+                            disposition: KeyDisposition::PassThrough,
+                            effect: None,
+                            view: None,
+                            awaits_release: false,
+                        }),
+                    );
 
-                    // Auxiliary query connection: no Hello handshake; sends QueryCandidates directly.
-                    let mut query_conn = PipeStream::server_timeout(&pipe, false, Duration::from_secs(3)).unwrap();
-                    let qreq = decode_engine_request(&read_frame_timeout(&mut query_conn, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
-                    assert!(matches!(qreq, EngineRequest::QueryCandidates { refresh_id: 7, .. }));
+                    // Multiplexed QueryCandidates on the SAME connection streams preview + append
+                    // interleaved with another synchronous Status request!
+                    let qreq = decode_engine_request_envelope(
+                        &read_frame_timeout(&mut conn, Duration::from_secs(2))
+                            .unwrap()
+                            .unwrap(),
+                    )
+                    .unwrap();
+                    assert!(matches!(
+                        qreq.request,
+                        EngineRequest::QueryCandidates { refresh_id: 7, .. }
+                    ));
 
-                    let item = |id: u32| CandidateItem { id, text: format!("候{id}"), annotation: None };
+                    let item = |id: u32| CandidateItem {
+                        id,
+                        text: format!("候{id}"),
+                        annotation: None,
+                    };
                     let preview_view = SessionView {
                         composing: true,
                         preedit: "a".into(),
@@ -81,12 +132,44 @@ macro_rules! yivacy_tests {
                         candidate_update: CandidateUpdateKind::Replace,
                         candidates: vec![item(1)],
                     };
-                    respond(&mut query_conn, &EngineResponse::CandidatePreview(preview_view.clone()));
-                    respond(&mut query_conn, &EngineResponse::Update(SessionView {
-                        candidate_update: CandidateUpdateKind::Append,
-                        candidates: vec![item(2), item(3)],
-                        ..preview_view
-                    }));
+                    respond(
+                        &mut conn,
+                        qreq.request_id,
+                        EngineResponse::CandidatePreview(preview_view.clone()),
+                    );
+
+                    // Sync request arrives while QueryCandidates is still pending.
+                    let sync_req = decode_engine_request_envelope(
+                        &read_frame_timeout(&mut conn, Duration::from_secs(2))
+                            .unwrap()
+                            .unwrap(),
+                    )
+                    .unwrap();
+                    assert!(matches!(sync_req.request, EngineRequest::Status));
+                    respond(
+                        &mut conn,
+                        sync_req.request_id,
+                        EngineResponse::Status(EngineStatus {
+                            engine_version: "0.14.10".into(),
+                            engine_commit: "test".into(),
+                            learning_available: true,
+                            learning_accepted: 0,
+                            learning_persisted: 0,
+                            learning_pending: 0,
+                            dictionary_size: 2,
+                            session_count: 1,
+                        }),
+                    );
+
+                    respond(
+                        &mut conn,
+                        qreq.request_id,
+                        EngineResponse::Update(SessionView {
+                            candidate_update: CandidateUpdateKind::Append,
+                            candidates: vec![item(2), item(3)],
+                            ..preview_view
+                        }),
+                    );
                 }
             });
 
@@ -96,8 +179,14 @@ macro_rules! yivacy_tests {
             assert!(client.health().connected);
             assert!(client.check_connected());
 
-            assert!(matches!(client.request(&EngineRequest::Status).unwrap(), EngineResponse::Status(_)));
-            assert!(matches!(client.request(&EngineRequest::Detach).unwrap(), EngineResponse::Error { code: 2002 }));
+            assert!(matches!(
+                client.request(&EngineRequest::Status).unwrap(),
+                EngineResponse::Status(_)
+            ));
+            assert!(matches!(
+                client.request(&EngineRequest::Detach).unwrap(),
+                EngineResponse::Error { code: 2002 }
+            ));
             let key_req = EngineRequest::RouteKeyEvent(yivacy_ipc::engine::KeyRouteRequest {
                 phase: yivacy_ipc::engine::KeyEventPhase::Down,
                 stroke: yivacy_ipc::engine::KeyStrokeView {
@@ -109,15 +198,33 @@ macro_rules! yivacy_tests {
                     ..Default::default()
                 },
             });
-            assert!(matches!(client.request(&key_req).unwrap(), EngineResponse::KeyDecision(_)));
+            assert!(matches!(
+                client.request(&key_req).unwrap(),
+                EngineResponse::KeyDecision(_)
+            ));
 
-            let mut previews = Vec::new();
-            let tail = client
-                .request_handle()
-                .query_candidates_with_preview(7, |view| previews.push(view))
+            let (tx, rx) = mpsc::channel();
+            client
+                .start_query_candidates(7, move |event| {
+                    let _ = tx.send(event);
+                })
                 .unwrap();
-            assert_eq!(previews.len(), 1);
-            assert_eq!(previews[0].candidates.iter().map(|c| c.id).collect::<Vec<_>>(), [1]);
+            let preview = match rx.recv_timeout(Duration::from_secs(2)).unwrap() {
+                QueryEvent::Preview(view) => view,
+                QueryEvent::Finished(other) => panic!("expected preview, got {other:?}"),
+            };
+            assert_eq!(
+                preview.candidates.iter().map(|c| c.id).collect::<Vec<_>>(),
+                [1]
+            );
+            assert!(matches!(
+                client.request(&EngineRequest::Status).unwrap(),
+                EngineResponse::Status(s) if s.dictionary_size == 2
+            ));
+            let tail = match rx.recv_timeout(Duration::from_secs(2)).unwrap() {
+                QueryEvent::Finished(Ok(resp)) => resp,
+                _ => panic!("expected terminal query update"),
+            };
             assert!(matches!(
                 tail,
                 EngineResponse::Update(ref v)

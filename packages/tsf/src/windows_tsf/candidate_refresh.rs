@@ -1,12 +1,11 @@
 //! Background candidate queries, cancellation, and completion delivery.
 
-use super::super::engine_client::{EngineClient, EngineClientError, EngineRequestHandle};
+use super::super::engine_client::{EngineClient, EngineClientError, QueryEvent};
 use super::super::notify::ThreadWaker;
-use super::{spawn_background_task, tsf_debug};
+use super::tsf_debug;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use yivacy_ipc::engine::{EngineResponse, SessionView};
 
@@ -199,64 +198,16 @@ impl RefreshMailbox {
     }
 }
 
-struct RefreshWorkerTask {
-    key: usize,
-    refresh: RefreshTarget,
-    handle: EngineRequestHandle,
-    cancellation: Arc<AtomicBool>,
-    mailbox: Arc<Mutex<RefreshMailbox>>,
-}
-
-impl RefreshWorkerTask {
-    fn run(self) {
-        let Self {
-            key,
-            refresh,
-            handle,
-            cancellation,
-            mailbox,
-        } = self;
-        let result = (!cancellation.load(Ordering::Acquire)).then(|| {
-            handle.query_candidates_with_preview(refresh.id, |view| {
-                if !cancellation.load(Ordering::Acquire) {
-                    RefreshMailbox::publish(
-                        &mailbox,
-                        RefreshCompletion {
-                            key,
-                            refresh: refresh.clone(),
-                            result: Some(Ok(EngineResponse::Update(view))),
-                            finished: false,
-                        },
-                    );
-                }
-            })
-        });
-        RefreshMailbox::publish(
-            &mailbox,
-            RefreshCompletion {
-                key,
-                refresh,
-                result,
-                finished: true,
-            },
-        );
-    }
-}
-
 /// Coordinates background candidate refresh scheduling, cancellation, and result delivery.
 #[derive(Default)]
 pub(super) struct CandidateRefreshCoordinator {
     scheduler: Cell<CandidateRefresh>,
     cancellation: RefCell<Option<Arc<AtomicBool>>>,
     mailbox: Arc<Mutex<RefreshMailbox>>,
-    worker_tx: RefCell<Option<Sender<RefreshWorkerTask>>>,
 }
 
 impl CandidateRefreshCoordinator {
     pub(super) fn set_waker(&self, waker: Option<ThreadWaker>) -> bool {
-        if waker.is_none() {
-            self.worker_tx.borrow_mut().take();
-        }
         if let Ok(mut mailbox) = self.mailbox.lock() {
             mailbox.waker = waker;
             waker.is_some() && !mailbox.completions.is_empty()
@@ -281,26 +232,21 @@ impl CandidateRefreshCoordinator {
         )
     }
 
-    pub(super) fn cancel(&self, engine: Option<&EngineClient>) {
+    pub(super) fn cancel(&self) {
         let mut refresh = self.scheduler.get();
         refresh.cancel();
         self.scheduler.set(refresh);
-        self.cancel_inflight(engine);
+        self.cancel_inflight();
     }
 
-    pub(super) fn schedule(
-        &self,
-        force_reschedule: bool,
-        cancel_inflight: bool,
-        engine: Option<&EngineClient>,
-    ) {
+    pub(super) fn schedule(&self, force_reschedule: bool, cancel_inflight: bool) {
         let mut refresh = self.scheduler.get();
         if force_reschedule || !refresh.pending() {
             refresh.schedule();
         }
         self.scheduler.set(refresh);
         if cancel_inflight {
-            self.cancel_inflight(engine);
+            self.cancel_inflight();
         }
     }
 
@@ -314,10 +260,10 @@ impl CandidateRefreshCoordinator {
             return Ok(());
         }
         let Some(target) = target else {
-            self.cancel(engine);
+            self.cancel();
             return Ok(());
         };
-        let Some(handle) = engine.map(EngineClient::request_handle) else {
+        let Some(client) = engine else {
             return Err("candidate_refresh_client_missing");
         };
         let Some(refresh_id) = refresh_state.start() else {
@@ -336,47 +282,39 @@ impl CandidateRefreshCoordinator {
         ));
         let cancellation = Arc::new(AtomicBool::new(false));
         self.cancellation.replace(Some(Arc::clone(&cancellation)));
-        let task = RefreshWorkerTask {
-            key,
-            refresh,
-            handle,
-            cancellation,
-            mailbox: Arc::clone(&self.mailbox),
-        };
-        if let Err(error) = self.submit_worker_task(task) {
-            tsf_debug(&format!(
-                "candidate refresh worker failed to start: {error}"
-            ));
+        let mailbox = Arc::clone(&self.mailbox);
+        let send_result = client.start_query_candidates(refresh_id, move |event| match event {
+            QueryEvent::Preview(view) => {
+                if !cancellation.load(Ordering::Acquire) {
+                    RefreshMailbox::publish(
+                        &mailbox,
+                        RefreshCompletion {
+                            key,
+                            refresh: refresh.clone(),
+                            result: Some(Ok(EngineResponse::Update(view))),
+                            finished: false,
+                        },
+                    );
+                }
+            }
+            QueryEvent::Finished(result) => {
+                let result = (!cancellation.load(Ordering::Acquire)).then_some(result);
+                RefreshMailbox::publish(
+                    &mailbox,
+                    RefreshCompletion {
+                        key,
+                        refresh: refresh.clone(),
+                        result,
+                        finished: true,
+                    },
+                );
+            }
+        });
+        if let Err(error) = send_result {
+            tsf_debug(&format!("candidate refresh dispatch failed: {error}"));
             self.finish(refresh_id);
             return Err("candidate_refresh_worker_failed");
         }
-        Ok(())
-    }
-
-    fn submit_worker_task(&self, mut task: RefreshWorkerTask) -> std::io::Result<()> {
-        let mut slot = self.worker_tx.borrow_mut();
-        if let Some(tx) = slot.as_ref() {
-            match tx.send(task) {
-                Ok(()) => return Ok(()),
-                Err(mpsc::SendError(unsent)) => {
-                    task = unsent;
-                    *slot = None;
-                }
-            }
-        }
-        let (tx, rx) = mpsc::channel::<RefreshWorkerTask>();
-        spawn_background_task("yivacy-candidate-refresh", move || {
-            while let Ok(task) = rx.recv() {
-                task.run();
-            }
-        })?;
-        tx.send(task).map_err(|_| {
-            std::io::Error::new(
-                std::io::ErrorKind::BrokenPipe,
-                "candidate refresh worker exited before receiving task",
-            )
-        })?;
-        *slot = Some(tx);
         Ok(())
     }
 
@@ -399,12 +337,9 @@ impl CandidateRefreshCoordinator {
         }
     }
 
-    fn cancel_inflight(&self, engine: Option<&EngineClient>) {
+    fn cancel_inflight(&self) {
         if let Some(cancellation) = self.cancellation.borrow().as_ref() {
             cancellation.store(true, Ordering::Release);
-        }
-        if let Some(engine) = engine {
-            engine.cancel_query();
         }
     }
 

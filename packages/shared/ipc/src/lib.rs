@@ -17,14 +17,14 @@
 //! Communication endpoints use stable names. Ship producers and consumers as
 //! one coordinated runtime when changing a message shape.
 
-use serde::de::DeserializeOwned;
-use serde::Serialize;
-
 pub mod candidate;
+mod codec;
 pub mod engine;
 
 pub use candidate::{
-    decode_ui_client_message, decode_ui_server_message, encode_ui_client_message,
+    decode_ui_client_message, decode_ui_server_message, encode_framed_ui_append_into,
+    encode_framed_ui_client_into, encode_framed_ui_intent_into, encode_framed_ui_server_into,
+    encode_framed_ui_snapshot_parts_into, encode_framed_ui_state_into, encode_ui_client_message,
     encode_ui_server_message, CandidateIntent, CandidateItem, CandidateNav, CandidateSnapshot,
     CandidateStateUpdate, CandidateViewport, ScreenRect, UiClientMessage, UiServerMessage,
     CANDIDATES_PER_TRANSFER_PAGE, MAX_CANDIDATES, UI_PIPE_NAME,
@@ -62,31 +62,4 @@ pub fn validate_identifier(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_-".contains(&byte))
-}
-
-/// Encodes one message directly into a 4-byte length-prefixed frame buffer.
-pub fn encode_framed_message<M: Serialize>(message: &M) -> Result<Vec<u8>, ProtocolErrorCode> {
-    let mut frame = Vec::with_capacity(FRAME_HEADER_BYTES + 128);
-    frame.extend_from_slice(&[0u8; FRAME_HEADER_BYTES]);
-    serde_json::to_writer(&mut frame, message).map_err(|_| ProtocolErrorCode::InvalidPayload)?;
-    let payload_len = frame.len() - FRAME_HEADER_BYTES;
-    if payload_len == 0 || payload_len > MAX_REQUEST_BYTES {
-        return Err(ProtocolErrorCode::RequestTooLarge);
-    }
-    let length = u32::try_from(payload_len).map_err(|_| ProtocolErrorCode::RequestTooLarge)?;
-    frame[..FRAME_HEADER_BYTES].copy_from_slice(&length.to_be_bytes());
-    Ok(frame)
-}
-
-/// Encodes one JSON payload without its length prefix.
-pub(crate) fn encode_message<M: Serialize>(message: &M) -> Result<Vec<u8>, ProtocolErrorCode> {
-    serde_json::to_vec(message).map_err(|_| ProtocolErrorCode::InvalidPayload)
-}
-
-/// Decodes one JSON payload inside the shared frame bound.
-pub(crate) fn decode_message<M: DeserializeOwned>(bytes: &[u8]) -> Result<M, ProtocolErrorCode> {
-    if bytes.len() > MAX_REQUEST_BYTES {
-        return Err(ProtocolErrorCode::RequestTooLarge);
-    }
-    serde_json::from_slice(bytes).map_err(|_| ProtocolErrorCode::InvalidPayload)
 }

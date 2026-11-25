@@ -72,6 +72,10 @@ impl CandidateNavigationState {
             .map(|item| item.id)
     }
 
+    pub(super) fn contains_candidate(&self, id: u32) -> bool {
+        self.snapshot.candidates.iter().any(|item| item.id == id)
+    }
+
     pub(super) fn selectable(&self) -> bool {
         self.snapshot.selectable
     }
@@ -213,20 +217,20 @@ impl CandidateNavigationState {
     /// The self-drawn window always shows a highlight: the model selection when
     /// there is one, otherwise the first candidate. The host viewport is built
     /// from `selection` directly, so this fallback never reaches it.
-    pub(super) fn custom_snapshot(&self, show: bool) -> Arc<CandidateSnapshot> {
+    pub(super) fn custom_snapshot(
+        &self,
+        show: bool,
+    ) -> (Arc<CandidateSnapshot>, bool, Option<u32>) {
         let desired_visible = self.snapshot.visible && show;
         let desired_selected = self
             .selection
             .map(|index| self.snapshot.candidates[index].id)
             .or_else(|| self.snapshot.candidates.first().map(|item| item.id));
-        if self.snapshot.visible == desired_visible && self.snapshot.selected_id == desired_selected
-        {
-            return Arc::clone(&self.snapshot);
-        }
-        let mut snapshot = (*self.snapshot).clone();
-        snapshot.visible = desired_visible;
-        snapshot.selected_id = desired_selected;
-        Arc::new(snapshot)
+        (
+            Arc::clone(&self.snapshot),
+            desired_visible,
+            desired_selected,
+        )
     }
 
     fn page_for(&self, index: usize) -> usize {

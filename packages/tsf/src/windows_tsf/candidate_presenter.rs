@@ -38,7 +38,7 @@ pub(super) enum CandidatePresentation {
         composing: bool,
         selectable: bool,
         anchor: ScreenRect,
-        appended: Vec<CandidateItem>,
+        appended: Arc<[CandidateItem]>,
     },
 }
 
@@ -400,6 +400,10 @@ impl CandidatePresenter {
         self.navigation.borrow().current_key_context(view)
     }
 
+    pub(super) fn contains_candidate(&self, candidate_id: u32) -> bool {
+        self.navigation.borrow().contains_candidate(candidate_id)
+    }
+
     pub(super) fn collect_pending_actions(&self, selectable: bool) -> Vec<LocalCandidateAction> {
         let mut pending = Vec::new();
         let current_epoch = self.epoch.get();
@@ -602,12 +606,12 @@ impl CandidatePresenter {
     }
 
     fn send_custom_snapshot(&self) {
-        let snapshot = self
+        let (snapshot, visible, selected_id) = self
             .navigation
             .borrow()
             .custom_snapshot(self.custom_ui.get());
         if let Some(transport) = self.transport.borrow().as_ref() {
-            let _ = transport.send_snapshot(snapshot);
+            let _ = transport.send_snapshot_with_overrides(snapshot, visible, selected_id);
         }
     }
 

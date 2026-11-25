@@ -56,11 +56,20 @@ macro_rules! yivacy_tests {
         #[test]
         fn named_pipe_first_instance_timeouts_shutdown_security_and_mutex_work() {
             use crate::pipe_security::PipeSecurity;
-            // Security descriptors build cleanly with valid non-null descriptor pointers.
+            use crate::windows_pipe::session_scoped_name;
+            // Security descriptors build cleanly with valid non-null descriptor pointers and are cached.
             let logon_sec = PipeSecurity::for_current_logon().unwrap();
+            let logon_sec_2 = PipeSecurity::for_current_logon().unwrap();
             assert!(!logon_sec.attributes().lpSecurityDescriptor.is_null());
+            assert!(std::ptr::eq(logon_sec, logon_sec_2));
             let admin_sec = PipeSecurity::for_admin_worker().unwrap();
+            let admin_sec_2 = PipeSecurity::for_admin_worker().unwrap();
             assert!(!admin_sec.attributes().lpSecurityDescriptor.is_null());
+            assert!(std::ptr::eq(admin_sec, admin_sec_2));
+
+            let name_a = session_scoped_name(yivacy_ipc::engine::ENGINE_PIPE_NAME).unwrap();
+            let name_b = session_scoped_name(yivacy_ipc::engine::ENGINE_PIPE_NAME).unwrap();
+            assert!(std::ptr::eq(name_a.as_ptr(), name_b.as_ptr()));
 
             // ProcessMutex enforces singleton ownership and releases on Drop.
             let mutex_name = unique_name("Local\\YivacyIME-TestMutex");
@@ -123,11 +132,124 @@ macro_rules! yivacy_tests {
             let aborted = read_frame_timeout(&mut srv, Duration::from_secs(1)).unwrap_err();
             assert!(matches!(aborted, PipeError::Io(ref e) if e.kind() == std::io::ErrorKind::ConnectionAborted));
         }
+
+        #[cfg(windows)]
+        #[test]
+        fn buffered_reads_overlapped_wake_and_iocp_reactor_work() {
+            use crate::iocp::{PipeReactor, ReactorConfig, ReactorControl, ReactorHandler};
+            use std::sync::mpsc;
+
+            // 1. Pipelined back-to-back frames are read cleanly through buffered PipeStream reads.
+            let pipe_buf = unique_name(r"\\.\pipe\YivacyIme.Test.Buf");
+            let srv = std::thread::spawn({
+                let pipe_buf = pipe_buf.clone();
+                move || {
+                    let s = PipeStream::server_timeout(&pipe_buf, true, Duration::from_secs(2)).unwrap();
+                    let mut combined = frame_bytes(b"first").unwrap();
+                    combined.extend_from_slice(&frame_bytes(b"second").unwrap());
+                    s.write_all_until(&combined, InstantDeadline::after(Duration::from_secs(2))).unwrap();
+                    s
+                }
+            });
+            let mut cli = PipeStream::connect(&pipe_buf, Duration::from_secs(2)).unwrap();
+            let _srv_stream = srv.join().unwrap();
+            let mut scratch = Vec::new();
+            assert!(read_frame_after_idle_into(&mut cli, Duration::from_secs(2), &mut scratch).unwrap());
+            assert_eq!(scratch, b"first");
+            assert!(read_frame_timeout_into(&mut cli, Duration::from_secs(2), &mut scratch).unwrap());
+            assert_eq!(scratch, b"second");
+
+            // 2. OverlappedFrameReader interleaves pending read with PipeWakeEvent.
+            let pipe_wake = unique_name(r"\\.\pipe\YivacyIme.Test.Wake");
+            let cli_wake = std::thread::spawn({
+                let pipe_wake = pipe_wake.clone();
+                move || PipeStream::connect(&pipe_wake, Duration::from_secs(2)).unwrap()
+            });
+            let srv_wake = PipeStream::server_timeout(&pipe_wake, true, Duration::from_secs(2)).unwrap();
+            let mut cli_stream = cli_wake.join().unwrap();
+            let wake = PipeWakeEvent::new().unwrap();
+            let mut reader = OverlappedFrameReader::new(srv_wake).unwrap();
+            wake.signal();
+            assert_eq!(reader.wait_or_wake(&wake).unwrap(), WaitOutcome::Woken);
+            wake.reset();
+            write_frame_timeout(&mut cli_stream, b"hello-wake", Duration::from_secs(2)).unwrap();
+            assert_eq!(reader.wait_or_wake(&wake).unwrap(), WaitOutcome::Readable);
+            assert_eq!(reader.next_frame().unwrap(), Some(&b"hello-wake"[..]));
+            assert_eq!(reader.next_frame().unwrap(), None);
+            drop(cli_stream);
+            assert_eq!(reader.wait_or_wake(&wake).unwrap(), WaitOutcome::Eof);
+
+            // 3. IOCP PipeReactor echoes frames from multiple clients and exits on shutdown_after_flush.
+            struct EchoHandler {
+                waker_tx: mpsc::Sender<crate::iocp::ReactorWaker>,
+                woken: std::sync::Arc<std::sync::atomic::AtomicBool>,
+            }
+            impl ReactorHandler for EchoHandler {
+                fn on_connect(&mut self, _connection: u64, _client_pid: u32, control: &mut ReactorControl<'_>) {
+                    let _ = self.waker_tx.send(control.waker());
+                }
+                fn on_frame(&mut self, connection: u64, frame: &[u8], control: &mut ReactorControl<'_>) {
+                    let framed = frame_bytes(frame).unwrap();
+                    assert!(control.send(connection, &framed));
+                    if frame == b"bye" {
+                        control.shutdown_after_flush(connection, Duration::from_secs(1));
+                    }
+                }
+                fn on_disconnect(&mut self, _connection: u64, _control: &mut ReactorControl<'_>) {}
+                fn on_wake(&mut self, _control: &mut ReactorControl<'_>) {
+                    self.woken.store(true, std::sync::atomic::Ordering::Release);
+                }
+                fn on_accept_error(&mut self, _error: &PipeError) {}
+            }
+
+            let pipe_iocp = unique_name(r"\\.\pipe\YivacyIme.Test.Iocp");
+            let (waker_tx, waker_rx) = mpsc::channel();
+            let woken = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let woken_copy = std::sync::Arc::clone(&woken);
+            let reactor_thread = std::thread::spawn({
+                let pipe_iocp = pipe_iocp.clone();
+                move || {
+                    PipeReactor::run(
+                        ReactorConfig {
+                            pipe_name: pipe_iocp,
+                            first_instance: true,
+                            accept_retry: Duration::from_millis(20),
+                            first_frame_timeout: Some(Duration::from_secs(2)),
+                            inter_frame_timeout: Some(Duration::from_secs(2)),
+                            write_timeout: Duration::from_secs(2),
+                        },
+                        EchoHandler {
+                            waker_tx,
+                            woken: woken_copy,
+                        },
+                    )
+                    .unwrap();
+                }
+            });
+
+            let mut c1 = PipeStream::connect(&pipe_iocp, Duration::from_secs(2)).unwrap();
+            let mut c2 = PipeStream::connect(&pipe_iocp, Duration::from_secs(2)).unwrap();
+            let waker = waker_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            waker.wake();
+
+            write_frame_timeout(&mut c1, b"ping-1", Duration::from_secs(2)).unwrap();
+            write_frame_timeout(&mut c2, b"ping-2", Duration::from_secs(2)).unwrap();
+            assert_eq!(read_frame_timeout(&mut c1, Duration::from_secs(2)).unwrap().unwrap(), b"ping-1");
+            assert_eq!(read_frame_timeout(&mut c2, Duration::from_secs(2)).unwrap().unwrap(), b"ping-2");
+
+            write_frame_timeout(&mut c1, b"bye", Duration::from_secs(2)).unwrap();
+            assert_eq!(read_frame_timeout(&mut c1, Duration::from_secs(2)).unwrap().unwrap(), b"bye");
+            reactor_thread.join().unwrap();
+            assert!(woken.load(std::sync::atomic::Ordering::Acquire));
+        }
     };
     (engine) => {
         use super::*;
         use crate::{read_frame_timeout, write_frame_timeout};
-        use yivacy_ipc::engine::{decode_engine_request, encode_engine_response, EngineStatus};
+        use yivacy_ipc::engine::{
+            decode_engine_request_envelope, encode_engine_response_envelope, EngineResponseEnvelope,
+            EngineStatus,
+        };
 
         #[cfg(windows)]
         fn unique_pipe(tag: &str) -> String {
@@ -152,29 +274,36 @@ macro_rules! yivacy_tests {
                 let pipe = pipe.clone();
                 move || {
                     let mut stream = PipeStream::server_timeout(&pipe, true, Duration::from_secs(2)).unwrap();
-                    let hello = decode_engine_request(&read_frame_timeout(&mut stream, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
-                    assert!(matches!(hello, EngineRequest::Hello { ref client_id } if client_id == "cli-1"));
+                    let hello = decode_engine_request_envelope(&read_frame_timeout(&mut stream, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
+                    assert!(matches!(hello.request, EngineRequest::Hello { ref client_id } if client_id == "cli-1"));
                     write_frame_timeout(
                         &mut stream,
-                        &encode_engine_response(&EngineResponse::Ack).unwrap(),
+                        &encode_engine_response_envelope(&EngineResponseEnvelope {
+                            request_id: hello.request_id,
+                            response: EngineResponse::Ack,
+                        })
+                        .unwrap(),
                         Duration::from_secs(2),
                     )
                     .unwrap();
 
-                    let req = decode_engine_request(&read_frame_timeout(&mut stream, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
-                    assert!(matches!(req, EngineRequest::Status));
+                    let req = decode_engine_request_envelope(&read_frame_timeout(&mut stream, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
+                    assert!(matches!(req.request, EngineRequest::Status));
                     write_frame_timeout(
                         &mut stream,
-                        &encode_engine_response(&EngineResponse::Status(EngineStatus {
-                            engine_version: "0.14.10".into(),
-                            engine_commit: "abc".into(),
-                            learning_available: true,
-                            learning_accepted: 0,
-                            learning_persisted: 0,
-                            learning_pending: 0,
-                            dictionary_size: 1,
-                            session_count: 0,
-                        }))
+                        &encode_engine_response_envelope(&EngineResponseEnvelope {
+                            request_id: req.request_id,
+                            response: EngineResponse::Status(EngineStatus {
+                                engine_version: "0.14.10".into(),
+                                engine_commit: "abc".into(),
+                                learning_available: true,
+                                learning_accepted: 0,
+                                learning_persisted: 0,
+                                learning_pending: 0,
+                                dictionary_size: 1,
+                                session_count: 0,
+                            }),
+                        })
                         .unwrap(),
                         Duration::from_secs(2),
                     )
@@ -199,11 +328,14 @@ macro_rules! yivacy_tests {
                 let bad_pipe = bad_pipe.clone();
                 move || {
                     let mut stream = PipeStream::server_timeout(&bad_pipe, true, Duration::from_secs(2)).unwrap();
-                    let _ = read_frame_timeout(&mut stream, Duration::from_secs(2)).unwrap();
+                    let req = decode_engine_request_envelope(&read_frame_timeout(&mut stream, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
                     write_frame_timeout(
                         &mut stream,
-                        &encode_engine_response(&EngineResponse::Error {
-                            code: yivacy_ipc::engine::error_code::RESOURCE_LIMIT,
+                        &encode_engine_response_envelope(&EngineResponseEnvelope {
+                            request_id: req.request_id,
+                            response: EngineResponse::Error {
+                                code: yivacy_ipc::engine::error_code::RESOURCE_LIMIT,
+                            },
                         })
                         .unwrap(),
                         Duration::from_secs(2),

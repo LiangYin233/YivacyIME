@@ -5,7 +5,7 @@ use super::candidate_presenter::{CandidatePresentation, LocalCandidateAction};
 use super::candidate_refresh::RefreshStartTarget;
 use super::edit_session;
 use super::{
-    candidate_snapshot, ended_view, literal_commit_view, tsf_debug, tsf_error, SharedState,
+    candidate_snapshot_from, ended_view, literal_commit_view, tsf_debug, tsf_error, SharedState,
     ViewApplyResult,
 };
 use std::cell::RefCell;
@@ -111,7 +111,7 @@ impl SharedState {
         };
         drop(cleared_state);
 
-        self.refresh.cancel(self.engine.borrow().as_ref());
+        self.refresh.cancel();
         self.presenter.reset_navigation();
         self.presenter.drain_transport_queues();
         self.presenter.hide();
@@ -133,10 +133,11 @@ impl SharedState {
             "session ended reason={reason} context={target_key:#x} attached={attached} composing={composing} preedit_utf16_len={preedit_utf16_len} clear_context={clear_context}"
         ));
 
+        let mut ended = ended_view();
         let visible = self
             .presenter
             .present(CandidatePresentation::Replace(Arc::new(
-                candidate_snapshot(&ended_view(), ScreenRect::default()),
+                candidate_snapshot_from(&mut ended, ScreenRect::default()),
             )));
         tsf_debug(&format!(
             "candidate view hidden reason={reason} context={target_key:#x} visible={visible}"
@@ -253,30 +254,24 @@ impl SharedState {
         let selectable = view.candidates_selectable;
         let presentation = match view.candidate_update {
             CandidateUpdateKind::Keep => {
-                let current = state
-                    .view
-                    .as_mut()
-                    .expect("a Keep update follows the session's full Attach view");
-                view.candidates = std::mem::take(&mut current.candidates);
-                view.candidate_update = CandidateUpdateKind::Replace;
+                debug_assert!(
+                    state.view.is_some(),
+                    "a Keep update follows the session's full Attach view"
+                );
                 CandidatePresentation::State {
                     composing,
                     selectable,
                     anchor,
-                    appended: Vec::new(),
+                    appended: Arc::from([]),
                 }
             }
             CandidateUpdateKind::Append => {
-                let current = state
-                    .view
-                    .as_mut()
-                    .expect("an Append update follows a candidate Replace");
-                let appended = std::mem::take(&mut view.candidates);
-                view.candidates = std::mem::take(&mut current.candidates);
-                if !appended.is_empty() {
-                    view.candidates.extend(appended.iter().cloned());
-                }
-                view.candidate_update = CandidateUpdateKind::Replace;
+                debug_assert!(
+                    state.view.is_some(),
+                    "an Append update follows a candidate Replace"
+                );
+                let appended: Arc<[yivacy_ipc::CandidateItem]> =
+                    Arc::from(std::mem::take(&mut view.candidates));
                 CandidatePresentation::State {
                     composing,
                     selectable,
@@ -285,7 +280,7 @@ impl SharedState {
                 }
             }
             CandidateUpdateKind::Replace => {
-                CandidatePresentation::Replace(Arc::new(candidate_snapshot(&view, anchor)))
+                CandidatePresentation::Replace(Arc::new(candidate_snapshot_from(&mut view, anchor)))
             }
         };
         state.view = Some(view);
@@ -387,13 +382,13 @@ impl SharedState {
             return ViewApplyResult::StaleContext;
         };
         if candidate_refresh_pending {
-            self.refresh.schedule(
-                input_changed,
-                !query_pending && input_changed,
-                self.engine.borrow().as_ref(),
-            );
+            self.refresh
+                .schedule(input_changed, !query_pending && input_changed);
         } else if !query_pending {
-            self.refresh.cancel(self.engine.borrow().as_ref());
+            self.refresh.cancel();
+        }
+        if composing {
+            self.presenter.ensure_transport_started(&self.client_id);
         }
         let visible = self.presenter.present(presentation);
         tsf_debug(&format!(
@@ -468,10 +463,7 @@ impl SharedState {
                             && match selected_id {
                                 Some(candidate_id) => {
                                     view.candidates_selectable
-                                        && view
-                                            .candidates
-                                            .iter()
-                                            .any(|candidate| candidate.id == candidate_id)
+                                        && self.presenter.contains_candidate(candidate_id)
                                 }
                                 None => true,
                             }

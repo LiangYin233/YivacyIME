@@ -1,10 +1,11 @@
 //! Engine channel: the only path between the Windows TSF bridge and the
 //! algorithm backend process, also used directly by the settings UI.
 //!
-//! Frames are length-prefixed JSON and bounded by [`crate::MAX_REQUEST_BYTES`].
-//! A connection starts with [`EngineRequest::Hello`]; the backend answers with
-//! [`EngineResponse::Ack`]. A background candidate query can emit one
-//! [`EngineResponse::CandidatePreview`] batch before the terminal
+//! Frames are length-prefixed compact binary payloads bounded by
+//! [`crate::MAX_REQUEST_BYTES`], multiplexed by `request_id` on one duplex
+//! connection. A connection starts with [`EngineRequest::Hello`]; the backend
+//! answers with [`EngineResponse::Ack`]. A background candidate query can emit
+//! one [`EngineResponse::CandidatePreview`] batch before the terminal
 //! [`EngineResponse::Update`].
 //!
 //! The wire request/response types here stay independent from internal
@@ -257,24 +258,71 @@ pub struct EngineStatus {
     pub session_count: usize,
 }
 
-/// Encodes one JSON payload without its length prefix.
+/// Multiplexed request envelope carried on the engine pipe.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EngineRequestEnvelope {
+    pub request_id: u64,
+    pub request: EngineRequest,
+}
+
+/// Multiplexed response envelope carried on the engine pipe.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EngineResponseEnvelope {
+    pub request_id: u64,
+    pub response: EngineResponse,
+}
+
+pub use crate::codec::{
+    encode_framed_candidate_append_into, encode_framed_candidate_preview_into,
+    encode_framed_engine_request_into, encode_framed_engine_response_into,
+};
+
+/// Encodes one binary payload without its length prefix.
 pub fn encode_engine_request(request: &EngineRequest) -> Result<Vec<u8>, ProtocolErrorCode> {
-    crate::encode_message(request)
+    crate::codec::encode_engine_request_bytes(request)
 }
 
-/// Encodes one JSON payload without its length prefix.
+/// Encodes one binary payload without its length prefix.
 pub fn encode_engine_response(response: &EngineResponse) -> Result<Vec<u8>, ProtocolErrorCode> {
-    crate::encode_message(response)
+    crate::codec::encode_engine_response_bytes(response)
 }
 
-/// Decodes one request frame.
+/// Decodes one request payload.
 pub fn decode_engine_request(bytes: &[u8]) -> Result<EngineRequest, ProtocolErrorCode> {
-    crate::decode_message(bytes)
+    crate::codec::decode_engine_request_bytes(bytes)
 }
 
-/// Decodes one response frame.
+/// Decodes one response payload.
 pub fn decode_engine_response(bytes: &[u8]) -> Result<EngineResponse, ProtocolErrorCode> {
-    crate::decode_message(bytes)
+    crate::codec::decode_engine_response_bytes(bytes)
+}
+
+/// Encodes one multiplexed request envelope without its length prefix.
+pub fn encode_engine_request_envelope(
+    envelope: &EngineRequestEnvelope,
+) -> Result<Vec<u8>, ProtocolErrorCode> {
+    crate::codec::encode_engine_request_envelope_bytes(envelope)
+}
+
+/// Decodes one multiplexed request envelope.
+pub fn decode_engine_request_envelope(
+    bytes: &[u8],
+) -> Result<EngineRequestEnvelope, ProtocolErrorCode> {
+    crate::codec::decode_engine_request_envelope_bytes(bytes)
+}
+
+/// Encodes one multiplexed response envelope without its length prefix.
+pub fn encode_engine_response_envelope(
+    envelope: &EngineResponseEnvelope,
+) -> Result<Vec<u8>, ProtocolErrorCode> {
+    crate::codec::encode_engine_response_envelope_bytes(envelope)
+}
+
+/// Decodes one multiplexed response envelope.
+pub fn decode_engine_response_envelope(
+    bytes: &[u8],
+) -> Result<EngineResponseEnvelope, ProtocolErrorCode> {
+    crate::codec::decode_engine_response_envelope_bytes(bytes)
 }
 
 #[cfg(test)]

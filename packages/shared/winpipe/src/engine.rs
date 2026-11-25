@@ -1,9 +1,19 @@
 //! Engine greetings and request exchanges over the shared framed transport.
 
-use crate::{read_frame_timeout, write_preframed_timeout, PipeError, PipeStream};
+use crate::{read_frame_timeout_into, write_preframed_timeout, PipeError, PipeStream};
+use std::cell::RefCell;
 use std::time::{Duration, Instant};
-use yivacy_ipc::engine::{decode_engine_response, EngineRequest, EngineResponse, ENGINE_PIPE_NAME};
-use yivacy_ipc::{encode_framed_message, ProtocolErrorCode};
+use yivacy_ipc::engine::{
+    decode_engine_response_envelope, encode_framed_engine_request_into, EngineRequest,
+    EngineResponse, EngineResponseEnvelope, ENGINE_PIPE_NAME,
+};
+use yivacy_ipc::ProtocolErrorCode;
+
+const SINGLE_REQUEST_ID: u64 = 1;
+
+thread_local! {
+    static THREAD_IO_BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
 
 #[derive(Debug)]
 pub enum ExchangeError {
@@ -55,33 +65,60 @@ fn remaining(deadline: Instant) -> Result<Duration, PipeError> {
         .ok_or_else(|| PipeError::Io(std::io::Error::from(std::io::ErrorKind::TimedOut)))
 }
 
-pub fn write_request(
+/// Writes a multiplexed engine request frame using `buf` as scratch space.
+pub fn write_request_with_id(
     stream: &mut PipeStream,
+    request_id: u64,
     request: &EngineRequest,
     deadline: Instant,
+    buf: &mut Vec<u8>,
 ) -> Result<(), ExchangeError> {
-    let frame = encode_framed_message(request).map_err(ExchangeError::Encode)?;
+    buf.clear();
+    encode_framed_engine_request_into(request_id, request, buf).map_err(ExchangeError::Encode)?;
     write_preframed_timeout(
         stream,
-        &frame,
+        buf,
         remaining(deadline).map_err(ExchangeError::Write)?,
     )
     .map_err(ExchangeError::Write)
 }
 
-fn decode_response(bytes: Option<Vec<u8>>) -> Result<EngineResponse, ExchangeError> {
-    let bytes = bytes.ok_or(ExchangeError::Disconnected)?;
-    decode_engine_response(&bytes).map_err(ExchangeError::Decode)
+pub fn write_request(
+    stream: &mut PipeStream,
+    request: &EngineRequest,
+    deadline: Instant,
+) -> Result<(), ExchangeError> {
+    THREAD_IO_BUF.with(|slot| {
+        let mut buf = slot.borrow_mut();
+        write_request_with_id(stream, SINGLE_REQUEST_ID, request, deadline, &mut buf)
+    })
+}
+
+/// Reads and decodes one multiplexed engine response envelope using `buf` as scratch space.
+pub fn read_response_envelope_into(
+    stream: &mut PipeStream,
+    deadline: Instant,
+    buf: &mut Vec<u8>,
+) -> Result<EngineResponseEnvelope, ExchangeError> {
+    let timeout = remaining(deadline).map_err(ExchangeError::Read)?;
+    if !read_frame_timeout_into(stream, timeout, buf).map_err(ExchangeError::Read)? {
+        return Err(ExchangeError::Disconnected);
+    }
+    decode_engine_response_envelope(buf).map_err(ExchangeError::Decode)
 }
 
 pub fn read_response(
     stream: &mut PipeStream,
     deadline: Instant,
 ) -> Result<EngineResponse, ExchangeError> {
-    decode_response(
-        read_frame_timeout(stream, remaining(deadline).map_err(ExchangeError::Read)?)
-            .map_err(ExchangeError::Read)?,
-    )
+    let envelope = THREAD_IO_BUF.with(|slot| {
+        let mut buf = slot.borrow_mut();
+        read_response_envelope_into(stream, deadline, &mut buf)
+    })?;
+    if envelope.request_id != SINGLE_REQUEST_ID {
+        return Err(ExchangeError::Decode(ProtocolErrorCode::InvalidPayload));
+    }
+    Ok(envelope.response)
 }
 
 /// Both directions use the caller's single absolute deadline.

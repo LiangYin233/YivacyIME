@@ -75,26 +75,74 @@ macro_rules! yivacy_tests {
             );
 
             assert_eq!(
-                decode_ui_client_message(b"{\"type\":\"unknown\"}").unwrap_err(),
+                decode_ui_client_message(&[0xff]).unwrap_err(),
                 ProtocolErrorCode::InvalidPayload
             );
             assert_eq!(
-                decode_ui_server_message(b"{\"type\":\"shutdown\"}").unwrap_err(),
+                decode_ui_server_message(&[0xff]).unwrap_err(),
+                ProtocolErrorCode::InvalidPayload
+            );
+            assert_eq!(
+                decode_ui_client_message(&[]).unwrap_err(),
                 ProtocolErrorCode::InvalidPayload
             );
 
-            let huge = vec![b' '; crate::MAX_REQUEST_BYTES + 1];
+            let huge = vec![0u8; crate::MAX_REQUEST_BYTES + 1];
             assert_eq!(
                 decode_ui_client_message(&huge).unwrap_err(),
                 ProtocolErrorCode::RequestTooLarge
             );
+
+            let extra = vec![
+                CandidateItem {
+                    id: 1,
+                    text: "甲".into(),
+                    annotation: None,
+                },
+                CandidateItem {
+                    id: 2,
+                    text: "乙".into(),
+                    annotation: Some("user".into()),
+                },
+            ];
+            let anchor = ScreenRect {
+                left: 1,
+                top: 2,
+                right: 3,
+                bottom: 4,
+            };
+            let full = UiClientMessage::Snapshot(CandidateSnapshot {
+                revision: 9,
+                generation: 4,
+                selected_id: Some(2),
+                visible: true,
+                selectable: true,
+                anchor,
+                candidates: extra.clone(),
+            });
+            let mut framed_full = Vec::new();
+            encode_framed_ui_client_into(&full, &mut framed_full).unwrap();
+            let mut framed_parts = Vec::new();
+            encode_framed_ui_snapshot_parts_into(
+                9,
+                4,
+                Some(2),
+                true,
+                true,
+                anchor,
+                &extra[..1],
+                &[&extra[1..]],
+                &mut framed_parts,
+            )
+            .unwrap();
+            assert_eq!(framed_full, framed_parts);
         }
     };
     (engine) => {
         use super::*;
         use crate::candidate::{
             decode_ui_client_message, decode_ui_server_message, encode_ui_client_message,
-            encode_ui_server_message, UI_PIPE_NAME,
+            encode_ui_server_message, UiClientMessage, UiServerMessage, UI_PIPE_NAME,
         };
 
         #[test]
@@ -108,28 +156,40 @@ macro_rules! yivacy_tests {
             for entry in doc["pipe_examples"].as_array().unwrap() {
                 let channel = entry["channel"].as_str().unwrap();
                 let direction = entry["direction"].as_str().unwrap();
-                let bytes = serde_json::to_vec(&entry["message"]).unwrap();
+                let value = entry["message"].clone();
                 match channel {
                     "engine" if direction.ends_with("-> server") => {
-                        let req = decode_engine_request(&bytes).unwrap();
-                        let reencoded = encode_engine_request(&req).unwrap();
-                        assert_eq!(decode_engine_request(&reencoded).unwrap(), req);
+                        let req: EngineRequest = serde_json::from_value(value).unwrap();
+                        let encoded = encode_engine_request(&req).unwrap();
+                        assert_eq!(decode_engine_request(&encoded).unwrap(), req);
+                        let env = EngineRequestEnvelope {
+                            request_id: 42,
+                            request: req,
+                        };
+                        let env_bytes = encode_engine_request_envelope(&env).unwrap();
+                        assert_eq!(decode_engine_request_envelope(&env_bytes).unwrap(), env);
                         checked += 1;
                     }
                     "engine" if direction.starts_with("server ->") => {
-                        let resp = decode_engine_response(&bytes).unwrap();
-                        let reencoded = encode_engine_response(&resp).unwrap();
-                        assert_eq!(decode_engine_response(&reencoded).unwrap(), resp);
+                        let resp: EngineResponse = serde_json::from_value(value).unwrap();
+                        let encoded = encode_engine_response(&resp).unwrap();
+                        assert_eq!(decode_engine_response(&encoded).unwrap(), resp);
+                        let env = EngineResponseEnvelope {
+                            request_id: 42,
+                            response: resp,
+                        };
+                        let env_bytes = encode_engine_response_envelope(&env).unwrap();
+                        assert_eq!(decode_engine_response_envelope(&env_bytes).unwrap(), env);
                         checked += 1;
                     }
                     "ui" if direction.starts_with("UI ->") => {
-                        let ui = decode_ui_server_message(&bytes).unwrap();
+                        let ui: UiServerMessage = serde_json::from_value(value).unwrap();
                         let reencoded = encode_ui_server_message(&ui).unwrap();
                         assert_eq!(decode_ui_server_message(&reencoded).unwrap(), ui);
                         checked += 1;
                     }
                     "ui" => {
-                        let ui = decode_ui_client_message(&bytes).unwrap();
+                        let ui: UiClientMessage = serde_json::from_value(value).unwrap();
                         let reencoded = encode_ui_client_message(&ui).unwrap();
                         assert_eq!(decode_ui_client_message(&reencoded).unwrap(), ui);
                         checked += 1;
@@ -145,7 +205,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn engine_frames_round_trip_and_reject_malformed_or_oversize_payloads() {
-            let response = EngineResponse::Update(SessionView {
+            let view = SessionView {
                 composing: true,
                 preedit: "ni".into(),
                 cursor_utf16: 2,
@@ -160,15 +220,47 @@ macro_rules! yivacy_tests {
                     text: "你".into(),
                     annotation: None,
                 }],
-            });
+            };
+            let response = EngineResponse::Update(view.clone());
             let bytes = encode_engine_response(&response).unwrap();
             assert_eq!(decode_engine_response(&bytes).unwrap(), response);
 
-            let framed = crate::encode_framed_message(&response).unwrap();
+            let mut framed = Vec::new();
+            encode_framed_engine_response_into(7, &response, &mut framed).unwrap();
             let len = u32::from_be_bytes(framed[..crate::FRAME_HEADER_BYTES].try_into().unwrap())
                 as usize;
-            assert_eq!(&framed[crate::FRAME_HEADER_BYTES..], bytes.as_slice());
-            assert_eq!(len, bytes.len());
+            let env = decode_engine_response_envelope(&framed[crate::FRAME_HEADER_BYTES..]).unwrap();
+            assert_eq!(env.request_id, 7);
+            assert_eq!(env.response, response);
+            assert_eq!(len, framed.len() - crate::FRAME_HEADER_BYTES);
+
+            // Zero-clone preview and append helpers match owned SessionView encoding byte-for-byte.
+            let mut preview_borrowed = Vec::new();
+            encode_framed_candidate_preview_into(9, &view, &view.candidates, &mut preview_borrowed)
+                .unwrap();
+            let mut preview_owned = Vec::new();
+            encode_framed_engine_response_into(
+                9,
+                &EngineResponse::CandidatePreview(view.clone()),
+                &mut preview_owned,
+            )
+            .unwrap();
+            assert_eq!(preview_borrowed, preview_owned);
+
+            let mut append_borrowed = Vec::new();
+            encode_framed_candidate_append_into(9, &view, &view.candidates, &mut append_borrowed)
+                .unwrap();
+            let mut append_owned = Vec::new();
+            encode_framed_engine_response_into(
+                9,
+                &EngineResponse::Update(SessionView {
+                    candidate_update: CandidateUpdateKind::Append,
+                    ..view
+                }),
+                &mut append_owned,
+            )
+            .unwrap();
+            assert_eq!(append_borrowed, append_owned);
 
             let tap_decision = EngineResponse::KeyDecision(KeyDecisionResponse {
                 disposition: KeyDisposition::PassThrough,
@@ -179,12 +271,23 @@ macro_rules! yivacy_tests {
             let tap_bytes = encode_engine_response(&tap_decision).unwrap();
             assert_eq!(decode_engine_response(&tap_bytes).unwrap(), tap_decision);
 
+            // Rejects unknown tag, trailing bytes, invalid UTF-8, invalid bool, and oversized input.
             assert_eq!(
-                decode_engine_request(b"{\"kind\":\"unknown\"}").unwrap_err(),
+                decode_engine_request(&[0xff]).unwrap_err(),
+                ProtocolErrorCode::InvalidPayload
+            );
+            let mut trailing = encode_engine_request(&EngineRequest::Status).unwrap();
+            trailing.push(0);
+            assert_eq!(
+                decode_engine_request(&trailing).unwrap_err(),
                 ProtocolErrorCode::InvalidPayload
             );
             assert_eq!(
-                decode_engine_request(&vec![b' '; crate::MAX_REQUEST_BYTES + 1]).unwrap_err(),
+                decode_engine_request(&[0, 2, 0xff, 0xfe]).unwrap_err(),
+                ProtocolErrorCode::InvalidPayload
+            );
+            assert_eq!(
+                decode_engine_request(&vec![0u8; crate::MAX_REQUEST_BYTES + 1]).unwrap_err(),
                 ProtocolErrorCode::RequestTooLarge
             );
             assert!(crate::validate_identifier("tsf-2a_1"));

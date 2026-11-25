@@ -436,7 +436,7 @@ macro_rules! yivacy_tests {
                 right: 30,
                 bottom: 40,
             };
-            let snap = candidate_snapshot(&active, anchor);
+            let snap = candidate_snapshot_from(&mut active, anchor);
             assert!(snap.visible);
             assert!(snap.selectable);
             assert_eq!(snap.anchor, anchor);

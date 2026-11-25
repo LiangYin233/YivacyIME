@@ -1,16 +1,22 @@
-use std::collections::HashMap;
-use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[cfg(windows)]
-use yivacy_ipc::{decode_ui_client_message, validate_identifier, CandidateIntent};
+use yivacy_ipc::UiClientMessage;
+#[cfg(windows)]
 use yivacy_ipc::{
-    encode_framed_message, CandidateSnapshot, CandidateStateUpdate, CandidateViewport,
-    UiClientMessage, UiServerMessage,
+    decode_ui_client_message, encode_framed_ui_server_into, validate_identifier, CandidateIntent,
+};
+#[cfg(not(windows))]
+use yivacy_ipc::{CandidateIntent, UiClientMessage};
+use yivacy_ipc::{CandidateSnapshot, CandidateStateUpdate, CandidateViewport, UiServerMessage};
+#[cfg(windows)]
+use yivacy_winpipe::iocp::{
+    PipeReactor, ReactorConfig, ReactorControl, ReactorHandler, ReactorWaker,
 };
 #[cfg(windows)]
-use yivacy_winpipe::{read_frame, read_frame_timeout, write_preframed_timeout, PipeStream};
+use yivacy_winpipe::PipeError;
 
 #[cfg(windows)]
 const HELLO_TIMEOUT: Duration = Duration::from_secs(2);
@@ -20,15 +26,19 @@ const WRITE_TIMEOUT: Duration = Duration::from_millis(100);
 const LISTENER_RETRY: Duration = Duration::from_millis(200);
 const OUTBOUND_QUEUE: usize = 32;
 
+#[cfg(windows)]
+type OutboundQueue = Arc<Mutex<VecDeque<(u64, Vec<u8>)>>>;
+
 #[derive(Clone)]
 enum PeerSink {
     #[cfg(windows)]
     Pipe {
-        stream: PipeStream,
-        writer: SyncSender<(PipeStream, Vec<u8>)>,
+        connection: u64,
+        outbound: OutboundQueue,
+        waker: ReactorWaker,
     },
     #[cfg(test)]
-    Test(SyncSender<UiServerMessage>),
+    Test(std::sync::mpsc::SyncSender<UiServerMessage>),
 }
 
 #[derive(Clone)]
@@ -273,22 +283,30 @@ impl CandidateRouting {
         let Some(sink) = sender.as_ref() else {
             return Err(RoutingError::Disconnected);
         };
-        fn map_send_error<T>(error: TrySendError<T>) -> RoutingError {
-            match error {
-                TrySendError::Full(_) => RoutingError::Full,
-                TrySendError::Disconnected(_) => RoutingError::Disconnected,
-            }
-        }
         match sink {
             #[cfg(windows)]
-            PeerSink::Pipe { stream, writer } => {
-                let framed = encode_framed_message(&message).map_err(|_| RoutingError::Invalid)?;
-                writer
-                    .try_send((stream.clone(), framed))
-                    .map_err(map_send_error)
+            PeerSink::Pipe {
+                connection,
+                outbound,
+                waker,
+            } => {
+                let mut framed = Vec::with_capacity(64);
+                encode_framed_ui_server_into(&message, &mut framed)
+                    .map_err(|_| RoutingError::Invalid)?;
+                let mut queue = outbound.lock().map_err(|_| RoutingError::Disconnected)?;
+                if queue.len() >= OUTBOUND_QUEUE {
+                    return Err(RoutingError::Full);
+                }
+                queue.push_back((*connection, framed));
+                drop(queue);
+                waker.wake();
+                Ok(())
             }
             #[cfg(test)]
-            PeerSink::Test(tx) => tx.try_send(message).map_err(map_send_error),
+            PeerSink::Test(tx) => tx.try_send(message).map_err(|error| match error {
+                std::sync::mpsc::TrySendError::Full(_) => RoutingError::Full,
+                std::sync::mpsc::TrySendError::Disconnected(_) => RoutingError::Disconnected,
+            }),
         }
     }
 
@@ -323,6 +341,131 @@ pub enum CandidatePipeEvent {
 }
 
 #[cfg(windows)]
+struct CandidatePipeHandler {
+    callback: Arc<dyn Fn(CandidatePipeEvent) + Send + Sync>,
+    outbound: OutboundQueue,
+    client_connections: HashMap<String, u64>,
+    greeted_peers: HashMap<u64, PeerSender>,
+}
+
+#[cfg(windows)]
+impl ReactorHandler for CandidatePipeHandler {
+    fn on_connect(
+        &mut self,
+        _connection: u64,
+        _client_pid: u32,
+        _control: &mut ReactorControl<'_>,
+    ) {
+    }
+
+    fn on_frame(&mut self, connection: u64, frame: &[u8], control: &mut ReactorControl<'_>) {
+        let Ok(message) = decode_ui_client_message(frame) else {
+            control.close(connection);
+            return;
+        };
+
+        if let Some(peer) = self.greeted_peers.get(&connection).cloned() {
+            match message {
+                UiClientMessage::Snapshot(_)
+                | UiClientMessage::Append { .. }
+                | UiClientMessage::State(_)
+                | UiClientMessage::Intent(_)
+                | UiClientMessage::SettingsOpen
+                | UiClientMessage::Shutdown => {
+                    (self.callback)(CandidatePipeEvent::Message { peer, message });
+                }
+                UiClientMessage::Hello { .. } => {
+                    control.close(connection);
+                }
+            }
+            return;
+        }
+
+        let UiClientMessage::Hello { client_id } = message else {
+            control.close(connection);
+            return;
+        };
+        if !validate_identifier(&client_id) {
+            control.close(connection);
+            return;
+        }
+        if self
+            .client_connections
+            .get(&client_id)
+            .is_some_and(|&current| current > connection)
+        {
+            control.close(connection);
+            return;
+        }
+
+        let replaced = self
+            .client_connections
+            .insert(client_id.clone(), connection);
+        let peer = PeerSender {
+            connection,
+            client_id: client_id.clone(),
+            sender: Arc::new(Mutex::new(Some(PeerSink::Pipe {
+                connection,
+                outbound: Arc::clone(&self.outbound),
+                waker: control.waker(),
+            }))),
+        };
+        self.greeted_peers.insert(connection, peer.clone());
+        (self.callback)(CandidatePipeEvent::Connected { peer });
+        if let Some(old_connection) = replaced {
+            if old_connection != connection {
+                control.close(old_connection);
+                if let Some(old_peer) = self.greeted_peers.remove(&old_connection) {
+                    if let Ok(mut sender) = old_peer.sender.lock() {
+                        sender.take();
+                    }
+                    (self.callback)(CandidatePipeEvent::Disconnected {
+                        connection: old_connection,
+                        client_id: old_peer.client_id,
+                    });
+                }
+            }
+        }
+    }
+
+    fn on_disconnect(&mut self, connection: u64, _control: &mut ReactorControl<'_>) {
+        let Some(peer) = self.greeted_peers.remove(&connection) else {
+            return;
+        };
+        if let Ok(mut sender) = peer.sender.lock() {
+            sender.take();
+        }
+        if self
+            .client_connections
+            .get(&peer.client_id)
+            .is_some_and(|&current| current == connection)
+        {
+            self.client_connections.remove(&peer.client_id);
+        }
+        (self.callback)(CandidatePipeEvent::Disconnected {
+            connection,
+            client_id: peer.client_id,
+        });
+    }
+
+    fn on_wake(&mut self, control: &mut ReactorControl<'_>) {
+        loop {
+            let next = self
+                .outbound
+                .lock()
+                .ok()
+                .and_then(|mut queue| queue.pop_front());
+            let Some((connection, framed)) = next else {
+                break;
+            };
+            control.send(connection, &framed);
+        }
+    }
+
+    fn on_accept_error(&mut self, _error: &PipeError) {}
+}
+
+#[cfg(windows)]
 pub fn start_listener(
     pipe_name: impl Into<String>,
     callback: impl Fn(CandidatePipeEvent) + Send + Sync + 'static,
@@ -331,134 +474,27 @@ pub fn start_listener(
 
     let pipe_name = pipe_name.into();
     let callback = Arc::new(callback);
-    let peers = Arc::new(Mutex::new(HashMap::<String, (u64, PipeStream)>::new()));
-    let (writer_tx, writer_rx) = mpsc::sync_channel::<(PipeStream, Vec<u8>)>(OUTBOUND_QUEUE);
     thread::Builder::new()
-        .name("yivacy-ui-writer".to_owned())
+        .name("yivacy-ui-pipe".to_owned())
         .spawn(move || {
-            while let Ok((mut stream, framed)) = writer_rx.recv() {
-                if write_preframed_timeout(&mut stream, &framed, WRITE_TIMEOUT).is_err() {
-                    stream.shutdown();
-                }
+            let config = ReactorConfig {
+                pipe_name,
+                first_instance: true,
+                accept_retry: LISTENER_RETRY,
+                first_frame_timeout: Some(HELLO_TIMEOUT),
+                inter_frame_timeout: None,
+                write_timeout: WRITE_TIMEOUT,
+            };
+            let handler = CandidatePipeHandler {
+                callback,
+                outbound: Arc::new(Mutex::new(VecDeque::with_capacity(OUTBOUND_QUEUE))),
+                client_connections: HashMap::new(),
+                greeted_peers: HashMap::new(),
+            };
+            if let Err(error) = PipeReactor::run(config, handler) {
+                crate::diagnostics::ui_debug(&format!("candidate pipe reactor stopped: {error}"));
             }
-        })?;
-    thread::Builder::new()
-        .name("yivacy-ui-pipe-listener".to_owned())
-        .spawn(move || {
-            yivacy_winpipe::serve_pipe_connections(
-                &pipe_name,
-                LISTENER_RETRY,
-                |_| {},
-                |connection, stream| {
-                    let handler = Arc::clone(&callback);
-                    let registry = Arc::clone(&peers);
-                    let writer = writer_tx.clone();
-                    if let Err(error) = thread::Builder::new()
-                        .name(format!("yivacy-ui-peer-{connection}"))
-                        .spawn(move || serve_peer(connection, stream, registry, writer, handler))
-                    {
-                        crate::diagnostics::ui_debug(&format!(
-                            "could not start candidate peer {connection}: {error}"
-                        ));
-                    }
-                },
-            );
         })
-}
-
-#[cfg(windows)]
-fn forget_peer(
-    peers: &Mutex<HashMap<String, (u64, PipeStream)>>,
-    client_id: &str,
-    connection: u64,
-) {
-    if let Ok(mut peers) = peers.lock() {
-        if peers
-            .get(client_id)
-            .is_some_and(|(current, _)| *current == connection)
-        {
-            peers.remove(client_id);
-        }
-    }
-}
-
-#[cfg(windows)]
-fn serve_peer(
-    connection: u64,
-    mut stream: PipeStream,
-    peers: Arc<Mutex<HashMap<String, (u64, PipeStream)>>>,
-    writer: SyncSender<(PipeStream, Vec<u8>)>,
-    callback: Arc<dyn Fn(CandidatePipeEvent) + Send + Sync>,
-) {
-    let Ok(Some(hello_frame)) = read_frame_timeout(&mut stream, HELLO_TIMEOUT) else {
-        stream.shutdown();
-        return;
-    };
-    let Ok(UiClientMessage::Hello { client_id }) = decode_ui_client_message(&hello_frame) else {
-        stream.shutdown();
-        return;
-    };
-    if !validate_identifier(&client_id) {
-        stream.shutdown();
-        return;
-    }
-    let replaced = {
-        let Ok(mut peers) = peers.lock() else {
-            stream.shutdown();
-            return;
-        };
-        // A delayed Hello from an older accepted pipe must not reclaim a
-        // stable client ID after its reconnect has already registered.
-        if peers
-            .get(&client_id)
-            .is_some_and(|(current, _)| *current > connection)
-        {
-            stream.shutdown();
-            return;
-        }
-        peers.insert(client_id.clone(), (connection, stream.clone()))
-    };
-    let peer = PeerSender {
-        connection,
-        client_id: client_id.clone(),
-        sender: Arc::new(Mutex::new(Some(PeerSink::Pipe {
-            stream: stream.clone(),
-            writer,
-        }))),
-    };
-
-    callback(CandidatePipeEvent::Connected { peer: peer.clone() });
-    if let Some((_, old_stream)) = replaced {
-        old_stream.shutdown();
-    }
-
-    while let Some(
-        message @ (UiClientMessage::Snapshot(_)
-        | UiClientMessage::Append { .. }
-        | UiClientMessage::State(_)
-        | UiClientMessage::Intent(_)
-        | UiClientMessage::SettingsOpen
-        | UiClientMessage::Shutdown),
-    ) = read_frame(&mut stream)
-        .ok()
-        .flatten()
-        .and_then(|frame| decode_ui_client_message(&frame).ok())
-    {
-        callback(CandidatePipeEvent::Message {
-            peer: peer.clone(),
-            message,
-        });
-    }
-
-    stream.shutdown();
-    if let Ok(mut sender) = peer.sender.lock() {
-        sender.take();
-    }
-    forget_peer(&peers, &client_id, connection);
-    callback(CandidatePipeEvent::Disconnected {
-        connection,
-        client_id,
-    });
 }
 
 #[cfg(test)]

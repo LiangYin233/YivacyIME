@@ -778,7 +778,7 @@ fn key_decision_response(session: &Session, decision: KeyRoutingDecision) -> Key
     KeyDecisionResponse {
         disposition: decision.disposition,
         effect: decision.effect,
-        view: decision.snapshot.as_ref().map(|snapshot| {
+        view: decision.snapshot.as_deref().map(|snapshot| {
             if decision.candidates_changed {
                 view::session_view(
                     snapshot,

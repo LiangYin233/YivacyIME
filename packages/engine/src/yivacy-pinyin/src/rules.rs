@@ -5,26 +5,16 @@ use crate::{intern_syllable, is_erased_spelling, PINYIN_RULES};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock};
 use yivacy_rules::{
-    AbbreviationConfig, EngineParameters, FinalDerivationConfig, FuzzyPinyinConfig,
-    InitialDerivationConfig, MissingVowelConfig,
+    ranking_defaults, AbbreviationConfig, EngineParameters, FuzzyPinyinConfig, PinyinParameters,
 };
 
 /// Compiled runtime spelling rules consumed by pinyin graphs and dictionary queries.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SpellingRules {
     pub(crate) correction_edit_limit: u8,
-    max_sentence_correction_edits: u8,
     abbreviation_configs: Vec<AbbreviationConfig>,
     pub(crate) fuzzy: FuzzyPinyinConfig,
     pub(crate) fuzzy_penalty_q16: i32,
-    pub(crate) keyboard_rows: Vec<String>,
-    pub(crate) deduplicate_letters: String,
-    pub(crate) final_spelling_derivations: Vec<FinalDerivationConfig>,
-    pub(crate) initial_spelling_derivations: Vec<InitialDerivationConfig>,
-    pub(crate) missing_vowel_derivations: Vec<MissingVowelConfig>,
-    pub(crate) spelling_abbreviation_penalty_q16: i32,
-    pub(crate) spelling_omission_penalty_q16: i32,
-    pub(crate) partial_prefix_penalty_q16: i32,
     pub(crate) abbreviations: BTreeMap<&'static str, Vec<&'static str>>,
     pub(crate) one_edit_variants: HashMap<String, Vec<(&'static str, i32)>>,
     pub(crate) fuzzy_equivalents: HashMap<&'static str, Vec<&'static str>>,
@@ -46,24 +36,15 @@ impl SpellingRules {
             targets.sort_unstable();
             targets.dedup();
         }
-        let one_edit_variants = build_one_edit_table(parameters, &abbreviations);
+        let one_edit_variants = build_one_edit_table(&abbreviations);
         let fuzzy = parameters.pinyin.fuzzy;
         let fuzzy_equivalents = build_fuzzy_equivalents(fuzzy);
-        let fuzzy_penalty_q16 = (parameters.ranking.correction_edit_penalty_q16 / 4).max(1);
+        let fuzzy_penalty_q16 = (ranking_defaults::CORRECTION_EDIT_PENALTY_Q16 / 4).max(1);
         Self {
-            correction_edit_limit: parameters.pinyin.correction_edit_limit,
-            max_sentence_correction_edits: parameters.pinyin.max_sentence_correction_edits,
+            correction_edit_limit: PinyinParameters::CORRECTION_EDIT_LIMIT,
             abbreviation_configs: parameters.pinyin.abbreviations.clone(),
             fuzzy,
             fuzzy_penalty_q16,
-            keyboard_rows: parameters.pinyin.keyboard_rows.clone(),
-            deduplicate_letters: parameters.pinyin.deduplicate_letters.clone(),
-            final_spelling_derivations: parameters.pinyin.final_spelling_derivations.clone(),
-            initial_spelling_derivations: parameters.pinyin.initial_spelling_derivations.clone(),
-            missing_vowel_derivations: parameters.pinyin.missing_vowel_derivations.clone(),
-            spelling_abbreviation_penalty_q16: parameters.ranking.spelling_abbreviation_penalty_q16,
-            spelling_omission_penalty_q16: parameters.ranking.spelling_omission_penalty_q16,
-            partial_prefix_penalty_q16: parameters.ranking.partial_prefix_penalty_q16,
             abbreviations,
             one_edit_variants,
             fuzzy_equivalents,
@@ -87,20 +68,19 @@ impl SpellingRules {
     }
 
     pub fn effective_max_correction_edits(&self) -> u8 {
-        self.max_sentence_correction_edits
-            .max(self.correction_edit_limit)
+        PinyinParameters::MAX_SENTENCE_CORRECTION_EDITS.max(self.correction_edit_limit)
     }
 
     pub fn spelling_abbreviation_penalty_q16(&self) -> i32 {
-        self.spelling_abbreviation_penalty_q16
+        ranking_defaults::SPELLING_ABBREVIATION_PENALTY_Q16
     }
 
     pub fn spelling_omission_penalty_q16(&self) -> i32 {
-        self.spelling_omission_penalty_q16
+        ranking_defaults::SPELLING_OMISSION_PENALTY_Q16
     }
 
     pub fn partial_prefix_penalty_q16(&self) -> i32 {
-        self.partial_prefix_penalty_q16
+        ranking_defaults::PARTIAL_PREFIX_PENALTY_Q16
     }
 
     pub fn for_each_abbreviation_prefix(&self, syllable: &str, visit: impl FnMut(usize)) {

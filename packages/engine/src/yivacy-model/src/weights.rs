@@ -1,7 +1,7 @@
 //! Dictionary frequency normalization and length-adjusted priors.
 
 use yivacy_dict::MemoryDictionary;
-use yivacy_rules::RankingParameters;
+use yivacy_rules::ranking_defaults;
 
 /// Corpus-relative unigram prior. Multiplying every positive source weight by
 /// the same factor leaves probabilities (including zero-weight smoothing) equal.
@@ -17,30 +17,30 @@ impl Default for DictionaryWeightScale {
     fn default() -> Self {
         Self {
             total_mass: 1.0,
-            zero_mass: 0.5,
-            score_unit: RankingParameters::DEFAULT.q16_score_unit,
-            length_limit: RankingParameters::DEFAULT.length_bonus_character_limit,
+            zero_mass: ranking_defaults::ZERO_WEIGHT_MASS_RATIO,
+            score_unit: ranking_defaults::Q16_SCORE_UNIT,
+            length_limit: ranking_defaults::LENGTH_BONUS_CHARACTER_LIMIT,
         }
     }
 }
 
 impl DictionaryWeightScale {
-    pub(super) fn new(dictionary: &MemoryDictionary, ranking: &RankingParameters) -> Self {
+    pub(super) fn new(dictionary: &MemoryDictionary) -> Self {
         let Some(minimum) = dictionary.minimum_positive_weight() else {
             return Self {
                 total_mass: dictionary.candidate_count().max(1) as f64,
                 zero_mass: 1.0,
-                score_unit: ranking.q16_score_unit,
-                length_limit: ranking.length_bonus_character_limit,
+                score_unit: ranking_defaults::Q16_SCORE_UNIT,
+                length_limit: ranking_defaults::LENGTH_BONUS_CHARACTER_LIMIT,
             };
         };
-        let zero_mass = f64::from(minimum) * ranking.zero_weight_mass_ratio;
+        let zero_mass = f64::from(minimum) * ranking_defaults::ZERO_WEIGHT_MASS_RATIO;
         Self {
             total_mass: dictionary.total_weight() as f64
                 + dictionary.zero_weight_count() as f64 * zero_mass,
             zero_mass,
-            score_unit: ranking.q16_score_unit,
-            length_limit: ranking.length_bonus_character_limit,
+            score_unit: ranking_defaults::Q16_SCORE_UNIT,
+            length_limit: ranking_defaults::LENGTH_BONUS_CHARACTER_LIMIT,
         }
     }
 

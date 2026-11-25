@@ -5,7 +5,9 @@ use super::data::{
     UserDictionaryRow,
 };
 use super::overlay::{OverlayEntry, PermanentOverlayEntry, UserOverlay};
-use super::policy::{ContextKey, ContextSlot, Counters, EntryKey, EventPlan, LearningTarget};
+use super::policy::{
+    ContextKey, ContextSlot, Counters, EntryKey, EventPlan, LearningTarget, StoreLimits,
+};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::path::Path;
 use std::time::Duration;
@@ -16,7 +18,7 @@ pub(super) fn parse_user_export(bytes: &[u8]) -> Result<UserDataExport, YivacyEr
 }
 
 pub(super) fn open_connection(
-    parameters: &yivacy_rules::LearningParameters,
+    limits: &StoreLimits,
     path: &Path,
 ) -> Result<Connection, YivacyError> {
     if let Some(parent) = path
@@ -27,7 +29,7 @@ pub(super) fn open_connection(
     }
     let connection = Connection::open(path).map_err(map_io)?;
     connection
-        .busy_timeout(Duration::from_millis(parameters.sqlite_busy_timeout_ms))
+        .busy_timeout(Duration::from_millis(limits.sqlite_busy_timeout_ms))
         .map_err(map_io)?;
     create_user_tables(&connection)?;
     connection
@@ -66,10 +68,10 @@ fn create_user_tables(connection: &Connection) -> Result<(), YivacyError> {
 
 pub(super) fn load_overlay(
     connection: &Connection,
-    parameters: std::sync::Arc<yivacy_rules::LearningParameters>,
+    limits: StoreLimits,
 ) -> Result<UserOverlay, YivacyError> {
     let mut overlay = UserOverlay {
-        parameters: std::sync::Arc::clone(&parameters),
+        limits,
         ..UserOverlay::default()
     };
     {
@@ -101,11 +103,7 @@ pub(super) fn load_overlay(
                 overlay.counts.insert(
                     (code, text),
                     OverlayEntry {
-                        counters: Counters::from_raw(
-                            frequency,
-                            effective_frequency,
-                            parameters.as_ref(),
-                        ),
+                        counters: Counters::from_raw(frequency, effective_frequency, &limits),
                         source: source.ok_or_else(|| YivacyError::new(ErrorCode::Io))?,
                         reading,
                     },
@@ -140,11 +138,7 @@ pub(super) fn load_overlay(
                 overlay.permanent_entries.insert(
                     (code, text),
                     PermanentOverlayEntry {
-                        counters: Counters::from_raw(
-                            frequency,
-                            effective_frequency,
-                            parameters.as_ref(),
-                        ),
+                        counters: Counters::from_raw(frequency, effective_frequency, &limits),
                         reading,
                     },
                 );
@@ -158,7 +152,7 @@ pub(super) fn load_overlay(
                  FROM user_context_unigram ORDER BY word LIMIT ?1",
             )
             .map_err(map_io)?;
-        let limit = i64::try_from(parameters.max_context_entries).unwrap_or(i64::MAX);
+        let limit = i64::try_from(limits.max_context_entries).unwrap_or(i64::MAX);
         let rows = statement
             .query_map(params![limit], |row| {
                 Ok((
@@ -172,7 +166,7 @@ pub(super) fn load_overlay(
             let (word, frequency, effective_frequency) = row.map_err(map_io)?;
             overlay.context_unigrams.insert(
                 word,
-                Counters::from_raw(frequency, effective_frequency, parameters.as_ref()),
+                Counters::from_raw(frequency, effective_frequency, &limits),
             );
         }
     }
@@ -183,7 +177,7 @@ pub(super) fn load_overlay(
                  FROM user_context_bigram ORDER BY previous_word, next_word LIMIT ?1",
             )
             .map_err(map_io)?;
-        let limit = i64::try_from(parameters.max_context_entries).unwrap_or(i64::MAX);
+        let limit = i64::try_from(limits.max_context_entries).unwrap_or(i64::MAX);
         let rows = statement
             .query_map(params![limit], |row| {
                 Ok((
@@ -198,27 +192,20 @@ pub(super) fn load_overlay(
             let (previous_word, next_word, frequency, effective_frequency) = row.map_err(map_io)?;
             overlay.context_bigrams.insert(
                 (previous_word, next_word),
-                Counters::from_raw(frequency, effective_frequency, parameters.as_ref()),
+                Counters::from_raw(frequency, effective_frequency, &limits),
             );
         }
     }
     Ok(overlay)
 }
 
-pub(super) fn overlay_from_export(
-    export: UserDataExport,
-    parameters: std::sync::Arc<yivacy_rules::LearningParameters>,
-) -> UserOverlay {
+pub(super) fn overlay_from_export(export: UserDataExport, limits: StoreLimits) -> UserOverlay {
     let mut overlay = UserOverlay {
-        parameters: std::sync::Arc::clone(&parameters),
+        limits,
         ..UserOverlay::default()
     };
     for entry in export.entries {
-        let counters = Counters::from_raw(
-            entry.frequency,
-            entry.effective_frequency,
-            parameters.as_ref(),
-        );
+        let counters = Counters::from_raw(entry.frequency, entry.effective_frequency, &limits);
         match entry.layer {
             UserDictionaryLayer::Frequency => {
                 overlay.counts.insert(
@@ -244,29 +231,21 @@ pub(super) fn overlay_from_export(
     for entry in export
         .context_unigrams
         .into_iter()
-        .take(parameters.max_context_entries)
+        .take(limits.max_context_entries)
     {
         overlay.context_unigrams.insert(
             entry.word,
-            Counters::from_raw(
-                entry.frequency,
-                entry.effective_frequency,
-                parameters.as_ref(),
-            ),
+            Counters::from_raw(entry.frequency, entry.effective_frequency, &limits),
         );
     }
     for entry in export
         .context_bigrams
         .into_iter()
-        .take(parameters.max_context_entries)
+        .take(limits.max_context_entries)
     {
         overlay.context_bigrams.insert(
             (entry.previous_word, entry.next_word),
-            Counters::from_raw(
-                entry.frequency,
-                entry.effective_frequency,
-                parameters.as_ref(),
-            ),
+            Counters::from_raw(entry.frequency, entry.effective_frequency, &limits),
         );
     }
     overlay
@@ -582,7 +561,7 @@ fn source_from_i64(value: Option<i64>) -> rusqlite::Result<Option<CandidateSourc
 }
 
 pub(super) fn write_event(
-    parameters: &yivacy_rules::LearningParameters,
+    limits: &StoreLimits,
     connection: &mut Connection,
     event: &LearningEvent,
 ) -> Result<(), YivacyError> {
@@ -590,9 +569,9 @@ pub(super) fn write_event(
     super::policy::apply_event(
         &mut SqlTarget {
             transaction: &transaction,
-            context_limit: parameters.max_context_entries as i64,
+            context_limit: limits.max_context_entries as i64,
         },
-        parameters,
+        limits,
         event,
     )?;
     transaction.commit().map_err(map_io)

@@ -76,10 +76,10 @@ pub(super) fn prepare_merge(
 ) -> Result<(UserOverlay, UserDataMergeReport), YivacyError> {
     let mut merged = local.clone();
     let mut report = UserDataMergeReport::default();
-    let parameters = &local.parameters;
+    let limits = &local.limits;
     for row in backup.entries {
         let key = (row.code, row.text);
-        let incoming = Counters::from_raw(row.frequency, row.effective_frequency, parameters);
+        let incoming = Counters::from_raw(row.frequency, row.effective_frequency, limits);
         match row.layer {
             UserDictionaryLayer::Permanent => match merged.permanent_entries.entry(key) {
                 Entry::Vacant(entry) => {
@@ -129,7 +129,7 @@ pub(super) fn prepare_merge(
         backup.context_unigrams.into_iter().map(|row| {
             (
                 row.word,
-                Counters::from_raw(row.frequency, row.effective_frequency, parameters),
+                Counters::from_raw(row.frequency, row.effective_frequency, limits),
             )
         }),
         &mut report.context_unigrams,
@@ -139,13 +139,13 @@ pub(super) fn prepare_merge(
         backup.context_bigrams.into_iter().map(|row| {
             (
                 (row.previous_word, row.next_word),
-                Counters::from_raw(row.frequency, row.effective_frequency, parameters),
+                Counters::from_raw(row.frequency, row.effective_frequency, limits),
             )
         }),
         &mut report.context_bigrams,
     );
-    if merged.context_unigrams.len() > parameters.max_context_entries
-        || merged.context_bigrams.len() > parameters.max_context_entries
+    if merged.context_unigrams.len() > limits.max_context_entries
+        || merged.context_bigrams.len() > limits.max_context_entries
     {
         return Err(YivacyError::new(ErrorCode::ResourceLimit));
     }

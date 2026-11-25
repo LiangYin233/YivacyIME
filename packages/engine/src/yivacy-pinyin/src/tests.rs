@@ -5,7 +5,7 @@ use super::{
 };
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use yivacy_rules::{AbbreviationConfig, EngineParameters, RankingParameters};
+use yivacy_rules::{ranking_defaults, AbbreviationConfig, EngineParameters};
 
 #[test]
 fn canonicalization_and_splitting_preserve_boundaries_and_aliases() {
@@ -127,7 +127,7 @@ fn abbreviations_and_terminal_partials_score_according_to_rules() {
     assert_eq!(collect(&SpellingRules::default(), "shi"), vec![1, 2]);
     assert!(collect(&SpellingRules::default(), "a").is_empty());
 
-    let abbr_penalty = RankingParameters::DEFAULT.spelling_abbreviation_penalty_q16;
+    let abbr_penalty = ranking_defaults::SPELLING_ABBREVIATION_PENALTY_Q16;
     let zhi_1 = PinyinGraph::new("z", 0).matches_reading(&["zhi".into()], 0, 128, 16);
     assert!(zhi_1
         .iter()
@@ -150,8 +150,8 @@ fn abbreviations_and_terminal_partials_score_according_to_rules() {
     assert!(partial_last.iter().any(|m| {
         m.is_partial
             && m.match_penalty
-                == 3 * RankingParameters::DEFAULT.spelling_omission_penalty_q16
-                    + RankingParameters::DEFAULT.partial_prefix_penalty_q16
+                == 3 * ranking_defaults::SPELLING_OMISSION_PENALTY_Q16
+                    + ranking_defaults::PARTIAL_PREFIX_PENALTY_Q16
     }));
 }
 

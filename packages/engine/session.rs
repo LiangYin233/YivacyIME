@@ -45,6 +45,13 @@ enum CandidateRefresh {
     Deferred,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SelectionPatch {
+    Unchanged,
+    PopLast,
+    Clear,
+}
+
 /// A single-thread-owned, deterministic input state machine.
 pub struct Session {
     instance: u64,
@@ -64,14 +71,14 @@ pub struct Session {
     #[cfg(feature = "benchmark-timings")]
     last_candidate_timings: CandidateStageTimings,
     key_state: KeyRouteState,
-    snapshot: Snapshot,
+    snapshot: Arc<Snapshot>,
 }
 
 /// Result of a foreground composition edit without candidate recomputation.
 #[must_use]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EditResult {
-    pub snapshot: Snapshot,
+    pub snapshot: Arc<Snapshot>,
     pub candidates_changed: bool,
 }
 
@@ -149,7 +156,7 @@ fn selected_token_context(selections: &[PartialSelection]) -> Vec<LearningToken>
 impl Session {
     pub(super) fn new(engine: Engine, key_mappings: Vec<ConfigKeyMapping>) -> Self {
         static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
-        let max_code_length = engine.parameters.pinyin.max_code_length;
+        let max_code_length = yivacy_rules::PinyinParameters::DEFAULT_MAX_CODE_LENGTH;
         Self {
             instance: NEXT_INSTANCE.fetch_add(1, AtomicOrdering::Relaxed),
             revision: 0,
@@ -168,7 +175,7 @@ impl Session {
             #[cfg(feature = "benchmark-timings")]
             last_candidate_timings: CandidateStageTimings::default(),
             key_state: KeyRouteState::new(key_mappings),
-            snapshot: Snapshot {
+            snapshot: Arc::new(Snapshot {
                 preedit: String::new(),
                 cursor_utf16: 0,
                 segments: Vec::new(),
@@ -176,7 +183,7 @@ impl Session {
                 generation: 0,
                 status: SnapshotStatus::Idle,
                 committed: None,
-            },
+            }),
         }
     }
 
@@ -236,6 +243,43 @@ impl Session {
         self.input_changed();
     }
 
+    fn apply_composition_patch(
+        &mut self,
+        input: InputBuffer,
+        patch: SelectionPatch,
+        mode: CompositionMode,
+    ) {
+        self.input = input;
+        match patch {
+            SelectionPatch::Unchanged => {}
+            SelectionPatch::PopLast => {
+                if let Some(selection) = self.selection_history.pop() {
+                    if self.selected_text.ends_with(&selection.rendered_text)
+                        && self.selected_code.ends_with(&selection.code)
+                    {
+                        self.selected_text.truncate(
+                            self.selected_text
+                                .len()
+                                .saturating_sub(selection.rendered_text.len()),
+                        );
+                        self.selected_code.truncate(
+                            self.selected_code
+                                .len()
+                                .saturating_sub(selection.code.len()),
+                        );
+                    }
+                }
+            }
+            SelectionPatch::Clear => {
+                self.selected_text.clear();
+                self.selected_code.clear();
+                self.selection_history.clear();
+            }
+        }
+        self.mode = mode;
+        self.input_changed();
+    }
+
     fn input_changed(&mut self) {
         self.revision += 1;
         self.cancel_candidate_query();
@@ -288,10 +332,11 @@ impl Session {
         self.candidate_learning = batch.learning;
         self.analysis_cache = analysis_cache;
         self.candidates_current = true;
-        self.snapshot.generation = self.snapshot.generation.wrapping_add(1);
-        let generation = self.snapshot.generation;
-        let snapshot =
-            yivacy_rules::measure_stage!(&mut self.last_candidate_timings, snapshot_ns, {
+        let generation = self.snapshot.generation.wrapping_add(1);
+        let snapshot = Arc::new(yivacy_rules::measure_stage!(
+            &mut self.last_candidate_timings,
+            snapshot_ns,
+            {
                 make_snapshot(
                     &self.selected_text,
                     &self.input,
@@ -301,8 +346,9 @@ impl Session {
                     status,
                     None,
                 )
-            });
-        self.snapshot = snapshot.clone();
+            }
+        ));
+        self.snapshot = Arc::clone(&snapshot);
         HandleResult {
             snapshot,
             committed: None,
@@ -321,9 +367,10 @@ impl Session {
             Some(next_id) => self.candidate_learning = CandidateLearning::new(next_id),
             None => self.candidate_learning.clear(),
         }
-        self.snapshot.segments.clear();
-        self.snapshot.candidates.clear();
-        self.snapshot.generation = self.snapshot.generation.wrapping_add(1);
+        let snapshot = Arc::make_mut(&mut self.snapshot);
+        snapshot.segments.clear();
+        snapshot.candidates.clear();
+        snapshot.generation = snapshot.generation.wrapping_add(1);
         self.publish_in_place(candidates_current, clear_analysis_cache, status, committed)
     }
 
@@ -334,7 +381,7 @@ impl Session {
         clear_analysis_cache: bool,
     ) -> HandleResult {
         if clear_segments {
-            self.snapshot.segments.clear();
+            Arc::make_mut(&mut self.snapshot).segments.clear();
         }
         self.publish_in_place(candidates_current, clear_analysis_cache, None, None)
     }
@@ -351,18 +398,18 @@ impl Session {
         }
         self.candidates_current = candidates_current;
         let (preedit, cursor_utf16) = preedit_and_cursor(&self.selected_text, &self.input);
-        self.snapshot.preedit = preedit;
-        self.snapshot.cursor_utf16 = cursor_utf16;
-        self.snapshot.status = status.unwrap_or_else(|| {
-            derive_status(
-                self.input.is_empty(),
-                self.selected_text.is_empty(),
-                self.snapshot.candidates.is_empty(),
-            )
-        });
-        self.snapshot.committed = committed.clone();
+        let derived_status = derive_status(
+            self.input.is_empty(),
+            self.selected_text.is_empty(),
+            self.snapshot.candidates.is_empty(),
+        );
+        let snapshot = Arc::make_mut(&mut self.snapshot);
+        snapshot.preedit = preedit;
+        snapshot.cursor_utf16 = cursor_utf16;
+        snapshot.status = status.unwrap_or(derived_status);
+        snapshot.committed = committed.clone();
         HandleResult {
-            snapshot: self.snapshot.clone(),
+            snapshot: Arc::clone(&self.snapshot),
             committed,
         }
     }
@@ -370,7 +417,7 @@ impl Session {
     /// Returns the current snapshot without a commit result.
     fn unchanged(&self) -> HandleResult {
         HandleResult {
-            snapshot: self.snapshot.clone(),
+            snapshot: Arc::clone(&self.snapshot),
             committed: None,
         }
     }
@@ -633,7 +680,7 @@ impl Session {
         };
         let cursor_only = matches!(&action, Action::MoveCursor { .. });
         let resets_session = matches!(&action, Action::Reset);
-        let (input, selected_text, selected_code, selection_history) =
+        let (input, patch, effective_selected_text, effective_history_len) =
             self.build_composition_draft(action)?;
         let code = input.as_string();
         let next_mode =
@@ -641,7 +688,7 @@ impl Session {
         let is_extension = next_mode.is_extension();
         let clear_analysis_cache = exits_extension_mode
             || (refresh == CandidateRefresh::Immediate && (code.is_empty() || is_extension));
-        let composing = !code.is_empty() || !selected_text.is_empty();
+        let composing = !code.is_empty() || !effective_selected_text.is_empty();
 
         enum PlannedPublish {
             Clear {
@@ -665,7 +712,7 @@ impl Session {
         } else if cursor_only
             || (refresh == CandidateRefresh::Immediate
                 && code == raw_input
-                && selected_text == self.selected_text
+                && effective_selected_text.len() == self.selected_text.len()
                 && self.candidates_current)
         {
             PlannedPublish::Retain {
@@ -681,18 +728,13 @@ impl Session {
                 candidates_current: false,
             }
         } else {
-            PlannedPublish::Computed(Box::new(
-                self.compute_candidates_for(code, &selection_history)?,
-            ))
+            PlannedPublish::Computed(Box::new(self.compute_candidates_for(
+                code,
+                &self.selection_history[..effective_history_len],
+            )?))
         };
 
-        self.set_composition(
-            input,
-            selected_text,
-            selected_code,
-            selection_history,
-            next_mode,
-        );
+        self.apply_composition_patch(input, patch, next_mode);
         if resets_session {
             self.clear_committed_gram_context();
         }
@@ -774,30 +816,22 @@ impl Session {
     fn build_composition_draft(
         &self,
         action: Action,
-    ) -> Result<(InputBuffer, String, String, Vec<PartialSelection>), YivacyError> {
+    ) -> Result<(InputBuffer, SelectionPatch, &str, usize), YivacyError> {
         let mut input = self.input.clone();
-        let mut selected_text = self.selected_text.clone();
-        let mut selected_code = self.selected_code.clone();
-        let mut selection_history = self.selection_history.clone();
+        let mut patch = SelectionPatch::Unchanged;
 
         match action {
             Action::Key(_) | Action::InsertText(_) | Action::Delete | Action::MoveCursor { .. } => {
                 input.apply(&action)?;
             }
             Action::Backspace if input.cursor() == 0 => {
-                if let Some(selection) = selection_history.pop() {
-                    if selected_text.ends_with(&selection.rendered_text)
-                        && selected_code.ends_with(&selection.code)
+                if let Some(selection) = self.selection_history.last() {
+                    if self.selected_text.ends_with(&selection.rendered_text)
+                        && self.selected_code.ends_with(&selection.code)
                     {
-                        selected_text.truncate(
-                            selected_text
-                                .len()
-                                .saturating_sub(selection.rendered_text.len()),
-                        );
-                        selected_code
-                            .truncate(selected_code.len().saturating_sub(selection.code.len()));
                         input.prepend(&selection.code)?;
                     }
+                    patch = SelectionPatch::PopLast;
                 } else {
                     input.apply(&Action::Backspace)?;
                 }
@@ -807,27 +841,55 @@ impl Session {
             }
             Action::Cancel | Action::Reset => {
                 input.clear();
-                selected_text.clear();
-                selected_code.clear();
-                selection_history.clear();
+                patch = SelectionPatch::Clear;
             }
             Action::Commit | Action::CommitText(_) => {
                 return Err(YivacyError::new(ErrorCode::InvalidInput));
             }
         }
 
+        let (selected_text_len, selected_code_len, history_len) = match patch {
+            SelectionPatch::Unchanged => (
+                self.selected_text.len(),
+                self.selected_code.len(),
+                self.selection_history.len(),
+            ),
+            SelectionPatch::PopLast => {
+                let popped = self.selection_history.last().filter(|selection| {
+                    self.selected_text.ends_with(&selection.rendered_text)
+                        && self.selected_code.ends_with(&selection.code)
+                });
+                (
+                    popped.map_or(self.selected_text.len(), |s| {
+                        self.selected_text
+                            .len()
+                            .saturating_sub(s.rendered_text.len())
+                    }),
+                    popped.map_or(self.selected_code.len(), |s| {
+                        self.selected_code.len().saturating_sub(s.code.len())
+                    }),
+                    self.selection_history.len().saturating_sub(1),
+                )
+            }
+            SelectionPatch::Clear => (0, 0, 0),
+        };
+        let effective_selected_text = &self.selected_text[..selected_text_len];
+        let effective_selected_code = &self.selected_code[..selected_code_len];
+
         // Count the locked pinyin prefix with the remaining raw code.
-        if input.len().saturating_add(selected_code.chars().count())
-            > self.engine.parameters.pinyin.max_code_length
+        if input
+            .len()
+            .saturating_add(effective_selected_code.chars().count())
+            > yivacy_rules::PinyinParameters::DEFAULT_MAX_CODE_LENGTH
         {
             return Err(YivacyError::new(ErrorCode::InputTooLong));
         }
-        let preedit_utf16 = selected_text.encode_utf16().count() + input.utf16_len();
+        let preedit_utf16 = effective_selected_text.encode_utf16().count() + input.utf16_len();
         if preedit_utf16 > MAX_PREEDIT_UTF16 {
             return Err(YivacyError::new(ErrorCode::ResourceLimit));
         }
 
-        Ok((input, selected_text, selected_code, selection_history))
+        Ok((input, patch, effective_selected_text, history_len))
     }
 
     fn ensure_owner_thread(&self) -> Result<(), YivacyError> {

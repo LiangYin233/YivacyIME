@@ -185,14 +185,16 @@ macro_rules! yivacy_tests {
             let db_path = root.user_db();
             {
                 let store = LearningStore::open(&db_path).unwrap();
-                assert!(store.record(LearningEvent {
+                let event = LearningEvent {
                     code: "nihao".into(),
                     text: "你好".into(),
                     source: CandidateSource::Dictionary,
                     token_path: Vec::new(),
                     selection_signals: Vec::new(),
                     permanent: true,
-                }));
+                };
+                assert!(store.record(event.clone()));
+                assert!(store.record(event));
                 store.flush().unwrap();
             }
 

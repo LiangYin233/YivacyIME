@@ -11,9 +11,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 use yivacy_dict::{DictionaryEntryView, MemoryDictionary};
-use yivacy_rules::EngineParameters;
-#[cfg(test)]
-use yivacy_rules::{OctagramParameters, RankingParameters};
+use yivacy_rules::{cache_defaults, decoder_defaults, octagram_defaults, ranking_defaults};
 use yivacy_types::{CandidateAttribute, ContextScoreSnapshot, LearnedWord, LearningToken};
 
 /// Internal decoder view over a mapped dictionary row or a learned word.
@@ -154,9 +152,9 @@ fn history_suffix(tokens: &[String], window: Option<usize>) -> &[String] {
 
 /// Read-only view of a partial or root scoring context without exposing beam internals.
 pub(super) trait ScoredPathContext {
-    fn score_q16(&self) -> i32;
-    fn octagram_score_q16(&self) -> i32;
-    fn user_score_q16(&self) -> i32;
+    fn score_q16(&self) -> i64;
+    fn octagram_score_q16(&self) -> i64;
+    fn user_score_q16(&self) -> i64;
     fn edge_count(&self) -> u16;
     fn previous_word(&self) -> &str;
     fn last_word(&self) -> &str;
@@ -208,15 +206,15 @@ impl<'a> RootScoringPath<'a> {
 }
 
 impl ScoredPathContext for RootScoringPath<'_> {
-    fn score_q16(&self) -> i32 {
+    fn score_q16(&self) -> i64 {
         0
     }
 
-    fn octagram_score_q16(&self) -> i32 {
+    fn octagram_score_q16(&self) -> i64 {
         0
     }
 
-    fn user_score_q16(&self) -> i32 {
+    fn user_score_q16(&self) -> i64 {
         0
     }
 
@@ -259,27 +257,23 @@ pub(super) fn segment_boundary_penalty_q16(edge_count: u16, settings: &BeamModel
         i32::from(
             settings
                 .boundary_penalty_units
-                .min(settings.parameters.ranking.max_boundary_penalty_units),
+                .min(ranking_defaults::MAX_BOUNDARY_PENALTY_UNITS),
         )
-        .saturating_mul(settings.parameters.ranking.segment_boundary_q16_per_unit)
+        .saturating_mul(ranking_defaults::SEGMENT_BOUNDARY_Q16_PER_UNIT)
     }
 }
 
-pub(super) fn multi_syllable_length_penalty(text_len: usize, parameters: &EngineParameters) -> i32 {
+pub(super) fn multi_syllable_length_penalty(text_len: usize) -> i32 {
     let extra_characters = text_len
         .saturating_sub(1)
-        .min(parameters.ranking.length_bonus_character_limit) as i32;
-    extra_characters.saturating_mul(parameters.ranking.multi_syllable_length_discount_q16)
+        .min(ranking_defaults::LENGTH_BONUS_CHARACTER_LIMIT) as i32;
+    extra_characters.saturating_mul(ranking_defaults::MULTI_SYLLABLE_LENGTH_DISCOUNT_Q16)
 }
 
-pub(super) fn subtract_prefix_penalties(
-    score_q16: i32,
-    penalize_extension: bool,
-    parameters: &EngineParameters,
-) -> i32 {
-    let score_q16 = score_q16.saturating_sub(parameters.ranking.partial_prefix_penalty_q16);
+pub(super) fn subtract_prefix_penalties(score_q16: i32, penalize_extension: bool) -> i32 {
+    let score_q16 = score_q16.saturating_sub(ranking_defaults::PARTIAL_PREFIX_PENALTY_Q16);
     if penalize_extension {
-        score_q16.saturating_sub(parameters.ranking.complete_code_extension_penalty_q16)
+        score_q16.saturating_sub(ranking_defaults::COMPLETE_CODE_EXTENSION_PENALTY_Q16)
     } else {
         score_q16
     }
@@ -314,12 +308,19 @@ pub(super) fn candidate_attributes(
 }
 
 pub(super) struct BeamModelSettings {
-    pub(super) parameters: Arc<EngineParameters>,
     pub(super) user_context_weight_percent: u8,
     pub(super) boundary_penalty_units: u8,
     pub(super) weight_scale: DictionaryWeightScale,
     pub(super) length_bonus_per_character_q16: i32,
     pub(super) octagram_q16_per_score_point: f64,
+    #[cfg(test)]
+    pub(super) max_edge_entries: usize,
+    #[cfg(test)]
+    pub(super) max_octagram_single_syllable_entries: usize,
+    #[cfg(test)]
+    pub(super) max_octagram_multi_syllable_entries: usize,
+    #[cfg(test)]
+    pub(super) octagram_start_edge_entries: usize,
 }
 
 pub(super) struct PreparedEntryMetadata {
@@ -435,23 +436,23 @@ impl Default for PreparedEntryCache<'_> {
 }
 
 /// Scores reused across paths in one beam decode with immutable scoring models.
-pub(super) struct BeamScoreCache {
+pub(super) struct BeamScoreCache<'data> {
     limit: usize,
     octagram_scores: OctagramScoreCache,
-    pub(super) user_scores: HashMap<(HistoryRankKey, String, String, u8), i32>,
+    pub(super) user_scores: HashMap<(HistoryRankKey, &'data str, &'data str, u8), i32>,
 }
 
-impl Default for BeamScoreCache {
+impl Default for BeamScoreCache<'_> {
     fn default() -> Self {
-        Self::from_cache(&yivacy_rules::CacheParameters::DEFAULT)
+        Self::new()
     }
 }
 
-impl BeamScoreCache {
-    pub(super) fn from_cache(cache: &yivacy_rules::CacheParameters) -> Self {
+impl<'data> BeamScoreCache<'data> {
+    pub(super) fn new() -> Self {
         Self {
-            limit: cache.max_beam_user_scores,
-            octagram_scores: OctagramScoreCache::new(cache.max_correction_scores),
+            limit: cache_defaults::MAX_BEAM_USER_SCORES,
+            octagram_scores: OctagramScoreCache::new(cache_defaults::MAX_CORRECTION_SCORES),
             user_scores: HashMap::new(),
         }
     }
@@ -470,14 +471,14 @@ impl BeamScoreCache {
         &mut self,
         model: &dyn ContextScoreSnapshot,
         history: &HistorySnapshot,
-        entry: BeamEntry<'_>,
+        entry: BeamEntry<'data>,
         weight_percent: u8,
         prepared_entry: &PreparedEntryMetadata,
     ) -> i32 {
         let key = (
             history.rank_key(model),
-            entry.code().to_owned(),
-            entry.text().to_owned(),
+            entry.code(),
+            entry.text(),
             weight_percent,
         );
         if let Some(&score_q16) = self.user_scores.get(&key) {
@@ -585,17 +586,25 @@ impl<'a> PreparedEntryCache<'a> {
 }
 
 fn octagram_bucket_limit(edge: &SegmentEdge, settings: &BeamModelSettings) -> usize {
-    let decoder = &settings.parameters.decoder;
     let is_multi_syllable = edge
         .reading
         .as_deref()
         .is_some_and(|syllables| syllables.len() > 1);
-    let limit = if is_multi_syllable {
-        decoder.max_octagram_multi_syllable_entries
-    } else {
-        decoder.max_octagram_single_syllable_entries
-    };
-    limit.max(decoder.max_edge_entries)
+    #[cfg(test)]
+    let (multi, single, max_edge) = (
+        settings.max_octagram_multi_syllable_entries,
+        settings.max_octagram_single_syllable_entries,
+        settings.max_edge_entries,
+    );
+    #[cfg(not(test))]
+    let (multi, single, max_edge) = (
+        decoder_defaults::MAX_OCTAGRAM_MULTI_SYLLABLE_ENTRIES,
+        decoder_defaults::MAX_OCTAGRAM_SINGLE_SYLLABLE_ENTRIES,
+        decoder_defaults::MAX_EDGE_ENTRIES,
+    );
+    let _ = settings;
+    let limit = if is_multi_syllable { multi } else { single };
+    limit.max(max_edge)
 }
 
 fn static_entry_order(
@@ -617,10 +626,14 @@ fn prepare_bucket_entries<'a>(
     octagram: Option<&OctagramModel>,
     has_user_context: bool,
 ) -> (Vec<PreparedBeamEntry<'a>>, bool) {
+    #[cfg(test)]
+    let max_edge_entries = settings.max_edge_entries;
+    #[cfg(not(test))]
+    let max_edge_entries = decoder_defaults::MAX_EDGE_ENTRIES;
     let limit = if octagram.is_some() {
         Some(octagram_bucket_limit(edge, settings))
     } else if !has_user_context {
-        Some(settings.parameters.decoder.max_edge_entries)
+        Some(max_edge_entries)
     } else {
         None
     };
@@ -636,7 +649,7 @@ fn prepare_bucket_entries<'a>(
     };
 
     let uniform_by_weight = dictionary.key_has_uniform_unit_len(key_id)
-        && settings.parameters.ranking.zero_weight_mass_ratio <= 1.0;
+        && ranking_defaults::ZERO_WEIGHT_MASS_RATIO <= 1.0;
     if uniform_by_weight {
         let mut entries: Vec<_> = dictionary
             .lookup_key(key_id, limit)
@@ -686,52 +699,62 @@ fn prepare_bucket_entries<'a>(
 impl BeamModelSettings {
     pub(super) fn for_dictionary(
         dictionary: &MemoryDictionary,
-        parameters: Arc<EngineParameters>,
         user_context_weight_percent: u8,
         boundary_penalty_units: u8,
     ) -> Self {
-        let weight_scale = DictionaryWeightScale::new(dictionary, &parameters.ranking);
-        let length_bonus_per_character_q16 = parameters.ranking.length_bonus_per_character_q16;
-        let octagram_q16_per_score_point = parameters.octagram.q16_per_score_point;
+        let weight_scale = DictionaryWeightScale::new(dictionary);
         Self {
-            parameters,
             user_context_weight_percent,
             boundary_penalty_units,
             weight_scale,
-            length_bonus_per_character_q16,
-            octagram_q16_per_score_point,
+            length_bonus_per_character_q16: ranking_defaults::LENGTH_BONUS_PER_CHARACTER_Q16,
+            octagram_q16_per_score_point: octagram_defaults::Q16_PER_SCORE_POINT,
+            #[cfg(test)]
+            max_edge_entries: decoder_defaults::MAX_EDGE_ENTRIES,
+            #[cfg(test)]
+            max_octagram_single_syllable_entries:
+                decoder_defaults::MAX_OCTAGRAM_SINGLE_SYLLABLE_ENTRIES,
+            #[cfg(test)]
+            max_octagram_multi_syllable_entries:
+                decoder_defaults::MAX_OCTAGRAM_MULTI_SYLLABLE_ENTRIES,
+            #[cfg(test)]
+            octagram_start_edge_entries: decoder_defaults::OCTAGRAM_START_EDGE_ENTRIES,
         }
     }
 
     #[cfg(test)]
     pub(super) fn new(user_context_weight_percent: u8, boundary_penalty_units: u8) -> Self {
         Self {
-            parameters: Arc::clone(yivacy_rules::default_engine_parameters()),
             user_context_weight_percent,
             boundary_penalty_units,
             weight_scale: DictionaryWeightScale::default(),
-            length_bonus_per_character_q16: RankingParameters::DEFAULT
-                .length_bonus_per_character_q16,
-            octagram_q16_per_score_point: OctagramParameters::DEFAULT.q16_per_score_point,
+            length_bonus_per_character_q16: ranking_defaults::LENGTH_BONUS_PER_CHARACTER_Q16,
+            octagram_q16_per_score_point: octagram_defaults::Q16_PER_SCORE_POINT,
+            max_edge_entries: decoder_defaults::MAX_EDGE_ENTRIES,
+            max_octagram_single_syllable_entries:
+                decoder_defaults::MAX_OCTAGRAM_SINGLE_SYLLABLE_ENTRIES,
+            max_octagram_multi_syllable_entries:
+                decoder_defaults::MAX_OCTAGRAM_MULTI_SYLLABLE_ENTRIES,
+            octagram_start_edge_entries: decoder_defaults::OCTAGRAM_START_EDGE_ENTRIES,
         }
     }
 
     #[cfg(test)]
     pub(super) fn default_test() -> Self {
         Self::new(
-            RankingParameters::DEFAULT.user_context_weight_percent,
-            RankingParameters::DEFAULT.boundary_penalty_units,
+            ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
+            ranking_defaults::BOUNDARY_PENALTY_UNITS,
         )
     }
 
     pub(super) fn user_context_weight_percent(&self) -> u8 {
         self.user_context_weight_percent
-            .min(self.parameters.ranking.max_user_context_weight_percent)
+            .min(ranking_defaults::MAX_USER_CONTEXT_WEIGHT_PERCENT)
     }
 }
 
-pub(super) struct ExtensionScoreInput<'a> {
-    pub(super) entry: BeamEntry<'a>,
+pub(super) struct ExtensionScoreInput<'a, 'data> {
+    pub(super) entry: BeamEntry<'data>,
     pub(super) ends_input: bool,
     pub(super) settings: &'a BeamModelSettings,
     pub(super) edge_penalty_q16: i32,
@@ -764,7 +787,7 @@ impl<'model> BeamScoringContext<'model> {
             return Some(0);
         }
         prepared_context?
-            .constant_score(ends_input, &settings.parameters.octagram)
+            .constant_score(ends_input)
             .map(|raw_score| {
                 octagram_score_q16_with_scale(raw_score, settings.octagram_q16_per_score_point)
             })
@@ -773,7 +796,7 @@ impl<'model> BeamScoringContext<'model> {
     pub(super) fn prepared_octagram_context(
         &self,
         path: &impl ScoredPathContext,
-        score_cache: Option<&mut BeamScoreCache>,
+        score_cache: Option<&mut BeamScoreCache<'_>>,
     ) -> Option<PreparedOctagramContext> {
         self.octagram_for(path).map(|model| match score_cache {
             Some(cache) => {
@@ -791,11 +814,11 @@ impl<'model> BeamScoringContext<'model> {
             .map(|_| path.history_snapshot(self.initial_context))
     }
 
-    pub(super) fn extension_score_parts_q16(
+    pub(super) fn extension_score_parts_q16<'data>(
         &self,
         path: &impl ScoredPathContext,
-        input: &ExtensionScoreInput<'_>,
-        mut score_cache: Option<&mut BeamScoreCache>,
+        input: &ExtensionScoreInput<'_, 'data>,
+        mut score_cache: Option<&mut BeamScoreCache<'data>>,
     ) -> EntryScoreParts {
         let settings = input.settings;
         let octagram_score = input.prepared_octagram_score.unwrap_or_else(|| {
@@ -808,7 +831,6 @@ impl<'model> BeamScoringContext<'model> {
                         &prepared_word
                     }
                 };
-                let octagram_parameters = &settings.parameters.octagram;
                 let prepared;
                 let context = match input.prepared_context {
                     Some(context) => context,
@@ -832,14 +854,8 @@ impl<'model> BeamScoringContext<'model> {
                         context,
                         word,
                         input.ends_input,
-                        octagram_parameters,
                     ),
-                    None => model.score_prepared_word(
-                        context,
-                        word,
-                        input.ends_input,
-                        octagram_parameters,
-                    ),
+                    None => model.score_prepared_word(context, word, input.ends_input),
                 };
                 octagram_score_q16_with_scale(raw_score, settings.octagram_q16_per_score_point)
             })
@@ -891,40 +907,22 @@ pub(super) struct EntryScoreParts {
 }
 
 impl EntryScoreParts {
-    pub(super) fn scores(self, path: &impl ScoredPathContext) -> (i32, i32, i32) {
-        let score = path
-            .score_q16()
-            .saturating_add(self.base)
-            .saturating_add(self.user)
-            .saturating_add(self.octagram)
-            .saturating_sub(self.boundary_penalty)
-            .saturating_sub(self.edge_penalty);
+    pub(super) fn scores(self, path: &impl ScoredPathContext) -> (i64, i64, i64) {
+        let score = path.score_q16()
+            + i64::from(self.base)
+            + i64::from(self.user)
+            + i64::from(self.octagram)
+            - i64::from(self.boundary_penalty)
+            - i64::from(self.edge_penalty);
         (
             score,
-            path.octagram_score_q16().saturating_add(self.octagram),
-            path.user_score_q16().saturating_add(self.user),
+            path.octagram_score_q16() + i64::from(self.octagram),
+            path.user_score_q16() + i64::from(self.user),
         )
     }
 
     pub(super) fn relative_delta(self) -> i64 {
         i64::from(self.base) + i64::from(self.user) + i64::from(self.octagram)
-    }
-
-    pub(super) fn relative_prefix_bounds(self) -> (i64, i64, i64) {
-        let increments = [
-            i64::from(self.base),
-            i64::from(self.user),
-            i64::from(self.octagram),
-        ];
-        let mut total = 0_i64;
-        let mut minimum = 0_i64;
-        let mut maximum = 0_i64;
-        for increment in increments {
-            total += increment;
-            minimum = minimum.min(total);
-            maximum = maximum.max(total);
-        }
-        (minimum, maximum, total)
     }
 
     pub(super) fn with_penalties(self, boundary_penalty: i32, edge_penalty: i32) -> Self {
@@ -958,12 +956,7 @@ pub(super) fn score_dictionary_text_with_context(
                     &prepared
                 }
             };
-            let raw_score = model.score_prepared_word(
-                context,
-                &word,
-                ends_input,
-                &settings.parameters.octagram,
-            );
+            let raw_score = model.score_prepared_word(context, &word, ends_input);
             octagram_score_q16_with_scale(raw_score, settings.octagram_q16_per_score_point)
         })
     } else {

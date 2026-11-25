@@ -4,6 +4,7 @@ use super::data::{UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryP
 use super::overlay::PublishedContextSnapshot;
 #[cfg(test)]
 use super::overlay::UserOverlay;
+use super::policy::StoreLimits;
 use super::storage::parse_user_export;
 use super::writer::{enqueue_learning_event, writer_loop, WriterMessage};
 use std::path::Path;
@@ -24,7 +25,7 @@ pub struct QueueStats {
 
 /// Non-blocking learning writer with an in-memory overlay.
 pub struct LearningStore {
-    parameters: Arc<yivacy_rules::LearningParameters>,
+    limits: StoreLimits,
     context_snapshot: PublishedContextSnapshot,
     sender: SyncSender<WriterMessage>,
     writer: Option<JoinHandle<()>>,
@@ -57,8 +58,9 @@ pub(super) struct QueueCounters {
 
 impl LearningStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, YivacyError> {
-        Self::open_with_parameters(path, yivacy_rules::LearningParameters::default())
+        Self::open_with_limits(path, StoreLimits::DEFAULT)
     }
+
     pub fn open_with_parameters(
         path: impl AsRef<Path>,
         parameters: yivacy_rules::LearningParameters,
@@ -66,18 +68,23 @@ impl LearningStore {
         parameters
             .validate()
             .map_err(|_| YivacyError::new(ErrorCode::InvalidInput))?;
-        let parameters = Arc::new(parameters);
+        Self::open_with_limits(path, StoreLimits::DEFAULT)
+    }
+
+    pub(super) fn open_with_limits(
+        path: impl AsRef<Path>,
+        limits: StoreLimits,
+    ) -> Result<Self, YivacyError> {
         let path = path.as_ref().to_path_buf();
         let context_snapshot = PublishedContextSnapshot::default();
         let stats = Arc::new(QueueCounters {
-            limit: parameters.max_pending_events as u64,
+            limit: limits.max_pending_events as u64,
             ..QueueCounters::default()
         });
         let available = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (sender, receiver) = mpsc::sync_channel(parameters.max_pending_events);
+        let (sender, receiver) = mpsc::sync_channel(limits.max_pending_events);
         let (ready_sender, ready_receiver) = mpsc::sync_channel(0);
         let writer_path = path;
-        let writer_parameters = Arc::clone(&parameters);
         let writer_context_snapshot = Arc::clone(&context_snapshot);
         let writer_stats = Arc::clone(&stats);
         let writer_available = Arc::clone(&available);
@@ -86,7 +93,7 @@ impl LearningStore {
             .spawn(move || {
                 writer_loop(
                     writer_path,
-                    writer_parameters,
+                    limits,
                     receiver,
                     ready_sender,
                     writer_context_snapshot,
@@ -107,7 +114,7 @@ impl LearningStore {
             }
         }
         Ok(Self {
-            parameters,
+            limits,
             context_snapshot,
             sender,
             writer: Some(writer),
@@ -150,7 +157,7 @@ impl LearningStore {
     /// Validates and atomically replaces all committed learning rows.
     pub fn import_json(&self, bytes: &[u8]) -> Result<(), YivacyError> {
         let export = parse_user_export(bytes)?;
-        export.validate_with_parameters(&self.parameters)?;
+        export.validate_with_limits(&self.limits)?;
         self.request(ErrorCode::Internal, |ack| WriterMessage::Replace {
             export,
             ack,
@@ -209,7 +216,7 @@ impl LearningStore {
     /// Atomically unions a validated backup with the committed local data.
     pub fn merge_json(&self, bytes: &[u8]) -> Result<super::UserDataMergeReport, YivacyError> {
         let export = parse_user_export(bytes)?;
-        export.validate_with_parameters(&self.parameters)?;
+        export.validate_with_limits(&self.limits)?;
         self.request(ErrorCode::Io, |ack| WriterMessage::Merge { export, ack })
     }
 

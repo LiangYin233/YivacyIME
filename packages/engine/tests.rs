@@ -1391,7 +1391,8 @@ macro_rules! yivacy_tests {
             assert_eq!(gram_err.stage, EngineOpenStage::Octagram);
 
             let mut bad_params = (*default_engine_parameters()).as_ref().clone();
-            bad_params.decoder.beam_width = 0;
+            bad_params.pinyin.max_correction_edits =
+                yivacy_rules::PinyinParameters::CORRECTION_EDIT_LIMIT + 1;
             let mut param_opts = EngineOpenOptions::new(&dict_path);
             param_opts.parameters = Arc::new(bad_params);
             let param_err = Engine::open(param_opts)
@@ -1421,17 +1422,19 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn valid_full_spelling_sentence_commits_exact_candidate_instead_of_raw_input() {
-            let dict = MemoryDictionary::new([
+            let mut entries = vec![
                 DictionaryEntry::from_syllables("唐装", ["tang", "zhuang"], 10),
-                DictionaryEntry::from_syllables("洋装", ["yang", "zhuang"], 1_000_000),
-                DictionaryEntry::from_syllables("佯装", ["yang", "zhuang"], 900_000),
-                DictionaryEntry::from_syllables("阳装", ["yang", "zhuang"], 800_000),
-                DictionaryEntry::from_syllables("样装", ["yang", "zhuang"], 700_000),
                 DictionaryEntry::from_syllables("吗", ["ma"], 10_000),
-            ]);
-            let mut parameters = EngineParameters::default();
-            parameters.decoder.beam_width = 4;
-            let engine = Engine::from_parameters(dict, parameters).unwrap();
+            ];
+            for i in 0..50 {
+                entries.push(DictionaryEntry::from_syllables(
+                    format!("装{i:02}"),
+                    ["yang", "zhuang"],
+                    1_000_000 - i * 1_000,
+                ));
+            }
+            let dict = MemoryDictionary::new(entries);
+            let engine = Engine::with_dictionary(dict);
             let mut session = engine.new_session();
 
             let typed = session

@@ -94,19 +94,19 @@ macro_rules! yivacy_tests {
 
             let engine_cfg = EngineConfig::default();
             let json = serde_json::to_vec(&engine_cfg).unwrap();
-            let parsed: EngineConfig = yivacy_rules::parse_validated_json(&json).unwrap();
+            let parsed: EngineConfig = crate::config_file::parse_validated_json(&json).unwrap();
             let (params, server) = parsed.into_parts();
             assert_eq!(server, ServerParameters::DEFAULT);
             assert_eq!(params.pinyin, engine_cfg.pinyin);
 
-            assert!(yivacy_rules::parse_validated_json::<EngineConfig>(br#"{"unknown":1}"#).is_err());
+            assert!(crate::config_file::parse_validated_json::<EngineConfig>(br#"{"unknown":1}"#).is_err());
             assert!(
-                yivacy_rules::parse_validated_json::<EngineConfig>(
+                crate::config_file::parse_validated_json::<EngineConfig>(
                     br#"{"server":{"frame_timeout_ms":0}}"#
                 )
                 .is_err()
             );
-            let shipped: EngineConfig = yivacy_rules::parse_validated_json(include_bytes!(
+            let shipped: EngineConfig = crate::config_file::parse_validated_json(include_bytes!(
                 "../../../../assets/config/engine.default.json"
             ))
             .unwrap();

@@ -7,11 +7,12 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_dict::{DictionaryEntryView, MemoryDictionary};
 use yivacy_pinyin::{default_spelling_rules, PinyinGraph, SpellingRules};
-use yivacy_rules::{default_engine_parameters, EngineParameters};
-
-use yivacy_types::{
-    is_cancelled, Candidate, CandidateSource, LearningToken, Segment, SegmentKind, YivacyError,
+use yivacy_rules::{
+    decoder_defaults, default_engine_parameters, ranking_defaults, EngineParameters,
+    PinyinParameters,
 };
+
+use yivacy_types::{is_cancelled, Segment, SegmentKind, YivacyError};
 
 /// One bounded edge in the input segmentation DAG.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -165,14 +166,11 @@ enum PinyinGraphEdgeMode {
     },
 }
 
-fn effective_correction_edit_penalty_q16(
-    parameters: &EngineParameters,
-    full_spelling_coverage: bool,
-) -> i32 {
+fn effective_correction_edit_penalty_q16(full_spelling_coverage: bool) -> i32 {
     if full_spelling_coverage {
-        parameters.ranking.full_spelling_correction_edit_penalty_q16
+        ranking_defaults::FULL_SPELLING_CORRECTION_EDIT_PENALTY_Q16
     } else {
-        parameters.ranking.correction_edit_penalty_q16
+        ranking_defaults::CORRECTION_EDIT_PENALTY_Q16
     }
 }
 
@@ -199,11 +197,31 @@ impl SegmentationAnalysis {
         parameters: Arc<EngineParameters>,
         cancellation: Option<&AtomicBool>,
     ) -> Option<Self> {
+        Self::new_incremental_with_max_edges(
+            dictionary,
+            code,
+            max_correction_edits,
+            previous,
+            parameters,
+            decoder_defaults::MAX_SEGMENT_EDGES,
+            cancellation,
+        )
+    }
+
+    pub(crate) fn new_incremental_with_max_edges(
+        dictionary: &MemoryDictionary,
+        code: &str,
+        max_correction_edits: u8,
+        previous: Option<&Self>,
+        parameters: Arc<EngineParameters>,
+        max_segment_edges: usize,
+        cancellation: Option<&AtomicBool>,
+    ) -> Option<Self> {
         if is_cancelled(cancellation) {
             return None;
         }
         let max_correction_edits =
-            max_correction_edits.min(parameters.pinyin.correction_edit_limit);
+            max_correction_edits.min(PinyinParameters::CORRECTION_EDIT_LIMIT);
         let previous = previous.filter(|old| {
             Arc::ptr_eq(&old.parameters, &parameters) || old.parameters == parameters
         });
@@ -227,7 +245,7 @@ impl SegmentationAnalysis {
             dictionary,
             code,
             &graph,
-            &parameters,
+            max_segment_edges,
             cancellation,
             previous.map(|analysis| &analysis.pinyin_match_cache),
         )?;
@@ -236,10 +254,7 @@ impl SegmentationAnalysis {
         } else if full_spelling_coverage {
             max_correction_edits
         } else {
-            parameters
-                .pinyin
-                .max_sentence_correction_edits
-                .max(max_correction_edits)
+            PinyinParameters::MAX_SENTENCE_CORRECTION_EDITS.max(max_correction_edits)
         };
         let mut correction_match_caches = previous
             .map(|analysis| analysis.correction_match_caches.clone())
@@ -250,7 +265,7 @@ impl SegmentationAnalysis {
         } else {
             let cache_slot = usize::from(full_spelling_coverage);
             let correction_edit_penalty_q16 =
-                effective_correction_edit_penalty_q16(&parameters, full_spelling_coverage);
+                effective_correction_edit_penalty_q16(full_spelling_coverage);
             let correction_graph = PinyinGraph::new_incremental_with_rules(
                 code,
                 max_correction_edits,
@@ -264,7 +279,6 @@ impl SegmentationAnalysis {
                     max_edits: effective_sentence_edits,
                     edit_penalty_q16: correction_edit_penalty_q16,
                 },
-                &parameters,
                 cancellation,
                 correction_match_caches[cache_slot].as_ref(),
             )?;
@@ -291,12 +305,8 @@ impl SegmentationAnalysis {
         })
     }
 
-    pub(crate) fn parameters(&self) -> &Arc<EngineParameters> {
-        &self.parameters
-    }
-
     pub(super) fn correction_edit_penalty_q16(&self) -> i32 {
-        effective_correction_edit_penalty_q16(&self.parameters, self.full_spelling_coverage)
+        effective_correction_edit_penalty_q16(self.full_spelling_coverage)
     }
 
     pub(crate) fn spelling_rules(&self) -> &Arc<SpellingRules> {
@@ -306,317 +316,6 @@ impl SegmentationAnalysis {
     /// Original query analyzed by this object.
     pub(crate) fn code(&self) -> &str {
         self.pinyin_graph.input()
-    }
-
-    fn code_match_kind(&self, code: &str) -> CandidateMatchKind {
-        if code == self.code().replace('\'', "") {
-            CandidateMatchKind::FullSpelling
-        } else {
-            CandidateMatchKind::PrefixCompletion
-        }
-    }
-
-    fn reading_match_kind(&self, reading: &[String]) -> Option<CandidateMatchKind> {
-        self.pinyin_graph
-            .matches_reading_full_span(
-                reading,
-                self.parameters().decoder.max_pinyin_graph_states_per_start,
-            )
-            .map(|(_, used_abbreviation)| {
-                if !used_abbreviation {
-                    CandidateMatchKind::FullSpelling
-                } else {
-                    CandidateMatchKind::Abbreviation
-                }
-            })
-    }
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum AuthoritativeReading {
-    Unique(u32),
-    Ambiguous,
-    Literal,
-}
-
-#[derive(Clone, Copy)]
-struct BucketRowState {
-    reading: AuthoritativeReading,
-    best_kind: Option<CandidateMatchKind>,
-}
-
-impl BucketRowState {
-    fn new(reading_idx: Option<u32>, kind: Option<CandidateMatchKind>) -> Self {
-        Self {
-            reading: reading_idx
-                .map_or(AuthoritativeReading::Literal, AuthoritativeReading::Unique),
-            best_kind: kind,
-        }
-    }
-
-    fn merge(&mut self, reading_idx: Option<u32>, kind: Option<CandidateMatchKind>) {
-        if let Some(idx) = reading_idx {
-            self.reading = match self.reading {
-                AuthoritativeReading::Literal => AuthoritativeReading::Unique(idx),
-                AuthoritativeReading::Unique(existing) if existing != idx => {
-                    AuthoritativeReading::Ambiguous
-                }
-                other => other,
-            };
-        }
-        if self.best_kind != Some(CandidateMatchKind::FullSpelling) && kind.is_some() {
-            self.best_kind = kind;
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-struct KeyReadingInfo {
-    key_id: u32,
-    reading_idx: Option<u32>,
-    kind: Option<CandidateMatchKind>,
-}
-
-struct KeyReadingBucket<'a> {
-    distinct_readings: Vec<Arc<[String]>>,
-    keys: Vec<KeyReadingInfo>,
-    rows: HashMap<&'a str, BucketRowState>,
-    rows_scanned: bool,
-    has_match_kinds: bool,
-    uniform_kind: Option<Option<CandidateMatchKind>>,
-    uniform_reading: Option<AuthoritativeReading>,
-}
-
-impl KeyReadingBucket<'_> {
-    fn reading_vec(&self, code: &str, reading: AuthoritativeReading) -> Vec<String> {
-        match reading {
-            AuthoritativeReading::Unique(idx) => self.distinct_readings[idx as usize].to_vec(),
-            AuthoritativeReading::Literal => vec![code.to_owned()],
-            AuthoritativeReading::Ambiguous => Vec::new(),
-        }
-    }
-}
-
-fn build_key_reading_bucket<'a>(
-    dictionary: &'a MemoryDictionary,
-    analysis: Option<&SegmentationAnalysis>,
-    code: &str,
-    cancellation: Option<&AtomicBool>,
-) -> Option<KeyReadingBucket<'a>> {
-    let fallback = analysis.map(|analysis| analysis.code_match_kind(code));
-    let key_range = dictionary.exact_code_range(code);
-    let mut distinct_readings: Vec<Arc<[String]>> = Vec::new();
-    let mut reading_kinds: Vec<Option<CandidateMatchKind>> = Vec::new();
-    let mut keys = Vec::with_capacity(key_range.len());
-    for key_index in key_range {
-        if is_cancelled(cancellation) {
-            return None;
-        }
-        let key_id = key_index as u32;
-        let (reading_idx, kind) = if dictionary.key_is_authoritative(key_id) {
-            let syllables = dictionary.key_syllables(key_id);
-            let idx = distinct_readings
-                .iter()
-                .position(|existing| existing.iter().map(String::as_str).eq(syllables))
-                .unwrap_or_else(|| {
-                    let syllables_vec: Vec<String> = syllables.map(str::to_owned).collect();
-                    let reading: Arc<[String]> = syllables_vec.into();
-                    let kind = analysis.and_then(|analysis| analysis.reading_match_kind(&reading));
-                    let idx = distinct_readings.len();
-                    distinct_readings.push(reading);
-                    reading_kinds.push(kind);
-                    idx
-                });
-            (Some(idx as u32), reading_kinds[idx])
-        } else {
-            (
-                None,
-                fallback.filter(|&kind| kind == CandidateMatchKind::FullSpelling),
-            )
-        };
-        keys.push(KeyReadingInfo {
-            key_id,
-            reading_idx,
-            kind,
-        });
-    }
-    let uniform_kind = if analysis.is_none() {
-        None
-    } else if keys.is_empty() {
-        Some(None)
-    } else {
-        let first_kind = keys[0].kind;
-        keys.iter()
-            .all(|key| key.kind == first_kind)
-            .then_some(first_kind)
-    };
-    let uniform_reading = match keys.as_slice() {
-        [only] => Some(
-            only.reading_idx
-                .map_or(AuthoritativeReading::Literal, AuthoritativeReading::Unique),
-        ),
-        _ => None,
-    };
-    Some(KeyReadingBucket {
-        distinct_readings,
-        keys,
-        rows: HashMap::new(),
-        rows_scanned: false,
-        has_match_kinds: analysis.is_some(),
-        uniform_kind,
-        uniform_reading,
-    })
-}
-
-/// Resolves match classifications and authoritative readings once per homophone
-/// bucket during a refresh.
-pub(super) struct ReadingCache<'a> {
-    dictionary: &'a MemoryDictionary,
-    buckets: HashMap<String, KeyReadingBucket<'a>>,
-    #[cfg(feature = "benchmark-timings")]
-    pub(super) bucket_scans: u64,
-    #[cfg(feature = "benchmark-timings")]
-    pub(super) rows_scanned: u64,
-}
-
-impl<'a> ReadingCache<'a> {
-    pub(super) fn new(dictionary: &'a MemoryDictionary) -> Self {
-        Self {
-            dictionary,
-            buckets: HashMap::new(),
-            #[cfg(feature = "benchmark-timings")]
-            bucket_scans: 0,
-            #[cfg(feature = "benchmark-timings")]
-            rows_scanned: 0,
-        }
-    }
-
-    fn ensure_bucket(
-        &mut self,
-        code: &str,
-        analysis: Option<&SegmentationAnalysis>,
-        cancellation: Option<&AtomicBool>,
-    ) -> Option<&KeyReadingBucket<'a>> {
-        let needs_build = match self.buckets.get(code) {
-            Some(bucket) => analysis.is_some() && !bucket.has_match_kinds,
-            None => true,
-        };
-        if needs_build {
-            #[cfg(feature = "benchmark-timings")]
-            {
-                self.bucket_scans += 1;
-            }
-            let bucket = build_key_reading_bucket(self.dictionary, analysis, code, cancellation)?;
-            self.buckets.insert(code.to_owned(), bucket);
-        }
-        self.buckets.get(code)
-    }
-
-    fn resolve_row(
-        &mut self,
-        code: &str,
-        text: &str,
-        cancellation: Option<&AtomicBool>,
-    ) -> Option<Option<BucketRowState>> {
-        let bucket = self.buckets.get_mut(code)?;
-        if bucket.keys.is_empty() {
-            return Some(None);
-        }
-        if let Some(&cached) = bucket.rows.get(text) {
-            return Some(Some(cached));
-        }
-        if !bucket.rows_scanned {
-            for key in &bucket.keys {
-                for row_id in self.dictionary.key_rows(key.key_id) {
-                    if is_cancelled(cancellation) {
-                        return None;
-                    }
-                    #[cfg(feature = "benchmark-timings")]
-                    {
-                        self.rows_scanned += 1;
-                    }
-                    let row_text = self.dictionary.row_text(row_id);
-                    bucket
-                        .rows
-                        .entry(row_text)
-                        .and_modify(|state| state.merge(key.reading_idx, key.kind))
-                        .or_insert_with(|| BucketRowState::new(key.reading_idx, key.kind));
-                }
-            }
-            bucket.rows_scanned = true;
-        }
-        Some(bucket.rows.get(text).copied())
-    }
-
-    fn match_kind(
-        &mut self,
-        analysis: &SegmentationAnalysis,
-        code: &str,
-        text: &str,
-    ) -> CandidateMatchKind {
-        let fallback = analysis.code_match_kind(code);
-        let Some(bucket) = self.ensure_bucket(code, Some(analysis), None) else {
-            return fallback;
-        };
-        if let Some(uniform) = bucket.uniform_kind {
-            return uniform.unwrap_or(fallback);
-        }
-        self.resolve_row(code, text, None)
-            .flatten()
-            .and_then(|state| state.best_kind)
-            .unwrap_or(fallback)
-    }
-
-    /// Classifies a candidate using its decoded reading when complete, falling
-    /// back to the cached homophone bucket for `(candidate.code, candidate.text)`.
-    pub(super) fn candidate_match_kind(
-        &mut self,
-        analysis: &SegmentationAnalysis,
-        candidate: &Candidate,
-        token_path: Option<&[LearningToken]>,
-    ) -> CandidateMatchKind {
-        if usize::from(candidate.consumed_code_len) < analysis.pinyin_graph.input_len() {
-            return CandidateMatchKind::PartialSelection;
-        }
-        if let Some(tokens) = token_path
-            .filter(|tokens| !tokens.is_empty() && tokens.iter().all(|t| !t.reading.is_empty()))
-        {
-            let reading: Vec<String> = tokens
-                .iter()
-                .flat_map(|token| token.reading.iter().cloned())
-                .collect();
-            return analysis
-                .reading_match_kind(&reading)
-                .unwrap_or(CandidateMatchKind::PrefixCompletion);
-        }
-        self.match_kind(analysis, &candidate.code, &candidate.text)
-    }
-
-    pub(super) fn path_with_code(
-        &mut self,
-        candidate: &Candidate,
-        code: &str,
-        text: &str,
-        cancellation: Option<&AtomicBool>,
-    ) -> Option<Vec<LearningToken>> {
-        if candidate.source != CandidateSource::Dictionary || candidate.is_correction() {
-            return Some(Vec::new());
-        }
-        let reading = {
-            let bucket = self.ensure_bucket(code, None, cancellation)?;
-            if let Some(uniform) = bucket.uniform_reading {
-                bucket.reading_vec(code, uniform)
-            } else {
-                let state = self.resolve_row(code, text, cancellation)?;
-                let bucket = &self.buckets[code];
-                state.map_or_else(Vec::new, |state| bucket.reading_vec(code, state.reading))
-            }
-        };
-        Some(vec![LearningToken {
-            code: code.to_owned(),
-            text: text.to_owned(),
-            reading,
-        }])
     }
 }
 
@@ -714,7 +413,6 @@ fn mark_embedded_literal_edges(chars: &[char], edges: &mut [SegmentEdge]) {
 fn collect_literal_and_raw_edges(
     dictionary: &MemoryDictionary,
     chars: &[char],
-    parameters: &EngineParameters,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<SegmentEdge>> {
     let mut edges = Vec::new();
@@ -784,7 +482,7 @@ fn collect_literal_and_raw_edges(
                 None,
                 key,
                 SegmentKind::Partial,
-                parameters.ranking.partial_prefix_penalty_q16,
+                ranking_defaults::PARTIAL_PREFIX_PENALTY_Q16,
             ));
         }
 
@@ -795,7 +493,7 @@ fn collect_literal_and_raw_edges(
             None,
             chars[start].to_string(),
             SegmentKind::Raw,
-            parameters.ranking.raw_segment_penalty_q16,
+            ranking_defaults::RAW_SEGMENT_PENALTY_Q16,
         ));
     }
     Some(edges)
@@ -806,7 +504,7 @@ fn apply_segment_edge_budget(
     edges: Vec<SegmentEdge>,
     input_len: usize,
     full_spelling_coverage: bool,
-    parameters: &EngineParameters,
+    max_segment_edges: usize,
     cancellation: Option<&AtomicBool>,
 ) -> Option<(Vec<SegmentEdge>, bool)> {
     let mut raw_edges = Vec::new();
@@ -818,10 +516,7 @@ fn apply_segment_edge_budget(
             ranked_edges.push(edge);
         }
     }
-    let non_raw_limit = parameters
-        .decoder
-        .max_segment_edges
-        .saturating_sub(raw_edges.len());
+    let non_raw_limit = max_segment_edges.saturating_sub(raw_edges.len());
     let mut post_full_spelling = full_spelling_coverage;
     // Raw coverage and an available complete route take priority over the total edge budget.
     // Keep this minimum set even when no budget remains for alternatives.
@@ -832,7 +527,6 @@ fn apply_segment_edge_budget(
                 ranked_edges,
                 input_len,
                 non_raw_limit,
-                parameters,
                 cancellation,
             )?;
             if primary_pruned {
@@ -845,7 +539,6 @@ fn apply_segment_edge_budget(
                 ranked_edges,
                 input_len,
                 non_raw_limit,
-                parameters,
                 cancellation,
             )?
         };
@@ -859,7 +552,7 @@ fn segment_edges_inner_with_graph(
     dictionary: &MemoryDictionary,
     code: &str,
     graph: &PinyinGraph,
-    parameters: &EngineParameters,
+    max_segment_edges: usize,
     cancellation: Option<&AtomicBool>,
     previous_match_cache: Option<&yivacy_dict::PinyinGraphMatchCache>,
 ) -> Option<(Vec<SegmentEdge>, bool, yivacy_dict::PinyinGraphMatchCache)> {
@@ -874,12 +567,11 @@ fn segment_edges_inner_with_graph(
         return None;
     }
     let chars: Vec<char> = code.chars().collect();
-    let mut edges = collect_literal_and_raw_edges(dictionary, &chars, parameters, cancellation)?;
+    let mut edges = collect_literal_and_raw_edges(dictionary, &chars, cancellation)?;
     let (pinyin_edges, pinyin_match_cache) = pinyin_code_edges_with_graph(
         dictionary,
         graph,
         PinyinGraphEdgeMode::Exact,
-        parameters,
         cancellation,
         previous_match_cache,
     )?;
@@ -900,7 +592,7 @@ fn segment_edges_inner_with_graph(
         edges,
         chars.len(),
         full_spelling_coverage,
-        parameters,
+        max_segment_edges,
         cancellation,
     )?;
     Some((budgeted, full_spelling_coverage, pinyin_match_cache))
@@ -914,7 +606,6 @@ fn retain_full_spelling_budget(
     ranked_edges: Vec<SegmentEdge>,
     input_len: usize,
     non_raw_limit: usize,
-    parameters: &EngineParameters,
     cancellation: Option<&AtomicBool>,
 ) -> Option<(Vec<SegmentEdge>, bool)> {
     let (mut primary, secondary): (Vec<_>, Vec<_>) = ranked_edges
@@ -925,14 +616,8 @@ fn retain_full_spelling_budget(
         primary.extend(secondary.into_iter().take(remaining));
         return Some((primary, false));
     }
-    let pruned = prune_mixed_segment_edges(
-        dictionary,
-        primary,
-        input_len,
-        non_raw_limit,
-        parameters,
-        cancellation,
-    )?;
+    let pruned =
+        prune_mixed_segment_edges(dictionary, primary, input_len, non_raw_limit, cancellation)?;
     Some((pruned, true))
 }
 
@@ -941,12 +626,11 @@ pub(super) fn prune_mixed_segment_edges(
     edges: Vec<SegmentEdge>,
     input_len: usize,
     limit: usize,
-    parameters: &EngineParameters,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<SegmentEdge>> {
     let mut by_start = vec![Vec::new(); input_len];
     let mut scores = Vec::with_capacity(edges.len());
-    let weight_scale = DictionaryWeightScale::new(dictionary, &parameters.ranking);
+    let weight_scale = DictionaryWeightScale::new(dictionary);
     for (index, edge) in edges.iter().enumerate() {
         if is_cancelled(cancellation) {
             return None;
@@ -955,8 +639,7 @@ pub(super) fn prune_mixed_segment_edges(
         scores.push(
             lookup_edge_entries(dictionary, edge, usize::MAX)
                 .map(|entry| {
-                    edge_entry_score_q16(weight_scale, &parameters.ranking, edge, entry)
-                        .saturating_sub(edge.penalty_q16)
+                    edge_entry_score_q16(weight_scale, edge, entry).saturating_sub(edge.penalty_q16)
                 })
                 .max()
                 .unwrap_or(i32::MIN),
@@ -1108,7 +791,6 @@ fn pinyin_code_edges_with_graph(
     dictionary: &MemoryDictionary,
     graph: &PinyinGraph,
     mode: PinyinGraphEdgeMode,
-    parameters: &EngineParameters,
     cancellation: Option<&AtomicBool>,
     previous_match_cache: Option<&yivacy_dict::PinyinGraphMatchCache>,
 ) -> Option<(Vec<SegmentEdge>, yivacy_dict::PinyinGraphMatchCache)> {
@@ -1123,8 +805,8 @@ fn pinyin_code_edges_with_graph(
             let (matches, cache) = dictionary.correction_codes_matching_pinyin_graph(
                 graph,
                 max_edits,
-                parameters.decoder.max_pinyin_graph_states_per_start,
-                parameters.decoder.max_pinyin_code_matches,
+                decoder_defaults::MAX_PINYIN_GRAPH_STATES_PER_START,
+                decoder_defaults::MAX_PINYIN_CODE_MATCHES,
                 previous_match_cache,
                 cancellation,
             )?;
@@ -1134,8 +816,8 @@ fn pinyin_code_edges_with_graph(
             let (matches, cache) = dictionary.codes_matching_pinyin_graph(
                 graph,
                 0,
-                parameters.decoder.max_pinyin_graph_states_per_start,
-                parameters.decoder.max_pinyin_code_matches,
+                decoder_defaults::MAX_PINYIN_GRAPH_STATES_PER_START,
+                decoder_defaults::MAX_PINYIN_CODE_MATCHES,
                 previous_match_cache,
                 cancellation,
             )?;
@@ -1180,18 +862,14 @@ pub(crate) fn best_segments_with_analysis_settings(
     boundary_penalty_units: u8,
     cancellation: Option<&AtomicBool>,
 ) -> Result<Option<Vec<Segment>>, YivacyError> {
-    let Some(segmentation_scores_q16) = score_segmentation_edges(
-        dictionary,
-        &analysis.edges,
-        analysis.parameters(),
-        cancellation,
-    ) else {
+    let Some(segmentation_scores_q16) =
+        score_segmentation_edges(dictionary, &analysis.edges, cancellation)
+    else {
         return Ok(None);
     };
-    let penalty = i32::from(
-        boundary_penalty_units.min(analysis.parameters().ranking.max_boundary_penalty_units),
-    )
-    .saturating_mul(analysis.parameters().ranking.segment_boundary_q16_per_unit);
+    let penalty =
+        i32::from(boundary_penalty_units.min(ranking_defaults::MAX_BOUNDARY_PENALTY_UNITS))
+            .saturating_mul(ranking_defaults::SEGMENT_BOUNDARY_Q16_PER_UNIT);
     best_segments_from_edges(
         analysis.code(),
         &analysis.edges,
@@ -1203,19 +881,18 @@ pub(crate) fn best_segments_with_analysis_settings(
 
 fn edge_entry_score_q16(
     weight_scale: DictionaryWeightScale,
-    ranking: &yivacy_rules::RankingParameters,
     edge: &SegmentEdge,
     entry: DictionaryEntryView<'_>,
 ) -> i32 {
     let ascii_penalty = if edge.penalize_embedded_ascii && entry.text().is_ascii() {
-        ranking.embedded_literal_penalty_q16
+        ranking_defaults::EMBEDDED_LITERAL_PENALTY_Q16
     } else {
         0
     };
     entry_score_q16_with_length_bonus(
         entry.weight(),
         entry.text(),
-        ranking.length_bonus_per_character_q16,
+        ranking_defaults::LENGTH_BONUS_PER_CHARACTER_Q16,
         weight_scale,
     )
     .saturating_sub(ascii_penalty)
@@ -1224,19 +901,18 @@ fn edge_entry_score_q16(
 fn score_segmentation_edges(
     dictionary: &MemoryDictionary,
     edges: &[SegmentEdge],
-    parameters: &EngineParameters,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<i32>> {
-    let weight_scale = DictionaryWeightScale::new(dictionary, &parameters.ranking);
+    let weight_scale = DictionaryWeightScale::new(dictionary);
     let mut scores = Vec::with_capacity(edges.len());
     for edge in edges {
         if is_cancelled(cancellation) {
             return None;
         }
-        let score = lookup_edge_entries(dictionary, edge, parameters.decoder.max_edge_entries)
-            .map(|entry| edge_entry_score_q16(weight_scale, &parameters.ranking, edge, entry))
+        let score = lookup_edge_entries(dictionary, edge, decoder_defaults::MAX_EDGE_ENTRIES)
+            .map(|entry| edge_entry_score_q16(weight_scale, edge, entry))
             .max()
-            .unwrap_or(parameters.ranking.unknown_context_penalty_q16);
+            .unwrap_or(ranking_defaults::UNKNOWN_CONTEXT_PENALTY_Q16);
         scores.push(score);
     }
     Some(scores)

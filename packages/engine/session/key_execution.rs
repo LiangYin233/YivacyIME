@@ -6,6 +6,7 @@ use crate::key_routing::{
     is_non_editing_key, is_text_key, KeyCommand, KeyCompletion, KeyExecution, KeyIdentity,
     KeyRoutePlan, KeySessionState,
 };
+use std::sync::Arc;
 use yivacy_types::{
     Action, CandidateSource, ErrorCode, HandleResult, KeyDisposition, KeyEffect, KeyEventPhase,
     KeyInputEvent, KeyRoutingContext, KeyRoutingDecision, KeyStroke, Snapshot, YivacyError,
@@ -197,7 +198,7 @@ impl Session {
         completion: KeyCompletion,
         disposition: KeyDisposition,
         effect: Option<KeyEffect>,
-        snapshot: Option<Snapshot>,
+        snapshot: Option<Arc<Snapshot>>,
         candidates_changed: bool,
     ) -> KeyRoutingDecision {
         let decision = self.decision(
@@ -247,7 +248,7 @@ impl Session {
             identity,
             KeyDisposition::Consume,
             None,
-            Some(self.snapshot.clone()),
+            Some(Arc::clone(&self.snapshot)),
             false,
         )
     }
@@ -446,7 +447,7 @@ impl Session {
         identity: KeyIdentity,
         disposition: KeyDisposition,
         effect: Option<KeyEffect>,
-        snapshot: Option<Snapshot>,
+        snapshot: Option<Arc<Snapshot>>,
         candidates_changed: bool,
     ) -> KeyRoutingDecision {
         KeyRoutingDecision {

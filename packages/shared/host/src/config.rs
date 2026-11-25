@@ -5,8 +5,8 @@ use garde::Validate;
 use serde::{Deserialize, Serialize};
 use yivacy_ipc::validate_identifier;
 use yivacy_rules::{
-    CacheParameters, DecoderParameters, EngineParameters, ExtensionConfig, KeyMapping,
-    LearningParameters, OctagramParameters, PinyinParameters, RankingParameters,
+    EngineParameters, ExtensionConfig, KeyMapping, LearningParameters, OctagramParameters,
+    PinyinParameters,
 };
 
 /// The saved log level that enables verbose host diagnostics.
@@ -74,18 +74,12 @@ impl Default for ServerParameters {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(default, deny_unknown_fields)]
 pub struct EngineConfig {
-    #[garde(dive)]
+    #[garde(custom(valid_pinyin_parameters))]
     pub pinyin: PinyinParameters,
-    #[garde(dive)]
-    pub decoder: DecoderParameters,
-    #[garde(dive)]
-    pub ranking: RankingParameters,
-    #[garde(dive)]
-    pub octagram: OctagramParameters,
-    #[garde(dive)]
-    pub learning: LearningParameters,
     #[garde(skip)]
-    pub cache: CacheParameters,
+    pub octagram: OctagramParameters,
+    #[garde(skip)]
+    pub learning: LearningParameters,
     #[garde(dive)]
     pub server: ServerParameters,
 }
@@ -94,11 +88,8 @@ impl EngineConfig {
         (
             EngineParameters {
                 pinyin: self.pinyin,
-                decoder: self.decoder,
-                ranking: self.ranking,
                 octagram: self.octagram,
                 learning: self.learning,
-                cache: self.cache,
             },
             self.server,
         )
@@ -112,6 +103,10 @@ fn check(ok: bool, message: &'static str) -> garde::Result {
     } else {
         Err(garde::Error::new(message))
     }
+}
+
+fn valid_pinyin_parameters(value: &PinyinParameters, _: &()) -> garde::Result {
+    value.validate().map_err(garde::Error::new)
 }
 
 fn valid_identifier(value: &str, _: &()) -> garde::Result {

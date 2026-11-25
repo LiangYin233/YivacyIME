@@ -64,7 +64,7 @@ pub fn run(script: HarnessScript) -> Result<HarnessReport, YivacyError> {
             committed,
         } = session.handle(scripted_action.action)?;
         events.push(HarnessEvent {
-            snapshot,
+            snapshot: (*snapshot).clone(),
             committed,
         });
     }

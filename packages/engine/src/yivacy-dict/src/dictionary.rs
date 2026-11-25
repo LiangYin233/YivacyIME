@@ -74,6 +74,10 @@ impl<'a> DictionaryEntryView<'a> {
         self.dictionary.key_code(self.key_id)
     }
 
+    pub fn key_id(self) -> u32 {
+        self.key_id
+    }
+
     pub fn syllables(self) -> SyllableIter<'a> {
         self.dictionary.key_syllables(self.key_id)
     }

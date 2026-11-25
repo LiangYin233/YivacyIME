@@ -69,6 +69,8 @@ pub struct PinyinGraphMatch {
     pub match_penalty: i32,
     /// True when the final reading syllable was matched by a strict prefix.
     pub is_partial: bool,
+    /// True when at least one non-fuzzy syllable was matched via abbreviation.
+    pub used_abbreviation: bool,
 }
 
 /// All legal bounded pinyin paths through one input string.
@@ -332,7 +334,7 @@ impl PinyinGraph {
             .map(
                 |(
                     (start, end, is_partial),
-                    (match_penalty, correction_edits, correction_syllables),
+                    (match_penalty, correction_edits, correction_syllables, used_abbreviation),
                 )| PinyinGraphMatch {
                     start,
                     end,
@@ -340,6 +342,7 @@ impl PinyinGraph {
                     correction_syllables,
                     match_penalty,
                     is_partial,
+                    used_abbreviation,
                 },
             )
             .collect();
@@ -479,6 +482,7 @@ impl PinyinGraph {
         while let Some(std::cmp::Reverse((
             penalty,
             edits,
+            used_abbreviation,
             corrected_syllables,
             position,
             reading_index,
@@ -487,7 +491,7 @@ impl PinyinGraph {
             if scratch
                 .best_seen
                 .get(&(position, reading_index, corrected_syllables))
-                .is_some_and(|best| *best < (penalty, edits))
+                .is_some_and(|best| *best < (penalty, edits, used_abbreviation))
             {
                 continue;
             }
@@ -499,7 +503,7 @@ impl PinyinGraph {
             if reading_index == reading.len() {
                 scratch.record_best(
                     (start, position, false),
-                    (penalty, edits, corrected_syllables),
+                    (penalty, edits, corrected_syllables, used_abbreviation),
                 );
             }
 
@@ -510,6 +514,7 @@ impl PinyinGraph {
                 penalty,
                 edits,
                 corrected_syllables,
+                used_abbreviation,
             };
             self.expand_graph_edges(
                 state,
@@ -551,7 +556,12 @@ impl PinyinGraph {
                 if state.reading_index == reading.len() {
                     scratch.record_best(
                         (state.start, edge.end, false),
-                        (next_penalty, next_edits, next_corrected_syllables),
+                        (
+                            next_penalty,
+                            next_edits,
+                            next_corrected_syllables,
+                            state.used_abbreviation,
+                        ),
                     );
                 }
                 scratch.schedule(
@@ -559,6 +569,7 @@ impl PinyinGraph {
                     (edge.end, state.reading_index, next_corrected_syllables),
                     next_penalty,
                     next_edits,
+                    state.used_abbreviation,
                     max_states_per_start,
                 );
                 continue;
@@ -571,16 +582,24 @@ impl PinyinGraph {
                 if state.reading_index + 1 == reading.len() && edge.end == self.input_len {
                     scratch.record_best(
                         (state.start, edge.end, true),
-                        (next_penalty, next_edits, next_corrected_syllables),
+                        (
+                            next_penalty,
+                            next_edits,
+                            next_corrected_syllables,
+                            state.used_abbreviation,
+                        ),
                     );
                 }
                 continue;
             }
+            let next_used_abbreviation =
+                state.used_abbreviation || (!edge.is_fuzzy && edge.match_penalty > 0);
             scratch.schedule(
                 scheduled,
                 (edge.end, state.reading_index + 1, next_corrected_syllables),
                 next_penalty,
                 next_edits,
+                next_used_abbreviation,
                 max_states_per_start,
             );
         }
@@ -608,6 +627,7 @@ impl PinyinGraph {
                     (end, state.reading_index + 1, state.corrected_syllables),
                     state.penalty,
                     state.edits,
+                    state.used_abbreviation,
                     max_states_per_start,
                 );
             }
@@ -615,16 +635,25 @@ impl PinyinGraph {
                 if state.reading_index + 1 == reading.len() && end == self.input_len {
                     let partial_penalty = state.penalty.saturating_add(
                         (omitted as i32)
-                            .saturating_mul(self.rules.spelling_omission_penalty_q16)
-                            .saturating_add(self.rules.partial_prefix_penalty_q16),
+                            .saturating_mul(self.rules.spelling_omission_penalty_q16())
+                            .saturating_add(self.rules.partial_prefix_penalty_q16()),
                     );
                     scratch.record_best(
                         (state.start, end, true),
-                        (partial_penalty, state.edits, state.corrected_syllables),
+                        (
+                            partial_penalty,
+                            state.edits,
+                            state.corrected_syllables,
+                            state.used_abbreviation,
+                        ),
                     );
                 }
             }
         }
+    }
+
+    pub fn match_literal_token(&self, position: usize, token: &str) -> LiteralTokenMatch {
+        match_literal_token(&self.input_chars, position, token)
     }
 
     /// Matches a reading and keeps at most `per_start` matches for each start.
@@ -665,10 +694,11 @@ struct ReadingSearchState {
     penalty: i32,
     edits: u8,
     corrected_syllables: u8,
+    used_abbreviation: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum LiteralTokenMatch {
+pub enum LiteralTokenMatch {
     None,
     Complete(usize),
     TerminalPartial { end: usize, omitted: usize },
@@ -786,7 +816,7 @@ fn build_graph_edges_for_start(
                             end,
                             Some(target),
                             correction_edits,
-                            rules.spelling_abbreviation_penalty_q16,
+                            rules.spelling_abbreviation_penalty_q16(),
                             false,
                             false,
                         ));
@@ -803,8 +833,8 @@ fn build_graph_edges_for_start(
                             Some(target),
                             correction_edits,
                             (target.len().saturating_sub(canonical.len()) as i32)
-                                .saturating_mul(rules.spelling_omission_penalty_q16)
-                                .saturating_add(rules.partial_prefix_penalty_q16)
+                                .saturating_mul(rules.spelling_omission_penalty_q16())
+                                .saturating_add(rules.partial_prefix_penalty_q16())
                                 .saturating_add(match_penalty),
                             true,
                             false,
@@ -857,25 +887,27 @@ fn dedup_and_sort_edges(
     abbreviation_edges.dedup();
 }
 
-type ReadingSearchQueue = BinaryHeap<std::cmp::Reverse<(i32, u8, u8, usize, usize)>>;
+type ReadingSearchQueue = BinaryHeap<std::cmp::Reverse<(i32, u8, bool, u8, usize, usize)>>;
+type ReadingMatchMap = BTreeMap<(usize, usize, bool), (i32, u8, u8, bool)>;
 
 #[derive(Default)]
 struct ReadingSearchScratch {
-    matches: BTreeMap<(usize, usize, bool), (i32, u8, u8)>,
+    matches: ReadingMatchMap,
     pending: ReadingSearchQueue,
-    best_seen: HashMap<(usize, usize, u8), (i32, u8)>,
+    best_seen: HashMap<(usize, usize, u8), (i32, u8, bool)>,
 }
 
 impl ReadingSearchScratch {
     fn reset_start(&mut self, start: usize) {
         self.pending.clear();
         self.pending
-            .push(std::cmp::Reverse((0i32, 0u8, 0u8, start, 0usize)));
+            .push(std::cmp::Reverse((0i32, 0u8, false, 0u8, start, 0usize)));
         self.best_seen.clear();
-        self.best_seen.insert((start, 0usize, 0u8), (0i32, 0u8));
+        self.best_seen
+            .insert((start, 0usize, 0u8), (0i32, 0u8, false));
     }
 
-    fn record_best(&mut self, key: (usize, usize, bool), value: (i32, u8, u8)) {
+    fn record_best(&mut self, key: (usize, usize, bool), value: (i32, u8, u8, bool)) {
         self.matches
             .entry(key)
             .and_modify(|best| *best = (*best).min(value))
@@ -888,9 +920,10 @@ impl ReadingSearchScratch {
         state: (usize, usize, u8),
         penalty: i32,
         edits: u8,
+        used_abbreviation: bool,
         max_states: usize,
     ) {
-        let score = (penalty, edits);
+        let score = (penalty, edits, used_abbreviation);
         if let Some(best) = self.best_seen.get_mut(&state) {
             if *best <= score {
                 return;
@@ -904,7 +937,12 @@ impl ReadingSearchScratch {
             *scheduled += 1;
         }
         self.pending.push(std::cmp::Reverse((
-            penalty, edits, state.2, state.0, state.1,
+            penalty,
+            edits,
+            used_abbreviation,
+            state.2,
+            state.0,
+            state.1,
         )));
     }
 }

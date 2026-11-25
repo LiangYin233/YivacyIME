@@ -23,8 +23,8 @@ macro_rules! yivacy_tests {
     (overlay) => {
         yivacy_tests!(support);
         use super::*;
-        use crate::policy::{preference_q16_with_parameters, Counters};
-        use yivacy_rules::LearningParameters;
+        use crate::policy::{preference_q16, Counters};
+        use yivacy_rules::learning_defaults;
         use yivacy_types::{ContextScoreSnapshot, LearningSelectionSignal};
 
         fn reference_score_q16(
@@ -49,15 +49,15 @@ macro_rules! yivacy_tests {
             {
                 return 0;
             }
-            let vocab = snapshot.unigram.len().max(1) as f64;
+            let vocab = snapshot.vocabulary_len.max(1) as f64;
             let transition = overlay
                 .context_bigrams
                 .get(&(previous.to_owned(), next.to_owned()))
                 .map_or(0.0, |c| c.effective_frequency);
-            let unigram = snapshot.unigram.get(next).copied().unwrap_or(0.0);
+            let unigram = snapshot.unigram_count(next).unwrap_or(0.0);
             let p_cond = (transition + 1.0) / (outgoing + vocab);
             let p_uni = (unigram + 1.0) / (snapshot.total_unigrams + vocab);
-            let score = (p_cond / p_uni).log2() * overlay.parameters.context_q16_per_log2_point;
+            let score = (p_cond / p_uni).log2() * learning_defaults::CONTEXT_Q16_PER_LOG2_POINT;
             if !score.is_finite() {
                 return 0;
             }
@@ -133,20 +133,20 @@ macro_rules! yivacy_tests {
             assert!(snapshot.score_q16("甲", "乙") > 0);
             assert_eq!(
                 snapshot.phrase_bonus_q16("jiayi", "甲乙"),
-                preference_q16_with_parameters(&LearningParameters::DEFAULT, 3.0)
+                preference_q16(3.0)
             );
             assert!(
                 snapshot.phrase_bonus_q16("jiayi", "甲乙")
-                    > LearningParameters::DEFAULT.permanent_preference_q16
+                    > learning_defaults::PERMANENT_PREFERENCE_Q16
             );
             assert_eq!(
                 snapshot.phrase_bonus_q16("baodi", "保底"),
-                LearningParameters::DEFAULT.permanent_preference_q16
+                learning_defaults::PERMANENT_PREFERENCE_Q16
             );
 
             // Incremental apply_events matches full context_snapshot() across mixed batches.
             let mut inc_overlay = UserOverlay::default();
-            let mut inc_snapshot = inc_overlay.context_snapshot();
+            let base_snapshot = inc_overlay.context_snapshot();
             let batch1 = [
                 path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]),
                 path_event("shu", "数", &[]),
@@ -154,7 +154,8 @@ macro_rules! yivacy_tests {
             for e in &batch1 {
                 inc_overlay.increment(e);
             }
-            inc_snapshot = inc_snapshot.apply_events(&inc_overlay, &batch1);
+            let inc_snapshot = base_snapshot.apply_events(&inc_overlay, &batch1);
+            assert!(Arc::ptr_eq(&inc_snapshot.base, &base_snapshot.base));
             let mut batch2 = [path_event(
                 "jy",
                 "甲乙",
@@ -162,14 +163,37 @@ macro_rules! yivacy_tests {
             )];
             batch2[0].permanent = true;
             inc_overlay.increment(&batch2[0]);
-            inc_snapshot = inc_snapshot.apply_events(&inc_overlay, &batch2);
+            let mut inc_snapshot = inc_snapshot.apply_events(&inc_overlay, &batch2);
+            assert!(Arc::ptr_eq(&inc_snapshot.base, &base_snapshot.base));
             let rebuilt = inc_overlay.context_snapshot();
-            assert_eq!(inc_snapshot.unigram, rebuilt.unigram);
             assert_eq!(inc_snapshot.total_unigrams, rebuilt.total_unigrams);
-            assert_eq!(inc_snapshot.word_preference, rebuilt.word_preference);
-            assert_eq!(inc_snapshot.phrase_preference, rebuilt.phrase_preference);
-            assert_eq!(inc_snapshot.learned_word_index, rebuilt.learned_word_index);
+            assert_eq!(inc_snapshot.vocabulary_len, rebuilt.vocabulary_len);
+            assert_eq!(
+                inc_snapshot.max_word_preference_q16,
+                rebuilt.max_word_preference_q16
+            );
             assert_eq!(inc_snapshot.score_q16("甲", "乙"), rebuilt.score_q16("甲", "乙"));
+            assert_eq!(inc_snapshot.word_preference_q16("甲"), rebuilt.word_preference_q16("甲"));
+            assert_eq!(
+                inc_snapshot.phrase_bonus_q16("jiayi", "甲乙"),
+                rebuilt.phrase_bonus_q16("jiayi", "甲乙")
+            );
+            assert!(inc_snapshot.is_permanent_phrase("jiayi", "甲乙"));
+            assert_eq!(
+                inc_snapshot.prefix_user_score_upper_bound_q16(&["甲".into()], "j", 20),
+                rebuilt.prefix_user_score_upper_bound_q16(&["甲".into()], "j", 20)
+            );
+
+            // Crossing DELTA_COMPACTION_THRESHOLD compacts the delta into a fresh base.
+            for idx in 0..DELTA_COMPACTION_THRESHOLD {
+                let code = format!("c{idx:03}");
+                let text = format!("词{idx:03}");
+                let ev = [path_event(&code, &text, &[])];
+                inc_overlay.increment(&ev[0]);
+                inc_snapshot = inc_snapshot.apply_events(&inc_overlay, &ev);
+            }
+            assert!(!Arc::ptr_eq(&inc_snapshot.base, &base_snapshot.base));
+            assert!(inc_snapshot.delta_learned_word_index().is_none());
 
             overlay.clear();
             assert!(!overlay.context_score_snapshot().has_ranking_data());
@@ -206,7 +230,13 @@ macro_rules! yivacy_tests {
             }
             assert_eq!(
                 snapshot.score_q16("甲", "未见"),
-                snapshot.outgoing["甲"].missing_transition_and_unigram_score_q16
+                context_score_q16_from_counts(
+                    0.0,
+                    snapshot.base.outgoing["甲"].count,
+                    0.0,
+                    snapshot.vocabulary_len.max(1) as f64,
+                    snapshot.total_unigrams,
+                )
             );
 
             let mut phrase_overlay = UserOverlay::default();
@@ -236,16 +266,16 @@ macro_rules! yivacy_tests {
         yivacy_tests!(support);
         use super::*;
         use crate::overlay::UserOverlay;
-        use yivacy_rules::LearningParameters;
+        use crate::policy::StoreLimits;
         use yivacy_types::ErrorCode;
 
         #[test]
         fn prepare_merge_merges_both_layers_detects_reading_conflicts_and_enforces_capacity() {
             let mut local = UserOverlay::default();
-            local.parameters = std::sync::Arc::new(LearningParameters {
+            local.limits = StoreLimits {
                 max_context_entries: 1,
-                ..Default::default()
-            });
+                ..StoreLimits::DEFAULT
+            };
             local.increment(&path_event("shu", "数", &[("shu", "数", &["shu"])]));
             let mut perm = path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]);
             perm.permanent = true;
@@ -307,10 +337,11 @@ macro_rules! yivacy_tests {
         yivacy_tests!(support);
         use super::*;
         use crate::data::{UserDataExport, UserDictionaryClearScope, UserDictionaryLayer};
+        use crate::policy::StoreLimits;
         use std::sync::atomic::{AtomicU64, Ordering};
         use std::sync::{mpsc, Arc};
         use std::time::{Duration, Instant};
-        use yivacy_rules::LearningParameters;
+        use yivacy_rules::learning_defaults;
         use yivacy_types::{ErrorCode, LearningSink};
 
         struct TempDb(std::path::PathBuf);
@@ -343,24 +374,24 @@ macro_rules! yivacy_tests {
             path_event(code, text, &[])
         }
 
-        fn fast_retry_params() -> LearningParameters {
-            LearningParameters {
+        fn fast_retry_limits() -> StoreLimits {
+            StoreLimits {
                 retry_initial_ms: 5,
                 retry_max_ms: 15,
                 max_pending_events: 16,
                 event_publication_batch: 4,
-                ..Default::default()
+                ..StoreLimits::DEFAULT
             }
         }
 
         #[test]
         fn persisted_entries_authoritative_readings_and_limits_survive_restart() {
             let db = TempDb::new("persist");
-            let params = LearningParameters {
+            let limits = StoreLimits {
                 count_limit: 3,
-                ..fast_retry_params()
+                ..fast_retry_limits()
             };
-            let store = LearningStore::open_with_parameters(db.path(), params).unwrap();
+            let store = LearningStore::open_with_limits(db.path(), limits).unwrap();
 
             // Oversized text is rejected without affecting stats.
             assert!(!store.record(plain_event("ci", &"字".repeat(257))));
@@ -377,7 +408,7 @@ macro_rules! yivacy_tests {
             assert!(snap.is_permanent_phrase("jiayi", "甲乙"));
             assert!(
                 snap.phrase_bonus_q16("jiayi", "甲乙")
-                    > LearningParameters::DEFAULT.permanent_preference_q16
+                    > learning_defaults::PERMANENT_PREFERENCE_Q16
             );
             assert_eq!(store.overlay().frequency("jiayi", "甲乙"), 3);
             let freq_page = store.dictionary_page(UserDictionaryLayer::Frequency, 0, 8).unwrap();
@@ -388,11 +419,11 @@ macro_rules! yivacy_tests {
             drop(store);
 
             // Reopening with tighter count_limit clamps loaded overlay and preserves data.
-            let tighter = LearningParameters {
+            let tighter = StoreLimits {
                 count_limit: 1,
-                ..fast_retry_params()
+                ..fast_retry_limits()
             };
-            let reopened = LearningStore::open_with_parameters(db.path(), tighter).unwrap();
+            let reopened = LearningStore::open_with_limits(db.path(), tighter).unwrap();
             assert_eq!(reopened.overlay().frequency("jiayi", "甲乙"), 1);
             let page = reopened.dictionary_page(UserDictionaryLayer::Permanent, 0, 8).unwrap();
             assert_eq!(page.total_count, 1);
@@ -404,7 +435,7 @@ macro_rules! yivacy_tests {
 
             // Follow-up non-permanent commit increments permanent frequency without writing to user_entry,
             // and clearing Frequency preserves permanent frequency.
-            let reopened = LearningStore::open_with_parameters(db.path(), fast_retry_params()).unwrap();
+            let reopened = LearningStore::open_with_limits(db.path(), fast_retry_limits()).unwrap();
             let mut follow_up = path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]);
             follow_up.permanent = false;
             assert!(reopened.record(follow_up));
@@ -420,7 +451,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn dictionary_management_and_snapshots_stay_consistent_and_reject_bad_imports() {
             let db = TempDb::new("mgmt");
-            let store = LearningStore::open_with_parameters(db.path(), fast_retry_params()).unwrap();
+            let store = LearningStore::open_with_limits(db.path(), fast_retry_limits()).unwrap();
             let initial_snap = store.context_score_snapshot().unwrap();
             assert!(!initial_snap.has_ranking_data());
             assert!(Arc::ptr_eq(&initial_snap, &store.context_score_snapshot().unwrap()));
@@ -455,8 +486,8 @@ macro_rules! yivacy_tests {
         #[test]
         fn transient_sqlite_write_failure_retries_in_fifo_order_and_respects_queue_bound() {
             let db = TempDb::new("retry");
-            let params = fast_retry_params();
-            let store = Arc::new(LearningStore::open_with_parameters(db.path(), params).unwrap());
+            let limits = fast_retry_limits();
+            let store = Arc::new(LearningStore::open_with_limits(db.path(), limits).unwrap());
             let conn = rusqlite::Connection::open(db.path()).unwrap();
             conn.execute_batch(
                 "CREATE TRIGGER reject_writes BEFORE INSERT ON user_entry \
@@ -485,7 +516,7 @@ macro_rules! yivacy_tests {
             );
 
             // Admission stays strictly bounded at max_pending_events.
-            for _ in texts.len()..params.max_pending_events - 1 {
+            for _ in texts.len()..limits.max_pending_events - 1 {
                 assert!(store.record(plain_event("shu", "丁")));
             }
             let mut last_jia = plain_event("shu", "甲");
@@ -501,7 +532,7 @@ macro_rules! yivacy_tests {
             }
             store.flush().unwrap();
             assert!(store.is_available());
-            assert_eq!(store.stats().persisted, params.max_pending_events as u64);
+            assert_eq!(store.stats().persisted, limits.max_pending_events as u64);
 
             let export: UserDataExport = serde_json::from_slice(&store.export_json().unwrap()).unwrap();
             let jia = export.entries.iter().find(|e| e.text == "甲").unwrap();
@@ -512,7 +543,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn failed_merge_transaction_rolls_back_both_database_and_overlay() {
             let db = TempDb::new("merge-rollback");
-            let store = LearningStore::open_with_parameters(db.path(), fast_retry_params()).unwrap();
+            let store = LearningStore::open_with_limits(db.path(), fast_retry_limits()).unwrap();
             assert!(store.record(plain_event("shu", "数")));
             store.flush().unwrap();
             let before = store.export_json().unwrap();

@@ -22,7 +22,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_dict::MemoryDictionary;
 use yivacy_pinyin::{can_split_pinyin, canonicalize_code, is_single_vowel_syllable};
-use yivacy_rules::EngineParameters;
+use yivacy_rules::{decoder_defaults, ranking_defaults, EngineParameters, PinyinParameters};
 use yivacy_types::{is_cancelled, LearningSink, LearningToken, Segment, YivacyError};
 
 /// Everything one refresh needs from its caller.
@@ -104,7 +104,7 @@ pub fn refresh(
         .parameters
         .pinyin
         .max_correction_edits
-        .min(input.parameters.pinyin.correction_edit_limit);
+        .min(PinyinParameters::CORRECTION_EDIT_LIMIT);
     let correction_edits = if single_final_query {
         0
     } else {
@@ -167,13 +167,13 @@ fn rank_candidates(
     if is_cancelled(cancellation) {
         return Ok(None);
     }
-    let parameters = input.parameters;
+    let _parameters = input.parameters;
     let mut segments = if input.include_segments {
         let Some(segments) = yivacy_rules::measure_stage!(&mut *timings, segments_ns, {
             best_segments_with_analysis_settings(
                 dictionary,
                 analysis,
-                parameters.ranking.boundary_penalty_units,
+                ranking_defaults::BOUNDARY_PENALTY_UNITS,
                 cancellation,
             )?
         }) else {
@@ -190,24 +190,24 @@ fn rank_candidates(
     let multi_syllable_query =
         code.contains('\'') || analysis.pinyin_graph.has_multi_syllable_path();
     let beam_boundary_penalty_units = if octagram.is_some() {
-        parameters.ranking.octagram_boundary_penalty_units
+        ranking_defaults::OCTAGRAM_BOUNDARY_PENALTY_UNITS
     } else {
-        parameters.ranking.boundary_penalty_units
+        ranking_defaults::BOUNDARY_PENALTY_UNITS
     };
     let beam_settings = BeamSearchSettings::new(
-        parameters.decoder.beam_width,
+        decoder_defaults::BEAM_WIDTH,
         if analysis.correction_graph.is_none() {
-            parameters.decoder.max_word_candidates
+            decoder_defaults::MAX_WORD_CANDIDATES
         } else {
-            parameters.decoder.max_word_candidates + parameters.decoder.max_correction_candidates
+            decoder_defaults::MAX_WORD_CANDIDATES + decoder_defaults::MAX_CORRECTION_CANDIDATES
         },
     )
     .with_context_settings(
-        parameters.ranking.user_context_weight_percent,
+        ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
         beam_boundary_penalty_units,
-        parameters.decoder.paths_per_context,
+        decoder_defaults::PATHS_PER_CONTEXT,
     );
-    let beam_model_settings = beam_settings.model_settings(dictionary, Arc::clone(parameters));
+    let beam_model_settings = beam_settings.model_settings(dictionary);
     let scoring = BeamScoringContext {
         octagram,
         initial_context: input.context,
@@ -229,7 +229,7 @@ fn rank_candidates(
             exact_candidates_and_texts_with_analysis(
                 dictionary,
                 analysis,
-                parameters.decoder.max_word_candidates,
+                decoder_defaults::MAX_WORD_CANDIDATES,
                 |candidate| {
                     ranker.score_dictionary_candidate(candidate, cancellation);
                 },
@@ -276,8 +276,7 @@ fn rank_candidates(
                 code,
                 analysis.spelling_rules(),
                 RecallOptions {
-                    parameters,
-                    limit: parameters.decoder.max_prefix_entries,
+                    limit: decoder_defaults::MAX_PREFIX_ENTRIES,
                     excluded_texts: Some(ranker.direct_texts()),
                     cancellation,
                 },
@@ -300,8 +299,7 @@ fn rank_candidates(
                 dictionary,
                 analysis.code(),
                 RecallOptions {
-                    parameters,
-                    limit: parameters.decoder.max_prefix_entries,
+                    limit: decoder_defaults::MAX_PREFIX_ENTRIES,
                     excluded_texts: Some(ranker.direct_texts()),
                     cancellation,
                 },
@@ -327,7 +325,7 @@ fn rank_candidates(
                 prefix_unit_candidates_with_ranking(
                     dictionary,
                     analysis,
-                    parameters.decoder.max_partial_word_candidates,
+                    decoder_defaults::MAX_PARTIAL_WORD_CANDIDATES,
                     |candidate| {
                         ranker.score_dictionary_candidate(candidate, cancellation);
                     },

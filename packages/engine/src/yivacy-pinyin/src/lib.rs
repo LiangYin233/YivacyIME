@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::LazyLock;
 use yivacy_rules::{PinyinParameters, PINYIN_RULES};
 
-pub use graph::{PinyinGraph, PinyinGraphEdge, PinyinGraphMatch};
+pub use graph::{LiteralTokenMatch, PinyinGraph, PinyinGraphEdge, PinyinGraphMatch};
 pub use rules::{default_spelling_rules, SpellingRules};
 
 /// Maximum number of letters in one built-in pinyin syllable.

@@ -387,7 +387,7 @@ macro_rules! yivacy_tests {
         use crate::DictionaryEntry;
         use std::sync::Arc;
         use yivacy_pinyin::{PinyinGraph, SpellingRules};
-        use yivacy_rules::{AbbreviationConfig, EngineParameters, RankingParameters};
+        use yivacy_rules::{ranking_defaults, AbbreviationConfig, EngineParameters};
 
         #[test]
         fn spelling_search_supports_mixed_abbreviations_budgets_and_ambiguous_splits() {
@@ -409,7 +409,7 @@ macro_rules! yivacy_tests {
             assert_eq!(jt.omitted_letters, 5);
             assert_eq!(
                 jt.match_penalty,
-                2 * RankingParameters::DEFAULT.spelling_abbreviation_penalty_q16
+                2 * ranking_defaults::SPELLING_ABBREVIATION_PENALTY_Q16
             );
 
             // Retroflex digraphs match both single-letter and digraph initials without cross-bleeding.

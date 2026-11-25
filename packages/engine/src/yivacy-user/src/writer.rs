@@ -5,6 +5,7 @@ use super::data::{
 };
 use super::learning_store::QueueCounters;
 use super::overlay::{PublishedContextSnapshot, UserContextSnapshot, UserOverlay};
+use super::policy::StoreLimits;
 use super::storage::{
     clear_user_rows, delete_dictionary_entry, load_overlay, merge_data, open_connection,
     overlay_from_export, read_dictionary_page, replace_data, write_event,
@@ -60,7 +61,7 @@ enum NextMessage {
 
 struct WriterWorker {
     path: PathBuf,
-    parameters: Arc<yivacy_rules::LearningParameters>,
+    limits: StoreLimits,
     connection: Connection,
     overlay: UserOverlay,
     context_snapshot: PublishedContextSnapshot,
@@ -80,13 +81,13 @@ impl WriterWorker {
         if Instant::now() < self.retry_at {
             return false;
         }
-        match write_event(&self.parameters, &mut self.connection, event) {
+        match write_event(&self.limits, &mut self.connection, event) {
             Ok(()) => {
                 self.pending.pop_front();
                 self.available.store(true, Ordering::Release);
                 self.stats.persisted.fetch_add(1, Ordering::Relaxed);
                 self.stats.pending.fetch_sub(1, Ordering::AcqRel);
-                self.retry_delay = Duration::from_millis(self.parameters.retry_initial_ms);
+                self.retry_delay = Duration::from_millis(self.limits.retry_initial_ms);
                 self.retry_at = Instant::now();
                 true
             }
@@ -95,9 +96,9 @@ impl WriterWorker {
                 self.retry_at = Instant::now() + self.retry_delay;
                 self.retry_delay = self
                     .retry_delay
-                    .saturating_mul(self.parameters.retry_multiplier)
-                    .min(Duration::from_millis(self.parameters.retry_max_ms));
-                if let Ok(reopened) = open_connection(&self.parameters, &self.path) {
+                    .saturating_mul(self.limits.retry_multiplier)
+                    .min(Duration::from_millis(self.limits.retry_max_ms));
+                if let Ok(reopened) = open_connection(&self.limits, &self.path) {
                     self.connection = reopened;
                 }
                 false
@@ -179,7 +180,7 @@ impl WriterWorker {
             WriterMessage::Replace { export, ack } => {
                 let result = require_idle(self.pending.is_empty()).and_then(|()| {
                     replace_data(&mut self.connection, &export)?;
-                    self.overlay = overlay_from_export(export, Arc::clone(&self.parameters));
+                    self.overlay = overlay_from_export(export, self.limits);
                     publish_context_snapshot(&self.overlay, &self.context_snapshot);
                     Ok(())
                 });
@@ -198,9 +199,9 @@ impl WriterWorker {
         first: LearningEvent,
         receiver: &mpsc::Receiver<WriterMessage>,
     ) {
-        let mut events = Vec::with_capacity(self.parameters.event_publication_batch);
+        let mut events = Vec::with_capacity(self.limits.event_publication_batch);
         events.push(first);
-        while events.len() < self.parameters.event_publication_batch {
+        while events.len() < self.limits.event_publication_batch {
             match receiver.try_recv() {
                 Ok(WriterMessage::Event(event)) => events.push(event),
                 Ok(message) => {
@@ -256,15 +257,15 @@ impl WriterWorker {
 
 pub(super) fn writer_loop(
     path: PathBuf,
-    parameters: Arc<yivacy_rules::LearningParameters>,
+    limits: StoreLimits,
     receiver: mpsc::Receiver<WriterMessage>,
     ready_sender: SyncSender<Result<(), YivacyError>>,
     context_snapshot: PublishedContextSnapshot,
     stats: Arc<QueueCounters>,
     available: Arc<std::sync::atomic::AtomicBool>,
 ) {
-    let (connection, overlay) = match open_connection(&parameters, &path).and_then(|connection| {
-        load_overlay(&connection, Arc::clone(&parameters)).map(|overlay| (connection, overlay))
+    let (connection, overlay) = match open_connection(&limits, &path).and_then(|connection| {
+        load_overlay(&connection, limits).map(|overlay| (connection, overlay))
     }) {
         Ok(pair) => {
             available.store(true, Ordering::Release);
@@ -275,10 +276,10 @@ pub(super) fn writer_loop(
             return;
         }
     };
-    let retry_delay = Duration::from_millis(parameters.retry_initial_ms);
+    let retry_delay = Duration::from_millis(limits.retry_initial_ms);
     let mut worker = WriterWorker {
         path,
-        parameters,
+        limits,
         connection,
         overlay,
         context_snapshot,

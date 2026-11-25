@@ -4,10 +4,97 @@ use crate::rules::SpellingRules;
 use crate::{intern_syllable, is_erased_spelling, PINYIN_RULES, PINYIN_SYLLABLES};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use yivacy_rules::EngineParameters;
 
 const LENGTH_CHANGING_CORRECTION_PENALTY_Q16: i32 = 32_768;
 const CROSS_ROW_NEIGHBOR_PENALTY_Q16: i32 = 20_480;
+const KEYBOARD_ROWS: [&str; 3] = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
+
+const RETROFLEX_FINALS: &[&str] = &[
+    "a", "e", "i", "u", "ai", "ei", "an", "en", "ou", "uo", "ua", "un", "ui", "uan", "uai", "uang",
+    "ang", "eng", "ong",
+];
+
+// Active untoned typo derivations from Ice and Wanxiang, mapped back to the
+// dictionary's canonical syllable spellings.
+const FINAL_SPELLING_DERIVATIONS: &[(&[&str], &str, &[&str])] = &[
+    (&["z", "c", "s"], "ha", &["ah"]),
+    (&["z", "c", "s"], "he", &["eh"]),
+    (&["z", "c", "s"], "hi", &["ih"]),
+    (&["z", "c", "s"], "hu", &["uh"]),
+    (&["w", "g", "h", "k"], "ai", &["ia"]),
+    (&["q", "j", "x"], "ia", &["ai"]),
+    (&["w", "t", "f", "g", "h", "k", "z"], "ei", &["ie"]),
+    (&["j", "q", "x"], "ie", &["ei"]),
+    (
+        &[
+            "r", "t", "y", "p", "s", "d", "g", "h", "k", "l", "z", "c", "b", "n", "m",
+        ],
+        "ao",
+        &["oa"],
+    ),
+    (&["y", "p", "f", "m"], "ou", &["uo"]),
+    (
+        &[
+            "w", "r", "t", "y", "p", "s", "d", "f", "g", "h", "k", "l", "z", "c", "b", "n", "m",
+        ],
+        "ang",
+        &["nag", "agn"],
+    ),
+    (
+        &[
+            "w", "r", "t", "p", "s", "d", "f", "g", "h", "k", "l", "z", "c", "b", "n", "m",
+        ],
+        "eng",
+        &["wng", "neg", "egn"],
+    ),
+    (
+        &["q", "t", "y", "p", "d", "j", "l", "x", "b", "n", "m"],
+        "ing",
+        &["nig", "ign"],
+    ),
+    (
+        &["r", "t", "y", "s", "d", "g", "h", "k", "l", "z", "c", "n"],
+        "ong",
+        &["nog", "ogn"],
+    ),
+    (
+        &["q", "t", "p", "d", "j", "l", "x", "b", "n", "m"],
+        "iao",
+        &["ioa", "oia"],
+    ),
+    (&["r", "t", "s", "g", "h", "k", "z", "c"], "ui", &["iu"]),
+    (&["q", "j", "l", "x", "n", "m"], "iu", &["ui"]),
+    (&["q", "j", "l", "x", "n"], "iang", &["aing", "inag"]),
+    (&["g", "k", "h", "zh", "sh"], "ua", &["au"]),
+    (&["g", "h", "k", "zh", "ch", "sh"], "uai", &["aui", "uia"]),
+    (
+        &[
+            "q", "r", "t", "y", "s", "d", "g", "h", "j", "k", "l", "z", "x", "c",
+        ],
+        "un",
+        &["nu"],
+    ),
+    (&["n", "l"], "ve", &["eu"]),
+    (&["y", "j", "q", "x"], "ue", &["eu"]),
+    (
+        &["g", "h", "k", "zh", "ch", "sh"],
+        "uang",
+        &["aung", "uagn", "unag", "augn"],
+    ),
+    (&["j", "q", "x"], "iong", &["inog", "oing", "iogn", "oign"]),
+    (PINYIN_RULES.initials, "ong", &["on"]),
+    (&["t", "l"], "eng", &["en"]),
+];
+
+const INITIAL_SPELLING_DERIVATIONS: &[(&str, &str, &[&str])] = &[
+    ("hz", "zh", RETROFLEX_FINALS),
+    ("hc", "ch", RETROFLEX_FINALS),
+    ("hs", "sh", RETROFLEX_FINALS),
+];
+
+const MISSING_VOWEL_INITIALS: &str = "qwrtypsdfghjklzxcbnm";
+const MISSING_VOWEL_MISSPELLED_FINAL: &str = "ng";
+const MISSING_VOWEL_CANONICAL_FINALS: &[&str] = &["ang", "eng", "ing", "ong"];
 
 type OneEditTable = HashMap<String, Vec<(&'static str, i32)>>;
 
@@ -30,12 +117,9 @@ fn insert_one_edit_variant(
 }
 
 pub(crate) fn build_one_edit_table(
-    parameters: &EngineParameters,
     abbreviations: &BTreeMap<&'static str, Vec<&'static str>>,
 ) -> OneEditTable {
     let mut table = OneEditTable::new();
-    let keyboard_rows = &parameters.pinyin.keyboard_rows;
-    let dedup_bytes = parameters.pinyin.deduplicate_letters.as_bytes();
 
     for syllable in PINYIN_RULES.syllables.iter().copied() {
         if syllable.len() < 2 || is_erased_spelling(syllable) {
@@ -43,13 +127,13 @@ pub(crate) fn build_one_edit_table(
         }
         let bytes = syllable.as_bytes();
         add_transposition_variants(&mut table, syllable, bytes);
-        add_neighbor_substitution_variants(&mut table, syllable, bytes, keyboard_rows);
-        add_doubled_letter_variants(&mut table, syllable, bytes, dedup_bytes);
-        add_extra_neighbor_variants(&mut table, syllable, bytes, keyboard_rows);
+        add_neighbor_substitution_variants(&mut table, syllable, bytes);
+        add_doubled_letter_variants(&mut table, syllable, bytes);
+        add_extra_neighbor_variants(&mut table, syllable, bytes);
         add_omission_variants(&mut table, syllable, bytes, abbreviations);
     }
 
-    add_explicit_derivation_variants(&mut table, parameters);
+    add_explicit_derivation_variants(&mut table);
 
     for targets in table.values_mut() {
         targets.sort_by(|left, right| left.0.cmp(right.0).then_with(|| left.1.cmp(&right.1)));
@@ -71,14 +155,9 @@ fn add_transposition_variants(table: &mut OneEditTable, syllable: &str, bytes: &
     }
 }
 
-fn add_neighbor_substitution_variants(
-    table: &mut OneEditTable,
-    syllable: &str,
-    bytes: &[u8],
-    keyboard_rows: &[String],
-) {
+fn add_neighbor_substitution_variants(table: &mut OneEditTable, syllable: &str, bytes: &[u8]) {
     for (pos, &byte) in bytes.iter().enumerate() {
-        let (neighbors, count) = qwerty_neighbors_in_rows(byte, keyboard_rows);
+        let (neighbors, count) = qwerty_neighbors(byte);
         for (neighbor, row_penalty) in neighbors.into_iter().take(count) {
             let mut candidate = bytes.to_vec();
             candidate[pos] = neighbor;
@@ -89,14 +168,9 @@ fn add_neighbor_substitution_variants(
     }
 }
 
-fn add_doubled_letter_variants(
-    table: &mut OneEditTable,
-    syllable: &str,
-    bytes: &[u8],
-    dedup_bytes: &[u8],
-) {
+fn add_doubled_letter_variants(table: &mut OneEditTable, syllable: &str, bytes: &[u8]) {
     for (pos, &byte) in bytes.iter().enumerate() {
-        if !dedup_bytes.contains(&byte) {
+        if !byte.is_ascii_lowercase() {
             continue;
         }
         let mut candidate = bytes.to_vec();
@@ -109,12 +183,7 @@ fn add_doubled_letter_variants(
     }
 }
 
-fn add_extra_neighbor_variants(
-    table: &mut OneEditTable,
-    syllable: &str,
-    bytes: &[u8],
-    keyboard_rows: &[String],
-) {
+fn add_extra_neighbor_variants(table: &mut OneEditTable, syllable: &str, bytes: &[u8]) {
     for pos in 0..=bytes.len() {
         let mut extra_keys = [0u8; 12];
         let mut extra_count = 0usize;
@@ -122,7 +191,7 @@ fn add_extra_neighbor_variants(
             .into_iter()
             .flatten()
         {
-            let (neighbors, count) = qwerty_neighbors_in_rows(bytes[neighbor_pos], keyboard_rows);
+            let (neighbors, count) = qwerty_neighbors(bytes[neighbor_pos]);
             for &(key, _) in neighbors.iter().take(count) {
                 if !extra_keys[..extra_count].contains(&key) {
                     extra_keys[extra_count] = key;
@@ -172,29 +241,27 @@ fn add_omission_variants(
     }
 }
 
-fn add_explicit_derivation_variants(table: &mut OneEditTable, parameters: &EngineParameters) {
-    for rule in &parameters.pinyin.final_spelling_derivations {
-        for initial in &rule.initials {
-            let canonical = format!("{initial}{}", rule.canonical_suffix);
-            for misspelling in &rule.misspellings {
+fn add_explicit_derivation_variants(table: &mut OneEditTable) {
+    for &(initials, canonical_suffix, misspellings) in FINAL_SPELLING_DERIVATIONS {
+        for initial in initials {
+            let canonical = format!("{initial}{canonical_suffix}");
+            for misspelling in misspellings {
                 insert_one_edit_variant(table, format!("{initial}{misspelling}"), &canonical, 0);
             }
         }
     }
-    for rule in &parameters.pinyin.initial_spelling_derivations {
-        for final_part in &rule.finals {
-            let canonical = format!("{}{final_part}", rule.canonical_initial);
-            let typed = format!("{}{final_part}", rule.typed_initial);
+    for &(typed_initial, canonical_initial, finals) in INITIAL_SPELLING_DERIVATIONS {
+        for final_part in finals {
+            let canonical = format!("{canonical_initial}{final_part}");
+            let typed = format!("{typed_initial}{final_part}");
             insert_one_edit_variant(table, typed, &canonical, 0);
         }
     }
-    for rule in &parameters.pinyin.missing_vowel_derivations {
-        for initial in rule.initials.chars() {
-            let typed = format!("{initial}{}", rule.misspelled_final);
-            for final_part in &rule.canonical_finals {
-                let canonical = format!("{initial}{final_part}");
-                insert_one_edit_variant(table, typed.clone(), &canonical, 0);
-            }
+    for initial in MISSING_VOWEL_INITIALS.chars() {
+        let typed = format!("{initial}{MISSING_VOWEL_MISSPELLED_FINAL}");
+        for final_part in MISSING_VOWEL_CANONICAL_FINALS {
+            let canonical = format!("{initial}{final_part}");
+            insert_one_edit_variant(table, typed.clone(), &canonical, 0);
         }
     }
 }
@@ -278,9 +345,8 @@ fn expand_multi_edit_step(
     let next_edits = edits + 1;
     let mut buf = Vec::with_capacity(bytes.len());
     if bytes.len() >= 3 {
-        let dedup = rules.deduplicate_letters.as_bytes();
         for position in 1..bytes.len() {
-            if bytes[position - 1] == bytes[position] && dedup.contains(&bytes[position]) {
+            if bytes[position - 1] == bytes[position] && bytes[position].is_ascii_lowercase() {
                 buf.clear();
                 buf.extend_from_slice(&bytes[..position]);
                 buf.extend_from_slice(&bytes[position + 1..]);
@@ -298,7 +364,7 @@ fn expand_multi_edit_step(
             }
         }
         for (position, &byte) in bytes.iter().enumerate() {
-            let (neighbors, neighbor_count) = qwerty_neighbors_in_rows(byte, &rules.keyboard_rows);
+            let (neighbors, neighbor_count) = qwerty_neighbors(byte);
             for (neighbor, row_penalty) in neighbors.into_iter().take(neighbor_count) {
                 buf.clear();
                 buf.extend_from_slice(bytes);
@@ -313,7 +379,7 @@ fn expand_multi_edit_step(
             }
         }
     }
-    for candidate in collect_spelling_derivations(spelling, rules) {
+    for candidate in collect_spelling_derivations(spelling) {
         enqueue_spelling_variant(candidate, next_edits, match_penalty, best_edits, pending);
     }
     if let Some(targets) = rules.one_edit_variants.get(spelling) {
@@ -329,36 +395,32 @@ fn expand_multi_edit_step(
     }
 }
 
-fn collect_spelling_derivations(spelling: &str, rules: &SpellingRules) -> Vec<String> {
+fn collect_spelling_derivations(spelling: &str) -> Vec<String> {
     let initial = pinyin_initial(spelling);
     let body = &spelling[initial.len()..];
     let mut derived = Vec::new();
-    for rule in &rules.final_spelling_derivations {
-        if rule.initials.iter().any(|value| value == initial)
-            && rule
-                .misspellings
-                .iter()
-                .any(|misspelling| body == misspelling)
-        {
-            derived.push(format!("{initial}{}", rule.canonical_suffix));
+    for &(initials, canonical_suffix, misspellings) in FINAL_SPELLING_DERIVATIONS {
+        if initials.contains(&initial) && misspellings.contains(&body) {
+            derived.push(format!("{initial}{canonical_suffix}"));
         }
     }
-    for rule in &rules.initial_spelling_derivations {
-        let Some(final_part) = spelling.strip_prefix(rule.typed_initial.as_str()) else {
+    for &(typed_initial, canonical_initial, finals) in INITIAL_SPELLING_DERIVATIONS {
+        let Some(final_part) = spelling.strip_prefix(typed_initial) else {
             continue;
         };
-        if rule.finals.iter().any(|value| value == final_part) {
-            derived.push(format!("{}{final_part}", rule.canonical_initial));
+        if finals.contains(&final_part) {
+            derived.push(format!("{canonical_initial}{final_part}"));
         }
     }
-    for rule in &rules.missing_vowel_derivations {
-        if initial.len() == 1 && rule.initials.contains(initial) && body == rule.misspelled_final {
-            derived.extend(
-                rule.canonical_finals
-                    .iter()
-                    .map(|final_part| format!("{initial}{final_part}")),
-            );
-        }
+    if initial.len() == 1
+        && MISSING_VOWEL_INITIALS.contains(initial)
+        && body == MISSING_VOWEL_MISSPELLED_FINAL
+    {
+        derived.extend(
+            MISSING_VOWEL_CANONICAL_FINALS
+                .iter()
+                .map(|final_part| format!("{initial}{final_part}")),
+        );
     }
     derived
 }
@@ -387,8 +449,8 @@ fn pinyin_initial(spelling: &str) -> &'static str {
         .unwrap_or("")
 }
 
-fn qwerty_neighbors_in_rows(byte: u8, keyboard_rows: &[String]) -> ([(u8, i32); 6], usize) {
-    for (row_index, row) in keyboard_rows.iter().enumerate() {
+fn qwerty_neighbors(byte: u8) -> ([(u8, i32); 6], usize) {
+    for (row_index, row) in KEYBOARD_ROWS.iter().enumerate() {
         let row_bytes = row.as_bytes();
         let Some(col) = row_bytes.iter().position(|key| *key == byte) else {
             continue;
@@ -410,13 +472,13 @@ fn qwerty_neighbors_in_rows(byte: u8, keyboard_rows: &[String]) -> ([(u8, i32); 
         push(row_bytes.get(col + 1).copied(), 0);
         if let Some(upper) = row_index
             .checked_sub(1)
-            .and_then(|idx| keyboard_rows.get(idx))
-            .map(String::as_bytes)
+            .and_then(|idx| KEYBOARD_ROWS.get(idx))
+            .map(|s| s.as_bytes())
         {
             push(upper.get(col).copied(), CROSS_ROW_NEIGHBOR_PENALTY_Q16);
             push(upper.get(col + 1).copied(), CROSS_ROW_NEIGHBOR_PENALTY_Q16);
         }
-        if let Some(lower) = keyboard_rows.get(row_index + 1).map(String::as_bytes) {
+        if let Some(lower) = KEYBOARD_ROWS.get(row_index + 1).map(|s| s.as_bytes()) {
             push(
                 col.checked_sub(1).and_then(|idx| lower.get(idx).copied()),
                 CROSS_ROW_NEIGHBOR_PENALTY_Q16,

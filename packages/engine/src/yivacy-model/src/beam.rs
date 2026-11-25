@@ -4,7 +4,8 @@ mod path;
 mod ranking;
 
 use super::analysis::{
-    edge_order, is_zero_penalty_full_spelling_edge, SegmentEdge, SegmentationAnalysis,
+    edge_order, is_zero_penalty_full_spelling_edge, CandidateMatchKind, SegmentEdge,
+    SegmentationAnalysis,
 };
 use super::learned::{
     add_learned_edges, suppress_redundant_beam_abbreviations, BeamEdge, BeamEdgeView,
@@ -17,14 +18,14 @@ use super::scoring::{
 };
 use path::{
     candidate_has_permanent_user_entry, path_order, prune_paths, BeamPathReserve, PartialPath,
-    PruneScratch,
+    PathArena, PathScoringContext, PruneScratch,
 };
 use ranking::{rank_edge_entries, BeamRankCache, EdgeRankRequest, RankEdgeScratch};
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_dict::MemoryDictionary;
-use yivacy_rules::{DecoderParameters, EngineParameters, RankingParameters};
+use yivacy_rules::{decoder_defaults, ranking_defaults};
 #[cfg(test)]
 use yivacy_types::ContextScoreSnapshot;
 use yivacy_types::{is_cancelled, Candidate, CandidateAttribute, CandidateSource, LearningToken};
@@ -32,20 +33,22 @@ use yivacy_types::{is_cancelled, Candidate, CandidateAttribute, CandidateSource,
 #[cfg(test)]
 pub(super) use path::{
     prune_paths as test_prune_paths, BeamPathReserve as TestBeamPathReserve,
-    PartialPath as TestPartialPath, PruneScratch as TestPruneScratch, SharedLearningToken,
-    SharedPathNode,
+    PartialPath as TestPartialPath, PathArena as TestPathArena,
+    PathScoringContext as TestPathScoringContext, PruneScratch as TestPruneScratch,
+    SharedLearningToken,
 };
 #[cfg(test)]
 pub(super) use ranking::{
-    beam_rank_cache_key, rank_edge_entries as test_rank_edge_entries, relative_rank_is_exact,
+    beam_rank_cache_key, rank_edge_entries as test_rank_edge_entries,
     BeamRankCache as TestBeamRankCache, EdgeRankRequest as TestEdgeRankRequest,
-    RankEdgeScratch as TestRankEdgeScratch, RelativeScoreBounds as TestRelativeScoreBounds,
+    RankEdgeScratch as TestRankEdgeScratch,
 };
 
 /// A decoded candidate paired with its internal word-level path.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct DecodedCandidate {
     pub(crate) candidate: Candidate,
+    pub(crate) match_kind: CandidateMatchKind,
     pub(crate) token_path: Vec<LearningToken>,
     pub(crate) uses_penalized_embedded_literal: bool,
 }
@@ -100,9 +103,9 @@ impl BeamSearchSettings {
         Self {
             beam_width,
             limit: candidate_limit,
-            user_context_weight_percent: RankingParameters::DEFAULT.user_context_weight_percent,
-            boundary_penalty_units: RankingParameters::DEFAULT.boundary_penalty_units,
-            paths_per_context: DecoderParameters::DEFAULT.paths_per_context,
+            user_context_weight_percent: ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
+            boundary_penalty_units: ranking_defaults::BOUNDARY_PENALTY_UNITS,
+            paths_per_context: decoder_defaults::PATHS_PER_CONTEXT,
         }
     }
 
@@ -119,14 +122,9 @@ impl BeamSearchSettings {
         self
     }
 
-    pub(super) fn model_settings(
-        self,
-        dictionary: &MemoryDictionary,
-        parameters: Arc<EngineParameters>,
-    ) -> BeamModelSettings {
+    pub(super) fn model_settings(self, dictionary: &MemoryDictionary) -> BeamModelSettings {
         BeamModelSettings::for_dictionary(
             dictionary,
-            parameters,
             self.user_context_weight_percent,
             self.boundary_penalty_units,
         )
@@ -158,7 +156,7 @@ fn class_floors(
     beam_width: usize,
     reserve: usize,
     is_protected: impl Fn(&PartialPath) -> bool,
-) -> (Option<i32>, Option<i32>) {
+) -> (Option<i64>, Option<i64>) {
     let overall_floor = target.last().map(|item| item.score_q16);
     let protected_count = target.iter().filter(|item| is_protected(item)).count();
     let unprotected_count = target.len() - protected_count;
@@ -206,10 +204,7 @@ impl StartDiversification {
                 positions[edge.edge.end] = true;
             }
         }
-        let parameters = analysis.parameters();
-        let beam_width = parameters
-            .decoder
-            .octagram_start_beam_width
+        let beam_width = decoder_defaults::OCTAGRAM_START_BEAM_WIDTH
             .max(search.beam_width)
             .min(search.beam_width.saturating_mul(2));
         let reserve = beam_path_reserve(
@@ -236,13 +231,13 @@ pub(super) struct BeamDecodeEnv<'a, 'cache, 'user> {
 
 /// Encapsulates beam expansion, batch pruning, and score-floor invariants.
 pub(super) struct BeamLattice {
+    arena: PathArena,
     beams: Vec<Vec<PartialPath>>,
     pending_prune: Vec<bool>,
-    retained_exact_score_floors: Vec<Option<i32>>,
-    retained_correction_score_floors: Vec<Option<i32>>,
+    retained_exact_score_floors: Vec<Option<i64>>,
+    retained_correction_score_floors: Vec<Option<i64>>,
     prune_scratch: PruneScratch,
     search: BeamSearchSettings,
-    parameters: Arc<EngineParameters>,
     max_correction_edits: u8,
     reserve: BeamPathReserve,
     start: StartDiversification,
@@ -260,13 +255,13 @@ impl BeamLattice {
         let mut beams = vec![Vec::new(); code_len + 1];
         beams[0].push(root);
         Self {
+            arena: PathArena::default(),
             beams,
             pending_prune: vec![false; code_len + 1],
             retained_exact_score_floors: vec![None; code_len + 1],
             retained_correction_score_floors: vec![None; code_len + 1],
             prune_scratch: PruneScratch::default(),
             search,
-            parameters: Arc::clone(analysis.parameters()),
             max_correction_edits: analysis.max_sentence_correction_edits,
             reserve,
             start,
@@ -285,6 +280,7 @@ impl BeamLattice {
         if self.pending_prune[position] {
             let (beam_width, reserve) = self.beam_width_and_reserve(position);
             prune_paths(
+                &self.arena,
                 &mut self.beams[position],
                 beam_width,
                 self.search.paths_per_context,
@@ -295,7 +291,7 @@ impl BeamLattice {
         }
     }
 
-    fn accepts_score(&self, position: usize, score_q16: i32, is_correction: bool) -> bool {
+    fn accepts_score(&self, position: usize, score_q16: i64, is_correction: bool) -> bool {
         let floor = if is_correction {
             self.retained_correction_score_floors[position]
         } else {
@@ -309,10 +305,11 @@ impl BeamLattice {
         let target = &mut self.beams[end];
         target.push(path);
         let threshold = beam_width
-            .saturating_mul(self.parameters.decoder.prune_batch_multiplier)
-            .max(self.parameters.decoder.prune_batch_minimum);
+            .saturating_mul(decoder_defaults::PRUNE_BATCH_MULTIPLIER)
+            .max(decoder_defaults::PRUNE_BATCH_MINIMUM);
         if target.len() >= threshold {
             prune_paths(
+                &self.arena,
                 target,
                 beam_width,
                 self.search.paths_per_context,
@@ -357,7 +354,6 @@ impl BeamLattice {
         timings: &mut BeamStageTimings,
     ) -> Option<Vec<DecodedCandidate>> {
         let code = analysis.code();
-        let parameters = analysis.parameters();
         if code.is_empty() || search.beam_width == 0 || search.limit == 0 {
             return Some(Vec::new());
         }
@@ -376,7 +372,6 @@ impl BeamLattice {
                 analysis,
                 code_len,
                 max_correction_edits,
-                parameters,
                 env.scoring,
                 env.cancellation,
             )?
@@ -424,7 +419,7 @@ impl BeamLattice {
         let code_len = edges_by_start.len();
         let mut prepared_edges: Vec<PreparedBeamEdgeData<'cache>> = Vec::new();
         let mut learned_prepared = HashMap::<usize, Arc<PreparedEntryMetadata>>::new();
-        let mut score_cache = BeamScoreCache::from_cache(&env.settings.parameters.cache);
+        let mut score_cache = BeamScoreCache::new();
         let mut rank_cache = BeamRankCache::default();
         let mut rank_scratch = RankEdgeScratch::new();
 
@@ -478,9 +473,20 @@ impl BeamLattice {
                 if is_cancelled(env.cancellation) {
                     return None;
                 }
+                let path_history = env.scoring.user_context.map(|_| {
+                    self.arena.history_snapshot(
+                        path.node,
+                        path.token_count,
+                        env.scoring.initial_context,
+                    )
+                });
+                let path_ctx = PathScoringContext {
+                    path: &path,
+                    history: path_history.as_ref(),
+                };
                 let prepared_context = env
                     .scoring
-                    .prepared_octagram_context(&path, Some(&mut score_cache));
+                    .prepared_octagram_context(&path_ctx, Some(&mut score_cache));
                 for (search_edge, prepared_data) in search_edges.iter().zip(prepared_edges.iter()) {
                     if is_cancelled(env.cancellation) {
                         return None;
@@ -494,7 +500,7 @@ impl BeamLattice {
                     }
                     let request = EdgeRankRequest {
                         scoring: env.scoring,
-                        path: &path,
+                        path: &path_ctx,
                         edge: BeamEdgeView {
                             beam_edge: search_edge,
                             dictionary_entries: &prepared_data.dictionary_entries,
@@ -567,8 +573,13 @@ impl BeamLattice {
                     timings.expanded_paths += 1;
                 }
                 let interned_word = prepared_entries.intern_word(scored.entry.text());
-                let next_path =
-                    path.extend_edge(search_edge, shared_reading, scored, interned_word);
+                let next_path = path.extend_edge(
+                    &mut self.arena,
+                    search_edge,
+                    shared_reading,
+                    scored,
+                    interned_word,
+                );
                 self.push_and_maybe_prune(end, next_path);
             }
         });
@@ -583,17 +594,17 @@ impl BeamLattice {
     ) -> Option<Vec<DecodedCandidate>> {
         let complete_index = self.beams.len() - 1;
         let mut complete = std::mem::take(&mut self.beams[complete_index]);
-        complete.sort_by(path_order);
+        complete.sort_by(|left, right| path_order(&self.arena, left, right));
         let mut candidates: Vec<DecodedCandidate> = Vec::new();
         let correction_limit = if self.max_correction_edits > 0 {
-            self.parameters.decoder.max_correction_candidates
+            decoder_defaults::MAX_CORRECTION_CANDIDATES
         } else {
             0
         };
         let candidate_limit = self
             .search
             .limit
-            .min(self.parameters.decoder.max_word_candidates + correction_limit);
+            .min(decoder_defaults::MAX_WORD_CANDIDATES + correction_limit);
         let max_correction_words = match self.reserve {
             BeamPathReserve::Exact(_) => correction_limit.min(candidate_limit.saturating_sub(1)),
             BeamPathReserve::None | BeamPathReserve::Correction(_) => correction_limit,
@@ -606,9 +617,9 @@ impl BeamLattice {
             if candidates.len() >= candidate_limit {
                 break;
             }
-            let text = path.shared.full_text();
+            let text = self.arena.full_text(path.node);
             let is_correction_word =
-                path.correction_edits > 0 && !yivacy_types::is_single_candidate_char(text);
+                path.correction_edits > 0 && !yivacy_types::is_single_candidate_char(&text);
             if is_correction_word && correction_words >= max_correction_words {
                 continue;
             }
@@ -618,11 +629,18 @@ impl BeamLattice {
             {
                 continue;
             }
-            let text = text.to_owned();
             correction_words += usize::from(is_correction_word);
-            let token_path = path.shared.learning_tokens();
+            let token_path = self.arena.learning_tokens(path.node, path.token_count);
             let permanent_user_entry =
                 candidate_has_permanent_user_entry(scoring.user_context, code, &text, &token_path);
+            let match_kind = if path.ends_with_partial {
+                CandidateMatchKind::PrefixCompletion
+            } else if path.abbreviation_used {
+                CandidateMatchKind::Abbreviation
+            } else {
+                CandidateMatchKind::FullSpelling
+            };
+            let annotation = self.arena.first_annotation(path.node, path.token_count);
             candidates.push(DecodedCandidate {
                 candidate: Candidate {
                     id: (candidates.len() as u32).saturating_add(1),
@@ -630,10 +648,15 @@ impl BeamLattice {
                     consumed_code_len: u16::try_from(code.chars().count()).unwrap_or(u16::MAX),
                     code: code.to_owned(),
                     source: CandidateSource::Dictionary,
-                    score_q16: path.score_q16,
+                    score_q16: path
+                        .score_q16
+                        .clamp(i64::from(i32::MIN), i64::from(i32::MAX))
+                        as i32,
                     attributes: {
                         let mut attributes = candidate_attributes(
-                            path.octagram_score_q16,
+                            path.octagram_score_q16
+                                .clamp(i64::from(i32::MIN), i64::from(i32::MAX))
+                                as i32,
                             permanent_user_entry,
                             path.abbreviation_used,
                         );
@@ -642,10 +665,9 @@ impl BeamLattice {
                         }
                         attributes
                     },
-                    annotation: (path.shared.token_count == 1)
-                        .then(|| path.shared.annotation.as_deref().map(str::to_owned))
-                        .flatten(),
+                    annotation,
                 },
+                match_kind,
                 token_path,
                 uses_penalized_embedded_literal: path.uses_penalized_embedded_literal,
             });
@@ -665,7 +687,7 @@ pub(crate) fn beam_candidates_with_analysis(
     user_context: Option<&dyn ContextScoreSnapshot>,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<DecodedCandidate>> {
-    let settings = search.model_settings(dictionary, Arc::clone(analysis.parameters()));
+    let settings = search.model_settings(dictionary);
     let scoring = BeamScoringContext {
         octagram,
         initial_context,
@@ -693,7 +715,6 @@ fn build_beam_edges<'user>(
     analysis: &SegmentationAnalysis,
     code_len: usize,
     max_correction_edits: u8,
-    parameters: &EngineParameters,
     scoring: &BeamScoringContext<'user>,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<Vec<BeamEdge<'user>>>> {
@@ -726,7 +747,7 @@ fn build_beam_edges<'user>(
         for edges in &mut by_start {
             edges.sort_by(|left, right| edge_order(left, right));
         }
-        let budget = parameters.decoder.max_segment_edges;
+        let budget = decoder_defaults::MAX_SEGMENT_EDGES;
         let mut selected = 0usize;
         let mut round = 0usize;
         while selected < budget {
@@ -752,7 +773,7 @@ fn build_beam_edges<'user>(
             &analysis.pinyin_graph,
             analysis.correction_graph.as_ref(),
             user_context.learned_word_index(),
-            parameters,
+            user_context.delta_learned_word_index(),
             analysis.correction_edit_penalty_q16(),
             &mut edges_by_start,
             cancellation,

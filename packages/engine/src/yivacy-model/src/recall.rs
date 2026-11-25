@@ -1,6 +1,6 @@
 //! Exact, abbreviation, and prefix candidate recall.
 
-use super::analysis::{lookup_edge_entries, SegmentationAnalysis};
+use super::analysis::{lookup_edge_entries, CandidateMatchKind, SegmentationAnalysis};
 use super::scoring::{multi_syllable_length_penalty, subtract_prefix_penalties};
 use super::weights::{entry_score_q16_with_length_bonus, DictionaryWeightScale};
 use std::cmp::Ordering;
@@ -10,11 +10,19 @@ use std::ops::Range;
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::{DictionaryEntryView, MemoryDictionary, PrefixIndexNode, PrefixIndexSummary};
 use yivacy_pinyin::SpellingRules;
-use yivacy_rules::EngineParameters;
+use yivacy_rules::{decoder_defaults, ranking_defaults};
 
 use yivacy_types::{is_cancelled, Candidate, CandidateAttribute, CandidateSource, SegmentKind};
 
 pub(crate) const MAX_RESERVED_FRONT_ASCII_WORDS: usize = 2;
+
+/// One recalled dictionary candidate carrying its source key identity and match kind.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct RecalledCandidate {
+    pub(crate) candidate: Candidate,
+    pub(crate) key_id: Option<u32>,
+    pub(crate) match_kind: CandidateMatchKind,
+}
 
 pub(crate) fn is_ascii_word_text(text: &str) -> bool {
     text.bytes().any(|byte| byte.is_ascii_alphabetic())
@@ -29,7 +37,7 @@ pub(crate) fn exact_candidates_with_analysis(
     limit: usize,
     rank: impl FnMut(&mut Candidate),
     cancellation: Option<&AtomicBool>,
-) -> Option<Vec<Candidate>> {
+) -> Option<Vec<RecalledCandidate>> {
     exact_candidates_inner(dictionary, analysis, limit, rank, None, cancellation)
 }
 
@@ -40,7 +48,7 @@ pub(crate) fn exact_candidates_and_texts_with_analysis(
     limit: usize,
     rank: impl FnMut(&mut Candidate),
     cancellation: Option<&AtomicBool>,
-) -> Option<(Vec<Candidate>, HashSet<String>)> {
+) -> Option<(Vec<RecalledCandidate>, HashSet<String>)> {
     let mut direct_texts = HashSet::new();
     let candidates = exact_candidates_inner(
         dictionary,
@@ -60,13 +68,12 @@ fn exact_candidates_inner(
     rank: impl FnMut(&mut Candidate),
     mut direct_texts: Option<&mut HashSet<String>>,
     cancellation: Option<&AtomicBool>,
-) -> Option<Vec<Candidate>> {
-    let parameters = analysis.parameters();
-    let limit = limit.min(parameters.decoder.max_word_candidates);
+) -> Option<Vec<RecalledCandidate>> {
+    let limit = limit.min(decoder_defaults::MAX_WORD_CANDIDATES);
     if (limit == 0 && direct_texts.is_none()) || analysis.code().is_empty() {
         return Some(Vec::new());
     }
-    let mut collector = RecallCollector::new(dictionary, parameters, rank);
+    let mut collector = RecallCollector::new(dictionary, rank);
     let input_len = analysis.pinyin_graph.input_len();
     let consumed_code_len = u16::try_from(input_len).unwrap_or(u16::MAX);
     for edge in analysis
@@ -77,6 +84,11 @@ fn exact_candidates_inner(
         if is_cancelled(cancellation) {
             return None;
         }
+        let match_kind = if edge.is_abbreviation {
+            CandidateMatchKind::Abbreviation
+        } else {
+            CandidateMatchKind::FullSpelling
+        };
         for entry in lookup_edge_entries(dictionary, edge, usize::MAX) {
             if is_cancelled(cancellation) {
                 return None;
@@ -100,6 +112,7 @@ fn exact_candidates_inner(
                 entry.code(),
                 edge.penalty_q16,
                 attributes,
+                match_kind,
             );
         }
     }
@@ -109,8 +122,8 @@ fn exact_candidates_inner(
             limit,
             MAX_RESERVED_FRONT_ASCII_WORDS,
         );
-        for (index, candidate) in collector.candidates.iter_mut().enumerate() {
-            candidate.id = (index as u32).saturating_add(1);
+        for (index, item) in collector.candidates.iter_mut().enumerate() {
+            item.candidate.id = (index as u32).saturating_add(1);
         }
     }
     (!is_cancelled(cancellation)).then_some(collector.candidates)
@@ -118,7 +131,6 @@ fn exact_candidates_inner(
 
 /// Shared options for supplemental abbreviation and prefix recall.
 pub(crate) struct RecallOptions<'a> {
-    pub(crate) parameters: &'a EngineParameters,
     pub(crate) limit: usize,
     pub(crate) excluded_texts: Option<&'a HashSet<String>>,
     pub(crate) cancellation: Option<&'a AtomicBool>,
@@ -131,22 +143,21 @@ pub(crate) fn abbreviation_candidates(
     rules: &SpellingRules,
     options: RecallOptions<'_>,
     rank: impl FnMut(&mut Candidate),
-) -> Option<Vec<Candidate>> {
+) -> Option<Vec<RecalledCandidate>> {
     let RecallOptions {
-        parameters,
         limit,
         excluded_texts,
         cancellation,
     } = options;
     let excluded_texts = excluded_texts.expect("abbreviation recall expects exclusion set");
-    let limit = limit.min(parameters.decoder.max_prefix_entries);
+    let limit = limit.min(decoder_defaults::MAX_PREFIX_ENTRIES);
     if abbreviation.is_empty() || limit == 0 {
         return Some(Vec::new());
     }
     if is_cancelled(cancellation) {
         return None;
     }
-    let mut collector = RecallCollector::new(dictionary, parameters, rank);
+    let mut collector = RecallCollector::new(dictionary, rank);
     let input_len = abbreviation.chars().count();
     let consumed_code_len = u16::try_from(input_len).unwrap_or(u16::MAX);
     let single_initial = input_len == 1;
@@ -154,7 +165,7 @@ pub(crate) fn abbreviation_candidates(
         if let Some(initial) = abbreviation.chars().next() {
             for code in dictionary
                 .single_syllable_codes_for_initial(initial)
-                .take(parameters.decoder.max_abbreviation_codes)
+                .take(decoder_defaults::MAX_ABBREVIATION_CODES)
             {
                 if is_cancelled(cancellation) {
                     return None;
@@ -166,7 +177,7 @@ pub(crate) fn abbreviation_candidates(
                 if !accepted {
                     continue;
                 }
-                let spelling_penalty = parameters.ranking.spelling_abbreviation_penalty_q16;
+                let spelling_penalty = ranking_defaults::SPELLING_ABBREVIATION_PENALTY_Q16;
                 for entry in dictionary.lookup(&code, usize::MAX) {
                     if is_cancelled(cancellation) {
                         return None;
@@ -182,6 +193,7 @@ pub(crate) fn abbreviation_candidates(
                         &code,
                         spelling_penalty,
                         vec![CandidateAttribute::Abbreviation],
+                        CandidateMatchKind::Abbreviation,
                     );
                 }
             }
@@ -190,7 +202,7 @@ pub(crate) fn abbreviation_candidates(
     let spelling_matches = dictionary.codes_matching_spelling(
         abbreviation,
         rules,
-        parameters.decoder.max_spelling_states,
+        decoder_defaults::MAX_SPELLING_STATES,
         usize::MAX,
         cancellation,
     )?;
@@ -217,6 +229,7 @@ pub(crate) fn abbreviation_candidates(
                 entry.code(),
                 spelling_penalty,
                 vec![CandidateAttribute::Abbreviation],
+                CandidateMatchKind::Abbreviation,
             );
         }
     }
@@ -224,22 +237,16 @@ pub(crate) fn abbreviation_candidates(
     (!is_cancelled(cancellation)).then_some(collector.candidates)
 }
 
-struct PrefixBaseScore<'a> {
-    parameters: &'a EngineParameters,
+struct PrefixBaseScore {
     weight_scale: DictionaryWeightScale,
     stripped_len: usize,
     consumed_code_len: u16,
 }
 
-impl<'a> PrefixBaseScore<'a> {
-    fn new(
-        dictionary: &'a MemoryDictionary,
-        parameters: &'a EngineParameters,
-        input_len: usize,
-    ) -> Self {
+impl PrefixBaseScore {
+    fn new(dictionary: &MemoryDictionary, input_len: usize) -> Self {
         Self {
-            parameters,
-            weight_scale: DictionaryWeightScale::new(dictionary, &parameters.ranking),
+            weight_scale: DictionaryWeightScale::new(dictionary),
             stripped_len: input_len,
             consumed_code_len: u16::try_from(input_len).unwrap_or(u16::MAX),
         }
@@ -256,25 +263,33 @@ impl<'a> PrefixBaseScore<'a> {
             .add_length_bonus(
                 weight_score,
                 text_len,
-                self.parameters.ranking.length_bonus_per_character_q16,
+                ranking_defaults::LENGTH_BONUS_PER_CHARACTER_Q16,
             )
             .saturating_sub(
-                remaining.saturating_mul(
-                    self.parameters
-                        .ranking
-                        .prefix_completion_penalty_per_letter_q16,
-                ),
+                remaining
+                    .saturating_mul(ranking_defaults::PREFIX_COMPLETION_PENALTY_PER_LETTER_Q16),
             )
     }
 
-    fn candidate(&self, entry: DictionaryEntryView<'_>, base_score: i32) -> Candidate {
-        recall_candidate(
-            entry,
-            self.consumed_code_len,
-            entry.code(),
-            base_score,
-            Vec::new(),
-        )
+    fn candidate(&self, entry: DictionaryEntryView<'_>, base_score: i32) -> RecalledCandidate {
+        let match_kind = if !entry.reading_is_authoritative()
+            && entry.code().chars().count() == self.stripped_len
+        {
+            CandidateMatchKind::FullSpelling
+        } else {
+            CandidateMatchKind::PrefixCompletion
+        };
+        RecalledCandidate {
+            candidate: recall_candidate(
+                entry,
+                self.consumed_code_len,
+                entry.code(),
+                base_score,
+                Vec::new(),
+            ),
+            key_id: Some(entry.key_id()),
+            match_kind,
+        }
     }
 }
 
@@ -287,30 +302,23 @@ pub(crate) struct PrefixScoreBounds {
 }
 
 impl PrefixScoreBounds {
-    fn supports(&self, parameters: &EngineParameters) -> bool {
-        let ranking = &parameters.ranking;
-        ranking.q16_score_unit >= 0
-            && ranking.length_bonus_per_character_q16 >= 0
-            && ranking.prefix_completion_penalty_per_letter_q16 >= 0
-            && (!self.multi_syllable_query || ranking.multi_syllable_length_discount_q16 >= 0)
-            && ranking.complete_code_extension_penalty_q16 >= 0
+    fn supports(&self) -> bool {
+        ranking_defaults::Q16_SCORE_UNIT >= 0
+            && ranking_defaults::LENGTH_BONUS_PER_CHARACTER_Q16 >= 0
+            && ranking_defaults::PREFIX_COMPLETION_PENALTY_PER_LETTER_Q16 >= 0
+            && (!self.multi_syllable_query
+                || ranking_defaults::MULTI_SYLLABLE_LENGTH_DISCOUNT_Q16 >= 0)
+            && ranking_defaults::COMPLETE_CODE_EXTENSION_PENALTY_Q16 >= 0
     }
 
-    fn apply(
-        &self,
-        mut score: i32,
-        text_len: usize,
-        code_len: usize,
-        parameters: &EngineParameters,
-    ) -> i32 {
+    fn apply(&self, mut score: i32, text_len: usize, code_len: usize) -> i32 {
         score = score.saturating_add(self.context_adjustment_upper_q16);
         if self.multi_syllable_query {
-            score = score.saturating_sub(multi_syllable_length_penalty(text_len, parameters));
+            score = score.saturating_sub(multi_syllable_length_penalty(text_len));
         }
         subtract_prefix_penalties(
             score,
             self.complete_code_exists && code_len > self.flattened_code_len,
-            parameters,
         )
     }
 }
@@ -324,14 +332,13 @@ pub(crate) fn prefix_candidates(
     options: RecallOptions<'_>,
     bounds: Option<PrefixScoreBounds>,
     rank: impl FnMut(&mut Candidate),
-) -> Option<Vec<Candidate>> {
+) -> Option<Vec<RecalledCandidate>> {
     let RecallOptions {
-        parameters,
         limit,
         excluded_texts,
         cancellation,
     } = options;
-    let limit = limit.min(parameters.decoder.max_prefix_entries);
+    let limit = limit.min(decoder_defaults::MAX_PREFIX_ENTRIES);
     if code.is_empty() || limit == 0 {
         return Some(Vec::new());
     }
@@ -361,7 +368,6 @@ pub(crate) fn prefix_candidates(
     let stripped_len = stripped_code.chars().count();
     let mut recall = PrefixRecall::new(
         dictionary,
-        parameters,
         input_len,
         limit,
         excluded_texts,
@@ -372,7 +378,7 @@ pub(crate) fn prefix_candidates(
     if input_len == 1 {
         for full_code in dictionary
             .single_syllable_codes_for_initial(code.chars().next().expect("single char exists"))
-            .take(parameters.decoder.max_prefix_codes)
+            .take(decoder_defaults::MAX_PREFIX_CODES)
         {
             recall.collect(
                 root,
@@ -382,7 +388,7 @@ pub(crate) fn prefix_candidates(
         }
     } else {
         let keys = dictionary.prefix_code_range(&stripped_code);
-        if let Some(bounds) = bounds.filter(|bounds| bounds.supports(parameters)) {
+        if let Some(bounds) = bounds.filter(|bounds| bounds.supports()) {
             recall.collect(root, &keys, PrefixRowClass::Single)?;
             recall.search_words(root, &keys, &bounds)?;
         } else {
@@ -445,7 +451,7 @@ fn entry_respects_boundaries(entry: DictionaryEntryView<'_>, boundary_offsets: &
 }
 
 struct PrefixRecall<'a, Rank> {
-    scoring: PrefixBaseScore<'a>,
+    scoring: PrefixBaseScore,
     boundary_offsets: &'a [usize],
     excluded_texts: Option<&'a HashSet<String>>,
     selection: RecallSelection,
@@ -458,7 +464,6 @@ struct PrefixRecall<'a, Rank> {
 impl<'a, Rank: FnMut(&mut Candidate)> PrefixRecall<'a, Rank> {
     fn new(
         dictionary: &'a MemoryDictionary,
-        parameters: &'a EngineParameters,
         input_len: usize,
         limit: usize,
         excluded_texts: Option<&'a HashSet<String>>,
@@ -466,7 +471,7 @@ impl<'a, Rank: FnMut(&mut Candidate)> PrefixRecall<'a, Rank> {
         cancellation: Option<&'a AtomicBool>,
     ) -> Self {
         Self {
-            scoring: PrefixBaseScore::new(dictionary, parameters, input_len),
+            scoring: PrefixBaseScore::new(dictionary, input_len),
             boundary_offsets: &[],
             excluded_texts,
             selection: RecallSelection::new(limit),
@@ -530,9 +535,9 @@ impl<'a, Rank: FnMut(&mut Candidate)> PrefixRecall<'a, Rank> {
     }
 
     fn insert(&mut self, entry: DictionaryEntryView<'_>, base_score: i32) {
-        let mut candidate = self.scoring.candidate(entry, base_score);
-        (self.rank)(&mut candidate);
-        self.selection.insert(candidate);
+        let mut item = self.scoring.candidate(entry, base_score);
+        (self.rank)(&mut item.candidate);
+        self.selection.insert(item);
     }
 
     fn search_words(
@@ -581,7 +586,7 @@ impl<'a, Rank: FnMut(&mut Candidate)> PrefixRecall<'a, Rank> {
                 let unit_len = yivacy_types::text_unit_len(entry.text());
                 let code_len = entry.code().chars().count();
                 let score = self.scoring.row_score(entry.weight(), unit_len, code_len);
-                let upper_score = bounds.apply(score, unit_len, code_len, self.scoring.parameters);
+                let upper_score = bounds.apply(score, unit_len, code_len);
                 if self
                     .selection
                     .word_floor()
@@ -604,7 +609,7 @@ fn overlaps_prefix_keys(node: PrefixIndexNode<'_>, keys: &Range<usize>) -> bool 
 fn pending_prefix<'a>(
     node: PrefixIndexNode<'a>,
     keys: &Range<usize>,
-    scoring: &PrefixBaseScore<'_>,
+    scoring: &PrefixBaseScore,
     bounds: &PrefixScoreBounds,
 ) -> Option<PendingPrefix<'a>> {
     if !overlaps_prefix_keys(node, keys) {
@@ -618,12 +623,7 @@ fn pending_prefix<'a>(
     // The largest length bonus and smallest deductions can come from
     // different rows. Applying both in scoring order bounds every row.
     let score = scoring.score(weight_score, words.max_text_len, words.min_code_len);
-    let upper_score = bounds.apply(
-        score,
-        words.min_text_len,
-        words.min_code_len,
-        scoring.parameters,
-    );
+    let upper_score = bounds.apply(score, words.min_text_len, words.min_code_len);
     Some(PendingPrefix { upper_score, node })
 }
 
@@ -659,7 +659,7 @@ pub(crate) fn prefix_unit_candidates_with_ranking(
     limit: usize,
     rank: impl FnMut(&mut Candidate),
     cancellation: Option<&AtomicBool>,
-) -> Option<Vec<Candidate>> {
+) -> Option<Vec<RecalledCandidate>> {
     let code = analysis.code();
     if code.is_empty() || limit == 0 {
         return Some(Vec::new());
@@ -667,10 +667,9 @@ pub(crate) fn prefix_unit_candidates_with_ranking(
     if is_cancelled(cancellation) {
         return None;
     }
-    let parameters = analysis.parameters();
     let code_len = code.chars().count();
-    let limit = limit.min(parameters.decoder.max_partial_word_candidates);
-    let mut collector = RecallCollector::new(dictionary, parameters, rank);
+    let limit = limit.min(decoder_defaults::MAX_PARTIAL_WORD_CANDIDATES);
+    let mut collector = RecallCollector::new(dictionary, rank);
     let edges = &analysis.edges;
     for edge in edges
         .iter()
@@ -690,6 +689,7 @@ pub(crate) fn prefix_unit_candidates_with_ranking(
                 entry.code(),
                 edge.penalty_q16,
                 Vec::new(),
+                CandidateMatchKind::PartialSelection,
             );
         }
     }
@@ -708,11 +708,11 @@ pub(crate) fn retain_candidate_budget_by<T>(
 }
 
 fn retain_budget_reserving_ascii(
-    candidates: &mut Vec<Candidate>,
+    items: &mut Vec<RecalledCandidate>,
     limit: usize,
     reserved_ascii: usize,
 ) {
-    retain_budget_reserving_ascii_by(candidates, limit, reserved_ascii, |candidate| candidate);
+    retain_budget_reserving_ascii_by(items, limit, reserved_ascii, |item| &item.candidate);
 }
 
 /// Keeps every single character and the first `limit` words. Up to
@@ -748,14 +748,14 @@ struct RecallCollector<F> {
     weight_scale: DictionaryWeightScale,
     bonus_per_character_q16: i32,
     rank: F,
-    candidates: Vec<Candidate>,
+    candidates: Vec<RecalledCandidate>,
 }
 
 impl<F: FnMut(&mut Candidate)> RecallCollector<F> {
-    fn new(dictionary: &MemoryDictionary, parameters: &EngineParameters, rank: F) -> Self {
+    fn new(dictionary: &MemoryDictionary, rank: F) -> Self {
         Self {
-            weight_scale: DictionaryWeightScale::new(dictionary, &parameters.ranking),
-            bonus_per_character_q16: parameters.ranking.length_bonus_per_character_q16,
+            weight_scale: DictionaryWeightScale::new(dictionary),
+            bonus_per_character_q16: ranking_defaults::LENGTH_BONUS_PER_CHARACTER_Q16,
             rank,
             candidates: Vec::new(),
         }
@@ -768,6 +768,7 @@ impl<F: FnMut(&mut Candidate)> RecallCollector<F> {
         code: &str,
         penalty_q16: i32,
         attributes: Vec<CandidateAttribute>,
+        match_kind: CandidateMatchKind,
     ) {
         let score = entry_score_q16_with_length_bonus(
             entry.weight(),
@@ -778,7 +779,11 @@ impl<F: FnMut(&mut Candidate)> RecallCollector<F> {
         .saturating_sub(penalty_q16);
         let mut candidate = recall_candidate(entry, consumed_code_len, code, score, attributes);
         (self.rank)(&mut candidate);
-        self.candidates.push(candidate);
+        self.candidates.push(RecalledCandidate {
+            candidate,
+            key_id: Some(entry.key_id()),
+            match_kind,
+        });
     }
 }
 
@@ -803,15 +808,30 @@ fn recall_candidate(
 }
 
 fn sort_dedup_and_limit_candidates(
-    candidates: &mut Vec<Candidate>,
+    candidates: &mut Vec<RecalledCandidate>,
     limit: usize,
     reserved_ascii: usize,
 ) {
-    candidates.sort_by(recall_order);
-    let mut identities = HashSet::new();
-    candidates.retain(|candidate| {
-        identities.insert((candidate.text.clone(), candidate.consumed_code_len))
-    });
+    candidates.sort_by(|left, right| recall_order(&left.candidate, &right.candidate));
+    let mut identities: HashMap<(String, u16), usize> = HashMap::with_capacity(candidates.len());
+    let mut deduped: Vec<RecalledCandidate> = Vec::with_capacity(candidates.len());
+    for item in candidates.drain(..) {
+        let key = (
+            item.candidate.text.clone(),
+            item.candidate.consumed_code_len,
+        );
+        if let Some(&kept_idx) = identities.get(&key) {
+            if item.match_kind == CandidateMatchKind::FullSpelling
+                && deduped[kept_idx].match_kind == CandidateMatchKind::Abbreviation
+            {
+                deduped[kept_idx].match_kind = CandidateMatchKind::FullSpelling;
+            }
+        } else {
+            identities.insert(key, deduped.len());
+            deduped.push(item);
+        }
+    }
+    *candidates = deduped;
     retain_budget_reserving_ascii(candidates, limit, reserved_ascii);
 }
 
@@ -821,8 +841,8 @@ fn recall_order(left: &Candidate, right: &Candidate) -> Ordering {
 
 /// Retains all distinct single characters and the best word identities while scanning.
 pub(super) struct RecallSelection {
-    singles: HashMap<(String, u16), Candidate>,
-    words: Vec<Candidate>,
+    singles: HashMap<(String, u16), RecalledCandidate>,
+    words: Vec<RecalledCandidate>,
     limit: usize,
 }
 
@@ -835,50 +855,62 @@ impl RecallSelection {
         }
     }
 
-    pub(super) fn insert(&mut self, candidate: Candidate) {
-        if yivacy_types::is_single_candidate_char(&candidate.text) {
-            let identity = (candidate.text.clone(), candidate.consumed_code_len);
+    pub(super) fn insert(&mut self, item: RecalledCandidate) {
+        if yivacy_types::is_single_candidate_char(&item.candidate.text) {
+            let identity = (
+                item.candidate.text.clone(),
+                item.candidate.consumed_code_len,
+            );
             match self.singles.entry(identity) {
                 Entry::Occupied(mut entry) => {
-                    if recall_order(&candidate, entry.get()).is_lt() {
-                        entry.insert(candidate);
+                    if recall_order(&item.candidate, &entry.get().candidate).is_lt() {
+                        entry.insert(item);
                     }
                 }
                 Entry::Vacant(entry) => {
-                    entry.insert(candidate);
+                    entry.insert(item);
                 }
             }
             return;
         }
         if self.words.len() == self.limit
-            && !recall_order(&candidate, self.words.last().expect("full word selection")).is_lt()
+            && !recall_order(
+                &item.candidate,
+                &self.words.last().expect("full word selection").candidate,
+            )
+            .is_lt()
         {
             return;
         }
         if let Some(index) = self.words.iter().position(|existing| {
-            existing.text == candidate.text
-                && existing.consumed_code_len == candidate.consumed_code_len
+            existing.candidate.text == item.candidate.text
+                && existing.candidate.consumed_code_len == item.candidate.consumed_code_len
         }) {
-            if !recall_order(&candidate, &self.words[index]).is_lt() {
+            if !recall_order(&item.candidate, &self.words[index].candidate).is_lt() {
                 return;
             }
             self.words.remove(index);
         }
-        let index = self
-            .words
-            .partition_point(|existing| !recall_order(&candidate, existing).is_lt());
-        self.words.insert(index, candidate);
+        let index = self.words.partition_point(|existing| {
+            !recall_order(&item.candidate, &existing.candidate).is_lt()
+        });
+        self.words.insert(index, item);
         self.words.truncate(self.limit);
     }
 
     fn word_floor(&self) -> Option<i32> {
-        (self.words.len() == self.limit)
-            .then(|| self.words.last().expect("full word selection").score_q16)
+        (self.words.len() == self.limit).then(|| {
+            self.words
+                .last()
+                .expect("full word selection")
+                .candidate
+                .score_q16
+        })
     }
 
-    pub(super) fn finish(self) -> Vec<Candidate> {
+    pub(super) fn finish(self) -> Vec<RecalledCandidate> {
         let mut result: Vec<_> = self.singles.into_values().chain(self.words).collect();
-        result.sort_by(recall_order);
+        result.sort_by(|left, right| recall_order(&left.candidate, &right.candidate));
         result
     }
 }

@@ -1,22 +1,28 @@
-//! Shared beam paths, text history, and path pruning.
+//! Arena-backed beam paths, text history, and path pruning.
 
 use super::super::learned::BeamEdge;
 use super::super::scoring::{resolve_initial_octagram_words, HistorySnapshot, ScoredPathContext};
 use super::ranking::ScoredBeamEntry;
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
-use yivacy_types::{ContextScoreSnapshot, LearningToken};
+use std::sync::Arc;
+use yivacy_types::{ContextScoreSnapshot, LearningToken, SegmentKind};
+
+pub(in super::super) const ROOT_NODE: u32 = u32::MAX;
 
 #[derive(Clone, Debug)]
 pub(in super::super) struct PartialPath {
-    pub(in super::super) shared: Arc<SharedPathNode>,
-    pub(in super::super) score_q16: i32,
-    pub(in super::super) octagram_score_q16: i32,
-    pub(in super::super) user_score_q16: i32,
+    pub(in super::super) node: u32,
+    pub(in super::super) token_count: usize,
+    pub(in super::super) text_hash: u64,
+    pub(in super::super) text_len: usize,
+    pub(in super::super) score_q16: i64,
+    pub(in super::super) octagram_score_q16: i64,
+    pub(in super::super) user_score_q16: i64,
     pub(in super::super) edge_count: u16,
     pub(in super::super) correction_edits: u8,
     pub(in super::super) abbreviation_used: bool,
+    pub(in super::super) ends_with_partial: bool,
     pub(in super::super) uses_penalized_embedded_literal: bool,
     pub(in super::super) last_word: Arc<str>,
     pub(in super::super) previous_word: Arc<str>,
@@ -37,13 +43,17 @@ impl PartialPath {
         let last_word_id = intern_text_id(&last_word);
         let previous_word_id = intern_text_id(&previous_word);
         Self {
-            shared: SharedPathNode::root(),
+            node: ROOT_NODE,
+            token_count: 0,
+            text_hash: 0xcbf29ce484222325,
+            text_len: 0,
             score_q16: 0,
             octagram_score_q16: 0,
             user_score_q16: 0,
             edge_count: 0,
             correction_edits: 0,
             abbreviation_used: false,
+            ends_with_partial: false,
             uses_penalized_embedded_literal: false,
             last_word,
             previous_word,
@@ -54,6 +64,7 @@ impl PartialPath {
 
     pub(super) fn extend_edge(
         &self,
+        arena: &mut PathArena,
         beam_edge: &BeamEdge<'_>,
         shared_reading: &Arc<[String]>,
         scored: ScoredBeamEntry<'_>,
@@ -65,19 +76,25 @@ impl PartialPath {
             code: Arc::clone(&beam_edge.shared_code),
             reading: Arc::clone(shared_reading),
         });
-        let annotation = (self.shared.token_count == 0)
+        let annotation = (self.token_count == 0)
             .then(|| scored.entry.annotation().map(Arc::from))
             .flatten();
-        let shared = SharedPathNode::extend(&self.shared, Arc::clone(&word), annotation, token);
+        let text_hash = extend_text_hash(self.text_hash, &word);
+        let text_len = self.text_len.saturating_add(word.len());
+        let node = arena.extend(self.node, Arc::clone(&word), annotation, token);
         let (score_q16, octagram_score_q16, user_score_q16) = scored.scores;
         Self {
-            shared,
+            node,
+            token_count: self.token_count + 1,
+            text_hash,
+            text_len,
             score_q16,
             octagram_score_q16,
             user_score_q16,
             edge_count: self.edge_count.saturating_add(1),
             correction_edits: self.correction_edits.saturating_add(edge.correction_edits),
             abbreviation_used: self.abbreviation_used || edge.is_abbreviation,
+            ends_with_partial: edge.kind == SegmentKind::Partial,
             uses_penalized_embedded_literal: self.uses_penalized_embedded_literal
                 || (edge.penalize_embedded_ascii && scored.entry.text().is_ascii()),
             last_word: word,
@@ -88,56 +105,53 @@ impl PartialPath {
     }
 }
 
-impl ScoredPathContext for PartialPath {
-    fn score_q16(&self) -> i32 {
-        self.score_q16
+pub(in super::super) struct PathScoringContext<'a> {
+    pub(in super::super) path: &'a PartialPath,
+    pub(in super::super) history: Option<&'a HistorySnapshot>,
+}
+
+impl ScoredPathContext for PathScoringContext<'_> {
+    fn score_q16(&self) -> i64 {
+        self.path.score_q16
     }
 
-    fn octagram_score_q16(&self) -> i32 {
-        self.octagram_score_q16
+    fn octagram_score_q16(&self) -> i64 {
+        self.path.octagram_score_q16
     }
 
-    fn user_score_q16(&self) -> i32 {
-        self.user_score_q16
+    fn user_score_q16(&self) -> i64 {
+        self.path.user_score_q16
     }
 
     fn edge_count(&self) -> u16 {
-        self.edge_count
+        self.path.edge_count
     }
 
     fn previous_word(&self) -> &str {
-        &self.previous_word
+        &self.path.previous_word
     }
 
     fn last_word(&self) -> &str {
-        &self.last_word
+        &self.path.last_word
     }
 
-    fn history_snapshot(&self, initial_context: &[LearningToken]) -> &HistorySnapshot {
-        self.shared.history_cache.get_or_init(|| {
-            let mut history = Vec::with_capacity(
-                initial_context
-                    .len()
-                    .saturating_add(self.shared.token_count),
-            );
-            history.extend(initial_context.iter().map(|token| token.text.clone()));
-            history.extend(self.shared.learning_token_texts());
-            HistorySnapshot::new(history)
-        })
+    fn history_snapshot(&self, _initial_context: &[LearningToken]) -> &HistorySnapshot {
+        self.history
+            .expect("user context creates a history snapshot")
     }
 }
 
 #[derive(Debug)]
-pub(in super::super) struct SharedPathNode {
-    parent: Option<Arc<SharedPathNode>>,
+struct PathNode {
+    parent: u32,
     word: Arc<str>,
-    pub(in super::super) annotation: Option<Arc<str>>,
+    annotation: Option<Arc<str>>,
     token: Option<SharedLearningToken>,
-    pub(in super::super) token_count: usize,
-    full_text: OnceLock<String>,
-    pub(in super::super) history_cache: OnceLock<HistorySnapshot>,
-    pub(in super::super) text_hash: u64,
-    pub(in super::super) text_len: usize,
+}
+
+#[derive(Debug, Default)]
+pub(in super::super) struct PathArena {
+    nodes: Vec<PathNode>,
 }
 
 #[derive(Debug)]
@@ -185,82 +199,204 @@ struct PruneContext {
     text_index: Option<usize>,
 }
 
-impl SharedPathNode {
-    pub(in super::super) fn root() -> Arc<Self> {
-        Arc::new(Self {
-            parent: None,
-            word: Arc::from(""),
-            annotation: None,
-            token: None,
-            token_count: 0,
-            full_text: OnceLock::new(),
-            history_cache: OnceLock::new(),
-            text_hash: 0xcbf29ce484222325,
-            text_len: 0,
-        })
-    }
-
+impl PathArena {
     pub(in super::super) fn extend(
-        parent: &Arc<Self>,
+        &mut self,
+        parent: u32,
         word: Arc<str>,
         annotation: Option<Arc<str>>,
         token: Option<SharedLearningToken>,
-    ) -> Arc<Self> {
-        let text_hash = extend_text_hash(parent.text_hash, &word);
-        let text_len = parent.text_len.saturating_add(word.len());
-        Arc::new(Self {
-            parent: Some(Arc::clone(parent)),
+    ) -> u32 {
+        let id = u32::try_from(self.nodes.len()).expect("beam path node count fits in u32");
+        self.nodes.push(PathNode {
+            parent,
             word,
             annotation,
-            token_count: parent.token_count + usize::from(token.is_some()),
             token,
-            full_text: OnceLock::new(),
-            history_cache: OnceLock::new(),
-            text_hash,
-            text_len,
-        })
+        });
+        id
     }
 
-    pub(in super::super) fn full_text(&self) -> &str {
-        self.full_text.get_or_init(|| {
-            let mut text = self
-                .parent
-                .as_ref()
-                .map_or_else(String::new, |parent| parent.full_text().to_owned());
-            text.push_str(&self.word);
+    fn get(&self, node: u32) -> Option<&PathNode> {
+        (node != ROOT_NODE).then(|| &self.nodes[node as usize])
+    }
+
+    /// Walks all word chunks along the path from root to `node` without allocating for <= 64 nodes.
+    fn with_forward_words<R>(&self, node: u32, f: impl FnOnce(&[&str]) -> R) -> R {
+        let mut stack = [""; 64];
+        let mut count = 0usize;
+        let mut current = node;
+        while let Some(item) = self.get(current) {
+            if count < stack.len() {
+                stack[count] = item.word.as_ref();
+                count += 1;
+                current = item.parent;
+            } else {
+                let mut heap = Vec::with_capacity(count + 8);
+                heap.extend_from_slice(&stack);
+                while let Some(more) = self.get(current) {
+                    heap.push(more.word.as_ref());
+                    current = more.parent;
+                }
+                heap.reverse();
+                return f(&heap);
+            }
+        }
+        stack[..count].reverse();
+        f(&stack[..count])
+    }
+
+    pub(in super::super) fn full_text(&self, node: u32) -> String {
+        self.with_forward_words(node, |words| {
+            let total_len: usize = words.iter().map(|word| word.len()).sum();
+            let mut text = String::with_capacity(total_len);
+            for word in words {
+                text.push_str(word);
+            }
             text
         })
     }
 
-    /// Nodes that carry a learning token, ordered from the root to this node.
-    fn token_nodes(&self) -> impl DoubleEndedIterator<Item = &Self> {
-        let mut nodes = Vec::with_capacity(self.token_count);
-        let mut current = Some(self);
-        while let Some(node) = current {
-            if node.token.is_some() {
-                nodes.push(node);
-            }
-            current = node.parent.as_deref();
+    pub(in super::super) fn eq_full_text(&self, left: u32, right: u32) -> bool {
+        if left == right {
+            return true;
         }
-        nodes.into_iter().rev()
+        let mut left_cur = self.get(left);
+        let mut right_cur = self.get(right);
+        let mut left_rem = left_cur.map_or(&[][..], |n| n.word.as_bytes());
+        let mut right_rem = right_cur.map_or(&[][..], |n| n.word.as_bytes());
+        loop {
+            if left_rem.is_empty() {
+                left_cur = left_cur.and_then(|n| self.get(n.parent));
+                if let Some(n) = left_cur {
+                    left_rem = n.word.as_bytes();
+                    continue;
+                }
+            }
+            if right_rem.is_empty() {
+                right_cur = right_cur.and_then(|n| self.get(n.parent));
+                if let Some(n) = right_cur {
+                    right_rem = n.word.as_bytes();
+                    continue;
+                }
+            }
+            if left_rem.is_empty() || right_rem.is_empty() {
+                return left_rem.is_empty() && right_rem.is_empty();
+            }
+            let len = left_rem.len().min(right_rem.len());
+            if left_rem[left_rem.len() - len..] != right_rem[right_rem.len() - len..] {
+                return false;
+            }
+            left_rem = &left_rem[..left_rem.len() - len];
+            right_rem = &right_rem[..right_rem.len() - len];
+        }
     }
 
-    pub(in super::super) fn learning_token_texts(&self) -> Vec<String> {
-        self.token_nodes()
-            .map(|node| node.word.to_string())
-            .collect()
+    pub(in super::super) fn cmp_full_text(&self, left: u32, right: u32) -> Ordering {
+        if left == right {
+            return Ordering::Equal;
+        }
+        self.with_forward_words(left, |left_words| {
+            self.with_forward_words(right, |right_words| {
+                let mut li = 0usize;
+                let mut ri = 0usize;
+                let mut lo = 0usize;
+                let mut ro = 0usize;
+                while li < left_words.len() && ri < right_words.len() {
+                    let lb = &left_words[li].as_bytes()[lo..];
+                    let rb = &right_words[ri].as_bytes()[ro..];
+                    if lb.is_empty() {
+                        li += 1;
+                        lo = 0;
+                        continue;
+                    }
+                    if rb.is_empty() {
+                        ri += 1;
+                        ro = 0;
+                        continue;
+                    }
+                    let n = lb.len().min(rb.len());
+                    match lb[..n].cmp(&rb[..n]) {
+                        Ordering::Equal => {
+                            lo += n;
+                            ro += n;
+                        }
+                        ord => return ord,
+                    }
+                }
+                while li < left_words.len() && left_words[li].as_bytes()[lo..].is_empty() {
+                    li += 1;
+                    lo = 0;
+                }
+                while ri < right_words.len() && right_words[ri].as_bytes()[ro..].is_empty() {
+                    ri += 1;
+                    ro = 0;
+                }
+                (li < left_words.len()).cmp(&(ri < right_words.len()))
+            })
+        })
     }
 
-    pub(in super::super) fn learning_tokens(&self) -> Vec<LearningToken> {
-        self.token_nodes()
-            .filter_map(|node| {
-                node.token.as_ref().map(|token| LearningToken {
+    /// Nodes that carry a learning token, ordered from the root to `node`.
+    fn token_nodes(&self, node: u32, token_count: usize) -> Vec<&PathNode> {
+        let mut nodes = Vec::with_capacity(token_count);
+        let mut current = node;
+        while let Some(item) = self.get(current) {
+            if item.token.is_some() {
+                nodes.push(item);
+            }
+            current = item.parent;
+        }
+        nodes.reverse();
+        nodes
+    }
+
+    pub(in super::super) fn history_snapshot(
+        &self,
+        node: u32,
+        token_count: usize,
+        initial_context: &[LearningToken],
+    ) -> HistorySnapshot {
+        let nodes = self.token_nodes(node, token_count);
+        let mut history = Vec::with_capacity(initial_context.len().saturating_add(nodes.len()));
+        history.extend(initial_context.iter().map(|token| token.text.clone()));
+        history.extend(nodes.into_iter().map(|item| item.word.to_string()));
+        HistorySnapshot::new(history)
+    }
+
+    pub(in super::super) fn learning_tokens(
+        &self,
+        node: u32,
+        token_count: usize,
+    ) -> Vec<LearningToken> {
+        self.token_nodes(node, token_count)
+            .into_iter()
+            .filter_map(|item| {
+                item.token.as_ref().map(|token| LearningToken {
                     code: token.code.to_string(),
-                    text: node.word.to_string(),
+                    text: item.word.to_string(),
                     reading: token.reading.to_vec(),
                 })
             })
             .collect()
+    }
+
+    pub(in super::super) fn first_annotation(
+        &self,
+        node: u32,
+        token_count: usize,
+    ) -> Option<String> {
+        if token_count != 1 {
+            return None;
+        }
+        let mut current = node;
+        while let Some(item) = self.get(current) {
+            if item.token.is_some() {
+                return item.annotation.as_deref().map(str::to_owned);
+            }
+            current = item.parent;
+        }
+        None
     }
 }
 
@@ -297,18 +433,19 @@ pub(super) fn candidate_has_permanent_user_entry(
     })
 }
 
-pub(super) fn path_order(left: &PartialPath, right: &PartialPath) -> Ordering {
+pub(super) fn path_order(arena: &PathArena, left: &PartialPath, right: &PartialPath) -> Ordering {
     right
         .score_q16
         .cmp(&left.score_q16)
         .then_with(|| left.correction_edits.cmp(&right.correction_edits))
         .then_with(|| right.edge_count.cmp(&left.edge_count))
-        .then_with(|| left.shared.full_text().cmp(right.shared.full_text()))
+        .then_with(|| arena.cmp_full_text(left.node, right.node))
         .then_with(|| left.last_word.cmp(&right.last_word))
         .then_with(|| left.previous_word.cmp(&right.previous_word))
 }
 
 fn try_select_path(
+    arena: &PathArena,
     index: usize,
     path: &PartialPath,
     paths: &[PartialPath],
@@ -328,9 +465,9 @@ fn try_select_path(
     while let Some(node_index) = previous {
         let (prior_index, prior_previous) = scratch.text_indices[node_index];
         let prior = &paths[prior_index];
-        if prior.shared.text_hash == path.shared.text_hash
-            && prior.shared.text_len == path.shared.text_len
-            && prior.shared.full_text() == path.shared.full_text()
+        if prior.text_hash == path.text_hash
+            && prior.text_len == path.text_len
+            && arena.eq_full_text(prior.node, path.node)
         {
             return false;
         }
@@ -344,13 +481,14 @@ fn try_select_path(
 }
 
 pub(in super::super) fn prune_paths(
+    arena: &PathArena,
     paths: &mut Vec<PartialPath>,
     beam_width: usize,
     paths_per_context: usize,
     reserve: BeamPathReserve,
     scratch: &mut PruneScratch,
 ) {
-    paths.sort_by(path_order);
+    paths.sort_by(|left, right| path_order(arena, left, right));
     let paths_per_context = paths_per_context.max(1);
     scratch.context_counts.clear();
     scratch.text_indices.clear();
@@ -370,7 +508,7 @@ pub(in super::super) fn prune_paths(
             scratch.deferred.push(index);
             continue;
         }
-        if try_select_path(index, path, paths, paths_per_context, scratch) && is_protected {
+        if try_select_path(arena, index, path, paths, paths_per_context, scratch) && is_protected {
             selected_protected += 1;
         }
         if scratch.selected.len() == beam_width {
@@ -383,7 +521,14 @@ pub(in super::super) fn prune_paths(
             if scratch.selected.len() == beam_width {
                 break;
             }
-            try_select_path(index, &paths[index], paths, paths_per_context, scratch);
+            try_select_path(
+                arena,
+                index,
+                &paths[index],
+                paths,
+                paths_per_context,
+                scratch,
+            );
         }
         scratch.deferred = deferred;
         scratch.selected.sort_unstable();

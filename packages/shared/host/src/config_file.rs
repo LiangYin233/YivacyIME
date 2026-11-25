@@ -42,6 +42,18 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
+#[cfg(test)]
+pub(crate) fn parse_validated_json<T: DeserializeOwned + Validate<Context = ()>>(
+    bytes: &[u8],
+) -> Result<T, String> {
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    let value: T =
+        serde_path_to_error::deserialize(&mut deserializer).map_err(|error| error.to_string())?;
+    deserializer.end().map_err(|error| error.to_string())?;
+    value.validate().map_err(|report| report.to_string())?;
+    Ok(value)
+}
+
 pub fn read<T: DeserializeOwned + Validate<Context = ()>>(
     path: &Path,
 ) -> Result<Option<T>, ConfigError> {

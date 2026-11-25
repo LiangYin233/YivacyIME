@@ -6,8 +6,8 @@ macro_rules! yivacy_tests {
         use yivacy_dict::{DictionaryEntry, MemoryDictionary};
         use yivacy_extensions::{ExtensionResources, LocalDateTime, OpenCcProfile, TeardownPolicy};
         use yivacy_rules::{
-            key_codes, CandidateNav, EngineParameters, ExtensionConfig, InputMode, KeyMapping,
-            KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern, LearningParameters,
+            key_codes, EngineParameters, ExtensionConfig, InputMode, KeyMapping, KeyMappingTrigger,
+            KeyModifiers, KeyOutput, KeyPattern, CandidateNav,
         };
         use yivacy_types::{
             Action, CandidateSource, ErrorCode, KeyCandidateViewport, KeyDisposition, KeyEffect,
@@ -129,9 +129,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn partial_selection_undo_changed_default_signal_and_learning_store_work() {
             let db = TempDb::new("session-learn");
-            let store = Arc::new(
-                LearningStore::open_with_parameters(db.path(), LearningParameters::DEFAULT).unwrap(),
-            );
+            let store = Arc::new(LearningStore::open(db.path()).unwrap());
             let engine = make_engine(
                 Arc::clone(&store),
                 ExtensionConfig::default(),
@@ -604,9 +602,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn mixed_input_session_supports_case_insensitive_typing_idle_shift_passthrough_and_learning() {
             let db = TempDb::new("mixed-session");
-            let store = Arc::new(
-                LearningStore::open_with_parameters(db.path(), LearningParameters::DEFAULT).unwrap(),
-            );
+            let store = Arc::new(LearningStore::open(db.path()).unwrap());
             let dict = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("我", ["wo"], 1_000),
                 DictionaryEntry::from_syllables("要", ["yao"], 1_000),
@@ -1005,9 +1001,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn presentation_linking_learning_placement_opencc_and_num_mode_numpad_work() {
             let db = TempDb::new("presentation-learning");
-            let store = Arc::new(
-                LearningStore::open_with_parameters(db.path(), LearningParameters::DEFAULT).unwrap(),
-            );
+            let store = Arc::new(LearningStore::open(db.path()).unwrap());
             let dict = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("家", ["jia"], 2_000),
                 DictionaryEntry::from_syllables("加", ["jia"], 1_000),

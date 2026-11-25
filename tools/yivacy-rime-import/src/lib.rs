@@ -48,7 +48,7 @@ pub fn build_directory(dir: &Path) -> Result<BuildReport, YivacyError> {
             source.modified_unix_nanos,
         ));
     }
-    Ok(state.finish(sha256_hex(digest), files))
+    state.finish(sha256_hex(digest), files)
 }
 
 /// Compiles a single dictionary source file.
@@ -85,7 +85,7 @@ fn build_source(
     hash_source(name, bytes, &mut digest);
     let mut state = BuildState::default();
     let source = state.parse_file(name, contents, source_bytes, modified);
-    Ok(state.finish(sha256_hex(digest), vec![source]))
+    state.finish(sha256_hex(digest), vec![source])
 }
 
 /// Lists the accepted source files sorted by file name.
@@ -384,7 +384,11 @@ impl BuildState {
     }
 
     /// Finalizes the report, dropping the dictionary when any row failed.
-    fn finish(self, source_digest: String, files: Vec<SourceFile>) -> BuildReport {
+    fn finish(
+        self,
+        source_digest: String,
+        files: Vec<SourceFile>,
+    ) -> Result<BuildReport, YivacyError> {
         let invalid = self
             .diagnostics
             .iter()
@@ -392,9 +396,7 @@ impl BuildState {
         let dictionary = if invalid {
             MemoryDictionary::new([])
         } else {
-            self.builder
-                .build()
-                .expect("validated entries compile into dictionary image")
+            self.builder.build()?
         };
         let warnings: Vec<ImportDiagnostic> = self
             .diagnostics
@@ -408,11 +410,11 @@ impl BuildState {
             files,
             warnings,
         };
-        BuildReport {
+        Ok(BuildReport {
             dictionary,
             manifest,
             diagnostics: self.diagnostics,
-        }
+        })
     }
 }
 

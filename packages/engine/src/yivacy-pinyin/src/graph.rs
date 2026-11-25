@@ -2,10 +2,12 @@
 
 use crate::correction::build_syllable_variants_with_rules;
 use crate::rules::{default_spelling_rules, SpellingRules};
+use crate::trie::ReadingTrie;
 use crate::{
-    intern_syllable, is_pinyin_syllable, MAX_PINYIN_SYLLABLE_LENGTH, PINYIN_RULES,
-    PINYIN_STRICT_PREFIXES, PINYIN_SYLLABLES,
+    intern_syllable, MAX_PINYIN_SYLLABLE_LENGTH, PINYIN_RULES, PINYIN_STRICT_PREFIXES,
+    PINYIN_SYLLABLES,
 };
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::sync::Arc;
 
@@ -293,408 +295,205 @@ impl PinyinGraph {
         results
     }
 
-    /// Matches one canonical syllable sequence against this graph.
+    /// Matches every reading stored in `trie` against this graph in a single Dijkstra pass.
     ///
-    /// Full spellings and configured initials may match any syllable. A strict
-    /// partial spelling is accepted only for the final reading syllable and only
-    /// when it reaches the end of the input.
-    pub fn matches_reading(
+    /// Returns `None` if `should_cancel` triggers. Populated matches can be read via
+    /// [`TrieSearchScratch::drain_matches`].
+    pub fn match_reading_trie(
         &self,
-        reading: &[String],
+        trie: &(impl ReadingTrie + ?Sized),
+        min_edits: u8,
         max_edits: u8,
         max_states_per_start: usize,
-        limit: usize,
-    ) -> Vec<PinyinGraphMatch> {
-        if reading.is_empty()
+        scratch: &mut TrieSearchScratch,
+        mut should_cancel: impl FnMut() -> bool,
+    ) -> Option<()> {
+        scratch.matches.clear();
+        if trie.is_empty()
             || self.input_len == 0
             || max_edits > self.rules.effective_max_correction_edits()
             || max_states_per_start == 0
-            || limit == 0
         {
-            return Vec::new();
+            return Some(());
         }
 
-        let mut scratch = ReadingSearchScratch::default();
+        let root = trie.root();
+        let root_priority = trie.subtree_max_priority(root);
         for start in 0..self.input_len {
-            if !self.has_viable_reading_start(start, reading, max_edits) {
-                continue;
+            if should_cancel() {
+                return None;
             }
-            self.search_reading_from_start(
-                start,
-                reading,
-                max_edits,
-                max_states_per_start,
-                &mut scratch,
-            );
-        }
-
-        let mut result: Vec<_> = scratch
-            .matches
-            .into_iter()
-            .map(
-                |(
-                    (start, end, is_partial),
-                    (match_penalty, correction_edits, correction_syllables, used_abbreviation),
-                )| PinyinGraphMatch {
-                    start,
-                    end,
-                    correction_edits,
-                    correction_syllables,
-                    match_penalty,
-                    is_partial,
-                    used_abbreviation,
+            let has_start_edge = self.matching_edges_from(start).any(|edge| {
+                edge.correction_edits <= max_edits
+                    && match edge.syllable {
+                        None => true,
+                        Some(syllable) => trie.child(root, syllable).is_some_and(|child| {
+                            !edge.is_partial
+                                || (edge.end == self.input_len && trie.group_index(child).is_some())
+                        }),
+                    }
+            }) || trie.non_pinyin_children(root).iter().any(
+                |(token, child)| match self.match_literal_token(start, token) {
+                    LiteralTokenMatch::None => false,
+                    LiteralTokenMatch::Complete(_) => true,
+                    LiteralTokenMatch::TerminalPartial { end, .. } => {
+                        end == self.input_len && trie.group_index(*child).is_some()
+                    }
                 },
-            )
-            .collect();
-        result.sort_by(|left, right| {
-            left.match_penalty
-                .cmp(&right.match_penalty)
-                .then_with(|| left.correction_edits.cmp(&right.correction_edits))
-                .then_with(|| right.end.cmp(&left.end))
-                .then_with(|| left.start.cmp(&right.start))
-                .then_with(|| left.is_partial.cmp(&right.is_partial))
-        });
-        result.truncate(limit);
-        result
-    }
-
-    /// Returns `(penalty, used_abbreviation)` for a complete zero-edit match across the entire input.
-    pub fn matches_reading_full_span(
-        &self,
-        reading: &[String],
-        max_states_per_start: usize,
-    ) -> Option<(i32, bool)> {
-        if reading.is_empty()
-            || self.input_len == 0
-            || reading.len() > self.input_len
-            || max_states_per_start == 0
-            || !self.has_viable_reading_start(0, reading, 0)
-        {
-            return None;
-        }
-
-        let mut pending = BinaryHeap::new();
-        let mut best_seen = HashMap::new();
-        pending.push(std::cmp::Reverse((0i32, false, 0usize, 0usize)));
-        best_seen.insert((0usize, 0usize), (0i32, false));
-        let mut scheduled = 1usize;
-        let mut visited = 0usize;
-
-        while let Some(std::cmp::Reverse((penalty, used_abbr, position, reading_index))) =
-            pending.pop()
-        {
-            if best_seen
-                .get(&(position, reading_index))
-                .is_some_and(|&best| best < (penalty, used_abbr))
-            {
+            );
+            if !has_start_edge {
                 continue;
             }
-            if visited >= max_states_per_start {
-                break;
-            }
-            visited += 1;
-            if reading_index == reading.len() && position == self.input_len {
-                return Some((penalty, used_abbr));
-            }
 
-            for edge in self.matching_edges_from(position) {
-                if edge.correction_edits > 0 || edge.is_partial {
+            scratch.reset_start(start, root, root_priority);
+            let mut scheduled = 1usize;
+            let mut visited = 0usize;
+
+            while let Some(entry) = scratch.pending.pop() {
+                let TrieQueueEntry {
+                    penalty,
+                    edits,
+                    used_abbreviation,
+                    corrected_syllables,
+                    position,
+                    trie_node,
+                    ..
+                } = entry;
+                if scratch
+                    .best_seen
+                    .get(&(position, trie_node, corrected_syllables))
+                    .is_some_and(|best| *best < (penalty, edits, used_abbreviation))
+                {
                     continue;
                 }
-                let next_reading_index = match edge.syllable {
-                    None => reading_index,
-                    Some(syllable)
-                        if reading_index < reading.len() && reading[reading_index] == syllable =>
-                    {
-                        reading_index + 1
+                if visited >= max_states_per_start {
+                    break;
+                }
+                visited += 1;
+
+                if edits >= min_edits {
+                    if let Some(group_index) = trie.group_index(trie_node) {
+                        scratch.record_best(
+                            (group_index, start, position, false),
+                            (penalty, edits, corrected_syllables, used_abbreviation),
+                        );
                     }
-                    Some(_) => continue,
-                };
-                let next_used_abbr = used_abbr || (!edge.is_fuzzy && edge.match_penalty > 0);
-                schedule_full_span_state(
-                    &mut pending,
-                    &mut best_seen,
-                    &mut scheduled,
-                    (edge.end, next_reading_index),
-                    (penalty.saturating_add(edge.match_penalty), next_used_abbr),
-                    max_states_per_start,
-                );
-            }
-            if let Some(token) = reading
-                .get(reading_index)
-                .filter(|t| !is_pinyin_syllable(t))
-            {
-                if let LiteralTokenMatch::Complete(end) =
-                    match_literal_token(&self.input_chars, position, token)
-                {
-                    schedule_full_span_state(
-                        &mut pending,
-                        &mut best_seen,
+                }
+
+                for edge in self.matching_edges_from(position) {
+                    let next_edits = edits.saturating_add(edge.correction_edits);
+                    if next_edits > max_edits {
+                        continue;
+                    }
+                    let next_corrected_syllables =
+                        corrected_syllables.saturating_add(edge.correction_syllables);
+                    let next_penalty = penalty.saturating_add(edge.match_penalty);
+                    let Some(syllable) = edge.syllable else {
+                        if next_edits >= min_edits {
+                            if let Some(group_index) = trie.group_index(trie_node) {
+                                scratch.record_best(
+                                    (group_index, start, edge.end, false),
+                                    (
+                                        next_penalty,
+                                        next_edits,
+                                        next_corrected_syllables,
+                                        used_abbreviation,
+                                    ),
+                                );
+                            }
+                        }
+                        scratch.schedule(
+                            &mut scheduled,
+                            (edge.end, trie_node, next_corrected_syllables),
+                            next_penalty,
+                            next_edits,
+                            used_abbreviation,
+                            trie.subtree_max_priority(trie_node),
+                            max_states_per_start,
+                        );
+                        continue;
+                    };
+
+                    let Some(child_node) = trie.child(trie_node, syllable) else {
+                        continue;
+                    };
+                    if edge.is_partial {
+                        if edge.end == self.input_len && next_edits >= min_edits {
+                            if let Some(group_index) = trie.group_index(child_node) {
+                                scratch.record_best(
+                                    (group_index, start, edge.end, true),
+                                    (
+                                        next_penalty,
+                                        next_edits,
+                                        next_corrected_syllables,
+                                        used_abbreviation,
+                                    ),
+                                );
+                            }
+                        }
+                        continue;
+                    }
+                    let next_used_abbreviation =
+                        used_abbreviation || (!edge.is_fuzzy && edge.match_penalty > 0);
+                    scratch.schedule(
                         &mut scheduled,
-                        (end, reading_index + 1),
-                        (penalty, used_abbr),
+                        (edge.end, child_node, next_corrected_syllables),
+                        next_penalty,
+                        next_edits,
+                        next_used_abbreviation,
+                        trie.subtree_max_priority(child_node),
                         max_states_per_start,
                     );
                 }
-            }
-        }
-        None
-    }
 
-    fn has_viable_reading_start(&self, start: usize, reading: &[String], max_edits: u8) -> bool {
-        let first = &reading[0];
-        if !is_pinyin_syllable(first) {
-            if self.input_chars.get(start) == Some(&PINYIN_RULES.syllable_separator) {
-                return true;
-            }
-            return match match_literal_token(&self.input_chars, start, first) {
-                LiteralTokenMatch::None => false,
-                LiteralTokenMatch::Complete(_) => true,
-                LiteralTokenMatch::TerminalPartial { end, .. } => {
-                    reading.len() == 1 && end == self.input_len
-                }
-            };
-        }
-        self.matching_edges_from(start).any(|edge| {
-            if edge.correction_edits > max_edits {
-                return false;
-            }
-            let Some(syllable) = edge.syllable else {
-                return true;
-            };
-            syllable == first
-                && (!edge.is_partial || (reading.len() == 1 && edge.end == self.input_len))
-        })
-    }
-
-    fn search_reading_from_start(
-        &self,
-        start: usize,
-        reading: &[String],
-        max_edits: u8,
-        max_states_per_start: usize,
-        scratch: &mut ReadingSearchScratch,
-    ) {
-        scratch.reset_start(start);
-        let mut scheduled = 1usize;
-        let mut visited = 0usize;
-
-        while let Some(std::cmp::Reverse((
-            penalty,
-            edits,
-            used_abbreviation,
-            corrected_syllables,
-            position,
-            reading_index,
-        ))) = scratch.pending.pop()
-        {
-            if scratch
-                .best_seen
-                .get(&(position, reading_index, corrected_syllables))
-                .is_some_and(|best| *best < (penalty, edits, used_abbreviation))
-            {
-                continue;
-            }
-            if visited >= max_states_per_start {
-                break;
-            }
-            visited += 1;
-
-            if reading_index == reading.len() {
-                scratch.record_best(
-                    (start, position, false),
-                    (penalty, edits, corrected_syllables, used_abbreviation),
-                );
-            }
-
-            let state = ReadingSearchState {
-                start,
-                position,
-                reading_index,
-                penalty,
-                edits,
-                corrected_syllables,
-                used_abbreviation,
-            };
-            self.expand_graph_edges(
-                state,
-                reading,
-                max_edits,
-                max_states_per_start,
-                &mut scheduled,
-                scratch,
-            );
-            self.expand_literal_token(
-                state,
-                reading,
-                max_states_per_start,
-                &mut scheduled,
-                scratch,
-            );
-        }
-    }
-
-    fn expand_graph_edges(
-        &self,
-        state: ReadingSearchState,
-        reading: &[String],
-        max_edits: u8,
-        max_states_per_start: usize,
-        scheduled: &mut usize,
-        scratch: &mut ReadingSearchScratch,
-    ) {
-        for edge in self.matching_edges_from(state.position) {
-            let next_edits = state.edits.saturating_add(edge.correction_edits);
-            if next_edits > max_edits {
-                continue;
-            }
-            let next_corrected_syllables = state
-                .corrected_syllables
-                .saturating_add(edge.correction_syllables);
-            let next_penalty = state.penalty.saturating_add(edge.match_penalty);
-            let Some(syllable) = edge.syllable else {
-                if state.reading_index == reading.len() {
-                    scratch.record_best(
-                        (state.start, edge.end, false),
-                        (
-                            next_penalty,
-                            next_edits,
-                            next_corrected_syllables,
-                            state.used_abbreviation,
-                        ),
-                    );
-                }
-                scratch.schedule(
-                    scheduled,
-                    (edge.end, state.reading_index, next_corrected_syllables),
-                    next_penalty,
-                    next_edits,
-                    state.used_abbreviation,
-                    max_states_per_start,
-                );
-                continue;
-            };
-
-            if state.reading_index == reading.len() || reading[state.reading_index] != syllable {
-                continue;
-            }
-            if edge.is_partial {
-                if state.reading_index + 1 == reading.len() && edge.end == self.input_len {
-                    scratch.record_best(
-                        (state.start, edge.end, true),
-                        (
-                            next_penalty,
-                            next_edits,
-                            next_corrected_syllables,
-                            state.used_abbreviation,
-                        ),
-                    );
-                }
-                continue;
-            }
-            let next_used_abbreviation =
-                state.used_abbreviation || (!edge.is_fuzzy && edge.match_penalty > 0);
-            scratch.schedule(
-                scheduled,
-                (edge.end, state.reading_index + 1, next_corrected_syllables),
-                next_penalty,
-                next_edits,
-                next_used_abbreviation,
-                max_states_per_start,
-            );
-        }
-    }
-
-    fn expand_literal_token(
-        &self,
-        state: ReadingSearchState,
-        reading: &[String],
-        max_states_per_start: usize,
-        scheduled: &mut usize,
-        scratch: &mut ReadingSearchScratch,
-    ) {
-        let Some(token) = reading.get(state.reading_index) else {
-            return;
-        };
-        if is_pinyin_syllable(token) {
-            return;
-        }
-        match match_literal_token(&self.input_chars, state.position, token) {
-            LiteralTokenMatch::None => {}
-            LiteralTokenMatch::Complete(end) => {
-                scratch.schedule(
-                    scheduled,
-                    (end, state.reading_index + 1, state.corrected_syllables),
-                    state.penalty,
-                    state.edits,
-                    state.used_abbreviation,
-                    max_states_per_start,
-                );
-            }
-            LiteralTokenMatch::TerminalPartial { end, omitted } => {
-                if state.reading_index + 1 == reading.len() && end == self.input_len {
-                    let partial_penalty = state.penalty.saturating_add(
-                        (omitted as i32)
-                            .saturating_mul(self.rules.spelling_omission_penalty_q16())
-                            .saturating_add(self.rules.partial_prefix_penalty_q16()),
-                    );
-                    scratch.record_best(
-                        (state.start, end, true),
-                        (
-                            partial_penalty,
-                            state.edits,
-                            state.corrected_syllables,
-                            state.used_abbreviation,
-                        ),
-                    );
+                for (token, child_node) in trie.non_pinyin_children(trie_node) {
+                    match self.match_literal_token(position, token) {
+                        LiteralTokenMatch::None => {}
+                        LiteralTokenMatch::Complete(end) => {
+                            scratch.schedule(
+                                &mut scheduled,
+                                (end, *child_node, corrected_syllables),
+                                penalty,
+                                edits,
+                                used_abbreviation,
+                                trie.subtree_max_priority(*child_node),
+                                max_states_per_start,
+                            );
+                        }
+                        LiteralTokenMatch::TerminalPartial { end, omitted } => {
+                            if end == self.input_len && edits >= min_edits {
+                                if let Some(group_index) = trie.group_index(*child_node) {
+                                    let partial_penalty = penalty.saturating_add(
+                                        (omitted as i32)
+                                            .saturating_mul(
+                                                self.rules.spelling_omission_penalty_q16(),
+                                            )
+                                            .saturating_add(
+                                                self.rules.partial_prefix_penalty_q16(),
+                                            ),
+                                    );
+                                    scratch.record_best(
+                                        (group_index, start, end, true),
+                                        (
+                                            partial_penalty,
+                                            edits,
+                                            corrected_syllables,
+                                            used_abbreviation,
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
+        Some(())
     }
 
     pub fn match_literal_token(&self, position: usize, token: &str) -> LiteralTokenMatch {
         match_literal_token(&self.input_chars, position, token)
     }
-
-    /// Matches a reading and keeps at most `per_start` matches for each start.
-    ///
-    /// Unlike [`Self::matches_reading`], where `limit` caps the total number of
-    /// matches, this keeps the best matches per start so an earlier occurrence
-    /// of the same reading cannot be displaced by later occurrences.
-    pub fn matches_reading_covering_starts(
-        &self,
-        reading: &[String],
-        max_edits: u8,
-        max_states_per_start: usize,
-        per_start: usize,
-    ) -> Vec<PinyinGraphMatch> {
-        if per_start == 0 {
-            return Vec::new();
-        }
-        let mut matches =
-            self.matches_reading(reading, max_edits, max_states_per_start, usize::MAX);
-        let mut counts = HashMap::<usize, usize>::new();
-        matches.retain(|matched| {
-            let count = counts.entry(matched.start).or_insert(0);
-            if *count >= per_start {
-                return false;
-            }
-            *count += 1;
-            true
-        });
-        matches
-    }
-}
-
-#[derive(Clone, Copy)]
-struct ReadingSearchState {
-    start: usize,
-    position: usize,
-    reading_index: usize,
-    penalty: i32,
-    edits: u8,
-    corrected_syllables: u8,
-    used_abbreviation: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -887,33 +686,96 @@ fn dedup_and_sort_edges(
     abbreviation_edges.dedup();
 }
 
-type ReadingSearchQueue = BinaryHeap<std::cmp::Reverse<(i32, u8, bool, u8, usize, usize)>>;
-type ReadingMatchMap = BTreeMap<(usize, usize, bool), (i32, u8, u8, bool)>;
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct TrieQueueEntry {
+    penalty: i32,
+    edits: u8,
+    used_abbreviation: bool,
+    subtree_max_priority: i32,
+    corrected_syllables: u8,
+    position: usize,
+    trie_node: usize,
+}
 
+impl Ord for TrieQueueEntry {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .penalty
+            .cmp(&self.penalty)
+            .then_with(|| other.edits.cmp(&self.edits))
+            .then_with(|| other.used_abbreviation.cmp(&self.used_abbreviation))
+            .then_with(|| self.subtree_max_priority.cmp(&other.subtree_max_priority))
+            .then_with(|| other.corrected_syllables.cmp(&self.corrected_syllables))
+            .then_with(|| other.position.cmp(&self.position))
+            .then_with(|| other.trie_node.cmp(&self.trie_node))
+    }
+}
+
+impl PartialOrd for TrieQueueEntry {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+type TrieMatchMap = BTreeMap<(usize, usize, usize, bool), (i32, u8, u8, bool)>;
+
+/// Reusable scratch allocations for [`PinyinGraph::match_reading_trie`].
 #[derive(Default)]
-struct ReadingSearchScratch {
-    matches: ReadingMatchMap,
-    pending: ReadingSearchQueue,
+pub struct TrieSearchScratch {
+    matches: TrieMatchMap,
+    pending: BinaryHeap<TrieQueueEntry>,
     best_seen: HashMap<(usize, usize, u8), (i32, u8, bool)>,
 }
 
-impl ReadingSearchScratch {
-    fn reset_start(&mut self, start: usize) {
-        self.pending.clear();
-        self.pending
-            .push(std::cmp::Reverse((0i32, 0u8, false, 0u8, start, 0usize)));
-        self.best_seen.clear();
-        self.best_seen
-            .insert((start, 0usize, 0u8), (0i32, 0u8, false));
+impl TrieSearchScratch {
+    /// Drains all matches from the last [`PinyinGraph::match_reading_trie`] call as
+    /// `(group_index, match)` pairs.
+    pub fn drain_matches(&mut self) -> impl Iterator<Item = (usize, PinyinGraphMatch)> {
+        std::mem::take(&mut self.matches).into_iter().map(
+            |(
+                (group_index, start, end, is_partial),
+                (match_penalty, correction_edits, correction_syllables, used_abbreviation),
+            )| {
+                (
+                    group_index,
+                    PinyinGraphMatch {
+                        start,
+                        end,
+                        correction_edits,
+                        correction_syllables,
+                        match_penalty,
+                        is_partial,
+                        used_abbreviation,
+                    },
+                )
+            },
+        )
     }
 
-    fn record_best(&mut self, key: (usize, usize, bool), value: (i32, u8, u8, bool)) {
+    fn reset_start(&mut self, start: usize, root: usize, root_priority: i32) {
+        self.pending.clear();
+        self.pending.push(TrieQueueEntry {
+            penalty: 0,
+            edits: 0,
+            used_abbreviation: false,
+            subtree_max_priority: root_priority,
+            corrected_syllables: 0,
+            position: start,
+            trie_node: root,
+        });
+        self.best_seen.clear();
+        self.best_seen
+            .insert((start, root, 0u8), (0i32, 0u8, false));
+    }
+
+    fn record_best(&mut self, key: (usize, usize, usize, bool), value: (i32, u8, u8, bool)) {
         self.matches
             .entry(key)
             .and_modify(|best| *best = (*best).min(value))
             .or_insert(value);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn schedule(
         &mut self,
         scheduled: &mut usize,
@@ -921,6 +783,7 @@ impl ReadingSearchScratch {
         penalty: i32,
         edits: u8,
         used_abbreviation: bool,
+        subtree_max_priority: i32,
         max_states: usize,
     ) {
         let score = (penalty, edits, used_abbreviation);
@@ -936,36 +799,14 @@ impl ReadingSearchScratch {
             self.best_seen.insert(state, score);
             *scheduled += 1;
         }
-        self.pending.push(std::cmp::Reverse((
+        self.pending.push(TrieQueueEntry {
             penalty,
             edits,
             used_abbreviation,
-            state.2,
-            state.0,
-            state.1,
-        )));
+            subtree_max_priority,
+            corrected_syllables: state.2,
+            position: state.0,
+            trie_node: state.1,
+        });
     }
-}
-
-fn schedule_full_span_state(
-    pending: &mut BinaryHeap<std::cmp::Reverse<(i32, bool, usize, usize)>>,
-    best_seen: &mut HashMap<(usize, usize), (i32, bool)>,
-    scheduled: &mut usize,
-    state: (usize, usize),
-    score: (i32, bool),
-    max_states: usize,
-) {
-    if let Some(best) = best_seen.get_mut(&state) {
-        if *best <= score {
-            return;
-        }
-        *best = score;
-    } else {
-        if *scheduled >= max_states {
-            return;
-        }
-        best_seen.insert(state, score);
-        *scheduled += 1;
-    }
-    pending.push(std::cmp::Reverse((score.0, score.1, state.0, state.1)));
 }

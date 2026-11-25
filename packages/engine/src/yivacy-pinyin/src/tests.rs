@@ -1,11 +1,45 @@
 use super::{
     canonicalize_code, canonicalize_syllable, flatten_code, has_multi_syllable_path,
     is_erased_spelling, is_pinyin_syllable, is_single_vowel_syllable, split_pinyin,
-    split_pinyin_paths, PinyinGraph, SpellingRules, MAX_CODE_LENGTH, MAX_PINYIN_SYLLABLE_LENGTH,
+    split_pinyin_paths, PinyinGraph, PinyinGraphMatch, SpellingRules, SyllableTrie,
+    TrieSearchScratch, MAX_CODE_LENGTH, MAX_PINYIN_SYLLABLE_LENGTH,
 };
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use yivacy_rules::{ranking_defaults, AbbreviationConfig, EngineParameters};
+
+fn match_single_reading(
+    graph: &PinyinGraph,
+    reading: &[&str],
+    min_edits: u8,
+    max_edits: u8,
+    max_states_per_start: usize,
+) -> Vec<PinyinGraphMatch> {
+    let mut trie = SyllableTrie::default();
+    let owned: Vec<String> = reading.iter().map(|s| (*s).to_owned()).collect();
+    trie.insert(&owned, 0, 0);
+    let mut scratch = TrieSearchScratch::default();
+    graph
+        .match_reading_trie(
+            &trie,
+            min_edits,
+            max_edits,
+            max_states_per_start,
+            &mut scratch,
+            || false,
+        )
+        .unwrap();
+    let mut matches: Vec<_> = scratch.drain_matches().map(|(_, m)| m).collect();
+    matches.sort_by(|left, right| {
+        left.match_penalty
+            .cmp(&right.match_penalty)
+            .then_with(|| left.correction_edits.cmp(&right.correction_edits))
+            .then_with(|| right.end.cmp(&left.end))
+            .then_with(|| left.start.cmp(&right.start))
+            .then_with(|| left.is_partial.cmp(&right.is_partial))
+    });
+    matches
+}
 
 #[test]
 fn canonicalization_and_splitting_preserve_boundaries_and_aliases() {
@@ -128,25 +162,25 @@ fn abbreviations_and_terminal_partials_score_according_to_rules() {
     assert!(collect(&SpellingRules::default(), "a").is_empty());
 
     let abbr_penalty = ranking_defaults::SPELLING_ABBREVIATION_PENALTY_Q16;
-    let zhi_1 = PinyinGraph::new("z", 0).matches_reading(&["zhi".into()], 0, 128, 16);
+    let zhi_1 = match_single_reading(&PinyinGraph::new("z", 0), &["zhi"], 0, 0, 128);
     assert!(zhi_1
         .iter()
         .any(|m| m.end == 1 && !m.is_partial && m.match_penalty == abbr_penalty));
-    let chsh =
-        PinyinGraph::new("chsh", 0).matches_reading(&["cheng".into(), "shi".into()], 0, 128, 16);
+    let chsh = match_single_reading(&PinyinGraph::new("chsh", 0), &["cheng", "shi"], 0, 0, 128);
     assert!(chsh
         .iter()
         .any(|m| m.end == 4 && !m.is_partial && m.match_penalty == 2 * abbr_penalty));
 
     // Partial match is legal only for the final syllable at end-of-input.
-    let no_interior = PinyinGraph::new("nihaosh", 0).matches_reading(
-        &["ni".into(), "hao".into(), "shi".into(), "jie".into()],
+    let no_interior = match_single_reading(
+        &PinyinGraph::new("nihaosh", 0),
+        &["ni", "hao", "shi", "jie"],
+        0,
         0,
         256,
-        16,
     );
     assert!(no_interior.is_empty());
-    let partial_last = PinyinGraph::new("ni", 0).matches_reading(&["niang".into()], 0, 128, 16);
+    let partial_last = match_single_reading(&PinyinGraph::new("ni", 0), &["niang"], 0, 0, 128);
     assert!(partial_last.iter().any(|m| {
         m.is_partial
             && m.match_penalty
@@ -178,12 +212,12 @@ fn corrections_cover_keyboard_neighbors_doubled_i_rimes_and_edit_budgets() {
         .any(|e| e.end == 3 && e.syllable == Some("xi") && e.correction_edits == 0));
 
     // Edit depth vs corrected syllable count
-    let one_syl_two_edits = PinyinGraph::new("dji", 2).matches_reading(&["shi".into()], 2, 128, 16);
+    let one_syl_two_edits = match_single_reading(&PinyinGraph::new("dji", 2), &["shi"], 0, 2, 128);
     assert!(one_syl_two_edits
         .iter()
         .any(|m| m.correction_edits == 2 && m.correction_syllables == 1));
     let two_syl_two_edits =
-        PinyinGraph::new("sjisji", 2).matches_reading(&["shi".into(), "shi".into()], 2, 256, 16);
+        match_single_reading(&PinyinGraph::new("sjisji", 2), &["shi", "shi"], 0, 2, 256);
     assert!(two_syl_two_edits
         .iter()
         .any(|m| m.correction_edits == 2 && m.correction_syllables == 2));
@@ -219,13 +253,21 @@ fn corrections_cover_keyboard_neighbors_doubled_i_rimes_and_edit_budgets() {
         .iter()
         .all(|e| e.end <= 2));
 
-    // State budget limits
-    assert!(PinyinGraph::new("sji", 1)
-        .matches_reading(&["shi".into()], 1, 1, 16)
-        .is_empty());
-    assert!(PinyinGraph::new("sji", 1)
-        .matches_reading(&["shi".into()], 1, 128, 0)
-        .is_empty());
+    // State budget limits and priority-guided expansion under tight budgets
+    assert!(match_single_reading(&PinyinGraph::new("sji", 1), &["shi"], 0, 1, 1).is_empty());
+
+    let mut prio_trie = SyllableTrie::default();
+    prio_trie.insert(&["ni".into(), "hao".into()], 0, 100);
+    prio_trie.insert(&["ni".into(), "ha".into()], 1, 9_000);
+    let mut prio_scratch = TrieSearchScratch::default();
+    PinyinGraph::new("nihao", 0)
+        .match_reading_trie(&prio_trie, 0, 0, 6, &mut prio_scratch, || false)
+        .unwrap();
+    let prio_groups: BTreeSet<usize> = prio_scratch
+        .drain_matches()
+        .map(|(group_idx, _)| group_idx)
+        .collect();
+    assert!(prio_groups.contains(&1));
 
     // Staggered 2D QWERTY neighbor, general transposition, extra/missing key, and cross-boundary swap
     for (typed, canonical) in [
@@ -268,11 +310,9 @@ fn corrections_cover_keyboard_neighbors_doubled_i_rimes_and_edit_budgets() {
 
 #[test]
 fn covering_starts_retains_earlier_positions_under_tight_per_start_cap() {
-    let reading = vec!["ni".to_owned(), "hao".to_owned()];
     let input = "nihao".repeat(5);
     let graph = PinyinGraph::new(&input, 0);
-    let starts: BTreeSet<_> = graph
-        .matches_reading_covering_starts(&reading, 0, 128, 1)
+    let starts: BTreeSet<_> = match_single_reading(&graph, &["ni", "hao"], 0, 0, 128)
         .into_iter()
         .map(|m| m.start)
         .collect();
@@ -291,29 +331,30 @@ fn syllable_canonicalization_preserves_non_pinyin_and_matches_mixed_readings() {
     assert_eq!(canonicalize_syllable("Marblue"), "marblue");
     assert_eq!(canonicalize_syllable("jvm"), "jvm");
 
-    let mixed = vec!["ad".to_owned(), "gai".to_owned(), "nai".to_owned()];
-    let adgn = PinyinGraph::new("adgn", 0).matches_reading(&mixed, 0, 128, 16);
+    let mixed = ["ad", "gai", "nai"];
+    let adgn = match_single_reading(&PinyinGraph::new("adgn", 0), &mixed, 0, 0, 128);
     assert!(adgn
         .iter()
         .any(|m| m.start == 0 && m.end == 4 && !m.is_partial && m.match_penalty > 0));
 
-    let exact_mixed = PinyinGraph::new("adgainai", 0).matches_reading(&mixed, 0, 128, 16);
+    let exact_mixed = match_single_reading(&PinyinGraph::new("adgainai", 0), &mixed, 0, 0, 128);
     assert!(exact_mixed
         .iter()
         .any(|m| m.start == 0 && m.end == 8 && !m.is_partial && m.match_penalty == 0));
 
-    let sep_mixed = PinyinGraph::new("ad'gai'nai", 0).matches_reading(&mixed, 0, 128, 16);
+    let sep_mixed = match_single_reading(&PinyinGraph::new("ad'gai'nai", 0), &mixed, 0, 0, 128);
     assert!(sep_mixed
         .iter()
         .any(|m| m.start == 0 && m.end == 10 && !m.is_partial && m.match_penalty == 0));
 
-    let in_sentence = PinyinGraph::new("woyaoheadgainai", 0).matches_reading(&mixed, 0, 128, 16);
+    let in_sentence =
+        match_single_reading(&PinyinGraph::new("woyaoheadgainai", 0), &mixed, 0, 0, 128);
     assert!(in_sentence
         .iter()
         .any(|m| m.start == 7 && m.end == 15 && !m.is_partial && m.match_penalty == 0));
 
-    let literal_wug = vec!["wug".to_owned()];
-    let sep_literal = PinyinGraph::new("wu'g", 0).matches_reading(&literal_wug, 0, 128, 16);
+    let literal_wug = ["wug"];
+    let sep_literal = match_single_reading(&PinyinGraph::new("wu'g", 0), &literal_wug, 0, 0, 128);
     assert!(sep_literal
         .iter()
         .any(|m| m.start == 0 && m.end == 4 && !m.is_partial && m.match_penalty == 0));
@@ -323,9 +364,14 @@ fn syllable_canonicalization_preserves_non_pinyin_and_matches_mixed_readings() {
     assert!(partial_graph.has_literal_token_match("blue"));
     assert!(!partial_graph.has_literal_token_match("make"));
     assert!(!partial_graph.has_literal_token_match("java"));
-    let partial_reading = vec!["san".to_owned(), "wu".to_owned(), "marblue".to_owned()];
-    let partial_matches =
-        PinyinGraph::new("sanwumarb", 0).matches_reading(&partial_reading, 0, 128, 16);
+    let partial_reading = ["san", "wu", "marblue"];
+    let partial_matches = match_single_reading(
+        &PinyinGraph::new("sanwumarb", 0),
+        &partial_reading,
+        0,
+        0,
+        128,
+    );
     assert!(partial_matches
         .iter()
         .any(|m| m.start == 0 && m.end == 9 && m.is_partial));
@@ -359,8 +405,10 @@ fn fuzzy_pinyin_respects_flags_and_combines_initial_with_final() {
         .any(|e| e.end == 4 && e.syllable == Some("zhan") && e.is_fuzzy));
 
     let zidao = PinyinGraph::new_incremental_with_rules("zidao", 0, None, Arc::clone(&rules));
-    let span = zidao.matches_reading_full_span(&["zhi".into(), "dao".into()], 128);
-    assert!(matches!(span, Some((penalty, false)) if penalty > 0));
+    let span = match_single_reading(&zidao, &["zhi", "dao"], 0, 0, 128);
+    assert!(span
+        .iter()
+        .any(|m| m.start == 0 && m.end == 5 && !m.is_partial && m.match_penalty > 0));
 
     let lue = PinyinGraph::new_incremental_with_rules("lue", 0, None, rules);
     assert!(lue

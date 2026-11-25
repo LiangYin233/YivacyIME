@@ -24,10 +24,10 @@ pub mod engine;
 pub use candidate::{
     decode_ui_client_message, decode_ui_server_message, encode_framed_ui_append_into,
     encode_framed_ui_client_into, encode_framed_ui_intent_into, encode_framed_ui_server_into,
-    encode_framed_ui_snapshot_parts_into, encode_framed_ui_state_into, encode_ui_client_message,
-    encode_ui_server_message, CandidateIntent, CandidateItem, CandidateNav, CandidateSnapshot,
-    CandidateStateUpdate, CandidateViewport, ScreenRect, UiClientMessage, UiServerMessage,
-    CANDIDATES_PER_TRANSFER_PAGE, MAX_CANDIDATES, UI_PIPE_NAME,
+    encode_framed_ui_snapshot_into, encode_framed_ui_state_into, CandidateIntent, CandidateItem,
+    CandidateNav, CandidateSnapshot, CandidateSnapshotRef, CandidateStateUpdate, CandidateViewport,
+    ScreenRect, UiClientMessage, UiServerMessage, CANDIDATES_PER_TRANSFER_PAGE, MAX_CANDIDATES,
+    UI_PIPE_NAME,
 };
 
 /// Length prefix byte width shared across all local pipe frames.

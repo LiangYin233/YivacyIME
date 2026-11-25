@@ -17,8 +17,8 @@ use super::scoring::{
     PreparedEntryCache, PreparedEntryMetadata,
 };
 use path::{
-    candidate_has_permanent_user_entry, path_order, prune_paths, BeamPathReserve, PartialPath,
-    PathArena, PathScoringContext, PruneScratch,
+    candidate_has_permanent_user_entry, path_order, prune_paths, BeamPathReserve, EdgeTokenRef,
+    PartialPath, PathArena, PathScoringContext, PruneScratch,
 };
 use ranking::{rank_edge_entries, BeamRankCache, EdgeRankRequest, RankEdgeScratch};
 use std::collections::HashMap;
@@ -33,9 +33,8 @@ use yivacy_types::{is_cancelled, Candidate, CandidateAttribute, CandidateSource,
 #[cfg(test)]
 pub(super) use path::{
     prune_paths as test_prune_paths, BeamPathReserve as TestBeamPathReserve,
-    PartialPath as TestPartialPath, PathArena as TestPathArena,
+    EdgeTokenRef as TestEdgeTokenRef, PartialPath as TestPartialPath, PathArena as TestPathArena,
     PathScoringContext as TestPathScoringContext, PruneScratch as TestPruneScratch,
-    SharedLearningToken,
 };
 #[cfg(test)]
 pub(super) use ranking::{
@@ -357,6 +356,7 @@ impl BeamLattice {
         if code.is_empty() || search.beam_width == 0 || search.limit == 0 {
             return Some(Vec::new());
         }
+        analysis.assert_dictionary(env.dictionary);
         if is_cancelled(env.cancellation) {
             return None;
         }
@@ -394,7 +394,13 @@ impl BeamLattice {
         let mut lattice = Self::new(code_len, search, analysis, reserve, start, root);
         lattice.expand_positions(env, &edges_by_start, prepared_entries, timings)?;
         let candidates = yivacy_rules::measure_stage!(timings, finish_ns, {
-            lattice.collect_decoded(code, env.scoring, env.cancellation)?
+            lattice.collect_decoded(
+                env.dictionary,
+                &edges_by_start,
+                code,
+                env.scoring,
+                env.cancellation,
+            )?
         });
         #[cfg(feature = "benchmark-timings")]
         {
@@ -459,14 +465,13 @@ impl BeamLattice {
                         env.settings,
                         env.scoring.octagram,
                     );
-                    let shared_reading = search_edge.edge.to_reading_arc(env.dictionary);
                     prepared_edges.push(PreparedBeamEdgeData {
                         dictionary_entries,
                         learned_metadata,
-                        shared_reading,
                     });
                 }
             });
+            let position_u16 = u16::try_from(position).unwrap_or(u16::MAX);
             for path in current {
                 if is_cancelled(env.cancellation) {
                     return None;
@@ -485,7 +490,9 @@ impl BeamLattice {
                 let prepared_context = env
                     .scoring
                     .prepared_octagram_context(&path_ctx, Some(&mut score_cache));
-                for (search_edge, prepared_data) in search_edges.iter().zip(prepared_edges.iter()) {
+                for (edge_index, (search_edge, prepared_data)) in
+                    search_edges.iter().zip(prepared_edges.iter()).enumerate()
+                {
                     if is_cancelled(env.cancellation) {
                         return None;
                     }
@@ -526,10 +533,14 @@ impl BeamLattice {
                     }
                     #[cfg(not(feature = "benchmark-timings"))]
                     let _ = rank_status;
+                    let token_ref = EdgeTokenRef {
+                        position: position_u16,
+                        edge_index: u16::try_from(edge_index).unwrap_or(u16::MAX),
+                    };
                     self.push_ranked_edge_paths(
                         &path,
-                        search_edge,
-                        &prepared_data.shared_reading,
+                        &search_edge.edge,
+                        token_ref,
                         prepared_entries,
                         &mut rank_scratch,
                         timings,
@@ -550,16 +561,16 @@ impl BeamLattice {
     fn push_ranked_edge_paths(
         &mut self,
         path: &PartialPath,
-        search_edge: &BeamEdge<'_>,
-        shared_reading: &Arc<[String]>,
+        edge: &SegmentEdge,
+        token_ref: EdgeTokenRef,
         prepared_entries: &mut PreparedEntryCache<'_>,
         rank_scratch: &mut RankEdgeScratch<'_>,
         #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
         timings: &mut BeamStageTimings,
     ) {
         yivacy_rules::measure_stage!(timings, expand_prune_ns, {
-            let end = search_edge.edge.end;
-            let is_correction = path.correction_edits > 0 || search_edge.edge.correction_edits > 0;
+            let end = edge.end;
+            let is_correction = path.correction_edits > 0 || edge.correction_edits > 0;
             for scored in rank_scratch.drain_ranked() {
                 // A full destination beam already has enough eligible
                 // paths ahead of this entry and the rest of this edge.
@@ -571,13 +582,8 @@ impl BeamLattice {
                     timings.expanded_paths += 1;
                 }
                 let interned_word = prepared_entries.intern_word(scored.entry.text());
-                let next_path = path.extend_edge(
-                    &mut self.arena,
-                    search_edge,
-                    shared_reading,
-                    scored,
-                    interned_word,
-                );
+                let next_path =
+                    path.extend_edge(&mut self.arena, edge, token_ref, scored, interned_word);
                 self.push_and_maybe_prune(end, next_path);
             }
         });
@@ -586,6 +592,8 @@ impl BeamLattice {
     /// Turns the paths that reached the end of the input into candidates.
     fn collect_decoded(
         &mut self,
+        dictionary: &MemoryDictionary,
+        edges_by_start: &[Vec<BeamEdge<'_>>],
         code: &str,
         scoring: &BeamScoringContext<'_>,
         cancellation: Option<&AtomicBool>,
@@ -628,7 +636,9 @@ impl BeamLattice {
                 continue;
             }
             correction_words += usize::from(is_correction_word);
-            let token_path = self.arena.learning_tokens(path.node, path.token_count);
+            let token_path =
+                self.arena
+                    .learning_tokens(path.node, path.token_count, dictionary, edges_by_start);
             let permanent_user_entry =
                 candidate_has_permanent_user_entry(scoring.user_context, code, &text, &token_path);
             let match_kind = if path.ends_with_partial {
@@ -731,7 +741,7 @@ fn build_beam_edges<'user>(
         }
         if edge.is_search_edge(code_len) {
             let start = edge.start;
-            edges_by_start[start].push(plain_beam_edge(dictionary, edge));
+            edges_by_start[start].push(plain_beam_edge(edge));
         }
     }
     if max_correction_edits > 0 {
@@ -753,7 +763,7 @@ fn build_beam_edges<'user>(
             let mut added_any = false;
             for (start, edges) in by_start.iter().enumerate() {
                 if let Some(&edge) = edges.get(round) {
-                    edges_by_start[start].push(plain_beam_edge(dictionary, edge.clone()));
+                    edges_by_start[start].push(plain_beam_edge(edge.clone()));
                     selected += 1;
                     added_any = true;
                     if selected == budget {
@@ -771,26 +781,23 @@ fn build_beam_edges<'user>(
         add_learned_edges(
             dictionary,
             analysis,
-            user_context.learned_word_index(),
-            user_context.delta_learned_word_index(),
+            user_context,
             &mut edges_by_start,
             cancellation,
         )?;
     }
-    suppress_redundant_beam_abbreviations(dictionary, &mut edges_by_start);
+    suppress_redundant_beam_abbreviations(&mut edges_by_start);
     for edges in &mut edges_by_start {
         edges.sort_by(|left, right| edge_order(dictionary, &left.edge, &right.edge));
     }
     Some(edges_by_start)
 }
 
-/// Wraps one analysis edge with an immutable code handle and no learned words.
-fn plain_beam_edge<'a>(dictionary: &MemoryDictionary, edge: SegmentEdge) -> BeamEdge<'a> {
-    let shared_code = Arc::from(edge.code_str(dictionary));
+/// Wraps one analysis edge with no learned words.
+fn plain_beam_edge<'a>(edge: SegmentEdge) -> BeamEdge<'a> {
     BeamEdge {
         edge,
         learned_bucket: None,
-        shared_code,
     }
 }
 

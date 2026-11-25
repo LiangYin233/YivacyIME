@@ -20,6 +20,7 @@ pub(crate) enum EdgePayload {
     Dictionary {
         key_id: u32,
         authoritative: bool,
+        syllable_len: u8,
     },
     Owned {
         code: String,
@@ -76,6 +77,7 @@ impl SegmentEdge {
             payload: EdgePayload::Dictionary {
                 key_id,
                 authoritative: false,
+                syllable_len: 0,
             },
             kind: SegmentKind::Exact,
             penalty_q16: 0,
@@ -132,6 +134,7 @@ impl SegmentEdge {
             EdgePayload::Dictionary {
                 key_id,
                 authoritative: true,
+                ..
             } => Some(ReadingIter::Dictionary(dictionary.key_syllables(*key_id))),
             EdgePayload::Owned {
                 reading: Some(syllables),
@@ -141,8 +144,19 @@ impl SegmentEdge {
         }
     }
 
-    pub(crate) fn syllable_len(&self, dictionary: &MemoryDictionary) -> Option<usize> {
-        self.reading_iter(dictionary).map(|iter| iter.len())
+    pub(crate) fn syllable_len(&self) -> Option<usize> {
+        match &self.payload {
+            EdgePayload::Dictionary {
+                authoritative: true,
+                syllable_len,
+                ..
+            } => Some(usize::from(*syllable_len)),
+            EdgePayload::Owned {
+                reading: Some(syllables),
+                ..
+            } => Some(syllables.len()),
+            _ => None,
+        }
     }
 
     pub(crate) fn code_str<'a>(&'a self, dictionary: &'a MemoryDictionary) -> &'a str {
@@ -162,23 +176,18 @@ impl SegmentEdge {
                 EdgePayload::Dictionary {
                     key_id: a,
                     authoritative: auth_a,
+                    ..
                 },
                 EdgePayload::Dictionary {
                     key_id: b,
                     authoritative: auth_b,
+                    ..
                 },
             ) => a == b && auth_a == auth_b,
             _ => {
                 self.code_str(dictionary) == other.code_str(dictionary)
                     && compare_edge_readings(dictionary, self, other) == Ordering::Equal
             }
-        }
-    }
-
-    pub(crate) fn to_reading_arc(&self, dictionary: &MemoryDictionary) -> Arc<[String]> {
-        match self.reading_iter(dictionary) {
-            Some(syllables) => syllables.map(str::to_owned).collect(),
-            None => Arc::from([self.code_str(dictionary).to_owned()]),
         }
     }
 
@@ -268,6 +277,7 @@ pub(super) fn lookup_edge_entries<'a: 'e, 'e>(
 /// all candidate paths in one refresh see the same deterministic spelling graph.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SegmentationAnalysis {
+    dictionary_owner_id: u64,
     parameters: Arc<EngineParameters>,
     pub(super) edges: Vec<SegmentEdge>,
     pub(super) correction_edges: Vec<SegmentEdge>,
@@ -351,10 +361,12 @@ impl SegmentationAnalysis {
         if is_cancelled(cancellation) {
             return None;
         }
+        let dictionary_owner_id = dictionary.owner_id();
         let max_correction_edits =
             max_correction_edits.min(PinyinParameters::CORRECTION_EDIT_LIMIT);
         let previous = previous.filter(|old| {
-            Arc::ptr_eq(&old.parameters, &parameters) || old.parameters == parameters
+            old.dictionary_owner_id == dictionary_owner_id
+                && (Arc::ptr_eq(&old.parameters, &parameters) || old.parameters == parameters)
         });
         let spelling_rules = previous
             .map(|old| Arc::clone(old.pinyin_graph.rules()))
@@ -424,6 +436,7 @@ impl SegmentationAnalysis {
             (Some(correction_graph), correction_edges)
         };
         Some(Self {
+            dictionary_owner_id,
             parameters,
             edges,
             correction_edges,
@@ -434,6 +447,14 @@ impl SegmentationAnalysis {
             pinyin_match_cache,
             correction_match_caches,
         })
+    }
+
+    pub(crate) fn assert_dictionary(&self, dictionary: &MemoryDictionary) {
+        assert_eq!(
+            self.dictionary_owner_id,
+            dictionary.owner_id(),
+            "SegmentationAnalysis used with a mismatched MemoryDictionary"
+        );
     }
 
     pub(super) fn correction_edit_penalty_q16(&self) -> i32 {
@@ -881,6 +902,7 @@ fn append_cross_boundary_transposition_edges(
                 payload: EdgePayload::Dictionary {
                     key_id,
                     authoritative: true,
+                    syllable_len: 2,
                 },
                 kind: SegmentKind::Exact,
                 penalty_q16,
@@ -952,6 +974,8 @@ fn pinyin_code_edges_with_graph(
                 payload: EdgePayload::Dictionary {
                     key_id: matched.key_id,
                     authoritative: true,
+                    syllable_len: u8::try_from(dictionary.key_syllables(matched.key_id).len())
+                        .unwrap_or(u8::MAX),
                 },
                 kind: if matched.is_partial {
                     SegmentKind::Partial
@@ -979,6 +1003,7 @@ pub(crate) fn best_segments_with_analysis_settings(
     boundary_penalty_units: u8,
     cancellation: Option<&AtomicBool>,
 ) -> Result<Option<Vec<Segment>>, YivacyError> {
+    analysis.assert_dictionary(dictionary);
     let Some(segmentation_scores_q16) =
         score_segmentation_edges(dictionary, &analysis.edges, cancellation)
     else {

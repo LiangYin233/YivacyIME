@@ -19,14 +19,25 @@ struct TextLayoutSink {
     _lifetime: ObjectLifetime,
 }
 
+fn can_request_anchor_on_layout_change(
+    layout_code: TfLayoutCode,
+    has_composition: bool,
+    in_own_edit: bool,
+    anchor_session_pending: bool,
+) -> bool {
+    layout_code != TF_LC_DESTROY && has_composition && !in_own_edit && !anchor_session_pending
+}
+
 fn should_request_anchor_on_layout_change(
     layout_code: TfLayoutCode,
     slot: &CompositionSlot,
 ) -> bool {
-    layout_code != TF_LC_DESTROY
-        && slot.composition.is_some()
-        && slot.own_edit_phase == OwnEditPhase::Idle
-        && !slot.anchor_session_pending
+    can_request_anchor_on_layout_change(
+        layout_code,
+        slot.composition.is_some(),
+        slot.in_own_edit,
+        slot.anchor_session_pending,
+    )
 }
 
 impl ITfTextLayoutSink_Impl for TextLayoutSink_Impl {
@@ -173,7 +184,7 @@ impl windows::Win32::UI::TextServices::ITfCompositionSink_Impl for CompositionSi
             if is_current {
                 slot.composition = None;
                 slot.generation = slot.generation.wrapping_add(1);
-                slot.own_edit_phase = OwnEditPhase::Idle;
+                slot.in_own_edit = false;
                 slot.anchor_session_pending = false;
             }
             is_current
@@ -197,7 +208,7 @@ struct OwnEditGuard<'a> {
 impl<'a> OwnEditGuard<'a> {
     fn enter(composition: &'a RefCell<CompositionSlot>, active: bool) -> Self {
         if active {
-            composition.borrow_mut().own_edit_phase = OwnEditPhase::Applying;
+            composition.borrow_mut().in_own_edit = true;
         }
         Self {
             composition,
@@ -209,7 +220,7 @@ impl<'a> OwnEditGuard<'a> {
 impl Drop for OwnEditGuard<'_> {
     fn drop(&mut self) {
         if self.active {
-            self.composition.borrow_mut().own_edit_phase = OwnEditPhase::Idle;
+            self.composition.borrow_mut().in_own_edit = false;
         }
     }
 }
@@ -256,8 +267,7 @@ impl ITfEditSession_Impl for EditSession_Impl {
             )
         });
         let result = if run_edit {
-            let enter_guard =
-                !self.is_teardown && self.composition.borrow().own_edit_phase == OwnEditPhase::Idle;
+            let enter_guard = !self.is_teardown && !self.composition.borrow().in_own_edit;
             let _own_edit = OwnEditGuard::enter(&self.composition, enter_guard);
             apply_update(ec, self)
         } else {
@@ -536,9 +546,6 @@ fn apply_update(ec: u32, session: &EditSession) -> windows::core::Result<()> {
             let mut clipped = false.into();
             if unsafe { view.GetTextExt(ec, &caret_range, &mut rect, &mut clipped) }.is_ok() {
                 *anchor.borrow_mut() = rect;
-                if !*is_teardown && rect != RECT::default() {
-                    composition.borrow_mut().own_edit_phase = OwnEditPhase::PostSyncWithAnchor;
-                }
             }
         }
     }

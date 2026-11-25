@@ -8,6 +8,7 @@
 //! leave those events unpersisted.
 
 mod data;
+mod learned_index;
 mod learning_store;
 mod merge;
 mod overlay;

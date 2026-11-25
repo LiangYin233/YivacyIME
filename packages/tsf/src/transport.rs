@@ -14,8 +14,8 @@ use std::time::Duration;
 use yivacy_ipc::UI_PIPE_NAME;
 use yivacy_ipc::{
     decode_ui_server_message, encode_framed_ui_append_into, encode_framed_ui_intent_into,
-    encode_framed_ui_snapshot_parts_into, encode_framed_ui_state_into, CandidateIntent,
-    CandidateItem, CandidateSnapshot, CandidateStateUpdate, CandidateViewport, ScreenRect,
+    encode_framed_ui_snapshot_into, encode_framed_ui_state_into, CandidateIntent, CandidateItem,
+    CandidateSnapshot, CandidateSnapshotRef, CandidateStateUpdate, CandidateViewport,
     UiServerMessage,
 };
 use yivacy_winpipe::{
@@ -31,43 +31,25 @@ const WRITE_TIMEOUT: Duration = Duration::from_millis(250);
 
 type ActionWaker = Arc<dyn Fn() + Send + Sync>;
 
+#[derive(Clone)]
+pub(crate) struct SnapshotTransfer {
+    pub(crate) base: Arc<CandidateSnapshot>,
+    pub(crate) extra_candidates: Vec<Arc<[CandidateItem]>>,
+    pub(crate) state: CandidateStateUpdate,
+    pub(crate) selected_id: Option<u32>,
+}
+
+#[derive(Clone)]
+struct RevisionedSnapshot {
+    revision: u64,
+    transfer: SnapshotTransfer,
+}
+
 enum OutboundMessage {
     Append(Arc<[CandidateItem]>),
-    Snapshot {
-        revision: u64,
-        visible: bool,
-        selectable: bool,
-        anchor: ScreenRect,
-        selected_id: Option<u32>,
-        base: Arc<CandidateSnapshot>,
-        extra_candidates: Vec<Arc<[CandidateItem]>>,
-    },
+    Snapshot(RevisionedSnapshot),
     State(CandidateStateUpdate),
     Intent(CandidateIntent),
-}
-
-struct LatestSnapshot {
-    revision: u64,
-    visible: bool,
-    selectable: bool,
-    anchor: ScreenRect,
-    selected_id: Option<u32>,
-    base: Arc<CandidateSnapshot>,
-    extra_candidates: Vec<Arc<[CandidateItem]>>,
-}
-
-impl LatestSnapshot {
-    fn to_outbound(&self) -> OutboundMessage {
-        OutboundMessage::Snapshot {
-            revision: self.revision,
-            visible: self.visible,
-            selectable: self.selectable,
-            anchor: self.anchor,
-            selected_id: self.selected_id,
-            base: Arc::clone(&self.base),
-            extra_candidates: self.extra_candidates.clone(),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -113,13 +95,9 @@ impl OutboundQueue {
         }
         // Intents and visibility transitions keep their ordering boundaries.
         let replace_tail = match (state.messages.back(), &message) {
-            (
-                Some(OutboundMessage::Snapshot {
-                    visible: queued_visible,
-                    ..
-                }),
-                OutboundMessage::Snapshot { visible, .. },
-            ) => queued_visible == visible,
+            (Some(OutboundMessage::Snapshot(queued)), OutboundMessage::Snapshot(next)) => {
+                queued.transfer.state.visible == next.transfer.state.visible
+            }
             (Some(OutboundMessage::State(queued)), OutboundMessage::State(state)) => {
                 queued.visible == state.visible
             }
@@ -139,7 +117,7 @@ impl OutboundQueue {
         QueuePush::Accepted
     }
 
-    fn reset_for_reconnect(&self, snapshot: Option<&LatestSnapshot>) {
+    fn reset_for_reconnect(&self, snapshot: Option<&RevisionedSnapshot>) {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
@@ -149,7 +127,9 @@ impl OutboundQueue {
         state.messages.clear();
         state.disconnected = false;
         if let Some(snapshot) = snapshot {
-            state.messages.push_back(snapshot.to_outbound());
+            state
+                .messages
+                .push_back(OutboundMessage::Snapshot(snapshot.clone()));
             self.wake.signal();
         } else {
             self.wake.reset();
@@ -200,7 +180,7 @@ pub struct CandidateTransport {
 }
 
 struct Shared {
-    snapshot: Mutex<Option<LatestSnapshot>>,
+    snapshot: Mutex<Option<RevisionedSnapshot>>,
     selects: Mutex<VecDeque<(u64, u32)>>,
     viewports: Mutex<VecDeque<CandidateViewport>>,
     outbound: OutboundQueue,
@@ -233,7 +213,10 @@ impl CandidateTransport {
         let Some(snapshot) = latest.as_mut() else {
             return false;
         };
-        snapshot.extra_candidates.push(Arc::clone(&candidates));
+        snapshot
+            .transfer
+            .extra_candidates
+            .push(Arc::clone(&candidates));
         let result = self
             .shared
             .outbound
@@ -293,44 +276,28 @@ impl CandidateTransport {
     /// Stores the newest snapshot and queues it for asynchronous delivery without cloning candidates.
     #[cfg(test)]
     pub fn send_snapshot(&self, snapshot: Arc<CandidateSnapshot>) -> bool {
-        let visible = snapshot.visible;
-        let selectable = snapshot.selectable;
-        let anchor = snapshot.anchor;
+        let state = CandidateStateUpdate {
+            visible: snapshot.visible,
+            selectable: snapshot.selectable,
+            anchor: snapshot.anchor,
+        };
         let selected_id = snapshot.selected_id;
-        self.send_snapshot_with_overrides(
-            snapshot,
-            Vec::new(),
-            visible,
-            selectable,
-            anchor,
+        self.send_snapshot_transfer(SnapshotTransfer {
+            base: snapshot,
+            extra_candidates: Vec::new(),
+            state,
             selected_id,
-        )
+        })
     }
 
     /// Stores the newest snapshot with presentation overrides without cloning candidates.
-    pub fn send_snapshot_with_overrides(
-        &self,
-        base: Arc<CandidateSnapshot>,
-        extra_candidates: Vec<Arc<[CandidateItem]>>,
-        visible: bool,
-        selectable: bool,
-        anchor: ScreenRect,
-        selected_id: Option<u32>,
-    ) -> bool {
+    pub(crate) fn send_snapshot_transfer(&self, transfer: SnapshotTransfer) -> bool {
         let Ok(mut latest) = self.shared.snapshot.lock() else {
             return false;
         };
         let revision = latest.as_ref().map_or(1, |previous| previous.revision + 1);
-        let stored = LatestSnapshot {
-            revision,
-            visible,
-            selectable,
-            anchor,
-            selected_id,
-            base,
-            extra_candidates,
-        };
-        let message = stored.to_outbound();
+        let stored = RevisionedSnapshot { revision, transfer };
+        let message = OutboundMessage::Snapshot(stored.clone());
         *latest = Some(stored);
         let result = self.shared.outbound.push(message);
         drop(latest);
@@ -345,15 +312,10 @@ impl CandidateTransport {
         let Some(snapshot) = latest.as_mut() else {
             return false;
         };
-        if snapshot.visible == state.visible
-            && snapshot.selectable == state.selectable
-            && snapshot.anchor == state.anchor
-        {
+        if snapshot.transfer.state == state {
             return true;
         }
-        snapshot.visible = state.visible;
-        snapshot.selectable = state.selectable;
-        snapshot.anchor = state.anchor;
+        snapshot.transfer.state = state;
         let result = self.shared.outbound.push(OutboundMessage::State(state));
         drop(latest);
         self.finish_outbound_push(result)
@@ -368,7 +330,7 @@ impl CandidateTransport {
     pub fn remember_selection(&self, selected_id: Option<u32>) {
         if let Ok(mut latest) = self.shared.snapshot.lock() {
             if let Some(snapshot) = latest.as_mut() {
-                snapshot.selected_id = selected_id;
+                snapshot.transfer.selected_id = selected_id;
             }
         }
     }
@@ -522,26 +484,24 @@ fn encode_outbound_into(
     out.clear();
     match outbound {
         OutboundMessage::Append(candidates) => encode_framed_ui_append_into(candidates, out),
-        OutboundMessage::Snapshot {
-            revision,
-            visible,
-            selectable,
-            anchor,
-            selected_id,
-            base,
-            extra_candidates,
-        } => {
-            let extra_slices: Vec<&[CandidateItem]> =
-                extra_candidates.iter().map(|chunk| &chunk[..]).collect();
-            encode_framed_ui_snapshot_parts_into(
-                *revision,
-                base.generation,
-                *selected_id,
-                *visible,
-                *selectable,
-                *anchor,
-                &base.candidates,
-                &extra_slices,
+        OutboundMessage::Snapshot(snapshot) => {
+            let transfer = &snapshot.transfer;
+            let extra_slices: Vec<&[CandidateItem]> = transfer
+                .extra_candidates
+                .iter()
+                .map(|chunk| &chunk[..])
+                .collect();
+            encode_framed_ui_snapshot_into(
+                &CandidateSnapshotRef {
+                    revision: snapshot.revision,
+                    generation: transfer.base.generation,
+                    selected_id: transfer.selected_id,
+                    visible: transfer.state.visible,
+                    selectable: transfer.state.selectable,
+                    anchor: transfer.state.anchor,
+                    base_candidates: &transfer.base.candidates,
+                    extra_chunks: &extra_slices,
+                },
                 out,
             )
         }

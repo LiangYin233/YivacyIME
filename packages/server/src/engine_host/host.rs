@@ -266,7 +266,7 @@ impl EngineHost {
             None => None,
         };
         // The host keeps its own handle on the sink so teardown can drain it.
-        let learning = open_learning(transaction, &options.parameters);
+        let learning = open_learning(transaction);
         let dictionary_path = options
             .dictionary
             .unwrap_or_else(|| transaction.dictionary_cache());
@@ -842,11 +842,8 @@ fn retain_candidates(session: &Session, snapshot: &Snapshot) -> EngineResponse {
     ))
 }
 
-fn open_learning(
-    root: &DataRoot,
-    parameters: &yivacy_engine::EngineParameters,
-) -> Option<Arc<LearningStore>> {
-    let store = LearningStore::open_with_parameters(root.user_db(), parameters.learning).ok()?;
+fn open_learning(root: &DataRoot) -> Option<Arc<LearningStore>> {
+    let store = LearningStore::open(root.user_db()).ok()?;
     Some(Arc::new(store))
 }
 

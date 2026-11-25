@@ -18,7 +18,6 @@ yivacy-engine.workspace = true
 yivacy-ipc.workspace = true
 yivacy-user.workspace = true
 yivacy-winpipe.workspace = true
-serde_json.workspace = true
 
 [dev-dependencies]
 yivacy-dict.workspace = true

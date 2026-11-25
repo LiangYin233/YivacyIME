@@ -61,16 +61,6 @@ impl LearningStore {
         Self::open_with_limits(path, StoreLimits::DEFAULT)
     }
 
-    pub fn open_with_parameters(
-        path: impl AsRef<Path>,
-        parameters: yivacy_rules::LearningParameters,
-    ) -> Result<Self, YivacyError> {
-        parameters
-            .validate()
-            .map_err(|_| YivacyError::new(ErrorCode::InvalidInput))?;
-        Self::open_with_limits(path, StoreLimits::DEFAULT)
-    }
-
     pub(super) fn open_with_limits(
         path: impl AsRef<Path>,
         limits: StoreLimits,

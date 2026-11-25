@@ -614,14 +614,7 @@ impl CandidatePresenter {
             .borrow()
             .custom_snapshot(self.custom_ui.get());
         if let Some(transport) = self.transport.borrow().as_ref() {
-            let _ = transport.send_snapshot_with_overrides(
-                payload.base,
-                payload.extra_candidates,
-                payload.visible,
-                payload.selectable,
-                payload.anchor,
-                payload.selected_id,
-            );
+            let _ = transport.send_snapshot_transfer(payload);
         }
     }
 

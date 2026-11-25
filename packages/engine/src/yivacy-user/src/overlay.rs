@@ -3,6 +3,7 @@
 use super::data::{
     valid_entry, UserContextBigram, UserContextUnigram, UserDataEntry, UserDictionaryLayer,
 };
+use super::learned_index::LearnedWordIndex;
 use super::policy::{
     context_score_q16_from_counts, preference_q16, ContextKey, ContextSlot, Counters, EntryKey,
     EventPlan, LearningTarget, StoreLimits,
@@ -11,7 +12,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 use yivacy_rules::learning_defaults;
 use yivacy_types::{
-    CandidateSource, ContextScoreSnapshot, LearnedWord, LearnedWordIndex, LearningEvent,
+    CandidateSource, ContextScoreSnapshot, LearnedWord, LearnedWordLayer, LearningEvent,
     YivacyError,
 };
 
@@ -397,8 +398,52 @@ pub(super) struct UserContextSnapshot {
     pub(super) max_word_preference_q16: i32,
 }
 
+pub(super) struct PreparedDeltaBatch {
+    touched_phrases: std::collections::BTreeSet<EntryKey>,
+    touched_unigrams: std::collections::BTreeSet<String>,
+    touched_bigrams: std::collections::BTreeSet<(String, String)>,
+}
+
+impl PreparedDeltaBatch {
+    pub(super) fn from_events(events: &[LearningEvent]) -> Self {
+        let mut touched_phrases = std::collections::BTreeSet::<EntryKey>::new();
+        let mut touched_unigrams = std::collections::BTreeSet::<String>::new();
+        let mut touched_bigrams = std::collections::BTreeSet::<(String, String)>::new();
+
+        for event in events {
+            if !valid_entry(&event.code, &event.text) {
+                continue;
+            }
+            let plan = EventPlan::new(event);
+            touched_phrases.insert((plan.code.clone(), plan.text.to_owned()));
+            for context in plan.context_keys() {
+                match context {
+                    ContextKey::Unigram(word) => {
+                        touched_unigrams.insert(word.to_owned());
+                    }
+                    ContextKey::Bigram(prev, next) => {
+                        touched_bigrams.insert((prev.to_owned(), next.to_owned()));
+                    }
+                }
+            }
+        }
+
+        Self {
+            touched_phrases,
+            touched_unigrams,
+            touched_bigrams,
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.touched_phrases.is_empty()
+            && self.touched_unigrams.is_empty()
+            && self.touched_bigrams.is_empty()
+    }
+}
+
 impl UserContextSnapshot {
-    fn delta_entries_len(&self) -> usize {
+    pub(super) fn delta_entries_len(&self) -> usize {
         self.delta.unigram.len() + self.delta.outgoing.len() + self.delta.phrase_preference.len()
     }
 
@@ -434,46 +479,47 @@ impl UserContextSnapshot {
 
     /// Incrementally updates only the small `delta` overlay touched by `events`, keeping `base`
     /// shared via `Arc` until [`DELTA_COMPACTION_THRESHOLD`] triggers a full rebuild.
+    #[cfg(test)]
     pub(super) fn apply_events(&self, overlay: &UserOverlay, events: &[LearningEvent]) -> Self {
-        let mut touched_phrases = std::collections::BTreeSet::<EntryKey>::new();
-        let mut touched_unigrams = std::collections::BTreeSet::<String>::new();
-        let mut touched_bigrams = std::collections::BTreeSet::<(String, String)>::new();
+        let batch = PreparedDeltaBatch::from_events(events);
+        self.apply_prepared(overlay, &batch)
+    }
 
-        for event in events {
-            if !valid_entry(&event.code, &event.text) {
-                continue;
-            }
-            let plan = EventPlan::new(event);
-            touched_phrases.insert((plan.code.clone(), plan.text.to_owned()));
-            for context in plan.context_keys() {
-                match context {
-                    ContextKey::Unigram(word) => {
-                        touched_unigrams.insert(word.to_owned());
-                    }
-                    ContextKey::Bigram(prev, next) => {
-                        touched_bigrams.insert((prev.to_owned(), next.to_owned()));
-                    }
-                }
-            }
-        }
-
-        if touched_phrases.is_empty() && touched_unigrams.is_empty() && touched_bigrams.is_empty() {
+    /// Builds a copy-on-write successor snapshot when another reader holds an `Arc` to `self`.
+    pub(super) fn apply_prepared(&self, overlay: &UserOverlay, batch: &PreparedDeltaBatch) -> Self {
+        if batch.is_empty() {
             return self.clone();
         }
-
         let mut next = self.clone();
-        let delta = Arc::make_mut(&mut next.delta);
+        next.apply_prepared_in_place(overlay, batch);
+        if next.delta_entries_len() >= DELTA_COMPACTION_THRESHOLD {
+            return overlay.context_snapshot();
+        }
+        next
+    }
 
-        if !touched_unigrams.is_empty() {
+    /// Mutates `delta` in place when uniquely owned (or via CoW if shared) without cloning `base`.
+    pub(super) fn apply_prepared_in_place(
+        &mut self,
+        overlay: &UserOverlay,
+        batch: &PreparedDeltaBatch,
+    ) {
+        if batch.is_empty() {
+            return;
+        }
+        let base = &self.base;
+        let delta = Arc::make_mut(&mut self.delta);
+
+        if !batch.touched_unigrams.is_empty() {
             let mut updated_any_unigram = false;
-            for word in &touched_unigrams {
+            for word in &batch.touched_unigrams {
                 let Some(count) = overlay.context_unigrams.get(word) else {
                     continue;
                 };
                 let effective = count.effective_frequency.max(0.0);
                 delta.unigram.insert(word.clone(), effective);
                 let preference = preference_q16(effective);
-                next.max_word_preference_q16 = next.max_word_preference_q16.max(preference);
+                self.max_word_preference_q16 = self.max_word_preference_q16.max(preference);
                 delta.word_preference.insert(word.clone(), preference);
                 updated_any_unigram = true;
             }
@@ -481,21 +527,19 @@ impl UserContextSnapshot {
                 let delta_total: f64 = delta
                     .unigram
                     .iter()
-                    .map(|(word, &value)| {
-                        value - next.base.unigram.get(word).copied().unwrap_or(0.0)
-                    })
+                    .map(|(word, &value)| value - base.unigram.get(word).copied().unwrap_or(0.0))
                     .sum();
                 let added_vocab = delta
                     .unigram
                     .keys()
-                    .filter(|word| !next.base.unigram.contains_key(*word))
+                    .filter(|word| !base.unigram.contains_key(*word))
                     .count();
-                next.total_unigrams = next.base.total_unigrams + delta_total;
-                next.vocabulary_len = next.base.unigram.len() + added_vocab;
+                self.total_unigrams = base.total_unigrams + delta_total;
+                self.vocabulary_len = base.unigram.len() + added_vocab;
             }
         }
 
-        for (prev, next_word) in &touched_bigrams {
+        for (prev, next_word) in &batch.touched_bigrams {
             let Some(count) = overlay
                 .context_bigrams
                 .get(&(prev.clone(), next_word.clone()))
@@ -506,15 +550,14 @@ impl UserContextSnapshot {
             let prev_total = delta
                 .outgoing
                 .get(prev)
-                .or_else(|| next.base.outgoing.get(prev))
+                .or_else(|| base.outgoing.get(prev))
                 .map_or(0.0, |outgoing| outgoing.count);
             let prev_transition = delta
                 .outgoing
                 .get(prev)
                 .and_then(|outgoing| outgoing.transitions.get(next_word))
                 .or_else(|| {
-                    next.base
-                        .outgoing
+                    base.outgoing
                         .get(prev)
                         .and_then(|outgoing| outgoing.transitions.get(next_word))
                 })
@@ -531,10 +574,10 @@ impl UserContextSnapshot {
             context.count = prev_total + (effective - prev_transition);
         }
 
-        if !touched_phrases.is_empty() {
-            for key in touched_phrases {
-                let freq = overlay.counts.get(&key);
-                let perm = overlay.permanent_entries.get(&key);
+        if !batch.touched_phrases.is_empty() {
+            for key in &batch.touched_phrases {
+                let freq = overlay.counts.get(key);
+                let perm = overlay.permanent_entries.get(key);
                 let (preference, reading, permanent) = match (freq, perm) {
                     (None, None) => continue,
                     (Some(entry), None) => (
@@ -560,8 +603,7 @@ impl UserContextSnapshot {
                         (fp.max(pp), reading, true)
                     }
                 };
-                let prior_pref = next
-                    .base
+                let prior_pref = base
                     .phrase_preference
                     .get(&key.0)
                     .and_then(|entries| entries.get(&key.1))
@@ -575,19 +617,14 @@ impl UserContextSnapshot {
                     .or_default();
                 *entry_pref = (*entry_pref).max(prior_pref).max(preference);
                 delta.learned_word_index.upsert(LearnedWord {
-                    code: key.0,
-                    text: key.1,
+                    code: key.0.clone(),
+                    text: key.1.clone(),
                     reading,
                     preference_q16: *entry_pref,
                     permanent,
                 });
             }
         }
-
-        if next.delta_entries_len() >= DELTA_COMPACTION_THRESHOLD {
-            return overlay.context_snapshot();
-        }
-        next
     }
 }
 
@@ -712,12 +749,13 @@ impl ContextScoreSnapshot for UserContextSnapshot {
         Some(weighted_context.saturating_add(self.max_word_preference_q16.max(phrase_upper)))
     }
 
-    fn learned_word_index(&self) -> &LearnedWordIndex {
-        &self.base.learned_word_index
-    }
-
-    fn delta_learned_word_index(&self) -> Option<&LearnedWordIndex> {
-        (!self.delta.learned_word_index.is_empty()).then_some(&self.delta.learned_word_index)
+    fn for_each_learned_word_layer<'a>(&'a self, visit: &mut dyn FnMut(&'a dyn LearnedWordLayer)) {
+        if !self.delta.learned_word_index.is_empty() {
+            visit(&self.delta.learned_word_index);
+        }
+        if !self.base.learned_word_index.is_empty() {
+            visit(&self.base.learned_word_index);
+        }
     }
 
     fn is_permanent_phrase(&self, code: &str, text: &str) -> bool {

@@ -4,13 +4,13 @@ macro_rules! yivacy_tests {
         use std::sync::atomic::AtomicU64;
         use std::sync::mpsc;
         use yivacy_ipc::engine::{
-            decode_engine_request_envelope, encode_engine_response_envelope, CandidateUpdateKind,
-            EngineHello, EngineResponse, EngineResponseEnvelope, EngineStatus, InputMode,
+            decode_engine_request_envelope, encode_framed_engine_response_into,
+            CandidateUpdateKind, EngineHello, EngineResponse, EngineStatus, InputMode,
             KeyDecisionResponse, KeyDisposition, KeyModifiers, KeyPattern, KeyPreflightConsume,
             KeyPreflightRule, SessionView,
         };
         use yivacy_ipc::CandidateItem;
-        use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeStream};
+        use yivacy_winpipe::{read_frame_timeout, write_preframed_timeout, PipeStream};
 
         fn unique_pipe(tag: &str) -> String {
             static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -22,12 +22,9 @@ macro_rules! yivacy_tests {
         }
 
         fn respond(stream: &mut PipeStream, request_id: u64, resp: EngineResponse) {
-            let bytes = encode_engine_response_envelope(&EngineResponseEnvelope {
-                request_id,
-                response: resp,
-            })
-            .unwrap();
-            write_frame_timeout(stream, &bytes, Duration::from_secs(2)).unwrap();
+            let mut bytes = Vec::new();
+            encode_framed_engine_response_into(request_id, &resp, &mut bytes).unwrap();
+            write_preframed_timeout(stream, &bytes, Duration::from_secs(2)).unwrap();
         }
 
         #[test]
@@ -300,10 +297,10 @@ macro_rules! yivacy_tests {
     (transport) => {
         use super::*;
         use yivacy_ipc::{
-            decode_ui_client_message, encode_ui_server_message, CandidateNav, UiClientMessage,
+            decode_ui_client_message, encode_framed_ui_server_into, CandidateNav, UiClientMessage,
             UiServerMessage, CANDIDATES_PER_TRANSFER_PAGE,
         };
-        use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeStream};
+        use yivacy_winpipe::{read_frame_timeout, write_preframed_timeout, PipeStream};
 
         #[test]
         fn candidate_transport_connects_forwards_batches_and_receives_selects_and_viewports() {
@@ -322,6 +319,7 @@ macro_rules! yivacy_tests {
                     assert_eq!(hello, UiClientMessage::Hello { client_id: "tsf-test-1".into() });
 
                     // Reply with a Viewport and a Select right away.
+                    let mut framed = Vec::new();
                     let vp = UiServerMessage::Viewport(CandidateViewport {
                         page_starts: vec![0],
                         navigation_id: 1,
@@ -329,12 +327,15 @@ macro_rules! yivacy_tests {
                         generation: 1,
                         selected_index: Some(0),
                     });
-                    write_frame_timeout(&mut stream, &encode_ui_server_message(&vp).unwrap(), Duration::from_secs(2)).unwrap();
+                    encode_framed_ui_server_into(&vp, &mut framed).unwrap();
+                    write_preframed_timeout(&mut stream, &framed, Duration::from_secs(2)).unwrap();
+                    framed.clear();
                     let select = UiServerMessage::Select {
                         candidate_id: 1,
                         snapshot_revision: 1,
                     };
-                    write_frame_timeout(&mut stream, &encode_ui_server_message(&select).unwrap(), Duration::from_secs(2)).unwrap();
+                    encode_framed_ui_server_into(&select, &mut framed).unwrap();
+                    write_preframed_timeout(&mut stream, &framed, Duration::from_secs(2)).unwrap();
 
                     // Read outbound messages sent by transport (Snapshot + Intent, no re-splitting).
                     let mut received = Vec::new();
@@ -389,6 +390,33 @@ macro_rules! yivacy_tests {
             let viewports = transport.drain_viewports();
             assert_eq!(viewports.len(), 1);
             assert!(transport.take_reconnected());
+        }
+    };
+    (debug) => {
+        use super::*;
+
+        #[test]
+        fn debug_config_scanner_and_gate_handle_startup_and_updates() {
+            assert!(is_debug_config_bytes(br#"{"log_level":"debug"}"#));
+            assert!(is_debug_config_bytes(
+                b"\xEF\xBB\xBF {\n  \"other\": \"a\\\"b\",\n  \"nested\": {\"log_level\": \"warn\"},\n  \"log_level\" : \"debug\"\n}"
+            ));
+            assert!(!is_debug_config_bytes(br#"{"log_level":"warn"}"#));
+            assert!(!is_debug_config_bytes(
+                br#"{"nested":{"log_level":"debug"},"log_level":"info"}"#
+            ));
+            assert!(!is_debug_config_bytes(
+                br#"{"nested":{"log_level":"debug"}}"#
+            ));
+            assert!(!is_debug_config_bytes(b""));
+            assert!(!is_debug_config_bytes(b"{broken"));
+
+            let previous = is_enabled();
+            set_enabled(true);
+            assert!(is_enabled());
+            set_enabled(false);
+            assert!(!is_enabled());
+            set_enabled(previous);
         }
     };
 }

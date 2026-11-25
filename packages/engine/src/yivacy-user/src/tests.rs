@@ -193,11 +193,89 @@ macro_rules! yivacy_tests {
                 inc_snapshot = inc_snapshot.apply_events(&inc_overlay, &ev);
             }
             assert!(!Arc::ptr_eq(&inc_snapshot.base, &base_snapshot.base));
-            assert!(inc_snapshot.delta_learned_word_index().is_none());
+            assert!(inc_snapshot.delta.learned_word_index.is_empty());
 
             overlay.clear();
             assert!(!overlay.context_score_snapshot().has_ranking_data());
             assert!(snapshot.has_ranking_data());
+        }
+
+        #[test]
+        fn published_event_batch_mutates_delta_in_place_when_unshared_and_clones_when_held() {
+            use crate::overlay::PublishedContextSnapshot;
+            use crate::writer::publish_event_batch;
+            use std::sync::RwLock;
+
+            let mut overlay = UserOverlay::default();
+            let ev1 = path_event("ni", "你", &[("ni", "ni", &["ni"])]);
+            overlay.increment(&ev1);
+            let published: PublishedContextSnapshot =
+                Arc::new(RwLock::new(Arc::new(overlay.context_snapshot())));
+
+            // When no reader holds a snapshot Arc, apply_prepared_in_place reuses the delta Arc.
+            let initial_delta_ptr = Arc::as_ptr(&published.read().unwrap().delta);
+            let ev2 = path_event("hao", "好", &[("hao", "好", &["hao"])]);
+            overlay.increment(&ev2);
+            publish_event_batch(&overlay, &published, &[ev2]);
+            let after_unshared_ptr = Arc::as_ptr(&published.read().unwrap().delta);
+            assert_eq!(initial_delta_ptr, after_unshared_ptr);
+
+            // When a reader holds a snapshot Arc, CoW clones delta and leaves the held snapshot untouched.
+            let held = Arc::clone(&published.read().unwrap());
+            let ev3 = path_event("ma", "吗", &[("ma", "吗", &["ma"])]);
+            overlay.increment(&ev3);
+            publish_event_batch(&overlay, &published, &[ev3]);
+            let after_shared = Arc::clone(&published.read().unwrap());
+            assert!(!Arc::ptr_eq(&held.delta, &after_shared.delta));
+            assert!(Arc::ptr_eq(&held.base, &after_shared.base));
+            assert_eq!(held.word_preference_q16("吗"), 0);
+            assert!(after_shared.word_preference_q16("吗") > 0);
+        }
+
+        #[test]
+        fn learned_word_index_groups_sorts_validates_limits_and_propagates_priorities() {
+            use super::super::learned_index::LearnedWordIndex;
+            use yivacy_types::{LearnedWord, LearnedWordLayer, MAX_ENTRY_CHARS};
+
+            let word = |code: &str, text: &str, reading: &[&str], preference_q16: i32, permanent: bool| {
+                LearnedWord {
+                    code: code.to_owned(),
+                    text: text.to_owned(),
+                    reading: reading.iter().map(|s| (*s).to_owned()).collect(),
+                    preference_q16,
+                    permanent,
+                }
+            };
+            let max_text = "😀".repeat(MAX_ENTRY_CHARS);
+            let oversized_text = "😀".repeat(MAX_ENTRY_CHARS + 1);
+            let mut index = LearnedWordIndex::new(vec![
+                word("ni", "你", &["ni"], 10, false),
+                word("ni", "妮", &["ni"], 20, false),
+                word("ni", "泥", &["ni"], 20, false),
+                word("nihao", "你好", &["ni", "hao"], 5, true),
+                word("legacy", "旧词", &[], 50, true),
+                word("", "空码", &["kong"], 100, true),
+                word("ci", "", &["ci"], 100, true),
+                word("ci", &max_text, &["ci"], 1, true),
+                word("ci", &oversized_text, &["ci"], 999, true),
+            ]);
+
+            let ni_node = index.child(index.root(), "ni").unwrap();
+            let ni_group_idx = index.group_index(ni_node).unwrap();
+            let ni_bucket = index.group(ni_group_idx).unwrap();
+            let ni_texts: Vec<_> = ni_bucket.words.iter().map(|w| w.text.as_str()).collect();
+            assert_eq!(ni_texts, ["妮", "泥", "你"]);
+            assert_eq!(index.subtree_max_preference_q16(ni_node), 20);
+            assert!(index.group(999).is_none());
+
+            index.upsert(word("nihao", "您好", &["ni", "hao"], 45, true));
+            assert_eq!(index.subtree_max_preference_q16(ni_node), 45);
+
+            assert!(index.is_permanent_phrase("nihao", "你好"));
+            assert!(index.is_permanent_phrase("legacy", "旧词"));
+            assert!(index.is_permanent_phrase("ci", &max_text));
+            assert!(!index.is_permanent_phrase("ci", &oversized_text));
+            assert!(!index.is_permanent_phrase("", "空码"));
         }
 
         #[test]

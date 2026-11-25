@@ -73,6 +73,7 @@ fn exact_candidates_inner(
     if (limit == 0 && direct_texts.is_none()) || analysis.code().is_empty() {
         return Some(Vec::new());
     }
+    analysis.assert_dictionary(dictionary);
     let mut collector = RecallCollector::new(dictionary, rank);
     let input_len = analysis.pinyin_graph.input_len();
     let consumed_code_len = u16::try_from(input_len).unwrap_or(u16::MAX);
@@ -149,7 +150,6 @@ pub(crate) fn abbreviation_candidates(
         excluded_texts,
         cancellation,
     } = options;
-    let excluded_texts = excluded_texts.expect("abbreviation recall expects exclusion set");
     let limit = limit.min(decoder_defaults::MAX_PREFIX_ENTRIES);
     if abbreviation.is_empty() || limit == 0 {
         return Some(Vec::new());
@@ -183,7 +183,7 @@ pub(crate) fn abbreviation_candidates(
                         return None;
                     }
                     if !yivacy_types::is_single_candidate_char(entry.text())
-                        || excluded_texts.contains(entry.text())
+                        || excluded_texts.is_some_and(|texts| texts.contains(entry.text()))
                     {
                         continue;
                     }
@@ -219,7 +219,7 @@ pub(crate) fn abbreviation_candidates(
                 return None;
             }
             if (single_initial && !yivacy_types::is_single_candidate_char(entry.text()))
-                || excluded_texts.contains(entry.text())
+                || excluded_texts.is_some_and(|texts| texts.contains(entry.text()))
             {
                 continue;
             }
@@ -376,15 +376,17 @@ pub(crate) fn prefix_candidates(
     )
     .with_stripped_query(stripped_len, &boundary_offsets);
     if input_len == 1 {
-        for full_code in dictionary
-            .single_syllable_codes_for_initial(code.chars().next().expect("single char exists"))
-            .take(decoder_defaults::MAX_PREFIX_CODES)
-        {
-            recall.collect(
-                root,
-                &dictionary.exact_code_range(&full_code),
-                PrefixRowClass::Single,
-            )?;
+        if let Some(initial) = code.chars().next() {
+            for full_code in dictionary
+                .single_syllable_codes_for_initial(initial)
+                .take(decoder_defaults::MAX_PREFIX_CODES)
+            {
+                recall.collect(
+                    root,
+                    &dictionary.exact_code_range(&full_code),
+                    PrefixRowClass::Single,
+                )?;
+            }
         }
     } else {
         let keys = dictionary.prefix_code_range(&stripped_code);
@@ -664,6 +666,7 @@ pub(crate) fn prefix_unit_candidates_with_ranking(
     if code.is_empty() || limit == 0 {
         return Some(Vec::new());
     }
+    analysis.assert_dictionary(dictionary);
     if is_cancelled(cancellation) {
         return None;
     }

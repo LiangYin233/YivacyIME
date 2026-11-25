@@ -283,7 +283,7 @@ macro_rules! yivacy_tests {
             let custom = nav.custom_snapshot(true);
             assert!(Arc::ptr_eq(&custom.base, &base));
             assert_eq!(custom.extra_candidates.len(), 1);
-            assert_eq!(custom.anchor.left, 5);
+            assert_eq!(custom.state.anchor.left, 5);
         }
     };
     (candidate_presenter) => {
@@ -562,22 +562,50 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn layout_change_gate_skips_destroy_own_edit_and_duplicate_pending_anchor() {
-            let mut slot = CompositionSlot::default();
-            // No active composition -> skip.
-            assert!(!should_request_anchor_on_layout_change(TF_LC_CHANGE, &slot));
+            assert!(!can_request_anchor_on_layout_change(
+                TF_LC_CHANGE,
+                false,
+                false,
+                false
+            ));
+            assert!(can_request_anchor_on_layout_change(
+                TF_LC_CHANGE,
+                true,
+                false,
+                false
+            ));
+            assert!(can_request_anchor_on_layout_change(
+                TF_LC_CREATE,
+                true,
+                false,
+                false
+            ));
+            assert!(!can_request_anchor_on_layout_change(
+                TF_LC_DESTROY,
+                true,
+                false,
+                false
+            ));
+            assert!(!can_request_anchor_on_layout_change(
+                TF_LC_CHANGE,
+                true,
+                true,
+                false
+            ));
+            assert!(!can_request_anchor_on_layout_change(
+                TF_LC_CHANGE,
+                true,
+                false,
+                true
+            ));
 
-            // With an active composition, layout changes schedule an anchor query once.
-            // (We test the gate logic with a non-empty composition check via an Option-less
-            // dummy? No, verify each guard flag directly.)
-            slot.own_edit_phase = OwnEditPhase::Applying;
-            assert!(!should_request_anchor_on_layout_change(TF_LC_CHANGE, &slot));
-            slot.own_edit_phase = OwnEditPhase::PostSyncWithAnchor;
-            assert!(!should_request_anchor_on_layout_change(TF_LC_CREATE, &slot));
-            slot.own_edit_phase = OwnEditPhase::Idle;
-            slot.anchor_session_pending = true;
-            assert!(!should_request_anchor_on_layout_change(TF_LC_CHANGE, &slot));
-            slot.anchor_session_pending = false;
-            assert!(!should_request_anchor_on_layout_change(TF_LC_DESTROY, &slot));
+            let slot = RefCell::new(CompositionSlot::default());
+            assert!(!slot.borrow().in_own_edit);
+            {
+                let _guard = OwnEditGuard::enter(&slot, true);
+                assert!(slot.borrow().in_own_edit);
+            }
+            assert!(!slot.borrow().in_own_edit);
         }
     };
     (key_preflight) => {

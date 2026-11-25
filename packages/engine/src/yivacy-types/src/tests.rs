@@ -1,24 +1,7 @@
 use super::{
     is_single_candidate_char, text_unit_len, Action, Candidate, CandidateAttribute,
-    CandidateSource, ErrorCode, KeyModifiers, KeyStroke, LearnedWord, LearnedWordIndex,
-    MAX_ENTRY_CHARS,
+    CandidateSource, ErrorCode, KeyModifiers, KeyStroke,
 };
-
-fn learned_word(
-    code: &str,
-    text: &str,
-    reading: &[&str],
-    preference_q16: i32,
-    permanent: bool,
-) -> LearnedWord {
-    LearnedWord {
-        code: code.to_owned(),
-        text: text.to_owned(),
-        reading: reading.iter().map(|s| (*s).to_owned()).collect(),
-        preference_q16,
-        permanent,
-    }
-}
 
 #[test]
 fn error_codes_keep_abi_values() {
@@ -37,35 +20,6 @@ fn error_codes_keep_abi_values() {
     ] {
         assert_eq!(code.as_u32(), expected, "{code:?}");
     }
-}
-
-#[test]
-fn learned_word_index_groups_sorts_and_validates_scalar_limits() {
-    let max_text = "😀".repeat(MAX_ENTRY_CHARS);
-    let oversized_text = "😀".repeat(MAX_ENTRY_CHARS + 1);
-    let index = LearnedWordIndex::new(vec![
-        learned_word("ni", "你", &["ni"], 10, false),
-        learned_word("ni", "妮", &["ni"], 20, false),
-        learned_word("ni", "泥", &["ni"], 20, false),
-        learned_word("nihao", "你好", &["ni", "hao"], 5, true),
-        learned_word("legacy", "旧词", &[], 50, true),
-        learned_word("", "空码", &["kong"], 100, true),
-        learned_word("ci", "", &["ci"], 100, true),
-        learned_word("ci", &max_text, &["ci"], 1, true),
-        learned_word("ci", &oversized_text, &["ci"], 999, true),
-    ]);
-
-    let ni_groups: Vec<_> = index.groups_for_first_syllable("ni").collect();
-    assert_eq!(ni_groups.len(), 2);
-    let ni_bucket = ni_groups.iter().find(|g| g.reading == ["ni"]).unwrap();
-    let ni_texts: Vec<_> = ni_bucket.words.iter().map(|w| w.text.as_str()).collect();
-    assert_eq!(ni_texts, ["妮", "泥", "你"]);
-
-    assert!(index.is_permanent_phrase("nihao", "你好"));
-    assert!(index.is_permanent_phrase("legacy", "旧词"));
-    assert!(index.is_permanent_phrase("ci", &max_text));
-    assert!(!index.is_permanent_phrase("ci", &oversized_text));
-    assert!(!index.is_permanent_phrase("", "空码"));
 }
 
 #[test]
@@ -105,7 +59,7 @@ fn wire_types_round_trip_and_classify_host_shortcuts() {
 }
 
 #[test]
-fn candidate_text_metrics_and_non_pinyin_learned_tokens_match_contract() {
+fn candidate_text_metrics_match_contract() {
     assert!(yivacy_rules::PINYIN_RULES
         .syllables
         .windows(2)
@@ -128,19 +82,4 @@ fn candidate_text_metrics_and_non_pinyin_learned_tokens_match_contract() {
     assert_eq!(text_unit_len("Bluetooth耳机"), 3);
     assert_eq!(text_unit_len("哆啦A梦"), 4);
     assert_eq!(text_unit_len("Model S"), 2);
-
-    let pure_chinese = LearnedWordIndex::new(vec![
-        learned_word("ni", "你", &["ni"], 10, false),
-        learned_word("nihao", "你好", &["ni", "hao"], 20, true),
-    ]);
-    assert!(pure_chinese.non_pinyin_first_tokens().is_empty());
-
-    let mixed = LearnedWordIndex::new(vec![
-        learned_word("nihao", "你好", &["ni", "hao"], 20, true),
-        learned_word("adgainai", "AD钙奶", &["ad", "gai", "nai"], 30, false),
-        learned_word("adben", "AD本", &["ad", "ben"], 15, false),
-        learned_word("bluetooth", "bluetooth", &["bluetooth"], 10, false),
-        learned_word("agux", "A股好", &["a", "gu", "hao"], 10, false),
-    ]);
-    assert_eq!(mixed.non_pinyin_first_tokens(), &["ad", "bluetooth"]);
 }

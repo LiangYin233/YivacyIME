@@ -76,16 +76,12 @@ impl Default for ServerParameters {
 
 /// Complete persisted `engine.json` configuration, combining portable engine
 /// parameters with host server settings.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Validate)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct EngineConfig {
-    #[garde(custom(valid_pinyin_parameters))]
     pub pinyin: PinyinParameters,
-    #[garde(skip)]
     pub octagram: OctagramParameters,
-    #[garde(skip)]
     pub learning: LearningParameters,
-    #[garde(dive)]
     pub server: ServerParameters,
 }
 impl EngineConfig {
@@ -101,6 +97,30 @@ impl EngineConfig {
     }
 }
 
+impl Validate for EngineConfig {
+    type Context = ();
+
+    fn validate_into(
+        &self,
+        ctx: &Self::Context,
+        parent: &mut dyn FnMut() -> garde::Path,
+        report: &mut garde::Report,
+    ) {
+        if let Err(message) =
+            EngineParameters::validate_parts(&self.pinyin, &self.octagram, &self.learning)
+        {
+            let path = if message.starts_with("pinyin.") {
+                parent().join("pinyin")
+            } else {
+                parent()
+            };
+            report.append(path, garde::Error::new(message));
+        }
+        self.server
+            .validate_into(ctx, &mut || parent().join("server"), report);
+    }
+}
+
 /// Converts one validation predicate into a garde result with a fixed message.
 fn check(ok: bool, message: &'static str) -> garde::Result {
     if ok {
@@ -108,10 +128,6 @@ fn check(ok: bool, message: &'static str) -> garde::Result {
     } else {
         Err(garde::Error::new(message))
     }
-}
-
-fn valid_pinyin_parameters(value: &PinyinParameters, _: &()) -> garde::Result {
-    value.validate().map_err(garde::Error::new)
 }
 
 fn valid_identifier(value: &str, _: &()) -> garde::Result {

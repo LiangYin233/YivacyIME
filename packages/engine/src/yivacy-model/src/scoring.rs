@@ -589,12 +589,8 @@ impl<'a> PreparedEntryCache<'a> {
     }
 }
 
-fn octagram_bucket_limit(
-    dictionary: &MemoryDictionary,
-    edge: &SegmentEdge,
-    settings: &BeamModelSettings,
-) -> usize {
-    let is_multi_syllable = edge.syllable_len(dictionary).is_some_and(|len| len > 1);
+fn octagram_bucket_limit(edge: &SegmentEdge, settings: &BeamModelSettings) -> usize {
+    let is_multi_syllable = edge.syllable_len().is_some_and(|len| len > 1);
     #[cfg(test)]
     let (multi, single, max_edge) = (
         settings.max_octagram_multi_syllable_entries,
@@ -636,7 +632,7 @@ fn prepare_bucket_entries<'a>(
     #[cfg(not(test))]
     let max_edge_entries = decoder_defaults::MAX_EDGE_ENTRIES;
     let limit = if octagram.is_some() {
-        Some(octagram_bucket_limit(dictionary, edge, settings))
+        Some(octagram_bucket_limit(edge, settings))
     } else if !has_user_context {
         Some(max_edge_entries)
     } else {

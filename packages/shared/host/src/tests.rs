@@ -106,6 +106,18 @@ macro_rules! yivacy_tests {
                 )
                 .is_err()
             );
+            assert!(
+                crate::config_file::parse_validated_json::<EngineConfig>(
+                    br#"{"pinyin":{"max_correction_edits":3}}"#
+                )
+                .is_err()
+            );
+            assert!(
+                crate::config_file::parse_validated_json::<EngineConfig>(
+                    br#"{"pinyin":{"abbreviations":[{"kind":"initial_prefixes","prefixes":["xyz"]}]}}"#
+                )
+                .is_err()
+            );
             let shipped: EngineConfig = crate::config_file::parse_validated_json(include_bytes!(
                 "../../../../assets/config/engine.default.json"
             ))

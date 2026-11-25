@@ -46,7 +46,7 @@ fn is_zero_u16(value: &u16) -> bool {
     *value == 0
 }
 
-fn is_zero_u32(value: &u32) -> bool {
+pub(crate) fn is_zero_u32(value: &u32) -> bool {
     *value == 0
 }
 
@@ -288,33 +288,6 @@ pub use crate::codec::{
     encode_framed_engine_request_into, encode_framed_engine_response_into,
 };
 
-/// Encodes one binary payload without its length prefix.
-pub fn encode_engine_request(request: &EngineRequest) -> Result<Vec<u8>, ProtocolErrorCode> {
-    crate::codec::encode_engine_request_bytes(request)
-}
-
-/// Encodes one binary payload without its length prefix.
-pub fn encode_engine_response(response: &EngineResponse) -> Result<Vec<u8>, ProtocolErrorCode> {
-    crate::codec::encode_engine_response_bytes(response)
-}
-
-/// Decodes one request payload.
-pub fn decode_engine_request(bytes: &[u8]) -> Result<EngineRequest, ProtocolErrorCode> {
-    crate::codec::decode_engine_request_bytes(bytes)
-}
-
-/// Decodes one response payload.
-pub fn decode_engine_response(bytes: &[u8]) -> Result<EngineResponse, ProtocolErrorCode> {
-    crate::codec::decode_engine_response_bytes(bytes)
-}
-
-/// Encodes one multiplexed request envelope without its length prefix.
-pub fn encode_engine_request_envelope(
-    envelope: &EngineRequestEnvelope,
-) -> Result<Vec<u8>, ProtocolErrorCode> {
-    crate::codec::encode_engine_request_envelope_bytes(envelope)
-}
-
 /// Decodes one multiplexed request envelope.
 pub fn decode_engine_request_envelope(
     bytes: &[u8],
@@ -322,18 +295,47 @@ pub fn decode_engine_request_envelope(
     crate::codec::decode_engine_request_envelope_bytes(bytes)
 }
 
-/// Encodes one multiplexed response envelope without its length prefix.
-pub fn encode_engine_response_envelope(
-    envelope: &EngineResponseEnvelope,
-) -> Result<Vec<u8>, ProtocolErrorCode> {
-    crate::codec::encode_engine_response_envelope_bytes(envelope)
-}
-
 /// Decodes one multiplexed response envelope.
 pub fn decode_engine_response_envelope(
     bytes: &[u8],
 ) -> Result<EngineResponseEnvelope, ProtocolErrorCode> {
     crate::codec::decode_engine_response_envelope_bytes(bytes)
+}
+
+#[cfg(test)]
+pub(crate) fn encode_engine_request(request: &EngineRequest) -> Result<Vec<u8>, ProtocolErrorCode> {
+    crate::codec::encode_payload_bytes(request)
+}
+
+#[cfg(test)]
+pub(crate) fn encode_engine_response(
+    response: &EngineResponse,
+) -> Result<Vec<u8>, ProtocolErrorCode> {
+    crate::codec::encode_payload_bytes(response)
+}
+
+#[cfg(test)]
+pub(crate) fn decode_engine_request(bytes: &[u8]) -> Result<EngineRequest, ProtocolErrorCode> {
+    crate::codec::decode_payload_bytes(bytes)
+}
+
+#[cfg(test)]
+pub(crate) fn decode_engine_response(bytes: &[u8]) -> Result<EngineResponse, ProtocolErrorCode> {
+    crate::codec::decode_payload_bytes(bytes)
+}
+
+#[cfg(test)]
+pub(crate) fn encode_engine_request_envelope(
+    envelope: &EngineRequestEnvelope,
+) -> Result<Vec<u8>, ProtocolErrorCode> {
+    crate::codec::encode_engine_request_envelope_bytes(envelope)
+}
+
+#[cfg(test)]
+pub(crate) fn encode_engine_response_envelope(
+    envelope: &EngineResponseEnvelope,
+) -> Result<Vec<u8>, ProtocolErrorCode> {
+    crate::codec::encode_engine_response_envelope_bytes(envelope)
 }
 
 #[cfg(test)]

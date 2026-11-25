@@ -3,13 +3,17 @@
 mod correction;
 mod graph;
 mod rules;
+mod trie;
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::LazyLock;
 use yivacy_rules::{PinyinParameters, PINYIN_RULES};
 
-pub use graph::{LiteralTokenMatch, PinyinGraph, PinyinGraphEdge, PinyinGraphMatch};
+pub use graph::{
+    LiteralTokenMatch, PinyinGraph, PinyinGraphEdge, PinyinGraphMatch, TrieSearchScratch,
+};
 pub use rules::{default_spelling_rules, SpellingRules};
+pub use trie::{ReadingTrie, SyllableTrie};
 
 /// Maximum number of letters in one built-in pinyin syllable.
 pub const MAX_PINYIN_SYLLABLE_LENGTH: usize = PINYIN_RULES.max_syllable_length;

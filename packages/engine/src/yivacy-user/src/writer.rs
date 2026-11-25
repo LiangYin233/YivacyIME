@@ -4,7 +4,10 @@ use super::data::{
     valid_entry, UserDataExport, UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryPage,
 };
 use super::learning_store::QueueCounters;
-use super::overlay::{PublishedContextSnapshot, UserContextSnapshot, UserOverlay};
+use super::overlay::{
+    PreparedDeltaBatch, PublishedContextSnapshot, UserContextSnapshot, UserOverlay,
+    DELTA_COMPACTION_THRESHOLD,
+};
 use super::policy::StoreLimits;
 use super::storage::{
     clear_user_rows, delete_dictionary_entry, load_context_counts, load_overlay, merge_data,
@@ -228,15 +231,7 @@ impl WriterWorker {
         for event in &events {
             self.overlay.increment(event);
         }
-        let next_snapshot = {
-            let current = self
-                .context_snapshot
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            Arc::new(current.apply_events(&self.overlay, &events))
-        };
-        let previous = publish_snapshot(&self.context_snapshot, next_snapshot);
-        drop(previous);
+        publish_event_batch(&self.overlay, &self.context_snapshot, &events);
         self.pending.extend(events);
     }
 
@@ -331,6 +326,38 @@ fn require_idle(pending_is_empty: bool) -> Result<(), YivacyError> {
     } else {
         Err(YivacyError::new(ErrorCode::Io))
     }
+}
+
+pub(super) fn publish_event_batch(
+    overlay: &UserOverlay,
+    published: &RwLock<Arc<UserContextSnapshot>>,
+    events: &[LearningEvent],
+) {
+    let batch = PreparedDeltaBatch::from_events(events);
+    if batch.is_empty() {
+        return;
+    }
+    let previous = {
+        let mut guard = published
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(snapshot_mut) = Arc::get_mut(&mut *guard) {
+            snapshot_mut.apply_prepared_in_place(overlay, &batch);
+            if snapshot_mut.delta_entries_len() >= DELTA_COMPACTION_THRESHOLD {
+                drop(guard);
+                let compacted = Arc::new(overlay.context_snapshot());
+                Some(publish_snapshot(published, compacted))
+            } else {
+                None
+            }
+        } else {
+            let current = Arc::clone(&*guard);
+            drop(guard);
+            let next = Arc::new(current.apply_prepared(overlay, &batch));
+            Some(publish_snapshot(published, next))
+        }
+    };
+    drop(previous);
 }
 
 fn publish_context_snapshot(overlay: &UserOverlay, published: &RwLock<Arc<UserContextSnapshot>>) {

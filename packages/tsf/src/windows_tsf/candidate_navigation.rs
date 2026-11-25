@@ -1,5 +1,6 @@
 //! Candidate paging, selection, and viewport projection for the TSF surfaces.
 
+use super::super::transport::SnapshotTransfer;
 use super::SessionMeta;
 use std::sync::Arc;
 use windows::Win32::Foundation::E_INVALIDARG;
@@ -8,15 +9,6 @@ use yivacy_ipc::{
     CandidateItem, CandidateNav, CandidateSnapshot, CandidateStateUpdate, CandidateViewport,
     ScreenRect, MAX_CANDIDATES,
 };
-
-pub(super) struct CustomSnapshot {
-    pub(super) base: Arc<CandidateSnapshot>,
-    pub(super) extra_candidates: Vec<Arc<[CandidateItem]>>,
-    pub(super) visible: bool,
-    pub(super) selectable: bool,
-    pub(super) anchor: ScreenRect,
-    pub(super) selected_id: Option<u32>,
-}
 
 #[derive(Default)]
 pub(super) struct CandidateNavigationState {
@@ -251,17 +243,18 @@ impl CandidateNavigationState {
     /// The self-drawn window always shows a highlight: the model selection when
     /// there is one, otherwise the first candidate. The host viewport is built
     /// from `selection` directly, so this fallback never reaches it.
-    pub(super) fn custom_snapshot(&self, show: bool) -> CustomSnapshot {
-        let visible = self.visible && show;
+    pub(super) fn custom_snapshot(&self, show: bool) -> SnapshotTransfer {
         let selected_id = self
             .selected_candidate_id()
             .or_else(|| self.candidate_at(0).map(|item| item.id));
-        CustomSnapshot {
+        SnapshotTransfer {
             base: Arc::clone(&self.base),
             extra_candidates: self.extra_candidates.clone(),
-            visible,
-            selectable: self.selectable,
-            anchor: self.anchor,
+            state: CandidateStateUpdate {
+                visible: self.visible && show,
+                selectable: self.selectable,
+                anchor: self.anchor,
+            },
             selected_id,
         }
     }

@@ -167,7 +167,6 @@ fn rank_candidates(
     if is_cancelled(cancellation) {
         return Ok(None);
     }
-    let _parameters = input.parameters;
     let mut segments = if input.include_segments {
         let Some(segments) = yivacy_rules::measure_stage!(&mut *timings, segments_ns, {
             best_segments_with_analysis_settings(

@@ -249,20 +249,12 @@ struct TapRelease {
     chorded: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(super) enum OwnEditPhase {
-    #[default]
-    Idle,
-    Applying,
-    PostSyncWithAnchor,
-}
-
 #[derive(Default)]
 struct CompositionSlot {
     composition: Option<ITfComposition>,
     /// Invalidates deferred edits when the host terminates this composition.
     generation: u64,
-    own_edit_phase: OwnEditPhase,
+    in_own_edit: bool,
     anchor_session_pending: bool,
 }
 

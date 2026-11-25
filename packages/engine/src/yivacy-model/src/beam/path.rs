@@ -3,9 +3,11 @@
 use super::super::learned::BeamEdge;
 use super::super::scoring::{resolve_initial_octagram_words, HistorySnapshot, ScoredPathContext};
 use super::ranking::ScoredBeamEntry;
+use crate::analysis::SegmentEdge;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::Arc;
+use yivacy_dict::MemoryDictionary;
 use yivacy_types::{ContextScoreSnapshot, LearningToken, SegmentKind};
 
 pub(in super::super) const ROOT_NODE: u32 = u32::MAX;
@@ -65,23 +67,18 @@ impl PartialPath {
     pub(super) fn extend_edge(
         &self,
         arena: &mut PathArena,
-        beam_edge: &BeamEdge<'_>,
-        shared_reading: &Arc<[String]>,
+        edge: &SegmentEdge,
+        token_ref: EdgeTokenRef,
         scored: ScoredBeamEntry<'_>,
         interned_word: (usize, Arc<str>),
     ) -> Self {
-        let edge = &beam_edge.edge;
         let (word_id, word) = interned_word;
-        let token = Some(SharedLearningToken {
-            code: Arc::clone(&beam_edge.shared_code),
-            reading: Arc::clone(shared_reading),
-        });
         let annotation = (self.token_count == 0)
             .then(|| scored.entry.annotation().map(Arc::from))
             .flatten();
         let text_hash = extend_text_hash(self.text_hash, &word);
         let text_len = self.text_len.saturating_add(word.len());
-        let node = arena.extend(self.node, Arc::clone(&word), annotation, token);
+        let node = arena.extend(self.node, Arc::clone(&word), annotation, Some(token_ref));
         let (score_q16, octagram_score_q16, user_score_q16) = scored.scores;
         Self {
             node,
@@ -146,7 +143,7 @@ struct PathNode {
     parent: u32,
     word: Arc<str>,
     annotation: Option<Arc<str>>,
-    token: Option<SharedLearningToken>,
+    token: Option<EdgeTokenRef>,
 }
 
 #[derive(Debug, Default)]
@@ -154,10 +151,10 @@ pub(in super::super) struct PathArena {
     nodes: Vec<PathNode>,
 }
 
-#[derive(Debug)]
-pub(in super::super) struct SharedLearningToken {
-    pub(in super::super) code: Arc<str>,
-    pub(in super::super) reading: Arc<[String]>,
+#[derive(Clone, Copy, Debug)]
+pub(in super::super) struct EdgeTokenRef {
+    pub(in super::super) position: u16,
+    pub(in super::super) edge_index: u16,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -205,7 +202,7 @@ impl PathArena {
         parent: u32,
         word: Arc<str>,
         annotation: Option<Arc<str>>,
-        token: Option<SharedLearningToken>,
+        token: Option<EdgeTokenRef>,
     ) -> u32 {
         let id = u32::try_from(self.nodes.len()).expect("beam path node count fits in u32");
         self.nodes.push(PathNode {
@@ -368,14 +365,26 @@ impl PathArena {
         &self,
         node: u32,
         token_count: usize,
+        dictionary: &MemoryDictionary,
+        edges_by_start: &[Vec<BeamEdge<'_>>],
     ) -> Vec<LearningToken> {
         self.token_nodes(node, token_count)
             .into_iter()
             .filter_map(|item| {
-                item.token.as_ref().map(|token| LearningToken {
-                    code: token.code.to_string(),
+                let token_ref = item.token?;
+                let edge = &edges_by_start
+                    .get(usize::from(token_ref.position))?
+                    .get(usize::from(token_ref.edge_index))?
+                    .edge;
+                let code = edge.code_str(dictionary).to_owned();
+                let reading = match edge.reading_iter(dictionary) {
+                    Some(syllables) => syllables.map(str::to_owned).collect(),
+                    None => vec![code.clone()],
+                };
+                Some(LearningToken {
+                    code,
                     text: item.word.to_string(),
-                    reading: token.reading.to_vec(),
+                    reading,
                 })
             })
             .collect()

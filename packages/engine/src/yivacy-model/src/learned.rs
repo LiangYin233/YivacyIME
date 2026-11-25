@@ -2,33 +2,29 @@
 
 use super::analysis::{EdgePayload, SegmentEdge, SegmentationAnalysis};
 use super::scoring::{BeamEntry, PreparedBeamBucket, PreparedEntryMetadata};
-use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_dict::MemoryDictionary;
-use yivacy_pinyin::{LiteralTokenMatch, PinyinGraph, PinyinGraphMatch};
+use yivacy_pinyin::{PinyinGraph, PinyinGraphMatch, ReadingTrie, TrieSearchScratch};
 use yivacy_rules::decoder_defaults;
-use yivacy_types::{is_cancelled, LearnedWord, LearnedWordIndex, SegmentKind};
+use yivacy_types::{
+    is_cancelled, ContextScoreSnapshot, LearnedWord, LearnedWordLayer, SegmentKind,
+};
 
 /// True for an exact single-syllable edge without correction edits.
-fn is_single_syllable_exact(dictionary: &MemoryDictionary, edge: &SegmentEdge) -> bool {
-    edge.kind == SegmentKind::Exact
-        && edge.correction_edits == 0
-        && edge.syllable_len(dictionary) == Some(1)
+fn is_single_syllable_exact(edge: &SegmentEdge) -> bool {
+    edge.kind == SegmentKind::Exact && edge.correction_edits == 0 && edge.syllable_len() == Some(1)
 }
 
-pub(super) fn suppress_redundant_beam_abbreviations(
-    dictionary: &MemoryDictionary,
-    edges_by_start: &mut [Vec<BeamEdge<'_>>],
-) {
+pub(super) fn suppress_redundant_beam_abbreviations(edges_by_start: &mut [Vec<BeamEdge<'_>>]) {
     for edges in edges_by_start {
-        let has_full_spelling = edges.iter().any(|edge| {
-            is_single_syllable_exact(dictionary, &edge.edge) && edge.edge.penalty_q16 == 0
-        });
+        let has_full_spelling = edges
+            .iter()
+            .any(|edge| is_single_syllable_exact(&edge.edge) && edge.edge.penalty_q16 == 0);
         if has_full_spelling {
             edges.retain(|edge| {
-                !(is_single_syllable_exact(dictionary, &edge.edge) && edge.edge.is_abbreviation)
+                !(is_single_syllable_exact(&edge.edge) && edge.edge.is_abbreviation)
             });
         }
     }
@@ -58,13 +54,11 @@ impl<'a> LearnedBucket<'a> {
 pub(super) struct BeamEdge<'a> {
     pub(super) edge: SegmentEdge,
     pub(super) learned_bucket: Option<Arc<LearnedBucket<'a>>>,
-    pub(super) shared_code: Arc<str>,
 }
 
 pub(super) struct PreparedBeamEdgeData<'a> {
     pub(super) dictionary_entries: PreparedBeamBucket<'a>,
     pub(super) learned_metadata: Vec<Arc<PreparedEntryMetadata>>,
-    pub(super) shared_reading: Arc<[String]>,
 }
 
 #[derive(Clone, Copy)]
@@ -150,274 +144,53 @@ fn retain_learned_match<'a>(
     }
 }
 
-type TrieMatchMap = BTreeMap<(usize, usize, usize, bool), (i32, u8, u8, bool)>;
-type TrieTraversalQueue = BinaryHeap<Reverse<(i32, u8, bool, u8, usize, usize)>>;
+struct LayerTrie<'a>(&'a dyn LearnedWordLayer);
 
-#[derive(Default)]
-struct TrieTraversalScratch {
-    matches: TrieMatchMap,
-    pending: TrieTraversalQueue,
-    best_seen: HashMap<(usize, usize, u8), (i32, u8, bool)>,
-}
-
-impl TrieTraversalScratch {
-    fn reset_start(&mut self, start: usize, root: usize) {
-        self.pending.clear();
-        self.pending
-            .push(Reverse((0i32, 0u8, false, 0u8, start, root)));
-        self.best_seen.clear();
-        self.best_seen
-            .insert((start, root, 0u8), (0i32, 0u8, false));
+impl ReadingTrie for LayerTrie<'_> {
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 
-    fn record_best(&mut self, key: (usize, usize, usize, bool), value: (i32, u8, u8, bool)) {
-        self.matches
-            .entry(key)
-            .and_modify(|best| *best = (*best).min(value))
-            .or_insert(value);
+    fn root(&self) -> usize {
+        self.0.root()
     }
 
-    fn schedule(
-        &mut self,
-        scheduled: &mut usize,
-        state: (usize, usize, u8),
-        penalty: i32,
-        edits: u8,
-        used_abbreviation: bool,
-        max_states: usize,
-    ) {
-        let score = (penalty, edits, used_abbreviation);
-        if let Some(best) = self.best_seen.get_mut(&state) {
-            if *best <= score {
-                return;
-            }
-            *best = score;
-        } else {
-            if *scheduled >= max_states {
-                return;
-            }
-            self.best_seen.insert(state, score);
-            *scheduled += 1;
-        }
-        self.pending.push(Reverse((
-            penalty,
-            edits,
-            used_abbreviation,
-            state.2,
-            state.0,
-            state.1,
-        )));
+    fn child(&self, node: usize, syllable: &str) -> Option<usize> {
+        self.0.child(node, syllable)
     }
-}
 
-fn traverse_trie_graph(
-    graph: &PinyinGraph,
-    index: &LearnedWordIndex,
-    max_edits: u8,
-    min_edits: u8,
-    scratch: &mut TrieTraversalScratch,
-    cancellation: Option<&AtomicBool>,
-) -> Option<()> {
-    scratch.matches.clear();
-    let input_len = graph.input_len();
-    let root = index.trie_root();
-    let rules = graph.rules();
-    let max_states = decoder_defaults::MAX_PINYIN_GRAPH_STATES_PER_START;
-
-    for start in 0..input_len {
-        if is_cancelled(cancellation) {
-            return None;
-        }
-        let has_start_edge = graph.matching_edges_from(start).any(|edge| {
-            edge.correction_edits <= max_edits
-                && match edge.syllable {
-                    None => true,
-                    Some(syllable) => index.trie_child(root, syllable).is_some_and(|child| {
-                        !edge.is_partial
-                            || (edge.end == input_len && index.trie_group_index(child).is_some())
-                    }),
-                }
-        }) || index.trie_non_pinyin_children(root).iter().any(
-            |(token, child)| match graph.match_literal_token(start, token) {
-                LiteralTokenMatch::None => false,
-                LiteralTokenMatch::Complete(_) => true,
-                LiteralTokenMatch::TerminalPartial { end, .. } => {
-                    end == input_len && index.trie_group_index(*child).is_some()
-                }
-            },
-        );
-        if !has_start_edge {
-            continue;
-        }
-
-        scratch.reset_start(start, root);
-        let mut scheduled = 1usize;
-        let mut visited = 0usize;
-
-        while let Some(Reverse((
-            penalty,
-            edits,
-            used_abbreviation,
-            corrected_syllables,
-            position,
-            trie_node,
-        ))) = scratch.pending.pop()
-        {
-            if scratch
-                .best_seen
-                .get(&(position, trie_node, corrected_syllables))
-                .is_some_and(|best| *best < (penalty, edits, used_abbreviation))
-            {
-                continue;
-            }
-            if visited >= max_states {
-                break;
-            }
-            visited += 1;
-
-            if edits >= min_edits {
-                if let Some(group_index) = index.trie_group_index(trie_node) {
-                    scratch.record_best(
-                        (group_index, start, position, false),
-                        (penalty, edits, corrected_syllables, used_abbreviation),
-                    );
-                }
-            }
-
-            for edge in graph.matching_edges_from(position) {
-                let next_edits = edits.saturating_add(edge.correction_edits);
-                if next_edits > max_edits {
-                    continue;
-                }
-                let next_corrected_syllables =
-                    corrected_syllables.saturating_add(edge.correction_syllables);
-                let next_penalty = penalty.saturating_add(edge.match_penalty);
-                let Some(syllable) = edge.syllable else {
-                    if next_edits >= min_edits {
-                        if let Some(group_index) = index.trie_group_index(trie_node) {
-                            scratch.record_best(
-                                (group_index, start, edge.end, false),
-                                (
-                                    next_penalty,
-                                    next_edits,
-                                    next_corrected_syllables,
-                                    used_abbreviation,
-                                ),
-                            );
-                        }
-                    }
-                    scratch.schedule(
-                        &mut scheduled,
-                        (edge.end, trie_node, next_corrected_syllables),
-                        next_penalty,
-                        next_edits,
-                        used_abbreviation,
-                        max_states,
-                    );
-                    continue;
-                };
-
-                let Some(child_node) = index.trie_child(trie_node, syllable) else {
-                    continue;
-                };
-                if edge.is_partial {
-                    if edge.end == input_len && next_edits >= min_edits {
-                        if let Some(group_index) = index.trie_group_index(child_node) {
-                            scratch.record_best(
-                                (group_index, start, edge.end, true),
-                                (
-                                    next_penalty,
-                                    next_edits,
-                                    next_corrected_syllables,
-                                    used_abbreviation,
-                                ),
-                            );
-                        }
-                    }
-                    continue;
-                }
-                let next_used_abbreviation =
-                    used_abbreviation || (!edge.is_fuzzy && edge.match_penalty > 0);
-                scratch.schedule(
-                    &mut scheduled,
-                    (edge.end, child_node, next_corrected_syllables),
-                    next_penalty,
-                    next_edits,
-                    next_used_abbreviation,
-                    max_states,
-                );
-            }
-
-            for (token, child_node) in index.trie_non_pinyin_children(trie_node) {
-                match graph.match_literal_token(position, token) {
-                    LiteralTokenMatch::None => {}
-                    LiteralTokenMatch::Complete(end) => {
-                        scratch.schedule(
-                            &mut scheduled,
-                            (end, *child_node, corrected_syllables),
-                            penalty,
-                            edits,
-                            used_abbreviation,
-                            max_states,
-                        );
-                    }
-                    LiteralTokenMatch::TerminalPartial { end, omitted } => {
-                        if end == input_len && edits >= min_edits {
-                            if let Some(group_index) = index.trie_group_index(*child_node) {
-                                let partial_penalty = penalty.saturating_add(
-                                    (omitted as i32)
-                                        .saturating_mul(rules.spelling_omission_penalty_q16())
-                                        .saturating_add(rules.partial_prefix_penalty_q16()),
-                                );
-                                scratch.record_best(
-                                    (group_index, start, end, true),
-                                    (
-                                        partial_penalty,
-                                        edits,
-                                        corrected_syllables,
-                                        used_abbreviation,
-                                    ),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    fn non_pinyin_children(&self, node: usize) -> &[(String, usize)] {
+        self.0.non_pinyin_children(node)
     }
-    Some(())
+
+    fn group_index(&self, node: usize) -> Option<usize> {
+        self.0.group_index(node)
+    }
+
+    fn subtree_max_priority(&self, node: usize) -> i32 {
+        self.0.subtree_max_preference_q16(node)
+    }
 }
 
 fn collect_index_matches(
     graph: &PinyinGraph,
     correction_graph: Option<&PinyinGraph>,
-    index: &LearnedWordIndex,
+    layer: &dyn LearnedWordLayer,
     correction_edit_penalty_q16: i32,
-    scratch: &mut TrieTraversalScratch,
+    scratch: &mut TrieSearchScratch,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<(usize, Vec<PinyinGraphMatch>)>> {
-    if index.is_empty() {
+    if layer.is_empty() {
         return Some(Vec::new());
     }
-    traverse_trie_graph(graph, index, 0, 0, scratch, cancellation)?;
+    let trie = LayerTrie(layer);
+    let max_states = decoder_defaults::MAX_PINYIN_GRAPH_STATES_PER_START;
+    graph.match_reading_trie(&trie, 0, 0, max_states, scratch, || {
+        is_cancelled(cancellation)
+    })?;
     let mut by_group = HashMap::<usize, Vec<PinyinGraphMatch>>::new();
-    for (
-        (group_index, start, end, is_partial),
-        (match_penalty, correction_edits, correction_syllables, used_abbreviation),
-    ) in std::mem::take(&mut scratch.matches)
-    {
-        by_group
-            .entry(group_index)
-            .or_default()
-            .push(PinyinGraphMatch {
-                start,
-                end,
-                correction_edits,
-                correction_syllables,
-                match_penalty,
-                is_partial,
-                used_abbreviation,
-            });
+    for (group_index, matched) in scratch.drain_matches() {
+        by_group.entry(group_index).or_default().push(matched);
     }
     for matches in by_group.values_mut() {
         matches.sort_by(|left, right| {
@@ -438,32 +211,17 @@ fn collect_index_matches(
     }
 
     if let Some(corr_graph) = correction_graph {
-        traverse_trie_graph(
-            corr_graph,
-            index,
-            corr_graph.max_correction_edits(),
+        corr_graph.match_reading_trie(
+            &trie,
             1,
+            corr_graph.max_correction_edits(),
+            max_states,
             scratch,
-            cancellation,
+            || is_cancelled(cancellation),
         )?;
         let mut corr_by_group = HashMap::<usize, Vec<PinyinGraphMatch>>::new();
-        for (
-            (group_index, start, end, is_partial),
-            (match_penalty, correction_edits, correction_syllables, used_abbreviation),
-        ) in std::mem::take(&mut scratch.matches)
-        {
-            corr_by_group
-                .entry(group_index)
-                .or_default()
-                .push(PinyinGraphMatch {
-                    start,
-                    end,
-                    correction_edits,
-                    correction_syllables,
-                    match_penalty,
-                    is_partial,
-                    used_abbreviation,
-                });
+        for (group_index, matched) in scratch.drain_matches() {
+            corr_by_group.entry(group_index).or_default().push(matched);
         }
         for (group_index, mut corrected) in corr_by_group {
             corrected.sort_by_key(|matched| {
@@ -489,27 +247,26 @@ fn collect_index_matches(
 pub(super) fn add_learned_edges<'a>(
     dictionary: &MemoryDictionary,
     analysis: &SegmentationAnalysis,
-    base_index: &'a LearnedWordIndex,
-    delta_index: Option<&'a LearnedWordIndex>,
+    user_context: &'a dyn ContextScoreSnapshot,
     edges_by_start: &mut [Vec<BeamEdge<'a>>],
     cancellation: Option<&AtomicBool>,
 ) -> Option<()> {
     let graph = &analysis.pinyin_graph;
     let correction_graph = analysis.correction_graph.as_ref();
     let correction_edit_penalty_q16 = analysis.correction_edit_penalty_q16();
-    if graph.input_len() == 0
-        || (base_index.is_empty() && delta_index.is_none_or(LearnedWordIndex::is_empty))
-    {
+    if graph.input_len() == 0 {
         return Some(());
     }
     let matched_learned_words = collect_matched_learned_words(
         graph,
         correction_graph,
-        base_index,
-        delta_index,
+        user_context,
         correction_edit_penalty_q16,
         cancellation,
     )?;
+    if matched_learned_words.is_empty() {
+        return Some(());
+    }
     emit_learned_edges(
         dictionary,
         matched_learned_words,
@@ -523,33 +280,48 @@ pub(super) fn add_learned_edges<'a>(
 fn collect_matched_learned_words<'a>(
     graph: &PinyinGraph,
     correction_graph: Option<&PinyinGraph>,
-    base_index: &'a LearnedWordIndex,
-    delta_index: Option<&'a LearnedWordIndex>,
+    user_context: &'a dyn ContextScoreSnapshot,
     correction_edit_penalty_q16: i32,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<MatchedLearnedWord<'a>>> {
-    let mut scratch = TrieTraversalScratch::default();
+    let mut scratch = TrieSearchScratch::default();
     let mut matched_learned_words = Vec::<MatchedLearnedWord<'a>>::with_capacity(
         decoder_defaults::MAX_LEARNED_WORDS_PER_SEARCH,
     );
-    let mut delta_seen = HashSet::<(&'a str, &'a str)>::new();
+    let mut prior_seen = HashSet::<(&'a str, &'a str)>::new();
+    let mut layer_seen = Vec::<(&'a str, &'a str)>::new();
+    let mut cancelled = false;
 
-    if let Some(delta) = delta_index {
-        for (group_index, matches) in collect_index_matches(
+    user_context.for_each_learned_word_layer(&mut |layer| {
+        if cancelled || layer.is_empty() {
+            return;
+        }
+        let Some(index_matches) = collect_index_matches(
             graph,
             correction_graph,
-            delta,
+            layer,
             correction_edit_penalty_q16,
             &mut scratch,
             cancellation,
-        )? {
-            let group = delta.group(group_index);
+        ) else {
+            cancelled = true;
+            return;
+        };
+        layer_seen.clear();
+        for (group_index, matches) in index_matches {
+            let Some(group) = layer.group(group_index) else {
+                continue;
+            };
             for learned in group
                 .words
                 .iter()
                 .take(decoder_defaults::MAX_LEARNED_WORDS_PER_SEARCH)
             {
-                delta_seen.insert((learned.code.as_str(), learned.text.as_str()));
+                let key = (learned.code.as_str(), learned.text.as_str());
+                if prior_seen.contains(&key) {
+                    continue;
+                }
+                layer_seen.push(key);
                 retain_learned_match(
                     &mut matched_learned_words,
                     learned,
@@ -558,34 +330,11 @@ fn collect_matched_learned_words<'a>(
                 );
             }
         }
-    }
+        prior_seen.extend(layer_seen.drain(..));
+    });
 
-    for (group_index, matches) in collect_index_matches(
-        graph,
-        correction_graph,
-        base_index,
-        correction_edit_penalty_q16,
-        &mut scratch,
-        cancellation,
-    )? {
-        let group = base_index.group(group_index);
-        for learned in group
-            .words
-            .iter()
-            .take(decoder_defaults::MAX_LEARNED_WORDS_PER_SEARCH)
-        {
-            if !delta_seen.is_empty()
-                && delta_seen.contains(&(learned.code.as_str(), learned.text.as_str()))
-            {
-                continue;
-            }
-            retain_learned_match(
-                &mut matched_learned_words,
-                learned,
-                &group.reading,
-                &matches,
-            );
-        }
+    if cancelled {
+        return None;
     }
     Some(matched_learned_words)
 }
@@ -676,11 +425,9 @@ fn emit_learned_edges<'a>(
             }) {
                 existing.learned_bucket = Some(learned_bucket);
             } else {
-                let shared_code = Arc::from(edge.code_str(dictionary));
                 target_edges.push(BeamEdge {
                     edge,
                     learned_bucket: Some(learned_bucket),
-                    shared_code,
                 });
             }
         }

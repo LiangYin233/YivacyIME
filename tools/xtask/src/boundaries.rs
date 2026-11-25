@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::Command;
 use toml_edit::{Document, Table};
 
-/// Windows engine server manifest: engine, IPC, shared host services, and JSON.
+/// Windows engine server manifest: engine, IPC, and shared host services.
 const SERVER_MANIFEST: &str = "packages/server/Cargo.toml";
 /// Shared host service dependency surface.
 const HOST_MANIFEST: &str = "packages/shared/host/Cargo.toml";
@@ -34,6 +34,10 @@ const HOST_COMPONENTS: &[&str] = &[
 /// engine crate — the facade or any crate it composes — would force a host
 /// restart for every backend change.
 const BRIDGE_FORBIDDEN: &[&str] = &[
+    "yivacy-host",
+    "garde",
+    "serde_json",
+    "sha2",
     "yivacy-types",
     "yivacy-dict",
     "yivacy-extensions",
@@ -51,7 +55,6 @@ const SERVER_FORBIDDEN: &[&str] = &["yivacy-tsf", "yivacy-harness"];
 /// Crates the engine server links directly for runtime orchestration, persistence, transport, and host services.
 const SERVER_ALLOWED: &[&str] = &[
     "serde",
-    "serde_json",
     "yivacy-engine",
     "yivacy-ipc",
     "yivacy-host",

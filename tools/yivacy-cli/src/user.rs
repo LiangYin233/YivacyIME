@@ -7,7 +7,7 @@ pub(super) fn export_user_data(database: &Path, output: &Path) -> i32 {
         eprintln!("an engine is running; use the settings window to export user data");
         return 4;
     }
-    let store = match open_offline_store(database) {
+    let store = match LearningStore::open(database) {
         Ok(store) => store,
         Err(error) => {
             eprintln!("user data open failed ({})", error.code().as_u32());
@@ -41,7 +41,7 @@ pub(super) fn import_user_data(database: &Path, input: &Path) -> i32 {
             return 4;
         }
     };
-    let store = match open_offline_store(database) {
+    let store = match LearningStore::open(database) {
         Ok(store) => store,
         Err(error) => {
             eprintln!("user data open failed ({})", error.code().as_u32());
@@ -75,23 +75,6 @@ fn engine_running() -> bool {
 #[cfg(not(windows))]
 fn engine_running() -> bool {
     false
-}
-
-fn open_offline_store(database: &Path) -> Result<LearningStore, yivacy_types::YivacyError> {
-    use yivacy_types::YivacyError;
-    let identity =
-        yivacy_host::database_identity(database).map_err(|_| YivacyError::new(ErrorCode::Io))?;
-    let root = yivacy_host::DataRoot::from_path(
-        identity
-            .parent()
-            .ok_or_else(|| YivacyError::new(ErrorCode::InvalidInput))?,
-    )
-    .map_err(|_| YivacyError::new(ErrorCode::InvalidInput))?;
-    let parameters = root
-        .read_engine_parameters()
-        .map_err(|_| YivacyError::new(ErrorCode::Parse))?
-        .unwrap_or_default();
-    LearningStore::open_with_parameters(database, parameters.learning)
 }
 
 #[cfg(test)]

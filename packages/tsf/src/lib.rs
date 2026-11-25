@@ -5,10 +5,8 @@
 //! updates. It owns no algorithm state: every session lives in the backend
 //! process reached over the engine channel. Candidate rendering is negotiated
 //! with the TSF host; the custom surface lives in the Tauri/WebView2 process.
-//! Engine communication uses `yivacy-ipc`; host configuration and diagnostics
-//! use `yivacy-host`. Backend algorithm changes stay outside this binary.
-
-use yivacy_host::{debug_log, log_timestamp};
+//! Engine communication uses `yivacy-ipc` over `yivacy-winpipe`. Backend
+//! algorithm and configuration management stay outside this binary.
 
 /// NUL-terminated UTF-16 copy of one string for Win32 and registry calls.
 #[cfg(windows)]

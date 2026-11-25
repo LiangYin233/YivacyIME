@@ -134,26 +134,43 @@ pub enum UiServerMessage {
     Viewport(CandidateViewport),
 }
 
+/// Borrowed snapshot projection used to serialize `UiClientMessage::Snapshot` without cloning.
+pub struct CandidateSnapshotRef<'a> {
+    pub revision: u64,
+    pub generation: u64,
+    pub selected_id: Option<u32>,
+    pub visible: bool,
+    pub selectable: bool,
+    pub anchor: ScreenRect,
+    pub base_candidates: &'a [CandidateItem],
+    pub extra_chunks: &'a [&'a [CandidateItem]],
+}
+
 pub use crate::codec::{
     encode_framed_ui_append_into, encode_framed_ui_client_into, encode_framed_ui_intent_into,
-    encode_framed_ui_server_into, encode_framed_ui_snapshot_parts_into,
-    encode_framed_ui_state_into,
+    encode_framed_ui_server_into, encode_framed_ui_snapshot_into, encode_framed_ui_state_into,
 };
-
-pub fn encode_ui_client_message(message: &UiClientMessage) -> Result<Vec<u8>, ProtocolErrorCode> {
-    crate::codec::encode_ui_client_bytes(message)
-}
 
 pub fn decode_ui_client_message(bytes: &[u8]) -> Result<UiClientMessage, ProtocolErrorCode> {
     crate::codec::decode_ui_client_bytes(bytes)
 }
 
-pub fn encode_ui_server_message(message: &UiServerMessage) -> Result<Vec<u8>, ProtocolErrorCode> {
-    crate::codec::encode_ui_server_bytes(message)
-}
-
 pub fn decode_ui_server_message(bytes: &[u8]) -> Result<UiServerMessage, ProtocolErrorCode> {
     crate::codec::decode_ui_server_bytes(bytes)
+}
+
+#[cfg(test)]
+pub(crate) fn encode_ui_client_message(
+    message: &UiClientMessage,
+) -> Result<Vec<u8>, ProtocolErrorCode> {
+    crate::codec::encode_payload_bytes(message)
+}
+
+#[cfg(test)]
+pub(crate) fn encode_ui_server_message(
+    message: &UiServerMessage,
+) -> Result<Vec<u8>, ProtocolErrorCode> {
+    crate::codec::encode_payload_bytes(message)
 }
 
 #[cfg(test)]

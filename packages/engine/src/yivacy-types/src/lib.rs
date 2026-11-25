@@ -1,8 +1,6 @@
 //! Stable, side-effect-free values shared across the Yivacy IME workspace.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -379,24 +377,6 @@ impl LearnedWord {
     }
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-struct LearnedReadingTrieNode {
-    children: BTreeMap<String, usize>,
-    non_pinyin_children: Vec<(String, usize)>,
-    group_index: Option<usize>,
-}
-
-/// Learned phrases with a known reading, grouped and indexed in a syllable trie
-/// so a decoder can traverse all matching readings in a single pass.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct LearnedWordIndex {
-    groups: Vec<LearnedWordGroup>,
-    group_by_reading: BTreeMap<Vec<String>, usize>,
-    trie_nodes: Vec<LearnedReadingTrieNode>,
-    non_pinyin_first_tokens: Vec<String>,
-    permanent_phrases: BTreeMap<String, BTreeSet<String>>,
-}
-
 /// Learned phrases that share one complete canonical reading.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LearnedWordGroup {
@@ -404,194 +384,15 @@ pub struct LearnedWordGroup {
     pub words: Vec<LearnedWord>,
 }
 
-impl LearnedWordIndex {
-    /// Groups rows by their complete reading and sorts each group using the
-    /// same deterministic preference order used by learned phrase ranking.
-    ///
-    /// Rows with a blank code, empty text, or text over the entry limit are skipped.
-    pub fn new(words: Vec<LearnedWord>) -> Self {
-        let mut index = Self::default();
-        let mut grouped = BTreeMap::<Vec<String>, Vec<LearnedWord>>::new();
-        for word in words {
-            if word.code.is_empty() || !is_valid_entry_text(&word.text) {
-                continue;
-            }
-            if word.permanent {
-                index
-                    .permanent_phrases
-                    .entry(word.code.clone())
-                    .or_default()
-                    .insert(word.text.clone());
-            }
-            if !word.reading.is_empty() {
-                grouped.entry(word.reading.clone()).or_default().push(word);
-            }
-        }
-        if grouped.is_empty() {
-            return index;
-        }
-        index.groups.reserve(grouped.len());
-        index.trie_nodes.push(LearnedReadingTrieNode::default());
-        for (reading, mut group_words) in grouped {
-            if let Some(first) = reading.first() {
-                if yivacy_rules::PINYIN_RULES
-                    .syllables
-                    .binary_search(&first.as_str())
-                    .is_err()
-                    && index.non_pinyin_first_tokens.last().map(String::as_str)
-                        != Some(first.as_str())
-                {
-                    index.non_pinyin_first_tokens.push(first.clone());
-                }
-            }
-            group_words.sort_by(LearnedWord::preference_order);
-            let group_index = index.groups.len();
-            index.group_by_reading.insert(reading.clone(), group_index);
-            index.insert_reading_into_trie(&reading, group_index);
-            index.groups.push(LearnedWordGroup {
-                reading,
-                words: group_words,
-            });
-        }
-        index
-    }
-
-    fn insert_reading_into_trie(&mut self, reading: &[String], group_index: usize) {
-        if self.trie_nodes.is_empty() {
-            self.trie_nodes.push(LearnedReadingTrieNode::default());
-        }
-        let mut node = 0usize;
-        for syllable in reading {
-            if let Some(&child) = self.trie_nodes[node].children.get(syllable) {
-                node = child;
-                continue;
-            }
-            let child = self.trie_nodes.len();
-            self.trie_nodes.push(LearnedReadingTrieNode::default());
-            self.trie_nodes[node]
-                .children
-                .insert(syllable.clone(), child);
-            if yivacy_rules::PINYIN_RULES
-                .syllables
-                .binary_search(&syllable.as_str())
-                .is_err()
-            {
-                self.trie_nodes[node]
-                    .non_pinyin_children
-                    .push((syllable.clone(), child));
-            }
-            node = child;
-        }
-        self.trie_nodes[node].group_index = Some(group_index);
-    }
-
-    /// Distinct non-pinyin leading reading tokens, in lexicographical order.
-    #[must_use]
-    pub fn non_pinyin_first_tokens(&self) -> &[String] {
-        &self.non_pinyin_first_tokens
-    }
-
-    /// Groups whose first syllable equals the supplied syllable.
-    pub fn groups_for_first_syllable<'a>(
-        &'a self,
-        first_syllable: &'a str,
-    ) -> impl Iterator<Item = &'a LearnedWordGroup> + 'a {
-        self.groups.iter().filter(move |group| {
-            group
-                .reading
-                .first()
-                .is_some_and(|first| first == first_syllable)
-        })
-    }
-
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.groups.is_empty()
-    }
-
-    #[must_use]
-    pub fn trie_root(&self) -> usize {
-        0
-    }
-
-    #[must_use]
-    pub fn trie_child(&self, node: usize, syllable: &str) -> Option<usize> {
-        self.trie_nodes
-            .get(node)
-            .and_then(|item| item.children.get(syllable).copied())
-    }
-
-    #[must_use]
-    pub fn trie_non_pinyin_children(&self, node: usize) -> &[(String, usize)] {
-        self.trie_nodes
-            .get(node)
-            .map_or(&[], |item| item.non_pinyin_children.as_slice())
-    }
-
-    #[must_use]
-    pub fn trie_group_index(&self, node: usize) -> Option<usize> {
-        self.trie_nodes.get(node).and_then(|item| item.group_index)
-    }
-
-    #[must_use]
-    pub fn group(&self, group_index: usize) -> &LearnedWordGroup {
-        &self.groups[group_index]
-    }
-
-    pub fn is_permanent_phrase(&self, code: &str, text: &str) -> bool {
-        self.permanent_phrases
-            .get(code)
-            .is_some_and(|texts| texts.contains(text))
-    }
-
-    /// Inserts or updates a single learned phrase in place, preserving all invariants.
-    pub fn upsert(&mut self, word: LearnedWord) {
-        if word.code.is_empty() || !is_valid_entry_text(&word.text) {
-            return;
-        }
-        if word.permanent {
-            self.permanent_phrases
-                .entry(word.code.clone())
-                .or_default()
-                .insert(word.text.clone());
-        }
-        if word.reading.is_empty() {
-            return;
-        }
-        if let Some(first) = word.reading.first() {
-            if yivacy_rules::PINYIN_RULES
-                .syllables
-                .binary_search(&first.as_str())
-                .is_err()
-            {
-                if let Err(pos) = self.non_pinyin_first_tokens.binary_search(first) {
-                    self.non_pinyin_first_tokens.insert(pos, first.clone());
-                }
-            }
-        }
-        if let Some(&idx) = self.group_by_reading.get(&word.reading) {
-            let words = &mut self.groups[idx].words;
-            if let Some(existing) = words
-                .iter_mut()
-                .find(|existing| existing.code == word.code && existing.text == word.text)
-            {
-                existing.preference_q16 = existing.preference_q16.max(word.preference_q16);
-                existing.permanent |= word.permanent;
-            } else {
-                words.push(word);
-            }
-            words.sort_by(LearnedWord::preference_order);
-        } else {
-            let reading = word.reading.clone();
-            let group_index = self.groups.len();
-            self.group_by_reading.insert(reading.clone(), group_index);
-            self.insert_reading_into_trie(&reading, group_index);
-            self.groups.push(LearnedWordGroup {
-                reading,
-                words: vec![word],
-            });
-        }
-    }
+/// Read-only syllable-trie layer of learned phrases with known readings.
+pub trait LearnedWordLayer: Send + Sync {
+    fn is_empty(&self) -> bool;
+    fn root(&self) -> usize;
+    fn child(&self, node: usize, syllable: &str) -> Option<usize>;
+    fn non_pinyin_children(&self, node: usize) -> &[(String, usize)];
+    fn group_index(&self, node: usize) -> Option<usize>;
+    fn subtree_max_preference_q16(&self, node: usize) -> i32;
+    fn group(&self, group_index: usize) -> Option<&LearnedWordGroup>;
 }
 
 /// Immutable user-context scorer acquired once before a beam search.
@@ -653,20 +454,13 @@ pub trait ContextScoreSnapshot: Send + Sync {
         None
     }
 
-    /// Learned phrases included in this immutable refresh snapshot.
-    fn learned_word_index(&self) -> &LearnedWordIndex {
-        static EMPTY: OnceLock<LearnedWordIndex> = OnceLock::new();
-        EMPTY.get_or_init(LearnedWordIndex::default)
-    }
-
-    /// Optional incremental delta of learned phrases layered over [`Self::learned_word_index`].
-    fn delta_learned_word_index(&self) -> Option<&LearnedWordIndex> {
-        None
+    /// Visits each active learned-word layer in precedence order (newest layer first).
+    fn for_each_learned_word_layer<'a>(&'a self, _visit: &mut dyn FnMut(&'a dyn LearnedWordLayer)) {
     }
 
     /// Whether a phrase is present in the permanent user dictionary.
-    fn is_permanent_phrase(&self, code: &str, text: &str) -> bool {
-        self.learned_word_index().is_permanent_phrase(code, text)
+    fn is_permanent_phrase(&self, _code: &str, _text: &str) -> bool {
+        false
     }
 }
 

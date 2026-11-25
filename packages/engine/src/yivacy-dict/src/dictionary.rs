@@ -239,6 +239,10 @@ impl Default for MemoryDictionary {
 }
 
 impl MemoryDictionary {
+    pub fn owner_id(&self) -> u64 {
+        self.owner_id
+    }
+
     pub fn new(entries: impl IntoIterator<Item = DictionaryEntry>) -> Self {
         Self::try_new(entries).expect("dictionary rows fit in the compiled image format")
     }
@@ -273,11 +277,6 @@ impl MemoryDictionary {
 
     pub fn to_image_bytes(&self) -> &[u8] {
         self.backing.as_ref().as_ref()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn owner_id(&self) -> u64 {
-        self.owner_id
     }
 
     #[cfg(test)]

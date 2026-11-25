@@ -121,10 +121,6 @@ pub struct LearningParameters {
 
 impl LearningParameters {
     pub const DEFAULT: Self = Self { enabled: true };
-
-    pub fn validate(&self) -> Result<(), String> {
-        Ok(())
-    }
 }
 
 impl Default for LearningParameters {
@@ -134,18 +130,16 @@ impl Default for LearningParameters {
 }
 
 impl EngineParameters {
-    pub fn from_json(bytes: &[u8]) -> Result<Self, String> {
-        let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-        let value: Self =
-            serde::Deserialize::deserialize(&mut deserializer).map_err(|e| e.to_string())?;
-        deserializer.end().map_err(|e| e.to_string())?;
-        value.validate()?;
-        Ok(value)
+    pub fn validate_parts(
+        pinyin: &PinyinParameters,
+        _octagram: &OctagramParameters,
+        _learning: &LearningParameters,
+    ) -> Result<(), String> {
+        pinyin.validate()
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        self.pinyin.validate()?;
-        self.learning.validate()
+        Self::validate_parts(&self.pinyin, &self.octagram, &self.learning)
     }
 }
 

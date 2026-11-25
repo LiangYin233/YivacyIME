@@ -245,10 +245,10 @@ macro_rules! yivacy_tests {
     };
     (engine) => {
         use super::*;
-        use crate::{read_frame_timeout, write_frame_timeout};
+        use crate::{read_frame_timeout, write_preframed_timeout};
         use yivacy_ipc::engine::{
-            decode_engine_request_envelope, encode_engine_response_envelope, EngineHello,
-            EngineResponseEnvelope, EngineStatus,
+            decode_engine_request_envelope, encode_framed_engine_response_into, EngineHello,
+            EngineStatus,
         };
 
         #[cfg(windows)]
@@ -276,38 +276,34 @@ macro_rules! yivacy_tests {
                     let mut stream = PipeStream::server_timeout(&pipe, true, Duration::from_secs(2)).unwrap();
                     let hello = decode_engine_request_envelope(&read_frame_timeout(&mut stream, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
                     assert!(matches!(hello.request, EngineRequest::Hello { ref client_id } if client_id == "cli-1"));
-                    write_frame_timeout(
-                        &mut stream,
-                        &encode_engine_response_envelope(&EngineResponseEnvelope {
-                            request_id: hello.request_id,
-                            response: EngineResponse::Hello(EngineHello::default()),
-                        })
-                        .unwrap(),
-                        Duration::from_secs(2),
+                    let mut framed = Vec::new();
+                    encode_framed_engine_response_into(
+                        hello.request_id,
+                        &EngineResponse::Hello(EngineHello::default()),
+                        &mut framed,
                     )
                     .unwrap();
+                    write_preframed_timeout(&mut stream, &framed, Duration::from_secs(2)).unwrap();
 
                     let req = decode_engine_request_envelope(&read_frame_timeout(&mut stream, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
                     assert!(matches!(req.request, EngineRequest::Status));
-                    write_frame_timeout(
-                        &mut stream,
-                        &encode_engine_response_envelope(&EngineResponseEnvelope {
-                            request_id: req.request_id,
-                            response: EngineResponse::Status(EngineStatus {
-                                engine_version: "0.14.10".into(),
-                                engine_commit: "abc".into(),
-                                learning_available: true,
-                                learning_accepted: 0,
-                                learning_persisted: 0,
-                                learning_pending: 0,
-                                dictionary_size: 1,
-                                session_count: 0,
-                            }),
-                        })
-                        .unwrap(),
-                        Duration::from_secs(2),
+                    framed.clear();
+                    encode_framed_engine_response_into(
+                        req.request_id,
+                        &EngineResponse::Status(EngineStatus {
+                            engine_version: "0.14.10".into(),
+                            engine_commit: "abc".into(),
+                            learning_available: true,
+                            learning_accepted: 0,
+                            learning_persisted: 0,
+                            learning_pending: 0,
+                            dictionary_size: 1,
+                            session_count: 0,
+                        }),
+                        &mut framed,
                     )
                     .unwrap();
+                    write_preframed_timeout(&mut stream, &framed, Duration::from_secs(2)).unwrap();
                 }
             });
 
@@ -329,18 +325,16 @@ macro_rules! yivacy_tests {
                 move || {
                     let mut stream = PipeStream::server_timeout(&bad_pipe, true, Duration::from_secs(2)).unwrap();
                     let req = decode_engine_request_envelope(&read_frame_timeout(&mut stream, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
-                    write_frame_timeout(
-                        &mut stream,
-                        &encode_engine_response_envelope(&EngineResponseEnvelope {
-                            request_id: req.request_id,
-                            response: EngineResponse::Error {
-                                code: yivacy_ipc::engine::error_code::RESOURCE_LIMIT,
-                            },
-                        })
-                        .unwrap(),
-                        Duration::from_secs(2),
+                    let mut framed = Vec::new();
+                    encode_framed_engine_response_into(
+                        req.request_id,
+                        &EngineResponse::Error {
+                            code: yivacy_ipc::engine::error_code::RESOURCE_LIMIT,
+                        },
+                        &mut framed,
                     )
                     .unwrap();
+                    write_preframed_timeout(&mut stream, &framed, Duration::from_secs(2)).unwrap();
                 }
             });
             let err = connect_on(

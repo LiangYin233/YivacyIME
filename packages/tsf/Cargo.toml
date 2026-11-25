@@ -10,7 +10,6 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 parking_lot = "0.12.5"
-yivacy-host.workspace = true
 yivacy-ipc.workspace = true
 yivacy-winpipe.workspace = true
 
@@ -22,6 +21,7 @@ windows-core.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+yivacy-host.workspace = true
 
 [lints]
 workspace = true

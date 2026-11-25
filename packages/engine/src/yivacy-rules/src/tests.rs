@@ -97,16 +97,25 @@ macro_rules! yivacy_tests {
     (parameters) => {
         use super::*;
 
+        fn parse_engine_parameters_json(bytes: &[u8]) -> Result<EngineParameters, String> {
+            let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+            let value: EngineParameters =
+                serde::Deserialize::deserialize(&mut deserializer).map_err(|e| e.to_string())?;
+            deserializer.end().map_err(|e| e.to_string())?;
+            value.validate()?;
+            Ok(value)
+        }
+
         #[test]
         fn defaults_round_trip_and_accept_partial_sections() {
             let defaults = EngineParameters::default();
             defaults.validate().unwrap();
-            assert_eq!(EngineParameters::from_json(b"{}").unwrap(), defaults);
+            assert_eq!(parse_engine_parameters_json(b"{}").unwrap(), defaults);
 
             let serialized = serde_json::to_vec(&defaults).unwrap();
-            assert_eq!(EngineParameters::from_json(&serialized).unwrap(), defaults);
+            assert_eq!(parse_engine_parameters_json(&serialized).unwrap(), defaults);
 
-            let partial = EngineParameters::from_json(
+            let partial = parse_engine_parameters_json(
                 br#"{
                     "learning": {"enabled": false},
                     "octagram": {"context_enabled": false},
@@ -121,10 +130,13 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn strict_json_rejects_unknown_fields_and_trailing_bytes() {
-            assert!(EngineParameters::from_json(br#"{"unknown":1}"#).is_err());
-            assert!(EngineParameters::from_json(br#"{"pinyin":{"unknown":1}}"#).is_err());
-            assert!(EngineParameters::from_json(b"{} extra").is_err());
-            assert!(EngineParameters::from_json(br#"{"pinyin":{"max_correction_edits":"wide"}}"#).is_err());
+            assert!(parse_engine_parameters_json(br#"{"unknown":1}"#).is_err());
+            assert!(parse_engine_parameters_json(br#"{"pinyin":{"unknown":1}}"#).is_err());
+            assert!(parse_engine_parameters_json(b"{} extra").is_err());
+            assert!(
+                parse_engine_parameters_json(br#"{"pinyin":{"max_correction_edits":"wide"}}"#)
+                    .is_err()
+            );
         }
 
         #[test]

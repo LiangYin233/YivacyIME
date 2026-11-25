@@ -2,7 +2,72 @@ macro_rules! yivacy_tests {
     (support) => {
         use std::collections::BTreeMap;
         use yivacy_dict::{DictionaryEntry, MemoryDictionary};
-        use yivacy_types::{ContextScoreSnapshot, LearningToken};
+        use yivacy_pinyin::{ReadingTrie, SyllableTrie};
+        use yivacy_types::{
+            ContextScoreSnapshot, LearnedWord, LearnedWordGroup, LearnedWordLayer, LearningToken,
+        };
+
+        #[derive(Clone, Default)]
+        #[allow(dead_code)]
+        struct TestLearnedLayer {
+            groups: Vec<LearnedWordGroup>,
+            trie: SyllableTrie,
+        }
+
+        impl TestLearnedLayer {
+            #[allow(dead_code)]
+            fn new(words: Vec<LearnedWord>) -> Self {
+                let mut grouped = BTreeMap::<Vec<String>, Vec<LearnedWord>>::new();
+                for word in words {
+                    if !word.reading.is_empty() {
+                        grouped.entry(word.reading.clone()).or_default().push(word);
+                    }
+                }
+                let mut groups = Vec::with_capacity(grouped.len());
+                let mut trie = SyllableTrie::default();
+                for (reading, mut group_words) in grouped {
+                    group_words.sort_by(LearnedWord::preference_order);
+                    let max_priority = group_words[0].preference_q16;
+                    let group_index = groups.len();
+                    trie.insert(&reading, group_index, max_priority);
+                    groups.push(LearnedWordGroup {
+                        reading,
+                        words: group_words,
+                    });
+                }
+                Self { groups, trie }
+            }
+        }
+
+        impl LearnedWordLayer for TestLearnedLayer {
+            fn is_empty(&self) -> bool {
+                self.groups.is_empty()
+            }
+
+            fn root(&self) -> usize {
+                self.trie.root()
+            }
+
+            fn child(&self, node: usize, syllable: &str) -> Option<usize> {
+                self.trie.child(node, syllable)
+            }
+
+            fn non_pinyin_children(&self, node: usize) -> &[(String, usize)] {
+                self.trie.non_pinyin_children(node)
+            }
+
+            fn group_index(&self, node: usize) -> Option<usize> {
+                self.trie.group_index(node)
+            }
+
+            fn subtree_max_preference_q16(&self, node: usize) -> i32 {
+                self.trie.subtree_max_priority(node)
+            }
+
+            fn group(&self, group_index: usize) -> Option<&LearnedWordGroup> {
+                self.groups.get(group_index)
+            }
+        }
 
         #[allow(dead_code)]
         fn make_dict(rows: &[(&str, &str, i32, &[&str])]) -> MemoryDictionary {
@@ -36,8 +101,8 @@ macro_rules! yivacy_tests {
             word_prefs: BTreeMap<String, i32>,
             phrase_bonuses: BTreeMap<(String, String), i32>,
             permanent: BTreeMap<(String, String), bool>,
-            learned_words: Option<yivacy_types::LearnedWordIndex>,
-            delta_learned_words: Option<yivacy_types::LearnedWordIndex>,
+            learned_words: Option<TestLearnedLayer>,
+            delta_learned_words: Option<TestLearnedLayer>,
             active: bool,
         }
 
@@ -123,16 +188,16 @@ macro_rules! yivacy_tests {
                 Some(scaled_ctx.saturating_add(max_word.max(max_phrase)))
             }
 
-            fn learned_word_index(&self) -> &yivacy_types::LearnedWordIndex {
-                static EMPTY: std::sync::OnceLock<yivacy_types::LearnedWordIndex> =
-                    std::sync::OnceLock::new();
-                self.learned_words
-                    .as_ref()
-                    .unwrap_or_else(|| EMPTY.get_or_init(yivacy_types::LearnedWordIndex::default))
-            }
-
-            fn delta_learned_word_index(&self) -> Option<&yivacy_types::LearnedWordIndex> {
-                self.delta_learned_words.as_ref()
+            fn for_each_learned_word_layer<'a>(
+                &'a self,
+                visit: &mut dyn FnMut(&'a dyn LearnedWordLayer),
+            ) {
+                if let Some(delta) = &self.delta_learned_words {
+                    visit(delta);
+                }
+                if let Some(base) = &self.learned_words {
+                    visit(base);
+                }
             }
 
             fn is_permanent_phrase(&self, code: &str, text: &str) -> bool {
@@ -872,7 +937,6 @@ macro_rules! yivacy_tests {
         use crate::octagram::encode_unicode;
         use crate::scoring::{BeamModelSettings, BeamScoreCache, BeamScoringContext, PreparedEntryCache};
         use yivacy_rules::EngineParameters;
-        use yivacy_types::{LearnedWord, LearnedWordIndex};
 
         fn test_path(
             arena: &mut TestPathArena,
@@ -896,9 +960,9 @@ macro_rules! yivacy_tests {
                     node,
                     Arc::from(*word),
                     None,
-                    Some(SharedLearningToken {
-                        code: Arc::from("code"),
-                        reading: Arc::from([]),
+                    Some(TestEdgeTokenRef {
+                        position: 0,
+                        edge_index: 0,
                     }),
                 );
             }
@@ -1149,6 +1213,7 @@ macro_rules! yivacy_tests {
                 payload: crate::analysis::EdgePayload::Dictionary {
                     key_id: dict.resolve_edge_key_id("yi", Some(&["yi".into()])).unwrap(),
                     authoritative: true,
+                    syllable_len: 1,
                 },
                 kind: yivacy_types::SegmentKind::Exact,
                 penalty_q16: 0,
@@ -1174,6 +1239,7 @@ macro_rules! yivacy_tests {
                         .resolve_edge_key_id("yishi", Some(&["yi".into(), "shi".into()]))
                         .unwrap(),
                     authoritative: true,
+                    syllable_len: 2,
                 },
                 kind: yivacy_types::SegmentKind::Exact,
                 penalty_q16: 0,
@@ -1198,6 +1264,7 @@ macro_rules! yivacy_tests {
                 payload: crate::analysis::EdgePayload::Dictionary {
                     key_id: dict.resolve_edge_key_id("xian", None).unwrap(),
                     authoritative: false,
+                    syllable_len: 0,
                 },
                 kind: yivacy_types::SegmentKind::Exact,
                 penalty_q16: 0,
@@ -1261,6 +1328,7 @@ macro_rules! yivacy_tests {
                 payload: crate::analysis::EdgePayload::Dictionary {
                     key_id: dict.resolve_edge_key_id("yi", Some(&["yi".into()])).unwrap(),
                     authoritative: true,
+                    syllable_len: 1,
                 },
                 kind: yivacy_types::SegmentKind::Exact,
                 penalty_q16: 0,
@@ -1272,7 +1340,6 @@ macro_rules! yivacy_tests {
             let beam_edge = crate::learned::BeamEdge {
                 edge: seg_edge.clone(),
                 learned_bucket: None,
-                shared_code: Arc::from("yi"),
             };
             let mut prepared_cache = PreparedEntryCache::default();
             let dict_bucket =
@@ -1436,7 +1503,6 @@ macro_rules! yivacy_tests {
             let beam_edge = crate::learned::BeamEdge {
                 edge: seg_edge.clone(),
                 learned_bucket: None,
-                shared_code: Arc::from("yi"),
             };
             let settings = BeamModelSettings::default_test();
             let mut prepared_cache = PreparedEntryCache::default();
@@ -1556,7 +1622,7 @@ macro_rules! yivacy_tests {
 
             let ctx = TestUserContext {
                 active: true,
-                learned_words: Some(LearnedWordIndex::new(vec![LearnedWord {
+                learned_words: Some(TestLearnedLayer::new(vec![LearnedWord {
                     code: "nihao".into(),
                     text: "尼豪".into(),
                     reading: vec!["ni".into(), "hao".into()],
@@ -1579,6 +1645,23 @@ macro_rules! yivacy_tests {
             assert!(decoded.iter().any(|d| d.candidate.text == "你好" && d.token_path.len() == 2));
             assert!(decoded.iter().any(|d| d.candidate.text == "尼豪"));
             assert!(beam_candidates_with_analysis(&dict, &cold, settings, None, &[], None, Some(&cancelled)).is_none());
+        }
+
+        #[test]
+        #[should_panic(expected = "mismatched MemoryDictionary")]
+        fn analysis_used_with_mismatched_dictionary_panics() {
+            let dict_a = make_dict(&[("ni", "你", 800, &["ni"])]);
+            let dict_b = make_dict(&[("ni", "你", 800, &["ni"])]);
+            let analysis = SegmentationAnalysis::new(&dict_a, "ni", 0);
+            let _ = beam_candidates_with_analysis(
+                &dict_b,
+                &analysis,
+                BeamSearchSettings::new(4, 4),
+                None,
+                &[],
+                None,
+                None,
+            );
         }
 
         #[test]
@@ -1718,7 +1801,7 @@ macro_rules! yivacy_tests {
             .unwrap();
             let user_context = TestUserContext {
                 active: true,
-                learned_words: Some(LearnedWordIndex::new(vec![LearnedWord {
+                learned_words: Some(TestLearnedLayer::new(vec![LearnedWord {
                     code: "ni".into(),
                     text: "拟".into(),
                     reading: vec!["ni".into()],
@@ -1748,14 +1831,14 @@ macro_rules! yivacy_tests {
             // Delta learned index overrides matching (code, text) entries from base without duplication.
             let overriding_context = TestUserContext {
                 active: true,
-                learned_words: Some(LearnedWordIndex::new(vec![LearnedWord {
+                learned_words: Some(TestLearnedLayer::new(vec![LearnedWord {
                     code: "ni".into(),
                     text: "拟".into(),
                     reading: vec!["ni".into()],
                     preference_q16: 12_000,
                     permanent: false,
                 }])),
-                delta_learned_words: Some(LearnedWordIndex::new(vec![LearnedWord {
+                delta_learned_words: Some(TestLearnedLayer::new(vec![LearnedWord {
                     code: "ni".into(),
                     text: "拟".into(),
                     reading: vec!["ni".into()],
@@ -1783,6 +1866,61 @@ macro_rules! yivacy_tests {
             assert_eq!(ni_bucket.words()[0].preference_q16, 24_000);
             assert!(ni_bucket.words()[0].permanent);
         }
+
+        #[test]
+        fn high_preference_learned_phrase_survives_crowded_prefix_trie() {
+            let dict = make_dict(&[("ni", "你", 1_000, &["ni"])]);
+            let params = Arc::new(EngineParameters::default());
+            let input = "ni".repeat(6);
+            let analysis = SegmentationAnalysis::new_incremental(
+                &dict,
+                &input,
+                0,
+                None,
+                Arc::clone(&params),
+                None,
+            )
+            .unwrap();
+            let mut words = Vec::new();
+            let base_syllables = ["ni", "hao", "shi", "jie", "ma", "ne", "ba", "a", "de", "le"];
+            for i in 0..300 {
+                let s1 = base_syllables[i % 10];
+                let s2 = base_syllables[(i / 10) % 10];
+                let s3 = base_syllables[(i / 100) % 10];
+                words.push(LearnedWord {
+                    code: format!("ni{s1}{s2}{s3}hao"),
+                    text: format!("低优词{i}"),
+                    reading: vec!["ni".into(), s1.into(), s2.into(), s3.into(), "hao".into()],
+                    preference_q16: 100 + i as i32,
+                    permanent: false,
+                });
+            }
+            words.push(LearnedWord {
+                code: input.clone(),
+                text: "高优短语".into(),
+                reading: vec!["ni".into(); 6],
+                preference_q16: 50_000,
+                permanent: true,
+            });
+            let user_context = TestUserContext {
+                active: true,
+                learned_words: Some(TestLearnedLayer::new(words)),
+                ..Default::default()
+            };
+            let scoring = BeamScoringContext {
+                octagram: None,
+                initial_context: &[],
+                octagram_context: "",
+                user_context: Some(&user_context),
+            };
+            let edges_by_start =
+                build_beam_edges(&dict, &analysis, input.len(), 0, &scoring, None).unwrap();
+            assert!(edges_by_start[0].iter().any(|edge| {
+                edge.learned_bucket
+                    .as_ref()
+                    .is_some_and(|bucket| bucket.words().iter().any(|w| w.text == "高优短语"))
+            }));
+        }
     };
     (refresh) => {
         yivacy_tests!(support);
@@ -1794,7 +1932,7 @@ macro_rules! yivacy_tests {
         use crate::beam::{beam_candidates_with_analysis, BeamSearchSettings};
         use crate::ranking::CandidateTextProjection;
         use yivacy_rules::EngineParameters;
-        use yivacy_types::{LearnedWord, LearnedWordIndex, LearningEvent, LearningSink};
+        use yivacy_types::{LearningEvent, LearningSink};
 
         struct IdentityProjection;
         impl CandidateTextProjection for IdentityProjection {
@@ -1822,7 +1960,7 @@ macro_rules! yivacy_tests {
             let params = Arc::new(EngineParameters::default());
             let ctx = TestUserContext {
                 active: true,
-                learned_words: Some(LearnedWordIndex::new(vec![LearnedWord {
+                learned_words: Some(TestLearnedLayer::new(vec![LearnedWord {
                     code: "nihao".into(),
                     text: "泥嚎".into(),
                     reading: vec!["ni".into(), "hao".into()],
@@ -2180,7 +2318,7 @@ macro_rules! yivacy_tests {
 
             let ctx = TestUserContext {
                 active: true,
-                learned_words: Some(LearnedWordIndex::new(vec![
+                learned_words: Some(TestLearnedLayer::new(vec![
                     LearnedWord {
                         code: "adgainaizhenhaohe".into(),
                         text: "AD钙奶真好喝".into(),
@@ -2694,7 +2832,7 @@ macro_rules! yivacy_tests {
                 active: true,
                 word_prefs: BTreeMap::from([("我说".into(), 24_000)]),
                 phrase_bonuses: BTreeMap::from([(("woshuo".into(), "我说".into()), 24_000)]),
-                learned_words: Some(LearnedWordIndex::new(vec![LearnedWord {
+                learned_words: Some(TestLearnedLayer::new(vec![LearnedWord {
                     code: "woshuo".into(),
                     text: "我说".into(),
                     reading: vec!["wo".into(), "shuo".into()],

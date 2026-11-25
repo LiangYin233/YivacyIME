@@ -388,3 +388,31 @@ fn parses_whitespace_rows_across_column_orders_and_ignores_missing_ellipsis_head
     assert_eq!(r6.diagnostics[0].message, "invalid_yaml_header");
     assert_eq!(r6.manifest.total_rows, 0);
 }
+
+#[test]
+fn streaming_builder_warns_on_duplicate_rows_and_retains_max_weight() {
+    let dir = TempDir::new("duplicate-max");
+    let file = dir.0.join("dup.dict.yaml");
+    std::fs::write(
+        &file,
+        "---\nname: dup\n...\n\
+         测试\tce shi\t10\n\
+         测试\tce shi\t50\n\
+         测试\tce shi\t20\n",
+    )
+    .unwrap();
+    let report = build_file(&file).unwrap();
+    assert_eq!(report.manifest.files[0].rows, 3);
+    assert_eq!(report.manifest.total_rows, 1);
+    assert_eq!(
+        report
+            .diagnostics
+            .iter()
+            .filter(|d| d.message == "duplicate_merged_max")
+            .count(),
+        2
+    );
+    let rows: Vec<_> = report.dictionary.lookup("ceshi", 8).collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].weight(), 50);
+}

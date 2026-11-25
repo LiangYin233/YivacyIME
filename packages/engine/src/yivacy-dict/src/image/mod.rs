@@ -1,22 +1,32 @@
-//! Compiled dictionary image: 14-section binary layout, structural validation, and compiler.
+//! Compiled dictionary image: 17-section binary layout, O(1) header parsing,
+//! full structural validation, and compiler.
 //!
-//! An image is the 4-byte magic (`YVDI`), a fixed-order directory of 14 section
-//! lengths (`u32` each), zero padding up to an 8-byte boundary, and the 8-byte
-//! aligned section payloads. Keys are sorted globally by `(code, syllables)`,
-//! so lexical position and `key_id` coincide, and empty `KEY_SYLLABLES` ranges
-//! distinguish literal shortcuts from multi-syllable pinyin readings.
+//! An image is the 20-byte header (`YVDI` magic, `total_weight: u64`,
+//! `minimum_positive_weight: i32`, `zero_weight_count: u32`), a fixed-order
+//! directory of 17 section lengths (`u32` each), zero padding up to an 8-byte
+//! boundary, and the 8-byte aligned section payloads. Keys are sorted globally
+//! by `(code, syllables)`, so lexical position and `key_id` coincide, and empty
+//! `KEY_SYLLABLES` ranges distinguish literal shortcuts from multi-syllable
+//! pinyin readings.
 
 mod compile;
 
 pub(crate) use compile::compile_image;
+pub use compile::{DictionaryBuilder, DictionaryInsertOutcome};
 
+use crate::prefix_index::{
+    PrefixIndexSummary, PrefixNodeRecord, PREFIX_BLOCK_ROWS, PREFIX_NODE_SIZE,
+};
 use std::ops::Range;
 use yivacy_types::{ErrorCode, YivacyError};
 
 pub(crate) const MAGIC: &[u8; 4] = b"YVDI";
-pub(crate) const HEADER_SIZE: usize = MAGIC.len();
+pub(crate) const HEADER_TOTAL_WEIGHT_OFFSET: usize = 4;
+pub(crate) const HEADER_MIN_POS_WEIGHT_OFFSET: usize = 12;
+pub(crate) const HEADER_ZERO_COUNT_OFFSET: usize = 16;
+pub(crate) const HEADER_SIZE: usize = 20;
 pub(crate) const SECTION_ENTRY_SIZE: usize = 4;
-pub(crate) const SECTION_COUNT: usize = 14;
+pub(crate) const SECTION_COUNT: usize = 17;
 pub(crate) const DATA_START: usize =
     align_to_eight(HEADER_SIZE + SECTION_COUNT * SECTION_ENTRY_SIZE);
 
@@ -44,8 +54,11 @@ pub(crate) mod section {
     pub const ROW_WEIGHTS: usize = 9;
     pub const SPELLING_NODES: usize = 10;
     pub const SPELLING_LABELS: usize = 11;
-    pub const ROW_ANNOTATION_OFFSETS: usize = 12;
-    pub const ANNOTATION_POOL: usize = 13;
+    pub const ANNOTATION_ROW_IDS: usize = 12;
+    pub const ANNOTATION_OFFSETS: usize = 13;
+    pub const ANNOTATION_POOL: usize = 14;
+    pub const KEY_UNIFORM_UNIT_LEN: usize = 15;
+    pub const PREFIX_INDEX_NODES: usize = 16;
 }
 
 /// A `u32` offset table and the section whose items it partitions.
@@ -91,8 +104,8 @@ pub(crate) mod table {
         item_width: 1,
         is_text: true,
     };
-    pub const ROW_ANNOTATIONS: Table = Table {
-        offsets: section::ROW_ANNOTATION_OFFSETS,
+    pub const ANNOTATIONS: Table = Table {
+        offsets: section::ANNOTATION_OFFSETS,
         items: section::ANNOTATION_POOL,
         item_width: 1,
         is_text: true,
@@ -116,16 +129,14 @@ pub(crate) struct Section {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct PrefixRowMetric {
-    pub(crate) unit_len: u16,
-}
-
-#[derive(Clone, Copy, Debug)]
 pub(crate) struct ImageLayout {
     pub candidate_count: usize,
     pub key_count: usize,
     pub syllable_count: usize,
     pub spelling_node_count: usize,
+    pub annotation_count: usize,
+    pub prefix_node_count: usize,
+    pub label_count: usize,
     pub total_weight: u64,
     pub minimum_positive_weight: i32,
     pub zero_weight_count: usize,
@@ -133,14 +144,21 @@ pub(crate) struct ImageLayout {
 }
 
 impl ImageLayout {
-    /// Parses and structurally validates an image.
-    ///
-    /// Returns the layout together with per-row scoring metrics, which
-    /// structural validation measures once and the prefix index reuses.
-    pub(crate) fn parse(bytes: &[u8]) -> Result<(Self, Vec<PrefixRowMetric>), YivacyError> {
-        if bytes.len() < DATA_START || bytes.get(..HEADER_SIZE) != Some(MAGIC.as_slice()) {
+    /// Parses the fixed header, section directory, boundary sentinels, and the
+    /// `SYLLABLES` pool without paging in bulk candidate or key sections.
+    pub(crate) fn parse_header(bytes: &[u8]) -> Result<Self, YivacyError> {
+        if bytes.len() < DATA_START || bytes.get(..MAGIC.len()) != Some(MAGIC.as_slice()) {
             return Err(corrupt());
         }
+        let total_weight = u64::from_le_bytes(read_bytes(bytes, HEADER_TOTAL_WEIGHT_OFFSET)?);
+        let minimum_positive_weight =
+            i32::from_le_bytes(read_bytes(bytes, HEADER_MIN_POS_WEIGHT_OFFSET)?);
+        let zero_weight_count =
+            u32::from_le_bytes(read_bytes(bytes, HEADER_ZERO_COUNT_OFFSET)?) as usize;
+        if minimum_positive_weight < 0 || (total_weight == 0) != (minimum_positive_weight == 0) {
+            return Err(corrupt());
+        }
+
         let directory_end = HEADER_SIZE + SECTION_COUNT * SECTION_ENTRY_SIZE;
         if bytes[directory_end..DATA_START].iter().any(|&b| b != 0) {
             return Err(corrupt());
@@ -149,10 +167,14 @@ impl ImageLayout {
         let mut sections = [Section::default(); SECTION_COUNT];
         let mut expected_offset = DATA_START;
         for (index, section) in sections.iter_mut().enumerate() {
-            let length = read_u32(bytes, HEADER_SIZE + index * SECTION_ENTRY_SIZE)? as usize;
+            let length =
+                u32::from_le_bytes(read_bytes(bytes, HEADER_SIZE + index * SECTION_ENTRY_SIZE)?)
+                    as usize;
             let offset = expected_offset;
             let end = offset.checked_add(length).ok_or_else(corrupt)?;
-            bytes.get(offset..end).ok_or_else(corrupt)?;
+            if end > bytes.len() {
+                return Err(corrupt());
+            }
             *section = Section { offset, length };
             expected_offset = if index + 1 == SECTION_COUNT {
                 end
@@ -170,14 +192,33 @@ impl ImageLayout {
             return Err(corrupt());
         }
 
-        let mut layout = Self::from_sections(sections)?;
-        layout.validate_tables(bytes)?;
-        let row_lengths = layout.validate_keys_and_rows(bytes)?;
-        layout.validate_trie(bytes)?;
-        Ok((layout, row_lengths))
+        let layout = Self::from_sections(
+            sections,
+            total_weight,
+            minimum_positive_weight,
+            zero_weight_count,
+        )?;
+        layout.validate_header_sentinels(bytes)?;
+        layout.validate_syllable_table(bytes)?;
+        layout.validate_root_nodes(bytes)?;
+        Ok(layout)
     }
 
-    fn from_sections(sections: [Section; SECTION_COUNT]) -> Result<Self, YivacyError> {
+    /// Runs exhaustive structural and UTF-8 validation across every section.
+    pub(crate) fn validate_full(&self, bytes: &[u8]) -> Result<(), YivacyError> {
+        self.validate_tables(bytes)?;
+        self.validate_keys_rows_and_annotations(bytes)?;
+        self.validate_trie(bytes)?;
+        self.validate_prefix_index(bytes)?;
+        Ok(())
+    }
+
+    fn from_sections(
+        sections: [Section; SECTION_COUNT],
+        total_weight: u64,
+        minimum_positive_weight: i32,
+        zero_weight_count: usize,
+    ) -> Result<Self, YivacyError> {
         let items = |index: usize, width: usize| -> Result<usize, YivacyError> {
             let length = sections[index].length;
             if !length.is_multiple_of(width) {
@@ -193,12 +234,28 @@ impl ImageLayout {
             .checked_sub(1)
             .ok_or_else(corrupt)?;
         let spelling_node_count = items(section::SPELLING_NODES, NODE_SIZE)?;
+        let annotation_count = items(section::ANNOTATION_ROW_IDS, 4)?;
+        let prefix_node_count = items(section::PREFIX_INDEX_NODES, PREFIX_NODE_SIZE)?;
+        let label_count = items(section::SPELLING_LABELS, 2)?;
 
+        let expected_prefix_nodes = if candidate_count == 0 {
+            0
+        } else {
+            candidate_count
+                .div_ceil(PREFIX_BLOCK_ROWS)
+                .checked_mul(2)
+                .and_then(|n| n.checked_sub(1))
+                .ok_or_else(corrupt)?
+        };
         if candidate_count > u32::MAX as usize
+            || (candidate_count == 0) != (key_count == 0)
             || key_count > U24_MAX
             || syllable_count > usize::from(u16::MAX) + 1
             || spelling_node_count == 0
             || spelling_node_count > U24_MAX
+            || zero_weight_count > candidate_count
+            || annotation_count > candidate_count
+            || prefix_node_count != expected_prefix_nodes
         {
             return Err(corrupt());
         }
@@ -212,10 +269,14 @@ impl ImageLayout {
         check_len(section::KEY_SYLLABLE_OFFSETS, key_count + 1, 4)?;
         check_len(section::KEY_CODE_OFFSETS, key_count + 1, 4)?;
         check_len(section::ROW_TEXT_OFFSETS, candidate_count + 1, 4)?;
-        check_len(section::ROW_ANNOTATION_OFFSETS, candidate_count + 1, 4)?;
-        if !sections[section::KEY_SYLLABLE_IDS].length.is_multiple_of(2)
-            || !sections[section::SPELLING_LABELS].length.is_multiple_of(2)
-        {
+        check_len(section::KEY_UNIFORM_UNIT_LEN, key_count.div_ceil(8), 1)?;
+        if annotation_count == 0 {
+            check_len(section::ANNOTATION_OFFSETS, 0, 4)?;
+            check_len(section::ANNOTATION_POOL, 0, 1)?;
+        } else {
+            check_len(section::ANNOTATION_OFFSETS, annotation_count + 1, 4)?;
+        }
+        if !sections[section::KEY_SYLLABLE_IDS].length.is_multiple_of(2) {
             return Err(corrupt());
         }
 
@@ -224,63 +285,175 @@ impl ImageLayout {
             key_count,
             syllable_count,
             spelling_node_count,
-            total_weight: 0,
-            minimum_positive_weight: 0,
-            zero_weight_count: 0,
+            annotation_count,
+            prefix_node_count,
+            label_count,
+            total_weight,
+            minimum_positive_weight,
+            zero_weight_count,
             sections,
         })
     }
 
-    fn validate_tables(&self, bytes: &[u8]) -> Result<(), YivacyError> {
+    fn validate_header_sentinels(&self, bytes: &[u8]) -> Result<(), YivacyError> {
         for table in [
             table::KEY_ROWS,
             table::KEY_SYLLABLES,
-            table::SYLLABLES,
             table::KEY_CODES,
             table::ROW_TEXTS,
-            table::ROW_ANNOTATIONS,
         ] {
-            let entries = self.item_count(table.offsets, 4);
-            let limit = self.item_count(table.items, table.item_width);
-            if entries == 0 || self.u32_at(bytes, table.offsets, 0) != 0 {
+            self.validate_table_sentinels(bytes, table)?;
+        }
+        if self.annotation_count > 0 {
+            self.validate_table_sentinels(bytes, table::ANNOTATIONS)?;
+        }
+        Ok(())
+    }
+
+    fn validate_table_sentinels(&self, bytes: &[u8], table: Table) -> Result<(), YivacyError> {
+        let entries = self.item_count(table.offsets, 4);
+        let limit = self.item_count(table.items, table.item_width);
+        if entries == 0
+            || self.u32_at(bytes, table.offsets, 0) != 0
+            || self.u32_at(bytes, table.offsets, entries - 1) as usize != limit
+        {
+            return Err(corrupt());
+        }
+        Ok(())
+    }
+
+    /// Validates the small `SYLLABLES` table upfront so `syllable_str` can use
+    /// unchecked UTF-8 conversion without re-validating on hot paths.
+    fn validate_syllable_table(&self, bytes: &[u8]) -> Result<(), YivacyError> {
+        let entries = self.item_count(section::SYLLABLE_OFFSETS, 4);
+        let pool = self.section_bytes(bytes, section::SYLLABLE_POOL);
+        if entries == 0
+            || self.u32_at(bytes, section::SYLLABLE_OFFSETS, 0) != 0
+            || !pool.iter().all(u8::is_ascii_lowercase)
+        {
+            return Err(corrupt());
+        }
+        let mut previous = 0usize;
+        for item in 1..entries {
+            let current = self.u32_at(bytes, section::SYLLABLE_OFFSETS, item) as usize;
+            if current <= previous || current > pool.len() {
                 return Err(corrupt());
             }
-            let pool_text = if table.is_text {
-                Some(
-                    std::str::from_utf8(self.section_bytes(bytes, table.items))
-                        .map_err(|_| corrupt())?,
-                )
-            } else {
-                None
-            };
-            let mut previous = 0usize;
-            for item in 1..entries {
-                let current = self.u32_at(bytes, table.offsets, item) as usize;
-                if current < previous || current > limit {
+            previous = current;
+        }
+        if previous != pool.len() {
+            return Err(corrupt());
+        }
+        Ok(())
+    }
+
+    fn validate_root_nodes(&self, bytes: &[u8]) -> Result<(), YivacyError> {
+        let root = self.node_unchecked(bytes, 0);
+        let child_end = root
+            .child_start
+            .checked_add(root.child_count)
+            .ok_or_else(corrupt)?;
+        if root.child_start != 1
+            || child_end > self.spelling_node_count
+            || (self.spelling_node_count > 1 && root.child_count == 0)
+            || root
+                .label_start
+                .checked_add(root.label_len)
+                .is_none_or(|end| end > self.label_count)
+            || (root.terminal_id != EMPTY_ID && (root.terminal_id as usize) >= self.key_count)
+        {
+            return Err(corrupt());
+        }
+        if let Some(root_idx) = self.prefix_node_count.checked_sub(1) {
+            let prefix_root = self.prefix_node_unchecked(bytes, root_idx);
+            if prefix_root.key_start != 0 || prefix_root.key_end as usize != self.key_count {
+                return Err(corrupt());
+            }
+            if prefix_root.is_branch {
+                if prefix_root.payload_a as usize >= root_idx
+                    || prefix_root.payload_b as usize >= root_idx
+                {
                     return Err(corrupt());
                 }
-                if let Some(pool) = pool_text {
-                    if !pool.is_char_boundary(current) {
-                        return Err(corrupt());
-                    }
-                }
-                previous = current;
-            }
-            if previous != limit {
+            } else if prefix_root.payload_a != 0
+                || prefix_root.payload_b as usize != self.candidate_count
+            {
                 return Err(corrupt());
             }
         }
         Ok(())
     }
 
-    fn validate_keys_and_rows(
-        &mut self,
-        bytes: &[u8],
-    ) -> Result<Vec<PrefixRowMetric>, YivacyError> {
+    fn validate_tables(&self, bytes: &[u8]) -> Result<(), YivacyError> {
+        let tables = [
+            table::KEY_ROWS,
+            table::KEY_SYLLABLES,
+            table::KEY_CODES,
+            table::ROW_TEXTS,
+        ];
+        for table in tables {
+            self.validate_one_table(bytes, table)?;
+        }
+        if self.annotation_count > 0 {
+            self.validate_one_table(bytes, table::ANNOTATIONS)?;
+        }
+        Ok(())
+    }
+
+    fn validate_one_table(&self, bytes: &[u8], table: Table) -> Result<(), YivacyError> {
+        let entries = self.item_count(table.offsets, 4);
+        let limit = self.item_count(table.items, table.item_width);
+        if entries == 0 || self.u32_at(bytes, table.offsets, 0) != 0 {
+            return Err(corrupt());
+        }
+        let pool_text = if table.is_text {
+            Some(
+                std::str::from_utf8(self.section_bytes(bytes, table.items))
+                    .map_err(|_| corrupt())?,
+            )
+        } else {
+            None
+        };
+        let mut previous = 0usize;
+        for item in 1..entries {
+            let current = self.u32_at(bytes, table.offsets, item) as usize;
+            if current < previous || current > limit {
+                return Err(corrupt());
+            }
+            if let Some(pool) = pool_text {
+                if !pool.is_char_boundary(current) {
+                    return Err(corrupt());
+                }
+            }
+            previous = current;
+        }
+        if previous != limit {
+            return Err(corrupt());
+        }
+        Ok(())
+    }
+
+    fn validate_keys_rows_and_annotations(&self, bytes: &[u8]) -> Result<(), YivacyError> {
+        let uniform_bytes = self.section_bytes(bytes, section::KEY_UNIFORM_UNIT_LEN);
         for key in 0..self.key_count {
-            if self.table_range(bytes, table::KEY_ROWS, key).is_empty()
-                || self.table_bytes(bytes, table::KEY_CODES, key).is_empty()
-            {
+            let rows = self.table_range(bytes, table::KEY_ROWS, key);
+            if rows.is_empty() || self.table_bytes(bytes, table::KEY_CODES, key).is_empty() {
+                return Err(corrupt());
+            }
+            let first_len =
+                yivacy_types::text_unit_len(self.table_str(bytes, table::ROW_TEXTS, rows.start));
+            let expected_uniform = rows.clone().all(|row| {
+                yivacy_types::text_unit_len(self.table_str(bytes, table::ROW_TEXTS, row))
+                    == first_len
+            });
+            if self.key_has_uniform_unit_len(bytes, key) != expected_uniform {
+                return Err(corrupt());
+            }
+        }
+        let unused_bits = self.key_count % 8;
+        if unused_bits != 0 {
+            let last = *uniform_bytes.last().ok_or_else(corrupt)?;
+            if (last >> unused_bits) != 0 {
                 return Err(corrupt());
             }
         }
@@ -295,40 +468,49 @@ impl ImageLayout {
         }
 
         let mut weights = WeightStats::new();
-        let mut row_metrics = Vec::with_capacity(self.candidate_count);
         for row in 0..self.candidate_count {
             let text = self.table_str(bytes, table::ROW_TEXTS, row);
             let text_len = text.chars().count();
             if !(1..=yivacy_types::MAX_ENTRY_CHARS).contains(&text_len) {
                 return Err(corrupt());
             }
-            if self
-                .table_str(bytes, table::ROW_ANNOTATIONS, row)
-                .chars()
-                .nth(yivacy_types::MAX_ENTRY_CHARS)
-                .is_some()
-            {
-                return Err(corrupt());
-            }
-            row_metrics.push(PrefixRowMetric {
-                unit_len: u16::try_from(yivacy_types::text_unit_len(text))
-                    .map_err(|_| corrupt())?,
-            });
             let weight = self.i32_at(bytes, section::ROW_WEIGHTS, row);
             if weight < 0 {
                 return Err(corrupt());
             }
             weights.add(weight);
         }
-        self.total_weight = weights.total();
-        self.minimum_positive_weight = weights.minimum_positive();
-        self.zero_weight_count = weights.zero_count();
-        Ok(row_metrics)
+        if weights.total() != self.total_weight
+            || weights.minimum_positive() != self.minimum_positive_weight
+            || weights.zero_count() != self.zero_weight_count
+        {
+            return Err(corrupt());
+        }
+
+        let mut prev_row_id: Option<u32> = None;
+        for ann_idx in 0..self.annotation_count {
+            let row_id = self.u32_at(bytes, section::ANNOTATION_ROW_IDS, ann_idx);
+            if row_id as usize >= self.candidate_count
+                || prev_row_id.is_some_and(|prev| row_id <= prev)
+            {
+                return Err(corrupt());
+            }
+            prev_row_id = Some(row_id);
+            let annotation = self.table_str(bytes, table::ANNOTATIONS, ann_idx);
+            if annotation.is_empty()
+                || annotation
+                    .chars()
+                    .nth(yivacy_types::MAX_ENTRY_CHARS)
+                    .is_some()
+            {
+                return Err(corrupt());
+            }
+        }
+        Ok(())
     }
 
     fn validate_trie(&self, bytes: &[u8]) -> Result<(), YivacyError> {
-        let label_count = self.item_count(section::SPELLING_LABELS, 2);
-        for pos in 0..label_count {
+        for pos in 0..self.label_count {
             if usize::from(self.u16_at(bytes, section::SPELLING_LABELS, pos)) >= self.syllable_count
             {
                 return Err(corrupt());
@@ -337,7 +519,7 @@ impl ImageLayout {
 
         let mut next_child = 1;
         for node_index in 0..self.spelling_node_count {
-            let node = self.node(bytes, node_index);
+            let node = self.node_unchecked(bytes, node_index);
             let child_end = node
                 .child_start
                 .checked_add(node.child_count)
@@ -352,7 +534,7 @@ impl ImageLayout {
             if node
                 .label_start
                 .checked_add(node.label_len)
-                .is_none_or(|end| end > label_count)
+                .is_none_or(|end| end > self.label_count)
             {
                 return Err(corrupt());
             }
@@ -371,6 +553,87 @@ impl ImageLayout {
             }
         }
         if next_child != self.spelling_node_count {
+            return Err(corrupt());
+        }
+        Ok(())
+    }
+
+    fn validate_prefix_index(&self, bytes: &[u8]) -> Result<(), YivacyError> {
+        if self.prefix_node_count == 0 {
+            return Ok(());
+        }
+        let mut expected_row = 0usize;
+        let mut expected_key_min = 0usize;
+        for index in 0..self.prefix_node_count {
+            let node = self.prefix_node_unchecked(bytes, index);
+            if node.key_start > node.key_end || node.key_end as usize > self.key_count {
+                return Err(corrupt());
+            }
+            if node.is_branch {
+                let left = node.payload_a as usize;
+                let right = node.payload_b as usize;
+                if left >= index || right >= index {
+                    return Err(corrupt());
+                }
+                let left_node = self.prefix_node_unchecked(bytes, left);
+                let right_node = self.prefix_node_unchecked(bytes, right);
+                if left_node.key_start != node.key_start
+                    || right_node.key_end != node.key_end
+                    || left_node.key_end < right_node.key_start
+                    || left_node.summary.merge(right_node.summary) != node.summary
+                {
+                    return Err(corrupt());
+                }
+            } else {
+                let first_row = node.payload_a as usize;
+                let last_row_end = node.payload_b as usize;
+                if first_row != expected_row
+                    || last_row_end <= first_row
+                    || last_row_end > self.candidate_count
+                    || last_row_end - first_row > PREFIX_BLOCK_ROWS
+                    || (node.key_start as usize) < expected_key_min
+                    || node.key_start == node.key_end
+                {
+                    return Err(corrupt());
+                }
+                let mut summary = PrefixIndexSummary::default();
+                for key_id in node.key_start as usize..node.key_end as usize {
+                    let key_rows = self.table_range(bytes, table::KEY_ROWS, key_id);
+                    let start = if key_id == node.key_start as usize {
+                        first_row
+                    } else {
+                        key_rows.start
+                    };
+                    let end = if key_id + 1 == node.key_end as usize {
+                        last_row_end
+                    } else {
+                        key_rows.end
+                    };
+                    if start < key_rows.start || end > key_rows.end || start >= end {
+                        return Err(corrupt());
+                    }
+                    let code_len = self
+                        .table_str(bytes, table::KEY_CODES, key_id)
+                        .chars()
+                        .count();
+                    for row_id in start..end {
+                        let text = self.table_str(bytes, table::ROW_TEXTS, row_id);
+                        summary.include_row(
+                            yivacy_types::is_single_candidate_char(text),
+                            yivacy_types::text_unit_len(text),
+                            code_len,
+                            self.i32_at(bytes, section::ROW_WEIGHTS, row_id),
+                        );
+                    }
+                }
+                if summary != node.summary {
+                    return Err(corrupt());
+                }
+                expected_row = last_row_end;
+                expected_key_min = (node.key_end as usize).saturating_sub(1);
+            }
+        }
+        if expected_row != self.candidate_count {
             return Err(corrupt());
         }
         Ok(())
@@ -409,8 +672,18 @@ impl ImageLayout {
     }
 
     pub(crate) fn table_range(&self, bytes: &[u8], table: Table, index: usize) -> Range<usize> {
-        self.u32_at(bytes, table.offsets, index) as usize
-            ..self.u32_at(bytes, table.offsets, index + 1) as usize
+        let entry_count = self.item_count(table.offsets, 4);
+        if index >= entry_count.saturating_sub(1) {
+            return 0..0;
+        }
+        let start = self.u32_at(bytes, table.offsets, index) as usize;
+        let end = self.u32_at(bytes, table.offsets, index + 1) as usize;
+        let limit = self.item_count(table.items, table.item_width);
+        if start <= end && end <= limit {
+            start..end
+        } else {
+            0..0
+        }
     }
 
     pub(crate) fn table_bytes<'a>(&self, bytes: &'a [u8], table: Table, index: usize) -> &'a [u8] {
@@ -418,15 +691,69 @@ impl ImageLayout {
     }
 
     pub(crate) fn table_str<'a>(&self, bytes: &'a [u8], table: Table, index: usize) -> &'a str {
-        std::str::from_utf8(self.table_bytes(bytes, table, index)).expect("validated table text")
+        std::str::from_utf8(self.table_bytes(bytes, table, index)).unwrap_or("")
+    }
+
+    /// Returns a validated canonical ASCII syllable slice.
+    pub(crate) fn syllable_str<'a>(&self, bytes: &'a [u8], index: usize) -> &'a str {
+        if index >= self.syllable_count {
+            return "";
+        }
+        let slice = self.table_bytes(bytes, table::SYLLABLES, index);
+        // SAFETY: `parse_header` (`validate_syllable_table`) verifies every
+        // `SYLLABLE_OFFSETS` entry is monotonic within `SYLLABLE_POOL` and every
+        // byte in `SYLLABLE_POOL` is ASCII lowercase (`<= 0x7f`), so every slice
+        // is guaranteed valid UTF-8.
+        unsafe { std::str::from_utf8_unchecked(slice) }
+    }
+
+    pub(crate) fn row_annotation<'a>(&self, bytes: &'a [u8], row_id: usize) -> &'a str {
+        if self.annotation_count == 0 || row_id >= self.candidate_count {
+            return "";
+        }
+        let target = row_id as u32;
+        let found = partition_point(self.annotation_count, |idx| {
+            self.u32_at(bytes, section::ANNOTATION_ROW_IDS, idx) < target
+        });
+        if found < self.annotation_count
+            && self.u32_at(bytes, section::ANNOTATION_ROW_IDS, found) == target
+        {
+            self.table_str(bytes, table::ANNOTATIONS, found)
+        } else {
+            ""
+        }
+    }
+
+    pub(crate) fn key_has_uniform_unit_len(&self, bytes: &[u8], key_id: usize) -> bool {
+        let bitset = self.section_bytes(bytes, section::KEY_UNIFORM_UNIT_LEN);
+        bitset
+            .get(key_id >> 3)
+            .is_some_and(|&byte| (byte & (1u8 << (key_id & 7))) != 0)
     }
 
     pub(crate) fn key_max_weight(&self, bytes: &[u8], key_id: usize) -> i32 {
-        let row = self.table_range(bytes, table::KEY_ROWS, key_id).start;
-        self.i32_at(bytes, section::ROW_WEIGHTS, row)
+        let rows = self.table_range(bytes, table::KEY_ROWS, key_id);
+        if rows.is_empty() {
+            return 0;
+        }
+        self.i32_at(bytes, section::ROW_WEIGHTS, rows.start)
     }
 
     pub(crate) fn node(&self, bytes: &[u8], node: usize) -> TrieNodeView {
+        if node >= self.spelling_node_count {
+            return TrieNodeView {
+                child_start: 0,
+                child_count: 0,
+                label_start: 0,
+                label_len: 0,
+                terminal_id: EMPTY_ID,
+                max_weight: 0,
+            };
+        }
+        self.node_unchecked(bytes, node)
+    }
+
+    fn node_unchecked(&self, bytes: &[u8], node: usize) -> TrieNodeView {
         let at = self.sections[section::SPELLING_NODES].offset + node * NODE_SIZE;
         TrieNodeView {
             child_start: le_u24(bytes, at + NODE_CHILD_START_OFFSET) as usize,
@@ -443,6 +770,25 @@ impl ImageLayout {
                     .expect("validated trie node"),
             ),
         }
+    }
+
+    pub(crate) fn prefix_node(&self, bytes: &[u8], index: usize) -> PrefixNodeRecord {
+        if index >= self.prefix_node_count {
+            return PrefixNodeRecord {
+                key_start: 0,
+                key_end: 0,
+                payload_a: 0,
+                payload_b: 0,
+                summary: PrefixIndexSummary::default(),
+                is_branch: false,
+            };
+        }
+        self.prefix_node_unchecked(bytes, index)
+    }
+
+    fn prefix_node_unchecked(&self, bytes: &[u8], index: usize) -> PrefixNodeRecord {
+        let at = self.sections[section::PREFIX_INDEX_NODES].offset + index * PREFIX_NODE_SIZE;
+        PrefixNodeRecord::decode(&bytes[at..at + PREFIX_NODE_SIZE])
     }
 }
 
@@ -496,14 +842,13 @@ pub(crate) fn corrupt() -> YivacyError {
     YivacyError::new(ErrorCode::CorruptPack)
 }
 
-pub(crate) fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, YivacyError> {
-    let end = offset.checked_add(4).ok_or_else(corrupt)?;
-    let raw: [u8; 4] = bytes
+fn read_bytes<const N: usize>(bytes: &[u8], offset: usize) -> Result<[u8; N], YivacyError> {
+    let end = offset.checked_add(N).ok_or_else(corrupt)?;
+    bytes
         .get(offset..end)
         .ok_or_else(corrupt)?
         .try_into()
-        .map_err(|_| corrupt())?;
-    Ok(u32::from_le_bytes(raw))
+        .map_err(|_| corrupt())
 }
 
 pub(crate) fn le_u24(bytes: &[u8], offset: usize) -> u32 {

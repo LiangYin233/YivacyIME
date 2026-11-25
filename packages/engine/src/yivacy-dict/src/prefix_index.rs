@@ -1,19 +1,25 @@
-//! Row-block summaries for lexical code-prefix searches.
+//! Mapped row-block summaries for lexical code-prefix searches.
 
 use crate::dictionary::{DictionaryEntryView, MemoryDictionary};
 use std::ops::Range;
 
-const PREFIX_BLOCK_ROWS: usize = 64;
+pub(crate) const PREFIX_BLOCK_ROWS: usize = 64;
+pub(crate) const PREFIX_NODE_SIZE: usize = 28;
+
+const FLAG_IS_BRANCH: u16 = 1 << 0;
+const FLAG_CONTAINS_SINGLE: u16 = 1 << 1;
+const FLAG_HAS_WORDS: u16 = 1 << 2;
+const FLAG_HAS_ZERO_WEIGHT: u16 = 1 << 3;
 
 /// The row classes in one lexical subtree.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PrefixIndexSummary {
     pub contains_single: bool,
     pub words: Option<PrefixWordBounds>,
 }
 
 /// Weight and length extrema for the multi-character rows in a subtree.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PrefixWordBounds {
     pub max_weight: i32,
     pub has_zero_weight: bool,
@@ -35,7 +41,13 @@ impl PrefixWordBounds {
 }
 
 impl PrefixIndexSummary {
-    fn include_row(&mut self, is_single_char: bool, unit_len: usize, code_len: usize, weight: i32) {
+    pub(crate) fn include_row(
+        &mut self,
+        is_single_char: bool,
+        unit_len: usize,
+        code_len: usize,
+        weight: i32,
+    ) {
         if is_single_char {
             self.contains_single = true;
             return;
@@ -50,7 +62,7 @@ impl PrefixIndexSummary {
         self.words = Some(self.words.map_or(row, |bounds| bounds.merge(row)));
     }
 
-    fn merge(self, other: Self) -> Self {
+    pub(crate) fn merge(self, other: Self) -> Self {
         let words = match (self.words, other.words) {
             (Some(left), Some(right)) => Some(left.merge(right)),
             (left, right) => left.or(right),
@@ -62,112 +74,106 @@ impl PrefixIndexSummary {
     }
 }
 
-enum NodeKind {
-    Branch([usize; 2]),
-    Leaf {
-        first_row: usize,
-        last_row_end: usize,
-    },
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct PrefixNodeRecord {
+    pub key_start: u32,
+    pub key_end: u32,
+    pub payload_a: u32,
+    pub payload_b: u32,
+    pub summary: PrefixIndexSummary,
+    pub is_branch: bool,
 }
 
-struct Node {
-    keys: Range<usize>,
-    summary: PrefixIndexSummary,
-    kind: NodeKind,
-}
-
-struct RowBlock {
-    first_key: usize,
-    first_row: usize,
-    end_key: usize,
-    last_row_end: usize,
-    summary: PrefixIndexSummary,
-}
-
-impl RowBlock {
-    fn finish(self) -> Node {
-        Node {
-            keys: self.first_key..self.end_key,
-            summary: self.summary,
-            kind: NodeKind::Leaf {
-                first_row: self.first_row,
-                last_row_end: self.last_row_end,
-            },
+impl PrefixNodeRecord {
+    pub(crate) fn encode(self) -> [u8; PREFIX_NODE_SIZE] {
+        let mut out = [0u8; PREFIX_NODE_SIZE];
+        out[0..4].copy_from_slice(&self.key_start.to_le_bytes());
+        out[4..8].copy_from_slice(&self.key_end.to_le_bytes());
+        out[8..12].copy_from_slice(&self.payload_a.to_le_bytes());
+        out[12..16].copy_from_slice(&self.payload_b.to_le_bytes());
+        let mut flags = 0u16;
+        if self.is_branch {
+            flags |= FLAG_IS_BRANCH;
         }
-    }
-}
-
-/// Immutable lexical row index shared by dictionary clones.
-#[derive(Default)]
-pub(crate) struct LexicalPrefixIndex {
-    nodes: Vec<Node>,
-}
-
-impl LexicalPrefixIndex {
-    pub(crate) fn build_lazy(dictionary: &MemoryDictionary) -> Self {
-        let leaf_count = dictionary.candidate_count().div_ceil(PREFIX_BLOCK_ROWS);
-        let mut nodes = Vec::with_capacity(leaf_count.saturating_mul(2).saturating_sub(1));
-        let mut block = None;
-        let mut row_count = 0;
-        for key_id in 0..dictionary.key_count() {
-            let code_len = dictionary.key_code(key_id as u32).chars().count();
-            let rows = dictionary.key_rows(key_id as u32);
-            for row_id in rows {
-                let text = dictionary.row_text(row_id);
-                let current = block.get_or_insert_with(|| RowBlock {
-                    first_key: key_id,
-                    first_row: row_id,
-                    end_key: key_id + 1,
-                    last_row_end: row_id + 1,
-                    summary: PrefixIndexSummary::default(),
-                });
-                current.end_key = key_id + 1;
-                current.last_row_end = row_id + 1;
-                current.summary.include_row(
-                    yivacy_types::is_single_candidate_char(text),
-                    yivacy_types::text_unit_len(text),
-                    code_len,
-                    dictionary.row_weight(row_id),
-                );
-                row_count += 1;
-                if row_count == PREFIX_BLOCK_ROWS {
-                    nodes.push(
-                        block
-                            .take()
-                            .expect("prefix block contains 64 rows")
-                            .finish(),
-                    );
-                    row_count = 0;
-                }
+        if self.summary.contains_single {
+            flags |= FLAG_CONTAINS_SINGLE;
+        }
+        if let Some(words) = self.summary.words {
+            flags |= FLAG_HAS_WORDS;
+            if words.has_zero_weight {
+                flags |= FLAG_HAS_ZERO_WEIGHT;
             }
+            out[16..20].copy_from_slice(&words.max_weight.to_le_bytes());
+            out[20..22].copy_from_slice(
+                &u16::try_from(words.min_text_len)
+                    .unwrap_or(u16::MAX)
+                    .to_le_bytes(),
+            );
+            out[22..24].copy_from_slice(
+                &u16::try_from(words.max_text_len)
+                    .unwrap_or(u16::MAX)
+                    .to_le_bytes(),
+            );
+            out[24..26].copy_from_slice(
+                &u16::try_from(words.min_code_len)
+                    .unwrap_or(u16::MAX)
+                    .to_le_bytes(),
+            );
         }
-        if let Some(block) = block {
-            nodes.push(block.finish());
+        out[26..28].copy_from_slice(&flags.to_le_bytes());
+        out
+    }
+
+    pub(crate) fn decode(bytes: &[u8]) -> Self {
+        let key_start = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        let key_end = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+        let payload_a = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+        let payload_b = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]);
+        let flags = u16::from_le_bytes([bytes[26], bytes[27]]);
+        let words = (flags & FLAG_HAS_WORDS != 0).then(|| PrefixWordBounds {
+            max_weight: i32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]),
+            has_zero_weight: flags & FLAG_HAS_ZERO_WEIGHT != 0,
+            min_text_len: usize::from(u16::from_le_bytes([bytes[20], bytes[21]])),
+            max_text_len: usize::from(u16::from_le_bytes([bytes[22], bytes[23]])),
+            min_code_len: usize::from(u16::from_le_bytes([bytes[24], bytes[25]])),
+        });
+        Self {
+            key_start,
+            key_end,
+            payload_a,
+            payload_b,
+            summary: PrefixIndexSummary {
+                contains_single: flags & FLAG_CONTAINS_SINGLE != 0,
+                words,
+            },
+            is_branch: flags & FLAG_IS_BRANCH != 0,
         }
-        if !nodes.is_empty() {
-            let end = nodes.len();
-            build_branches(&mut nodes, 0, end);
-        }
-        Self { nodes }
     }
 }
 
-fn build_branches(nodes: &mut Vec<Node>, start: usize, end: usize) -> usize {
+pub(crate) fn build_prefix_branches(
+    nodes: &mut Vec<PrefixNodeRecord>,
+    start: usize,
+    end: usize,
+) -> usize {
     if end - start == 1 {
         return start;
     }
     let middle = start + (end - start) / 2;
-    let left = build_branches(nodes, start, middle);
-    let right = build_branches(nodes, middle, end);
-    nodes.push(Node {
-        keys: nodes[left].keys.start..nodes[right].keys.end,
+    let left = build_prefix_branches(nodes, start, middle);
+    let right = build_prefix_branches(nodes, middle, end);
+    nodes.push(PrefixNodeRecord {
+        key_start: nodes[left].key_start,
+        key_end: nodes[right].key_end,
+        payload_a: left as u32,
+        payload_b: right as u32,
         summary: nodes[left].summary.merge(nodes[right].summary),
-        kind: NodeKind::Branch([left, right]),
+        is_branch: true,
     });
     nodes.len() - 1
 }
 
-/// A node in the in-memory lexical prefix tree.
+/// A node in the mapped lexical prefix tree.
 #[derive(Clone, Copy, Debug)]
 pub struct PrefixIndexNode<'a> {
     dictionary: &'a MemoryDictionary,
@@ -176,57 +182,66 @@ pub struct PrefixIndexNode<'a> {
 
 impl<'a> PrefixIndexNode<'a> {
     pub(crate) fn root(dictionary: &'a MemoryDictionary) -> Option<Self> {
-        let index = dictionary.prefix_index().nodes.len().checked_sub(1)?;
+        let index = dictionary.layout.prefix_node_count.checked_sub(1)?;
         Some(Self { dictionary, index })
     }
 
-    fn node(self) -> &'a Node {
-        &self.dictionary.prefix_index().nodes[self.index]
+    fn record(self) -> PrefixNodeRecord {
+        self.dictionary
+            .layout
+            .prefix_node(self.dictionary.bytes(), self.index)
     }
 
     /// Returns the lexical key positions covered by this node.
     pub fn key_range(self) -> Range<usize> {
-        self.node().keys.clone()
+        let record = self.record();
+        (record.key_start as usize)..(record.key_end as usize)
     }
 
     /// Returns the row classes and scoring bounds for this subtree.
     pub fn summary(self) -> PrefixIndexSummary {
-        self.node().summary
+        self.record().summary
     }
 
     /// Returns the child nodes in lexical order.
     pub fn children(self) -> Option<[Self; 2]> {
-        match self.node().kind {
-            NodeKind::Branch(children) => Some(children.map(|index| Self { index, ..self })),
-            NodeKind::Leaf { .. } => None,
+        let record = self.record();
+        if !record.is_branch {
+            return None;
+        }
+        let left = record.payload_a as usize;
+        let right = record.payload_b as usize;
+        if left < self.index && right < self.index {
+            Some([left, right].map(|index| Self { index, ..self }))
+        } else {
+            None
         }
     }
 
     /// Iterates a leaf's rows within the supplied lexical key range.
     pub fn rows(self, keys: Range<usize>) -> impl Iterator<Item = DictionaryEntryView<'a>> {
-        let node = self.node();
-        let (range, first_row, last_row_end) = match node.kind {
-            NodeKind::Leaf {
-                first_row,
-                last_row_end,
-            } => {
-                let range = keys.start.max(node.keys.start)..keys.end.min(node.keys.end);
-                (range, first_row, last_row_end)
-            }
-            NodeKind::Branch(_) => (0..0, 0, 0),
+        let record = self.record();
+        let node_start = record.key_start as usize;
+        let node_end = record.key_end as usize;
+        let (range, first_row, last_row_end) = if !record.is_branch {
+            let range = keys.start.max(node_start)..keys.end.min(node_end);
+            (range, record.payload_a as usize, record.payload_b as usize)
+        } else {
+            (0..0, 0, 0)
         };
         range.flat_map(move |key_id| {
             let rows = self.dictionary.key_rows(key_id as u32);
-            let start = if key_id == node.keys.start {
-                first_row
+            let start = if key_id == node_start {
+                first_row.clamp(rows.start, rows.end)
             } else {
                 rows.start
             };
-            let end = if key_id + 1 == node.keys.end {
-                last_row_end
+            let end = if key_id + 1 == node_end {
+                last_row_end.clamp(rows.start, rows.end)
             } else {
                 rows.end
             };
+            let start = start.min(end);
             self.dictionary.row_range(key_id as u32, start..end)
         })
     }

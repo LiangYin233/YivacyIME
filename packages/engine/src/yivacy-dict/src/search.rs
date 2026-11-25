@@ -1,6 +1,7 @@
 //! Spelling and pinyin-graph searches over the compiled indexes.
 
 use crate::dictionary::{MemoryDictionary, TrieCursor};
+use std::cell::RefCell;
 use std::collections::{BinaryHeap, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::AtomicBool;
@@ -66,13 +67,11 @@ pub struct SpellingCodeMatch {
     pub match_penalty: i32,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PinyinCodeMatch {
     pub start: usize,
     pub end: usize,
     pub key_id: u32,
-    pub code: String,
-    pub syllables: Vec<String>,
     pub correction_edits: u8,
     pub correction_syllables: u8,
     pub match_penalty: i32,
@@ -237,6 +236,48 @@ struct PinyinGraphSearchScratch {
     graph_edges: Vec<IndexedGraphEdge>,
 }
 
+#[derive(Default)]
+struct SpellingSearchScratch {
+    pending: BinaryHeap<SpellingQueueEntry>,
+    best_seen: FastHashMap<(TrieCursor, usize), (i32, usize)>,
+    matches: FastHashMap<usize, (i32, usize)>,
+}
+
+const MAX_RETAINED_SEEN: usize = 16_384;
+const MAX_RETAINED_MATCHES: usize = 8_192;
+
+impl PinyinGraphSearchScratch {
+    fn should_retain(&self) -> bool {
+        self.best_seen.capacity() <= MAX_RETAINED_SEEN
+            && self.matches.capacity() <= MAX_RETAINED_MATCHES
+    }
+}
+
+impl SpellingSearchScratch {
+    fn should_retain(&self) -> bool {
+        self.best_seen.capacity() <= MAX_RETAINED_SEEN
+            && self.matches.capacity() <= MAX_RETAINED_MATCHES
+    }
+}
+
+thread_local! {
+    static GRAPH_SEARCH_SCRATCH: RefCell<PinyinGraphSearchScratch> = RefCell::new(PinyinGraphSearchScratch::default());
+    static SPELLING_SEARCH_SCRATCH: RefCell<SpellingSearchScratch> = RefCell::new(SpellingSearchScratch::default());
+}
+
+fn with_scratch<T: Default + 'static, R>(
+    slot: &'static std::thread::LocalKey<RefCell<T>>,
+    retain: fn(&T) -> bool,
+    f: impl FnOnce(&mut T) -> R,
+) -> R {
+    let mut scratch = slot.with(RefCell::take);
+    let result = f(&mut scratch);
+    if retain(&scratch) {
+        slot.with(|cell| *cell.borrow_mut() = scratch);
+    }
+    result
+}
+
 impl PinyinGraphSearchScratch {
     fn reset_queue(&mut self, start: usize, root: TrieCursor, max_weight: i32) {
         self.pending.clear();
@@ -293,8 +334,7 @@ impl PinyinGraphSearchScratch {
     ) -> Option<()> {
         self.graph_edge_offsets.clear();
         self.graph_edges.clear();
-        let has_non_pinyin =
-            include_abbreviations && dictionary.non_pinyin_tokens.max_token_len > 0;
+        let has_non_pinyin = include_abbreviations && dictionary.syllable_index.max_token_len > 0;
         let input = graph.input();
         let mut char_positions = input.char_indices();
         for position in 0..=graph.input_len() {
@@ -339,8 +379,7 @@ impl PinyinGraphSearchScratch {
                 }
             }
             if has_non_pinyin && ch.is_ascii_lowercase() {
-                let bucket =
-                    &dictionary.non_pinyin_tokens.by_first_byte[usize::from(ch as u8 - b'a')];
+                let bucket = &dictionary.syllable_index.by_first_byte[usize::from(ch as u8 - b'a')];
                 if !bucket.is_empty() {
                     let tail = &input.as_bytes()[byte_offset..];
                     let ascii_len = tail
@@ -473,14 +512,14 @@ fn compact_pinyin_match_order(
         .then_with(|| left.is_partial.cmp(&right.is_partial))
 }
 
-struct SpellingSearchState {
-    pending: BinaryHeap<SpellingQueueEntry>,
-    best_seen: FastHashMap<(TrieCursor, usize), (i32, usize)>,
+struct SpellingSearchState<'a> {
+    pending: &'a mut BinaryHeap<SpellingQueueEntry>,
+    best_seen: &'a mut FastHashMap<(TrieCursor, usize), (i32, usize)>,
     scheduled: usize,
     max_states: usize,
 }
 
-impl SpellingSearchState {
+impl SpellingSearchState<'_> {
     fn schedule(
         &mut self,
         dictionary: &MemoryDictionary,
@@ -536,93 +575,104 @@ impl MemoryDictionary {
             node_index: 0,
             step: 0,
         };
-        let mut best_seen = FastHashMap::default();
-        best_seen.insert((root, 0usize), (0i32, 0usize));
-        let mut search = SpellingSearchState {
-            pending: BinaryHeap::from([SpellingQueueEntry {
-                max_weight: self.trie_max_weight(root),
-                match_penalty: 0,
-                omitted_letters: 0,
-                input_offset: 0,
-                cursor: root,
-            }]),
-            best_seen,
-            scheduled: 1,
-            max_states,
-        };
-        let mut matches = FastHashMap::<usize, (i32, usize)>::default();
-        let mut visited_states = 0usize;
-        let bytes = spelling.as_bytes();
+        with_scratch(
+            &SPELLING_SEARCH_SCRATCH,
+            SpellingSearchScratch::should_retain,
+            |scratch| {
+                scratch.pending.clear();
+                scratch.pending.push(SpellingQueueEntry {
+                    max_weight: self.trie_max_weight(root),
+                    match_penalty: 0,
+                    omitted_letters: 0,
+                    input_offset: 0,
+                    cursor: root,
+                });
+                scratch.best_seen.clear();
+                scratch.best_seen.insert((root, 0usize), (0i32, 0usize));
+                scratch.matches.clear();
 
-        while let Some(entry) = search.pending.pop() {
-            if is_cancelled(cancellation) {
-                return None;
-            }
-            if search
-                .best_seen
-                .get(&(entry.cursor, entry.input_offset))
-                .is_some_and(|best| *best < (entry.match_penalty, entry.omitted_letters))
-            {
-                continue;
-            }
-            if visited_states >= max_states {
-                break;
-            }
-            visited_states += 1;
+                let mut search = SpellingSearchState {
+                    pending: &mut scratch.pending,
+                    best_seen: &mut scratch.best_seen,
+                    scheduled: 1,
+                    max_states,
+                };
+                let matches = &mut scratch.matches;
+                let mut visited_states = 0usize;
+                let bytes = spelling.as_bytes();
 
-            let mut syllable_offset = entry.input_offset;
-            if syllable_offset > 0 && bytes.get(syllable_offset) == Some(&b'\'') {
-                syllable_offset += 1;
-            }
-            if syllable_offset == bytes.len() {
-                if entry.omitted_letters > 0 {
-                    if let Some(key_id) = self.trie_terminal(entry.cursor) {
-                        matches
-                            .entry(key_id)
-                            .and_modify(|best| {
-                                *best = (*best).min((entry.match_penalty, entry.omitted_letters))
-                            })
-                            .or_insert((entry.match_penalty, entry.omitted_letters));
+                while let Some(entry) = search.pending.pop() {
+                    if is_cancelled(cancellation) {
+                        return None;
                     }
+                    if search
+                        .best_seen
+                        .get(&(entry.cursor, entry.input_offset))
+                        .is_some_and(|best| *best < (entry.match_penalty, entry.omitted_letters))
+                    {
+                        continue;
+                    }
+                    if visited_states >= max_states {
+                        break;
+                    }
+                    visited_states += 1;
+
+                    let mut syllable_offset = entry.input_offset;
+                    if syllable_offset > 0 && bytes.get(syllable_offset) == Some(&b'\'') {
+                        syllable_offset += 1;
+                    }
+                    if syllable_offset == bytes.len() {
+                        if entry.omitted_letters > 0 {
+                            if let Some(key_id) = self.trie_terminal(entry.cursor) {
+                                matches
+                                    .entry(key_id)
+                                    .and_modify(|best| {
+                                        *best = (*best)
+                                            .min((entry.match_penalty, entry.omitted_letters))
+                                    })
+                                    .or_insert((entry.match_penalty, entry.omitted_letters));
+                            }
+                        }
+                        continue;
+                    }
+
+                    self.expand_spelling_children(
+                        entry,
+                        syllable_offset,
+                        bytes,
+                        rules,
+                        cancellation,
+                        &mut search,
+                    )?;
                 }
-                continue;
-            }
 
-            self.expand_spelling_children(
-                entry,
-                syllable_offset,
-                bytes,
-                rules,
-                cancellation,
-                &mut search,
-            )?;
-        }
-
-        let mut ranked: Vec<_> = matches
-            .into_iter()
-            .map(|(key_id, (match_penalty, omitted_letters))| {
-                (
-                    SpellingCodeMatch {
-                        key_id: key_id as u32,
-                        omitted_letters,
-                        match_penalty,
+                let mut ranked: Vec<_> = matches
+                    .drain()
+                    .map(|(key_id, (match_penalty, omitted_letters))| {
+                        (
+                            SpellingCodeMatch {
+                                key_id: key_id as u32,
+                                omitted_letters,
+                                match_penalty,
+                            },
+                            self.key_max_weight(key_id as u32),
+                        )
+                    })
+                    .collect();
+                retain_top_sorted(
+                    &mut ranked,
+                    limit,
+                    |(left, left_weight), (right, right_weight)| {
+                        right_weight
+                            .cmp(left_weight)
+                            .then_with(|| left.match_penalty.cmp(&right.match_penalty))
+                            .then_with(|| left.omitted_letters.cmp(&right.omitted_letters))
+                            .then_with(|| left.key_id.cmp(&right.key_id))
                     },
-                    self.key_max_weight(key_id as u32),
-                )
-            })
-            .collect();
-        retain_top_sorted(
-            &mut ranked,
-            limit,
-            |(left, left_weight), (right, right_weight)| {
-                right_weight
-                    .cmp(left_weight)
-                    .then_with(|| left.match_penalty.cmp(&right.match_penalty))
-                    .then_with(|| left.omitted_letters.cmp(&right.omitted_letters))
-                    .then_with(|| left.key_id.cmp(&right.key_id))
+                );
+                Some(ranked.into_iter().map(|(matched, _)| matched).collect())
             },
-        );
-        Some(ranked.into_iter().map(|(matched, _)| matched).collect())
+        )
     }
 
     fn expand_spelling_children(
@@ -632,7 +682,7 @@ impl MemoryDictionary {
         bytes: &[u8],
         rules: &yivacy_pinyin::SpellingRules,
         cancellation: Option<&AtomicBool>,
-        search: &mut SpellingSearchState,
+        search: &mut SpellingSearchState<'_>,
     ) -> Option<()> {
         let mut children = self.trie_children(entry.cursor);
         while let Some((syllable_id, next_cursor)) = children.next_with(self) {
@@ -771,45 +821,52 @@ impl MemoryDictionary {
             common_prefix.saturating_sub(
                 (yivacy_pinyin::MAX_PINYIN_SYLLABLE_LENGTH
                     + usize::from(graph.max_correction_edits() > 0))
-                .max(self.non_pinyin_tokens.max_token_len),
+                .max(self.syllable_index.max_token_len),
             )
         };
-        let mut cached_starts = Vec::with_capacity(graph.input_len());
-        let mut search_scratch = PinyinGraphSearchScratch::default();
-        let mut graph_edges_decoded = false;
-        for start in 0..graph.input_len() {
-            if is_cancelled(config.cancellation) {
-                return None;
-            }
-            let reusable = previous
-                .and_then(|cache| cache.starts.get(start))
-                .filter(|cached| {
-                    same_input
-                        || (start < reusable_position
-                            && cached.max_dependency_position < reusable_position)
-                });
-            if let Some(cached) = reusable {
-                cached_starts.push(CachedPinyinStartMatches {
-                    matches: Arc::clone(&cached.matches),
-                    max_dependency_position: cached.max_dependency_position,
-                });
-            } else {
-                if !graph_edges_decoded {
-                    search_scratch.decode_graph_edges(
-                        graph,
-                        self,
-                        config.mode.include_abbreviations(),
-                        config.cancellation,
-                    )?;
-                    graph_edges_decoded = true;
+        let cached_starts = with_scratch(
+            &GRAPH_SEARCH_SCRATCH,
+            PinyinGraphSearchScratch::should_retain,
+            |search_scratch| {
+                let mut cached_starts = Vec::with_capacity(graph.input_len());
+                let mut graph_edges_decoded = false;
+                for start in 0..graph.input_len() {
+                    if is_cancelled(config.cancellation) {
+                        return None;
+                    }
+                    let reusable =
+                        previous
+                            .and_then(|cache| cache.starts.get(start))
+                            .filter(|cached| {
+                                same_input
+                                    || (start < reusable_position
+                                        && cached.max_dependency_position < reusable_position)
+                            });
+                    if let Some(cached) = reusable {
+                        cached_starts.push(CachedPinyinStartMatches {
+                            matches: Arc::clone(&cached.matches),
+                            max_dependency_position: cached.max_dependency_position,
+                        });
+                    } else {
+                        if !graph_edges_decoded {
+                            search_scratch.decode_graph_edges(
+                                graph,
+                                self,
+                                config.mode.include_abbreviations(),
+                                config.cancellation,
+                            )?;
+                            graph_edges_decoded = true;
+                        }
+                        cached_starts.push(self.search_pinyin_graph_start(
+                            start,
+                            config,
+                            search_scratch,
+                        )?);
+                    }
                 }
-                cached_starts.push(self.search_pinyin_graph_start(
-                    start,
-                    config,
-                    &mut search_scratch,
-                )?);
-            }
-        }
+                Some(cached_starts)
+            },
+        )?;
 
         let result =
             self.merge_ranked_start_matches(&cached_starts, config.limit, config.cancellation)?;
@@ -851,8 +908,6 @@ impl MemoryDictionary {
                 start: head.start_index,
                 end: head.item.end,
                 key_id,
-                code: self.key_code(key_id).to_owned(),
-                syllables: self.key_syllables(key_id).map(str::to_owned).collect(),
                 correction_edits: head.item.correction_edits,
                 correction_syllables: head.item.correction_syllables,
                 match_penalty: head.item.match_penalty,

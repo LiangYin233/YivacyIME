@@ -1,181 +1,46 @@
-//! Compiles normalized dictionary rows into the 14-section image layout.
+//! Streaming dictionary compiler producing the 17-section image layout.
 
 use super::*;
+use crate::prefix_index::{
+    build_prefix_branches, PrefixIndexSummary, PrefixNodeRecord, PREFIX_BLOCK_ROWS,
+    PREFIX_NODE_SIZE,
+};
+use crate::{DictionaryEntry, MemoryDictionary};
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use yivacy_pinyin::{
     canonicalize_syllable, is_erased_spelling, is_pinyin_syllable, strip_code_separators,
 };
 use yivacy_types::{ErrorCode, YivacyError};
 
-use crate::DictionaryEntry;
-
-pub(crate) fn compile_image(
-    entries: impl IntoIterator<Item = DictionaryEntry>,
-) -> Result<Vec<u8>, YivacyError> {
-    let keys = canonicalize(entries)?;
-    if keys.len() > U24_MAX {
-        return Err(corrupt());
-    }
-
-    let syllables: Vec<String> = keys
-        .iter()
-        .flat_map(|key| key.syllables.iter().cloned())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let syllable_ids: HashMap<&str, u16> = syllables
-        .iter()
-        .enumerate()
-        .map(|(index, syllable)| {
-            u16::try_from(index)
-                .map(|id| (syllable.as_str(), id))
-                .map_err(|_| corrupt())
-        })
-        .collect::<Result<_, _>>()?;
-
-    let mut key_row_offsets = vec![0u32];
-    let mut key_syllable_offsets = vec![0u32];
-    let mut key_syllable_ids = Vec::new();
-    let mut key_code_offsets = vec![0u32];
-    let mut code_pool = Vec::new();
-    let mut row_text_offsets = vec![0u32];
-    let mut text_pool = Vec::new();
-    let mut row_annotation_offsets = vec![0u32];
-    let mut annotation_pool = Vec::new();
-    let mut row_weights = Vec::new();
-    let mut row_count = 0usize;
-    let mut spelling_builder = SyllableTrieBuilder::new();
-    let mut ids_buf = Vec::new();
-
-    for (key_index, key) in keys.iter().enumerate() {
-        let key_id = checked_u24(key_index)?;
-        let key_max_weight = key.rows[0].1;
-
-        if !key.syllables.is_empty() {
-            ids_buf.clear();
-            ids_buf.extend(
-                key.syllables
-                    .iter()
-                    .map(|syllable| syllable_ids[syllable.as_str()]),
-            );
-            key_syllable_ids.extend_from_slice(&ids_buf);
-            spelling_builder.insert(&ids_buf, key_id, key_max_weight)?;
-        }
-        key_syllable_offsets.push(u32::try_from(key_syllable_ids.len()).map_err(|_| corrupt())?);
-
-        append_pool_bytes(&mut code_pool, &mut key_code_offsets, key.code.as_bytes())?;
-
-        for (text, weight, annotation) in &key.rows {
-            append_pool_bytes(&mut text_pool, &mut row_text_offsets, text.as_bytes())?;
-            append_pool_bytes(
-                &mut annotation_pool,
-                &mut row_annotation_offsets,
-                annotation.as_deref().unwrap_or("").as_bytes(),
-            )?;
-            row_weights.push(*weight);
-            row_count += 1;
-        }
-        key_row_offsets.push(u32::try_from(row_count).map_err(|_| corrupt())?);
-    }
-
-    let mut syllable_offsets = vec![0u32];
-    let mut syllable_pool = Vec::new();
-    for syllable in &syllables {
-        append_pool_bytes(
-            &mut syllable_pool,
-            &mut syllable_offsets,
-            syllable.as_bytes(),
-        )?;
-    }
-
-    let spelling_trie = spelling_builder.finish()?;
-
-    let mut output = vec![0u8; DATA_START];
-    output[..HEADER_SIZE].copy_from_slice(MAGIC);
-
-    write_le_section(
-        &mut output,
-        section::KEY_ROW_OFFSETS,
-        &key_row_offsets,
-        u32::to_le_bytes,
-    )?;
-    write_le_section(
-        &mut output,
-        section::KEY_SYLLABLE_OFFSETS,
-        &key_syllable_offsets,
-        u32::to_le_bytes,
-    )?;
-    write_le_section(
-        &mut output,
-        section::KEY_SYLLABLE_IDS,
-        &key_syllable_ids,
-        u16::to_le_bytes,
-    )?;
-    write_le_section(
-        &mut output,
-        section::SYLLABLE_OFFSETS,
-        &syllable_offsets,
-        u32::to_le_bytes,
-    )?;
-    write_section_bytes(&mut output, section::SYLLABLE_POOL, &syllable_pool)?;
-    write_le_section(
-        &mut output,
-        section::KEY_CODE_OFFSETS,
-        &key_code_offsets,
-        u32::to_le_bytes,
-    )?;
-    write_section_bytes(&mut output, section::CODE_POOL, &code_pool)?;
-    write_le_section(
-        &mut output,
-        section::ROW_TEXT_OFFSETS,
-        &row_text_offsets,
-        u32::to_le_bytes,
-    )?;
-    write_section_bytes(&mut output, section::TEXT_POOL, &text_pool)?;
-    write_le_section(
-        &mut output,
-        section::ROW_WEIGHTS,
-        &row_weights,
-        i32::to_le_bytes,
-    )?;
-    write_section(&mut output, section::SPELLING_NODES, |buf| {
-        for node in &spelling_trie.nodes {
-            buf.extend_from_slice(node);
-        }
-    })?;
-    write_le_section(
-        &mut output,
-        section::SPELLING_LABELS,
-        &spelling_trie.labels,
-        u16::to_le_bytes,
-    )?;
-    write_le_section(
-        &mut output,
-        section::ROW_ANNOTATION_OFFSETS,
-        &row_annotation_offsets,
-        u32::to_le_bytes,
-    )?;
-    write_section_bytes(&mut output, section::ANNOTATION_POOL, &annotation_pool)?;
-
-    Ok(output)
+/// Outcome of feeding one [`DictionaryEntry`] into [`DictionaryBuilder::push`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DictionaryInsertOutcome {
+    Inserted,
+    DuplicateMerged,
+    Skipped,
 }
 
-struct RowRecord {
-    weight: i32,
-    annotation: Option<String>,
+/// Streaming dictionary compiler that interns syllables and deduplicates rows incrementally.
+#[derive(Debug, Default)]
+pub struct DictionaryBuilder {
+    syllables: Vec<String>,
+    syllable_to_id: HashMap<String, u16>,
+    readings: BTreeMap<Vec<u16>, RowBucket>,
+    literals: BTreeMap<String, RowBucket>,
 }
 
-type RowBucket = BTreeMap<String, RowRecord>;
+impl DictionaryBuilder {
+    pub fn new() -> Self {
+        Self::default()
+    }
 
-fn canonicalize(
-    entries: impl IntoIterator<Item = DictionaryEntry>,
-) -> Result<Vec<CompiledKey>, YivacyError> {
-    let mut readings = BTreeMap::<Vec<String>, RowBucket>::new();
-    let mut literals = BTreeMap::<String, RowBucket>::new();
-    for mut entry in entries {
+    pub fn push(
+        &mut self,
+        mut entry: DictionaryEntry,
+    ) -> Result<DictionaryInsertOutcome, YivacyError> {
         if entry.text.is_empty() {
-            continue;
+            return Ok(DictionaryInsertOutcome::Skipped);
         }
         if !yivacy_types::is_valid_entry_text(&entry.text) {
             return Err(YivacyError::new(ErrorCode::Parse));
@@ -191,69 +56,410 @@ fn canonicalize(
         }
         entry.weight = entry.weight.max(0);
         if entry.reading_is_authoritative {
-            entry.syllables = entry
+            let canonical: Vec<String> = entry
                 .syllables
                 .iter()
                 .map(|syllable| canonicalize_syllable(syllable))
                 .collect();
-            if entry.syllables.is_empty()
-                || entry.syllables.iter().any(|syllable| {
+            if canonical.is_empty()
+                || canonical.iter().any(|syllable| {
                     syllable.is_empty() || !syllable.bytes().all(|byte| byte.is_ascii_lowercase())
                 })
-                || !entry
-                    .syllables
+                || !canonical
                     .iter()
                     .any(|syllable| is_pinyin_syllable(syllable))
             {
-                continue;
+                return Ok(DictionaryInsertOutcome::Skipped);
             }
-            let code = entry.syllables.concat();
-            if code.is_empty() || is_erased_spelling(&code) || entry.code != code {
-                continue;
+            if entry.code.is_empty()
+                || is_erased_spelling(&entry.code)
+                || !code_matches_syllables(&entry.code, &canonical)
+            {
+                return Ok(DictionaryInsertOutcome::Skipped);
             }
-            record_row_max(
-                readings.entry(entry.syllables).or_default(),
+            let mut ids = Vec::with_capacity(canonical.len());
+            for syllable in canonical {
+                ids.push(self.intern_syllable(syllable)?);
+            }
+            Ok(record_row_max(
+                self.readings.entry(ids).or_default(),
                 entry.text,
                 entry.weight,
                 annotation,
-            );
+            ))
         } else {
             let code = strip_code_separators(&entry.code);
             if code.is_empty() || is_erased_spelling(&code) {
-                continue;
+                return Ok(DictionaryInsertOutcome::Skipped);
             }
-            record_row_max(
-                literals.entry(code).or_default(),
+            Ok(record_row_max(
+                self.literals.entry(code).or_default(),
                 entry.text,
                 entry.weight,
                 annotation,
-            );
+            ))
         }
     }
 
-    let mut keys = Vec::with_capacity(readings.len() + literals.len());
-    for (syllables, rows) in readings {
-        let code = syllables.concat();
-        keys.push(CompiledKey {
-            syllables,
-            code,
-            rows: sorted_rows(rows),
+    pub fn compile_bytes(self) -> Result<Vec<u8>, YivacyError> {
+        let key_count = self.readings.len() + self.literals.len();
+        if key_count > U24_MAX {
+            return Err(corrupt());
+        }
+
+        let mut sorted_pairs: Vec<(String, u16)> = self
+            .syllables
+            .into_iter()
+            .enumerate()
+            .map(|(id, s)| (s, id as u16))
+            .collect();
+        sorted_pairs.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        let mut remap = vec![0u16; sorted_pairs.len()];
+        let mut syllables = Vec::with_capacity(sorted_pairs.len());
+        for (new_id, (syllable, old_id)) in sorted_pairs.into_iter().enumerate() {
+            remap[usize::from(old_id)] = new_id as u16;
+            syllables.push(syllable);
+        }
+        drop(self.syllable_to_id);
+
+        let mut keys = Vec::with_capacity(key_count);
+        for (mut ids, rows) in self.readings {
+            let mut code_len = 0usize;
+            for id in &mut ids {
+                let remapped = remap[usize::from(*id)];
+                *id = remapped;
+                code_len += syllables[usize::from(remapped)].len();
+            }
+            let mut code = String::with_capacity(code_len);
+            for &id in &ids {
+                code.push_str(&syllables[usize::from(id)]);
+            }
+            keys.push(CompiledKey {
+                syllables: ids,
+                code,
+                rows: sorted_rows(rows),
+            });
+        }
+        for (code, rows) in self.literals {
+            keys.push(CompiledKey {
+                syllables: Vec::new(),
+                code,
+                rows: sorted_rows(rows),
+            });
+        }
+        keys.sort_by(|left, right| {
+            left.code
+                .cmp(&right.code)
+                .then_with(|| left.syllables.cmp(&right.syllables))
         });
+
+        let mut key_row_offsets = Vec::with_capacity(key_count + 1);
+        key_row_offsets.push(0u32);
+        let mut key_syllable_offsets = Vec::with_capacity(key_count + 1);
+        key_syllable_offsets.push(0u32);
+        let mut key_syllable_ids = Vec::new();
+        let mut key_code_offsets = Vec::with_capacity(key_count + 1);
+        key_code_offsets.push(0u32);
+        let mut code_pool = Vec::new();
+        let mut row_text_offsets = vec![0u32];
+        let mut text_pool = Vec::new();
+        let mut annotation_row_ids = Vec::new();
+        let mut annotation_offsets = Vec::new();
+        let mut annotation_pool = Vec::new();
+        let mut row_weights = Vec::new();
+        let mut key_uniform_unit_len = vec![0u8; key_count.div_ceil(8)];
+        let mut prefix_nodes = Vec::new();
+        let mut row_count = 0usize;
+        let mut weight_stats = WeightStats::new();
+        let mut spelling_builder = SyllableTrieBuilder::new();
+
+        let mut current_block: Option<PendingPrefixBlock> = None;
+        let mut block_row_count = 0usize;
+
+        for (key_index, key) in keys.iter().enumerate() {
+            let key_id = checked_u24(key_index)?;
+            let key_max_weight = key.rows[0].1;
+
+            if !key.syllables.is_empty() {
+                key_syllable_ids.extend_from_slice(&key.syllables);
+                spelling_builder.insert(&key.syllables, key_id, key_max_weight)?;
+            }
+            key_syllable_offsets
+                .push(u32::try_from(key_syllable_ids.len()).map_err(|_| corrupt())?);
+
+            append_pool_bytes(&mut code_pool, &mut key_code_offsets, key.code.as_bytes())?;
+            let code_len = key.code.chars().count();
+
+            let mut first_unit_len = None;
+            let mut uniform_len = true;
+
+            for (text, weight, annotation) in &key.rows {
+                append_pool_bytes(&mut text_pool, &mut row_text_offsets, text.as_bytes())?;
+                if let Some(annotation) = annotation.as_deref() {
+                    if annotation_offsets.is_empty() {
+                        annotation_offsets.push(0u32);
+                    }
+                    annotation_row_ids.push(u32::try_from(row_count).map_err(|_| corrupt())?);
+                    append_pool_bytes(
+                        &mut annotation_pool,
+                        &mut annotation_offsets,
+                        annotation.as_bytes(),
+                    )?;
+                }
+                row_weights.push(*weight);
+                weight_stats.add(*weight);
+
+                let unit_len = yivacy_types::text_unit_len(text);
+                match first_unit_len {
+                    None => first_unit_len = Some(unit_len),
+                    Some(first) => uniform_len &= unit_len == first,
+                }
+
+                let block = current_block.get_or_insert_with(|| PendingPrefixBlock {
+                    first_key: key_index,
+                    first_row: row_count,
+                    end_key: key_index + 1,
+                    last_row_end: row_count + 1,
+                    summary: PrefixIndexSummary::default(),
+                });
+                block.end_key = key_index + 1;
+                block.last_row_end = row_count + 1;
+                block.summary.include_row(
+                    yivacy_types::is_single_candidate_char(text),
+                    unit_len,
+                    code_len,
+                    *weight,
+                );
+                row_count += 1;
+                block_row_count += 1;
+                if block_row_count == PREFIX_BLOCK_ROWS {
+                    prefix_nodes.push(
+                        current_block
+                            .take()
+                            .expect("prefix block contains 64 rows")
+                            .finish(),
+                    );
+                    block_row_count = 0;
+                }
+            }
+            if uniform_len {
+                key_uniform_unit_len[key_index >> 3] |= 1u8 << (key_index & 7);
+            }
+            key_row_offsets.push(u32::try_from(row_count).map_err(|_| corrupt())?);
+        }
+        drop(keys);
+
+        if let Some(block) = current_block {
+            prefix_nodes.push(block.finish());
+        }
+        if !prefix_nodes.is_empty() {
+            let leaf_end = prefix_nodes.len();
+            build_prefix_branches(&mut prefix_nodes, 0, leaf_end);
+        }
+
+        let mut syllable_offsets = Vec::with_capacity(syllables.len() + 1);
+        syllable_offsets.push(0u32);
+        let mut syllable_pool = Vec::new();
+        for syllable in &syllables {
+            append_pool_bytes(
+                &mut syllable_pool,
+                &mut syllable_offsets,
+                syllable.as_bytes(),
+            )?;
+        }
+        drop(syllables);
+
+        let spelling_trie = spelling_builder.finish()?;
+
+        let section_lengths = [
+            key_row_offsets.len() * 4,
+            key_syllable_offsets.len() * 4,
+            key_syllable_ids.len() * 2,
+            syllable_offsets.len() * 4,
+            syllable_pool.len(),
+            key_code_offsets.len() * 4,
+            code_pool.len(),
+            row_text_offsets.len() * 4,
+            text_pool.len(),
+            row_weights.len() * 4,
+            spelling_trie.nodes.len() * NODE_SIZE,
+            spelling_trie.labels.len() * 2,
+            annotation_row_ids.len() * 4,
+            annotation_offsets.len() * 4,
+            annotation_pool.len(),
+            key_uniform_unit_len.len(),
+            prefix_nodes.len() * PREFIX_NODE_SIZE,
+        ];
+        let mut total_size = DATA_START;
+        for (index, &len) in section_lengths.iter().enumerate() {
+            total_size = total_size.checked_add(len).ok_or_else(corrupt)?;
+            if index + 1 < SECTION_COUNT {
+                total_size = align_to_eight(total_size);
+            }
+        }
+        if total_size > u32::MAX as usize {
+            return Err(corrupt());
+        }
+
+        let mut output = Vec::with_capacity(total_size);
+        output.resize(DATA_START, 0);
+        output[..MAGIC.len()].copy_from_slice(MAGIC);
+        output[HEADER_TOTAL_WEIGHT_OFFSET..HEADER_TOTAL_WEIGHT_OFFSET + 8]
+            .copy_from_slice(&weight_stats.total().to_le_bytes());
+        output[HEADER_MIN_POS_WEIGHT_OFFSET..HEADER_MIN_POS_WEIGHT_OFFSET + 4]
+            .copy_from_slice(&weight_stats.minimum_positive().to_le_bytes());
+        let zero_count_u32 = u32::try_from(weight_stats.zero_count()).map_err(|_| corrupt())?;
+        output[HEADER_ZERO_COUNT_OFFSET..HEADER_ZERO_COUNT_OFFSET + 4]
+            .copy_from_slice(&zero_count_u32.to_le_bytes());
+
+        write_le_section(
+            &mut output,
+            section::KEY_ROW_OFFSETS,
+            &key_row_offsets,
+            u32::to_le_bytes,
+        )?;
+        write_le_section(
+            &mut output,
+            section::KEY_SYLLABLE_OFFSETS,
+            &key_syllable_offsets,
+            u32::to_le_bytes,
+        )?;
+        write_le_section(
+            &mut output,
+            section::KEY_SYLLABLE_IDS,
+            &key_syllable_ids,
+            u16::to_le_bytes,
+        )?;
+        write_le_section(
+            &mut output,
+            section::SYLLABLE_OFFSETS,
+            &syllable_offsets,
+            u32::to_le_bytes,
+        )?;
+        write_section_bytes(&mut output, section::SYLLABLE_POOL, &syllable_pool)?;
+        write_le_section(
+            &mut output,
+            section::KEY_CODE_OFFSETS,
+            &key_code_offsets,
+            u32::to_le_bytes,
+        )?;
+        write_section_bytes(&mut output, section::CODE_POOL, &code_pool)?;
+        write_le_section(
+            &mut output,
+            section::ROW_TEXT_OFFSETS,
+            &row_text_offsets,
+            u32::to_le_bytes,
+        )?;
+        write_section_bytes(&mut output, section::TEXT_POOL, &text_pool)?;
+        write_le_section(
+            &mut output,
+            section::ROW_WEIGHTS,
+            &row_weights,
+            i32::to_le_bytes,
+        )?;
+        write_section(&mut output, section::SPELLING_NODES, |buf| {
+            for node in &spelling_trie.nodes {
+                buf.extend_from_slice(node);
+            }
+        })?;
+        write_le_section(
+            &mut output,
+            section::SPELLING_LABELS,
+            &spelling_trie.labels,
+            u16::to_le_bytes,
+        )?;
+        write_le_section(
+            &mut output,
+            section::ANNOTATION_ROW_IDS,
+            &annotation_row_ids,
+            u32::to_le_bytes,
+        )?;
+        write_le_section(
+            &mut output,
+            section::ANNOTATION_OFFSETS,
+            &annotation_offsets,
+            u32::to_le_bytes,
+        )?;
+        write_section_bytes(&mut output, section::ANNOTATION_POOL, &annotation_pool)?;
+        write_section_bytes(
+            &mut output,
+            section::KEY_UNIFORM_UNIT_LEN,
+            &key_uniform_unit_len,
+        )?;
+        write_section(&mut output, section::PREFIX_INDEX_NODES, |buf| {
+            for node in &prefix_nodes {
+                buf.extend_from_slice(&node.encode());
+            }
+        })?;
+
+        Ok(output)
     }
-    for (code, rows) in literals {
-        keys.push(CompiledKey {
-            syllables: Vec::new(),
-            code,
-            rows: sorted_rows(rows),
-        });
+
+    pub fn build(self) -> Result<MemoryDictionary, YivacyError> {
+        let bytes = self.compile_bytes()?;
+        MemoryDictionary::from_bytes(bytes)
     }
-    keys.sort_by(|left, right| {
-        left.code
-            .cmp(&right.code)
-            .then_with(|| left.syllables.cmp(&right.syllables))
-    });
-    Ok(keys)
+
+    fn intern_syllable(&mut self, syllable: String) -> Result<u16, YivacyError> {
+        if let Some(&id) = self.syllable_to_id.get(syllable.as_str()) {
+            return Ok(id);
+        }
+        let id = u16::try_from(self.syllables.len()).map_err(|_| corrupt())?;
+        self.syllable_to_id.insert(syllable.clone(), id);
+        self.syllables.push(syllable);
+        Ok(id)
+    }
 }
+
+pub(crate) fn compile_image(
+    entries: impl IntoIterator<Item = DictionaryEntry>,
+) -> Result<Vec<u8>, YivacyError> {
+    let mut builder = DictionaryBuilder::new();
+    for entry in entries {
+        builder.push(entry)?;
+    }
+    builder.compile_bytes()
+}
+
+fn code_matches_syllables(code: &str, syllables: &[String]) -> bool {
+    let mut rest = code;
+    for syllable in syllables {
+        let Some(tail) = rest.strip_prefix(syllable.as_str()) else {
+            return false;
+        };
+        rest = tail;
+    }
+    rest.is_empty()
+}
+
+struct PendingPrefixBlock {
+    first_key: usize,
+    first_row: usize,
+    end_key: usize,
+    last_row_end: usize,
+    summary: PrefixIndexSummary,
+}
+
+impl PendingPrefixBlock {
+    fn finish(self) -> PrefixNodeRecord {
+        PrefixNodeRecord {
+            key_start: self.first_key as u32,
+            key_end: self.end_key as u32,
+            payload_a: self.first_row as u32,
+            payload_b: self.last_row_end as u32,
+            summary: self.summary,
+            is_branch: false,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct RowRecord {
+    weight: i32,
+    annotation: Option<String>,
+}
+
+type RowBucket = BTreeMap<String, RowRecord>;
 
 fn append_pool_bytes(
     pool: &mut Vec<u8>,
@@ -266,7 +472,12 @@ fn append_pool_bytes(
     Ok(())
 }
 
-fn record_row_max(rows: &mut RowBucket, text: String, weight: i32, annotation: Option<String>) {
+fn record_row_max(
+    rows: &mut RowBucket,
+    text: String,
+    weight: i32,
+    annotation: Option<String>,
+) -> DictionaryInsertOutcome {
     match rows.entry(text) {
         Entry::Occupied(mut entry) => {
             let record = entry.get_mut();
@@ -277,9 +488,11 @@ fn record_row_max(rows: &mut RowBucket, text: String, weight: i32, annotation: O
                     (left, right) => left.or(right),
                 };
             }
+            DictionaryInsertOutcome::DuplicateMerged
         }
         Entry::Vacant(entry) => {
             entry.insert(RowRecord { weight, annotation });
+            DictionaryInsertOutcome::Inserted
         }
     }
 }
@@ -301,7 +514,7 @@ fn sorted_rows(rows: RowBucket) -> Vec<(String, i32, Option<String>)> {
 }
 
 struct CompiledKey {
-    syllables: Vec<String>,
+    syllables: Vec<u16>,
     code: String,
     rows: Vec<(String, i32, Option<String>)>,
 }
@@ -374,6 +587,7 @@ impl SyllableTrieBuilder {
     }
 
     fn finish(self) -> Result<BuiltTrie, YivacyError> {
+        drop(self.child_by_parent_and_symbol);
         compress_trie(&self.nodes, &self.parent_symbols)
     }
 }

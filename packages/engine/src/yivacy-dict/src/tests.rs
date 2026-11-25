@@ -258,6 +258,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn image_round_trips_shares_backing_on_clone_and_rejects_corruption() {
             let dict = sample_dictionary();
+            dict.validate().unwrap();
             let clone = dict.clone();
             assert_eq!(dict.backing_strong_count(), 2);
             assert_eq!(dict.owner_id(), clone.owner_id());
@@ -266,7 +267,19 @@ macro_rules! yivacy_tests {
             assert_eq!(&bytes[..4], b"YVDI");
             assert_eq!(DATA_START % 8, 0);
 
+            // Empty annotation section collapses to 0 bytes when no rows carry annotations.
+            let unannotated = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("你", ["ni"], 20),
+                DictionaryEntry::from_syllables("你好", ["ni", "hao"], 10),
+            ]);
+            unannotated.validate().unwrap();
+            let unannotated_bytes = unannotated.to_image_bytes();
+            assert_eq!(section_range(unannotated_bytes, section::ANNOTATION_ROW_IDS).1, 0);
+            assert_eq!(section_range(unannotated_bytes, section::ANNOTATION_OFFSETS).1, 0);
+            assert_eq!(section_range(unannotated_bytes, section::ANNOTATION_POOL).1, 0);
+
             let parsed = MemoryDictionary::from_bytes(bytes.clone()).unwrap();
+            parsed.validate().unwrap();
             assert_eq!(parsed, dict);
             assert_ne!(parsed.owner_id(), dict.owner_id());
             assert_eq!(parsed.lookup("ni", 8).next().unwrap().annotation(), None);
@@ -278,18 +291,19 @@ macro_rules! yivacy_tests {
             let temp = TempFile::new("mapped");
             std::fs::write(&temp.0, &bytes).unwrap();
             let mapped = crate::load_image_file(&temp.0).unwrap();
+            mapped.validate().unwrap();
             assert_eq!(mapped, dict);
 
             drop(dict);
             assert_eq!(clone.backing_strong_count(), 1);
 
-            let mut mutations: Vec<Vec<u8>> = vec![
+            let mut header_mutations: Vec<Vec<u8>> = vec![
                 bytes[..HEADER_SIZE].to_vec(),
                 bytes[..DATA_START - 1].to_vec(),
             ];
             let mut bad_magic = bytes.clone();
             bad_magic[..4].copy_from_slice(b"YDI1");
-            mutations.push(bad_magic);
+            header_mutations.push(bad_magic);
 
             for sec in [
                 section::KEY_ROW_OFFSETS,
@@ -297,44 +311,54 @@ macro_rules! yivacy_tests {
                 section::SYLLABLE_OFFSETS,
                 section::KEY_CODE_OFFSETS,
                 section::ROW_TEXT_OFFSETS,
-                section::ROW_ANNOTATION_OFFSETS,
+                section::ANNOTATION_OFFSETS,
             ] {
                 let mut m = bytes.clone();
                 let (start, _) = section_range(&bytes, sec);
                 write_u32(&mut m, start, u32::MAX);
-                mutations.push(m);
+                header_mutations.push(m);
             }
-
-            let mut bad_syl = bytes.clone();
-            let (syl_off, _) = section_range(&bytes, section::KEY_SYLLABLE_IDS);
-            write_u16(&mut bad_syl, syl_off, u16::MAX);
-            mutations.push(bad_syl);
 
             let (nodes, _) = section_range(&bytes, section::SPELLING_NODES);
             let mut bad_child = bytes.clone();
             write_u24(&mut bad_child, nodes, 0x00ff_ffff);
-            mutations.push(bad_child);
+            header_mutations.push(bad_child);
 
             let mut disconnected = bytes.clone();
             write_u16(&mut disconnected, nodes + 3, 0);
-            mutations.push(disconnected);
+            header_mutations.push(disconnected);
+
+            for (i, mutated) in header_mutations.into_iter().enumerate() {
+                assert_eq!(
+                    MemoryDictionary::from_bytes(mutated).err().map(|e| e.code()),
+                    Some(ErrorCode::CorruptPack),
+                    "header corruption case {i}"
+                );
+            }
+
+            let mut interior_mutations: Vec<Vec<u8>> = Vec::new();
+            let mut bad_syl = bytes.clone();
+            let (syl_off, _) = section_range(&bytes, section::KEY_SYLLABLE_IDS);
+            write_u16(&mut bad_syl, syl_off, u16::MAX);
+            interior_mutations.push(bad_syl);
 
             let mut bad_label = bytes.clone();
             let (labels, _) = section_range(&bytes, section::SPELLING_LABELS);
             write_u16(&mut bad_label, labels, u16::MAX);
-            mutations.push(bad_label);
+            interior_mutations.push(bad_label);
 
             let first_child = (read_u32(&bytes, nodes) & 0x00ff_ffff) as usize;
             let mut bad_label_off = bytes;
             let off = nodes + first_child * NODE_SIZE + NODE_LABEL_OFFSET;
             bad_label_off[off..off + 3].fill(0xff);
-            mutations.push(bad_label_off);
+            interior_mutations.push(bad_label_off);
 
-            for (i, mutated) in mutations.into_iter().enumerate() {
+            for (i, mutated) in interior_mutations.into_iter().enumerate() {
+                let corrupted = MemoryDictionary::from_bytes(mutated).unwrap();
                 assert_eq!(
-                    MemoryDictionary::from_bytes(mutated).err().map(|e| e.code()),
+                    corrupted.validate().err().map(|e| e.code()),
                     Some(ErrorCode::CorruptPack),
-                    "corruption case {i}"
+                    "interior corruption case {i}"
                 );
             }
         }
@@ -468,7 +492,7 @@ macro_rules! yivacy_tests {
                         dict.codes_matching_pinyin_graph(&graph, 0, 512, 64, None, None).unwrap();
                     let graph_hit = graph_matches
                         .iter()
-                        .any(|m| m.code == code && m.end == input.len());
+                        .any(|m| dict.key_code(m.key_id) == code && m.end == input.len());
                     assert_eq!(index_hit, enabled, "index {input} fl={first_letter} r={retroflex}");
                     assert_eq!(graph_hit, enabled, "graph {input} fl={first_letter} r={retroflex}");
                 }
@@ -511,15 +535,19 @@ macro_rules! yivacy_tests {
                 .codes_matching_pinyin_graph(&PinyinGraph::new("xian", 0), 0, 128, 16, None, None)
                 .unwrap()
                 .0;
-            assert_eq!(xian[0].syllables, ["xi", "an"]);
+            assert!(dict.key_syllables(xian[0].key_id).eq(["xi", "an"]));
 
             // Apostrophe rejects single-syllable "xian".
             let sep = dict
                 .codes_matching_pinyin_graph(&PinyinGraph::new("xi'an", 0), 0, 128, 32, None, None)
                 .unwrap()
                 .0;
-            assert!(sep.iter().any(|m| m.end == 5 && m.syllables == ["xi", "an"]));
-            assert!(!sep.iter().any(|m| m.end == 5 && m.syllables == ["xian"]));
+            assert!(sep
+                .iter()
+                .any(|m| m.end == 5 && dict.key_syllables(m.key_id).eq(["xi", "an"])));
+            assert!(!sep
+                .iter()
+                .any(|m| m.end == 5 && dict.key_syllables(m.key_id).eq(["xian"])));
 
             // Corrections require matching max_edits budget.
             let sji = PinyinGraph::new("sji", 1);
@@ -528,13 +556,13 @@ macro_rules! yivacy_tests {
                 .unwrap()
                 .0
                 .iter()
-                .any(|m| m.code == "shi" && m.correction_edits == 1));
+                .any(|m| dict.key_code(m.key_id) == "shi" && m.correction_edits == 1));
             assert!(dict
                 .codes_matching_pinyin_graph(&sji, 0, 128, 16, None, None)
                 .unwrap()
                 .0
                 .iter()
-                .all(|m| !(m.end == 3 && m.code == "shi")));
+                .all(|m| !(m.end == 3 && dict.key_code(m.key_id) == "shi")));
 
             // Incremental graph cache shares closed start positions and matches cold build.
             let before = "ni".repeat(12);
@@ -552,8 +580,8 @@ macro_rules! yivacy_tests {
                 .unwrap()
                 .0;
             assert_eq!(inc, cold);
-            assert_eq!(old_matches[0].code, "ni");
-            assert_eq!(inc[0].code, "hao");
+            assert_eq!(dict.key_code(old_matches[0].key_id), "ni");
+            assert_eq!(dict.key_code(inc[0].key_id), "hao");
             assert!(old_cache.shares_start_with(&new_cache, 0));
         }
 
@@ -581,7 +609,7 @@ macro_rules! yivacy_tests {
                 .0;
             assert!(partial
                 .iter()
-                .any(|m| m.code == "sanwumarblue" && m.is_partial && m.end == 9));
+                .any(|m| dict.key_code(m.key_id) == "sanwumarblue" && m.is_partial && m.end == 9));
 
             // Incremental cache must invalidate back past 9-char non-pinyin token `bluetooth`.
             let before = "bluetoot";
@@ -606,7 +634,9 @@ macro_rules! yivacy_tests {
                         .unwrap()
                         .0;
                     assert_eq!(matches, cold);
-                    assert!(matches.iter().any(|m| m.code == "bluetootherji" && !m.is_partial));
+                    assert!(matches
+                        .iter()
+                        .any(|m| dict.key_code(m.key_id) == "bluetootherji" && !m.is_partial));
                 }
             }
         }

@@ -116,9 +116,11 @@ fn valid_effective_frequency(limits: &StoreLimits, value: f64) -> bool {
 pub(super) fn valid_reading(reading: &[String]) -> bool {
     reading.len() <= 256
         && reading.iter().map(String::len).sum::<usize>() <= 1_024
-        && reading
-            .iter()
-            .all(|syllable| !syllable.is_empty() && syllable.len() <= 64)
+        && reading.iter().all(|syllable| {
+            !syllable.is_empty()
+                && syllable.len() <= 64
+                && !syllable.chars().any(char::is_whitespace)
+        })
 }
 
 pub(super) fn valid_entry_code(code: &str) -> bool {

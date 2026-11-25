@@ -560,5 +560,57 @@ macro_rules! yivacy_tests {
             assert_eq!(store.export_json().unwrap(), before);
             conn.execute_batch("DROP TRIGGER reject_merge;").unwrap();
         }
+
+        #[test]
+        fn space_separated_readings_batched_commits_and_context_limits_remain_consistent() {
+            let db = TempDb::new("batch-context");
+            let limits = StoreLimits {
+                max_context_entries: 2,
+                event_publication_batch: 4,
+                ..fast_retry_limits()
+            };
+            let store = LearningStore::open_with_limits(db.path(), limits).unwrap();
+
+            // Non-empty authoritative reading persists space-separated and survives empty-reading upserts.
+            let with_reading = path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]);
+            assert!(store.record(with_reading));
+            let mut empty_reading = plain_event("jiayi", "甲乙");
+            empty_reading.token_path = vec![
+                LearningToken { code: "p".into(), text: "丙".into(), reading: Vec::new() },
+                LearningToken { code: "d".into(), text: "丁".into(), reading: Vec::new() },
+            ];
+            assert!(store.record(empty_reading));
+            assert!(store.record(path_event("ab", "戊己", &[("a", "戊", &["a"]), ("b", "己", &["b"])])));
+            store.flush().unwrap();
+
+            let conn = rusqlite::Connection::open(db.path()).unwrap();
+            let stored_reading: String = conn
+                .query_row(
+                    "SELECT reading FROM user_entry WHERE code = 'jiayi' AND text = '甲乙'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(stored_reading, "jia yi");
+
+            // Context capacity limit (2) caps both unigrams and bigrams across batched events.
+            let unigram_count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM user_context_unigram", [], |row| row.get(0))
+                .unwrap();
+            let bigram_count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM user_context_bigram", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(unigram_count, 2);
+            assert_eq!(bigram_count, 2);
+
+            // Clearing frequency layer resets cached context counts so new context keys are admitted.
+            store.clear_dictionary(UserDictionaryClearScope::Frequency).unwrap();
+            assert!(store.record(path_event("xy", "新词", &[("x", "新", &["xin"]), ("y", "词", &["ci"])])));
+            store.flush().unwrap();
+            let post_clear_unigrams: i64 = conn
+                .query_row("SELECT COUNT(*) FROM user_context_unigram", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(post_clear_unigrams, 2);
+        }
     };
 }

@@ -3,12 +3,12 @@
 use crate::image::{
     corrupt, partition_point, section, table, ImageLayout, TrieNodeView, DATA_START, EMPTY_ID,
 };
-use crate::prefix_index::{LexicalPrefixIndex, PrefixIndexNode};
+use crate::prefix_index::PrefixIndexNode;
 use crate::DictionaryEntry;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use yivacy_types::{ErrorCode, YivacyError};
 
 static NEXT_DICTIONARY_OWNER_ID: AtomicU64 = AtomicU64::new(1);
@@ -31,7 +31,7 @@ impl AsRef<[u8]> for ImageBacking {
     }
 }
 
-/// Memory-maps a dictionary image file and structurally validates it in place.
+/// Memory-maps a dictionary image file and validates its header and syllable table.
 pub fn load_image_file(path: &Path) -> Result<MemoryDictionary, YivacyError> {
     let file = std::fs::File::open(path).map_err(|_| YivacyError::new(ErrorCode::Io))?;
     let metadata = file
@@ -41,7 +41,8 @@ pub fn load_image_file(path: &Path) -> Result<MemoryDictionary, YivacyError> {
         return Err(corrupt());
     }
     // SAFETY: the file handle stays open while creating the read-only map, and
-    // `from_backing` validates every section before returning the dictionary.
+    // `from_backing` validates the image header and boundary sentinels before
+    // returning the dictionary.
     let mapping = unsafe {
         memmap2::MmapOptions::new()
             .map(&file)
@@ -112,7 +113,7 @@ impl<'a> Iterator for SyllableIter<'a> {
         }
         let syllable_id = self.dictionary.key_syllable_id(self.next);
         self.next += 1;
-        Some(self.dictionary.syllable_text(syllable_id as usize))
+        Some(self.dictionary.syllable_text(usize::from(syllable_id)))
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -123,30 +124,84 @@ impl<'a> Iterator for SyllableIter<'a> {
 
 impl ExactSizeIterator for SyllableIter<'_> {}
 
-/// Reading tokens that are not pinyin syllables (for example `bluetooth`),
-/// bucketed by first letter.
-#[derive(Default)]
-pub(crate) struct NonPinyinTokenIndex {
-    pub(crate) by_first_byte: [Vec<u16>; 26],
-    pub(crate) max_token_len: usize,
+#[inline]
+fn hash_syllable_bytes(bytes: &[u8]) -> usize {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    (hash ^ (hash >> 32)) as usize
 }
 
-impl NonPinyinTokenIndex {
-    fn build(dictionary: &MemoryDictionary) -> Self {
-        let mut index = Self::default();
-        for id in 0..dictionary.layout.syllable_count {
-            let text = dictionary.syllable_text(id);
-            let Some(first) = text.bytes().next().filter(u8::is_ascii_lowercase) else {
+/// Pre-indexed lookup tables over the small `SYLLABLES` pool:
+/// 1. `lookup_slots` maps canonical syllable bytes to `id + 1` in O(1);
+/// 2. `by_first_byte` buckets non-pinyin reading tokens by initial ASCII letter.
+#[derive(Default)]
+pub(crate) struct SyllableIndex {
+    pub(crate) by_first_byte: [Vec<u16>; 26],
+    pub(crate) max_token_len: usize,
+    lookup_slots: Box<[u32]>,
+    lookup_mask: usize,
+}
+
+impl SyllableIndex {
+    fn build(layout: &ImageLayout, backing_bytes: &[u8]) -> Self {
+        let count = layout.syllable_count;
+        if count == 0 {
+            return Self::default();
+        }
+        let capacity = (count * 2).next_power_of_two().max(16);
+        let mask = capacity - 1;
+        let mut slots = vec![0u32; capacity].into_boxed_slice();
+        let mut by_first_byte: [Vec<u16>; 26] = Default::default();
+        let mut max_token_len = 0usize;
+
+        for id in 0..count {
+            let text = layout.syllable_str(backing_bytes, id);
+            let bytes = text.as_bytes();
+            let mut slot_index = hash_syllable_bytes(bytes) & mask;
+            while slots[slot_index] != 0 {
+                slot_index = (slot_index + 1) & mask;
+            }
+            slots[slot_index] = (id as u32) + 1;
+
+            let Some(first) = bytes.first().copied().filter(u8::is_ascii_lowercase) else {
                 continue;
             };
             if yivacy_pinyin::is_pinyin_syllable(text) {
                 continue;
             }
             let token_id = u16::try_from(id).expect("image validation bounds syllable ids to u16");
-            index.by_first_byte[usize::from(first - b'a')].push(token_id);
-            index.max_token_len = index.max_token_len.max(text.len());
+            by_first_byte[usize::from(first - b'a')].push(token_id);
+            max_token_len = max_token_len.max(bytes.len());
         }
-        index
+
+        Self {
+            by_first_byte,
+            max_token_len,
+            lookup_slots: slots,
+            lookup_mask: mask,
+        }
+    }
+
+    #[inline]
+    fn get(&self, dictionary: &MemoryDictionary, syllable: &[u8]) -> Option<u16> {
+        if self.lookup_slots.is_empty() {
+            return None;
+        }
+        let mut slot_index = hash_syllable_bytes(syllable) & self.lookup_mask;
+        loop {
+            let slot = self.lookup_slots[slot_index];
+            if slot == 0 {
+                return None;
+            }
+            let id = (slot - 1) as usize;
+            if dictionary.syllable_bytes(id) == syllable {
+                return Some(id as u16);
+            }
+            slot_index = (slot_index + 1) & self.lookup_mask;
+        }
     }
 }
 
@@ -155,9 +210,7 @@ pub struct MemoryDictionary {
     backing: Arc<ImageBacking>,
     pub(crate) layout: ImageLayout,
     pub(crate) owner_id: u64,
-    pub(crate) prefix_index: Arc<OnceLock<LexicalPrefixIndex>>,
-    pub(crate) non_pinyin_tokens: Arc<NonPinyinTokenIndex>,
-    pub(crate) key_uniform_unit_len: Arc<[bool]>,
+    pub(crate) syllable_index: Arc<SyllableIndex>,
 }
 
 impl std::fmt::Debug for MemoryDictionary {
@@ -202,30 +255,20 @@ impl MemoryDictionary {
     }
 
     fn from_backing(backing: Arc<ImageBacking>) -> Result<Self, YivacyError> {
-        let (layout, row_metrics) = ImageLayout::parse(backing.as_ref().as_ref())?;
-        let mut dictionary = Self {
+        let bytes = backing.as_ref().as_ref();
+        let layout = ImageLayout::parse_header(bytes)?;
+        let syllable_index = Arc::new(SyllableIndex::build(&layout, bytes));
+        Ok(Self {
             backing,
             layout,
             owner_id: next_dictionary_owner_id(),
-            prefix_index: Arc::new(OnceLock::new()),
-            non_pinyin_tokens: Arc::new(NonPinyinTokenIndex::default()),
-            key_uniform_unit_len: Arc::from([]),
-        };
-        let mut uniform = Vec::with_capacity(dictionary.layout.key_count);
-        for key_id in 0..dictionary.layout.key_count {
-            let rows = dictionary.key_rows(key_id as u32);
-            let slice = &row_metrics[rows];
-            let first_len = slice.first().map_or(0, |metric| metric.unit_len);
-            uniform.push(slice.iter().all(|metric| metric.unit_len == first_len));
-        }
-        dictionary.key_uniform_unit_len = uniform.into();
-        dictionary.non_pinyin_tokens = Arc::new(NonPinyinTokenIndex::build(&dictionary));
-        Ok(dictionary)
+            syllable_index,
+        })
     }
 
-    pub(crate) fn prefix_index(&self) -> &LexicalPrefixIndex {
-        self.prefix_index
-            .get_or_init(|| LexicalPrefixIndex::build_lazy(self))
+    /// Runs exhaustive structural and UTF-8 validation across every section.
+    pub fn validate(&self) -> Result<(), YivacyError> {
+        self.layout.validate_full(self.bytes())
     }
 
     pub fn to_image_bytes(&self) -> &[u8] {
@@ -252,10 +295,10 @@ impl MemoryDictionary {
 
     /// Returns whether every row of `key_id` shares the same character unit length.
     pub fn key_has_uniform_unit_len(&self, key_id: u32) -> bool {
-        self.key_uniform_unit_len
-            .get(key_id as usize)
-            .copied()
-            .unwrap_or(false)
+        (key_id as usize) < self.layout.key_count
+            && self
+                .layout
+                .key_has_uniform_unit_len(self.bytes(), key_id as usize)
     }
 
     /// Narrows a lexical key range to keys starting with `prefix`, returning `(exact_range, prefix_range)`.
@@ -267,16 +310,18 @@ impl MemoryDictionary {
         if bounds.is_empty() {
             return (0..0, 0..0);
         }
+        let prefix_bytes = prefix.as_bytes();
         let start = bounds.start
             + partition_point(bounds.len(), |offset| {
-                self.key_code((bounds.start + offset) as u32) < prefix
+                self.key_code_bytes((bounds.start + offset) as u32) < prefix_bytes
             });
         let prefix_len = partition_point(bounds.end - start, |offset| {
-            self.key_code((start + offset) as u32).starts_with(prefix)
+            self.key_code_bytes((start + offset) as u32)
+                .starts_with(prefix_bytes)
         });
         let prefix_end = start + prefix_len;
         let exact_len = partition_point(prefix_len, |offset| {
-            self.key_code((start + offset) as u32).len() == prefix.len()
+            self.key_code_bytes((start + offset) as u32).len() == prefix_bytes.len()
         });
         (start..start + exact_len, start..prefix_end)
     }
@@ -360,18 +405,21 @@ impl MemoryDictionary {
 
     /// Returns the key range covered by a lexical code prefix.
     pub fn prefix_code_range(&self, prefix: &str) -> Range<usize> {
-        let start = self.lower_bound_code(prefix);
+        let prefix_bytes = prefix.as_bytes();
+        let start = self.lower_bound_code_bytes(prefix_bytes);
         let len = partition_point(self.layout.key_count - start, |offset| {
-            self.key_code((start + offset) as u32).starts_with(prefix)
+            self.key_code_bytes((start + offset) as u32)
+                .starts_with(prefix_bytes)
         });
         start..start + len
     }
 
     /// Returns the key range whose flattened code equals `code`.
     pub fn exact_code_range(&self, code: &str) -> Range<usize> {
-        let start = self.lower_bound_code(code);
+        let code_bytes = code.as_bytes();
+        let start = self.lower_bound_code_bytes(code_bytes);
         let len = partition_point(self.layout.key_count - start, |offset| {
-            self.key_code((start + offset) as u32) <= code
+            self.key_code_bytes((start + offset) as u32) <= code_bytes
         });
         start..start + len
     }
@@ -384,9 +432,12 @@ impl MemoryDictionary {
     pub fn single_syllable_codes_for_initial(&self, initial: char) -> std::vec::IntoIter<String> {
         let root = self.node(0);
         let mut codes = Vec::new();
-        for child_idx in root.child_start..root.child_start + root.child_count {
+        for child_idx in self.trie_child_range(root) {
             let child = self.node(child_idx);
-            if child.label_len == 1 && child.terminal_id != EMPTY_ID {
+            if child.label_len == 1
+                && child.terminal_id != EMPTY_ID
+                && child.label_start < self.layout.label_count
+            {
                 let syllable_id =
                     self.layout
                         .u16_at(self.bytes(), section::SPELLING_LABELS, child.label_start);
@@ -412,18 +463,23 @@ impl MemoryDictionary {
     }
 
     pub fn row_text(&self, row_id: usize) -> &str {
+        if row_id >= self.layout.candidate_count {
+            return "";
+        }
         self.layout
             .table_str(self.bytes(), table::ROW_TEXTS, row_id)
     }
 
     pub(crate) fn row_weight(&self, row_id: usize) -> i32 {
+        if row_id >= self.layout.candidate_count {
+            return 0;
+        }
         self.layout
             .i32_at(self.bytes(), section::ROW_WEIGHTS, row_id)
     }
 
     pub(crate) fn row_annotation(&self, row_id: usize) -> &str {
-        self.layout
-            .table_str(self.bytes(), table::ROW_ANNOTATIONS, row_id)
+        self.layout.row_annotation(self.bytes(), row_id)
     }
 
     pub fn key_rows(&self, key_id: u32) -> Range<usize> {
@@ -446,9 +502,21 @@ impl MemoryDictionary {
             .is_empty()
     }
 
-    pub(crate) fn key_code(&self, key_id: u32) -> &str {
+    pub fn key_code(&self, key_id: u32) -> &str {
+        if (key_id as usize) >= self.layout.key_count {
+            return "";
+        }
         self.layout
             .table_str(self.bytes(), table::KEY_CODES, key_id as usize)
+    }
+
+    #[inline]
+    pub(crate) fn key_code_bytes(&self, key_id: u32) -> &[u8] {
+        if (key_id as usize) >= self.layout.key_count {
+            return &[];
+        }
+        self.layout
+            .table_bytes(self.bytes(), table::KEY_CODES, key_id as usize)
     }
 
     pub(crate) fn key_max_weight(&self, key_id: u32) -> i32 {
@@ -467,18 +535,31 @@ impl MemoryDictionary {
     }
 
     pub(crate) fn key_syllable_id(&self, position: usize) -> u16 {
+        let count = self.layout.item_count(section::KEY_SYLLABLE_IDS, 2);
+        if position >= count {
+            return u16::MAX;
+        }
         self.layout
             .u16_at(self.bytes(), section::KEY_SYLLABLE_IDS, position)
     }
 
-    pub(crate) fn syllable_text(&self, syllable_id: usize) -> &str {
+    #[inline]
+    pub(crate) fn syllable_bytes(&self, syllable_id: usize) -> &[u8] {
+        if syllable_id >= self.layout.syllable_count {
+            return &[];
+        }
         self.layout
-            .table_str(self.bytes(), table::SYLLABLES, syllable_id)
+            .table_bytes(self.bytes(), table::SYLLABLES, syllable_id)
     }
 
-    fn lower_bound_code(&self, code: &str) -> usize {
+    #[inline]
+    pub(crate) fn syllable_text(&self, syllable_id: usize) -> &str {
+        self.layout.syllable_str(self.bytes(), syllable_id)
+    }
+
+    fn lower_bound_code_bytes(&self, code: &[u8]) -> usize {
         partition_point(self.layout.key_count, |pos| {
-            self.key_code(pos as u32) < code
+            self.key_code_bytes(pos as u32) < code
         })
     }
 
@@ -488,11 +569,12 @@ impl MemoryDictionary {
 
     pub(crate) fn trie_symbol(&self, node_index: usize, label_offset: usize) -> u16 {
         let node = self.node(node_index);
-        self.layout.u16_at(
-            self.bytes(),
-            section::SPELLING_LABELS,
-            node.label_start + label_offset,
-        )
+        let pos = node.label_start.saturating_add(label_offset);
+        if pos >= self.layout.label_count {
+            return u16::MAX;
+        }
+        self.layout
+            .u16_at(self.bytes(), section::SPELLING_LABELS, pos)
     }
 
     pub(crate) fn trie_state_for_child(&self, child_index: usize) -> TrieCursor {
@@ -501,6 +583,14 @@ impl MemoryDictionary {
             node_index: child_index as u32,
             step: if child.label_len == 1 { 0 } else { 1 },
         }
+    }
+
+    fn trie_child_range(&self, node: TrieNodeView) -> Range<usize> {
+        let end = node
+            .child_start
+            .saturating_add(node.child_count)
+            .min(self.layout.spelling_node_count);
+        node.child_start.min(end)..end
     }
 
     pub(crate) fn trie_advance(&self, state: TrieCursor, symbol: u16) -> Option<TrieCursor> {
@@ -517,11 +607,12 @@ impl MemoryDictionary {
                 node.label_len,
             ));
         }
-        let child = node.child_start
-            + partition_point(node.child_count, |offset| {
-                self.trie_symbol(node.child_start + offset, 0) < symbol
+        let children = self.trie_child_range(node);
+        let child = children.start
+            + partition_point(children.len(), |offset| {
+                self.trie_symbol(children.start + offset, 0) < symbol
             });
-        (child < node.child_start + node.child_count && self.trie_symbol(child, 0) == symbol)
+        (child < children.end && self.trie_symbol(child, 0) == symbol)
             .then(|| self.trie_state_for_child(child))
     }
 
@@ -530,7 +621,7 @@ impl MemoryDictionary {
             TrieChildIter::Internal(Some(state))
         } else {
             let node = self.node(state.node_index as usize);
-            TrieChildIter::Children(node.child_start..node.child_start + node.child_count)
+            TrieChildIter::Children(self.trie_child_range(node))
         }
     }
 
@@ -543,16 +634,13 @@ impl MemoryDictionary {
             return None;
         }
         let terminal = self.node(state.node_index as usize).terminal_id;
-        (terminal != EMPTY_ID).then_some(terminal as usize)
+        (terminal != EMPTY_ID && (terminal as usize) < self.layout.key_count)
+            .then_some(terminal as usize)
     }
 
+    #[inline]
     pub(crate) fn syllable_id(&self, syllable: &str) -> Option<u16> {
-        let found = partition_point(self.layout.syllable_count, |index| {
-            self.syllable_text(index) < syllable
-        });
-        (found < self.layout.syllable_count && self.syllable_text(found) == syllable)
-            .then(|| u16::try_from(found).ok())
-            .flatten()
+        self.syllable_index.get(self, syllable.as_bytes())
     }
 }
 

@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::Path;
-use yivacy_dict::{DictionaryEntry, MemoryDictionary};
+use yivacy_dict::{DictionaryBuilder, DictionaryEntry, DictionaryInsertOutcome, MemoryDictionary};
 use yivacy_host::files::{
     discover_dictionary_sources, modified_unix_nanos, sha256_hex, DictionarySourceFile,
 };
@@ -115,9 +115,8 @@ struct RimeHeader {
 
 #[derive(Default)]
 struct BuildState {
-    entries: Vec<DictionaryEntry>,
+    builder: DictionaryBuilder,
     diagnostics: Vec<ImportDiagnostic>,
-    seen: BTreeSet<(String, Vec<String>, String)>,
 }
 
 impl BuildState {
@@ -164,14 +163,15 @@ impl BuildState {
                 })
             }
         };
-        let rows_before = self.entries.len();
-        if let Some(header) = parsed {
-            self.parse_rows(file, rows, row_start, &header);
-        }
+        let accepted_rows = if let Some(header) = parsed {
+            self.parse_rows(file, rows, row_start, &header)
+        } else {
+            0
+        };
         SourceFile {
             file: file.to_owned(),
             name: name.unwrap_or_else(|| default_name(file)),
-            rows: self.entries.len() - rows_before,
+            rows: accepted_rows,
             bytes: source_bytes,
             modified_unix_nanos: modified,
         }
@@ -267,7 +267,14 @@ impl BuildState {
         })
     }
 
-    fn parse_rows(&mut self, file: &str, rows: &str, row_start: usize, header: &RimeHeader) {
+    fn parse_rows(
+        &mut self,
+        file: &str,
+        rows: &str,
+        row_start: usize,
+        header: &RimeHeader,
+    ) -> usize {
+        let mut accepted_rows = 0usize;
         let layout = ColumnLayout::from_columns(&header.columns);
         let mut tab_parts = Vec::new();
         let mut ws_tokens = Vec::new();
@@ -358,16 +365,22 @@ impl BuildState {
             if let Some(annotation) = fields.annotation {
                 entry = entry.with_annotation(annotation);
             }
-            let key = (
-                entry.code.clone(),
-                entry.syllables.clone(),
-                entry.text.clone(),
-            );
-            if !self.seen.insert(key) {
-                self.warn(file, line_number, "duplicate_merged_max");
+            accepted_rows += 1;
+            match self.builder.push(entry) {
+                Ok(DictionaryInsertOutcome::DuplicateMerged) => {
+                    self.warn(file, line_number, "duplicate_merged_max");
+                }
+                Ok(DictionaryInsertOutcome::Inserted | DictionaryInsertOutcome::Skipped) => {}
+                Err(error) => {
+                    self.error(
+                        file,
+                        line_number,
+                        format!("dictionary_entry_rejected_{}", error.code().as_u32()),
+                    );
+                }
             }
-            self.entries.push(entry);
         }
+        accepted_rows
     }
 
     /// Finalizes the report, dropping the dictionary when any row failed.
@@ -379,7 +392,9 @@ impl BuildState {
         let dictionary = if invalid {
             MemoryDictionary::new([])
         } else {
-            MemoryDictionary::new(self.entries)
+            self.builder
+                .build()
+                .expect("validated entries compile into dictionary image")
         };
         let warnings: Vec<ImportDiagnostic> = self
             .diagnostics

@@ -7,8 +7,9 @@ use super::learning_store::QueueCounters;
 use super::overlay::{PublishedContextSnapshot, UserContextSnapshot, UserOverlay};
 use super::policy::StoreLimits;
 use super::storage::{
-    clear_user_rows, delete_dictionary_entry, load_overlay, merge_data, open_connection,
-    overlay_from_export, read_dictionary_page, replace_data, write_event,
+    clear_user_rows, delete_dictionary_entry, load_context_counts, load_overlay, merge_data,
+    open_connection, overlay_from_export, read_dictionary_page, replace_data, write_events,
+    ContextCounts,
 };
 use rusqlite::Connection;
 use std::collections::VecDeque;
@@ -64,6 +65,7 @@ struct WriterWorker {
     limits: StoreLimits,
     connection: Connection,
     overlay: UserOverlay,
+    context_counts: ContextCounts,
     context_snapshot: PublishedContextSnapshot,
     stats: Arc<QueueCounters>,
     available: Arc<std::sync::atomic::AtomicBool>,
@@ -74,19 +76,27 @@ struct WriterWorker {
 }
 
 impl WriterWorker {
-    fn try_flush_front(&mut self) -> bool {
-        let Some(event) = self.pending.front() else {
-            return false;
-        };
-        if Instant::now() < self.retry_at {
+    fn try_flush_batch(&mut self) -> bool {
+        if self.pending.is_empty() || Instant::now() < self.retry_at {
             return false;
         }
-        match write_event(&self.limits, &mut self.connection, event) {
+        let batch_len = self.pending.len().min(self.limits.event_publication_batch);
+        let batch = &self.pending.make_contiguous()[..batch_len];
+        match write_events(
+            &self.limits,
+            &mut self.connection,
+            &mut self.context_counts,
+            batch,
+        ) {
             Ok(()) => {
-                self.pending.pop_front();
+                self.pending.drain(..batch_len);
                 self.available.store(true, Ordering::Release);
-                self.stats.persisted.fetch_add(1, Ordering::Relaxed);
-                self.stats.pending.fetch_sub(1, Ordering::AcqRel);
+                self.stats
+                    .persisted
+                    .fetch_add(batch_len as u64, Ordering::Relaxed);
+                self.stats
+                    .pending
+                    .fetch_sub(batch_len as u64, Ordering::AcqRel);
                 self.retry_delay = Duration::from_millis(self.limits.retry_initial_ms);
                 self.retry_at = Instant::now();
                 true
@@ -99,6 +109,9 @@ impl WriterWorker {
                     .saturating_mul(self.limits.retry_multiplier)
                     .min(Duration::from_millis(self.limits.retry_max_ms));
                 if let Ok(reopened) = open_connection(&self.limits, &self.path) {
+                    if let Ok(counts) = load_context_counts(&reopened) {
+                        self.context_counts = counts;
+                    }
                     self.connection = reopened;
                 }
                 false
@@ -181,6 +194,7 @@ impl WriterWorker {
                 let result = require_idle(self.pending.is_empty()).and_then(|()| {
                     replace_data(&mut self.connection, &export)?;
                     self.overlay = overlay_from_export(export, self.limits);
+                    self.context_counts = ContextCounts::from_overlay(&self.overlay);
                     publish_context_snapshot(&self.overlay, &self.context_snapshot);
                     Ok(())
                 });
@@ -234,6 +248,7 @@ impl WriterWorker {
         require_idle(self.pending.is_empty())?;
         write_db(&mut self.connection)?;
         update_overlay(&mut self.overlay);
+        self.context_counts = ContextCounts::from_overlay(&self.overlay);
         publish_context_snapshot(&self.overlay, &self.context_snapshot);
         Ok(())
     }
@@ -248,6 +263,7 @@ impl WriterWorker {
         let snapshot = Arc::new(merged.context_snapshot());
         merge_data(&mut self.connection, &self.overlay, &merged)?;
         let previous = std::mem::replace(&mut self.overlay, merged);
+        self.context_counts = ContextCounts::from_overlay(&self.overlay);
         let previous_context = publish_snapshot(&self.context_snapshot, snapshot);
         drop(previous);
         drop(previous_context);
@@ -277,11 +293,13 @@ pub(super) fn writer_loop(
         }
     };
     let retry_delay = Duration::from_millis(limits.retry_initial_ms);
+    let context_counts = ContextCounts::from_overlay(&overlay);
     let mut worker = WriterWorker {
         path,
         limits,
         connection,
         overlay,
+        context_counts,
         context_snapshot,
         stats,
         available,
@@ -293,7 +311,7 @@ pub(super) fn writer_loop(
     publish_context_snapshot(&worker.overlay, &worker.context_snapshot);
     let _ = ready_sender.send(Ok(()));
     loop {
-        if worker.try_flush_front() {
+        if worker.try_flush_batch() {
             continue;
         }
         let message = match worker.recv_next(&receiver) {

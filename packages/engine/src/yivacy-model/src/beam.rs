@@ -369,6 +369,7 @@ impl BeamLattice {
         );
         let edges_by_start = yivacy_rules::measure_stage!(timings, graph_ns, {
             build_beam_edges(
+                env.dictionary,
                 analysis,
                 code_len,
                 max_correction_edits,
@@ -458,10 +459,7 @@ impl BeamLattice {
                         env.settings,
                         env.scoring.octagram,
                     );
-                    let shared_reading: Arc<[String]> = match &search_edge.edge.reading {
-                        Some(syllables) => Arc::from(syllables.as_slice()),
-                        None => Arc::from([search_edge.edge.code.clone()]),
-                    };
+                    let shared_reading = search_edge.edge.to_reading_arc(env.dictionary);
                     prepared_edges.push(PreparedBeamEdgeData {
                         dictionary_entries,
                         learned_metadata,
@@ -712,6 +710,7 @@ pub(crate) fn beam_candidates_with_analysis(
 
 /// Builds the per-position search edges from the analysis graphs.
 fn build_beam_edges<'user>(
+    dictionary: &MemoryDictionary,
     analysis: &SegmentationAnalysis,
     code_len: usize,
     max_correction_edits: u8,
@@ -732,7 +731,7 @@ fn build_beam_edges<'user>(
         }
         if edge.is_search_edge(code_len) {
             let start = edge.start;
-            edges_by_start[start].push(plain_beam_edge(edge));
+            edges_by_start[start].push(plain_beam_edge(dictionary, edge));
         }
     }
     if max_correction_edits > 0 {
@@ -745,7 +744,7 @@ fn build_beam_edges<'user>(
             by_start[edge.start].push(edge);
         }
         for edges in &mut by_start {
-            edges.sort_by(|left, right| edge_order(left, right));
+            edges.sort_by(|left, right| edge_order(dictionary, left, right));
         }
         let budget = decoder_defaults::MAX_SEGMENT_EDGES;
         let mut selected = 0usize;
@@ -754,7 +753,7 @@ fn build_beam_edges<'user>(
             let mut added_any = false;
             for (start, edges) in by_start.iter().enumerate() {
                 if let Some(&edge) = edges.get(round) {
-                    edges_by_start[start].push(plain_beam_edge(edge.clone()));
+                    edges_by_start[start].push(plain_beam_edge(dictionary, edge.clone()));
                     selected += 1;
                     added_any = true;
                     if selected == budget {
@@ -770,25 +769,24 @@ fn build_beam_edges<'user>(
     }
     if let Some(user_context) = scoring.user_context {
         add_learned_edges(
-            &analysis.pinyin_graph,
-            analysis.correction_graph.as_ref(),
+            dictionary,
+            analysis,
             user_context.learned_word_index(),
             user_context.delta_learned_word_index(),
-            analysis.correction_edit_penalty_q16(),
             &mut edges_by_start,
             cancellation,
         )?;
     }
-    suppress_redundant_beam_abbreviations(&mut edges_by_start);
+    suppress_redundant_beam_abbreviations(dictionary, &mut edges_by_start);
     for edges in &mut edges_by_start {
-        edges.sort_by(|left, right| edge_order(&left.edge, &right.edge));
+        edges.sort_by(|left, right| edge_order(dictionary, &left.edge, &right.edge));
     }
     Some(edges_by_start)
 }
 
 /// Wraps one analysis edge with an immutable code handle and no learned words.
-fn plain_beam_edge<'a>(edge: SegmentEdge) -> BeamEdge<'a> {
-    let shared_code = Arc::from(edge.code.as_str());
+fn plain_beam_edge<'a>(dictionary: &MemoryDictionary, edge: SegmentEdge) -> BeamEdge<'a> {
+    let shared_code = Arc::from(edge.code_str(dictionary));
     BeamEdge {
         edge,
         learned_bucket: None,

@@ -155,7 +155,7 @@ pub(super) trait LearningTarget {
         counters: Counters,
     ) -> Result<(), YivacyError>;
 
-    fn context_slot(&self, key: ContextKey<'_>) -> Result<ContextSlot, YivacyError>;
+    fn context_slot(&mut self, key: ContextKey<'_>) -> Result<ContextSlot, YivacyError>;
 
     fn store_context(&mut self, key: ContextKey<'_>, counters: Counters)
         -> Result<(), YivacyError>;

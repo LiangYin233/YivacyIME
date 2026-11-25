@@ -546,12 +546,16 @@ impl<'a> PreparedEntryCache<'a> {
         octagram: Option<&OctagramModel>,
         has_user_context: bool,
     ) -> PreparedBeamBucket<'a> {
-        let resolved_key_id = edge
-            .key_id
-            .or_else(|| dictionary.resolve_edge_key_id(&edge.code, edge.reading.as_deref()));
+        let resolved_key_id = edge.key_id().or_else(|| {
+            let (code, reading) = edge.owned_parts()?;
+            dictionary.resolve_edge_key_id(code, reading)
+        });
         let key = match resolved_key_id {
             Some(key_id) => BucketCacheKey::KeyId(key_id),
-            None => BucketCacheKey::Unmatched(edge.code.clone(), edge.reading.clone()),
+            None => {
+                let (code, reading) = edge.owned_parts().expect("unmatched edge owns text");
+                BucketCacheKey::Unmatched(code.to_owned(), reading.map(ToOwned::to_owned))
+            }
         };
         if let Some(bucket) = self.buckets.get(&key) {
             #[cfg(feature = "benchmark-timings")]
@@ -585,11 +589,12 @@ impl<'a> PreparedEntryCache<'a> {
     }
 }
 
-fn octagram_bucket_limit(edge: &SegmentEdge, settings: &BeamModelSettings) -> usize {
-    let is_multi_syllable = edge
-        .reading
-        .as_deref()
-        .is_some_and(|syllables| syllables.len() > 1);
+fn octagram_bucket_limit(
+    dictionary: &MemoryDictionary,
+    edge: &SegmentEdge,
+    settings: &BeamModelSettings,
+) -> usize {
+    let is_multi_syllable = edge.syllable_len(dictionary).is_some_and(|len| len > 1);
     #[cfg(test)]
     let (multi, single, max_edge) = (
         settings.max_octagram_multi_syllable_entries,
@@ -631,7 +636,7 @@ fn prepare_bucket_entries<'a>(
     #[cfg(not(test))]
     let max_edge_entries = decoder_defaults::MAX_EDGE_ENTRIES;
     let limit = if octagram.is_some() {
-        Some(octagram_bucket_limit(edge, settings))
+        Some(octagram_bucket_limit(dictionary, edge, settings))
     } else if !has_user_context {
         Some(max_edge_entries)
     } else {

@@ -324,7 +324,7 @@ impl LearningTarget for OverlayTarget<'_> {
         Ok(())
     }
 
-    fn context_slot(&self, key: ContextKey<'_>) -> Result<ContextSlot, YivacyError> {
+    fn context_slot(&mut self, key: ContextKey<'_>) -> Result<ContextSlot, YivacyError> {
         let overlay = &*self.0;
         let limit = overlay.limits.max_context_entries;
         Ok(match key {

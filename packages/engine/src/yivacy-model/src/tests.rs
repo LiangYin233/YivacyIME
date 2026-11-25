@@ -1146,9 +1146,10 @@ macro_rules! yivacy_tests {
             let yi_edge = SegmentEdge {
                 start: 0,
                 end: 2,
-                key_id: dict.resolve_edge_key_id("yi", Some(&["yi".into()])),
-                code: "yi".into(),
-                reading: Some(vec!["yi".into()]),
+                payload: crate::analysis::EdgePayload::Dictionary {
+                    key_id: dict.resolve_edge_key_id("yi", Some(&["yi".into()])).unwrap(),
+                    authoritative: true,
+                },
                 kind: yivacy_types::SegmentKind::Exact,
                 penalty_q16: 0,
                 correction_edits: 0,
@@ -1168,9 +1169,12 @@ macro_rules! yivacy_tests {
             let yishi_edge = SegmentEdge {
                 start: 0,
                 end: 5,
-                key_id: dict.resolve_edge_key_id("yishi", Some(&["yi".into(), "shi".into()])),
-                code: "yishi".into(),
-                reading: Some(vec!["yi".into(), "shi".into()]),
+                payload: crate::analysis::EdgePayload::Dictionary {
+                    key_id: dict
+                        .resolve_edge_key_id("yishi", Some(&["yi".into(), "shi".into()]))
+                        .unwrap(),
+                    authoritative: true,
+                },
                 kind: yivacy_types::SegmentKind::Exact,
                 penalty_q16: 0,
                 correction_edits: 0,
@@ -1191,9 +1195,10 @@ macro_rules! yivacy_tests {
             let xian_edge = SegmentEdge {
                 start: 0,
                 end: 4,
-                key_id: dict.resolve_edge_key_id("xian", None),
-                code: "xian".into(),
-                reading: None,
+                payload: crate::analysis::EdgePayload::Dictionary {
+                    key_id: dict.resolve_edge_key_id("xian", None).unwrap(),
+                    authoritative: false,
+                },
                 kind: yivacy_types::SegmentKind::Exact,
                 penalty_q16: 0,
                 correction_edits: 0,
@@ -1253,9 +1258,10 @@ macro_rules! yivacy_tests {
             let seg_edge = SegmentEdge {
                 start: 0,
                 end: 2,
-                key_id: dict.resolve_edge_key_id("yi", Some(&["yi".into()])),
-                code: "yi".into(),
-                reading: Some(vec!["yi".into()]),
+                payload: crate::analysis::EdgePayload::Dictionary {
+                    key_id: dict.resolve_edge_key_id("yi", Some(&["yi".into()])).unwrap(),
+                    authoritative: true,
+                },
                 kind: yivacy_types::SegmentKind::Exact,
                 penalty_q16: 0,
                 correction_edits: 0,
@@ -1727,13 +1733,13 @@ macro_rules! yivacy_tests {
                 octagram_context: "",
                 user_context: Some(&user_context),
             };
-            let edges_by_start = build_beam_edges(&analysis, 2, 0, &scoring, None).unwrap();
+            let edges_by_start = build_beam_edges(&dict, &analysis, 2, 0, &scoring, None).unwrap();
             let ni_edges: Vec<_> = edges_by_start[0]
                 .iter()
-                .filter(|edge| edge.edge.code == "ni" && edge.edge.end == 2)
+                .filter(|edge| edge.edge.code_str(&dict) == "ni" && edge.edge.end == 2)
                 .collect();
             assert_eq!(ni_edges.len(), 1);
-            assert!(ni_edges[0].edge.key_id.is_some());
+            assert!(ni_edges[0].edge.key_id().is_some());
             assert_eq!(
                 ni_edges[0].learned_bucket.as_ref().map(|b| b.len()),
                 Some(1)
@@ -1764,10 +1770,11 @@ macro_rules! yivacy_tests {
                 octagram_context: "",
                 user_context: Some(&overriding_context),
             };
-            let override_edges = build_beam_edges(&analysis, 2, 0, &override_scoring, None).unwrap();
+            let override_edges =
+                build_beam_edges(&dict, &analysis, 2, 0, &override_scoring, None).unwrap();
             let ni_bucket = override_edges[0]
                 .iter()
-                .find(|edge| edge.edge.code == "ni" && edge.edge.end == 2)
+                .find(|edge| edge.edge.code_str(&dict) == "ni" && edge.edge.end == 2)
                 .unwrap()
                 .learned_bucket
                 .as_ref()
@@ -2377,7 +2384,7 @@ macro_rules! yivacy_tests {
                 .analysis
                 .edges
                 .iter()
-                .any(|edge| edge.code == "sale" && edge.penalize_embedded_ascii));
+                .any(|edge| edge.code_str(&dict) == "sale" && edge.penalize_embedded_ascii));
 
             // Whole-input literal, apostrophe-delimited literal, non-pinyin embedded literal, and
             // non-ASCII literal entries remain unpenalized.
@@ -2391,7 +2398,7 @@ macro_rules! yivacy_tests {
                 .analysis
                 .edges
                 .iter()
-                .any(|edge| edge.code == "blue" && !edge.penalize_embedded_ascii));
+                .any(|edge| edge.code_str(&dict) == "blue" && !edge.penalize_embedded_ascii));
 
             let mixed_make = run("woxiangmake", &params);
             assert_eq!(mixed_make.candidates[0].candidate.text, "我想麻科");
@@ -3088,14 +3095,14 @@ macro_rules! yivacy_tests {
                 analysis
                     .edges
                     .iter()
-                    .any(|edge| edge.start == 8 && edge.end == 11 && edge.code == "shi"),
+                    .any(|edge| edge.start == 8 && edge.end == 11 && edge.code_str(&dict) == "shi"),
                 "high-weight exact edge in second half should survive budget pruning"
             );
             assert!(
                 analysis
                     .edges
                     .iter()
-                    .any(|edge| edge.start == 11 && edge.end == 13 && edge.code == "yi"),
+                    .any(|edge| edge.start == 11 && edge.end == 13 && edge.code_str(&dict) == "yi"),
                 "high-weight trailing exact edge should survive budget pruning"
             );
         }

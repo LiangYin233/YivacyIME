@@ -1,33 +1,34 @@
 //! User-learned word edges merged into the decoding graph.
 
-use super::analysis::SegmentEdge;
+use super::analysis::{EdgePayload, SegmentEdge, SegmentationAnalysis};
 use super::scoring::{BeamEntry, PreparedBeamBucket, PreparedEntryMetadata};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use yivacy_dict::MemoryDictionary;
 use yivacy_pinyin::{LiteralTokenMatch, PinyinGraph, PinyinGraphMatch};
 use yivacy_rules::decoder_defaults;
 use yivacy_types::{is_cancelled, LearnedWord, LearnedWordIndex, SegmentKind};
 
 /// True for an exact single-syllable edge without correction edits.
-fn is_single_syllable_exact(edge: &SegmentEdge) -> bool {
+fn is_single_syllable_exact(dictionary: &MemoryDictionary, edge: &SegmentEdge) -> bool {
     edge.kind == SegmentKind::Exact
         && edge.correction_edits == 0
-        && edge
-            .reading
-            .as_ref()
-            .is_some_and(|reading| reading.len() == 1)
+        && edge.syllable_len(dictionary) == Some(1)
 }
 
-pub(super) fn suppress_redundant_beam_abbreviations(edges_by_start: &mut [Vec<BeamEdge<'_>>]) {
+pub(super) fn suppress_redundant_beam_abbreviations(
+    dictionary: &MemoryDictionary,
+    edges_by_start: &mut [Vec<BeamEdge<'_>>],
+) {
     for edges in edges_by_start {
-        let has_full_spelling = edges
-            .iter()
-            .any(|edge| is_single_syllable_exact(&edge.edge) && edge.edge.penalty_q16 == 0);
+        let has_full_spelling = edges.iter().any(|edge| {
+            is_single_syllable_exact(dictionary, &edge.edge) && edge.edge.penalty_q16 == 0
+        });
         if has_full_spelling {
             edges.retain(|edge| {
-                !(is_single_syllable_exact(&edge.edge) && edge.edge.is_abbreviation)
+                !(is_single_syllable_exact(dictionary, &edge.edge) && edge.edge.is_abbreviation)
             });
         }
     }
@@ -486,14 +487,16 @@ fn collect_index_matches(
 }
 
 pub(super) fn add_learned_edges<'a>(
-    graph: &PinyinGraph,
-    correction_graph: Option<&PinyinGraph>,
+    dictionary: &MemoryDictionary,
+    analysis: &SegmentationAnalysis,
     base_index: &'a LearnedWordIndex,
     delta_index: Option<&'a LearnedWordIndex>,
-    correction_edit_penalty_q16: i32,
     edges_by_start: &mut [Vec<BeamEdge<'a>>],
     cancellation: Option<&AtomicBool>,
 ) -> Option<()> {
+    let graph = &analysis.pinyin_graph;
+    let correction_graph = analysis.correction_graph.as_ref();
+    let correction_edit_penalty_q16 = analysis.correction_edit_penalty_q16();
     if graph.input_len() == 0
         || (base_index.is_empty() && delta_index.is_none_or(LearnedWordIndex::is_empty))
     {
@@ -508,6 +511,7 @@ pub(super) fn add_learned_edges<'a>(
         cancellation,
     )?;
     emit_learned_edges(
+        dictionary,
         matched_learned_words,
         correction_edit_penalty_q16,
         edges_by_start,
@@ -588,6 +592,7 @@ fn collect_matched_learned_words<'a>(
 
 /// Emits one beam edge per matched position and shares learned buckets across positions.
 fn emit_learned_edges<'a>(
+    dictionary: &MemoryDictionary,
     matched_learned_words: Vec<MatchedLearnedWord<'a>>,
     correction_edit_penalty_q16: i32,
     edges_by_start: &mut [Vec<BeamEdge<'a>>],
@@ -614,8 +619,7 @@ fn emit_learned_edges<'a>(
             if let Some((_, words)) = edges.iter_mut().find(|(edge, _)| {
                 edge.start == matched.start
                     && edge.end == matched.end
-                    && edge.code == learned.code
-                    && edge.reading.as_deref() == Some(reading)
+                    && edge.owned_parts() == Some((learned.code.as_str(), Some(reading)))
                     && edge.kind == kind
                     && edge.penalty_q16 == penalty_q16
                     && edge.correction_edits == matched.correction_edits
@@ -629,9 +633,10 @@ fn emit_learned_edges<'a>(
                 let edge = SegmentEdge {
                     start: matched.start,
                     end: matched.end,
-                    key_id: None,
-                    code: learned.code.clone(),
-                    reading: Some(reading.to_vec()),
+                    payload: EdgePayload::Owned {
+                        code: learned.code.clone(),
+                        reading: Some(reading.to_vec()),
+                    },
                     kind,
                     penalty_q16,
                     correction_edits: matched.correction_edits,
@@ -646,7 +651,10 @@ fn emit_learned_edges<'a>(
     let mut buckets = HashMap::<(String, Option<Vec<String>>), Arc<LearnedBucket<'a>>>::new();
     for (target_edges, drafts) in edges_by_start.iter_mut().zip(drafts_by_start) {
         for (edge, words) in drafts {
-            let key = (edge.code.clone(), edge.reading.clone());
+            let key = {
+                let (code, reading) = edge.owned_parts().expect("learned draft edge owns text");
+                (code.to_owned(), reading.map(ToOwned::to_owned))
+            };
             let learned_bucket = match buckets.get(&key) {
                 Some(existing) if same_learned_words(&existing.words, &words) => {
                     Arc::clone(existing)
@@ -661,15 +669,14 @@ fn emit_learned_edges<'a>(
             if let Some(existing) = target_edges.iter_mut().find(|existing| {
                 existing.edge.start == edge.start
                     && existing.edge.end == edge.end
-                    && existing.edge.code == edge.code
-                    && existing.edge.reading == edge.reading
+                    && existing.edge.same_code_and_reading(&edge, dictionary)
                     && existing.edge.kind == edge.kind
                     && existing.edge.penalty_q16 == edge.penalty_q16
                     && existing.edge.correction_edits == edge.correction_edits
             }) {
                 existing.learned_bucket = Some(learned_bucket);
             } else {
-                let shared_code = Arc::from(edge.code.as_str());
+                let shared_code = Arc::from(edge.code_str(dictionary));
                 target_edges.push(BeamEdge {
                     edge,
                     learned_bucket: Some(learned_bucket),

@@ -14,17 +14,25 @@ use yivacy_rules::{
 
 use yivacy_types::{is_cancelled, Segment, SegmentKind, YivacyError};
 
+/// Backing representation of one segmentation edge's key/reading.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum EdgePayload {
+    Dictionary {
+        key_id: u32,
+        authoritative: bool,
+    },
+    Owned {
+        code: String,
+        reading: Option<Vec<String>>,
+    },
+}
+
 /// One bounded edge in the input segmentation DAG.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SegmentEdge {
     pub(crate) start: usize,
     pub(crate) end: usize,
-    /// Resolved dictionary key for graph and spelling edges.
-    pub(crate) key_id: Option<u32>,
-    pub(crate) code: String,
-    /// Canonical syllable path for edges matched through the pinyin graph.
-    /// `None` is reserved for literal-code lookup edges.
-    pub(crate) reading: Option<Vec<String>>,
+    pub(crate) payload: EdgePayload,
     pub(crate) kind: SegmentKind,
     pub(crate) penalty_q16: i32,
     pub(crate) correction_edits: u8,
@@ -33,12 +41,55 @@ pub(crate) struct SegmentEdge {
     pub(crate) penalize_embedded_ascii: bool,
 }
 
+/// Syllable iterator over either a dictionary key or an owned edge reading.
+pub(crate) enum ReadingIter<'a> {
+    Dictionary(yivacy_dict::SyllableIter<'a>),
+    Owned(std::slice::Iter<'a, String>),
+}
+
+impl<'a> Iterator for ReadingIter<'a> {
+    type Item = &'a str;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Dictionary(iter) => iter.next(),
+            Self::Owned(iter) => iter.next().map(String::as_str),
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self {
+            Self::Dictionary(iter) => iter.size_hint(),
+            Self::Owned(iter) => iter.size_hint(),
+        }
+    }
+}
+
+impl ExactSizeIterator for ReadingIter<'_> {}
+
 impl SegmentEdge {
-    /// Literal-code edge without a reading or correction.
-    pub(super) fn literal(
+    /// Dictionary-backed literal-code edge without a reading or correction.
+    pub(super) fn dictionary_literal(start: usize, end: usize, key_id: u32) -> Self {
+        Self {
+            start,
+            end,
+            payload: EdgePayload::Dictionary {
+                key_id,
+                authoritative: false,
+            },
+            kind: SegmentKind::Exact,
+            penalty_q16: 0,
+            correction_edits: 0,
+            correction_syllables: 0,
+            is_abbreviation: false,
+            penalize_embedded_ascii: false,
+        }
+    }
+
+    /// Owned partial or raw fallback edge without a dictionary key or reading.
+    pub(super) fn owned_literal(
         start: usize,
         end: usize,
-        key_id: Option<u32>,
         code: String,
         kind: SegmentKind,
         penalty_q16: i32,
@@ -46,9 +97,10 @@ impl SegmentEdge {
         Self {
             start,
             end,
-            key_id,
-            code,
-            reading: None,
+            payload: EdgePayload::Owned {
+                code,
+                reading: None,
+            },
             kind,
             penalty_q16,
             correction_edits: 0,
@@ -58,10 +110,89 @@ impl SegmentEdge {
         }
     }
 
+    pub(crate) fn key_id(&self) -> Option<u32> {
+        match self.payload {
+            EdgePayload::Dictionary { key_id, .. } => Some(key_id),
+            EdgePayload::Owned { .. } => None,
+        }
+    }
+
+    pub(crate) fn has_reading(&self) -> bool {
+        match &self.payload {
+            EdgePayload::Dictionary { authoritative, .. } => *authoritative,
+            EdgePayload::Owned { reading, .. } => reading.is_some(),
+        }
+    }
+
+    pub(crate) fn reading_iter<'a>(
+        &'a self,
+        dictionary: &'a MemoryDictionary,
+    ) -> Option<ReadingIter<'a>> {
+        match &self.payload {
+            EdgePayload::Dictionary {
+                key_id,
+                authoritative: true,
+            } => Some(ReadingIter::Dictionary(dictionary.key_syllables(*key_id))),
+            EdgePayload::Owned {
+                reading: Some(syllables),
+                ..
+            } => Some(ReadingIter::Owned(syllables.iter())),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn syllable_len(&self, dictionary: &MemoryDictionary) -> Option<usize> {
+        self.reading_iter(dictionary).map(|iter| iter.len())
+    }
+
+    pub(crate) fn code_str<'a>(&'a self, dictionary: &'a MemoryDictionary) -> &'a str {
+        match &self.payload {
+            EdgePayload::Dictionary { key_id, .. } => dictionary.key_code(*key_id),
+            EdgePayload::Owned { code, .. } => code.as_str(),
+        }
+    }
+
+    pub(crate) fn same_code_and_reading(
+        &self,
+        other: &Self,
+        dictionary: &MemoryDictionary,
+    ) -> bool {
+        match (&self.payload, &other.payload) {
+            (
+                EdgePayload::Dictionary {
+                    key_id: a,
+                    authoritative: auth_a,
+                },
+                EdgePayload::Dictionary {
+                    key_id: b,
+                    authoritative: auth_b,
+                },
+            ) => a == b && auth_a == auth_b,
+            _ => {
+                self.code_str(dictionary) == other.code_str(dictionary)
+                    && compare_edge_readings(dictionary, self, other) == Ordering::Equal
+            }
+        }
+    }
+
+    pub(crate) fn to_reading_arc(&self, dictionary: &MemoryDictionary) -> Arc<[String]> {
+        match self.reading_iter(dictionary) {
+            Some(syllables) => syllables.map(str::to_owned).collect(),
+            None => Arc::from([self.code_str(dictionary).to_owned()]),
+        }
+    }
+
+    pub(crate) fn owned_parts(&self) -> Option<(&str, Option<&[String]>)> {
+        match &self.payload {
+            EdgePayload::Owned { code, reading } => Some((code.as_str(), reading.as_deref())),
+            EdgePayload::Dictionary { .. } => None,
+        }
+    }
+
     /// True when a partial edge ends this input and carries a reading, so a
     /// decoded path can stop there.
     pub(super) fn ends_input_with_reading(&self, code_len: usize) -> bool {
-        self.kind == SegmentKind::Partial && self.reading.is_some() && self.end == code_len
+        self.kind == SegmentKind::Partial && self.has_reading() && self.end == code_len
     }
 
     /// True when this edge can participate in a decoded path across `code_len`.
@@ -117,12 +248,12 @@ pub(super) fn lookup_edge_entries<'a: 'e, 'e>(
     limit: usize,
 ) -> impl Iterator<Item = DictionaryEntryView<'a>> + 'e {
     let keyed = edge
-        .key_id
+        .key_id()
         .map(|key_id| dictionary.lookup_key(key_id, limit));
     // `lookup_key` applies the limit itself; literal lookups cap the rows here.
-    let literal = edge.key_id.is_none().then(|| {
+    let literal = edge.owned_parts().map(|(code, reading)| {
         dictionary
-            .lookup_edge(&edge.code, edge.reading.as_deref(), usize::MAX)
+            .lookup_edge(code, reading, usize::MAX)
             .take(limit)
     });
     keyed
@@ -376,7 +507,7 @@ fn mark_embedded_literal_edges(chars: &[char], edges: &mut [SegmentEdge]) {
     let mut pinyin_ends_by_start = vec![Vec::new(); input_len];
     let mut pinyin_spans = Vec::new();
     for edge in &*edges {
-        if edge.reading.is_some()
+        if edge.has_reading()
             && is_zero_penalty_full_spelling_edge(edge)
             && edge.start < input_len
             && edge.end > edge.start
@@ -395,7 +526,7 @@ fn mark_embedded_literal_edges(chars: &[char], edges: &mut [SegmentEdge]) {
     };
     for edge in edges {
         if edge.kind != SegmentKind::Exact
-            || edge.reading.is_some()
+            || edge.has_reading()
             || (edge.start == 0 && edge.end == input_len)
             || is_apostrophe_delimited_edge(chars, edge.start, edge.end)
         {
@@ -432,14 +563,7 @@ fn collect_literal_and_raw_edges(
             if ch == '\'' {
                 if let Some(key_id) = last_literal_key_id {
                     has_exact_tail |= end == chars.len();
-                    edges.push(SegmentEdge::literal(
-                        start,
-                        end,
-                        Some(key_id),
-                        key.clone(),
-                        SegmentKind::Exact,
-                        0,
-                    ));
+                    edges.push(SegmentEdge::dictionary_literal(start, end, key_id));
                 }
                 continue;
             }
@@ -461,25 +585,17 @@ fn collect_literal_and_raw_edges(
             if has_any_exact {
                 has_exact_tail |= end == chars.len();
             }
-            if literal_key_id.is_some() {
-                edges.push(SegmentEdge::literal(
-                    start,
-                    end,
-                    literal_key_id,
-                    key.clone(),
-                    SegmentKind::Exact,
-                    0,
-                ));
+            if let Some(key_id) = literal_key_id {
+                edges.push(SegmentEdge::dictionary_literal(start, end, key_id));
             }
         }
 
         // Only the suffix at the current input end may be partial. A complete
         // exact edge wins over a prefix edge for the same range.
         if !has_exact_tail && !key.is_empty() && !prefix_bounds.is_empty() {
-            edges.push(SegmentEdge::literal(
+            edges.push(SegmentEdge::owned_literal(
                 start,
                 chars.len(),
-                None,
                 key,
                 SegmentKind::Partial,
                 ranking_defaults::PARTIAL_PREFIX_PENALTY_Q16,
@@ -487,10 +603,9 @@ fn collect_literal_and_raw_edges(
         }
 
         // Raw edges preserve coverage and provide the explicit fallback path.
-        edges.push(SegmentEdge::literal(
+        edges.push(SegmentEdge::owned_literal(
             start,
             start + 1,
-            None,
             chars[start].to_string(),
             SegmentKind::Raw,
             ranking_defaults::RAW_SEGMENT_PENALTY_Q16,
@@ -544,7 +659,7 @@ fn apply_segment_edge_budget(
         };
     }
     ranked_edges.extend(raw_edges);
-    ranked_edges.sort_by(edge_order);
+    ranked_edges.sort_by(|left, right| edge_order(dictionary, left, right));
     Some((ranked_edges, post_full_spelling))
 }
 
@@ -582,11 +697,11 @@ fn segment_edges_inner_with_graph(
     mark_embedded_literal_edges(&chars, &mut edges);
     edges.retain(|edge| {
         edge.kind != SegmentKind::Exact
-            || edge.reading.is_some()
+            || edge.has_reading()
             || lookup_edge_entries(dictionary, edge, 1).next().is_some()
     });
     let full_spelling_coverage = has_zero_penalty_full_spelling_path(chars.len(), &edges);
-    edges.sort_by(edge_order);
+    edges.sort_by(|left, right| edge_order(dictionary, left, right));
     let (budgeted, full_spelling_coverage) = apply_segment_edge_budget(
         dictionary,
         edges,
@@ -668,7 +783,7 @@ pub(super) fn prune_mixed_segment_edges(
         bucket.sort_by(|left, right| {
             scores[*right]
                 .cmp(&scores[*left])
-                .then_with(|| edge_order(&edges[*left], &edges[*right]))
+                .then_with(|| edge_order(dictionary, &edges[*left], &edges[*right]))
         });
         // Give different consumed spans a turn before retaining homophonic
         // alternatives for one span at the same input position.
@@ -728,7 +843,7 @@ fn append_cross_boundary_transposition_edges(
 ) -> Option<()> {
     let mut best_by_key: HashMap<(usize, usize, String), (usize, i32, u8)> = HashMap::new();
     for (index, edge) in edges.iter().enumerate() {
-        let key = (edge.start, edge.end, edge.code.clone());
+        let key = (edge.start, edge.end, edge.code_str(dictionary).to_owned());
         let score = (edge.penalty_q16, edge.correction_edits);
         best_by_key
             .entry(key)
@@ -763,9 +878,10 @@ fn append_cross_boundary_transposition_edges(
             let edge = SegmentEdge {
                 start,
                 end,
-                key_id: Some(key_id),
-                code,
-                reading: Some(reading),
+                payload: EdgePayload::Dictionary {
+                    key_id,
+                    authoritative: true,
+                },
                 kind: SegmentKind::Exact,
                 penalty_q16,
                 correction_edits: 1,
@@ -833,9 +949,10 @@ fn pinyin_code_edges_with_graph(
             .map(|matched| SegmentEdge {
                 start: matched.start,
                 end: matched.end,
-                key_id: Some(matched.key_id),
-                code: matched.code,
-                reading: Some(matched.syllables),
+                payload: EdgePayload::Dictionary {
+                    key_id: matched.key_id,
+                    authoritative: true,
+                },
                 kind: if matched.is_partial {
                     SegmentKind::Partial
                 } else {
@@ -871,6 +988,7 @@ pub(crate) fn best_segments_with_analysis_settings(
         i32::from(boundary_penalty_units.min(ranking_defaults::MAX_BOUNDARY_PENALTY_UNITS))
             .saturating_mul(ranking_defaults::SEGMENT_BOUNDARY_Q16_PER_UNIT);
     best_segments_from_edges(
+        dictionary,
         analysis.code(),
         &analysis.edges,
         &segmentation_scores_q16,
@@ -919,6 +1037,7 @@ fn score_segmentation_edges(
 }
 
 fn best_segments_from_edges(
+    dictionary: &MemoryDictionary,
     code: &str,
     edges: &[SegmentEdge],
     edge_scores_q16: &[i32],
@@ -942,7 +1061,7 @@ fn best_segments_from_edges(
         if is_cancelled(cancellation) {
             return Ok(None);
         }
-        values.sort_by(|&left, &right| edge_order(&edges[left], &edges[right]));
+        values.sort_by(|&left, &right| edge_order(dictionary, &edges[left], &edges[right]));
     }
 
     #[derive(Clone, Copy)]
@@ -1028,7 +1147,7 @@ fn best_segments_from_edges(
             end: u16::try_from(edge.end)
                 .map_err(|_| yivacy_types::ErrorCode::InputTooLong)
                 .map_err(YivacyError::new)?,
-            code: edge.code.clone(),
+            code: edge.code_str(dictionary).to_owned(),
             kind: edge.kind,
         });
     }
@@ -1043,7 +1162,27 @@ fn kind_rank(kind: SegmentKind) -> u8 {
     }
 }
 
-pub(super) fn edge_order(left: &SegmentEdge, right: &SegmentEdge) -> Ordering {
+fn compare_edge_readings(
+    dictionary: &MemoryDictionary,
+    left: &SegmentEdge,
+    right: &SegmentEdge,
+) -> Ordering {
+    match (
+        left.reading_iter(dictionary),
+        right.reading_iter(dictionary),
+    ) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Less,
+        (Some(_), None) => Ordering::Greater,
+        (Some(left_syls), Some(right_syls)) => left_syls.cmp(right_syls),
+    }
+}
+
+pub(super) fn edge_order(
+    dictionary: &MemoryDictionary,
+    left: &SegmentEdge,
+    right: &SegmentEdge,
+) -> Ordering {
     kind_rank(left.kind)
         .cmp(&kind_rank(right.kind))
         .then_with(|| left.penalty_q16.cmp(&right.penalty_q16))
@@ -1054,8 +1193,8 @@ pub(super) fn edge_order(left: &SegmentEdge, right: &SegmentEdge) -> Ordering {
                 .cmp(&left.end.saturating_sub(left.start))
         })
         .then_with(|| left.start.cmp(&right.start))
-        .then_with(|| left.code.cmp(&right.code))
-        .then_with(|| left.reading.cmp(&right.reading))
+        .then_with(|| left.code_str(dictionary).cmp(right.code_str(dictionary)))
+        .then_with(|| compare_edge_readings(dictionary, left, right))
 }
 
 #[cfg(test)]

@@ -271,6 +271,43 @@ macro_rules! yivacy_tests {
             let tap_bytes = encode_engine_response(&tap_decision).unwrap();
             assert_eq!(decode_engine_response(&tap_bytes).unwrap(), tap_decision);
 
+            let hello_response = EngineResponse::Hello(EngineHello {
+                debug_logging: true,
+                key_preflight: vec![
+                    KeyPreflightRule {
+                        key: KeyPattern {
+                            virtual_key: 0x41,
+                            scan_code: Some(0x1e),
+                            extended: Some(false),
+                            unicode: Some('a'),
+                            modifiers: KeyModifiers(KeyModifiers::SHIFT),
+                            input_mode: Some(InputMode::Chinese),
+                            when_composing: Some(false),
+                        },
+                        consume: KeyPreflightConsume::Always,
+                    },
+                    KeyPreflightRule {
+                        key: KeyPattern {
+                            virtual_key: 0x20,
+                            scan_code: None,
+                            extended: Some(true),
+                            unicode: None,
+                            modifiers: KeyModifiers(0),
+                            input_mode: Some(InputMode::English),
+                            when_composing: Some(true),
+                        },
+                        consume: KeyPreflightConsume::WhenComposing,
+                    },
+                ],
+            });
+            let hello_bytes = encode_engine_response(&hello_response).unwrap();
+            assert_eq!(decode_engine_response(&hello_bytes).unwrap(), hello_response);
+            // Rejects invalid key-preflight flag combinations (extended value bit without has-extended bit).
+            assert_eq!(
+                decode_engine_response(&[8, 0, 1, 0x08, 0x00, 0x41, 0x00, 0x00, 0x00]).unwrap_err(),
+                ProtocolErrorCode::InvalidPayload
+            );
+
             // Rejects unknown tag, trailing bytes, invalid UTF-8, invalid bool, and oversized input.
             assert_eq!(
                 decode_engine_request(&[0xff]).unwrap_err(),

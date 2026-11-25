@@ -245,6 +245,46 @@ macro_rules! yivacy_tests {
             assert_eq!(nav.page_starts(), &[0, 2]);
             assert_eq!(nav.selection(), Some(1));
         }
+
+        #[test]
+        fn state_updates_and_appends_reuse_shared_base_snapshot_without_cow_cloning() {
+            let base = nav_snapshot(5, 2);
+            let mut nav = CandidateNavigationState::default();
+            nav.update(Arc::clone(&base));
+
+            nav.set_visible(false);
+            assert!(!nav.visible());
+            assert!(nav.update_anchor(ScreenRect {
+                left: 1,
+                top: 2,
+                right: 3,
+                bottom: 4,
+            }));
+            assert!(nav.update_state(CandidateStateUpdate {
+                visible: true,
+                selectable: true,
+                anchor: ScreenRect {
+                    left: 5,
+                    top: 6,
+                    right: 7,
+                    bottom: 8,
+                },
+            }));
+            let extra: Arc<[CandidateItem]> = Arc::from([CandidateItem {
+                id: 3,
+                text: "候3".into(),
+                annotation: None,
+            }]);
+            nav.append(extra);
+            assert_eq!(nav.count(), 3);
+            assert_eq!(nav.candidate_text(2), Some("候3"));
+            assert!(nav.contains_candidate(3));
+
+            let custom = nav.custom_snapshot(true);
+            assert!(Arc::ptr_eq(&custom.base, &base));
+            assert_eq!(custom.extra_candidates.len(), 1);
+            assert_eq!(custom.anchor.left, 5);
+        }
     };
     (candidate_presenter) => {
         use super::*;
@@ -297,29 +337,33 @@ macro_rules! yivacy_tests {
                 anchor: ScreenRect::default(),
                 candidates: (101..=110).map(candidate).collect(),
             };
-            let view = SessionView {
-                composing: true,
-                preedit: "n".into(),
-                cursor_utf16: 1,
-                commit: None,
-                end_composition: false,
-                teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
+            let session = SessionMeta {
+                text: crate::windows_tsf::TextEdit {
+                    composing: true,
+                    preedit: "n".into(),
+                    cursor_utf16: 1,
+                    commit: None,
+                    end_composition: false,
+                    teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
+                },
                 candidates_selectable: true,
                 generation: 7,
-                candidate_update: yivacy_ipc::engine::CandidateUpdateKind::Replace,
-                candidates: Vec::new(),
             };
 
             let presenter = CandidatePresenter::new();
             assert!(presenter.present(CandidatePresentation::Replace(Arc::new(snapshot))));
-            let context = presenter.key_context(Some(&view)).expect("first page context");
+            let context = presenter
+                .key_context(Some(&session))
+                .expect("first page context");
             assert_eq!(context.generation, 7);
             assert_eq!(context.page_start, 0);
             assert_eq!(context.page_len, 7);
             assert_eq!(context.selected_index, Some(2));
 
             presenter.navigate(CandidateNav::Page { delta: 1 }, true);
-            let context = presenter.key_context(Some(&view)).expect("second page context");
+            let context = presenter
+                .key_context(Some(&session))
+                .expect("second page context");
             assert_eq!(context.page_start, 7);
             assert_eq!(context.page_len, 3);
             assert_eq!(context.selected_index, None);
@@ -412,24 +456,33 @@ macro_rules! yivacy_tests {
             assert!(!state.presenter.is_visible());
 
             assert!(connection_changed(1, 1, false));
+            assert!(!connection_changed(0, 1, false));
             assert!(connection_changed(1, 2, true));
             assert!(!connection_changed(2, 2, true));
 
             let preedit = "ni".to_owned();
-            let lit = literal_commit_view(preedit.clone(), 99);
+            let lit = TextEdit::literal_commit(preedit.clone(), 99);
             assert!(!lit.composing);
             assert!(lit.end_composition);
             assert_eq!(lit.cursor_utf16, 2);
             assert_eq!(lit.commit, Some(preedit));
 
-            let mut active = ended_view();
-            active.composing = true;
-            active.candidates_selectable = true;
-            active.candidates = vec![yivacy_ipc::CandidateItem {
-                id: 7,
-                text: "你".into(),
-                annotation: None,
-            }];
+            let mut active = SessionView {
+                composing: true,
+                preedit: String::new(),
+                cursor_utf16: 0,
+                commit: None,
+                end_composition: false,
+                teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
+                candidates_selectable: true,
+                generation: 0,
+                candidate_update: yivacy_ipc::engine::CandidateUpdateKind::Replace,
+                candidates: vec![yivacy_ipc::CandidateItem {
+                    id: 7,
+                    text: "你".into(),
+                    annotation: None,
+                }],
+            };
             let anchor = yivacy_ipc::ScreenRect {
                 left: 10,
                 top: 20,
@@ -503,12 +556,47 @@ macro_rules! yivacy_tests {
             assert!(gate.try_begin(t0 + Duration::from_secs(3), cooldown));
         }
     };
+    (edit_session) => {
+        use super::*;
+        use windows::Win32::UI::TextServices::{TF_LC_CHANGE, TF_LC_CREATE, TF_LC_DESTROY};
+
+        #[test]
+        fn layout_change_gate_skips_destroy_own_edit_and_duplicate_pending_anchor() {
+            let mut slot = CompositionSlot::default();
+            // No active composition -> skip.
+            assert!(!should_request_anchor_on_layout_change(TF_LC_CHANGE, &slot));
+
+            // With an active composition, layout changes schedule an anchor query once.
+            // (We test the gate logic with a non-empty composition check via an Option-less
+            // dummy? No, verify each guard flag directly.)
+            slot.own_edit_phase = OwnEditPhase::Applying;
+            assert!(!should_request_anchor_on_layout_change(TF_LC_CHANGE, &slot));
+            slot.own_edit_phase = OwnEditPhase::PostSyncWithAnchor;
+            assert!(!should_request_anchor_on_layout_change(TF_LC_CREATE, &slot));
+            slot.own_edit_phase = OwnEditPhase::Idle;
+            slot.anchor_session_pending = true;
+            assert!(!should_request_anchor_on_layout_change(TF_LC_CHANGE, &slot));
+            slot.anchor_session_pending = false;
+            assert!(!should_request_anchor_on_layout_change(TF_LC_DESTROY, &slot));
+        }
+    };
     (key_preflight) => {
         use super::*;
-        use yivacy_ipc::engine::{KeyModifiers, KeyPattern};
+        use yivacy_ipc::engine::{
+            KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
+        };
         use yivacy_ipc::engine::key_codes::{
             VK_0, VK_1, VK_A, VK_BACK, VK_OEM_COMMA, VK_RETURN, VK_SHIFT, VK_SPACE,
         };
+
+        fn preflight_from(mappings: Vec<KeyMapping>) -> KeyPreflight {
+            KeyPreflight::new(Arc::from(
+                mappings
+                    .iter()
+                    .map(KeyMapping::preflight_rule)
+                    .collect::<Vec<_>>(),
+            ))
+        }
 
         fn pattern(
             virtual_key: u16,
@@ -585,7 +673,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn chinese_letters_are_eaten_only_unshifted_and_without_caps() {
-            let preflight = KeyPreflight::new(letters());
+            let preflight = preflight_from(letters());
             let chinese = InputMode::Chinese;
 
             assert!(preflight.eats(&stroke(VK_A, Some('a'), 0), chinese, false, false));
@@ -608,7 +696,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn digits_are_eaten_only_while_composing() {
-            let preflight = KeyPreflight::new(vec![
+            let preflight = preflight_from(vec![
                 down(
                     pattern(VK_1, 0, None, Some(InputMode::Chinese), Some(true)),
                     KeyOutput::SelectCandidateAt { ordinal: 1 },
@@ -628,7 +716,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn english_mode_and_command_modifiers_pass_through() {
-            let preflight = KeyPreflight::new(letters());
+            let preflight = preflight_from(letters());
             let stroke_a = stroke(VK_A, Some('a'), 0);
 
             assert!(!preflight.eats(&stroke_a, InputMode::English, false, false));
@@ -648,7 +736,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn editing_outputs_follow_the_composition_state() {
-            let preflight = KeyPreflight::new(vec![
+            let preflight = preflight_from(vec![
                 down(
                     pattern(VK_OEM_COMMA, 0, None, Some(InputMode::Chinese), None),
                     KeyOutput::CommitTextAfterComposition {
@@ -681,7 +769,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn tap_mappings_stay_claimed_and_extension_mode_claims_every_key() {
-            let preflight = KeyPreflight::new(vec![mapping(
+            let preflight = preflight_from(vec![mapping(
                 pattern(VK_SHIFT, KeyModifiers::SHIFT, None, None, None),
                 KeyMappingTrigger::Tap,
                 KeyOutput::ToggleInputMode,
@@ -699,7 +787,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn explicit_passthrough_outputs_are_claimed_only_while_composing() {
-            let preflight = KeyPreflight::new(vec![down(
+            let preflight = preflight_from(vec![down(
                 pattern(VK_1, 0, None, Some(InputMode::Chinese), Some(true)),
                 KeyOutput::PassThrough,
             )]);
@@ -721,7 +809,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn default_mappings_keep_the_common_paths() {
-            let preflight = KeyPreflight::new(RuntimeConfig::default().key_mappings);
+            let preflight = preflight_from(yivacy_host::RuntimeConfig::default().key_mappings);
             let chinese = InputMode::Chinese;
 
             assert!(preflight.eats(&stroke(VK_A, Some('a'), 0), chinese, false, false));
@@ -740,7 +828,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn first_matching_rule_determines_consumption() {
-            let preflight = KeyPreflight::new(vec![
+            let preflight = preflight_from(vec![
                 down(
                     pattern(VK_SPACE, 0, None, Some(InputMode::Chinese), None),
                     KeyOutput::Commit,

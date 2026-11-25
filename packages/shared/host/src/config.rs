@@ -14,6 +14,11 @@ pub(crate) const DEBUG_LOG_LEVEL: &str = "debug";
 /// Accepted values for [`RuntimeConfig::log_level`].
 const LOG_LEVELS: [&str; 4] = ["error", "warn", "info", DEBUG_LOG_LEVEL];
 
+/// Reports whether the saved `log_level` enables verbose diagnostics.
+pub fn is_debug_log_level(level: &str) -> bool {
+    level == DEBUG_LOG_LEVEL
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeConfig {

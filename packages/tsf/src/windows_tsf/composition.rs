@@ -5,23 +5,21 @@ use super::candidate_presenter::{CandidatePresentation, LocalCandidateAction};
 use super::candidate_refresh::RefreshStartTarget;
 use super::edit_session;
 use super::{
-    candidate_snapshot_from, ended_view, literal_commit_view, tsf_debug, tsf_error, SharedState,
+    candidate_snapshot_from, tsf_debug, tsf_error, SessionMeta, SharedState, TextEdit,
     ViewApplyResult,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 use windows::Win32::Foundation::RECT;
-use yivacy_ipc::engine::{
-    CandidateUpdateKind, EngineRequest, EngineResponse, SessionView, TeardownPolicy,
-};
-use yivacy_ipc::ScreenRect;
+use yivacy_ipc::engine::{CandidateUpdateKind, EngineRequest, EngineResponse, SessionView};
+use yivacy_ipc::{CandidateSnapshot, ScreenRect};
 
 pub(super) enum EndSessionDisposition {
     None,
     TeardownCached,
     CancelComposition,
-    ExplicitTeardown(SessionView),
+    ExplicitTeardown(TextEdit),
 }
 
 fn screen_rect(rect: RECT) -> ScreenRect {
@@ -33,39 +31,24 @@ fn screen_rect(rect: RECT) -> ScreenRect {
     }
 }
 
-fn teardown_update(view: &SessionView) -> SessionView {
-    match view.teardown_policy {
-        TeardownPolicy::CommitPreedit => {
-            literal_commit_view(view.preedit.clone(), view.cursor_utf16)
-        }
-        TeardownPolicy::CancelComposition => ended_view(),
-    }
-}
-
-fn same_text_update(left: &SessionView, right: &SessionView) -> bool {
-    left.composing == right.composing
-        && left.preedit == right.preedit
-        && left.cursor_utf16 == right.cursor_utf16
-        && left.commit == right.commit
-        && left.end_composition == right.end_composition
-}
-
 /// Chooses the composition text to preserve if applying an engine view fails.
-/// A committing update is authoritative; otherwise the incoming view describes
+/// A committing update is authoritative; otherwise the incoming edit describes
 /// the live composition, while an ended update falls back to the cached one.
 pub(super) fn failed_update_teardown(
-    previous: Option<&SessionView>,
-    mut incoming: SessionView,
-) -> Option<SessionView> {
-    if let Some(commit) = incoming.commit.take() {
-        return Some(literal_commit_view(commit, incoming.cursor_utf16));
+    previous: Option<&TextEdit>,
+    incoming: &TextEdit,
+) -> Option<TextEdit> {
+    if let Some(commit) = &incoming.commit {
+        return Some(TextEdit::literal_commit(
+            commit.clone(),
+            incoming.cursor_utf16,
+        ));
     }
-    let view = if incoming.composing {
-        &incoming
+    if incoming.composing {
+        Some(incoming.teardown())
     } else {
-        previous?
-    };
-    Some(teardown_update(view))
+        previous.map(TextEdit::teardown)
+    }
 }
 
 impl SharedState {
@@ -90,12 +73,12 @@ impl SharedState {
             let mut active = self.active_context.borrow_mut();
             let extracted = active.as_mut().map(|state| {
                 let attached = state.attached;
-                let view = state.view.take();
+                let session = state.session.take();
                 state.attached = false;
                 (
                     state.key,
                     attached,
-                    view,
+                    session,
                     state._context.clone(),
                     Rc::clone(&state.composition),
                     Rc::clone(&state.anchor),
@@ -119,29 +102,30 @@ impl SharedState {
             self.presenter.set_active_context(None);
         }
 
-        let Some((target_key, attached, cached_view, context, composition, anchor, cursor)) =
+        let Some((target_key, attached, cached_session, context, composition, anchor, cursor)) =
             target
         else {
             return;
         };
 
-        let composing = cached_view.as_ref().is_some_and(|view| view.composing);
-        let preedit_utf16_len = cached_view
-            .as_ref()
-            .map_or(0, |view| view.preedit.encode_utf16().count());
-        tsf_debug(&format!(
-            "session ended reason={reason} context={target_key:#x} attached={attached} composing={composing} preedit_utf16_len={preedit_utf16_len} clear_context={clear_context}"
-        ));
+        tsf_debug!(
+            "session ended reason={reason} context={target_key:#x} attached={attached} composing={} preedit_utf16_len={} clear_context={clear_context}",
+            cached_session
+                .as_ref()
+                .is_some_and(|session| session.text.composing),
+            cached_session
+                .as_ref()
+                .map_or(0, |session| session.text.preedit.encode_utf16().count())
+        );
 
-        let mut ended = ended_view();
         let visible = self
             .presenter
             .present(CandidatePresentation::Replace(Arc::new(
-                candidate_snapshot_from(&mut ended, ScreenRect::default()),
+                CandidateSnapshot::default(),
             )));
-        tsf_debug(&format!(
+        tsf_debug!(
             "candidate view hidden reason={reason} context={target_key:#x} visible={visible}"
-        ));
+        );
 
         if attached {
             if let Some(client) = self.engine.borrow().as_ref() {
@@ -150,7 +134,7 @@ impl SharedState {
         }
 
         let has_composition = composition.borrow().composition.is_some();
-        let teardown_view = match disposition {
+        let teardown_edit = match disposition {
             EndSessionDisposition::None => None,
             EndSessionDisposition::CancelComposition => {
                 if has_composition {
@@ -165,25 +149,25 @@ impl SharedState {
                 }
                 None
             }
-            EndSessionDisposition::TeardownCached => cached_view
+            EndSessionDisposition::TeardownCached => cached_session
                 .as_ref()
-                .filter(|view| view.composing)
-                .map(teardown_update),
-            EndSessionDisposition::ExplicitTeardown(update) => Some(update),
+                .filter(|session| session.text.composing)
+                .map(|session| session.text.teardown()),
+            EndSessionDisposition::ExplicitTeardown(edit) => Some(edit),
         };
-        if let Some(update) = teardown_view {
-            let action = if update.commit.is_some() {
-                "literal preedit commit"
-            } else {
-                "composition cancellation"
-            };
-            tsf_debug(&format!(
-                "{action} reason={reason} context={target_key:#x} preedit_utf16_len={}",
-                update.preedit.encode_utf16().count()
-            ));
+        if let Some(edit) = teardown_edit {
+            tsf_debug!(
+                "{} reason={reason} context={target_key:#x} preedit_utf16_len={}",
+                if edit.commit.is_some() {
+                    "literal preedit commit"
+                } else {
+                    "composition cancellation"
+                },
+                edit.preedit.encode_utf16().count()
+            );
             if let Err(error) = edit_session::request_update(edit_session::UpdateSession {
                 context: &context,
-                update: &update,
+                edit,
                 composition,
                 anchor,
                 cursor,
@@ -202,24 +186,31 @@ impl SharedState {
         key: usize,
         composition: &Rc<RefCell<super::CompositionSlot>>,
         generation: u64,
-        update: &SessionView,
+        edit: &TextEdit,
         anchor: windows::Win32::Foundation::RECT,
         succeeded: bool,
     ) {
-        let Some(current) = ({
+        let current = {
             let active = self.active_context.borrow();
             active
                 .as_ref()
                 .filter(|state| state.key == key && Rc::ptr_eq(&state.composition, composition))
                 .filter(|_| composition.borrow().generation == generation)
-                .and_then(|state| state.view.clone())
-        }) else {
+                .and_then(|state| state.session.as_ref())
+                .map(|session| {
+                    (
+                        session.text.same_text(edit),
+                        session.text.composing,
+                        session.text.clone(),
+                    )
+                })
+        };
+        let Some((same_update, current_composing, current_text)) = current else {
             return;
         };
-        let same_update = same_text_update(&current, update);
 
         if succeeded {
-            if same_update && current.composing {
+            if same_update && current_composing {
                 self.send_candidate_anchor_if_current(key, anchor);
             }
             return;
@@ -229,7 +220,7 @@ impl SharedState {
             return;
         }
 
-        let disposition = failed_update_teardown(Some(&current), update.clone()).map_or(
+        let disposition = failed_update_teardown(Some(&current_text), edit).map_or(
             EndSessionDisposition::None,
             EndSessionDisposition::ExplicitTeardown,
         );
@@ -244,6 +235,17 @@ impl SharedState {
     pub(super) fn store_view(
         &self,
         key: usize,
+        view: SessionView,
+        anchor: ScreenRect,
+    ) -> Option<CandidatePresentation> {
+        let text = TextEdit::from_view(&view);
+        self.store_view_with_text(key, text, view, anchor)
+    }
+
+    fn store_view_with_text(
+        &self,
+        key: usize,
+        text: TextEdit,
         mut view: SessionView,
         anchor: ScreenRect,
     ) -> Option<CandidatePresentation> {
@@ -252,10 +254,11 @@ impl SharedState {
         state.attached = true;
         let composing = view.composing;
         let selectable = view.candidates_selectable;
+        let generation = view.generation;
         let presentation = match view.candidate_update {
             CandidateUpdateKind::Keep => {
                 debug_assert!(
-                    state.view.is_some(),
+                    state.session.is_some(),
                     "a Keep update follows the session's full Attach view"
                 );
                 CandidatePresentation::State {
@@ -267,7 +270,7 @@ impl SharedState {
             }
             CandidateUpdateKind::Append => {
                 debug_assert!(
-                    state.view.is_some(),
+                    state.session.is_some(),
                     "an Append update follows a candidate Replace"
                 );
                 let appended: Arc<[yivacy_ipc::CandidateItem]> =
@@ -283,7 +286,11 @@ impl SharedState {
                 CandidatePresentation::Replace(Arc::new(candidate_snapshot_from(&mut view, anchor)))
             }
         };
-        state.view = Some(view);
+        state.session = Some(SessionMeta {
+            text,
+            candidates_selectable: selectable,
+            generation,
+        });
         Some(presentation)
     }
 
@@ -308,6 +315,7 @@ impl SharedState {
         query_pending: bool,
         force_async: bool,
     ) -> ViewApplyResult {
+        let text_edit = TextEdit::from_view(&view);
         let prepared = {
             let active = self.active_context.borrow();
             let Some(state) = active.as_ref().filter(|state| state.key == key) else {
@@ -318,19 +326,19 @@ impl SharedState {
                 Rc::clone(&state.composition),
                 Rc::clone(&state.anchor),
                 Rc::clone(&state.cursor_utf16),
-                state.view.as_ref().is_none_or(|previous| {
-                    previous.composing != view.composing
-                        || previous.preedit != view.preedit
-                        || previous.cursor_utf16 != view.cursor_utf16
+                state.session.as_ref().is_none_or(|previous| {
+                    previous.text.composing != text_edit.composing
+                        || previous.text.preedit != text_edit.preedit
+                        || previous.text.cursor_utf16 != text_edit.cursor_utf16
                 }),
             )
         };
         let (context, composition, anchor, cursor, input_changed) = prepared;
-        let needs_edit = input_changed || view.commit.is_some() || view.end_composition;
+        let needs_edit = input_changed || text_edit.commit.is_some() || text_edit.end_composition;
         let anchor = match if needs_edit {
             edit_session::request_update(edit_session::UpdateSession {
                 context: &context,
-                update: &view,
+                edit: text_edit.clone(),
                 composition,
                 anchor,
                 cursor,
@@ -345,20 +353,21 @@ impl SharedState {
             Ok(anchor) => anchor,
             Err(error) => {
                 tsf_error("RequestEditSession", &error);
-                tsf_debug(&format!(
+                tsf_debug!(
                     "candidate view apply failed context={key:#x} composing={} selectable={} candidates={} preedit_utf16_len={} reason=request_edit_session_failed",
                     view.composing,
                     view.candidates_selectable,
                     view.candidates.len(),
-                    view.preedit.encode_utf16().count()
-                ));
+                    text_edit.preedit.encode_utf16().count()
+                );
                 let teardown = {
                     let active = self.active_context.borrow();
                     let previous = active
                         .as_ref()
                         .filter(|state| state.key == key)
-                        .and_then(|state| state.view.as_ref());
-                    failed_update_teardown(previous, view)
+                        .and_then(|state| state.session.as_ref())
+                        .map(|session| &session.text);
+                    failed_update_teardown(previous, &text_edit)
                 };
                 self.end_session(
                     Some(key),
@@ -374,11 +383,15 @@ impl SharedState {
         };
         let anchor = screen_rect(anchor);
         let composing = view.composing;
-        let preedit_utf16_len = view.preedit.encode_utf16().count();
         let candidate_refresh_pending = composing && !view.candidates_selectable;
         let candidate_count = view.candidates.len();
         let selectable = view.candidates_selectable;
-        let Some(presentation) = self.store_view(key, view, anchor) else {
+        let preedit_utf16_len = if crate::debug::is_enabled() {
+            text_edit.preedit.encode_utf16().count()
+        } else {
+            0
+        };
+        let Some(presentation) = self.store_view_with_text(key, text_edit, view, anchor) else {
             return ViewApplyResult::StaleContext;
         };
         if candidate_refresh_pending {
@@ -391,9 +404,9 @@ impl SharedState {
             self.presenter.ensure_transport_started(&self.client_id);
         }
         let visible = self.presenter.present(presentation);
-        tsf_debug(&format!(
+        tsf_debug!(
             "candidate view update context={key:#x} visible={visible} composing={composing} selectable={selectable} candidates={candidate_count} preedit_utf16_len={preedit_utf16_len}"
-        ));
+        );
         if candidate_refresh_pending {
             self.start_candidate_refresh();
         }
@@ -420,8 +433,8 @@ impl SharedState {
             .active_context
             .borrow()
             .as_ref()
-            .and_then(|state| state.view.as_ref())
-            .is_some_and(|view| view.candidates_selectable);
+            .and_then(|state| state.session.as_ref())
+            .is_some_and(|session| session.candidates_selectable);
         for action in self.presenter.collect_pending_actions(selectable) {
             self.apply_candidate_action(&action);
         }
@@ -458,11 +471,11 @@ impl SharedState {
             let active = self.active_context.borrow();
             active.as_ref().and_then(|state| {
                 let current = state.attached
-                    && state.view.as_ref().is_some_and(|view| {
-                        view.composing
+                    && state.session.as_ref().is_some_and(|session| {
+                        session.text.composing
                             && match selected_id {
                                 Some(candidate_id) => {
-                                    view.candidates_selectable
+                                    session.candidates_selectable
                                         && self.presenter.contains_candidate(candidate_id)
                                 }
                                 None => true,
@@ -472,7 +485,7 @@ impl SharedState {
             })
         };
         let Some(key) = target else {
-            tsf_debug("candidate action dropped; it is not valid for the current composition");
+            tsf_debug!("candidate action dropped; it is not valid for the current composition");
             return;
         };
         let response = {
@@ -491,23 +504,23 @@ impl SharedState {
                 let _ = self.apply_view_with_query(key, view, false);
             }
             Ok(EngineResponse::Error { code }) => {
-                tsf_debug(&format!("candidate action rejected ({code})"));
+                tsf_debug!("candidate action rejected ({code})");
             }
             Ok(_) | Err(EngineClientError::NotConnected) => {}
-            Err(error) => tsf_debug(&format!("candidate action failed: {error}")),
+            Err(error) => tsf_debug!("candidate action failed: {error}"),
         }
     }
 
     pub(super) fn start_candidate_refresh(&self) {
         let target = self.active_context.borrow().as_ref().and_then(|state| {
-            let view = state.view.as_ref()?;
-            (state.attached && view.composing && !view.candidates_selectable).then(|| {
-                RefreshStartTarget {
+            let session = state.session.as_ref()?;
+            (state.attached && session.text.composing && !session.candidates_selectable).then(
+                || RefreshStartTarget {
                     key: state.key,
-                    preedit: view.preedit.clone(),
-                    cursor_utf16: view.cursor_utf16,
-                }
-            })
+                    preedit: session.text.preedit.clone(),
+                    cursor_utf16: session.text.cursor_utf16,
+                },
+            )
         });
         let result = self
             .refresh
@@ -520,32 +533,32 @@ impl SharedState {
     pub(super) fn apply_refresh_completion(&self) {
         self.refresh.drain(|completion| {
             let refresh_id = completion.id();
-            let preedit_utf16_len = completion.preedit_utf16_len();
             let current = self.active_context.borrow().as_ref().is_some_and(|state| {
                 self.refresh.is_result_current(
                     &completion,
                     state.attached,
                     state.key,
-                    state.view.as_ref(),
+                    state.session.as_ref(),
                 )
             });
             if !current {
-                tsf_debug(&format!(
-                    "candidate refresh completion discarded as stale refresh_id={refresh_id} context={:#x} preedit_utf16_len={preedit_utf16_len}",
-                    completion.key
-                ));
+                tsf_debug!(
+                    "candidate refresh completion discarded as stale refresh_id={refresh_id} context={:#x} preedit_utf16_len={}",
+                    completion.key,
+                    completion.preedit_utf16_len()
+                );
                 return;
             }
             match completion.result {
                 Some(Ok(EngineResponse::Update(view))) if view.candidates_selectable => {
-                    tsf_debug(&format!(
+                    tsf_debug!(
                         "candidate refresh completed refresh_id={refresh_id} context={:#x} composing={} selectable={} candidates={} preedit_utf16_len={}",
                         completion.key,
                         view.composing,
                         view.candidates_selectable,
                         view.candidates.len(),
                         view.preedit.encode_utf16().count()
-                    ));
+                    );
                     let _ = self.apply_view_with_query(
                         completion.key,
                         view,
@@ -553,19 +566,20 @@ impl SharedState {
                     );
                 }
                 Some(Ok(EngineResponse::Update(view))) => {
-                    tsf_debug(&format!(
+                    tsf_debug!(
                         "candidate refresh returned nonselectable view refresh_id={refresh_id} context={:#x} composing={} candidates={} preedit_utf16_len={}",
                         completion.key,
                         view.composing,
                         view.candidates.len(),
                         view.preedit.encode_utf16().count()
-                    ));
+                    );
                 }
                 Some(Ok(EngineResponse::Error { code })) => {
-                    tsf_debug(&format!(
+                    tsf_debug!(
                         "candidate refresh rejected refresh_id={refresh_id} context={:#x} code={}",
-                        completion.key, code
-                    ));
+                        completion.key,
+                        code
+                    );
                     self.end_session(
                         None,
                         EndSessionDisposition::TeardownCached,
@@ -574,10 +588,10 @@ impl SharedState {
                     );
                 }
                 Some(Ok(_)) => {
-                    tsf_debug(&format!(
+                    tsf_debug!(
                         "candidate refresh returned unexpected response refresh_id={refresh_id} context={:#x}",
                         completion.key
-                    ));
+                    );
                     self.end_session(
                         None,
                         EndSessionDisposition::TeardownCached,
@@ -586,10 +600,10 @@ impl SharedState {
                     );
                 }
                 Some(Err(error)) => {
-                    tsf_debug(&format!(
+                    tsf_debug!(
                         "candidate refresh failed refresh_id={refresh_id} context={:#x}: {error}",
                         completion.key
-                    ));
+                    );
                     self.end_session(
                         None,
                         EndSessionDisposition::TeardownCached,

@@ -26,6 +26,11 @@ pub fn append_line(path: &Path, line: &str) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
+    append_line_only(path, line);
+}
+
+/// Appends a diagnostic line assuming any parent directory already exists.
+pub fn append_line_only(path: &Path, line: &str) {
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)

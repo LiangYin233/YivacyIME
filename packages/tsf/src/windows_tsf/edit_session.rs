@@ -19,16 +19,34 @@ struct TextLayoutSink {
     _lifetime: ObjectLifetime,
 }
 
+fn should_request_anchor_on_layout_change(
+    layout_code: TfLayoutCode,
+    slot: &CompositionSlot,
+) -> bool {
+    layout_code != TF_LC_DESTROY
+        && slot.composition.is_some()
+        && slot.own_edit_phase == OwnEditPhase::Idle
+        && !slot.anchor_session_pending
+}
+
 impl ITfTextLayoutSink_Impl for TextLayoutSink_Impl {
     fn OnLayoutChange(
         &self,
         context: Ref<ITfContext>,
-        _layout_code: TfLayoutCode,
+        layout_code: TfLayoutCode,
         _view: Ref<ITfContextView>,
     ) -> windows::core::Result<()> {
         let context = context.ok()?;
-        let Some(composition) = self.composition.borrow().composition.clone() else {
-            return Ok(());
+        let composition = {
+            let mut slot = self.composition.borrow_mut();
+            if !should_request_anchor_on_layout_change(layout_code, &slot) {
+                return Ok(());
+            }
+            let Some(composition) = slot.composition.clone() else {
+                return Ok(());
+            };
+            slot.anchor_session_pending = true;
+            composition
         };
         let session: ITfEditSession = AnchorEditSession {
             context: context.clone(),
@@ -38,6 +56,7 @@ impl ITfTextLayoutSink_Impl for TextLayoutSink_Impl {
             cursor_utf16: Rc::clone(&self.cursor_utf16),
             state: self.state.clone(),
             context_key: self.context_key,
+            pending_cleared: Cell::new(false),
             _lifetime: ObjectLifetime::new(),
         }
         .into();
@@ -59,11 +78,27 @@ struct AnchorEditSession {
     cursor_utf16: Rc<Cell<u32>>,
     state: Weak<SharedState>,
     context_key: usize,
+    pending_cleared: Cell<bool>,
     _lifetime: ObjectLifetime,
+}
+
+impl AnchorEditSession {
+    fn clear_pending(&self) {
+        if !self.pending_cleared.replace(true) {
+            self.composition_slot.borrow_mut().anchor_session_pending = false;
+        }
+    }
+}
+
+impl Drop for AnchorEditSession {
+    fn drop(&mut self) {
+        self.clear_pending();
+    }
 }
 
 impl ITfEditSession_Impl for AnchorEditSession_Impl {
     fn DoEditSession(&self, ec: u32) -> windows::core::Result<()> {
+        self.clear_pending();
         if !is_current_composition(&self.composition_slot, &self.composition) {
             return Ok(());
         }
@@ -138,6 +173,8 @@ impl windows::Win32::UI::TextServices::ITfCompositionSink_Impl for CompositionSi
             if is_current {
                 slot.composition = None;
                 slot.generation = slot.generation.wrapping_add(1);
+                slot.own_edit_phase = OwnEditPhase::Idle;
+                slot.anchor_session_pending = false;
             }
             is_current
         } else {
@@ -152,10 +189,35 @@ impl windows::Win32::UI::TextServices::ITfCompositionSink_Impl for CompositionSi
     }
 }
 
+struct OwnEditGuard<'a> {
+    composition: &'a RefCell<CompositionSlot>,
+    active: bool,
+}
+
+impl<'a> OwnEditGuard<'a> {
+    fn enter(composition: &'a RefCell<CompositionSlot>, active: bool) -> Self {
+        if active {
+            composition.borrow_mut().own_edit_phase = OwnEditPhase::Applying;
+        }
+        Self {
+            composition,
+            active,
+        }
+    }
+}
+
+impl Drop for OwnEditGuard<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            self.composition.borrow_mut().own_edit_phase = OwnEditPhase::Idle;
+        }
+    }
+}
+
 #[implement(ITfEditSession)]
 struct EditSession {
     context: ITfContext,
-    update: SessionView,
+    edit: TextEdit,
     composition: Rc<RefCell<CompositionSlot>>,
     is_teardown: bool,
     anchor: Rc<RefCell<RECT>>,
@@ -184,7 +246,7 @@ impl Drop for EditSession {
 
 impl ITfEditSession_Impl for EditSession_Impl {
     fn DoEditSession(&self, ec: u32) -> windows::core::Result<()> {
-        tsf_debug("DoEditSession entered");
+        tsf_debug!("DoEditSession entered");
         let run_edit = self.state.upgrade().is_some_and(|state| {
             state.should_run_async_edit(
                 self.context_key,
@@ -194,6 +256,9 @@ impl ITfEditSession_Impl for EditSession_Impl {
             )
         });
         let result = if run_edit {
+            let enter_guard =
+                !self.is_teardown && self.composition.borrow().own_edit_phase == OwnEditPhase::Idle;
+            let _own_edit = OwnEditGuard::enter(&self.composition, enter_guard);
             apply_update(ec, self)
         } else {
             Ok(())
@@ -205,7 +270,7 @@ impl ITfEditSession_Impl for EditSession_Impl {
                         self.context_key,
                         &self.composition,
                         self.composition_generation,
-                        &self.update,
+                        &self.edit,
                         *self.anchor.borrow(),
                         result.is_ok(),
                     );
@@ -249,7 +314,7 @@ fn dispatch_edit_session(
 
 pub(super) struct UpdateSession<'a> {
     pub(super) context: &'a ITfContext,
-    pub(super) update: &'a SessionView,
+    pub(super) edit: TextEdit,
     pub(super) composition: Rc<RefCell<CompositionSlot>>,
     pub(super) anchor: Rc<RefCell<RECT>>,
     pub(super) cursor: Rc<Cell<u32>>,
@@ -262,7 +327,7 @@ pub(super) struct UpdateSession<'a> {
 pub(super) fn request_update(params: UpdateSession<'_>) -> windows::core::Result<RECT> {
     let UpdateSession {
         context,
-        update,
+        edit,
         composition,
         anchor,
         cursor,
@@ -271,8 +336,8 @@ pub(super) fn request_update(params: UpdateSession<'_>) -> windows::core::Result
         context_key,
         force_async,
     } = params;
-    let preedit_utf16_len = update.preedit.encode_utf16().count() as u32;
-    cursor.set(update.cursor_utf16.min(preedit_utf16_len));
+    let preedit_utf16_len = edit.preedit.encode_utf16().count() as u32;
+    cursor.set(edit.cursor_utf16.min(preedit_utf16_len));
     let asynchronous = force_async
         || state
             .upgrade()
@@ -283,11 +348,12 @@ pub(super) fn request_update(params: UpdateSession<'_>) -> windows::core::Result
         TF_ES_SYNC | TF_ES_READWRITE
     };
     let composition_generation = composition.borrow().generation;
+    let _own_edit = OwnEditGuard::enter(&composition, !asynchronous && !is_teardown);
     dispatch_edit_session(
         EditSession {
             context: context.clone(),
-            update: update.clone(),
-            composition,
+            edit,
+            composition: Rc::clone(&composition),
             is_teardown,
             anchor: Rc::clone(&anchor),
             state,
@@ -328,7 +394,7 @@ pub(super) fn request_cancellation(
     dispatch_edit_session(
         EditSession {
             context: context.clone(),
-            update: ended_view(),
+            edit: TextEdit::ended(),
             composition,
             is_teardown: true,
             anchor: Rc::new(RefCell::new(RECT::default())),
@@ -384,7 +450,7 @@ fn preedit_cursor_offset(cursor_utf16: u32, preedit_utf16: &[u16]) -> i32 {
 fn apply_update(ec: u32, session: &EditSession) -> windows::core::Result<()> {
     let EditSession {
         context,
-        update,
+        edit,
         composition,
         is_teardown,
         anchor,
@@ -398,7 +464,7 @@ fn apply_update(ec: u32, session: &EditSession) -> windows::core::Result<()> {
     }
     let current = if let Some(current) = existing {
         current
-    } else if update.preedit.is_empty() && update.commit.is_none() {
+    } else if edit.preedit.is_empty() && edit.commit.is_none() {
         return Ok(());
     } else {
         let mut selections = [TF_SELECTION {
@@ -432,19 +498,19 @@ fn apply_update(ec: u32, session: &EditSession) -> windows::core::Result<()> {
         started
     };
 
-    if let Some(commit) = &update.commit {
+    if let Some(commit) = &edit.commit {
         let commit_utf16: Vec<u16> = commit.encode_utf16().collect();
         return commit_composition(ec, context, composition, &current, &commit_utf16);
     }
     let range: ITfRange = tsf_result("Composition.GetRange", unsafe { current.GetRange() })?;
-    if update.end_composition {
+    if edit.end_composition {
         unsafe {
             range.SetText(ec, 0, &[])?;
             current.EndComposition(ec)?;
         }
         composition.borrow_mut().composition = None;
     } else {
-        let preedit_utf16: Vec<u16> = update.preedit.encode_utf16().collect();
+        let preedit_utf16: Vec<u16> = edit.preedit.encode_utf16().collect();
         tsf_result("Range.SetText(preedit)", unsafe {
             range.SetText(ec, 0, &preedit_utf16)
         })?;
@@ -452,7 +518,7 @@ fn apply_update(ec: u32, session: &EditSession) -> windows::core::Result<()> {
             "Range.SetCompositionAttribute",
             apply_display_attribute(context, ec, &range),
         )?;
-        let cursor_offset = preedit_cursor_offset(update.cursor_utf16, &preedit_utf16);
+        let cursor_offset = preedit_cursor_offset(edit.cursor_utf16, &preedit_utf16);
         let caret_range = tsf_result(
             "Range.SetCaretPosition",
             composition_caret_range(ec, &current, cursor_offset as u32),
@@ -470,6 +536,9 @@ fn apply_update(ec: u32, session: &EditSession) -> windows::core::Result<()> {
             let mut clipped = false.into();
             if unsafe { view.GetTextExt(ec, &caret_range, &mut rect, &mut clipped) }.is_ok() {
                 *anchor.borrow_mut() = rect;
+                if !*is_teardown && rect != RECT::default() {
+                    composition.borrow_mut().own_edit_phase = OwnEditPhase::PostSyncWithAnchor;
+                }
             }
         }
     }
@@ -531,4 +600,10 @@ fn composition_caret_range(
         caret_range.Collapse(ec, TF_ANCHOR_END)?;
     }
     Ok(caret_range)
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(edit_session);
 }

@@ -1,19 +1,82 @@
-use super::{request_settings_window, tsf_debug, variant_i4, ObjectLifetime, CLSID_YIVACY_IME};
+use super::{
+    request_settings_window, tsf_debug, variant_i4, ObjectLifetime, SharedState, CLSID_YIVACY_IME,
+};
 use crate::wide;
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use windows::core::{implement, IUnknown, Interface, Ref, BSTR, GUID, PCWSTR};
-use windows::Win32::Foundation::{E_INVALIDARG, E_NOINTERFACE, E_POINTER, RECT};
+use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_POINTER, RECT};
 use windows::Win32::System::Variant::VT_I4;
 use windows::Win32::UI::TextServices::{
-    ITfCompartment, ITfLangBarItem, ITfLangBarItemButton, ITfLangBarItemButton_Impl,
-    ITfLangBarItemMgr, ITfLangBarItemSink, ITfLangBarItem_Impl, ITfMenu, ITfSource, ITfSource_Impl,
+    ITfCompartment, ITfCompartmentEventSink, ITfCompartmentEventSink_Impl, ITfLangBarItem,
+    ITfLangBarItemButton, ITfLangBarItemButton_Impl, ITfLangBarItemMgr, ITfLangBarItemSink,
+    ITfLangBarItem_Impl, ITfMenu, ITfSource, ITfSource_Impl,
+    GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
     GUID_LBI_INPUTMODE, TF_CONVERSIONMODE_ALPHANUMERIC, TF_CONVERSIONMODE_NATIVE,
     TF_LANGBARITEMINFO, TF_LBI_CLK_LEFT, TF_LBI_CLK_RIGHT, TF_LBI_ICON, TF_LBI_STATUS,
     TF_LBI_STATUS_BTN_TOGGLED, TF_LBI_STYLE_BTN_BUTTON, TF_LBI_STYLE_SHOWNINTRAY, TF_LBI_TEXT,
     TF_LBI_TOOLTIP,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    CopyIcon, DestroyIcon, LoadImageW, HICON, IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE,
+};
 use yivacy_ipc::engine::InputMode;
+
+/// RAII handle for one `ITfCompartmentEventSink` subscription.
+pub(super) struct CompartmentSubscription {
+    source: ITfSource,
+    cookie: u32,
+}
+
+impl Drop for CompartmentSubscription {
+    fn drop(&mut self) {
+        // SAFETY: `source` and `cookie` came from a successful `AdviseSink` on this thread.
+        let _ = unsafe { self.source.UnadviseSink(self.cookie) };
+    }
+}
+
+#[implement(ITfCompartmentEventSink)]
+struct CompartmentEventSink {
+    on_change: Box<dyn Fn(GUID)>,
+    _lifetime: ObjectLifetime,
+}
+
+impl ITfCompartmentEventSink_Impl for CompartmentEventSink_Impl {
+    fn OnChange(&self, rguid: *const GUID) -> windows::core::Result<()> {
+        if !rguid.is_null() {
+            // SAFETY: TSF passes a valid `GUID` pointer for `OnChange`.
+            (self.on_change)(unsafe { *rguid });
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn advise_compartment_sink(
+    compartment: &ITfCompartment,
+    on_change: impl Fn(GUID) + 'static,
+) -> windows::core::Result<CompartmentSubscription> {
+    let source: ITfSource = compartment.cast()?;
+    let sink: ITfCompartmentEventSink = CompartmentEventSink {
+        on_change: Box::new(on_change),
+        _lifetime: ObjectLifetime::new(),
+    }
+    .into();
+    let unknown: IUnknown = sink.cast()?;
+    // SAFETY: `ITfCompartmentEventSink::IID` matches `unknown` and the COM thread owns `source`.
+    let cookie = unsafe { source.AdviseSink(&ITfCompartmentEventSink::IID, &unknown) }?;
+    Ok(CompartmentSubscription { source, cookie })
+}
+
+struct CachedIcon(HICON);
+
+impl Drop for CachedIcon {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            // SAFETY: `self.0` is an owned icon handle created by `LoadImageW`.
+            let _ = unsafe { DestroyIcon(self.0) };
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct LanguageBarRegistration {
@@ -26,9 +89,13 @@ pub(crate) struct LanguageBarState {
     input_open: Cell<bool>,
     generation: Cell<u64>,
     thread_id: Cell<u32>,
+    event_driven: Cell<bool>,
+    // Drop subscriptions before releasing the compartments they advise.
+    subscriptions: RefCell<Vec<CompartmentSubscription>>,
     compartment: RefCell<Option<ITfCompartment>>,
     open_compartment: RefCell<Option<ITfCompartment>>,
     sink: RefCell<Option<ITfLangBarItemSink>>,
+    icons: RefCell<[Option<CachedIcon>; 2]>,
 }
 
 impl Default for LanguageBarState {
@@ -38,9 +105,12 @@ impl Default for LanguageBarState {
             input_open: Cell::new(true),
             generation: Cell::new(0),
             thread_id: Cell::new(0),
+            event_driven: Cell::new(false),
+            subscriptions: RefCell::new(Vec::new()),
             compartment: RefCell::new(None),
             open_compartment: RefCell::new(None),
             sink: RefCell::new(None),
+            icons: RefCell::new([None, None]),
         }
     }
 }
@@ -55,19 +125,84 @@ impl LanguageBarState {
     pub(crate) fn generation(&self) -> u64 {
         self.generation.get()
     }
-    pub(crate) fn reset(
-        &self,
+    pub(crate) fn is_event_driven(&self) -> bool {
+        self.event_driven.get()
+    }
+
+    pub(super) fn reset(
+        self: &Rc<Self>,
         thread_id: u32,
         compartment: ITfCompartment,
         open_compartment: ITfCompartment,
+        shared_state: Weak<SharedState>,
     ) {
+        self.subscriptions.borrow_mut().clear();
+        self.event_driven.set(false);
         self.thread_id.set(thread_id);
+
+        let mut subs = Vec::with_capacity(2);
+        let mut all_advised = true;
+        for target in [&compartment, &open_compartment] {
+            let mode_weak = Rc::downgrade(self);
+            let shared_weak = shared_state.clone();
+            match advise_compartment_sink(target, move |guid| {
+                let Some(mode_state) = mode_weak.upgrade() else {
+                    return;
+                };
+                mode_state.on_compartment_changed(guid);
+                if let Some(shared) = shared_weak.upgrade() {
+                    if !shared.busy.get() {
+                        shared.reconcile_input_mode();
+                    }
+                }
+            }) {
+                Ok(sub) => subs.push(sub),
+                Err(error) => {
+                    tsf_debug!("language bar compartment sink failed: {error}");
+                    all_advised = false;
+                }
+            }
+        }
+
         self.compartment.borrow_mut().replace(compartment);
         self.open_compartment.borrow_mut().replace(open_compartment);
+        if all_advised {
+            *self.subscriptions.borrow_mut() = subs;
+            self.event_driven.set(true);
+        } else {
+            drop(subs);
+        }
+
         self.mode.set(InputMode::Chinese);
         self.input_open.set(true);
         self.generation.set(self.generation.get().wrapping_add(1));
         self.refresh();
+    }
+
+    fn on_compartment_changed(&self, guid: GUID) {
+        let (conversion, open) = if guid == GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION {
+            (
+                self.compartment
+                    .borrow()
+                    .as_ref()
+                    .and_then(compartment_value),
+                None,
+            )
+        } else if guid == GUID_COMPARTMENT_KEYBOARD_OPENCLOSE {
+            (
+                None,
+                self.open_compartment
+                    .borrow()
+                    .as_ref()
+                    .and_then(compartment_value),
+            )
+        } else {
+            self.refresh();
+            return;
+        };
+        if self.update_from_values(conversion, open) {
+            self.notify_item_updated();
+        }
     }
 
     /// Refreshes input state changed by the text host or another text service.
@@ -106,19 +241,24 @@ impl LanguageBarState {
     }
 
     fn notify_item_updated(&self) {
-        if let Some(sink) = self.sink.borrow().as_ref() {
+        let sink = self.sink.borrow().clone();
+        if let Some(sink) = sink {
             if let Err(error) = unsafe { sink.OnUpdate(TF_LBI_STATUS | TF_LBI_ICON) } {
-                tsf_debug(&format!("language bar mode update failed: {error}"));
+                tsf_debug!("language bar mode update failed: {error}");
             }
         }
     }
 
     pub(crate) fn clear(&self) {
+        self.subscriptions.borrow_mut().clear();
+        self.event_driven.set(false);
         self.thread_id.set(0);
         self.compartment.borrow_mut().take();
         self.open_compartment.borrow_mut().take();
         self.sink.borrow_mut().take();
+        *self.icons.borrow_mut() = [None, None];
     }
+
     pub(crate) fn toggle(&self) -> windows::core::Result<()> {
         let next = match self.mode() {
             InputMode::Chinese => InputMode::English,
@@ -129,13 +269,30 @@ impl LanguageBarState {
             InputMode::English => TF_CONVERSIONMODE_ALPHANUMERIC,
         };
         let value = variant_i4(conversion as i32);
-        if let Some(compartment) = self.compartment.borrow().as_ref() {
+        let compartment = self.compartment.borrow().clone();
+        if let Some(compartment) = compartment {
             unsafe { compartment.SetValue(self.thread_id.get(), &value)? };
         }
-        self.mode.set(next);
-        self.generation.set(self.generation.get().wrapping_add(1));
-        self.notify_item_updated();
+        if self.update_from_values(Some(conversion as i32), None) {
+            self.notify_item_updated();
+        }
         Ok(())
+    }
+
+    fn icon_for_mode(&self, mode: InputMode) -> windows::core::Result<HICON> {
+        let index = match mode {
+            InputMode::Chinese => 0,
+            InputMode::English => 1,
+        };
+        if let Some(cached) = self.icons.borrow()[index].as_ref() {
+            // SAFETY: `cached.0` is a valid HICON owned by `LanguageBarState`.
+            return unsafe { CopyIcon(cached.0) };
+        }
+        let loaded = CachedIcon(load_mode_icon(mode)?);
+        // SAFETY: `loaded.0` was just returned by `LoadImageW`.
+        let copy = unsafe { CopyIcon(loaded.0) }?;
+        self.icons.borrow_mut()[index] = Some(loaded);
+        Ok(copy)
     }
 }
 
@@ -152,28 +309,26 @@ pub(crate) struct LanguageBarItem {
     pub(super) _lifetime: ObjectLifetime,
 }
 
-fn load_mode_icon(
-    mode: InputMode,
-) -> windows::core::Result<windows::Win32::UI::WindowsAndMessaging::HICON> {
-    let module = super::current_module_path()
-        .ok_or_else(|| windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL))?;
+fn load_mode_icon(mode: InputMode) -> windows::core::Result<HICON> {
+    let module =
+        super::current_module_path().ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))?;
     let file = module.with_file_name("assets").join(match mode {
         InputMode::Chinese => "yivacy-zh.ico",
         InputMode::English => "yivacy-en.ico",
     });
     let path = wide(&file.to_string_lossy());
+    // SAFETY: `path` is NUL-terminated for the duration of `LoadImageW`.
     let handle = unsafe {
-        windows::Win32::UI::WindowsAndMessaging::LoadImageW(
+        LoadImageW(
             None,
             PCWSTR(path.as_ptr()),
-            windows::Win32::UI::WindowsAndMessaging::IMAGE_ICON,
+            IMAGE_ICON,
             0,
             0,
-            windows::Win32::UI::WindowsAndMessaging::LR_LOADFROMFILE
-                | windows::Win32::UI::WindowsAndMessaging::LR_DEFAULTSIZE,
+            LR_LOADFROMFILE | LR_DEFAULTSIZE,
         )?
     };
-    Ok(windows::Win32::UI::WindowsAndMessaging::HICON(handle.0))
+    Ok(HICON(handle.0))
 }
 
 impl ITfLangBarItem_Impl for LanguageBarItem_Impl {
@@ -226,7 +381,7 @@ impl ITfLangBarItemButton_Impl for LanguageBarItem_Impl {
             request_settings_window();
         } else if click.0 == TF_LBI_CLK_LEFT.0 {
             if let Err(error) = self.state.toggle() {
-                tsf_debug(&format!("language bar mode toggle failed: {error}"));
+                tsf_debug!("language bar mode toggle failed: {error}");
             }
         }
         Ok(())
@@ -237,8 +392,8 @@ impl ITfLangBarItemButton_Impl for LanguageBarItem_Impl {
     fn OnMenuSelect(&self, _id: u32) -> windows::core::Result<()> {
         Ok(())
     }
-    fn GetIcon(&self) -> windows::core::Result<windows::Win32::UI::WindowsAndMessaging::HICON> {
-        load_mode_icon(self.state.mode())
+    fn GetIcon(&self) -> windows::core::Result<HICON> {
+        self.state.icon_for_mode(self.state.mode())
     }
     fn GetText(&self) -> windows::core::Result<BSTR> {
         Ok(BSTR::from(if self.state.mode() == InputMode::Chinese {

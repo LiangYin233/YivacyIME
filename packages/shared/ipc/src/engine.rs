@@ -4,7 +4,7 @@
 //! Frames are length-prefixed compact binary payloads bounded by
 //! [`crate::MAX_REQUEST_BYTES`], multiplexed by `request_id` on one duplex
 //! connection. A connection starts with [`EngineRequest::Hello`]; the backend
-//! answers with [`EngineResponse::Ack`]. A background candidate query can emit
+//! answers with [`EngineResponse::Hello`]. A background candidate query can emit
 //! one [`EngineResponse::CandidatePreview`] batch before the terminal
 //! [`EngineResponse::Update`].
 //!
@@ -38,8 +38,8 @@ pub mod error_code {
 pub use yivacy_rules::{
     key_codes, with_virtual_keys, ExtensionConfig, InputMode, KeyCandidateViewport, KeyDisposition,
     KeyEffect, KeyEventPhase, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
-    KeyStrokeMatch, TeardownPolicy, UserDictionaryClearScope, UserDictionaryLayer,
-    UserDictionaryRow as UserDictionaryEntry,
+    KeyPreflightConsume, KeyPreflightRule, KeyStrokeMatch, TeardownPolicy,
+    UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryRow as UserDictionaryEntry,
 };
 
 fn is_zero_u16(value: &u16) -> bool {
@@ -162,10 +162,21 @@ pub enum EngineRequest {
     Shutdown,
 }
 
+/// Greeting configuration pushed by the backend on [`EngineRequest::Hello`].
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct EngineHello {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub debug_logging: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key_preflight: Vec<KeyPreflightRule>,
+}
+
 /// One response frame; a preview batch precedes the terminal session-view update.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
 pub enum EngineResponse {
+    /// Greeting reply carrying server-owned debug and key-preflight state.
+    Hello(EngineHello),
     /// First selectable candidate batch; the terminal Update follows.
     CandidatePreview(SessionView),
     Update(SessionView),

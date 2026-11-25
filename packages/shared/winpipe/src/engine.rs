@@ -4,7 +4,7 @@ use crate::{read_frame_timeout_into, write_preframed_timeout, PipeError, PipeStr
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 use yivacy_ipc::engine::{
-    decode_engine_response_envelope, encode_framed_engine_request_into, EngineRequest,
+    decode_engine_response_envelope, encode_framed_engine_request_into, EngineHello, EngineRequest,
     EngineResponse, EngineResponseEnvelope, ENGINE_PIPE_NAME,
 };
 use yivacy_ipc::ProtocolErrorCode;
@@ -135,7 +135,7 @@ pub fn handshake(
     stream: &mut PipeStream,
     client_id: &str,
     deadline: Instant,
-) -> Result<(), ExchangeError> {
+) -> Result<EngineHello, ExchangeError> {
     match exchange(
         stream,
         &EngineRequest::Hello {
@@ -143,7 +143,7 @@ pub fn handshake(
         },
         deadline,
     )? {
-        EngineResponse::Ack => Ok(()),
+        EngineResponse::Hello(hello) => Ok(hello),
         EngineResponse::Error { code } => Err(ExchangeError::Rejected(code)),
         _ => Err(ExchangeError::UnexpectedGreeting),
     }
@@ -192,7 +192,7 @@ fn connect_on(
 ) -> Result<PipeStream, ExchangeError> {
     let mut stream =
         PipeStream::connect(pipe_name, connect_timeout).map_err(ExchangeError::Connect)?;
-    handshake(&mut stream, client_id, handshake_deadline)?;
+    let _ = handshake(&mut stream, client_id, handshake_deadline)?;
     Ok(stream)
 }
 

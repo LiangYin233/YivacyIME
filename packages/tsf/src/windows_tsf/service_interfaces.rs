@@ -7,18 +7,15 @@ impl SharedState {
         if self.engine.borrow().is_none() {
             match EngineClient::start(self.client_id.clone()) {
                 Ok(client) => {
-                    tsf_debug(&format!(
-                        "engine client started for client {}",
-                        client.client_id()
-                    ));
+                    tsf_debug!("engine client started for client {}", client.client_id());
                     client.set_connection_waker(self.action_waker.get());
                     self.engine.borrow_mut().replace(client);
                 }
                 Err(error) => {
-                    tsf_debug(&format!(
+                    tsf_debug!(
                         "engine client startup failed (error {})",
                         error.raw_os_error().unwrap_or_default()
-                    ));
+                    );
                 }
             }
         }
@@ -95,11 +92,11 @@ impl SharedState {
             .borrow()
             .as_ref()
             .filter(|state| state.key == key)
-            .and_then(|state| state.view.as_ref())
-            .map_or((false, false), |view| {
+            .and_then(|state| state.session.as_ref())
+            .map_or((false, false), |session| {
                 (
-                    view.composing,
-                    view.teardown_policy == TeardownPolicy::CancelComposition,
+                    session.text.composing,
+                    session.text.teardown_policy == TeardownPolicy::CancelComposition,
                 )
             });
         self.preflight
@@ -138,10 +135,9 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         thread_manager: Ref<ITfThreadMgr>,
         thread_id: u32,
     ) -> windows::core::Result<()> {
-        tsf_debug("Activate entered");
+        tsf_debug!("Activate entered thread_id={thread_id}");
         self.refresh.cancel();
         self.wake_pending.set(false);
-        runtime::runtime_log(&format!("Activate entered thread_id={thread_id}"));
         self.remove_language_bar();
         self.notifier.borrow_mut().take();
         self.set_action_waker(None);
@@ -149,10 +145,11 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         self.engine.borrow_mut().take();
         self.thread_manager.borrow_mut().take();
         self.active_context.borrow_mut().take();
+        self.disabled_watch.borrow_mut().take();
         self.tap_release.set(None);
         self.prepared_key.set(None);
         self.last_key_was_digit.set(false);
-        self.preflight.replace(KeyPreflight::load());
+        self.preflight.replace(KeyPreflight::default());
         self.generation.set(0);
         self.thread_id.set(thread_id);
         self.busy.set(false);
@@ -168,8 +165,6 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                 error.code().0 as u32
             ));
             tsf_error("language bar AddItem", &error);
-        } else {
-            runtime::runtime_log("language bar item registered");
         }
         let key_sink: ITfKeyEventSink = self.to_interface();
         let keystroke_manager: ITfKeystrokeMgr =
@@ -200,18 +195,17 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                 let waker = notifier.waker();
                 self.set_action_waker(Some(waker));
                 self.notifier.borrow_mut().replace(notifier);
-                tsf_debug("candidate wake window ready");
+                tsf_debug!("candidate wake window ready");
             }
-            None => tsf_debug("candidate wake window unavailable; clicks wait for a key"),
+            None => tsf_debug!("candidate wake window unavailable; clicks wait for a key"),
         }
         self.reconcile();
-        tsf_debug("Activate completed");
-        runtime::runtime_log("Activate completed");
+        tsf_debug!("Activate completed");
         Ok(())
     }
 
     fn Deactivate(&self) -> windows::core::Result<()> {
-        tsf_debug("Deactivate entered");
+        tsf_debug!("Deactivate entered");
         self.refresh.cancel();
         self.wake_pending.set(false);
         // Drop the wake window first, so a message that is already queued
@@ -228,6 +222,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         let manager = self.thread_manager.borrow_mut().take();
         let thread_id = self.thread_id.replace(0);
         self.active_context.borrow_mut().take();
+        self.disabled_watch.borrow_mut().take();
         if let Some(manager) = manager {
             let event_unadvise = manager.cast::<ITfSource>().and_then(|event_source| {
                 self.thread_manager_event_cookie
@@ -256,7 +251,7 @@ impl windows::Win32::UI::TextServices::ITfTextInputProcessorEx_Impl for TextServ
         client_id: u32,
         flags: u32,
     ) -> windows::core::Result<()> {
-        tsf_debug(&format!("ActivateEx flags={flags:#x}"));
+        tsf_debug!("ActivateEx flags={flags:#x}");
         ITfTextInputProcessor_Impl::Activate(self, manager, client_id)
     }
 }
@@ -284,6 +279,10 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         let Some(_busy) = self.enter_key_callback(&context) else {
             return Ok(false.into());
         };
+        if self.generation.get() == 0 {
+            runtime::schedule_runtime_start_on_demand();
+            return Ok(false.into());
+        }
         let Ok(raw_context) = context.ok() else {
             return Ok(false.into());
         };
@@ -300,6 +299,9 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         wparam: windows::Win32::Foundation::WPARAM,
         lparam: windows::Win32::Foundation::LPARAM,
     ) -> windows::core::Result<windows::core::BOOL> {
+        if !self.awaits_release(wparam, lparam) {
+            return Ok(false.into());
+        }
         let Some(_busy) = self.enter_key_callback(&context) else {
             return Ok(false.into());
         };

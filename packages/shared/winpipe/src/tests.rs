@@ -247,8 +247,8 @@ macro_rules! yivacy_tests {
         use super::*;
         use crate::{read_frame_timeout, write_frame_timeout};
         use yivacy_ipc::engine::{
-            decode_engine_request_envelope, encode_engine_response_envelope, EngineResponseEnvelope,
-            EngineStatus,
+            decode_engine_request_envelope, encode_engine_response_envelope, EngineHello,
+            EngineResponseEnvelope, EngineStatus,
         };
 
         #[cfg(windows)]
@@ -280,7 +280,7 @@ macro_rules! yivacy_tests {
                         &mut stream,
                         &encode_engine_response_envelope(&EngineResponseEnvelope {
                             request_id: hello.request_id,
-                            response: EngineResponse::Ack,
+                            response: EngineResponse::Hello(EngineHello::default()),
                         })
                         .unwrap(),
                         Duration::from_secs(2),

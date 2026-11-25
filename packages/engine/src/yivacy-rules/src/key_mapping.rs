@@ -83,12 +83,63 @@ fn is_default_key_mapping_trigger(trigger: &KeyMappingTrigger) -> bool {
     *trigger == KeyMappingTrigger::Down
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyPreflightConsume {
+    Always,
+    WhenComposing,
+}
+
+impl KeyPreflightConsume {
+    /// Returns true when a key matching this rule should be claimed by the bridge.
+    pub const fn consumes(self, composing: bool) -> bool {
+        match self {
+            Self::Always => true,
+            Self::WhenComposing => composing,
+        }
+    }
+}
+
+/// Compact key-down preflight rule projected from a [`KeyMapping`].
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct KeyPreflightRule {
+    pub key: KeyPattern,
+    pub consume: KeyPreflightConsume,
+}
+
+impl KeyPreflightRule {
+    /// Returns true when a key matching this rule should be claimed by the bridge.
+    pub const fn consumes(self, composing: bool) -> bool {
+        self.consume.consumes(composing)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct KeyMapping {
     pub key: KeyPattern,
     #[serde(default, skip_serializing_if = "is_default_key_mapping_trigger")]
     pub trigger: KeyMappingTrigger,
     pub output: KeyOutput,
+}
+
+impl KeyMapping {
+    /// Projects the bridge key-down preflight rule for this mapping.
+    pub const fn preflight_rule(&self) -> KeyPreflightRule {
+        let consume = match self.trigger {
+            KeyMappingTrigger::Tap => KeyPreflightConsume::Always,
+            KeyMappingTrigger::Down => {
+                if self.output.consumes_key_down_when_idle() {
+                    KeyPreflightConsume::Always
+                } else {
+                    KeyPreflightConsume::WhenComposing
+                }
+            }
+        };
+        KeyPreflightRule {
+            key: self.key,
+            consume,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -110,6 +161,30 @@ pub enum KeyOutput {
     ToggleInputMode,
     Consume,
     PassThrough,
+}
+
+impl KeyOutput {
+    /// Returns true when a key-down mapping with this output consumes the key even while idle.
+    pub const fn consumes_key_down_when_idle(&self) -> bool {
+        match self {
+            Self::InsertCode { .. }
+            | Self::CommitText { .. }
+            | Self::CommitTextAfterComposition { .. }
+            | Self::EnterExtensionOrCommitText { .. }
+            | Self::AlternateTextAfterComposition { .. }
+            | Self::Consume
+            | Self::ToggleInputMode => true,
+            Self::Commit
+            | Self::SelectCandidate
+            | Self::SelectCandidateAt { .. }
+            | Self::Backspace
+            | Self::Delete
+            | Self::Cancel
+            | Self::MoveCursor { .. }
+            | Self::Navigate { .. }
+            | Self::PassThrough => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

@@ -213,7 +213,7 @@ impl SharedState {
             .filter(|state| state.key == key)
             .map_or((None, false), |state| {
                 (
-                    self.presenter.key_context(state.view.as_ref()),
+                    self.presenter.key_context(state.session.as_ref()),
                     state.composing(),
                 )
             });
@@ -274,12 +274,14 @@ impl SharedState {
             Some(Err(error)) => ("key_routing_transport_failed", Some(error.to_string())),
             None => ("engine_client_unavailable", None),
         };
-        let suffix = detail
-            .as_deref()
-            .map_or(String::new(), |text| format!(" {text}"));
-        tsf_debug(&format!(
-            "key routing failed reason={reason} context={key:#x} phase={phase:?} virtual_key={virtual_key}{suffix}"
-        ));
+        if crate::debug::is_enabled() {
+            let suffix = detail
+                .as_deref()
+                .map_or(String::new(), |text| format!(" {text}"));
+            tsf_debug!(
+                "key routing failed reason={reason} context={key:#x} phase={phase:?} virtual_key={virtual_key}{suffix}"
+            );
+        }
         self.fail_key_event_to_host(key, phase, reason);
         false
     }
@@ -314,7 +316,7 @@ impl SharedState {
                     .active_context
                     .borrow()
                     .as_ref()
-                    .is_some_and(|state| state.key == key && state.view.is_some());
+                    .is_some_and(|state| state.key == key && state.session.is_some());
                 self.presenter.navigate(nav, has_current_view);
             }
             None => {}

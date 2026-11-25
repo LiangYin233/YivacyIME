@@ -5,8 +5,9 @@ macro_rules! yivacy_tests {
         use std::sync::mpsc;
         use yivacy_ipc::engine::{
             decode_engine_request_envelope, encode_engine_response_envelope, CandidateUpdateKind,
-            EngineResponse, EngineResponseEnvelope, EngineStatus, KeyDecisionResponse,
-            KeyDisposition, SessionView,
+            EngineHello, EngineResponse, EngineResponseEnvelope, EngineStatus, InputMode,
+            KeyDecisionResponse, KeyDisposition, KeyModifiers, KeyPattern, KeyPreflightConsume,
+            KeyPreflightRule, SessionView,
         };
         use yivacy_ipc::CandidateItem;
         use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeStream};
@@ -45,7 +46,25 @@ macro_rules! yivacy_tests {
                     )
                     .unwrap();
                     assert!(matches!(hello.request, EngineRequest::Hello { .. }));
-                    respond(&mut conn, hello.request_id, EngineResponse::Ack);
+                    respond(
+                        &mut conn,
+                        hello.request_id,
+                        EngineResponse::Hello(EngineHello {
+                            debug_logging: false,
+                            key_preflight: vec![KeyPreflightRule {
+                                key: KeyPattern {
+                                    virtual_key: 0x41,
+                                    scan_code: None,
+                                    extended: None,
+                                    unicode: Some('a'),
+                                    modifiers: KeyModifiers(0),
+                                    input_mode: Some(InputMode::Chinese),
+                                    when_composing: Some(false),
+                                },
+                                consume: KeyPreflightConsume::Always,
+                            }],
+                        }),
+                    );
 
                     // First request: Status
                     let status_req = decode_engine_request_envelope(
@@ -177,7 +196,8 @@ macro_rules! yivacy_tests {
             assert_eq!(client.client_id(), "tsf-test");
             assert!(client.wait_connected(Duration::from_secs(3)));
             assert!(client.health().connected);
-            assert!(client.check_connected());
+            assert!(!crate::debug::is_enabled());
+            assert_eq!(client.preflight_rules().len(), 1);
 
             assert!(matches!(
                 client.request(&EngineRequest::Status).unwrap(),

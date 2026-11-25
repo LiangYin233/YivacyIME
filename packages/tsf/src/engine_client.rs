@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 
 use yivacy_ipc::engine::{
     decode_engine_response_envelope, encode_framed_engine_request_into, error_code,
-    CandidateUpdateKind, EngineRequest, EngineResponse, SessionView, ENGINE_PIPE_NAME,
+    CandidateUpdateKind, EngineRequest, EngineResponse, KeyPreflightRule, SessionView,
+    ENGINE_PIPE_NAME,
 };
 use yivacy_winpipe::{
     engine as engine_transport, read_frame_after_idle_into, write_preframed_timeout, PipeError,
@@ -139,8 +140,9 @@ struct Shared {
     /// Lets health checks return promptly even while a request writes.
     connected: AtomicBool,
     generation: AtomicU64,
+    preflight_rules: Mutex<Arc<[KeyPreflightRule]>>,
     stop: AtomicBool,
-    /// Clone of the active stream lets Drop or check_connected inspect/cancel it.
+    /// Clone of the active stream lets Drop cancel it.
     active_stream: Mutex<Option<PipeStream>>,
     connection_waker: Mutex<Option<ThreadWaker>>,
 }
@@ -195,6 +197,7 @@ impl EngineClient {
             connection_changed: Condvar::new(),
             connected: AtomicBool::new(false),
             generation: AtomicU64::new(0),
+            preflight_rules: Mutex::new(Arc::from([])),
             stop: AtomicBool::new(false),
             active_stream: Mutex::new(None),
             connection_waker: Mutex::new(None),
@@ -233,25 +236,13 @@ impl EngineClient {
         }
     }
 
-    /// Checks whether the published pipe handle is still alive on the OS kernel
-    /// side and triggers reconnection immediately if the backend exited.
-    pub fn check_connected(&self) -> bool {
-        if !self.shared.connected.load(Ordering::Acquire) {
-            return false;
-        }
-        let connected = self
-            .shared
-            .active_stream
+    /// Returns the key-preflight rules pushed by the most recent engine greeting.
+    pub fn preflight_rules(&self) -> Arc<[KeyPreflightRule]> {
+        self.shared
+            .preflight_rules
             .lock()
-            .ok()
-            .and_then(|slot| slot.as_ref().map(PipeStream::is_connected))
-            .unwrap_or(false);
-        if !connected {
-            self.shared.connected.store(false, Ordering::Release);
-            shutdown_slot(&self.shared.active_stream);
-            debug::log("engine", "pipe disconnected on health check");
-        }
-        connected
+            .map(|rules| Arc::clone(&rules))
+            .unwrap_or_else(|_| Arc::from([]))
     }
 
     /// Waits until a greeted connection is published or the deadline passes.
@@ -407,7 +398,7 @@ fn validate_response(
     }
     let valid = matches!(
         (request, &response),
-        (EngineRequest::Hello { .. }, EngineResponse::Ack)
+        (EngineRequest::Hello { .. }, EngineResponse::Hello(_))
             | (EngineRequest::Attach, EngineResponse::Update(_))
             | (EngineRequest::Cancel, EngineResponse::Update(_))
             | (
@@ -496,6 +487,10 @@ fn run_client_loop(shared: Arc<Shared>) {
                 disconnect_locked(&shared, &mut slot);
             }
             fail_all_pending(&shared);
+            let wake = shared.connection_waker.lock().ok().and_then(|slot| *slot);
+            if let Some(wake) = wake {
+                let _ = wake.wake();
+            }
         }
         if !shared.stop.load(Ordering::Acquire) {
             thread::park_timeout(CONNECT_RETRY);
@@ -589,7 +584,7 @@ fn greet(shared: &Shared) -> Option<PipeStream> {
     let mut stream = match PipeStream::connect(&shared.pipe_name, CONNECT_RETRY) {
         Ok(stream) => stream,
         Err(error) => {
-            debug::log("engine", &format!("pipe not connected: {error}"));
+            debug::debug_log!("engine", "pipe not connected: {error}");
             return None;
         }
     };
@@ -603,8 +598,11 @@ fn greet(shared: &Shared) -> Option<PipeStream> {
     let greeting = engine_transport::handshake(&mut stream, &shared.client_id, deadline)
         .map_err(map_exchange_error);
     match greeting {
-        Ok(()) => {
+        Ok(hello) => {
             let reader_stream = stream.clone();
+            debug::set_enabled(hello.debug_logging);
+            *shared.preflight_rules.lock().expect("preflight rules lock") =
+                Arc::from(hello.key_preflight);
             {
                 let mut slot = shared.write_state.lock();
                 if slot.is_some() || shared.stop.load(Ordering::Acquire) {
@@ -625,16 +623,13 @@ fn greet(shared: &Shared) -> Option<PipeStream> {
             if let Some(wake) = wake {
                 let _ = wake.wake();
             }
-            debug::log(
-                "engine",
-                &format!("pipe connected (generation {generation})"),
-            );
+            debug::debug_log!("engine", "pipe connected (generation {generation})");
             Some(reader_stream)
         }
         Err(error) => {
             stream.shutdown();
             set_active_stream(shared, None);
-            debug::log("engine", &format!("greeting failed: {error}"));
+            debug::debug_log!("engine", "greeting failed: {error}");
             None
         }
     }

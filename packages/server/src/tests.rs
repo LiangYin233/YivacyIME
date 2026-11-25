@@ -266,7 +266,13 @@ macro_rules! yivacy_tests {
             };
 
             send(&mut client, 1, &EngineRequest::Hello { client_id: "c1".into() });
-            assert_eq!(recv(&mut client), EngineResponseEnvelope { request_id: 1, response: EngineResponse::Ack });
+            assert!(matches!(
+                recv(&mut client),
+                EngineResponseEnvelope {
+                    request_id: 1,
+                    response: EngineResponse::Hello(ref hello),
+                } if !hello.debug_logging && hello.key_preflight.len() == 2
+            ));
 
             send(&mut client, 2, &EngineRequest::Attach);
             assert!(matches!(recv(&mut client), EngineResponseEnvelope { request_id: 2, response: EngineResponse::Update(_) }));

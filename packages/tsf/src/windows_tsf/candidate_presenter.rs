@@ -3,7 +3,7 @@
 use super::super::notify::ThreadWaker;
 use super::super::transport::CandidateTransport;
 use super::candidate_navigation::CandidateNavigationState;
-use super::{runtime, tsf_debug, tsf_error, ObjectLifetime};
+use super::{runtime, tsf_debug, tsf_error, ObjectLifetime, SessionMeta};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
@@ -16,7 +16,7 @@ use windows::Win32::UI::TextServices::{
     ITfUIElement_Impl, TF_CLUIE_COUNT, TF_CLUIE_CURRENTPAGE, TF_CLUIE_DOCUMENTMGR,
     TF_CLUIE_PAGEINDEX, TF_CLUIE_SELECTION, TF_CLUIE_STRING,
 };
-use yivacy_ipc::engine::{KeyCandidateViewport, SessionView};
+use yivacy_ipc::engine::KeyCandidateViewport;
 use yivacy_ipc::{
     CandidateIntent, CandidateItem, CandidateNav, CandidateSnapshot, CandidateStateUpdate,
     CandidateViewport, ScreenRect,
@@ -259,19 +259,19 @@ impl CandidatePresenter {
                 if let Some(waker) = self.waker.get() {
                     transport.set_action_waker(move || {
                         if !waker.wake() {
-                            tsf_debug("candidate wake lost; the click waits for the next key");
+                            tsf_debug!("candidate wake lost; the click waits for the next key");
                         }
                     });
                 }
-                runtime::runtime_log("candidate transport started");
+                tsf_debug!("candidate transport started");
                 self.transport.borrow_mut().replace(transport);
             }
             Err(error) => {
                 runtime::runtime_log(&format!("candidate transport startup failed error={error}"));
-                tsf_debug(&format!(
+                tsf_debug!(
                     "candidate transport startup failed (error {})",
                     error.raw_os_error().unwrap_or_default()
-                ));
+                );
             }
         }
     }
@@ -282,7 +282,7 @@ impl CandidatePresenter {
             if let Some(transport) = self.transport.borrow().as_ref() {
                 transport.set_action_waker(move || {
                     if !waker.wake() {
-                        tsf_debug("candidate wake lost; the click waits for the next key");
+                        tsf_debug!("candidate wake lost; the click waits for the next key");
                     }
                 });
             }
@@ -342,7 +342,7 @@ impl CandidatePresenter {
                     selectable,
                     anchor,
                 };
-                self.update_ui_state(state, &appended);
+                self.update_ui_state(state, Arc::clone(&appended));
                 if let Some(transport) = self.transport.borrow().as_ref() {
                     let _ = transport.send_state(CandidateStateUpdate {
                         visible: composing && self.custom_ui.get(),
@@ -396,8 +396,11 @@ impl CandidatePresenter {
         self.notify_ui(VIEWPORT_UPDATED);
     }
 
-    pub(super) fn key_context(&self, view: Option<&SessionView>) -> Option<KeyCandidateViewport> {
-        self.navigation.borrow().current_key_context(view)
+    pub(super) fn key_context(
+        &self,
+        session: Option<&SessionMeta>,
+    ) -> Option<KeyCandidateViewport> {
+        self.navigation.borrow().current_key_context(session)
     }
 
     pub(super) fn contains_candidate(&self, candidate_id: u32) -> bool {
@@ -500,7 +503,7 @@ impl CandidatePresenter {
 
     /// Applies visibility, selectability, and appended tail rows while retaining
     /// measured pages, host selection, and navigation when the host owns rendering.
-    fn update_ui_state(&self, state: CandidateStateUpdate, appended: &[CandidateItem]) {
+    fn update_ui_state(&self, state: CandidateStateUpdate, appended: Arc<[CandidateItem]>) {
         let registered = self.registration.borrow().is_some();
         let custom_ui = self.custom_ui.get();
         let nav_active = |navigation: &CandidateNavigationState| {
@@ -606,12 +609,19 @@ impl CandidatePresenter {
     }
 
     fn send_custom_snapshot(&self) {
-        let (snapshot, visible, selected_id) = self
+        let payload = self
             .navigation
             .borrow()
             .custom_snapshot(self.custom_ui.get());
         if let Some(transport) = self.transport.borrow().as_ref() {
-            let _ = transport.send_snapshot_with_overrides(snapshot, visible, selected_id);
+            let _ = transport.send_snapshot_with_overrides(
+                payload.base,
+                payload.extra_candidates,
+                payload.visible,
+                payload.selectable,
+                payload.anchor,
+                payload.selected_id,
+            );
         }
     }
 

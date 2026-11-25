@@ -1338,6 +1338,98 @@ macro_rules! yivacy_tests {
                 Some("iPhone")
             );
         }
+
+        #[test]
+        fn preflight_rules_match_engine_key_down_consumption() {
+            let sink = Arc::new(RecordingSink::default());
+            let engine = make_engine(sink, ExtensionConfig::default());
+            let outputs = [
+                KeyOutput::InsertCode { text: "n".into() },
+                KeyOutput::CommitText { text: "甲".into() },
+                KeyOutput::CommitTextAfterComposition { text: "，".into() },
+                KeyOutput::EnterExtensionOrCommitText { text: "、".into() },
+                KeyOutput::AlternateTextAfterComposition {
+                    first: "“".into(),
+                    second: "”".into(),
+                },
+                KeyOutput::MoveCursor { delta: -1 },
+                KeyOutput::Backspace,
+                KeyOutput::Delete,
+                KeyOutput::Cancel,
+                KeyOutput::Commit,
+                KeyOutput::SelectCandidate,
+                KeyOutput::SelectCandidateAt { ordinal: 1 },
+                KeyOutput::Navigate {
+                    nav: CandidateNav::Move { delta: 1 },
+                },
+                KeyOutput::ToggleInputMode,
+                KeyOutput::Consume,
+                KeyOutput::PassThrough,
+            ];
+            let pattern = KeyPattern {
+                virtual_key: key_codes::VK_A,
+                scan_code: None,
+                extended: None,
+                unicode: Some('a'),
+                modifiers: KeyModifiers(0),
+                input_mode: Some(InputMode::Chinese),
+                when_composing: None,
+            };
+            let stroke = KeyStroke {
+                virtual_key: key_codes::VK_A,
+                unicode: Some('a'),
+                ..KeyStroke::text('a')
+            };
+
+            for output in outputs {
+                let down_mapping = KeyMapping {
+                    key: pattern,
+                    trigger: KeyMappingTrigger::Down,
+                    output: output.clone(),
+                };
+                let rule = down_mapping.preflight_rule();
+                for composing in [false, true] {
+                    let mut session = engine.new_session_with_key_mappings(vec![down_mapping.clone()]);
+                    let mut ctx = KeyRoutingContext {
+                        input_mode: InputMode::Chinese,
+                        ..KeyRoutingContext::default()
+                    };
+                    if composing {
+                        let res = session.handle(Action::InsertText("ni".into())).unwrap();
+                        ctx.viewport = Some(KeyCandidateViewport {
+                            generation: res.snapshot.generation,
+                            page_start: 0,
+                            page_len: res.snapshot.candidates.len() as u16,
+                            selected_index: Some(0),
+                        });
+                    }
+                    let decision = session
+                        .route_key_event(
+                            KeyInputEvent {
+                                phase: KeyEventPhase::Down,
+                                stroke,
+                            },
+                            &ctx,
+                        )
+                        .unwrap();
+                    let engine_claims_key_down = decision.disposition == KeyDisposition::Consume
+                        || (composing && matches!(output, KeyOutput::PassThrough));
+                    assert_eq!(
+                        rule.consumes(composing),
+                        engine_claims_key_down,
+                        "mismatch for {output:?} composing={composing}"
+                    );
+                }
+
+                let tap_mapping = KeyMapping {
+                    key: pattern,
+                    trigger: KeyMappingTrigger::Tap,
+                    output,
+                };
+                assert!(tap_mapping.preflight_rule().consumes(false));
+                assert!(tap_mapping.preflight_rule().consumes(true));
+            }
+        }
     };
     (engine) => {
         use super::*;

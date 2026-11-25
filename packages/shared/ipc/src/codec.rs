@@ -10,12 +10,13 @@ use crate::candidate::{
     CandidateViewport, ScreenRect, UiClientMessage, UiServerMessage,
 };
 use crate::engine::{
-    CandidateUpdateKind, EngineRequest, EngineRequestEnvelope, EngineResponse,
+    CandidateUpdateKind, EngineHello, EngineRequest, EngineRequestEnvelope, EngineResponse,
     EngineResponseEnvelope, EngineStatus, InputMode, KeyCandidateViewport, KeyContext,
-    KeyDecisionResponse, KeyDisposition, KeyEffect, KeyEventPhase, KeyModifiers, KeyRouteRequest,
-    KeyStrokeView, SessionView, TeardownPolicy, UserDataExportRequest, UserDictionaryClearRequest,
-    UserDictionaryClearScope, UserDictionaryDeleteRequest, UserDictionaryEntry,
-    UserDictionaryLayer, UserDictionaryPageRequest, UserDictionaryPageResponse,
+    KeyDecisionResponse, KeyDisposition, KeyEffect, KeyEventPhase, KeyModifiers, KeyPattern,
+    KeyPreflightConsume, KeyPreflightRule, KeyRouteRequest, KeyStrokeView, SessionView,
+    TeardownPolicy, UserDataExportRequest, UserDictionaryClearRequest, UserDictionaryClearScope,
+    UserDictionaryDeleteRequest, UserDictionaryEntry, UserDictionaryLayer,
+    UserDictionaryPageRequest, UserDictionaryPageResponse,
 };
 use crate::{ProtocolErrorCode, FRAME_HEADER_BYTES, MAX_REQUEST_BYTES};
 
@@ -753,6 +754,100 @@ fn read_engine_request(decoder: &mut Decoder<'_>) -> Result<EngineRequest, Proto
     }
 }
 
+fn write_key_preflight_rule(encoder: &mut Encoder<'_>, rule: &KeyPreflightRule) {
+    let mut flags = 0u16;
+    if rule.consume == KeyPreflightConsume::WhenComposing {
+        flags |= 1 << 0;
+    }
+    if rule.key.scan_code.is_some() {
+        flags |= 1 << 1;
+    }
+    if let Some(extended) = rule.key.extended {
+        flags |= 1 << 2;
+        if extended {
+            flags |= 1 << 3;
+        }
+    }
+    if rule.key.unicode.is_some() {
+        flags |= 1 << 4;
+    }
+    if let Some(mode) = rule.key.input_mode {
+        flags |= 1 << 5;
+        if mode == InputMode::English {
+            flags |= 1 << 6;
+        }
+    }
+    if let Some(composing) = rule.key.when_composing {
+        flags |= 1 << 7;
+        if composing {
+            flags |= 1 << 8;
+        }
+    }
+    encoder.write_u16_le(flags);
+    encoder.write_u16_le(rule.key.virtual_key);
+    encoder.write_u16_le(rule.key.modifiers.0);
+    if let Some(scan_code) = rule.key.scan_code {
+        encoder.write_u16_le(scan_code);
+    }
+    if let Some(ch) = rule.key.unicode {
+        encoder.write_char(ch);
+    }
+}
+
+fn read_key_preflight_rule(
+    decoder: &mut Decoder<'_>,
+) -> Result<KeyPreflightRule, ProtocolErrorCode> {
+    let flags = decoder.read_u16_le()?;
+    if (flags & !0x01ff) != 0 {
+        return Err(ProtocolErrorCode::InvalidPayload);
+    }
+    let has_extended = (flags & (1 << 2)) != 0;
+    let extended_value = (flags & (1 << 3)) != 0;
+    let has_mode = (flags & (1 << 5)) != 0;
+    let mode_english = (flags & (1 << 6)) != 0;
+    let has_composing = (flags & (1 << 7)) != 0;
+    let composing_value = (flags & (1 << 8)) != 0;
+    if (!has_extended && extended_value)
+        || (!has_mode && mode_english)
+        || (!has_composing && composing_value)
+    {
+        return Err(ProtocolErrorCode::InvalidPayload);
+    }
+    let virtual_key = decoder.read_u16_le()?;
+    let modifiers = KeyModifiers(decoder.read_u16_le()?);
+    let scan_code = if (flags & (1 << 1)) != 0 {
+        Some(decoder.read_u16_le()?)
+    } else {
+        None
+    };
+    let unicode = if (flags & (1 << 4)) != 0 {
+        Some(decoder.read_char()?)
+    } else {
+        None
+    };
+    let consume = if (flags & (1 << 0)) != 0 {
+        KeyPreflightConsume::WhenComposing
+    } else {
+        KeyPreflightConsume::Always
+    };
+    Ok(KeyPreflightRule {
+        key: KeyPattern {
+            virtual_key,
+            scan_code,
+            extended: has_extended.then_some(extended_value),
+            unicode,
+            modifiers,
+            input_mode: has_mode.then_some(if mode_english {
+                InputMode::English
+            } else {
+                InputMode::Chinese
+            }),
+            when_composing: has_composing.then_some(composing_value),
+        },
+        consume,
+    })
+}
+
 fn write_engine_response(
     encoder: &mut Encoder<'_>,
     response: &EngineResponse,
@@ -799,6 +894,14 @@ fn write_engine_response(
             }
         }
         EngineResponse::Shutdown => encoder.write_u8(7),
+        EngineResponse::Hello(hello) => {
+            encoder.write_u8(8);
+            encoder.write_bool(hello.debug_logging);
+            encoder.write_len(hello.key_preflight.len())?;
+            for rule in &hello.key_preflight {
+                write_key_preflight_rule(encoder, rule);
+            }
+        }
     }
     Ok(())
 }
@@ -839,6 +942,10 @@ fn read_engine_response(decoder: &mut Decoder<'_>) -> Result<EngineResponse, Pro
             },
         )),
         7 => Ok(EngineResponse::Shutdown),
+        8 => Ok(EngineResponse::Hello(EngineHello {
+            debug_logging: decoder.read_bool()?,
+            key_preflight: decoder.read_vec_with(read_key_preflight_rule)?,
+        })),
         _ => Err(ProtocolErrorCode::InvalidPayload),
     }
 }

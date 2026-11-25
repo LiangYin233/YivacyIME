@@ -224,7 +224,9 @@ macro_rules! yivacy_tests {
         #[test]
         fn hello_gate_session_takeover_and_shutdown_enforce_protocol() {
             let engine = Engine::with_dictionary(test_dict());
-            let mut host = EngineHost::new(engine, None, "commit-1").with_key_mappings(test_key_mappings());
+            let mut host = EngineHost::new(engine, None, "commit-1")
+                .with_debug_logging(true)
+                .with_key_mappings(test_key_mappings());
 
             // Attach before Hello is rejected with HELLO_REQUIRED.
             assert!(matches!(
@@ -240,11 +242,12 @@ macro_rules! yivacy_tests {
 
             assert!(matches!(
                 host.handle(1, EngineRequest::Hello { client_id: "tsf-1".into() }),
-                EngineResponse::Ack
+                EngineResponse::Hello(ref hello)
+                    if hello.debug_logging && hello.key_preflight.len() == test_key_mappings().len()
             ));
             assert!(matches!(
                 host.handle(2, EngineRequest::Hello { client_id: "tsf-2".into() }),
-                EngineResponse::Ack
+                EngineResponse::Hello(_)
             ));
 
             // Attach on conn 1, type "n", then conn 2 takes over the session.
@@ -294,7 +297,7 @@ macro_rules! yivacy_tests {
                 .with_key_mappings(test_key_mappings());
             assert!(matches!(
                 host.handle(1, EngineRequest::Hello { client_id: "cli".into() }),
-                EngineResponse::Ack
+                EngineResponse::Hello(_)
             ));
             assert!(matches!(
                 host.handle(1, EngineRequest::Attach),

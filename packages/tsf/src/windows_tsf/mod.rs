@@ -17,6 +17,7 @@ use candidate_presenter::CandidatePresenter;
 use candidate_refresh::CandidateRefreshCoordinator;
 use com_server::spawn_background_task;
 pub use com_server::{DllCanUnloadNow, DllGetClassObject};
+use context::ContextDisabledWatch;
 use key_preflight::KeyPreflight;
 use key_routing::{is_modifier_key, key_identity, normalize_key, KeyIdentity};
 pub use registration::{
@@ -25,12 +26,10 @@ pub use registration::{
 };
 use runtime::{current_module_path, request_settings_window};
 
-use super::debug;
 use super::engine_client::EngineClient;
 use super::notify::{ThreadNotifier, ThreadWaker};
 use language_bar::{LanguageBarItem, LanguageBarRegistration, LanguageBarState};
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
@@ -59,10 +58,10 @@ use windows::Win32::UI::TextServices::{
     GUID_TFCAT_TIPCAP_SECUREMODE, GUID_TFCAT_TIPCAP_UIELEMENTENABLED, GUID_TFCAT_TIP_KEYBOARD,
     TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START, TF_CT_COLORREF, TF_DA_COLOR, TF_DA_COLOR_0,
     TF_DISPLAYATTRIBUTE, TF_ES_ASYNC, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC,
-    TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_FORSESSION, TF_LS_SOLID, TF_SELECTION,
-    TF_SELECTIONSTYLE,
+    TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_FORSESSION, TF_LC_DESTROY, TF_LS_SOLID,
+    TF_SELECTION, TF_SELECTIONSTYLE,
 };
-use yivacy_ipc::engine::{CandidateUpdateKind, SessionView};
+use yivacy_ipc::engine::{SessionView, TeardownPolicy};
 use yivacy_ipc::{CandidateSnapshot, ScreenRect};
 
 pub(super) const fn connection_changed(
@@ -70,38 +69,80 @@ pub(super) const fn connection_changed(
     current_generation: u64,
     connected: bool,
 ) -> bool {
-    !connected || cached_generation != current_generation
+    let effective = if connected { current_generation } else { 0 };
+    cached_generation != effective
 }
 
-pub(super) fn literal_commit_view(preedit: String, cursor_utf16: u32) -> SessionView {
-    let utf16_len = preedit.encode_utf16().count() as u32;
-    SessionView {
-        composing: false,
-        cursor_utf16: cursor_utf16.min(utf16_len),
-        commit: Some(preedit.clone()),
-        preedit,
-        end_composition: true,
-        teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
-        candidates_selectable: false,
-        generation: 0,
-        candidate_update: CandidateUpdateKind::Replace,
-        candidates: Vec::new(),
+/// Minimal document edit payload carried into TSF edit sessions without candidate arrays.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct TextEdit {
+    pub(super) composing: bool,
+    pub(super) preedit: String,
+    pub(super) cursor_utf16: u32,
+    pub(super) commit: Option<String>,
+    pub(super) end_composition: bool,
+    pub(super) teardown_policy: TeardownPolicy,
+}
+
+impl TextEdit {
+    pub(super) fn from_view(view: &SessionView) -> Self {
+        Self {
+            composing: view.composing,
+            preedit: view.preedit.clone(),
+            cursor_utf16: view.cursor_utf16,
+            commit: view.commit.clone(),
+            end_composition: view.end_composition,
+            teardown_policy: view.teardown_policy,
+        }
+    }
+
+    pub(super) fn ended() -> Self {
+        Self {
+            composing: false,
+            preedit: String::new(),
+            cursor_utf16: 0,
+            commit: None,
+            end_composition: true,
+            teardown_policy: TeardownPolicy::CommitPreedit,
+        }
+    }
+
+    pub(super) fn literal_commit(preedit: String, cursor_utf16: u32) -> Self {
+        let utf16_len = preedit.encode_utf16().count() as u32;
+        Self {
+            composing: false,
+            cursor_utf16: cursor_utf16.min(utf16_len),
+            commit: Some(preedit.clone()),
+            preedit,
+            end_composition: true,
+            teardown_policy: TeardownPolicy::CommitPreedit,
+        }
+    }
+
+    pub(super) fn same_text(&self, other: &Self) -> bool {
+        self.composing == other.composing
+            && self.preedit == other.preedit
+            && self.cursor_utf16 == other.cursor_utf16
+            && self.commit == other.commit
+            && self.end_composition == other.end_composition
+    }
+
+    pub(super) fn teardown(&self) -> Self {
+        match self.teardown_policy {
+            TeardownPolicy::CommitPreedit => {
+                Self::literal_commit(self.preedit.clone(), self.cursor_utf16)
+            }
+            TeardownPolicy::CancelComposition => Self::ended(),
+        }
     }
 }
 
-pub(super) fn ended_view() -> SessionView {
-    SessionView {
-        composing: false,
-        preedit: String::new(),
-        cursor_utf16: 0,
-        commit: None,
-        end_composition: true,
-        teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
-        candidates_selectable: false,
-        generation: 0,
-        candidate_update: CandidateUpdateKind::Replace,
-        candidates: Vec::new(),
-    }
+/// Session composition and generation metadata kept on the active TSF context.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct SessionMeta {
+    pub(super) text: TextEdit,
+    pub(super) candidates_selectable: bool,
+    pub(super) generation: u64,
 }
 
 pub(super) fn candidate_snapshot_from(
@@ -137,14 +178,15 @@ const GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT: GUID =
     GUID::from_u128(0x25504fb4_7bab_4bc1_9c69_cf81890f0ef5);
 const TF_E_ALREADY_EXISTS: i32 = 0x8004_0506u32 as i32;
 const CTF_CLSID_PATH: &str = "Software\\Classes\\CLSID";
-fn tsf_debug(message: &str) {
-    debug::log("TSF", message);
+macro_rules! tsf_debug {
+    ($($arg:tt)+) => {{
+        $crate::debug::debug_log!("TSF", $($arg)+);
+    }};
 }
+pub(super) use tsf_debug;
+
 fn tsf_error(stage: &str, error: &windows::core::Error) {
-    tsf_debug(&format!(
-        "{stage} failed (HRESULT 0x{:08x})",
-        error.code().0 as u32
-    ));
+    tsf_debug!("{stage} failed (HRESULT 0x{:08x})", error.code().0 as u32);
 }
 fn tsf_result<T>(stage: &str, result: windows::core::Result<T>) -> windows::core::Result<T> {
     result.inspect_err(|error| tsf_error(stage, error))
@@ -207,11 +249,21 @@ struct TapRelease {
     chorded: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum OwnEditPhase {
+    #[default]
+    Idle,
+    Applying,
+    PostSyncWithAnchor,
+}
+
 #[derive(Default)]
 struct CompositionSlot {
     composition: Option<ITfComposition>,
     /// Invalidates deferred edits when the host terminates this composition.
     generation: u64,
+    own_edit_phase: OwnEditPhase,
+    anchor_session_pending: bool,
 }
 
 #[implement(
@@ -246,6 +298,7 @@ struct SharedState {
     engine: RefCell<Option<EngineClient>>,
     generation: Cell<u64>,
     active_context: RefCell<Option<ContextState>>,
+    disabled_watch: RefCell<Option<ContextDisabledWatch>>,
     wake_pending: Cell<bool>,
     thread_manager: RefCell<Option<ITfThreadMgr>>,
     thread_manager_event_cookie: Cell<Option<u32>>,
@@ -292,8 +345,8 @@ struct ContextState {
     document_manager: Option<ITfDocumentMgr>,
     /// True while the backend holds a live session for this context.
     attached: bool,
-    /// Last view reported by the backend.
-    view: Option<SessionView>,
+    /// Last composition and generation metadata reported by the backend.
+    session: Option<SessionMeta>,
     composition: Rc<RefCell<CompositionSlot>>,
     anchor: Rc<RefCell<RECT>>,
     cursor_utf16: Rc<Cell<u32>>,
@@ -309,7 +362,9 @@ enum ViewApplyResult {
 
 impl ContextState {
     fn composing(&self) -> bool {
-        self.view.as_ref().is_some_and(|view| view.composing)
+        self.session
+            .as_ref()
+            .is_some_and(|session| session.text.composing)
     }
 }
 
@@ -330,6 +385,7 @@ impl SharedState {
             engine: RefCell::new(None),
             generation: Cell::new(0),
             active_context: RefCell::new(None),
+            disabled_watch: RefCell::new(None),
             wake_pending: Cell::new(false),
             thread_manager: RefCell::new(None),
             thread_manager_event_cookie: Cell::new(None),
@@ -449,7 +505,12 @@ impl SharedState {
                 &windows::Win32::UI::TextServices::GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
             )?
         };
-        self.mode.reset(thread_id, compartment, open_compartment);
+        self.mode.reset(
+            thread_id,
+            compartment,
+            open_compartment,
+            self.self_weak.clone(),
+        );
         let button: ITfLangBarItemButton = LanguageBarItem {
             state: Rc::clone(&self.mode),
             _lifetime: ObjectLifetime::new(),
@@ -459,7 +520,7 @@ impl SharedState {
         let manager: ITfLangBarItemMgr = manager.cast()?;
         unsafe { manager.AddItem(&item)? };
         unsafe { item.Show(true)? };
-        tsf_debug("language bar item registered");
+        tsf_debug!("language bar item registered");
         self.language_bar
             .borrow_mut()
             .replace(LanguageBarRegistration { manager, item });

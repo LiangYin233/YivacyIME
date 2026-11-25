@@ -268,7 +268,7 @@ impl CandidateTransport {
                             }
                         }
                         Err(error) => {
-                            debug::log("transport", &format!("UI pipe connect failed: {error}"));
+                            debug::debug_log!("transport", "UI pipe connect failed: {error}");
                             wait_for_retry(&worker_shared.stop);
                         }
                     }
@@ -294,15 +294,27 @@ impl CandidateTransport {
     #[cfg(test)]
     pub fn send_snapshot(&self, snapshot: Arc<CandidateSnapshot>) -> bool {
         let visible = snapshot.visible;
+        let selectable = snapshot.selectable;
+        let anchor = snapshot.anchor;
         let selected_id = snapshot.selected_id;
-        self.send_snapshot_with_overrides(snapshot, visible, selected_id)
+        self.send_snapshot_with_overrides(
+            snapshot,
+            Vec::new(),
+            visible,
+            selectable,
+            anchor,
+            selected_id,
+        )
     }
 
-    /// Stores the newest snapshot with presentation visibility/selection overrides without cloning.
+    /// Stores the newest snapshot with presentation overrides without cloning candidates.
     pub fn send_snapshot_with_overrides(
         &self,
-        snapshot: Arc<CandidateSnapshot>,
+        base: Arc<CandidateSnapshot>,
+        extra_candidates: Vec<Arc<[CandidateItem]>>,
         visible: bool,
+        selectable: bool,
+        anchor: ScreenRect,
         selected_id: Option<u32>,
     ) -> bool {
         let Ok(mut latest) = self.shared.snapshot.lock() else {
@@ -312,11 +324,11 @@ impl CandidateTransport {
         let stored = LatestSnapshot {
             revision,
             visible,
-            selectable: snapshot.selectable,
-            anchor: snapshot.anchor,
+            selectable,
+            anchor,
             selected_id,
-            base: snapshot,
-            extra_candidates: Vec::new(),
+            base,
+            extra_candidates,
         };
         let message = stored.to_outbound();
         *latest = Some(stored);
@@ -370,9 +382,9 @@ impl CandidateTransport {
             QueuePush::Accepted => true,
             QueuePush::Closed => false,
             QueuePush::Overflow => {
-                debug::log(
+                debug::debug_log!(
                     "transport",
-                    "candidate outbound queue overflow; reconnecting to replay latest snapshot",
+                    "candidate outbound queue overflow; reconnecting to replay latest snapshot"
                 );
                 if let Ok(active) = self.shared.active.lock() {
                     if let Some(stream) = active.as_ref() {

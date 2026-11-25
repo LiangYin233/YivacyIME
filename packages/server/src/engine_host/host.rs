@@ -19,8 +19,8 @@ use yivacy_engine::{
 };
 use yivacy_host::{DataRoot, DataTransaction, ExtensionConfig};
 use yivacy_ipc::engine::{
-    error_code, EngineRequest, EngineResponse, EngineStatus, KeyDecisionResponse, KeyRouteRequest,
-    UserDataExportRequest, UserDictionaryPageResponse,
+    error_code, EngineHello, EngineRequest, EngineResponse, EngineStatus, KeyDecisionResponse,
+    KeyPreflightRule, KeyRouteRequest, UserDataExportRequest, UserDictionaryPageResponse,
 };
 use yivacy_ipc::{validate_identifier, ProtocolErrorCode};
 use yivacy_user::LearningStore;
@@ -51,6 +51,8 @@ pub struct HostOptions {
     pub parameters: Arc<yivacy_engine::EngineParameters>,
     /// Validated expert mappings loaded from the user runtime JSON.
     pub key_mappings: Vec<ConfigKeyMapping>,
+    /// Whether verbose diagnostics are enabled by the saved runtime log level.
+    pub debug_logging: bool,
     /// Persisted options for candidate extensions.
     pub extensions: ExtensionConfig,
     /// Immutable extension data shared by the engine's sessions.
@@ -68,6 +70,7 @@ impl Default for HostOptions {
             octagram_model_id: None,
             parameters: Arc::clone(yivacy_engine::default_engine_parameters()),
             key_mappings: Vec::new(),
+            debug_logging: false,
             extensions: ExtensionConfig::default(),
             extension_resources: None,
             engine_commit: env!("YIVACY_ENGINE_COMMIT").to_owned(),
@@ -196,6 +199,8 @@ pub struct EngineHost {
     session: Option<ActiveSession>,
     clients: HashMap<ConnectionId, Client>,
     key_mappings: Vec<ConfigKeyMapping>,
+    key_preflight: Vec<KeyPreflightRule>,
+    debug_logging: bool,
     learning: Option<Arc<LearningStore>>,
     learning_enabled: bool,
     next_query_id: QueryId,
@@ -212,6 +217,8 @@ impl EngineHost {
             session: None,
             clients: HashMap::new(),
             key_mappings: Vec::new(),
+            key_preflight: Vec::new(),
+            debug_logging: false,
             learning: None,
             learning_enabled: false,
             next_query_id: 1,
@@ -220,7 +227,17 @@ impl EngineHost {
 
     #[cfg(test)]
     pub fn with_key_mappings(mut self, mappings: Vec<ConfigKeyMapping>) -> Self {
+        self.key_preflight = mappings
+            .iter()
+            .map(ConfigKeyMapping::preflight_rule)
+            .collect();
         self.key_mappings = mappings;
+        self
+    }
+
+    #[cfg(test)]
+    pub fn with_debug_logging(mut self, debug_logging: bool) -> Self {
+        self.debug_logging = debug_logging;
         self
     }
 
@@ -274,6 +291,11 @@ impl EngineHost {
                 EngineOpenStage::Parameters => HostError::EngineConfiguration(code),
             }
         })?;
+        let key_preflight = options
+            .key_mappings
+            .iter()
+            .map(ConfigKeyMapping::preflight_rule)
+            .collect();
         Ok(Self {
             engine,
             pack_id,
@@ -281,6 +303,8 @@ impl EngineHost {
             session: None,
             clients: HashMap::new(),
             key_mappings: options.key_mappings,
+            key_preflight,
+            debug_logging: options.debug_logging,
             learning,
             learning_enabled: options.parameters.learning.enabled,
             next_query_id: 1,
@@ -522,7 +546,13 @@ impl EngineHost {
                 process_id,
             },
         );
-        step.replies.push((request_id, EngineResponse::Ack));
+        step.replies.push((
+            request_id,
+            EngineResponse::Hello(EngineHello {
+                debug_logging: self.debug_logging,
+                key_preflight: self.key_preflight.clone(),
+            }),
+        ));
         step
     }
 

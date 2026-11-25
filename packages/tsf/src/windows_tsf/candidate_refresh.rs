@@ -2,12 +2,12 @@
 
 use super::super::engine_client::{EngineClient, EngineClientError, QueryEvent};
 use super::super::notify::ThreadWaker;
-use super::tsf_debug;
+use super::{tsf_debug, SessionMeta};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use yivacy_ipc::engine::{EngineResponse, SessionView};
+use yivacy_ipc::engine::EngineResponse;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum RefreshFlight {
@@ -121,15 +121,15 @@ impl CandidateRefresh {
         target: &RefreshTarget,
         attached: bool,
         current_key: usize,
-        view: Option<&SessionView>,
+        session: Option<&SessionMeta>,
     ) -> bool {
         attached
             && key == current_key
             && self.matches(target.id)
-            && view.is_some_and(|view| {
-                view.composing
-                    && view.preedit == target.preedit
-                    && view.cursor_utf16 == target.cursor_utf16
+            && session.is_some_and(|session| {
+                session.text.composing
+                    && session.text.preedit == target.preedit
+                    && session.text.cursor_utf16 == target.cursor_utf16
             })
     }
 }
@@ -221,14 +221,14 @@ impl CandidateRefreshCoordinator {
         completion: &RefreshCompletion,
         attached: bool,
         current_key: usize,
-        view: Option<&SessionView>,
+        session: Option<&SessionMeta>,
     ) -> bool {
         self.scheduler.get().is_result_current(
             completion.key,
             &completion.refresh,
             attached,
             current_key,
-            view,
+            session,
         )
     }
 
@@ -276,10 +276,10 @@ impl CandidateRefreshCoordinator {
             cursor_utf16: target.cursor_utf16,
         };
         let key = target.key;
-        tsf_debug(&format!(
+        tsf_debug!(
             "candidate refresh started refresh_id={refresh_id} context={key:#x} preedit_utf16_len={}",
             refresh.preedit.encode_utf16().count()
-        ));
+        );
         let cancellation = Arc::new(AtomicBool::new(false));
         self.cancellation.replace(Some(Arc::clone(&cancellation)));
         let mailbox = Arc::clone(&self.mailbox);
@@ -311,7 +311,7 @@ impl CandidateRefreshCoordinator {
             }
         });
         if let Err(error) = send_result {
-            tsf_debug(&format!("candidate refresh dispatch failed: {error}"));
+            tsf_debug!("candidate refresh dispatch failed: {error}");
             self.finish(refresh_id);
             return Err("candidate_refresh_worker_failed");
         }

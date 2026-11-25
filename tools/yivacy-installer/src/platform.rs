@@ -1073,8 +1073,9 @@ mod windows_platform {
         }
         match kind {
             PipeKind::Engine => {
-                engine_transport::handshake(&mut pipe, client_id, Instant::now() + IPC_TIMEOUT)
-                    .map_err(io::Error::from)?;
+                let _ =
+                    engine_transport::handshake(&mut pipe, client_id, Instant::now() + IPC_TIMEOUT)
+                        .map_err(io::Error::from)?;
             }
             PipeKind::Ui => {
                 yivacy_winpipe::ui::handshake(&mut pipe, client_id, IPC_TIMEOUT)

@@ -1,16 +1,31 @@
 //! Candidate paging, selection, and viewport projection for the TSF surfaces.
 
+use super::SessionMeta;
 use std::sync::Arc;
 use windows::Win32::Foundation::E_INVALIDARG;
-use yivacy_ipc::engine::{KeyCandidateViewport, SessionView};
+use yivacy_ipc::engine::KeyCandidateViewport;
 use yivacy_ipc::{
-    CandidateNav, CandidateSnapshot, CandidateStateUpdate, CandidateViewport, ScreenRect,
-    MAX_CANDIDATES,
+    CandidateItem, CandidateNav, CandidateSnapshot, CandidateStateUpdate, CandidateViewport,
+    ScreenRect, MAX_CANDIDATES,
 };
+
+pub(super) struct CustomSnapshot {
+    pub(super) base: Arc<CandidateSnapshot>,
+    pub(super) extra_candidates: Vec<Arc<[CandidateItem]>>,
+    pub(super) visible: bool,
+    pub(super) selectable: bool,
+    pub(super) anchor: ScreenRect,
+    pub(super) selected_id: Option<u32>,
+}
 
 #[derive(Default)]
 pub(super) struct CandidateNavigationState {
-    snapshot: Arc<CandidateSnapshot>,
+    base: Arc<CandidateSnapshot>,
+    extra_candidates: Vec<Arc<[CandidateItem]>>,
+    total_candidates: usize,
+    visible: bool,
+    selectable: bool,
+    anchor: ScreenRect,
     pages: Vec<u32>,
     page: usize,
     selection: Option<usize>,
@@ -21,23 +36,28 @@ pub(super) struct CandidateNavigationState {
 impl CandidateNavigationState {
     pub(super) fn update(&mut self, snapshot: Arc<CandidateSnapshot>) {
         self.reset_view();
+        self.extra_candidates.clear();
+        self.total_candidates = snapshot.candidates.len();
+        self.visible = snapshot.visible;
+        self.selectable = snapshot.selectable;
+        self.anchor = snapshot.anchor;
         self.selection = snapshot
             .selected_id
             .and_then(|id| snapshot.candidates.iter().position(|item| item.id == id));
-        self.snapshot = snapshot;
+        self.base = snapshot;
         self.reset_pages();
     }
 
     pub(super) fn set_visible(&mut self, visible: bool) {
-        if self.snapshot.visible != visible {
-            Arc::make_mut(&mut self.snapshot).visible = visible;
-        }
+        self.visible = visible;
     }
 
-    pub(super) fn append(&mut self, candidates: &[yivacy_ipc::CandidateItem]) {
-        Arc::make_mut(&mut self.snapshot)
-            .candidates
-            .extend_from_slice(candidates);
+    pub(super) fn append(&mut self, candidates: Arc<[CandidateItem]>) {
+        if candidates.is_empty() {
+            return;
+        }
+        self.total_candidates += candidates.len();
+        self.extra_candidates.push(candidates);
         self.reset_pages();
     }
 
@@ -47,12 +67,26 @@ impl CandidateNavigationState {
         self.invalidate_viewport();
     }
 
+    fn candidate_at(&self, mut index: usize) -> Option<&CandidateItem> {
+        if index < self.base.candidates.len() {
+            return self.base.candidates.get(index);
+        }
+        index -= self.base.candidates.len();
+        for chunk in &self.extra_candidates {
+            if index < chunk.len() {
+                return chunk.get(index);
+            }
+            index -= chunk.len();
+        }
+        None
+    }
+
     pub(super) fn count(&self) -> usize {
-        self.snapshot.candidates.len()
+        self.total_candidates
     }
 
     pub(super) fn visible(&self) -> bool {
-        self.snapshot.visible
+        self.visible
     }
 
     pub(super) fn selection(&self) -> Option<usize> {
@@ -60,24 +94,25 @@ impl CandidateNavigationState {
     }
 
     pub(super) fn candidate_text(&self, index: usize) -> Option<&str> {
-        self.snapshot
-            .candidates
-            .get(index)
-            .map(|item| item.text.as_str())
+        self.candidate_at(index).map(|item| item.text.as_str())
     }
 
     pub(super) fn selected_candidate_id(&self) -> Option<u32> {
         self.selection
-            .and_then(|index| self.snapshot.candidates.get(index))
+            .and_then(|index| self.candidate_at(index))
             .map(|item| item.id)
     }
 
     pub(super) fn contains_candidate(&self, id: u32) -> bool {
-        self.snapshot.candidates.iter().any(|item| item.id == id)
+        self.base.candidates.iter().any(|item| item.id == id)
+            || self
+                .extra_candidates
+                .iter()
+                .any(|chunk| chunk.iter().any(|item| item.id == id))
     }
 
     pub(super) fn selectable(&self) -> bool {
-        self.snapshot.selectable
+        self.selectable
     }
 
     pub(super) fn page_starts(&self) -> &[u32] {
@@ -89,10 +124,10 @@ impl CandidateNavigationState {
     }
 
     pub(super) fn update_anchor(&mut self, anchor: ScreenRect) -> bool {
-        if self.snapshot.anchor == anchor {
+        if self.anchor == anchor {
             return false;
         }
-        Arc::make_mut(&mut self.snapshot).anchor = anchor;
+        self.anchor = anchor;
         true
     }
 
@@ -139,7 +174,7 @@ impl CandidateNavigationState {
     /// provided its generation, page span, and highlight still describe rows
     /// the model holds. Updates the model's measured page and selection as one transition.
     pub(super) fn accept_custom_viewport(&mut self, viewport: CandidateViewport) -> bool {
-        if viewport.generation != self.snapshot.generation
+        if viewport.generation != self.base.generation
             || viewport.navigation_id != self.navigation_id
         {
             return false;
@@ -173,9 +208,9 @@ impl CandidateNavigationState {
 
     pub(super) fn current_key_context(
         &self,
-        view: Option<&SessionView>,
+        session: Option<&SessionMeta>,
     ) -> Option<KeyCandidateViewport> {
-        if !view.is_some_and(|view| view.composing && view.candidates_selectable) {
+        if !session.is_some_and(|meta| meta.text.composing && meta.candidates_selectable) {
             return None;
         }
         let viewport = self.viewport.as_ref()?;
@@ -202,14 +237,13 @@ impl CandidateNavigationState {
     }
 
     pub(super) fn update_state(&mut self, state: CandidateStateUpdate) -> bool {
-        let changed = self.snapshot.visible != state.visible
-            || self.snapshot.selectable != state.selectable
-            || self.snapshot.anchor != state.anchor;
+        let changed = self.visible != state.visible
+            || self.selectable != state.selectable
+            || self.anchor != state.anchor;
         if changed {
-            let snapshot = Arc::make_mut(&mut self.snapshot);
-            snapshot.visible = state.visible;
-            snapshot.selectable = state.selectable;
-            snapshot.anchor = state.anchor;
+            self.visible = state.visible;
+            self.selectable = state.selectable;
+            self.anchor = state.anchor;
         }
         changed
     }
@@ -217,20 +251,19 @@ impl CandidateNavigationState {
     /// The self-drawn window always shows a highlight: the model selection when
     /// there is one, otherwise the first candidate. The host viewport is built
     /// from `selection` directly, so this fallback never reaches it.
-    pub(super) fn custom_snapshot(
-        &self,
-        show: bool,
-    ) -> (Arc<CandidateSnapshot>, bool, Option<u32>) {
-        let desired_visible = self.snapshot.visible && show;
-        let desired_selected = self
-            .selection
-            .map(|index| self.snapshot.candidates[index].id)
-            .or_else(|| self.snapshot.candidates.first().map(|item| item.id));
-        (
-            Arc::clone(&self.snapshot),
-            desired_visible,
-            desired_selected,
-        )
+    pub(super) fn custom_snapshot(&self, show: bool) -> CustomSnapshot {
+        let visible = self.visible && show;
+        let selected_id = self
+            .selected_candidate_id()
+            .or_else(|| self.candidate_at(0).map(|item| item.id));
+        CustomSnapshot {
+            base: Arc::clone(&self.base),
+            extra_candidates: self.extra_candidates.clone(),
+            visible,
+            selectable: self.selectable,
+            anchor: self.anchor,
+            selected_id,
+        }
     }
 
     fn page_for(&self, index: usize) -> usize {
@@ -308,7 +341,7 @@ impl CandidateNavigationState {
             page_starts: self.pages.clone(),
             navigation_id: self.navigation_id,
             page_index: u16::try_from(self.page).unwrap_or(u16::MAX),
-            generation: self.snapshot.generation,
+            generation: self.base.generation,
             selected_index: self
                 .selection
                 .filter(|index| *index >= start && *index < end)

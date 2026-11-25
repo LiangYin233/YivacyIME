@@ -16,7 +16,7 @@ pub mod package;
 pub mod process;
 pub mod ui_contracts;
 
-pub use config::{EngineConfig, RuntimeConfig, ServerParameters};
+pub use config::{is_debug_log_level, EngineConfig, RuntimeConfig, ServerParameters};
 pub use config_file::ConfigError;
 pub use data_root::{database_identity, default_data_dir, DataRoot};
 pub use data_transaction::{DataTransaction, StagedResource};

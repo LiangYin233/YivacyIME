@@ -4,9 +4,7 @@ use crate::DataError;
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+use tempfile::{NamedTempFile, PersistError};
 
 /// Computes a lowercase hex SHA-256 digest from an active hasher.
 pub fn sha256_hex(digest: sha2::Sha256) -> String {
@@ -97,48 +95,38 @@ pub(crate) fn next_import_id(directory: &Path, reserved: &[String]) -> Result<St
         .ok_or(DataError::InvalidIdentifier)
 }
 
-/// A staged temporary file beside its target path, removed on drop unless persisted.
-pub struct StagedTempFile {
-    path: PathBuf,
-    committed: bool,
-}
-
-impl StagedTempFile {
-    /// Attempts to atomically replace `target` without consuming `self` on error.
-    pub fn try_replace(&mut self, target: &Path) -> io::Result<()> {
-        replace_file(&self.path, target)?;
-        self.committed = true;
-        Ok(())
-    }
-
-    /// Replaces `target` with this staged temporary file atomically.
-    pub fn replace(mut self, target: &Path) -> io::Result<()> {
-        self.try_replace(target)
-    }
-}
-
-impl Drop for StagedTempFile {
-    fn drop(&mut self) {
-        if !self.committed {
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
-}
-
 /// Writes `bytes` into a flushed, synced temporary file in `target`'s directory.
-pub fn stage_temp_file(target: &Path, bytes: &[u8]) -> io::Result<StagedTempFile> {
-    std::fs::create_dir_all(parent_dir(target))?;
-    let temporary = temporary_path(target)?;
-    write_temporary_file(&temporary, |file| file.write_all(bytes))?;
-    Ok(StagedTempFile {
-        path: temporary,
-        committed: false,
-    })
+/// Dropping the file removes it.
+pub fn stage_temp_file(target: &Path, bytes: &[u8]) -> io::Result<NamedTempFile> {
+    let directory = parent_dir(target);
+    std::fs::create_dir_all(directory)?;
+    let mut file = tempfile::Builder::new()
+        .prefix(".yivacy-")
+        .suffix(".tmp")
+        .tempfile_in(directory)?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    Ok(file)
+}
+
+/// Atomically replaces `target` with the staged file. On failure the file is
+/// handed back in `staged` so the caller can retry.
+pub fn persist_staged(staged: &mut Option<NamedTempFile>, target: &Path) -> io::Result<()> {
+    let file = staged
+        .take()
+        .expect("a staged file is present until it is persisted");
+    file.persist(target)
+        .map(drop)
+        .map_err(|PersistError { error, file }| {
+            *staged = Some(file);
+            error
+        })
 }
 
 /// Atomically writes host-owned files through a same-directory temporary file.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    stage_temp_file(path, bytes)?.replace(path)
+    let mut staged = Some(stage_temp_file(path, bytes)?);
+    persist_staged(&mut staged, path)
 }
 
 /// Publishes prepared bytes only if a regular destination file is absent.
@@ -146,16 +134,11 @@ pub(crate) fn atomic_copy_bytes_if_absent(path: &Path, bytes: &[u8]) -> io::Resu
     if path.is_file() {
         return Ok(false);
     }
-    std::fs::create_dir_all(parent_dir(path))?;
-    let temporary = temporary_path(path)?;
-    write_temporary_file(&temporary, |file| file.write_all(bytes))?;
-    let result = match std::fs::hard_link(&temporary, path) {
-        Ok(()) => Ok(true),
-        Err(_) if path.is_file() => Ok(false),
-        Err(error) => Err(error),
-    };
-    let _ = std::fs::remove_file(temporary);
-    result
+    match stage_temp_file(path, bytes)?.persist_noclobber(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(error.error),
+    }
 }
 
 /// Returns the directory that holds `path`, falling back to the current
@@ -164,67 +147,6 @@ fn parent_dir(path: &Path) -> &Path {
     path.parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."))
-}
-
-fn temporary_path(path: &Path) -> io::Result<PathBuf> {
-    let file_name = path
-        .file_name()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing output filename"))?;
-    let mut temporary_name = OsString::from(".");
-    temporary_name.push(file_name);
-    temporary_name.push(format!(
-        ".{}.{}.tmp",
-        std::process::id(),
-        TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    ));
-    Ok(path.with_file_name(temporary_name))
-}
-
-fn write_temporary_file(
-    temporary: &Path,
-    write: impl FnOnce(&mut std::fs::File) -> io::Result<()>,
-) -> io::Result<()> {
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(temporary)?;
-    let result = write(&mut file).and_then(|()| {
-        file.flush()?;
-        file.sync_all()
-    });
-    drop(file);
-    if result.is_err() {
-        let _ = std::fs::remove_file(temporary);
-    }
-    result
-}
-
-/// Atomically replaces or renames `target` with `source` on the same volume.
-#[cfg(windows)]
-pub fn replace_file(source: &Path, target: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::core::PCWSTR;
-    use windows::Win32::Storage::FileSystem::{
-        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-    };
-
-    let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
-    let target: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
-    // SAFETY: both paths are NUL-terminated for the duration of the Win32 call.
-    unsafe {
-        MoveFileExW(
-            PCWSTR(source.as_ptr()),
-            PCWSTR(target.as_ptr()),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    }
-    .map_err(|_| io::Error::last_os_error())
-}
-
-/// Atomically replaces or renames `target` with `source` on the same volume.
-#[cfg(not(windows))]
-pub fn replace_file(source: &Path, target: &Path) -> io::Result<()> {
-    std::fs::rename(source, target)
 }
 
 #[cfg(test)]

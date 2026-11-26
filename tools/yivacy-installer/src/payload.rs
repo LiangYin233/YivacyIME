@@ -695,9 +695,11 @@ fn deploy_file_with_rename_aside(
     target: &Path,
     bytes: &[u8],
 ) -> Result<bool, DeployFailure> {
-    let mut staged = host_files::stage_temp_file(target, bytes)
-        .map_err(|error| path_error(target, "stage deployed payload file", error))?;
-    match retry_on_lock(|| staged.try_replace(target)) {
+    let mut staged = Some(
+        host_files::stage_temp_file(target, bytes)
+            .map_err(|error| path_error(target, "stage deployed payload file", error))?,
+    );
+    match retry_on_lock(|| host_files::persist_staged(&mut staged, target)) {
         Ok(()) => Ok(false),
         Err(error) if is_transient_lock_error(&error) && path_exists(target) => {
             let pending_dir = destination.join(PENDING_DELETE_DIR);
@@ -705,14 +707,16 @@ fn deploy_file_with_rename_aside(
                 path_error(&pending_dir, "create pending delete directory", dir_error)
             })?;
             let backup = next_backup_path(&pending_dir, target);
-            if let Err(move_error) = retry_on_lock(|| host_files::replace_file(target, &backup)) {
+            if let Err(move_error) = retry_on_lock(|| std::fs::rename(target, &backup)) {
                 return Err(DeployFailure {
                     locked_path: Some(target.to_path_buf()),
                     error: path_error(target, "move locked payload file aside", move_error),
                 });
             }
-            if let Err(replace_error) = retry_on_lock(|| staged.try_replace(target)) {
-                let _ = host_files::replace_file(&backup, target);
+            if let Err(replace_error) =
+                retry_on_lock(|| host_files::persist_staged(&mut staged, target))
+            {
+                let _ = std::fs::rename(&backup, target);
                 return Err(DeployFailure {
                     locked_path: Some(target.to_path_buf()),
                     error: path_error(target, "write deployed payload file", replace_error),

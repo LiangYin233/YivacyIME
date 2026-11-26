@@ -1,26 +1,49 @@
+use clap::Parser;
 use std::path::PathBuf;
 
-const EVALUATE_USAGE: &str = "usage: yivacy-harness --evaluate <cases.json> --dictionary <dictionary.bin> [--gram <model.gram>] [--report <report.json>] [--trace <refreshes.jsonl>] [--incremental] [--no-extensions]";
+/// Runs a fixture script or evaluates cases against a dictionary image.
+#[derive(Parser)]
+#[command(name = "yivacy-harness")]
+struct Args {
+    /// Fixture script to run.
+    #[arg(
+        long,
+        value_name = "fixture.json",
+        required_unless_present = "evaluate",
+        conflicts_with = "evaluate"
+    )]
+    script: Option<PathBuf>,
+    /// Evaluation cases to run.
+    #[arg(long, value_name = "cases.json", requires = "dictionary")]
+    evaluate: Option<PathBuf>,
+    #[arg(long, value_name = "dictionary.bin", requires = "evaluate")]
+    dictionary: Option<PathBuf>,
+    #[arg(long, value_name = "model.gram", requires = "evaluate")]
+    gram: Option<PathBuf>,
+    #[arg(long, value_name = "report.json", requires = "evaluate")]
+    report: Option<PathBuf>,
+    #[arg(long, value_name = "refreshes.jsonl", requires = "evaluate")]
+    trace: Option<PathBuf>,
+    #[arg(long, requires = "evaluate")]
+    incremental: bool,
+    #[arg(long, requires = "evaluate")]
+    no_extensions: bool,
+}
 
 fn main() {
-    if let Err((code, message)) = run() {
+    if let Err((code, message)) = run(Args::parse()) {
         eprintln!("{message}");
         std::process::exit(code);
     }
 }
 
-fn run() -> Result<(), (i32, String)> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|argument| argument == "--evaluate") {
-        return evaluate(&args);
+fn run(args: Args) -> Result<(), (i32, String)> {
+    if args.evaluate.is_some() {
+        return evaluate(args);
     }
-    if args.len() != 2 || args[0] != "--script" {
-        return Err((
-            2,
-            "usage: yivacy-harness --script <fixture.json>".to_owned(),
-        ));
-    }
-    let path = PathBuf::from(&args[1]);
+    let path = args
+        .script
+        .expect("clap requires --script without --evaluate");
     let report = yivacy_harness::run_file(&path).map_err(|_| {
         (
             3,
@@ -33,69 +56,29 @@ fn run() -> Result<(), (i32, String)> {
     Ok(())
 }
 
-fn usage_error() -> (i32, String) {
-    (2, EVALUATE_USAGE.to_owned())
-}
-
-/// Reads the value that follows the flag at `index` and steps past both.
-fn next_value<'a>(args: &'a [String], index: &mut usize) -> Result<&'a str, (i32, String)> {
-    let value = args.get(*index + 1).ok_or_else(usage_error)?;
-    *index += 2;
-    Ok(value)
-}
-
-fn set_unique_path(slot: &mut Option<PathBuf>, value: &str) -> Result<(), (i32, String)> {
-    if slot.is_some() {
-        return Err(usage_error());
-    }
-    *slot = Some(PathBuf::from(value));
-    Ok(())
-}
-
-fn evaluate(args: &[String]) -> Result<(), (i32, String)> {
-    let mut cases = None;
-    let mut dictionary = None;
-    let mut gram = None;
-    let mut report_path = None;
-    let mut trace_path = None;
-    let mut incremental = false;
+fn evaluate(args: Args) -> Result<(), (i32, String)> {
+    let cases = args.evaluate.expect("evaluation mode has cases");
+    let dictionary = args
+        .dictionary
+        .expect("clap requires --dictionary with --evaluate");
     let mut extensions = yivacy_engine::ExtensionConfig::default();
-    let mut index = 0;
-    while index < args.len() {
-        let flag = args[index].as_str();
-        match flag {
-            "--incremental" => {
-                incremental = true;
-                index += 1;
-            }
-            "--no-extensions" => {
-                extensions.emoji_enabled = false;
-                extensions.symbol_enabled = false;
-                extensions.opencc_profile = yivacy_engine::OpenCcProfile::Unchanged;
-                index += 1;
-            }
-            "--evaluate" => set_unique_path(&mut cases, next_value(args, &mut index)?)?,
-            "--dictionary" => set_unique_path(&mut dictionary, next_value(args, &mut index)?)?,
-            "--gram" => set_unique_path(&mut gram, next_value(args, &mut index)?)?,
-            "--report" => set_unique_path(&mut report_path, next_value(args, &mut index)?)?,
-            "--trace" => set_unique_path(&mut trace_path, next_value(args, &mut index)?)?,
-            _ => return Err(usage_error()),
-        }
+    if args.no_extensions {
+        extensions.emoji_enabled = false;
+        extensions.symbol_enabled = false;
+        extensions.opencc_profile = yivacy_engine::OpenCcProfile::Unchanged;
     }
-    let cases = cases.ok_or_else(usage_error)?;
-    let dictionary = dictionary.ok_or_else(usage_error)?;
     let report = yivacy_harness::evaluation::evaluate_file_with_trace(
         &dictionary,
-        gram.as_deref(),
+        args.gram.as_deref(),
         &cases,
-        incremental,
-        trace_path.as_deref(),
+        args.incremental,
+        args.trace.as_deref(),
         extensions,
     )
     .map_err(|error| (3, format!("evaluation failed: {error}")))?;
     let json = serde_json::to_string_pretty(&report)
         .map_err(|error| (10, format!("could not serialize evaluation: {error}")))?;
-    if let Some(path) = report_path {
+    if let Some(path) = args.report {
         std::fs::write(path, &json)
             .map_err(|error| (10, format!("could not write report: {error}")))?;
         println!(

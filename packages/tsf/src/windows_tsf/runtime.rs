@@ -228,19 +228,6 @@ fn logged_command(
     Ok(command)
 }
 
-fn ensure_data_layout(data_dir: &Path) {
-    let dictionary_dir = data_dir.join("dictionary");
-    for directory in [
-        dictionary_dir.as_path(),
-        dictionary_dir.join("build").as_path(),
-        data_dir.join("octagram-models").as_path(),
-        data_dir.join("extensions").as_path(),
-        data_dir.join("logs").as_path(),
-    ] {
-        let _ = std::fs::create_dir_all(directory);
-    }
-}
-
 fn ensure_runtime_processes() {
     let Some(module_path) = current_module_path() else {
         runtime_log("launch skipped: module path unavailable");
@@ -272,7 +259,7 @@ fn ensure_runtime_processes() {
 
     let data_dir = crate::debug::default_data_dir();
     let logs_dir = data_dir.join("logs");
-    ensure_data_layout(&data_dir);
+    let _ = std::fs::create_dir_all(&logs_dir);
     if !engine_running {
         let server_path = directory.join("yivacy-server.exe");
         if server_path.is_file() {

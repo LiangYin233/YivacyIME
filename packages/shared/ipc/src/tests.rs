@@ -305,7 +305,7 @@ macro_rules! yivacy_tests {
             let hello_bytes = encode_engine_response(&hello_response).unwrap();
             assert_eq!(decode_engine_response(&hello_bytes).unwrap(), hello_response);
 
-            // Rejects unknown tag, trailing bytes, invalid UTF-8, recursion depth overflow, truncated frames, and oversized input.
+            // Rejects wrong types, trailing bytes, invalid UTF-8, nesting, truncated frames, and oversized input.
             assert_eq!(
                 decode_engine_request(&[0xff]).unwrap_err(),
                 ProtocolErrorCode::InvalidPayload
@@ -316,19 +316,19 @@ macro_rules! yivacy_tests {
                 decode_engine_request(&trailing).unwrap_err(),
                 ProtocolErrorCode::InvalidPayload
             );
-            // Invalid UTF-8 string inside payload (TAG_STR=0x07, len=2, 0xff 0xfe).
+            // Invalid UTF-8 inside a two-byte fixstr.
             assert_eq!(
-                decode_engine_request(&[0x07, 2, 0xff, 0xfe]).unwrap_err(),
+                decode_engine_request(&[0xa2, 0xff, 0xfe]).unwrap_err(),
                 ProtocolErrorCode::InvalidPayload
             );
             // Truncated string length exceeding remaining bytes.
             assert_eq!(
-                decode_engine_request(&[0x07, 10, b'a', b'b']).unwrap_err(),
+                decode_engine_request(&[0xaa, b'a', b'b']).unwrap_err(),
                 ProtocolErrorCode::InvalidPayload
             );
-            // Excessive nesting depth (> 32).
-            let mut deep = vec![0x0c; 40];
-            deep.extend(std::iter::repeat_n(0x0e, 40));
+            // Deeply nested single-element arrays are not an engine request.
+            let mut deep = vec![0x91; 40];
+            deep.push(0x00);
             assert_eq!(
                 decode_engine_request(&deep).unwrap_err(),
                 ProtocolErrorCode::InvalidPayload

@@ -1,20 +1,37 @@
-use std::path::Path;
+use clap::Subcommand;
+use std::path::{Path, PathBuf};
+
+/// Engine control commands.
+#[derive(Clone, Copy, Subcommand)]
+pub(super) enum EngineCommand {
+    /// Print the engine status as JSON.
+    Status,
+    /// Ask the engine to shut down.
+    Stop,
+}
+
+/// TSF profile commands.
+#[derive(Subcommand)]
+pub(super) enum TsfCommand {
+    /// Register the profile, using `YIVACY_TSF_DLL` or the sibling DLL when no path is given.
+    Register {
+        dll: Option<PathBuf>,
+    },
+    Unregister,
+    Activate,
+}
 
 /// Reports or stops the algorithm backend process over the engine channel.
-pub(super) fn engine_command(command: &str) -> i32 {
+pub(super) fn engine_command(command: EngineCommand) -> i32 {
     #[cfg(windows)]
     {
         use std::time::Duration;
         use yivacy_ipc::engine::{EngineRequest, EngineResponse};
         use yivacy_winpipe::engine::{exchange_once, ExchangeError};
 
-        let request = match command {
-            "status" => EngineRequest::Status,
-            "stop" => EngineRequest::Shutdown,
-            other => {
-                eprintln!("unsupported engine command: {other} (expected status or stop)");
-                return 2;
-            }
+        let (name, request) = match command {
+            EngineCommand::Status => ("status", EngineRequest::Status),
+            EngineCommand::Stop => ("stop", EngineRequest::Shutdown),
         };
         match exchange_once(
             "yivacy-cli",
@@ -42,7 +59,7 @@ pub(super) fn engine_command(command: &str) -> i32 {
                 5
             }
             Err(error) => {
-                eprintln!("engine {command} failed: {error}");
+                eprintln!("engine {name} failed: {error}");
                 5
             }
         }

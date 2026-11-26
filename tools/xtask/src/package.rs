@@ -3,7 +3,6 @@ use super::{
     APP_MANIFEST, ENGINE_MANIFEST, ENGINE_TARGET_DIR, FRONTEND_DIR, FRONTEND_MANIFEST,
 };
 use std::path::{Path, PathBuf};
-use yivacy_host::log_timestamp::civil_from_days;
 use yivacy_host::package::{
     PackageFile, DEFAULT_DICTIONARY_LICENSES_PATH, DEFAULT_DICTIONARY_SOURCE_PATH,
     DEFAULT_RUNTIME_CONFIG_NAME, MANIFEST_FILE, PRODUCT_NAME, REQUIRED_FILES,
@@ -428,16 +427,12 @@ fn manifest_value(
 
 /// Formats epoch milliseconds as `YYYY-MM-DDTHH:MM:SSZ` for the manifest.
 fn utc_timestamp(epoch_ms: u64) -> String {
-    let seconds = epoch_ms / 1_000;
-    let days = i64::try_from(seconds / 86_400).unwrap_or(i64::MAX);
-    let seconds_of_day = seconds % 86_400;
-    let (year, month, day) = civil_from_days(days);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        seconds_of_day / 3_600,
-        (seconds_of_day % 3_600) / 60,
-        seconds_of_day % 60
-    )
+    i64::try_from(epoch_ms)
+        .ok()
+        .and_then(chrono::DateTime::from_timestamp_millis)
+        .unwrap_or_default()
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string()
 }
 
 fn sha256_file(path: &Path) -> Result<String, String> {

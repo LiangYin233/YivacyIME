@@ -1,6 +1,15 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// Runs the CLI against `args` as if typed after the program name.
+pub(crate) fn run_args(args: &[&str]) -> i32 {
+    crate::run(
+        std::iter::once("yivacy")
+            .chain(args.iter().copied())
+            .map(Into::into),
+    )
+}
+
 pub(crate) struct TempDir(pub(crate) PathBuf);
 
 impl TempDir {
@@ -24,17 +33,14 @@ impl Drop for TempDir {
 
 macro_rules! yivacy_tests {
     (main) => {
-        use super::*;
-
         #[test]
         fn rejects_missing_or_unknown_cli_commands_with_usage_code() {
-            assert_eq!(run(Vec::new()), 2);
-            assert_eq!(run(vec!["unknown".into()]), 2);
-            assert_eq!(run(vec!["user".into(), "export".into()]), 2);
-            assert_eq!(
-                run(vec!["benchmark".into(), "--sizes".into(), "bad".into()]),
-                2
-            );
+            use crate::tests::run_args;
+
+            assert_eq!(run_args(&[]), 2);
+            assert_eq!(run_args(&["unknown"]), 2);
+            assert_eq!(run_args(&["user", "export"]), 2);
+            assert_eq!(run_args(&["benchmark", "--sizes", "bad"]), 2);
         }
     };
 
@@ -43,22 +49,22 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn benchmark_parses_size_aliases_and_rejects_invalid_lists() {
-            assert_eq!(
-                parse_sizes("100k,500k,1m"),
-                Some(vec![
-                    ("100k", 100_000),
-                    ("500k", 500_000),
-                    ("1m", 1_000_000)
-                ])
-            );
-            assert_eq!(parse_sizes("50k"), None);
-            assert_eq!(benchmark("50k"), 2);
+            for (label, count) in [("100k", 100_000), ("500k", 500_000), ("1m", 1_000_000)] {
+                assert_eq!(
+                    parse_size(label),
+                    Ok(BenchmarkSize {
+                        label: label.to_owned(),
+                        count
+                    })
+                );
+            }
+            assert!(parse_size("50k").is_err());
         }
     };
 
     (dictionary) => {
         use super::*;
-        use crate::tests::TempDir;
+        use crate::tests::{run_args, TempDir};
         use yivacy_dict::MemoryDictionary;
 
         #[test]
@@ -72,18 +78,16 @@ macro_rules! yivacy_tests {
             let dict = src.join("sample.dict.yaml");
             std::fs::write(&dict, "---\nname: sample\n...\n你好\tni hao\t10\n").unwrap();
 
-            assert_eq!(run_dictionary(&["check".into(), "--strict".into()]), 2);
+            assert_eq!(run_args(&["dict", "check", "--strict"]), 2);
+            assert_eq!(run_args(&["dict", "check", dict.to_str().unwrap()]), 0);
             assert_eq!(
-                run_dictionary(&["check".into(), dict.to_string_lossy().into()]),
-                0
-            );
-            assert_eq!(
-                run_dictionary(&[
-                    "build".into(),
-                    "--source".into(),
-                    src.to_string_lossy().into(),
-                    "--out".into(),
-                    out.to_string_lossy().into(),
+                run_args(&[
+                    "dict",
+                    "build",
+                    "--source",
+                    src.to_str().unwrap(),
+                    "--out",
+                    out.to_str().unwrap(),
                 ]),
                 0
             );
@@ -96,16 +100,9 @@ macro_rules! yivacy_tests {
             // Invalid weight or unsupported-char code warns and skips, failing only under --strict; empty code fails with exit code 3.
             let warn_only = dir.0.join("warn.dict.yaml");
             std::fs::write(&warn_only, "---\nname: warn\n...\n坏权\thuai\t-1\n").unwrap();
+            assert_eq!(run_args(&["dict", "check", warn_only.to_str().unwrap()]), 0);
             assert_eq!(
-                run_dictionary(&["check".into(), warn_only.to_string_lossy().into()]),
-                0
-            );
-            assert_eq!(
-                run_dictionary(&[
-                    "check".into(),
-                    warn_only.to_string_lossy().into(),
-                    "--strict".into(),
-                ]),
+                run_args(&["dict", "check", warn_only.to_str().unwrap(), "--strict"]),
                 3
             );
 
@@ -116,56 +113,46 @@ macro_rules! yivacy_tests {
             )
             .unwrap();
             assert_eq!(
-                run_dictionary(&["check".into(), unsupported_code.to_string_lossy().into()]),
+                run_args(&["dict", "check", unsupported_code.to_str().unwrap()]),
                 0
             );
             assert_eq!(
-                run_dictionary(&[
-                    "check".into(),
-                    unsupported_code.to_string_lossy().into(),
-                    "--strict".into(),
+                run_args(&[
+                    "dict",
+                    "check",
+                    unsupported_code.to_str().unwrap(),
+                    "--strict",
                 ]),
                 3
             );
 
             let broken = dir.0.join("broken.dict.yaml");
             std::fs::write(&broken, "---\nname: broken\n...\n坏码\t\t10\n").unwrap();
-            assert_eq!(
-                run_dictionary(&["check".into(), broken.to_string_lossy().into()]),
-                3
-            );
+            assert_eq!(run_args(&["dict", "check", broken.to_str().unwrap()]), 3);
         }
     };
 
     (model) => {
-        use super::*;
-        use crate::tests::TempDir;
+        use crate::tests::{run_args, TempDir};
 
         #[test]
         fn model_import_validates_arguments_and_rejects_corrupt_gram() {
             let dir = TempDir::new("model");
             let bad_gram = dir.0.join("corrupt.gram");
             std::fs::write(&bad_gram, b"not-a-grammar").unwrap();
+            let bad_gram = bad_gram.to_str().unwrap();
 
-            let data_str = dir.0.join("data").to_string_lossy().into_owned();
-            assert_eq!(run_model_extended(&[]), 2);
-            assert_eq!(run_model_extended(&["import".into()]), 2);
+            let data_dir = dir.0.join("data");
+            let data_dir = data_dir.to_str().unwrap();
+            assert_eq!(run_args(&["model"]), 2);
+            assert_eq!(run_args(&["model", "import"]), 2);
+            assert_eq!(run_args(&["model", "import", bad_gram]), 2);
             assert_eq!(
-                run_model_extended(&[
-                    "import".into(),
-                    bad_gram.to_string_lossy().into(),
-                    "--data-dir".into(),
-                    "relative-path".into(),
-                ]),
+                run_args(&["model", "import", bad_gram, "--data-dir", "relative-path"]),
                 2
             );
             assert_eq!(
-                run_model_extended(&[
-                    "import".into(),
-                    bad_gram.to_string_lossy().into(),
-                    "--data-dir".into(),
-                    data_str,
-                ]),
+                run_args(&["model", "import", bad_gram, "--data-dir", data_dir]),
                 3
             );
         }

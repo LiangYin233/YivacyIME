@@ -1,13 +1,29 @@
 use yivacy_dict::MemoryDictionary;
 
-pub(super) fn benchmark(sizes: &str) -> i32 {
-    let Some(sizes) = parse_sizes(sizes) else {
-        eprintln!("benchmark sizes must use 100k,500k,1m aliases");
-        return 2;
+/// One requested synthetic dictionary size.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct BenchmarkSize {
+    label: String,
+    count: i32,
+}
+
+pub(super) fn parse_size(input: &str) -> Result<BenchmarkSize, String> {
+    let count = match input {
+        "100k" | "100000" => 100_000,
+        "500k" | "500000" => 500_000,
+        "1m" | "1000000" => 1_000_000,
+        _ => return Err("benchmark sizes must use 100k,500k,1m aliases".to_owned()),
     };
-    for (size, count) in sizes {
+    Ok(BenchmarkSize {
+        label: input.to_owned(),
+        count,
+    })
+}
+
+pub(super) fn benchmark(sizes: &[BenchmarkSize]) -> i32 {
+    for BenchmarkSize { label: size, count } in sizes {
         let build_start = std::time::Instant::now();
-        let dictionary = MemoryDictionary::new((0..count).map(|index| {
+        let dictionary = MemoryDictionary::new((0..*count).map(|index| {
             yivacy_dict::DictionaryEntry::from_syllables(
                 format!("词{index}"),
                 ["ci"],
@@ -29,18 +45,6 @@ pub(super) fn benchmark(sizes: &str) -> i32 {
         );
     }
     0
-}
-
-fn parse_sizes(input: &str) -> Option<Vec<(&str, i32)>> {
-    input
-        .split(',')
-        .map(|size| match size {
-            "100k" | "100000" => Some((size, 100_000)),
-            "500k" | "500000" => Some((size, 500_000)),
-            "1m" | "1000000" => Some((size, 1_000_000)),
-            _ => None,
-        })
-        .collect()
 }
 
 #[cfg(test)]

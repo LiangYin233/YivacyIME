@@ -186,46 +186,20 @@ macro_rules! yivacy_tests {
         use super::*;
 
         #[test]
-        fn calendar_offsets_and_timestamp_formatting_stay_consistent() {
-            assert_eq!(days_from_civil(1970, 1, 1), 0);
-            assert_eq!(civil_from_days(0), (1970, 1, 1));
-            assert_eq!(civil_from_days(days_from_civil(2000, 2, 29)), (2000, 2, 29));
-            assert_eq!(days_from_civil(1900, 3, 1) - days_from_civil(1900, 2, 28), 1);
-
-            let utc = SystemTime {
-                wYear: 2026,
-                wMonth: 4,
-                wDayOfWeek: 3,
-                wDay: 15,
-                wHour: 23,
-                wMinute: 30,
-                wSecond: 5,
-                wMilliseconds: 0,
-            };
-            let local_plus = SystemTime {
-                wYear: 2026,
-                wMonth: 4,
-                wDayOfWeek: 4,
-                wDay: 16,
-                wHour: 7,
-                wMinute: 30,
-                wSecond: 5,
-                wMilliseconds: 0,
-            };
-            let dt = date_time_from_utc_and_local(1_776_295_805, &utc, &local_plus);
-            assert_eq!(dt.utc_offset_minutes, 480);
-            assert_eq!(dt.day, 16);
-            assert_eq!(dt.weekday, 4);
-
-            let utc_dt = utc_date_time_from_unix_seconds(0);
-            assert_eq!((utc_dt.year, utc_dt.month, utc_dt.day, utc_dt.weekday), (1970, 1, 1, 4));
-
+        fn timestamps_use_a_fixed_layout_and_local_date_time_is_consistent() {
             let stamp = timestamp();
             assert_eq!(stamp.len(), 23);
             assert_eq!(&stamp[4..5], "-");
             assert_eq!(&stamp[10..11], " ");
             assert_eq!(&stamp[19..20], ".");
             assert!(timestamped("hello").ends_with(" hello"));
+
+            let now = local_date_time();
+            assert!((1..=12).contains(&now.month));
+            assert!((1..=31).contains(&now.day));
+            assert!(now.weekday < 7);
+            assert!(now.hour < 24 && now.minute < 60 && now.second < 61);
+            assert!(now.unix_seconds > 1_700_000_000);
         }
     };
     (data_transaction) => {

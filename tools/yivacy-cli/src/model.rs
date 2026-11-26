@@ -1,45 +1,31 @@
-use std::path::Path;
+use clap::Subcommand;
+use std::path::PathBuf;
 use yivacy_host::DataRoot;
 use yivacy_model::validate_octagram_file;
 use yivacy_types::ErrorCode;
 
-pub(super) fn run_model_extended(args: &[String]) -> i32 {
-    if args.first().map(String::as_str) != Some("import") {
-        eprintln!("unsupported model command");
-        return 2;
-    }
-    let Some(source) = args.get(1).map(Path::new) else {
-        eprintln!("model import requires a .gram source file");
-        return 2;
-    };
-    let mut data_dir = None;
-    let mut enable = false;
-    let mut index = 2;
-    while index < args.len() {
-        match args[index].as_str() {
-            "--data-dir" if data_dir.is_none() => {
-                let Some(value) = args.get(index + 1) else {
-                    eprintln!("model import --data-dir requires an absolute path");
-                    return 2;
-                };
-                data_dir = Some(Path::new(value));
-                index += 2;
-            }
-            "--enable" if !enable => {
-                enable = true;
-                index += 1;
-            }
-            other => {
-                eprintln!("unsupported model import argument: {other}");
-                return 2;
-            }
-        }
-    }
-    let Some(data_dir) = data_dir else {
-        eprintln!("model import requires --data-dir <absolute>");
-        return 2;
-    };
-    let Ok(root) = DataRoot::from_path(data_dir) else {
+/// Octagram model commands.
+#[derive(Subcommand)]
+pub(super) enum ModelCommand {
+    /// Validate and publish a `.gram` model into the data directory.
+    Import {
+        source: PathBuf,
+        #[arg(long)]
+        data_dir: PathBuf,
+        /// Select the model after publishing it.
+        #[arg(long)]
+        enable: bool,
+    },
+}
+
+pub(super) fn run_model(command: ModelCommand) -> i32 {
+    let ModelCommand::Import {
+        source,
+        data_dir,
+        enable,
+    } = command;
+    let source = source.as_path();
+    let Ok(root) = DataRoot::from_path(&data_dir) else {
         eprintln!("model import requires an absolute data directory");
         return 2;
     };

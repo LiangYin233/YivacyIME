@@ -1,5 +1,6 @@
 use crate::host_file;
-use std::path::Path;
+use clap::Subcommand;
+use std::path::{Path, PathBuf};
 use yivacy_rime_import::{build_directory, build_file, BuildReport, DiagnosticSeverity};
 use yivacy_types::ErrorCode;
 
@@ -8,51 +9,29 @@ const IMAGE_FILE: &str = "dictionary.bin";
 /// Build manifest written next to the compiled image.
 const MANIFEST_FILE: &str = "manifest.json";
 
-/// Runs the `dict` subcommand; `args` holds the arguments after `dict`.
-pub(super) fn run_dictionary(args: &[String]) -> i32 {
-    match args {
-        [cmd, input] if cmd == "check" && input != "--strict" => check(Path::new(input), false),
-        [cmd, input, flag] if cmd == "check" && flag == "--strict" && input != "--strict" => {
-            check(Path::new(input), true)
-        }
-        [cmd, flag, input] if cmd == "check" && flag == "--strict" && input != "--strict" => {
-            check(Path::new(input), true)
-        }
-        [cmd, ..] if cmd == "check" => {
-            eprintln!("usage: yivacy dict check <dir|file> [--strict]");
-            2
-        }
-        [cmd, rest @ ..] if cmd == "build" => parse_build_args(rest)
-            .map(|(source, out)| build(source, out))
-            .unwrap_or_else(|()| {
-                eprintln!("dict build requires --source <dir> --out <dir>");
-                2
-            }),
-        _ => {
-            eprintln!("usage: yivacy dict check <dir|file> [--strict] | dict build --source <dir> --out <dir>");
-            2
-        }
-    }
+/// Dictionary source commands.
+#[derive(Subcommand)]
+pub(super) enum DictCommand {
+    /// Parse a directory or single file and report diagnostics.
+    Check {
+        path: PathBuf,
+        /// Fail on warnings as well as errors.
+        #[arg(long)]
+        strict: bool,
+    },
+    /// Compile a source directory into a dictionary image and manifest.
+    Build {
+        #[arg(long)]
+        source: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
-fn parse_build_args(args: &[String]) -> Result<(&Path, &Path), ()> {
-    let mut source = None;
-    let mut out = None;
-    let mut index = 0;
-    while index < args.len() {
-        let Some(value) = args.get(index + 1) else {
-            return Err(());
-        };
-        match args[index].as_str() {
-            "--source" if source.is_none() => source = Some(Path::new(value)),
-            "--out" if out.is_none() => out = Some(Path::new(value)),
-            _ => return Err(()),
-        }
-        index += 2;
-    }
-    match (source, out) {
-        (Some(source), Some(out)) => Ok((source, out)),
-        _ => Err(()),
+pub(super) fn run_dictionary(command: DictCommand) -> i32 {
+    match command {
+        DictCommand::Check { path, strict } => check(&path, strict),
+        DictCommand::Build { source, out } => build(&source, &out),
     }
 }
 

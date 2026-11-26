@@ -9,46 +9,70 @@ mod user;
 #[cfg(test)]
 mod tests;
 
-use benchmark::benchmark;
-use dictionary::run_dictionary;
-use host::{engine_command, tsf_activate, tsf_registration};
-use model::run_model_extended;
-use std::path::Path;
-use user::{export_user_data, import_user_data};
+use benchmark::{benchmark, BenchmarkSize};
+use clap::{Parser, Subcommand};
+use dictionary::{run_dictionary, DictCommand};
+use host::{engine_command, tsf_activate, tsf_registration, EngineCommand, TsfCommand};
+use model::{run_model, ModelCommand};
+use std::ffi::OsString;
+use user::{run_user, UserCommand};
+
+#[derive(Parser)]
+#[command(name = "yivacy", about = "Yivacy IME command-line tools")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Check or build Rime dictionary sources.
+    #[command(subcommand)]
+    Dict(DictCommand),
+    /// Import Octagram grammar models.
+    #[command(subcommand)]
+    Model(ModelCommand),
+    /// Export or import offline user learning data.
+    #[command(subcommand)]
+    User(UserCommand),
+    /// Measure synthetic dictionary build and lookup time.
+    Benchmark {
+        /// Comma-separated sizes: 100k, 500k, 1m.
+        #[arg(long, required = true, value_delimiter = ',', value_parser = benchmark::parse_size)]
+        sizes: Vec<BenchmarkSize>,
+    },
+    /// Register or activate the TSF profile.
+    #[command(subcommand)]
+    Tsf(TsfCommand),
+    /// Report or stop the running engine.
+    #[command(subcommand)]
+    Engine(EngineCommand),
+}
 
 fn main() {
-    let code = run(std::env::args().skip(1).collect());
+    let code = run(std::env::args_os());
     if code != 0 {
         std::process::exit(code);
     }
 }
 
-fn run(args: Vec<String>) -> i32 {
-    match args.as_slice() {
-        [domain, rest @ ..] if domain == "dict" => run_dictionary(rest),
-        [domain, rest @ ..] if domain == "model" => run_model_extended(rest),
-        [domain, command, database, output] if domain == "user" && command == "export" => {
-            export_user_data(Path::new(database), Path::new(output))
+fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
+    let cli = match Cli::try_parse_from(args) {
+        Ok(cli) => cli,
+        Err(error) => {
+            let _ = error.print();
+            return error.exit_code();
         }
-        [domain, command, database, input] if domain == "user" && command == "import" => {
-            import_user_data(Path::new(database), Path::new(input))
-        }
-        [command, flag, sizes] if command == "benchmark" && flag == "--sizes" => benchmark(sizes),
-        [domain, command, dll_path] if domain == "tsf" && command == "register" => {
-            tsf_registration(true, Some(Path::new(dll_path)))
-        }
-        [domain, command] if domain == "tsf" && command == "register" => {
-            tsf_registration(true, None)
-        }
-        [domain, command] if domain == "tsf" && command == "unregister" => {
-            tsf_registration(false, None)
-        }
-        [domain, command] if domain == "tsf" && command == "activate" => tsf_activate(),
-        [domain, command] if domain == "engine" => engine_command(command),
-        _ => {
-            eprintln!("usage: yivacy dict check <dir|file> [--strict] | dict build --source <dir> --out <dir> | model import <source.gram> --data-dir <absolute> [--enable] | user export <db> <json> | user import <db> <json> | benchmark --sizes <list> | tsf register [dll] | tsf unregister | tsf activate | engine status|stop");
-            2
-        }
+    };
+    match cli.command {
+        Command::Dict(command) => run_dictionary(command),
+        Command::Model(command) => run_model(command),
+        Command::User(command) => run_user(command),
+        Command::Benchmark { sizes } => benchmark(&sizes),
+        Command::Tsf(TsfCommand::Register { dll }) => tsf_registration(true, dll.as_deref()),
+        Command::Tsf(TsfCommand::Unregister) => tsf_registration(false, None),
+        Command::Tsf(TsfCommand::Activate) => tsf_activate(),
+        Command::Engine(command) => engine_command(command),
     }
 }
 

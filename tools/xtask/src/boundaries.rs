@@ -8,11 +8,13 @@ const SERVER_MANIFEST: &str = "packages/server/Cargo.toml";
 /// Shared host service dependency surface.
 const HOST_MANIFEST: &str = "packages/shared/host/Cargo.toml";
 const HOST_ALLOWED: &[&str] = &[
+    "chrono",
     "garde",
     "serde",
     "serde_json",
     "serde_path_to_error",
     "sha2", // Package file digests and stable database ownership keys.
+    "tempfile",
     "yivacy-ipc",
     "yivacy-rules",
     "windows",
@@ -36,7 +38,6 @@ const HOST_COMPONENTS: &[&str] = &[
 const BRIDGE_FORBIDDEN: &[&str] = &[
     "yivacy-host",
     "garde",
-    "serde_json",
     "sha2",
     "yivacy-types",
     "yivacy-dict",

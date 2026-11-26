@@ -1,8 +1,25 @@
-use std::path::Path;
+use clap::Subcommand;
+use std::path::{Path, PathBuf};
 use yivacy_types::ErrorCode;
 use yivacy_user::LearningStore;
 
-pub(super) fn export_user_data(database: &Path, output: &Path) -> i32 {
+/// Offline user learning data commands.
+#[derive(Subcommand)]
+pub(super) enum UserCommand {
+    /// Write the learning database to a JSON file.
+    Export { database: PathBuf, output: PathBuf },
+    /// Merge a JSON export into the learning database.
+    Import { database: PathBuf, input: PathBuf },
+}
+
+pub(super) fn run_user(command: UserCommand) -> i32 {
+    match command {
+        UserCommand::Export { database, output } => export_user_data(&database, &output),
+        UserCommand::Import { database, input } => import_user_data(&database, &input),
+    }
+}
+
+fn export_user_data(database: &Path, output: &Path) -> i32 {
     if engine_running() {
         eprintln!("an engine is running; use the settings window to export user data");
         return 4;
@@ -29,7 +46,7 @@ pub(super) fn export_user_data(database: &Path, output: &Path) -> i32 {
     0
 }
 
-pub(super) fn import_user_data(database: &Path, input: &Path) -> i32 {
+fn import_user_data(database: &Path, input: &Path) -> i32 {
     if engine_running() {
         eprintln!("an engine is running; stop it before importing user data");
         return 4;

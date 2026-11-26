@@ -1,5 +1,6 @@
 use super::*;
 use std::os::windows::io::AsRawHandle;
+use std::sync::Mutex;
 use std::thread::{self, JoinHandle};
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::WaitForSingleObject;

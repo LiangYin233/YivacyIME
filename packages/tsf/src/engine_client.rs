@@ -1,22 +1,22 @@
-//! Multiplexed Named Pipe client owned by the TSF bridge for the local engine service.
+//! Single-pipe multiplexed client owned by the TSF bridge for the engine server.
 //!
-//! Each `EngineClient` maintains one long-lived duplex connection and one reader
-//! thread (`yivacy-engine-client`). Synchronous key/session requests and
-//! asynchronous `QueryCandidates` refreshes multiplex over that single pipe using
-//! per-request IDs.
+//! Each `EngineClient` maintains one long-lived duplex connection on
+//! [`ENGINE_PIPE_NAME`]. Synchronous requests carry `request_id >= 2`, while
+//! one-way notifications and server pushes (`PushEdit`, `PushHostCandidates`)
+//! travel with `request_id == 0`.
 
 use parking_lot::{Condvar, Mutex as ConnectionMutex};
-use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use yivacy_ipc::engine::{
-    decode_engine_response_envelope, encode_framed_engine_request_into, error_code,
-    CandidateUpdateKind, EngineRequest, EngineResponse, KeyPreflightRule, SessionView,
-    ENGINE_PIPE_NAME,
+    decode_engine_response_envelope, encode_framed_engine_request_into, error_code, ClientRole,
+    EngineRequest, EngineResponse, KeyPreflightRule, TextEdit, ENGINE_PIPE_NAME,
 };
+use yivacy_ipc::HostCandidateBatch;
 use yivacy_winpipe::{
     engine as engine_transport, read_frame_after_idle_into, write_preframed_timeout, PipeError,
     PipeStream,
@@ -27,35 +27,31 @@ use crate::notify::ThreadWaker;
 
 /// Retry interval while the backend process is not listening.
 pub const CONNECT_RETRY: Duration = Duration::from_millis(250);
-/// Effectively unbounded exchange budget: the pipe transport caps one wait at
-/// `u32::MAX - 1` ms, so requests keep waiting for their reply instead of
-/// giving up, as weasel and qingjian do.
 const REQUEST_WAIT: Duration = Duration::from_millis(u32::MAX as u64 - 1);
-/// Budget for the greeting of a fresh connection.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
-const HELLO_REQUEST_ID: u64 = 1;
+const FIRST_SYNC_REQUEST_ID: u64 = 2;
 
 /// Connection health observed by the bridge.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EngineHealth {
-    /// True while a greeted connection is published for requests.
     pub connected: bool,
-    /// Incremented on every successful connection; sessions do not survive it.
     pub generation: u64,
 }
 
-/// Failures reported to the bridge, which always degrades to host passthrough.
+/// Async server push delivered to TSF with `request_id == 0`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TsfPush {
+    Edit(TextEdit),
+    HostCandidates(HostCandidateBatch),
+}
+
+/// Failures reported to the bridge, which degrades cleanly to host passthrough.
 #[derive(Debug)]
 pub enum EngineClientError {
-    /// No greeted connection is published.
     NotConnected,
-    /// The transport wait expired before the backend answered.
     Timeout,
-    /// The backend answered with a runtime error code.
     Backend(u32),
-    /// The connection failed; the monitor thread will reconnect.
     Io(std::io::Error),
-    /// A response violated the engine-channel contract.
     Contract(u32),
 }
 
@@ -73,56 +69,60 @@ impl std::fmt::Display for EngineClientError {
 
 impl std::error::Error for EngineClientError {}
 
-/// Streaming updates emitted for an asynchronous `QueryCandidates` request.
-pub enum QueryEvent {
-    Preview(SessionView),
-    Finished(Result<EngineResponse, EngineClientError>),
-}
-
 struct ActiveWrite {
     stream: PipeStream,
     generation: u64,
     write_buf: Vec<u8>,
 }
 
+type WaiterState = (
+    Option<u64>,
+    Option<Result<EngineResponse, EngineClientError>>,
+);
+
 struct SyncWaiter {
-    slot: ConnectionMutex<Option<Result<EngineResponse, EngineClientError>>>,
+    state: ConnectionMutex<WaiterState>,
     ready: Condvar,
 }
 
 impl SyncWaiter {
     fn new() -> Self {
         Self {
-            slot: ConnectionMutex::new(None),
+            state: ConnectionMutex::new((None, None)),
             ready: Condvar::new(),
         }
     }
 
-    fn reset(&self) {
-        *self.slot.lock() = None;
+    fn arm(&self, request_id: u64) {
+        *self.state.lock() = (Some(request_id), None);
     }
 
-    fn deliver(&self, result: Result<EngineResponse, EngineClientError>) {
-        *self.slot.lock() = Some(result);
+    fn deliver(&self, request_id: u64, result: Result<EngineResponse, EngineClientError>) -> bool {
+        let mut guard = self.state.lock();
+        if guard.0 != Some(request_id) {
+            return false;
+        }
+        guard.0 = None;
+        guard.1 = Some(result);
         self.ready.notify_one();
+        true
+    }
+
+    fn abort_all(&self, make_err: impl Fn() -> EngineClientError) {
+        let mut guard = self.state.lock();
+        if guard.0.take().is_some() {
+            guard.1 = Some(Err(make_err()));
+            self.ready.notify_one();
+        }
     }
 
     fn wait(&self) -> Result<EngineResponse, EngineClientError> {
-        let mut slot = self.slot.lock();
-        while slot.is_none() {
-            self.ready.wait(&mut slot);
+        let mut guard = self.state.lock();
+        while guard.1.is_none() {
+            self.ready.wait(&mut guard);
         }
-        slot.take().expect("sync waiter populated")
+        guard.1.take().expect("sync waiter populated")
     }
-}
-
-enum PendingRequest {
-    Sync,
-    Query {
-        generation: u64,
-        preview_sent: bool,
-        on_event: Box<dyn FnMut(QueryEvent) + Send>,
-    },
 }
 
 struct Shared {
@@ -131,28 +131,21 @@ struct Shared {
     write_state: ConnectionMutex<Option<ActiveWrite>>,
     sync_call_lock: ConnectionMutex<()>,
     sync_waiter: SyncWaiter,
-    pending: Mutex<HashMap<u64, PendingRequest>>,
+    pushes: Mutex<VecDeque<TsfPush>>,
     next_request_id: AtomicU64,
     #[cfg(test)]
     wait_lock: ConnectionMutex<()>,
     #[cfg(test)]
     connection_changed: Condvar,
-    /// Lets health checks return promptly even while a request writes.
     connected: AtomicBool,
     generation: AtomicU64,
     preflight_rules: Mutex<Arc<[KeyPreflightRule]>>,
     stop: AtomicBool,
-    /// Clone of the active stream lets Drop cancel it.
     active_stream: Mutex<Option<PipeStream>>,
-    connection_waker: Mutex<Option<ThreadWaker>>,
+    action_waker: Mutex<Option<ThreadWaker>>,
 }
 
 impl Shared {
-    fn is_connected_to(&self, generation: u64) -> bool {
-        self.connected.load(Ordering::Acquire)
-            && self.generation.load(Ordering::Acquire) == generation
-    }
-
     fn notify_connection_changed(&self) {
         #[cfg(test)]
         self.connection_changed.notify_all();
@@ -167,17 +160,22 @@ impl Shared {
             disconnect_locked(self, &mut write_guard);
         }
     }
+
+    fn wake(&self) {
+        let wake = self.action_waker.lock().ok().and_then(|slot| *slot);
+        if let Some(wake) = wake {
+            let _ = wake.wake();
+        }
+    }
 }
 
-/// Multiplexing Named Pipe client for the engine channel.
+/// Multiplexed single-pipe client for the engine server.
 pub struct EngineClient {
     shared: Arc<Shared>,
     worker: Option<thread::JoinHandle<()>>,
 }
 
 impl EngineClient {
-    /// Starts the client monitor/reader thread. Connection failures are not fatal:
-    /// the bridge keeps passing keys to the host until the backend is available again.
     pub fn start(client_id: impl Into<String>) -> std::io::Result<Self> {
         Self::start_on_pipe(client_id, ENGINE_PIPE_NAME.to_owned())
     }
@@ -189,8 +187,8 @@ impl EngineClient {
             write_state: ConnectionMutex::new(None),
             sync_call_lock: ConnectionMutex::new(()),
             sync_waiter: SyncWaiter::new(),
-            pending: Mutex::new(HashMap::new()),
-            next_request_id: AtomicU64::new(HELLO_REQUEST_ID + 1),
+            pushes: Mutex::new(VecDeque::new()),
+            next_request_id: AtomicU64::new(FIRST_SYNC_REQUEST_ID),
             #[cfg(test)]
             wait_lock: ConnectionMutex::new(()),
             #[cfg(test)]
@@ -200,7 +198,7 @@ impl EngineClient {
             preflight_rules: Mutex::new(Arc::from([])),
             stop: AtomicBool::new(false),
             active_stream: Mutex::new(None),
-            connection_waker: Mutex::new(None),
+            action_waker: Mutex::new(None),
         });
         let worker_shared = Arc::clone(&shared);
         let worker = thread::Builder::new()
@@ -212,23 +210,17 @@ impl EngineClient {
         })
     }
 
-    /// Returns the client identifier reported to the backend.
     pub fn client_id(&self) -> &str {
         &self.shared.client_id
     }
 
-    pub fn set_connection_waker(&self, waker: Option<ThreadWaker>) {
-        *self
-            .shared
-            .connection_waker
-            .lock()
-            .expect("connection waker lock") = waker;
+    pub fn set_action_waker(&self, waker: Option<ThreadWaker>) {
+        *self.shared.action_waker.lock().expect("action waker lock") = waker;
         if let Some(waker) = waker.filter(|_| self.health().connected) {
             let _ = waker.wake();
         }
     }
 
-    /// Returns the current connection health without waiting for pipe I/O.
     pub fn health(&self) -> EngineHealth {
         EngineHealth {
             connected: self.shared.connected.load(Ordering::Acquire),
@@ -236,7 +228,6 @@ impl EngineClient {
         }
     }
 
-    /// Returns the key-preflight rules pushed by the most recent engine greeting.
     pub fn preflight_rules(&self) -> Arc<[KeyPreflightRule]> {
         self.shared
             .preflight_rules
@@ -245,7 +236,14 @@ impl EngineClient {
             .unwrap_or_else(|_| Arc::from([]))
     }
 
-    /// Waits until a greeted connection is published or the deadline passes.
+    pub fn drain_pushes(&self) -> Vec<TsfPush> {
+        self.shared
+            .pushes
+            .lock()
+            .map(|mut queue| queue.drain(..).collect())
+            .unwrap_or_default()
+    }
+
     #[cfg(test)]
     pub fn wait_connected(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
@@ -263,12 +261,24 @@ impl EngineClient {
         self.health().connected
     }
 
-    /// Performs one synchronous request/response round trip on the multiplexed pipe.
+    pub fn send_notification(&self, request: &EngineRequest) -> Result<(), EngineClientError> {
+        write_frame(&self.shared, 0, request).map(|_| ())
+    }
+
     pub fn request(&self, request: &EngineRequest) -> Result<EngineResponse, EngineClientError> {
         let _call_guard = self.shared.sync_call_lock.lock();
         let request_id = self.shared.next_request_id.fetch_add(1, Ordering::Relaxed);
-        self.shared.sync_waiter.reset();
-        let generation = send_request(&self.shared, request_id, request, |_| PendingRequest::Sync)?;
+        let request_id = request_id.max(FIRST_SYNC_REQUEST_ID);
+        self.shared.sync_waiter.arm(request_id);
+        let generation = match write_frame(&self.shared, request_id, request) {
+            Ok(gen) => gen,
+            Err(error) => {
+                self.shared
+                    .sync_waiter
+                    .abort_all(|| EngineClientError::NotConnected);
+                return Err(error);
+            }
+        };
 
         let response = self.shared.sync_waiter.wait()?;
         match validate_response(request, response) {
@@ -283,299 +293,196 @@ impl EngineClient {
             }
         }
     }
-
-    /// Sends a `QueryCandidates` request on the multiplexed pipe and streams its
-    /// optional `CandidatePreview` and terminal `Update` via `on_event`.
-    pub fn start_query_candidates(
-        &self,
-        refresh_id: u64,
-        on_event: impl FnMut(QueryEvent) + Send + 'static,
-    ) -> Result<(), EngineClientError> {
-        if !self.shared.connected.load(Ordering::Acquire) {
-            return Err(EngineClientError::NotConnected);
-        }
-        let request = EngineRequest::QueryCandidates {
-            client_id: self.shared.client_id.clone(),
-            refresh_id,
-        };
-        let request_id = self.shared.next_request_id.fetch_add(1, Ordering::Relaxed);
-        send_request(&self.shared, request_id, &request, |generation| {
-            PendingRequest::Query {
-                generation,
-                preview_sent: false,
-                on_event: Box::new(on_event),
-            }
-        })
-        .map(|_| ())
-    }
 }
 
-fn send_request(
+fn write_frame(
     shared: &Shared,
     request_id: u64,
     request: &EngineRequest,
-    make_pending: impl FnOnce(u64) -> PendingRequest,
 ) -> Result<u64, EngineClientError> {
     let mut write_guard = shared.write_state.lock();
     let Some(active) = write_guard.as_mut() else {
         return Err(EngineClientError::NotConnected);
     };
-    if !shared.is_connected_to(active.generation) {
-        return Err(EngineClientError::NotConnected);
-    }
     let generation = active.generation;
-    shared
-        .pending
-        .lock()
-        .expect("pending requests lock")
-        .insert(request_id, make_pending(generation));
-
     active.write_buf.clear();
     if let Err(code) = encode_framed_engine_request_into(request_id, request, &mut active.write_buf)
     {
-        shared
-            .pending
-            .lock()
-            .expect("pending requests lock")
-            .remove(&request_id);
         return Err(EngineClientError::Contract(code.as_u32()));
     }
     if let Err(error) = write_preframed_timeout(&mut active.stream, &active.write_buf, REQUEST_WAIT)
     {
-        shared
-            .pending
-            .lock()
-            .expect("pending requests lock")
-            .remove(&request_id);
+        let mapped = map_pipe_error(error);
         disconnect_locked(shared, &mut write_guard);
-        return Err(map_pipe_error(error));
+        return Err(mapped);
     }
     Ok(generation)
-}
-
-fn invalid_engine_response() -> EngineClientError {
-    EngineClientError::Contract(yivacy_ipc::ProtocolErrorCode::InvalidPayload.as_u32())
-}
-
-fn map_pipe_error(error: PipeError) -> EngineClientError {
-    match error {
-        PipeError::Io(error) if error.kind() == std::io::ErrorKind::TimedOut => {
-            EngineClientError::Timeout
-        }
-        PipeError::Io(error) => EngineClientError::Io(error),
-        error => EngineClientError::Io(std::io::Error::other(error.to_string())),
-    }
-}
-
-fn map_exchange_error(error: engine_transport::ExchangeError) -> EngineClientError {
-    match error {
-        engine_transport::ExchangeError::Encode(code)
-        | engine_transport::ExchangeError::Decode(code) => {
-            EngineClientError::Contract(code.as_u32())
-        }
-        engine_transport::ExchangeError::Connect(error)
-        | engine_transport::ExchangeError::Read(error)
-        | engine_transport::ExchangeError::Write(error) => map_pipe_error(error),
-        engine_transport::ExchangeError::Disconnected => closed(),
-        engine_transport::ExchangeError::Rejected(code) => EngineClientError::Backend(code),
-        engine_transport::ExchangeError::UnexpectedGreeting => invalid_engine_response(),
-    }
-}
-
-fn closed() -> EngineClientError {
-    EngineClientError::Io(std::io::Error::new(
-        std::io::ErrorKind::UnexpectedEof,
-        "engine closed the connection",
-    ))
-}
-
-fn validate_response(
-    request: &EngineRequest,
-    response: EngineResponse,
-) -> Result<EngineResponse, EngineClientError> {
-    if matches!(&response, EngineResponse::Error { .. }) {
-        return Ok(response);
-    }
-    let valid = matches!(
-        (request, &response),
-        (EngineRequest::Hello { .. }, EngineResponse::Hello(_))
-            | (EngineRequest::Attach, EngineResponse::Update(_))
-            | (EngineRequest::Cancel, EngineResponse::Update(_))
-            | (
-                EngineRequest::CommitCandidate { .. },
-                EngineResponse::Update(_)
-            )
-            | (
-                EngineRequest::QueryCandidates { .. },
-                EngineResponse::Update(_)
-            )
-            | (EngineRequest::Detach, EngineResponse::Ack)
-            | (EngineRequest::Status, EngineResponse::Status(_))
-            | (
-                EngineRequest::RouteKeyEvent(_),
-                EngineResponse::KeyDecision(_)
-            )
-            | (EngineRequest::Shutdown, EngineResponse::Shutdown)
-    );
-    if valid {
-        Ok(response)
-    } else {
-        Err(invalid_engine_response())
-    }
-}
-
-fn set_active_stream(shared: &Shared, stream: Option<PipeStream>) {
-    if let Ok(mut active) = shared.active_stream.lock() {
-        *active = stream;
-    }
-}
-
-fn shutdown_slot(slot: &Mutex<Option<PipeStream>>) {
-    if let Ok(slot) = slot.lock() {
-        if let Some(stream) = slot.as_ref() {
-            stream.shutdown();
-        }
-    }
-}
-
-fn disconnect_locked(shared: &Shared, slot: &mut Option<ActiveWrite>) {
-    shared.connected.store(false, Ordering::Release);
-    if let Some(active) = slot.take() {
-        active.stream.shutdown();
-    }
-    set_active_stream(shared, None);
-}
-
-fn fail_all_pending(shared: &Shared) {
-    let drained: Vec<PendingRequest> = {
-        let mut pending = shared.pending.lock().expect("pending requests lock");
-        pending.drain().map(|(_, entry)| entry).collect()
-    };
-    for entry in drained {
-        match entry {
-            PendingRequest::Sync => shared.sync_waiter.deliver(Err(closed())),
-            PendingRequest::Query { mut on_event, .. } => {
-                on_event(QueryEvent::Finished(Err(closed())));
-            }
-        }
-    }
 }
 
 impl Drop for EngineClient {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Release);
         self.shared.notify_connection_changed();
-        if let Some(worker) = self.worker.as_ref() {
-            worker.thread().unpark();
+        {
+            let mut guard = self.shared.write_state.lock();
+            disconnect_locked(&self.shared, &mut guard);
         }
-        shutdown_slot(&self.shared.active_stream);
-        if let Some(worker) = self.worker.take() {
-            if worker.thread().id() != thread::current().id() {
-                let _ = worker.join();
+        if let Ok(mut stream) = self.shared.active_stream.lock() {
+            if let Some(active) = stream.take() {
+                active.shutdown();
             }
         }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn disconnect_locked(shared: &Shared, write_guard: &mut Option<ActiveWrite>) {
+    shared.connected.store(false, Ordering::Release);
+    shared.notify_connection_changed();
+    if let Some(active) = write_guard.take() {
+        active.stream.shutdown();
+    }
+    shared
+        .sync_waiter
+        .abort_all(|| EngineClientError::NotConnected);
+}
+
+fn set_active_stream(shared: &Shared, stream: Option<PipeStream>) {
+    if let Ok(mut guard) = shared.active_stream.lock() {
+        *guard = stream;
+    }
+}
+
+fn map_pipe_error(error: PipeError) -> EngineClientError {
+    match error {
+        PipeError::Io(io) if io.kind() == std::io::ErrorKind::TimedOut => {
+            EngineClientError::Timeout
+        }
+        PipeError::Io(io) => EngineClientError::Io(io),
+        PipeError::FrameTooLarge | PipeError::InvalidFrame => {
+            EngineClientError::Contract(yivacy_ipc::ProtocolErrorCode::InvalidPayload.as_u32())
+        }
+        PipeError::Unsupported => EngineClientError::Io(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "named pipes unsupported",
+        )),
+    }
+}
+
+fn map_exchange_error(error: engine_transport::ExchangeError) -> EngineClientError {
+    match error {
+        engine_transport::ExchangeError::Connect(err)
+        | engine_transport::ExchangeError::Write(err)
+        | engine_transport::ExchangeError::Read(err) => map_pipe_error(err),
+        engine_transport::ExchangeError::Disconnected => {
+            EngineClientError::Io(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+        }
+        engine_transport::ExchangeError::Encode(code)
+        | engine_transport::ExchangeError::Decode(code) => {
+            EngineClientError::Contract(code.as_u32())
+        }
+        engine_transport::ExchangeError::Rejected(code) => EngineClientError::Backend(code),
+        engine_transport::ExchangeError::UnexpectedGreeting => {
+            EngineClientError::Contract(yivacy_ipc::ProtocolErrorCode::InvalidPayload.as_u32())
+        }
+    }
+}
+
+fn validate_response(
+    request: &EngineRequest,
+    response: EngineResponse,
+) -> Result<EngineResponse, EngineClientError> {
+    let valid = matches!(
+        (request, &response),
+        (_, EngineResponse::Error { .. })
+            | (
+                EngineRequest::Attach
+                    | EngineRequest::Cancel
+                    | EngineRequest::CommitCandidate { .. },
+                EngineResponse::Update(_),
+            )
+            | (
+                EngineRequest::RouteKeyEvent(_),
+                EngineResponse::KeyDecision(_)
+            )
+            | (EngineRequest::Status, EngineResponse::Status(_))
+            | (EngineRequest::Shutdown { .. }, EngineResponse::Shutdown)
+            | (
+                EngineRequest::OpenSettings | EngineRequest::Detach,
+                EngineResponse::Ack
+            )
+    );
+    if valid {
+        Ok(response)
+    } else {
+        Err(EngineClientError::Contract(
+            yivacy_ipc::ProtocolErrorCode::InvalidPayload.as_u32(),
+        ))
     }
 }
 
 fn run_client_loop(shared: Arc<Shared>) {
-    let mut read_buf = Vec::with_capacity(4096);
     while !shared.stop.load(Ordering::Acquire) {
-        if let Some(mut stream) = greet(&shared) {
-            run_reader(&shared, &mut stream, &mut read_buf);
-            {
-                let mut slot = shared.write_state.lock();
-                disconnect_locked(&shared, &mut slot);
-            }
-            fail_all_pending(&shared);
-            let wake = shared.connection_waker.lock().ok().and_then(|slot| *slot);
-            if let Some(wake) = wake {
-                let _ = wake.wake();
-            }
-        }
-        if !shared.stop.load(Ordering::Acquire) {
-            thread::park_timeout(CONNECT_RETRY);
-        }
-    }
-}
-
-fn run_reader(shared: &Shared, stream: &mut PipeStream, read_buf: &mut Vec<u8>) {
-    while !shared.stop.load(Ordering::Acquire) {
-        match read_frame_after_idle_into(stream, REQUEST_WAIT, read_buf) {
-            Ok(true) => {}
-            Ok(false) | Err(_) => break,
-        }
-        let Ok(envelope) = decode_engine_response_envelope(read_buf) else {
-            break;
-        };
-        let entry = {
-            let mut pending = shared.pending.lock().expect("pending requests lock");
-            pending.remove(&envelope.request_id)
-        };
-        let Some(entry) = entry else {
+        let Some(mut stream) = greet(&shared) else {
+            thread::sleep(CONNECT_RETRY);
             continue;
         };
-        match entry {
-            PendingRequest::Sync => {
-                shared.sync_waiter.deliver(Ok(envelope.response));
-            }
-            PendingRequest::Query {
-                generation: query_gen,
-                mut preview_sent,
-                mut on_event,
-            } => match envelope.response {
-                EngineResponse::CandidatePreview(view) => {
-                    if preview_sent || view.candidate_update != CandidateUpdateKind::Replace {
-                        on_event(QueryEvent::Finished(Err(invalid_engine_response())));
-                        break;
-                    }
-                    preview_sent = true;
-                    on_event(QueryEvent::Preview(view));
-                    if !shared.is_connected_to(query_gen) {
-                        on_event(QueryEvent::Finished(Err(closed())));
-                        break;
-                    }
-                    shared
-                        .pending
-                        .lock()
-                        .expect("pending requests lock")
-                        .insert(
-                            envelope.request_id,
-                            PendingRequest::Query {
-                                generation: query_gen,
-                                preview_sent,
-                                on_event,
-                            },
-                        );
-                }
-                EngineResponse::Error { code } => {
-                    if preview_sent {
-                        on_event(QueryEvent::Finished(Err(invalid_engine_response())));
-                        break;
-                    }
-                    on_event(QueryEvent::Finished(Ok(EngineResponse::Error { code })));
-                }
-                EngineResponse::Update(ref view) if preview_sent => {
-                    if view.candidate_update != CandidateUpdateKind::Append {
-                        on_event(QueryEvent::Finished(Err(invalid_engine_response())));
-                        break;
-                    }
-                    on_event(QueryEvent::Finished(Ok(envelope.response)));
-                }
-                EngineResponse::Update(ref view)
-                    if view.candidate_update != CandidateUpdateKind::Append =>
-                {
-                    on_event(QueryEvent::Finished(Ok(envelope.response)));
-                }
-                _ => {
-                    on_event(QueryEvent::Finished(Err(invalid_engine_response())));
-                    break;
-                }
-            },
-        }
+        read_connection(&shared, &mut stream);
+        let mut write_guard = shared.write_state.lock();
+        disconnect_locked(&shared, &mut write_guard);
+        set_active_stream(&shared, None);
+        drop(write_guard);
+        shared.wake();
     }
 }
 
-/// Opens a fresh connection and completes the engine greeting.
+fn read_connection(shared: &Arc<Shared>, stream: &mut PipeStream) {
+    let mut frame = Vec::with_capacity(512);
+    while !shared.stop.load(Ordering::Acquire) {
+        frame.clear();
+        match read_frame_after_idle_into(stream, REQUEST_WAIT, &mut frame) {
+            Ok(true) => {}
+            Ok(false) => {
+                debug::debug_log!("engine", "pipe closed by backend");
+                break;
+            }
+            Err(error) => {
+                debug::debug_log!("engine", "pipe read failed: {error}");
+                break;
+            }
+        }
+        let Ok(envelope) = decode_engine_response_envelope(&frame) else {
+            debug::debug_log!("engine", "rejected response envelope");
+            break;
+        };
+        if envelope.request_id == 0 {
+            match envelope.response {
+                EngineResponse::PushEdit(edit) => {
+                    if let Ok(mut queue) = shared.pushes.lock() {
+                        queue.push_back(TsfPush::Edit(edit));
+                    }
+                    shared.wake();
+                }
+                EngineResponse::PushHostCandidates(batch) => {
+                    if let Ok(mut queue) = shared.pushes.lock() {
+                        queue.push_back(TsfPush::HostCandidates(batch));
+                    }
+                    shared.wake();
+                }
+                _ => {
+                    debug::debug_log!("engine", "ignored unexpected push response");
+                }
+            }
+            continue;
+        }
+        let _ = shared
+            .sync_waiter
+            .deliver(envelope.request_id, Ok(envelope.response));
+    }
+}
+
 fn greet(shared: &Shared) -> Option<PipeStream> {
     if shared.stop.load(Ordering::Acquire) {
         return None;
@@ -595,8 +502,13 @@ fn greet(shared: &Shared) -> Option<PipeStream> {
         return None;
     }
     let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
-    let greeting = engine_transport::handshake(&mut stream, &shared.client_id, deadline)
-        .map_err(map_exchange_error);
+    let greeting = engine_transport::handshake_with_role(
+        &mut stream,
+        &shared.client_id,
+        ClientRole::Tsf,
+        deadline,
+    )
+    .map_err(map_exchange_error);
     match greeting {
         Ok(hello) => {
             let reader_stream = stream.clone();
@@ -610,6 +522,9 @@ fn greet(shared: &Shared) -> Option<PipeStream> {
                     set_active_stream(shared, None);
                     return None;
                 }
+                if let Ok(mut queue) = shared.pushes.lock() {
+                    queue.clear();
+                }
                 shared.generation.store(generation, Ordering::Release);
                 *slot = Some(ActiveWrite {
                     stream,
@@ -619,10 +534,7 @@ fn greet(shared: &Shared) -> Option<PipeStream> {
                 shared.connected.store(true, Ordering::Release);
                 shared.notify_connection_changed();
             }
-            let wake = shared.connection_waker.lock().ok().and_then(|slot| *slot);
-            if let Some(wake) = wake {
-                let _ = wake.wake();
-            }
+            shared.wake();
             debug::debug_log!("engine", "pipe connected (generation {generation})");
             Some(reader_stream)
         }

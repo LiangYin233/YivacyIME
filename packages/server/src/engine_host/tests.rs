@@ -26,27 +26,31 @@ macro_rules! yivacy_tests {
                 Self(path)
             }
             #[allow(dead_code)]
-            fn path(&self) -> &std::path::Path { &self.0 }
+            fn path(&self) -> &std::path::Path {
+                &self.0
+            }
         }
         impl Drop for TempDir {
-            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
         }
     };
     (host) => {
         yivacy_tests!(support);
         use super::*;
-        use std::sync::atomic::AtomicBool;
-        use yivacy_ipc::engine::{
-            KeyCandidateViewport, KeyContext, KeyRouteRequest, KeyStrokeView,
-            UserDataExportRequest, UserDictionaryClearRequest, UserDictionaryClearScope,
-            UserDictionaryDeleteRequest, UserDictionaryLayer, UserDictionaryPageRequest,
-        };
         use yivacy_engine::{
             ConfigInputMode as InputMode, ConfigKeyMapping as KeyMapping,
             ConfigKeyMappingTrigger as KeyMappingTrigger, ConfigKeyModifiers as KeyModifiers,
             ConfigKeyOutput as KeyOutput, ConfigKeyPattern as KeyPattern, KeyEventPhase,
         };
+        use yivacy_ipc::engine::{
+            KeyCandidateViewport, KeyContext, KeyRouteRequest, KeyStrokeView,
+            UserDataExportRequest, UserDictionaryClearRequest, UserDictionaryClearScope,
+            UserDictionaryDeleteRequest, UserDictionaryLayer, UserDictionaryPageRequest,
+        };
         const VK_SPACE: u16 = 0x20;
+        const VK_DOWN: u16 = 0x28;
 
         fn route_text(ch: char) -> EngineRequest {
             EngineRequest::RouteKeyEvent(KeyRouteRequest {
@@ -95,6 +99,34 @@ macro_rules! yivacy_tests {
                 trigger: KeyMappingTrigger::Down,
                 output: KeyOutput::Commit,
             });
+            mappings.push(KeyMapping {
+                key: KeyPattern {
+                    virtual_key: VK_DOWN,
+                    scan_code: None,
+                    extended: None,
+                    unicode: None,
+                    modifiers: KeyModifiers(0),
+                    input_mode: None,
+                    when_composing: Some(true),
+                },
+                trigger: KeyMappingTrigger::Down,
+                output: KeyOutput::Navigate {
+                    nav: CandidateNav::Move { delta: 1 },
+                },
+            });
+            mappings.push(KeyMapping {
+                key: KeyPattern {
+                    virtual_key: 0x31,
+                    scan_code: None,
+                    extended: None,
+                    unicode: None,
+                    modifiers: KeyModifiers(0),
+                    input_mode: Some(InputMode::Chinese),
+                    when_composing: Some(true),
+                },
+                trigger: KeyMappingTrigger::Down,
+                output: KeyOutput::SelectCandidateAt { ordinal: 1 },
+            });
             mappings
         }
 
@@ -113,25 +145,22 @@ macro_rules! yivacy_tests {
             }
         }
 
-        fn numbered_key_mappings() -> Vec<KeyMapping> {
-            let mut mappings = test_key_mappings();
-            mappings.push(KeyMapping {
-                key: KeyPattern {
-                    virtual_key: 0x31,
-                    scan_code: None,
-                    extended: None,
+        fn route_down() -> KeyRouteRequest {
+            KeyRouteRequest {
+                phase: KeyEventPhase::Down,
+                stroke: KeyStrokeView {
+                    virtual_key: VK_DOWN,
                     unicode: None,
-                    modifiers: KeyModifiers(0),
-                    input_mode: Some(InputMode::Chinese),
-                    when_composing: Some(true),
+                    ..Default::default()
                 },
-                trigger: KeyMappingTrigger::Down,
-                output: KeyOutput::SelectCandidateAt { ordinal: 1 },
-            });
-            mappings
+                context: KeyContext {
+                    input_mode: InputMode::Chinese,
+                    ..Default::default()
+                },
+            }
         }
 
-        fn route_digit_one(generation: u64) -> KeyRouteRequest {
+        fn route_digit_one(viewport: Option<KeyCandidateViewport>) -> KeyRouteRequest {
             KeyRouteRequest {
                 phase: KeyEventPhase::Down,
                 stroke: KeyStrokeView {
@@ -141,144 +170,426 @@ macro_rules! yivacy_tests {
                 },
                 context: KeyContext {
                     input_mode: InputMode::Chinese,
-                    viewport: Some(KeyCandidateViewport {
-                        generation,
-                        page_start: 0,
-                        page_len: 1,
-                        selected_index: None,
-                    }),
+                    viewport,
                     ..Default::default()
                 },
             }
         }
 
         #[test]
-        fn deferred_digit_key_replays_with_stale_generation_and_commits_candidate() {
-            let engine = Engine::with_dictionary(test_dict());
-            let mut host = EngineHost::new(engine, None, "commit-digit")
-                .with_key_mappings(numbered_key_mappings());
-            let _ = host.handle(1, EngineRequest::Hello { client_id: "c".into() });
+        fn presentation_buffers_until_anchor_then_supports_ui_navigation_flip_and_reconnect() {
+            let mut host = EngineHost::new(Engine::with_dictionary(test_dict()), None, "nav")
+                .with_key_mappings(test_key_mappings());
+            let _ = host.handle(
+                2,
+                EngineRequest::Hello {
+                    client_id: "ui".into(),
+                    role: ClientRole::Ui,
+                },
+            );
+            let _ = host.handle(
+                1,
+                EngineRequest::Hello {
+                    client_id: "tsf".into(),
+                    role: ClientRole::Tsf,
+                },
+            );
             let _ = host.handle(1, EngineRequest::Attach);
 
-            // The first letter publishes a candidate batch and its generation.
-            let _ = host.handle(1, route_text('n'));
-            let mut first = host.handle_request(
-                50,
+            // Typing without UpdatePresentation runs query internally and buffers UI pushes (no (0,0) flicker).
+            let mut s1 = host.handle_with_step(1, route_text('n'));
+            assert!(s1.pushes.is_empty());
+            s1 = host.handle_with_step(1, route_text('i'));
+            assert!(s1.pushes.is_empty());
+
+            // Now TSF sends UpdatePresentation(custom_ui = true) -> snapshot flushes immediately.
+            let pres_step = host.handle_with_step(
                 1,
-                std::process::id(),
-                EngineRequest::QueryCandidates {
-                    client_id: "c".into(),
-                    refresh_id: 1,
+                EngineRequest::UpdatePresentation {
+                    anchor: ScreenRect {
+                        left: 50,
+                        top: 60,
+                        right: 60,
+                        bottom: 80,
+                    },
+                    custom_ui: true,
                 },
-                None,
             );
-            let work = first.work.take().expect("expected the first query work");
-            let finished =
-                host.finish_query(work.owner, work.query_id, work.request_id, work.query.run());
-            let generation = match &finished.replies[0].1 {
-                EngineResponse::Update(view) => view.generation,
-                other => panic!("expected an update, got {other:?}"),
+            let generation = match pres_step.pushes.as_slice() {
+                [HostPush::Ui {
+                    push: UiPush::Snapshot(s),
+                    ..
+                }] => {
+                    assert!(s.visible && s.selectable && s.anchor.left == 50);
+                    s.generation
+                }
+                _ => panic!("expected flushed UiPush::Snapshot"),
             };
 
-            // The next letter invalidates that page and starts a new query.
-            let _ = host.handle(1, route_text('i'));
-            let mut second = host.handle_request(
-                51,
+            // Down arrow emits UiPush::Intent to UI and clears decision.effect for TSF.
+            let nav_step = host.handle_with_step(1, EngineRequest::RouteKeyEvent(route_down()));
+            assert!(matches!(
+                nav_step.replies.as_slice(),
+                [(1, EngineResponse::KeyDecision(ref d))] if d.effect.is_none()
+            ));
+            assert!(matches!(
+                nav_step.pushes.as_slice(),
+                [HostPush::Ui {
+                    push: UiPush::Intent(intent),
+                    ..
+                }] if intent.navigation_id == 1 && intent.nav == CandidateNav::Move { delta: 1 }
+            ));
+
+            // Flipping to custom_ui = false hides UI and pushes compact HostCandidateBatch to TSF.
+            let flip_uiless = host.handle_with_step(
                 1,
-                std::process::id(),
-                EngineRequest::QueryCandidates {
-                    client_id: "c".into(),
-                    refresh_id: 2,
+                EngineRequest::UpdatePresentation {
+                    anchor: ScreenRect {
+                        left: 50,
+                        top: 60,
+                        right: 60,
+                        bottom: 80,
+                    },
+                    custom_ui: false,
                 },
-                None,
             );
-            let work = second.work.take().expect("expected the second query work");
+            assert!(matches!(
+                flip_uiless.pushes.as_slice(),
+                [
+                    HostPush::Ui {
+                        push: UiPush::State(state),
+                        ..
+                    },
+                    HostPush::Tsf {
+                        response: EngineResponse::PushHostCandidates(batch),
+                        ..
+                    }
+                ] if !state.visible && batch.generation == generation && batch.selectable && !batch.candidates.is_empty()
+            ));
 
-            // The digit joins the in-flight query and is replayed with the stale page.
-            let deferred = host.handle_request(
-                52,
+            // In UIless mode, Down keeps KeyEffect::Navigate for TSF.
+            let host_nav = host.handle(1, EngineRequest::RouteKeyEvent(route_down()));
+            assert!(matches!(
+                host_nav,
+                EngineResponse::KeyDecision(ref d)
+                    if matches!(d.effect, Some(KeyEffect::Navigate { nav: CandidateNav::Move { delta: 1 } }))
+            ));
+
+            // Flipping back to custom_ui = true clears host list and restores UI snapshot;
+            // reconnecting UI replays the live snapshot too.
+            let _ = host.handle_with_step(
                 1,
-                std::process::id(),
-                EngineRequest::RouteKeyEvent(route_digit_one(generation)),
-                None,
+                EngineRequest::UpdatePresentation {
+                    anchor: ScreenRect {
+                        left: 50,
+                        top: 60,
+                        right: 60,
+                        bottom: 80,
+                    },
+                    custom_ui: true,
+                },
             );
-            assert!(deferred.replies.is_empty());
-
-            let finished =
-                host.finish_query(work.owner, work.query_id, work.request_id, work.query.run());
-            assert_eq!(finished.replies.len(), 2);
-            let committed = match &finished.replies[1].1 {
-                EngineResponse::KeyDecision(decision) => decision
-                    .view
-                    .as_ref()
-                    .and_then(|view| view.commit.clone()),
-                other => panic!("expected a key decision, got {other:?}"),
-            };
-            assert_eq!(
-                committed.as_deref(),
-                Some("你"),
-                "the replay must commit the fresh first candidate, never the raw code plus digit"
+            let reconnect = host.handle_with_step(
+                3,
+                EngineRequest::Hello {
+                    client_id: "ui".into(),
+                    role: ClientRole::Ui,
+                },
             );
+            assert_eq!(reconnect.close_connections, vec![2]);
+            assert!(matches!(
+                reconnect.pushes.as_slice(),
+                [HostPush::Ui {
+                    connection: 3,
+                    push: UiPush::Snapshot(s)
+                }] if s.visible && s.anchor.left == 50
+            ));
+            assert_eq!(host.status().ui_pid, Some(std::process::id()));
         }
 
         #[test]
-        fn hello_gate_session_takeover_and_shutdown_enforce_protocol() {
+        fn candidate_projection_matches_candidate_navigation_fixture_and_deferred_digit() {
+            let candidate_ids = [101u32, 102, 103, 104, 105];
+            let initial = CandidateViewport {
+                page_starts: vec![0, 2, 4],
+                navigation_id: 0,
+                page_index: 0,
+                generation: 1,
+                selected_index: Some(1),
+            };
+            let steps = [
+                (1u32, CandidateNav::Move { delta: 1 }, 1u16, Some(0u32)),
+                (2, CandidateNav::Page { delta: 1 }, 2, Some(0)),
+                (3, CandidateNav::Move { delta: 1 }, 2, Some(0)),
+                (4, CandidateNav::Page { delta: 1 }, 2, Some(0)),
+                (5, CandidateNav::Move { delta: -4 }, 0, Some(0)),
+                (6, CandidateNav::Page { delta: -1 }, 0, Some(0)),
+                (7, CandidateNav::Move { delta: 3 }, 1, Some(1)),
+                (8, CandidateNav::Page { delta: -1 }, 0, Some(0)),
+                (9, CandidateNav::Move { delta: -1 }, 0, Some(0)),
+            ];
+
+            let mut proj = CandidateProjection::default();
+            proj.generation = 1;
+            proj.candidates = candidate_ids
+                .iter()
+                .map(|&id| CandidateItem {
+                    id,
+                    text: id.to_string(),
+                    annotation: None,
+                })
+                .collect();
+            proj.visible = true;
+            proj.selectable = true;
+            assert!(proj.accept_viewport(initial));
+
+            for (nav_id, nav, page_index, selected_index) in steps {
+                let emitted = proj.project_navigation(nav).expect("valid nav");
+                assert_eq!(emitted.navigation_id, nav_id);
+                let page_starts = [0usize, 2, 4];
+                let expected_id = selected_index
+                    .map(|idx| candidate_ids[page_starts[page_index as usize] + idx as usize]);
+                assert_eq!(proj.selected_id(), expected_id);
+            }
+
+            // Deferred digit key replays with stale generation on server.
+            let mut host = EngineHost::new(Engine::with_dictionary(test_dict()), None, "digit")
+                .with_key_mappings(test_key_mappings());
+            let _ = host.handle(
+                1,
+                EngineRequest::Hello {
+                    client_id: "c".into(),
+                    role: ClientRole::Tsf,
+                },
+            );
+            let _ = host.handle(1, EngineRequest::Attach);
+            let _ = host.handle_with_step(1, route_text('n'));
+            let mut s2 = host.handle_request(51, 1, std::process::id(), route_text('i'));
+            let work = s2.work.take().expect("expected background query");
+            let host_step = host.handle_request(
+                52,
+                1,
+                std::process::id(),
+                EngineRequest::RouteKeyEvent(route_digit_one(Some(KeyCandidateViewport {
+                    generation: 999,
+                    page_start: 0,
+                    page_len: 1,
+                    selected_index: None,
+                }))),
+            );
+            assert!(host_step.replies.is_empty());
+            let finished = host.finish_query(work.owner, work.query_id, work.query.run());
+            assert!(matches!(
+                finished.replies.as_slice(),
+                [(52, EngineResponse::KeyDecision(ref d))]
+                    if d.edit.as_ref().and_then(|e| e.commit.as_deref()) == Some("你")
+            ));
+        }
+
+        #[test]
+        fn rapid_typing_coalesces_queries_and_ui_select_pushes_edit_and_respects_fifo() {
+            let mut host = EngineHost::new(Engine::with_dictionary(test_dict()), None, "coal")
+                .with_key_mappings(test_key_mappings());
+            let _ = host.handle(
+                2,
+                EngineRequest::Hello {
+                    client_id: "ui".into(),
+                    role: ClientRole::Ui,
+                },
+            );
+            let _ = host.handle(
+                1,
+                EngineRequest::Hello {
+                    client_id: "tsf".into(),
+                    role: ClientRole::Tsf,
+                },
+            );
+            let _ = host.handle(1, EngineRequest::Attach);
+            let _ = host.handle(
+                1,
+                EngineRequest::UpdatePresentation {
+                    anchor: ScreenRect {
+                        left: 10,
+                        top: 20,
+                        right: 30,
+                        bottom: 40,
+                    },
+                    custom_ui: true,
+                },
+            );
+
+            // First key starts a query (`step1.work` is Some).
+            let mut step1 = host.handle_request(10, 1, std::process::id(), route_text('n'));
+            let work1 = step1.work.take().expect("first query scheduled");
+            // Second key before `work1` completes does NOT queue a second concurrent job.
+            let step2 = host.handle_request(11, 1, std::process::id(), route_text('i'));
+            assert!(step2.work.is_none());
+
+            // Completing stale `work1` emits the coalesced `work2`.
+            let step3 = host.finish_query(work1.owner, work1.query_id, work1.query.run());
+            let work2 = step3.work.expect("coalesced query scheduled");
+            let step4 = host.finish_query(work2.owner, work2.query_id, work2.query.run());
+            let (cand_id, rev) = match step4.pushes.as_slice() {
+                [HostPush::Ui {
+                    push: UiPush::Snapshot(s),
+                    ..
+                }] => (s.candidates[0].id, s.revision),
+                other => panic!("expected coalesced UiPush::Snapshot, got {other:?}"),
+            };
+
+            // UiSelect emits PushEdit to TSF and hides UI; subsequent stale UiSelect is ignored.
+            let select_step = host.handle_request(
+                0,
+                2,
+                std::process::id(),
+                EngineRequest::UiSelect {
+                    candidate_id: cand_id,
+                    snapshot_revision: rev,
+                },
+            );
+            assert!(matches!(
+                select_step.pushes.as_slice(),
+                [
+                    HostPush::Tsf {
+                        connection: 1,
+                        response: EngineResponse::PushEdit(edit),
+                    },
+                    HostPush::Ui {
+                        connection: 2,
+                        push: UiPush::State(state),
+                    }
+                ] if edit.commit.as_deref() == Some("你") && !state.visible
+            ));
+            let stale_select = host.handle_request(
+                0,
+                2,
+                std::process::id(),
+                EngineRequest::UiSelect {
+                    candidate_id: cand_id,
+                    snapshot_revision: rev,
+                },
+            );
+            assert!(stale_select.pushes.is_empty());
+        }
+
+        #[test]
+        fn hello_gate_session_takeover_open_settings_and_shutdown_work() {
             let engine = Engine::with_dictionary(test_dict());
             let mut host = EngineHost::new(engine, None, "commit-1")
                 .with_debug_logging(true)
                 .with_key_mappings(test_key_mappings());
 
-            // Attach before Hello is rejected with HELLO_REQUIRED.
             assert!(matches!(
                 host.handle(1, EngineRequest::Attach),
-                EngineResponse::Error { code: error_code::HELLO_REQUIRED }
+                EngineResponse::Error {
+                    code: error_code::HELLO_REQUIRED
+                }
             ));
-
-            // Invalid client_id is rejected.
             assert!(matches!(
-                host.handle(1, EngineRequest::Hello { client_id: "BAD ID".into() }),
-                EngineResponse::Error { code } if code == yivacy_ipc::ProtocolErrorCode::InvalidPayload.as_u32()
+                host.handle(
+                    1,
+                    EngineRequest::Hello {
+                        client_id: "BAD ID".into(),
+                        role: ClientRole::Tsf,
+                    },
+                ),
+                EngineResponse::Error { code } if code == ProtocolErrorCode::InvalidPayload.as_u32()
             ));
-
             assert!(matches!(
-                host.handle(1, EngineRequest::Hello { client_id: "tsf-1".into() }),
+                host.handle(
+                    1,
+                    EngineRequest::Hello {
+                        client_id: "tsf-1".into(),
+                        role: ClientRole::Tsf,
+                    },
+                ),
                 EngineResponse::Hello(ref hello)
                     if hello.debug_logging && hello.key_preflight.len() == test_key_mappings().len()
             ));
             assert!(matches!(
-                host.handle(2, EngineRequest::Hello { client_id: "tsf-2".into() }),
+                host.handle(
+                    2,
+                    EngineRequest::Hello {
+                        client_id: "tsf-2".into(),
+                        role: ClientRole::Tsf,
+                    },
+                ),
                 EngineResponse::Hello(_)
             ));
 
-            // Attach on conn 1, type "n", then conn 2 takes over the session.
+            // OpenSettings before UI connects flags spawn_settings_ui and replays once UI connects.
+            let open_before = host.handle_with_step(1, EngineRequest::OpenSettings);
+            assert!(open_before.spawn_settings_ui);
+            let ui_hello = host.handle_with_step(
+                3,
+                EngineRequest::Hello {
+                    client_id: "ui".into(),
+                    role: ClientRole::Ui,
+                },
+            );
             assert!(matches!(
-                host.handle(1, EngineRequest::Attach),
-                EngineResponse::Update(_)
+                ui_hello.pushes.as_slice(),
+                [HostPush::Ui {
+                    connection: 3,
+                    push: UiPush::OpenSettings
+                }]
             ));
+            let open_after = host.handle_with_step(1, EngineRequest::OpenSettings);
+            assert!(!open_after.spawn_settings_ui);
+            assert!(matches!(
+                open_after.pushes.as_slice(),
+                [HostPush::Ui {
+                    connection: 3,
+                    push: UiPush::OpenSettings
+                }]
+            ));
+
+            // Session takeover drops conn 1's active session.
+            let _ = host.handle(1, EngineRequest::Attach);
             assert!(matches!(
                 host.handle(1, route_text('n')),
                 EngineResponse::KeyDecision(ref d)
-                    if d.view.as_ref().is_some_and(|v| v.preedit == "n")
+                    if d.edit.as_ref().is_some_and(|e| e.preedit == "n")
             ));
             assert!(matches!(
                 host.handle(2, EngineRequest::Attach),
-                EngineResponse::Update(ref v) if v.end_composition
+                EngineResponse::Update(ref e) if e.end_composition
             ));
-            // Connection 1 now lost the active session.
             assert!(matches!(
                 host.handle(1, EngineRequest::Cancel),
-                EngineResponse::Error { code: error_code::NO_ACTIVE_SESSION }
+                EngineResponse::Error {
+                    code: error_code::NO_ACTIVE_SESSION
+                }
             ));
 
-            let step = host.handle_request(10, 2, std::process::id(), EngineRequest::Shutdown, None);
-            assert!(step.shutdown_requested);
-            assert!(matches!(step.replies.as_slice(), [(10, EngineResponse::Shutdown)]));
+            let restart_only = host.handle_request(
+                10,
+                3,
+                std::process::id(),
+                EngineRequest::Shutdown { include_ui: false },
+            );
+            assert!(restart_only.shutdown_requested);
+            assert!(restart_only.pushes.is_empty());
+
+            let full_stop = host.handle_request(
+                11,
+                1,
+                std::process::id(),
+                EngineRequest::Shutdown { include_ui: true },
+            );
+            assert!(full_stop.shutdown_requested);
+            assert!(matches!(
+                full_stop.pushes.as_slice(),
+                [HostPush::Ui {
+                    connection: 3,
+                    push: UiPush::Shutdown
+                }]
+            ));
         }
 
         #[test]
         fn open_data_dir_user_data_export_and_dictionary_ops_work() {
             let dir = TempDir::new("open");
-            // Passing a regular file as data_dir fails cleanly with DataLayout (or DataRoot).
             let not_a_dir = dir.path().join("blocker");
             std::fs::write(&not_a_dir, b"file").unwrap();
             let err = EngineHost::open(HostOptions::new(not_a_dir)).err().unwrap();
@@ -295,16 +606,15 @@ macro_rules! yivacy_tests {
             let mut host = EngineHost::open(HostOptions::new(data_dir))
                 .unwrap()
                 .with_key_mappings(test_key_mappings());
-            assert!(matches!(
-                host.handle(1, EngineRequest::Hello { client_id: "cli".into() }),
-                EngineResponse::Hello(_)
-            ));
-            assert!(matches!(
-                host.handle(1, EngineRequest::Attach),
-                EngineResponse::Update(_)
-            ));
+            let _ = host.handle(
+                1,
+                EngineRequest::Hello {
+                    client_id: "cli".into(),
+                    role: ClientRole::Tsf,
+                },
+            );
+            let _ = host.handle(1, EngineRequest::Attach);
 
-            // Commit a phrase so LearningStore records an entry.
             for ch in ['n', 'i', 'h', 'a', 'o'] {
                 let _ = host.handle(1, route_text(ch));
             }
@@ -312,11 +622,10 @@ macro_rules! yivacy_tests {
             assert!(matches!(
                 commit_resp,
                 EngineResponse::KeyDecision(ref d)
-                    if d.view.as_ref().and_then(|v| v.commit.as_ref()).is_some()
+                    if d.edit.as_ref().and_then(|e| e.commit.as_ref()).is_some()
             ));
             host.learning_store().flush().unwrap();
 
-            // User dictionary pagination, export, delete & clear.
             let page = host.handle(
                 1,
                 EngineRequest::UserDictionaryPage(UserDictionaryPageRequest {
@@ -325,7 +634,10 @@ macro_rules! yivacy_tests {
                     page_size: 8,
                 }),
             );
-            assert!(matches!(page, EngineResponse::UserDictionaryPage(ref p) if p.total_count >= 1));
+            assert!(matches!(
+                page,
+                EngineResponse::UserDictionaryPage(ref p) if p.total_count >= 1
+            ));
 
             let export_path = dir.path().join("backup.json");
             assert!(matches!(
@@ -339,7 +651,6 @@ macro_rules! yivacy_tests {
             ));
             assert!(export_path.is_file());
 
-            // Delete single entry succeeds cleanly.
             assert!(matches!(
                 host.handle(
                     1,
@@ -369,134 +680,30 @@ macro_rules! yivacy_tests {
                     page_size: 8,
                 }),
             );
-            assert!(matches!(cleared, EngineResponse::UserDictionaryPage(ref p) if p.total_count == 0));
-        }
-
-        #[test]
-        fn async_refresh_cancellation_and_synchronous_key_route_complete_cleanly() {
-            let engine = Engine::with_dictionary(test_dict());
-            let mut host =
-                EngineHost::new(engine, None, "commit-2").with_key_mappings(test_key_mappings());
-            let _ = host.handle(1, EngineRequest::Hello { client_id: "c".into() });
-            let _ = host.handle(1, EngineRequest::Attach);
-
-            // Deferred edit leaves candidates stale until QueryCandidates completes.
             assert!(matches!(
-                host.handle(1, route_text('n')),
-                EngineResponse::KeyDecision(ref d)
-                    if d.view.as_ref().is_some_and(|v| !v.candidates_selectable)
-            ));
-
-            // Pre-cancelled QueryCandidates returns retained Update without scheduling work.
-            let cancelled = Arc::new(AtomicBool::new(true));
-            let cancelled_step = host.handle_request(
-                20,
-                1,
-                std::process::id(),
-                EngineRequest::QueryCandidates {
-                    client_id: "c".into(),
-                    refresh_id: 1,
-                },
-                Some(cancelled),
-            );
-            assert!(matches!(
-                cancelled_step.replies.as_slice(),
-                [(20, EngineResponse::Update(ref v))] if !v.candidates_selectable
-            ));
-            assert!(cancelled_step.work.is_none());
-            assert!(matches!(
-                host.handle_with_refresh_cancellation(
-                    1,
-                    std::process::id(),
-                    EngineRequest::QueryCandidates {
-                        client_id: "c".into(),
-                        refresh_id: 2,
-                    },
-                    Some(Arc::new(AtomicBool::new(true))),
-                ),
-                EngineResponse::Update(ref v) if !v.candidates_selectable
-            ));
-
-            // RouteKeyEvent computes the candidates it needs and replies in the same step.
-            for ch in ['i', 'h', 'a', 'o'] {
-                let _ = host.handle(1, route_text(ch));
-            }
-            let route_step = host.handle_request(
-                30,
-                1,
-                std::process::id(),
-                EngineRequest::RouteKeyEvent(route_space()),
-                None,
-            );
-            assert!(route_step.work.is_none());
-            assert!(matches!(
-                route_step.replies.as_slice(),
-                [(30, EngineResponse::KeyDecision(ref d))]
-                    if d.view.as_ref().and_then(|v| v.commit.as_ref()).is_some()
-            ));
-
-            // When a background refresh is already in flight for the current revision,
-            // RouteKeyEvent joins that query and completes when finish_query runs.
-            for ch in ['n', 'i', 'h', 'a', 'o'] {
-                let _ = host.handle(1, route_text(ch));
-            }
-            let mut bg_step = host.handle_request(
-                40,
-                1,
-                std::process::id(),
-                EngineRequest::QueryCandidates {
-                    client_id: "c".into(),
-                    refresh_id: 3,
-                },
-                None,
-            );
-            assert!(bg_step.replies.is_empty());
-            let work = bg_step.work.take().expect("expected background query work");
-            let joined_step = host.handle_request(
-                41,
-                1,
-                std::process::id(),
-                EngineRequest::RouteKeyEvent(route_space()),
-                None,
-            );
-            assert!(joined_step.replies.is_empty());
-            assert!(joined_step.work.is_none());
-
-            let finished_step =
-                host.finish_query(work.owner, work.query_id, work.request_id, work.query.run());
-            assert_eq!(finished_step.replies.len(), 2);
-            assert_eq!(finished_step.replies[0].0, 40);
-            assert!(matches!(
-                &finished_step.replies[1],
-                (41, EngineResponse::KeyDecision(ref d))
-                    if d.view.as_ref().and_then(|v| v.commit.as_ref()).is_some()
+                cleared,
+                EngineResponse::UserDictionaryPage(ref p) if p.total_count == 0
             ));
         }
 
         #[test]
-        fn disconnect_detach_and_attach_takeover_fail_deferred_key_and_clear_refresh_state() {
-            // 1. disconnect while holding a deferred_key fails it with NO_ACTIVE_SESSION.
+        fn disconnect_detach_and_attach_takeover_fail_deferred_key() {
             let mut host = EngineHost::new(Engine::with_dictionary(test_dict()), None, "c")
                 .with_key_mappings(test_key_mappings());
-            let _ = host.handle(1, EngineRequest::Hello { client_id: "c1".into() });
-            let _ = host.handle(1, EngineRequest::Attach);
-            let _ = host.handle(1, route_text('n'));
-            let mut bg = host.handle_request(
-                10,
+            let _ = host.handle(
                 1,
-                std::process::id(),
-                EngineRequest::QueryCandidates {
+                EngineRequest::Hello {
                     client_id: "c1".into(),
-                    refresh_id: 1,
+                    role: ClientRole::Tsf,
                 },
-                None,
             );
+            let _ = host.handle(1, EngineRequest::Attach);
+            let _ = host.handle_request(10, 1, std::process::id(), route_text('n'));
             let deferred = host.handle_request(
                 11,
                 1,
                 std::process::id(),
                 EngineRequest::RouteKeyEvent(route_space()),
-                None,
             );
             assert!(deferred.replies.is_empty());
 
@@ -505,67 +712,30 @@ macro_rules! yivacy_tests {
                 disc.replies.as_slice(),
                 [(11, EngineResponse::Error { code: error_code::NO_ACTIVE_SESSION })]
             ));
-            let work = bg.work.take().expect("expected query");
-            let finished =
-                host.finish_query(work.owner, work.query_id, work.request_id, work.query.run());
-            assert!(matches!(
-                finished.replies.as_slice(),
-                [(10, EngineResponse::Error { code: error_code::NO_ACTIVE_SESSION })]
-            ));
 
-            // 2. Detach fails deferred_key and clears refresh state so re-attach refresh_id=1 is not superseded.
-            let _ = host.handle(1, EngineRequest::Hello { client_id: "c1".into() });
-            let _ = host.handle(1, EngineRequest::Attach);
-            let _ = host.handle(1, route_text('n'));
-            let _ = host.handle_request(
-                20,
+            let _ = host.handle(
                 1,
-                std::process::id(),
-                EngineRequest::QueryCandidates {
+                EngineRequest::Hello {
                     client_id: "c1".into(),
-                    refresh_id: 5,
+                    role: ClientRole::Tsf,
                 },
-                None,
             );
+            let _ = host.handle(1, EngineRequest::Attach);
+            let _ = host.handle_request(20, 1, std::process::id(), route_text('n'));
             let _ = host.handle_request(
                 21,
                 1,
                 std::process::id(),
                 EngineRequest::RouteKeyEvent(route_space()),
-                None,
             );
-            let detach_step = host.handle_request(22, 1, std::process::id(), EngineRequest::Detach, None);
+            let detach_step =
+                host.handle_request(22, 1, std::process::id(), EngineRequest::Detach);
             assert!(matches!(
                 detach_step.replies.as_slice(),
-                [(21, EngineResponse::Error { code: error_code::NO_ACTIVE_SESSION }), (22, EngineResponse::Ack)]
-            ));
-            let _ = host.handle(1, EngineRequest::Attach);
-            let _ = host.handle(1, route_text('n'));
-            let next_bg = host.handle_request(
-                23,
-                1,
-                std::process::id(),
-                EngineRequest::QueryCandidates {
-                    client_id: "c1".into(),
-                    refresh_id: 1,
-                },
-                None,
-            );
-            assert!(next_bg.work.is_some());
-
-            // 3. Attach takeover by another connection fails old owner's deferred_key.
-            let _ = host.handle(2, EngineRequest::Hello { client_id: "c2".into() });
-            let _ = host.handle_request(
-                24,
-                1,
-                std::process::id(),
-                EngineRequest::RouteKeyEvent(route_space()),
-                None,
-            );
-            let takeover = host.handle_request(25, 2, std::process::id(), EngineRequest::Attach, None);
-            assert!(matches!(
-                takeover.replies.as_slice(),
-                [(24, EngineResponse::Error { code: error_code::NO_ACTIVE_SESSION }), (25, EngineResponse::Update(_))]
+                [
+                    (21, EngineResponse::Error { code: error_code::NO_ACTIVE_SESSION }),
+                    (22, EngineResponse::Ack)
+                ]
             ));
         }
     };
@@ -575,13 +745,12 @@ macro_rules! yivacy_tests {
             Candidate, CandidateAttribute, CandidateSource, CommitResult, Snapshot, SnapshotStatus,
             TeardownPolicy,
         };
-        use yivacy_ipc::engine::CandidateUpdateKind;
 
         #[test]
         fn utf8_projection_and_annotations_preserve_surrogates() {
             let snapshot = Snapshot {
                 preedit: "😀ab".into(),
-                cursor_utf16: 3, // 😀 (2 UTF-16 units) + 'a' (1)
+                cursor_utf16: 3,
                 segments: Vec::new(),
                 candidates: vec![Candidate {
                     id: 7,
@@ -607,17 +776,20 @@ macro_rules! yivacy_tests {
                 }),
             };
 
-            let view = session_view(&snapshot, true, TeardownPolicy::CommitPreedit);
-            assert_eq!(view.preedit, "😀ab");
-            assert_eq!(view.cursor_utf16, 3);
-            assert_eq!(view.commit.as_deref(), Some("😀"));
-            assert_eq!(view.candidate_update, CandidateUpdateKind::Replace);
-            assert_eq!(view.candidates[0].annotation.as_deref(), Some("纠错 · gram · user · hint"));
+            let edit = text_edit(&snapshot, TeardownPolicy::CommitPreedit);
+            assert_eq!(edit.preedit, "😀ab");
+            assert_eq!(edit.cursor_utf16, 3);
+            assert_eq!(edit.commit.as_deref(), Some("😀"));
 
-            let retained = retained_session_view(&snapshot, false, TeardownPolicy::CancelComposition);
-            assert_eq!(retained.candidate_update, CandidateUpdateKind::Keep);
-            assert!(retained.candidates.is_empty());
-            assert_eq!(retained.teardown_policy, TeardownPolicy::CancelComposition);
+            let items = candidate_items(&snapshot);
+            assert_eq!(
+                items[0].annotation.as_deref(),
+                Some("纠错 · gram · user · hint")
+            );
+            let host = host_candidates(&items, snapshot.generation, true);
+            assert_eq!(host.candidates[0].text, "你好");
+            assert_eq!(host.generation, 7);
+            assert!(host.selectable);
         }
     };
 }

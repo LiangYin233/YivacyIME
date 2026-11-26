@@ -1,6 +1,5 @@
 mod candidate_navigation;
 mod candidate_presenter;
-mod candidate_refresh;
 mod com_server;
 mod composition;
 mod context;
@@ -9,21 +8,15 @@ mod edit_session;
 mod key_preflight;
 mod key_routing;
 mod language_bar;
-mod registration;
 mod runtime;
 mod service_interfaces;
 
 use candidate_presenter::CandidatePresenter;
-use candidate_refresh::CandidateRefreshCoordinator;
 use com_server::spawn_background_task;
 pub use com_server::{DllCanUnloadNow, DllGetClassObject};
 use context::ContextDisabledWatch;
 use key_preflight::KeyPreflight;
 use key_routing::{is_modifier_key, key_identity, normalize_key, KeyIdentity};
-pub use registration::{
-    activate_current_user, disable_current_user, enable_current_user, register_current_user_at,
-    register_privileged, registered_dll, unregister_current_user, unregister_privileged,
-};
 use runtime::{current_module_path, request_settings_window};
 
 use super::engine_client::EngineClient;
@@ -32,6 +25,7 @@ use language_bar::{LanguageBarItem, LanguageBarRegistration, LanguageBarState};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU32, Ordering};
+#[cfg(test)]
 use std::sync::Mutex;
 use std::time::Duration;
 use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Ref, BSTR, GUID, HRESULT};
@@ -39,30 +33,22 @@ use windows::Win32::Foundation::{
     CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, COLORREF, E_FAIL, E_NOINTERFACE, E_POINTER,
     RECT, S_FALSE, S_OK,
 };
-use windows::Win32::System::Com::{
-    CoCreateInstance, IClassFactory, IClassFactory_Impl, CLSCTX_INPROC_SERVER,
-};
-use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
+use windows::Win32::System::Com::{IClassFactory, IClassFactory_Impl};
 use windows::Win32::UI::TextServices::{
-    CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, IEnumTfDisplayAttributeInfo,
-    IEnumTfDisplayAttributeInfo_Impl, ITfCategoryMgr, ITfCompartmentMgr, ITfComposition,
-    ITfContext, ITfContextComposition, ITfContextView, ITfDisplayAttributeInfo,
-    ITfDisplayAttributeInfo_Impl, ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl,
-    ITfDocumentMgr, ITfEditSession, ITfEditSession_Impl, ITfInputProcessorProfileMgr,
+    IEnumTfDisplayAttributeInfo, IEnumTfDisplayAttributeInfo_Impl, ITfCategoryMgr,
+    ITfCompartmentMgr, ITfComposition, ITfContext, ITfContextComposition, ITfContextView,
+    ITfDisplayAttributeInfo, ITfDisplayAttributeInfo_Impl, ITfDisplayAttributeProvider,
+    ITfDisplayAttributeProvider_Impl, ITfDocumentMgr, ITfEditSession, ITfEditSession_Impl,
     ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfLangBarItem, ITfLangBarItemButton,
     ITfLangBarItemMgr, ITfProperty, ITfRange, ITfSource, ITfTextInputProcessor_Impl,
     ITfTextLayoutSink, ITfTextLayoutSink_Impl, ITfThreadMgr, ITfThreadMgrEventSink,
     ITfThreadMgrEventSink_Impl, TfLayoutCode, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
-    GUID_PROP_ATTRIBUTE, GUID_TFCAT_CATEGORY_OF_TIP, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
-    GUID_TFCAT_TIPCAP_COMLESS, GUID_TFCAT_TIPCAP_DUALMODE, GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
-    GUID_TFCAT_TIPCAP_SECUREMODE, GUID_TFCAT_TIPCAP_UIELEMENTENABLED, GUID_TFCAT_TIP_KEYBOARD,
-    TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START, TF_CT_COLORREF, TF_DA_COLOR, TF_DA_COLOR_0,
-    TF_DISPLAYATTRIBUTE, TF_ES_ASYNC, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC,
-    TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_FORSESSION, TF_LC_DESTROY, TF_LS_SOLID,
-    TF_SELECTION, TF_SELECTIONSTYLE,
+    GUID_PROP_ATTRIBUTE, TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START, TF_CT_COLORREF, TF_DA_COLOR,
+    TF_DA_COLOR_0, TF_DISPLAYATTRIBUTE, TF_ES_ASYNC, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC,
+    TF_LC_DESTROY, TF_LS_SOLID, TF_SELECTION, TF_SELECTIONSTYLE,
 };
-use yivacy_ipc::engine::{SessionView, TeardownPolicy};
-use yivacy_ipc::{CandidateSnapshot, ScreenRect};
+use yivacy_ipc::engine::TextEdit;
+use yivacy_ipc::ScreenRect;
 
 pub(super) const fn connection_changed(
     cached_generation: u64,
@@ -73,111 +59,11 @@ pub(super) const fn connection_changed(
     cached_generation != effective
 }
 
-/// Minimal document edit payload carried into TSF edit sessions without candidate arrays.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct TextEdit {
-    pub(super) composing: bool,
-    pub(super) preedit: String,
-    pub(super) cursor_utf16: u32,
-    pub(super) commit: Option<String>,
-    pub(super) end_composition: bool,
-    pub(super) teardown_policy: TeardownPolicy,
-}
-
-impl TextEdit {
-    pub(super) fn from_view(view: &SessionView) -> Self {
-        Self {
-            composing: view.composing,
-            preedit: view.preedit.clone(),
-            cursor_utf16: view.cursor_utf16,
-            commit: view.commit.clone(),
-            end_composition: view.end_composition,
-            teardown_policy: view.teardown_policy,
-        }
-    }
-
-    pub(super) fn ended() -> Self {
-        Self {
-            composing: false,
-            preedit: String::new(),
-            cursor_utf16: 0,
-            commit: None,
-            end_composition: true,
-            teardown_policy: TeardownPolicy::CommitPreedit,
-        }
-    }
-
-    pub(super) fn literal_commit(preedit: String, cursor_utf16: u32) -> Self {
-        let utf16_len = preedit.encode_utf16().count() as u32;
-        Self {
-            composing: false,
-            cursor_utf16: cursor_utf16.min(utf16_len),
-            commit: Some(preedit.clone()),
-            preedit,
-            end_composition: true,
-            teardown_policy: TeardownPolicy::CommitPreedit,
-        }
-    }
-
-    pub(super) fn same_text(&self, other: &Self) -> bool {
-        self.composing == other.composing
-            && self.preedit == other.preedit
-            && self.cursor_utf16 == other.cursor_utf16
-            && self.commit == other.commit
-            && self.end_composition == other.end_composition
-    }
-
-    pub(super) fn teardown(&self) -> Self {
-        match self.teardown_policy {
-            TeardownPolicy::CommitPreedit => {
-                Self::literal_commit(self.preedit.clone(), self.cursor_utf16)
-            }
-            TeardownPolicy::CancelComposition => Self::ended(),
-        }
-    }
-}
-
-/// Session composition and generation metadata kept on the active TSF context.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct SessionMeta {
-    pub(super) text: TextEdit,
-    pub(super) candidates_selectable: bool,
-    pub(super) generation: u64,
-}
-
-pub(super) fn candidate_snapshot_from(
-    view: &mut SessionView,
-    anchor: ScreenRect,
-) -> CandidateSnapshot {
-    CandidateSnapshot {
-        revision: 0,
-        generation: view.generation,
-        selected_id: None,
-        visible: view.composing,
-        selectable: view.candidates_selectable,
-        anchor,
-        candidates: std::mem::take(&mut view.candidates),
-    }
-}
-
 /// Stable CLSID used by the installer, registry, and COM class factory.
-pub const CLSID_YIVACY_IME: GUID = GUID::from_u128(0x81071ad1_bcf4_4ee4_a598_93cc8954dc01);
-/// Stable TSF language-profile GUID.
-pub const GUID_YIVACY_PINYIN_PROFILE: GUID =
-    GUID::from_u128(0xd2a68c89_6cc1_4cff_b287_3824632b346a);
+pub const CLSID_YIVACY_IME: GUID = GUID::from_u128(yivacy_ipc::tsf_ids::CLSID_YIVACY_IME_U128);
 /// Stable display-attribute GUID for the active pre-edit composition.
 const GUID_YIVACY_COMPOSITION_ATTRIBUTE: GUID =
     GUID::from_u128(0x7b4f0ec9_7aa2_4f1e_9f6f_7d7c53a65e11);
-/// Simplified Chinese language id.
-pub const LANG_CHINESE_SIMPLIFIED: u16 = 0x0804;
-/// Windows 8+ capability category: the TIP supplies an immersive input UI.
-const GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT: GUID =
-    GUID::from_u128(0x13a016df_560b_46cd_947a_4c3af1e0e35d);
-/// Windows 8+ capability category: the TIP participates in the system tray input indicator.
-const GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT: GUID =
-    GUID::from_u128(0x25504fb4_7bab_4bc1_9c69_cf81890f0ef5);
-const TF_E_ALREADY_EXISTS: i32 = 0x8004_0506u32 as i32;
-const CTF_CLSID_PATH: &str = "Software\\Classes\\CLSID";
 macro_rules! tsf_debug {
     ($($arg:tt)+) => {{
         $crate::debug::debug_log!("TSF", $($arg)+);
@@ -283,7 +169,6 @@ impl core::ops::Deref for TextService {
 /// Everything one text service owns on its TSF thread.
 struct SharedState {
     presenter: Rc<CandidatePresenter>,
-    refresh: CandidateRefreshCoordinator,
     action_waker: Cell<Option<ThreadWaker>>,
     self_weak: Weak<SharedState>,
     client_id: String,
@@ -337,8 +222,10 @@ struct ContextState {
     document_manager: Option<ITfDocumentMgr>,
     /// True while the backend holds a live session for this context.
     attached: bool,
-    /// Last composition and generation metadata reported by the backend.
-    session: Option<SessionMeta>,
+    /// Last composition edit applied on this TSF context.
+    session: Option<TextEdit>,
+    /// Last `(anchor, custom_ui)` notification sent for this context.
+    last_presentation: Option<(ScreenRect, bool)>,
     composition: Rc<RefCell<CompositionSlot>>,
     anchor: Rc<RefCell<RECT>>,
     cursor_utf16: Rc<Cell<u32>>,
@@ -354,9 +241,7 @@ enum ViewApplyResult {
 
 impl ContextState {
     fn composing(&self) -> bool {
-        self.session
-            .as_ref()
-            .is_some_and(|session| session.text.composing)
+        self.session.as_ref().is_some_and(|edit| edit.composing)
     }
 }
 
@@ -370,7 +255,6 @@ impl SharedState {
     fn new(client_id: String) -> Rc<Self> {
         Rc::new_cyclic(|self_weak| Self {
             presenter: CandidatePresenter::new(),
-            refresh: CandidateRefreshCoordinator::default(),
             action_waker: Cell::new(None),
             self_weak: self_weak.clone(),
             client_id,
@@ -448,12 +332,9 @@ impl SharedState {
     fn set_action_waker(&self, waker: Option<ThreadWaker>) {
         self.action_waker.set(waker);
         if let Some(client) = self.engine.borrow().as_ref() {
-            client.set_connection_waker(waker);
+            client.set_action_waker(waker);
         }
         self.presenter.set_waker(waker);
-        if self.refresh.set_waker(waker) {
-            self.wake_candidate_actions();
-        }
     }
 
     fn wake_candidate_actions(&self) {
@@ -461,8 +342,6 @@ impl SharedState {
             self.wake_pending.set(true);
         } else if let Some(waker) = self.action_waker.get() {
             let _ = waker.wake();
-        } else {
-            self.start_candidate_refresh();
         }
     }
 

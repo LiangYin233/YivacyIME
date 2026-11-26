@@ -19,27 +19,8 @@ const STATE_ENABLED: u8 = 2;
 
 static DEBUG_STATE: AtomicU8 = AtomicU8::new(STATE_UNINITIALIZED);
 static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
-
 #[cfg(windows)]
-#[allow(non_snake_case)]
-#[derive(Clone, Copy, Default)]
-#[repr(C)]
-struct SystemTime {
-    wYear: u16,
-    wMonth: u16,
-    wDayOfWeek: u16,
-    wDay: u16,
-    wHour: u16,
-    wMinute: u16,
-    wSecond: u16,
-    wMilliseconds: u16,
-}
-
-#[cfg(windows)]
-#[link(name = "kernel32")]
-extern "system" {
-    fn GetLocalTime(system_time: *mut SystemTime);
-}
+static RUNTIME_LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
 
 /// Returns true when verbose TSF diagnostics are enabled for this process.
 #[inline]
@@ -97,8 +78,7 @@ pub(crate) fn default_data_dir() -> PathBuf {
     }
 }
 
-/// Appends one diagnostic line assuming the parent directory already exists.
-pub(crate) fn append_line_only(path: &Path, line: &str) {
+fn append_line(path: &Path, line: &str) {
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -108,13 +88,11 @@ pub(crate) fn append_line_only(path: &Path, line: &str) {
     }
 }
 
-/// Returns a local wall-clock timestamp formatted for log lines.
-pub(crate) fn timestamp() -> String {
+fn timestamp() -> String {
     #[cfg(windows)]
     {
-        let mut local = SystemTime::default();
         // SAFETY: `GetLocalTime` fills the provided `SYSTEMTIME` synchronously.
-        unsafe { GetLocalTime(&mut local) };
+        let local = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
         format!(
             "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}",
             local.wYear,
@@ -136,9 +114,29 @@ pub(crate) fn timestamp() -> String {
     }
 }
 
-/// Formats one message with the shared diagnostic timestamp prefix.
-pub(crate) fn timestamped(message: &str) -> String {
-    format!("[{}] {message}", timestamp())
+fn ensure_logs_file(slot: &'static OnceLock<PathBuf>, filename: &str) -> &'static PathBuf {
+    slot.get_or_init(|| {
+        let logs = default_data_dir().join("logs");
+        let _ = std::fs::create_dir_all(&logs);
+        logs.join(filename)
+    })
+}
+
+/// Writes startup diagnostics even when opt-in TSF tracing is disabled.
+///
+/// Records only paths, process ids, endpoint state, and OS errors, never user text.
+#[cfg(windows)]
+pub(crate) fn runtime_log(message: &str) {
+    if crate::is_app_container() {
+        return;
+    }
+    let path = ensure_logs_file(&RUNTIME_LOG_PATH, "tsf-runtime.log");
+    let line = format!(
+        "[{}] Yivacy runtime pid={} {message}",
+        timestamp(),
+        std::process::id()
+    );
+    append_line(path, &line);
 }
 
 /// Formats and writes one debug-level line when [`is_enabled`] is true.
@@ -146,9 +144,17 @@ pub fn log_args(scope: &str, args: fmt::Arguments<'_>) {
     if !is_enabled() {
         return;
     }
-    let timestamp = timestamp();
-    let line = format!("[{timestamp}] Yivacy {scope} DEBUG {args}");
-    append_line_only(log_path(), &line);
+    let line = format!("[{}] Yivacy {scope} DEBUG {args}", timestamp());
+    let path = LOG_PATH.get_or_init(|| {
+        let path = std::env::var_os("YIVACY_TSF_DEBUG_FILE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| default_data_dir().join("logs").join("tsf.log"));
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        path
+    });
+    append_line(path, &line);
     #[cfg(windows)]
     {
         let wide: Vec<u16> = format!("{line}\0").encode_utf16().collect();
@@ -171,18 +177,6 @@ macro_rules! debug_log {
 
 pub(crate) use debug_log;
 
-fn log_path() -> &'static PathBuf {
-    LOG_PATH.get_or_init(|| {
-        let path = std::env::var_os("YIVACY_TSF_DEBUG_FILE")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| default_data_dir().join("logs").join("tsf.log"));
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        path
-    })
-}
-
 fn read_debug_config(config_path: &Path) -> bool {
     std::fs::read(config_path)
         .ok()
@@ -195,6 +189,7 @@ fn is_debug_config_bytes(bytes: &[u8]) -> bool {
     serde_json::from_slice::<serde_json::Value>(bytes)
         .is_ok_and(|config| config["log_level"] == "debug")
 }
+
 #[cfg(test)]
 mod tests {
     include!("tests.rs");

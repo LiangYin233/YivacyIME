@@ -1,13 +1,4 @@
 macro_rules! yivacy_tests {
-    (registration) => {
-        use super::*;
-
-        #[test]
-        fn guid_registry_formatting_uses_uppercase_braced_layout() {
-            let formatted = guid_registry_text(&CLSID_YIVACY_IME);
-            assert_eq!(formatted, "{81071AD1-BCF4-4EE4-A598-93CC8954DC01}");
-        }
-    };
     (display_attributes) => {
         use super::*;
 
@@ -114,259 +105,96 @@ macro_rules! yivacy_tests {
             assert_eq!(letter_from_virtual_key(VK_0, false, false), None);
         }
     };
-    (candidate_refresh) => {
-        use super::*;
-
-        #[test]
-        fn refresh_scheduler_coalesces_single_flight_and_mailbox_tracks_cancellation() {
-            let mut sched = CandidateRefresh::default();
-            assert!(!sched.pending());
-            sched.schedule();
-            let first = sched.start().unwrap();
-            assert_eq!(sched.running(), Some(first));
-            sched.schedule();
-            // Cannot start second concurrent refresh until first completes.
-            assert_eq!(sched.start(), None);
-            assert!(sched.complete(first));
-            assert!(!sched.complete(first));
-            let second = sched.start().unwrap();
-            assert!(sched.matches(second));
-            sched.cancel();
-            assert!(!sched.pending());
-
-            let coord = CandidateRefreshCoordinator::default();
-            let mut s = CandidateRefresh::default();
-            s.schedule();
-            let target_id = s.start().unwrap();
-            coord.set_scheduler(s);
-            assert_eq!(coord.scheduler().running(), Some(target_id));
-
-            let token = Arc::new(AtomicBool::new(false));
-            coord.set_cancellation(Some(Arc::clone(&token)));
-            assert!(coord.cancellation().is_some());
-
-            CandidateRefreshCoordinator::publish_test_completion(coord.mailbox(), 1, target_id);
-            coord.push_test_completion(2, 99);
-            let popped = coord.pop_current_for_test().unwrap();
-            assert_eq!(popped.key, 1);
-            assert_eq!(popped.id(), target_id);
-            coord.clear_mailbox_for_test();
-            assert!(coord.pop_current_for_test().is_none());
-        }
-
-        #[test]
-        fn pop_current_delivers_preview_before_terminal_completion_when_both_are_queued() {
-            let coord = CandidateRefreshCoordinator::default();
-            let mut sched = CandidateRefresh::default();
-            sched.schedule();
-            let id = sched.start().unwrap();
-            coord.set_scheduler(sched);
-
-            {
-                let mut mailbox = coord.mailbox().lock().unwrap();
-                mailbox.completions.push_back(RefreshCompletion::for_test(1, id, false));
-                mailbox.completions.push_back(RefreshCompletion::for_test(1, id, true));
-            }
-
-            let first = coord.pop_current_for_test().expect("preview must not be dropped");
-            assert!(!first.finished);
-            assert_eq!(first.id(), id);
-
-            let second = coord.pop_current_for_test().expect("terminal completion follows preview");
-            assert!(second.finished);
-            assert_eq!(second.id(), id);
-            assert!(coord.pop_current_for_test().is_none());
-        }
-    };
     (candidate_navigation) => {
         use super::*;
+        use yivacy_ipc::{CandidateNav, HostCandidateBatch, HostCandidateItem};
 
-        fn nav_snapshot(generation: u64, count: u32) -> Arc<CandidateSnapshot> {
-            Arc::new(CandidateSnapshot {
-                revision: generation,
+        fn nav_batch(generation: u64, count: u32) -> HostCandidateBatch {
+            HostCandidateBatch {
                 generation,
-                selected_id: Some(1),
-                visible: true,
                 selectable: true,
-                anchor: ScreenRect::default(),
                 candidates: (1..=count)
-                    .map(|id| yivacy_ipc::CandidateItem {
+                    .map(|id| HostCandidateItem {
                         id,
                         text: format!("候{id}"),
-                        annotation: None,
                     })
                     .collect(),
-            })
+            }
         }
 
         #[test]
-        fn accept_custom_viewport_rejects_stale_generation_and_invalid_page_bounds() {
-            let mut nav = CandidateNavigationState::default();
-            nav.update(nav_snapshot(2, 4));
-            let initial_pages = nav.page_starts().to_vec();
-            let initial_selection = nav.selection();
+        fn host_candidate_list_paginates_validates_set_pages_and_projects_viewport() {
+            let mut list = HostCandidateList::default();
+            list.replace(nav_batch(2, 10));
+            assert_eq!(list.count(), 10);
+            assert_eq!(list.page_starts(), &[0, 7]);
+            assert_eq!(list.candidate_text(0), Some("候1"));
 
-            // Stale generation (even with navigation_id = 0 and valid bounds) must be rejected.
-            assert!(!nav.accept_custom_viewport(CandidateViewport {
-                page_starts: vec![0, 2],
-                navigation_id: 0,
-                page_index: 1,
-                generation: 1,
-                selected_index: Some(0),
-            }));
-            assert_eq!(nav.page_starts(), initial_pages);
-            assert_eq!(nav.selection(), initial_selection);
+            assert!(list.set_pages(&[0, 3, 8]).is_ok());
+            assert!(list.select(4).is_ok());
+            assert_eq!(list.page(), 1);
+            assert_eq!(list.selected_candidate_id(), Some(5));
 
-            // Out-of-bounds page_index or selected_index on the current generation must be rejected.
-            assert!(!nav.accept_custom_viewport(CandidateViewport {
-                page_starts: vec![0, 2],
-                navigation_id: 0,
-                page_index: 2,
-                generation: 2,
-                selected_index: Some(0),
-            }));
-            assert!(!nav.accept_custom_viewport(CandidateViewport {
-                page_starts: vec![0, 2],
-                navigation_id: 0,
-                page_index: 0,
-                generation: 2,
-                selected_index: Some(2),
-            }));
-            assert_eq!(nav.page_starts(), initial_pages);
+            let ctx = list.key_context(true).expect("host viewport when composing");
+            assert_eq!(ctx.generation, 2);
+            assert_eq!(ctx.page_start, 3);
+            assert_eq!(ctx.page_len, 5);
+            assert_eq!(ctx.selected_index, Some(1));
+            assert!(list.key_context(false).is_none());
 
-            // Matching generation with valid page bounds is accepted.
-            assert!(nav.accept_custom_viewport(CandidateViewport {
-                page_starts: vec![0, 2],
-                navigation_id: 0,
-                page_index: 0,
-                generation: 2,
-                selected_index: Some(1),
-            }));
-            assert_eq!(nav.page_starts(), &[0, 2]);
-            assert_eq!(nav.selection(), Some(1));
-        }
+            list.navigate(CandidateNav::Page { delta: 1 });
+            assert_eq!(list.page(), 2);
+            assert_eq!(list.selection(), None);
+            list.navigate(CandidateNav::Move { delta: 1 });
+            assert_eq!(list.selection(), Some(9));
 
-        #[test]
-        fn state_updates_and_appends_reuse_shared_base_snapshot_without_cow_cloning() {
-            let base = nav_snapshot(5, 2);
-            let mut nav = CandidateNavigationState::default();
-            nav.update(Arc::clone(&base));
-
-            nav.set_visible(false);
-            assert!(!nav.visible());
-            assert!(nav.update_anchor(ScreenRect {
-                left: 1,
-                top: 2,
-                right: 3,
-                bottom: 4,
-            }));
-            assert!(nav.update_state(CandidateStateUpdate {
-                visible: true,
-                selectable: true,
-                anchor: ScreenRect {
-                    left: 5,
-                    top: 6,
-                    right: 7,
-                    bottom: 8,
-                },
-            }));
-            let extra: Arc<[CandidateItem]> = Arc::from([CandidateItem {
-                id: 3,
-                text: "候3".into(),
-                annotation: None,
-            }]);
-            nav.append(extra);
-            assert_eq!(nav.count(), 3);
-            assert_eq!(nav.candidate_text(2), Some("候3"));
-            assert!(nav.contains_candidate(3));
-
-            let custom = nav.custom_snapshot(true);
-            assert!(Arc::ptr_eq(&custom.base, &base));
-            assert_eq!(custom.extra_candidates.len(), 1);
-            assert_eq!(custom.state.anchor.left, 5);
+            assert!(list.set_pages(&[]).is_err());
+            assert!(list.set_pages(&[1, 3]).is_err());
+            assert!(list.set_pages(&[0, 5, 5]).is_err());
+            assert!(list.set_pages(&[0, 10]).is_err());
         }
     };
     (candidate_presenter) => {
         use super::*;
+        use yivacy_ipc::{HostCandidateBatch, HostCandidateItem};
 
         #[test]
-        fn presenter_follows_candidate_navigation_fixture_and_tracks_visibility() {
-            let raw = include_str!("../../../../tests/fixtures/candidate-navigation.json");
-            let doc: serde_json::Value = serde_json::from_str(raw).unwrap();
-            let snapshot: CandidateSnapshot = serde_json::from_value(doc["snapshot"].clone()).unwrap();
-            let candidate_ids: Vec<u32> = snapshot.candidates.iter().map(|item| item.id).collect();
-            let initial: CandidateViewport = serde_json::from_value(doc["initial"].clone()).unwrap();
-
+        fn presenter_defaults_to_custom_ui_and_drives_uiless_navigation_when_disabled() {
             let presenter = CandidatePresenter::new();
-            assert!(!presenter.is_visible());
-            assert!(presenter.present(CandidatePresentation::Replace(Arc::new(snapshot))));
-            assert!(presenter.is_visible());
+            assert!(presenter.custom_ui());
+            assert!(!presenter.navigate_host(CandidateNav::Move { delta: 1 }));
+            assert!(presenter.host_key_context(true).is_none());
 
-            presenter.apply_viewport_for_test(initial.clone(), true);
-            for step in doc["steps"].as_array().unwrap() {
-                let intent: CandidateIntent = serde_json::from_value(step["intent"].clone()).unwrap();
-                let expected: CandidateViewport = serde_json::from_value(step["expected"].clone()).unwrap();
-                let page_start = expected.page_starts[expected.page_index as usize] as usize;
-                let expected_id = expected
-                    .selected_index
-                    .map(|index| candidate_ids[page_start + index as usize]);
-                let (nav_id, selected_id) = presenter
-                    .project_custom_navigation_for_test(intent.nav)
-                    .expect("navigation projects inside snapshot bounds");
-                assert_eq!(nav_id, intent.navigation_id);
-                assert_eq!(selected_id, expected_id);
-            }
+            presenter.show_host_ui(false);
+            assert!(!presenter.custom_ui());
+            assert!(presenter.take_presentation_dirty());
+            assert!(!presenter.take_presentation_dirty());
 
-            presenter.set_visible_for_test(false);
-            assert!(!presenter.is_visible());
-        }
-
-        #[test]
-        fn key_context_projects_the_measured_page_span_and_relative_highlight() {
-            let candidate = |id: u32| yivacy_ipc::CandidateItem {
-                id,
-                text: format!("候{id}"),
-                annotation: None,
-            };
-            let snapshot = CandidateSnapshot {
-                revision: 1,
+            presenter.apply_host_candidates(HostCandidateBatch {
                 generation: 7,
-                selected_id: Some(103),
-                visible: true,
                 selectable: true,
-                anchor: ScreenRect::default(),
-                candidates: (101..=110).map(candidate).collect(),
-            };
-            let session = SessionMeta {
-                text: crate::windows_tsf::TextEdit {
-                    composing: true,
-                    preedit: "n".into(),
-                    cursor_utf16: 1,
-                    commit: None,
-                    end_composition: false,
-                    teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
-                },
-                candidates_selectable: true,
-                generation: 7,
-            };
+                candidates: (101..=110)
+                    .map(|id| HostCandidateItem {
+                        id,
+                        text: format!("候{id}"),
+                    })
+                    .collect(),
+            });
+            let ctx = presenter.host_key_context(true).expect("UIless key context");
+            assert_eq!(ctx.generation, 7);
+            assert_eq!(ctx.page_start, 0);
+            assert_eq!(ctx.page_len, 7);
+            assert_eq!(ctx.selected_index, None);
 
-            let presenter = CandidatePresenter::new();
-            assert!(presenter.present(CandidatePresentation::Replace(Arc::new(snapshot))));
-            let context = presenter
-                .key_context(Some(&session))
-                .expect("first page context");
-            assert_eq!(context.generation, 7);
-            assert_eq!(context.page_start, 0);
-            assert_eq!(context.page_len, 7);
-            assert_eq!(context.selected_index, Some(2));
+            assert!(presenter.navigate_host(CandidateNav::Move { delta: 1 }));
+            assert!(presenter.navigate_host(CandidateNav::Page { delta: 1 }));
+            let page2 = presenter.host_key_context(true).expect("second UIless page");
+            assert_eq!(page2.page_start, 7);
+            assert_eq!(page2.page_len, 3);
 
-            presenter.navigate(CandidateNav::Page { delta: 1 }, true);
-            let context = presenter
-                .key_context(Some(&session))
-                .expect("second page context");
-            assert_eq!(context.page_start, 7);
-            assert_eq!(context.page_len, 3);
-            assert_eq!(context.selected_index, None);
+            presenter.clear();
+            assert!(presenter.custom_ui());
+            assert!(presenter.host_key_context(true).is_none());
         }
     };
     (com_server) => {
@@ -410,11 +238,12 @@ macro_rules! yivacy_tests {
         #[test]
         fn shared_state_tracks_teardown_and_focus_cleanup() {
             let state = SharedState::new("tsf-mod-test".into());
-            assert!(!state.presenter.is_visible());
-            assert_eq!(state.mode.input_open(), true);
-            state.presenter.set_visible_for_test(true);
-            state.presenter.on_document_focus(false);
-            assert!(!state.presenter.is_visible());
+            assert!(state.presenter.custom_ui());
+            assert!(state.mode.input_open());
+            state.presenter.show_host_ui(false);
+            assert!(!state.presenter.custom_ui());
+            state.presenter.clear();
+            assert!(state.presenter.custom_ui());
 
             let shift_lparam = LPARAM((0x2au32 << 16) as isize);
             let shift_id = key_identity(WPARAM(0x10), shift_lparam);
@@ -444,16 +273,13 @@ macro_rules! yivacy_tests {
                 context_key: 0x1234,
                 stroke: None,
             }));
-            state.presenter.set_visible_for_test(true);
             state.end_session(Some(0x1234), EndSessionDisposition::TeardownCached, true, "stale");
             assert!(state.tap_release.get().is_some());
             assert!(state.prepared_key.get().is_some());
-            assert!(state.presenter.is_visible());
 
             state.end_session(None, EndSessionDisposition::TeardownCached, false, "test");
             assert!(state.tap_release.get().is_none());
             assert!(state.prepared_key.get().is_none());
-            assert!(!state.presenter.is_visible());
 
             assert!(connection_changed(1, 1, false));
             assert!(!connection_changed(0, 1, false));
@@ -466,34 +292,6 @@ macro_rules! yivacy_tests {
             assert!(lit.end_composition);
             assert_eq!(lit.cursor_utf16, 2);
             assert_eq!(lit.commit, Some(preedit));
-
-            let mut active = SessionView {
-                composing: true,
-                preedit: String::new(),
-                cursor_utf16: 0,
-                commit: None,
-                end_composition: false,
-                teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
-                candidates_selectable: true,
-                generation: 0,
-                candidate_update: yivacy_ipc::engine::CandidateUpdateKind::Replace,
-                candidates: vec![yivacy_ipc::CandidateItem {
-                    id: 7,
-                    text: "你".into(),
-                    annotation: None,
-                }],
-            };
-            let anchor = yivacy_ipc::ScreenRect {
-                left: 10,
-                top: 20,
-                right: 30,
-                bottom: 40,
-            };
-            let snap = candidate_snapshot_from(&mut active, anchor);
-            assert!(snap.visible);
-            assert!(snap.selectable);
-            assert_eq!(snap.anchor, anchor);
-            assert_eq!(snap.candidates.len(), 1);
 
             let slot = Rc::new(RefCell::new(CompositionSlot::default()));
             assert!(!state.should_run_async_edit(0x1234, &slot, 0, false));
@@ -532,6 +330,48 @@ macro_rules! yivacy_tests {
             assert!(state.last_key_was_digit.get());
             state.end_session(None, EndSessionDisposition::TeardownCached, false, "reset");
             assert!(!state.last_key_was_digit.get());
+        }
+    };
+    (composition) => {
+        use super::*;
+        use yivacy_ipc::engine::TeardownPolicy;
+
+        #[test]
+        fn failed_update_teardown_preserves_commit_or_tears_down_preedit() {
+            let incoming_commit = TextEdit {
+                composing: false,
+                preedit: "ni".into(),
+                cursor_utf16: 2,
+                commit: Some("你".into()),
+                end_composition: true,
+                teardown_policy: TeardownPolicy::CommitPreedit,
+            };
+            let td = failed_update_teardown(None, &incoming_commit).unwrap();
+            assert_eq!(td.commit.as_deref(), Some("你"));
+            assert!(td.end_composition);
+
+            let prev = TextEdit {
+                composing: true,
+                preedit: "ni".into(),
+                cursor_utf16: 2,
+                commit: None,
+                end_composition: false,
+                teardown_policy: TeardownPolicy::CommitPreedit,
+            };
+            let incoming_cancel = TextEdit {
+                composing: true,
+                preedit: "a".into(),
+                cursor_utf16: 1,
+                commit: None,
+                end_composition: false,
+                teardown_policy: TeardownPolicy::CancelComposition,
+            };
+            let td_ext = failed_update_teardown(Some(&prev), &incoming_cancel).unwrap();
+            assert!(td_ext.commit.is_none());
+            assert!(td_ext.end_composition);
+
+            let td_ended = failed_update_teardown(Some(&prev), &TextEdit::ended()).unwrap();
+            assert_eq!(td_ended.commit.as_deref(), Some("ni"));
         }
     };
     (runtime) => {

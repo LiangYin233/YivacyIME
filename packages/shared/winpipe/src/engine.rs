@@ -4,8 +4,8 @@ use crate::{read_frame_timeout_into, write_preframed_timeout, PipeError, PipeStr
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 use yivacy_ipc::engine::{
-    decode_engine_response_envelope, encode_framed_engine_request_into, EngineHello, EngineRequest,
-    EngineResponse, EngineResponseEnvelope, ENGINE_PIPE_NAME,
+    decode_engine_response_envelope, encode_framed_engine_request_into, ClientRole, EngineHello,
+    EngineRequest, EngineResponse, EngineResponseEnvelope, ENGINE_PIPE_NAME,
 };
 use yivacy_ipc::ProtocolErrorCode;
 
@@ -131,15 +131,17 @@ pub fn exchange(
     read_response(stream, deadline)
 }
 
-pub fn handshake(
+pub fn handshake_with_role(
     stream: &mut PipeStream,
     client_id: &str,
+    role: ClientRole,
     deadline: Instant,
 ) -> Result<EngineHello, ExchangeError> {
     match exchange(
         stream,
         &EngineRequest::Hello {
             client_id: client_id.to_owned(),
+            role,
         },
         deadline,
     )? {
@@ -147,6 +149,14 @@ pub fn handshake(
         EngineResponse::Error { code } => Err(ExchangeError::Rejected(code)),
         _ => Err(ExchangeError::UnexpectedGreeting),
     }
+}
+
+pub fn handshake(
+    stream: &mut PipeStream,
+    client_id: &str,
+    deadline: Instant,
+) -> Result<EngineHello, ExchangeError> {
+    handshake_with_role(stream, client_id, ClientRole::Control, deadline)
 }
 
 /// Opens the local engine Named Pipe and completes the `Hello` handshake.

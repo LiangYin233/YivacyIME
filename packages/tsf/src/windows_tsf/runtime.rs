@@ -1,18 +1,20 @@
 use super::*;
+use crate::debug::runtime_log;
 use std::ffi::OsString;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
+use yivacy_ipc::engine::EngineRequest;
 use yivacy_winpipe::{
-    ProcessMutex, ENGINE_SERVER_MUTEX_NAME, RUNTIME_SUPERVISOR_MUTEX_NAME, UI_MUTEX_NAME,
+    engine as engine_transport, ProcessMutex, ENGINE_SERVER_MUTEX_NAME,
+    RUNTIME_SUPERVISOR_MUTEX_NAME,
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const RUNTIME_RETRY_COOLDOWN: Duration = Duration::from_secs(2);
 static MODULE_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
-static RUNTIME_LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
 
 struct RuntimeLaunchGate {
     in_flight: bool,
@@ -97,10 +99,11 @@ pub(super) fn schedule_runtime_start_on_demand() {
 }
 
 pub(super) fn request_settings_window() {
-    let sent = yivacy_winpipe::ui::send_ui_message(
-        "tsf-control",
-        yivacy_ipc::UiClientMessage::SettingsOpen,
+    let sent = engine_transport::exchange_once(
+        "tsf-settings",
+        &EngineRequest::OpenSettings,
         Duration::from_millis(120),
+        Duration::from_millis(500),
     )
     .is_ok();
     if sent || crate::is_app_container() {
@@ -178,28 +181,6 @@ pub(super) fn current_module_path() -> Option<&'static Path> {
         .as_deref()
 }
 
-/// Writes startup diagnostics even when opt-in TSF tracing is disabled.
-///
-/// This path is deliberately separate from the input trace: it records only
-/// paths, process ids, endpoint state, and OS errors, never user text.
-pub(super) fn runtime_log(message: &str) {
-    if crate::is_app_container() {
-        return;
-    }
-    let path = RUNTIME_LOG_PATH.get_or_init(|| {
-        let logs = crate::debug::default_data_dir().join("logs");
-        let _ = std::fs::create_dir_all(&logs);
-        logs.join("tsf-runtime.log")
-    });
-    crate::debug::append_line_only(
-        path,
-        &crate::debug::timestamped(&format!(
-            "Yivacy runtime pid={} {message}",
-            std::process::id()
-        )),
-    );
-}
-
 fn hidden_null_command(executable: &Path, directory: &Path) -> Command {
     let mut command = Command::new(executable);
     command
@@ -251,73 +232,42 @@ fn ensure_runtime_processes() {
         }
     };
 
-    let engine_running = ProcessMutex::exists(ENGINE_SERVER_MUTEX_NAME);
-    let ui_running = ProcessMutex::exists(UI_MUTEX_NAME);
-    if engine_running && ui_running {
+    if ProcessMutex::exists(ENGINE_SERVER_MUTEX_NAME) {
         return;
     }
 
     let data_dir = crate::debug::default_data_dir();
     let logs_dir = data_dir.join("logs");
     let _ = std::fs::create_dir_all(&logs_dir);
-    if !engine_running {
-        let server_path = directory.join("yivacy-server.exe");
-        if server_path.is_file() {
-            let log_path = logs_dir.join("server.log");
-            let args: [OsString; 4] = [
-                OsString::from("--log"),
-                log_path.clone().into_os_string(),
-                OsString::from("--data-dir"),
-                data_dir.as_os_str().to_os_string(),
-            ];
-            let result =
-                logged_command(&server_path, directory, &log_path).and_then(|mut command| {
-                    command.args(args);
-                    command.spawn()
-                });
-            match result {
-                Ok(child) => {
-                    runtime_log(&format!(
-                        "engine started pid={} log={}",
-                        child.id(),
-                        log_path.display()
-                    ));
-                    tsf_debug!("runtime engine started");
-                }
-                Err(error) => {
-                    runtime_log(&format!("engine start failed error={error}"));
-                    tsf_debug!("runtime engine start failed: {error}");
-                }
+    let server_path = directory.join("yivacy-server.exe");
+    if server_path.is_file() {
+        let log_path = logs_dir.join("server.log");
+        let args: [OsString; 4] = [
+            OsString::from("--log"),
+            log_path.clone().into_os_string(),
+            OsString::from("--data-dir"),
+            data_dir.as_os_str().to_os_string(),
+        ];
+        let result = logged_command(&server_path, directory, &log_path).and_then(|mut command| {
+            command.args(args);
+            command.spawn()
+        });
+        match result {
+            Ok(child) => {
+                runtime_log(&format!(
+                    "engine started pid={} log={}",
+                    child.id(),
+                    log_path.display()
+                ));
+                tsf_debug!("runtime engine started");
             }
-        } else {
-            runtime_log("engine start skipped: executable missing");
-        }
-    }
-
-    if !ui_running {
-        let window_path = directory.join("yivacy-ui.exe");
-        if window_path.is_file() {
-            let log_path = logs_dir.join("ui.log");
-            let result = logged_command(&window_path, directory, &log_path)
-                .and_then(|mut command| command.spawn());
-            match result {
-                Ok(child) => {
-                    runtime_log(&format!(
-                        "ui started pid={} log={}",
-                        child.id(),
-                        log_path.display()
-                    ));
-                    tsf_debug!("runtime candidate window started");
-                }
-                Err(error) => {
-                    runtime_log(&format!("ui start failed error={error}"));
-                    tsf_debug!("runtime candidate window start failed: {error}");
-                }
+            Err(error) => {
+                runtime_log(&format!("engine start failed error={error}"));
+                tsf_debug!("runtime engine start failed: {error}");
             }
-        } else {
-            runtime_log("ui start skipped: executable missing");
-            tsf_debug!("runtime UI start skipped: executable missing");
         }
+    } else {
+        runtime_log("engine start skipped: executable missing");
     }
 }
 

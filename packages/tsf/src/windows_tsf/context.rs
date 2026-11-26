@@ -2,7 +2,7 @@
 
 use super::composition::EndSessionDisposition;
 use super::edit_session;
-use super::language_bar::{advise_compartment_sink, CompartmentSubscription};
+use super::language_bar::{compartment_value, CompartmentWatch};
 use super::{
     connection_changed, tsf_debug, tsf_error, CompositionSlot, ContextState, KeyPreflight,
     SharedState,
@@ -11,29 +11,21 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows::core::Interface;
 use windows::Win32::Foundation::RECT;
-use windows::Win32::System::Variant::VT_I4;
 use windows::Win32::UI::TextServices::{
-    ITfCompartment, ITfCompartmentMgr, ITfContext, ITfDocumentMgr, GUID_COMPARTMENT_EMPTYCONTEXT,
+    ITfCompartmentMgr, ITfContext, ITfDocumentMgr, GUID_COMPARTMENT_EMPTYCONTEXT,
     GUID_COMPARTMENT_KEYBOARD_DISABLED,
 };
 use yivacy_ipc::engine::{EngineRequest, EngineResponse, InputMode};
 
 pub(super) struct ContextDisabledWatch {
     context_key: usize,
-    // Drop subscriptions before releasing the compartments they advise.
-    _subscriptions: Vec<CompartmentSubscription>,
-    disabled_compartment: Option<ITfCompartment>,
-    empty_compartment: Option<ITfCompartment>,
-    disabled: bool,
-    empty_context: bool,
-    event_driven: bool,
+    watch: CompartmentWatch<2>,
 }
 
-fn compartment_flag(compartment: &ITfCompartment) -> bool {
-    // Missing/unset compartments are normal in desktop editors.
-    unsafe { compartment.GetValue() }.is_ok_and(|value| {
-        value.vt() == VT_I4 && i32::try_from(&value).is_ok_and(|value| value != 0)
-    })
+impl ContextDisabledWatch {
+    fn is_disabled(&self) -> bool {
+        self.watch.value(0).is_some_and(|v| v != 0) || self.watch.value(1).is_some_and(|v| v != 0)
+    }
 }
 
 fn compartments_disable_input(manager: &ITfCompartmentMgr) -> bool {
@@ -45,7 +37,8 @@ fn compartments_disable_input(manager: &ITfCompartmentMgr) -> bool {
     .any(|guid| {
         unsafe { manager.GetCompartment(guid) }
             .ok()
-            .is_some_and(|item| compartment_flag(&item))
+            .and_then(|item| compartment_value(&item))
+            .is_some_and(|v| v != 0)
     })
 }
 
@@ -54,8 +47,8 @@ impl SharedState {
         let key = edit_session::context_key(context);
         if let Some(watch) = self.disabled_watch.borrow().as_ref() {
             if watch.context_key == key {
-                if watch.event_driven {
-                    return watch.disabled || watch.empty_context;
+                if watch.watch.is_event_driven() {
+                    return watch.is_disabled();
                 }
                 return context
                     .cast::<ITfCompartmentMgr>()
@@ -66,90 +59,42 @@ impl SharedState {
         // Unadvise old context sinks before attaching to the new context.
         *self.disabled_watch.borrow_mut() = None;
 
-        let Ok(manager) = context.cast::<ITfCompartmentMgr>() else {
-            *self.disabled_watch.borrow_mut() = Some(ContextDisabledWatch {
-                context_key: key,
-                _subscriptions: Vec::new(),
-                disabled_compartment: None,
-                empty_compartment: None,
-                disabled: false,
-                empty_context: false,
-                event_driven: true,
-            });
-            return false;
-        };
-
-        let disabled_compartment =
-            unsafe { manager.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_DISABLED) }.ok();
-        let empty_compartment =
-            unsafe { manager.GetCompartment(&GUID_COMPARTMENT_EMPTYCONTEXT) }.ok();
-        let disabled = disabled_compartment.as_ref().is_some_and(compartment_flag);
-        let empty_context = empty_compartment.as_ref().is_some_and(compartment_flag);
-
-        let mut subscriptions = Vec::with_capacity(2);
-        let mut event_driven = true;
-        for compartment in [&disabled_compartment, &empty_compartment]
-            .into_iter()
-            .flatten()
-        {
+        let mut watch = CompartmentWatch::new([
+            GUID_COMPARTMENT_KEYBOARD_DISABLED,
+            GUID_COMPARTMENT_EMPTYCONTEXT,
+        ]);
+        if let Ok(manager) = context.cast::<ITfCompartmentMgr>() {
+            let disabled_compartment =
+                unsafe { manager.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_DISABLED) }.ok();
+            let empty_compartment =
+                unsafe { manager.GetCompartment(&GUID_COMPARTMENT_EMPTYCONTEXT) }.ok();
             let weak_state = self.self_weak.clone();
-            match advise_compartment_sink(compartment, move |guid| {
-                let Some(state) = weak_state.upgrade() else {
-                    return;
-                };
-                state.on_context_compartment_changed(key, guid);
-            }) {
-                Ok(sub) => subscriptions.push(sub),
-                Err(_) => {
-                    event_driven = false;
+            watch.attach_compartments([disabled_compartment, empty_compartment], move |guid| {
+                if let Some(state) = weak_state.upgrade() {
+                    state.on_context_compartment_changed(key, guid);
                 }
-            }
-        }
-        if !event_driven {
-            subscriptions.clear();
+            });
+        } else {
+            watch.attach_compartments([None, None], |_| {});
         }
 
-        *self.disabled_watch.borrow_mut() = Some(ContextDisabledWatch {
+        let entry = ContextDisabledWatch {
             context_key: key,
-            _subscriptions: subscriptions,
-            disabled_compartment,
-            empty_compartment,
-            disabled,
-            empty_context,
-            event_driven,
-        });
-        disabled || empty_context
+            watch,
+        };
+        let disabled = entry.is_disabled();
+        *self.disabled_watch.borrow_mut() = Some(entry);
+        disabled
     }
 
     fn on_context_compartment_changed(&self, context_key: usize, guid: windows::core::GUID) {
-        let target = {
-            let watch = self.disabled_watch.borrow();
-            let Some(watch) = watch.as_ref().filter(|w| w.context_key == context_key) else {
-                return;
-            };
-            if guid == GUID_COMPARTMENT_KEYBOARD_DISABLED {
-                watch.disabled_compartment.clone().map(|c| (true, c))
-            } else if guid == GUID_COMPARTMENT_EMPTYCONTEXT {
-                watch.empty_compartment.clone().map(|c| (false, c))
-            } else {
-                None
-            }
-        };
-        let Some((is_disabled_guid, compartment)) = target else {
-            return;
-        };
-        let flag = compartment_flag(&compartment);
         let now_disabled = {
-            let mut watch = self.disabled_watch.borrow_mut();
-            let Some(watch) = watch.as_mut().filter(|w| w.context_key == context_key) else {
+            let mut slot = self.disabled_watch.borrow_mut();
+            let Some(entry) = slot.as_mut().filter(|w| w.context_key == context_key) else {
                 return;
             };
-            if is_disabled_guid {
-                watch.disabled = flag;
-            } else {
-                watch.empty_context = flag;
-            }
-            watch.disabled || watch.empty_context
+            entry.watch.on_change(guid);
+            entry.is_disabled()
         };
         if now_disabled && !self.busy.get() {
             self.cancel_disabled_input();
@@ -340,8 +285,8 @@ impl SharedState {
             client.request(&EngineRequest::Attach)
         };
         match response {
-            Ok(EngineResponse::Update(view)) => {
-                let _ = self.store_view(key, view, yivacy_ipc::ScreenRect::default());
+            Ok(EngineResponse::Update(edit)) => {
+                let _ = self.store_edit(key, edit);
                 true
             }
             Ok(EngineResponse::Error { code }) => {
@@ -373,7 +318,7 @@ impl SharedState {
                 "context_identity_changed",
             );
         } else {
-            self.presenter.reset_navigation();
+            self.presenter.clear();
         }
         let composition = Rc::new(RefCell::new(CompositionSlot::default()));
         let anchor = Rc::new(RefCell::new(RECT::default()));
@@ -394,6 +339,7 @@ impl SharedState {
             document_manager: document_manager.clone(),
             attached: false,
             session: None,
+            last_presentation: None,
             composition,
             anchor,
             cursor_utf16,

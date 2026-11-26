@@ -206,17 +206,14 @@ impl SharedState {
             self.fail_key_event_to_host(key, phase, "attach_failed");
             return false;
         }
-        let (viewport, composing) = self
+        self.drain_engine_pushes();
+        let composing = self
             .active_context
             .borrow()
             .as_ref()
             .filter(|state| state.key == key)
-            .map_or((None, false), |state| {
-                (
-                    self.presenter.key_context(state.session.as_ref()),
-                    state.composing(),
-                )
-            });
+            .is_some_and(super::ContextState::composing);
+        let viewport = self.presenter.host_key_context(composing);
         let input_mode = self.mode.mode();
         let preceded_by_digit = phase == KeyEventPhase::Down && self.last_key_was_digit.get();
         let consumed = self.route_key_event(
@@ -252,6 +249,7 @@ impl SharedState {
             .borrow()
             .as_ref()
             .map(|client| client.request(&request));
+        self.drain_engine_pushes();
         let (reason, detail) = match response {
             Some(Ok(EngineResponse::KeyDecision(decision))) => {
                 if phase == KeyEventPhase::Down && decision.awaits_release {
@@ -287,19 +285,18 @@ impl SharedState {
     }
 
     pub(super) fn apply_key_decision(&self, key: usize, decision: KeyDecisionResponse) -> bool {
-        if let Some(view) = decision.view {
-            match self.apply_view(key, view) {
+        if let Some(edit) = decision.edit {
+            match self.apply_edit(key, edit, false) {
                 ViewApplyResult::Applied => {}
                 ViewApplyResult::StaleContext => {
                     self.end_session(
                         Some(key),
                         EndSessionDisposition::TeardownCached,
                         false,
-                        "key_view_apply_failed",
+                        "key_edit_apply_failed",
                     );
                     return false;
                 }
-                // apply_view already ran end_session on edit failure.
                 ViewApplyResult::RequestEditSessionFailed => return false,
             }
         }
@@ -312,12 +309,7 @@ impl SharedState {
                 }
             }
             Some(yivacy_ipc::engine::KeyEffect::Navigate { nav }) => {
-                let has_current_view = self
-                    .active_context
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|state| state.key == key && state.session.is_some());
-                self.presenter.navigate(nav, has_current_view);
+                let _ = self.presenter.navigate_host(nav);
             }
             None => {}
         }

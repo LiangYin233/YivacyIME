@@ -8,7 +8,7 @@ impl SharedState {
             match EngineClient::start(self.client_id.clone()) {
                 Ok(client) => {
                     tsf_debug!("engine client started for client {}", client.client_id());
-                    client.set_connection_waker(self.action_waker.get());
+                    client.set_action_waker(self.action_waker.get());
                     self.engine.borrow_mut().replace(client);
                 }
                 Err(error) => {
@@ -93,10 +93,10 @@ impl SharedState {
             .as_ref()
             .filter(|state| state.key == key)
             .and_then(|state| state.session.as_ref())
-            .map_or((false, false), |session| {
+            .map_or((false, false), |edit| {
                 (
-                    session.text.composing,
-                    session.text.teardown_policy == TeardownPolicy::CancelComposition,
+                    edit.composing,
+                    edit.teardown_policy == TeardownPolicy::CancelComposition,
                 )
             });
         self.preflight
@@ -136,7 +136,6 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         thread_id: u32,
     ) -> windows::core::Result<()> {
         tsf_debug!("Activate entered thread_id={thread_id}");
-        self.refresh.cancel();
         self.wake_pending.set(false);
         self.remove_language_bar();
         self.notifier.borrow_mut().take();
@@ -160,7 +159,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         let manager = thread_manager.ok()?.clone();
         let event_source: ITfSource = manager.cast()?;
         if let Err(error) = self.install_language_bar(&manager, thread_id) {
-            runtime::runtime_log(&format!(
+            crate::debug::runtime_log(&format!(
                 "language bar install failed hresult=0x{:08x}",
                 error.code().0 as u32
             ));
@@ -185,7 +184,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         self.presenter.activate(&manager);
         self.thread_manager.borrow_mut().replace(manager);
         // The wake window is what makes a candidate click apply at once: the
-        // UI pipe worker posts it, and the host's message pump dispatches the
+        // engine pipe reader thread posts it, and the host's message pump dispatches the
         // callback on this thread, the only thread allowed to edit the
         // active context this service owns. Without it a click still applies, but
         // only when the next key event drains the queue.
@@ -206,7 +205,6 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
 
     fn Deactivate(&self) -> windows::core::Result<()> {
         tsf_debug!("Deactivate entered");
-        self.refresh.cancel();
         self.wake_pending.set(false);
         // Drop the wake window first, so a message that is already queued
         // cannot apply an action while the transport is being torn down.

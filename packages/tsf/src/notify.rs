@@ -1,10 +1,8 @@
 //! TSF-thread wake-up for work that arrives on another thread.
 //!
-//! Candidate actions are queued by the UI pipe worker thread, but applying one runs
-//! a document edit session, which is only legal on the thread that owns the TSF
-//! context. This module creates one message-only window on that thread: the
-//! worker posts the window a message, and the host's own message pump dispatches
-//! it back to the owning thread, where the callback runs.
+//! Actions queued on the engine pipe reader thread cannot edit a TSF context
+//! directly; posting to this message-only window runs the callback on the
+//! apartment thread that owns the TSF context.
 
 use crate::wide;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,51 +10,41 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
     GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM,
 };
-use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, PostMessageW,
     RegisterClassW, SetWindowLongPtrW, GWLP_USERDATA, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE,
     WM_APP, WM_NCDESTROY, WNDCLASSW,
 };
 
-/// Message the candidate transport posts to wake the owning thread.
 const WAKE_MESSAGE: u32 = WM_APP + 1;
-/// Window class of the wake window, stable across text service instances.
 const CLASS_NAME: &str = "YivacyTsfWakeV1";
 
-/// Keeps the class registration to one call per process.
 static CLASS_REGISTERED: AtomicBool = AtomicBool::new(false);
 
-/// State one wake window owns and invokes on its owning thread.
-struct WindowState {
-    /// True while the callback may still run.
-    enabled: AtomicBool,
-    callback: Box<dyn Fn()>,
-}
+struct WindowState(Box<dyn Fn()>);
 
 /// One message-only window that runs a callback on the thread that created it.
 pub struct ThreadNotifier {
     window: HWND,
     state: *mut WindowState,
+    #[cfg(debug_assertions)]
     thread_id: u32,
 }
 
-/// A handle the UI pipe worker uses to wake the owning thread.
+/// A handle a worker thread uses to wake the owning TSF thread.
 #[derive(Clone, Copy)]
 pub struct ThreadWaker {
     window: HWND,
 }
 
-// SAFETY: an `HWND` is a process-wide handle and `PostMessageW` is documented as
-// callable from any thread, so this handle may travel to the UI pipe worker.
+// SAFETY: an `HWND` is a process-wide handle and `PostMessageW` is thread-safe.
 unsafe impl Send for ThreadWaker {}
 unsafe impl Sync for ThreadWaker {}
 
 impl ThreadWaker {
     /// Posts one wake message; false when the window is gone.
     pub fn wake(&self) -> bool {
-        // SAFETY: the handle belongs to this process and the message needs no
-        // marshaled arguments.
+        // SAFETY: the handle belongs to this process and the message needs no marshaled arguments.
         unsafe { PostMessageW(Some(self.window), WAKE_MESSAGE, WPARAM(0), LPARAM(0)) }.is_ok()
     }
 }
@@ -67,13 +55,9 @@ impl ThreadNotifier {
         if !register_window_class() {
             return None;
         }
-        let state = Box::into_raw(Box::new(WindowState {
-            enabled: AtomicBool::new(true),
-            callback: Box::new(callback),
-        }));
+        let state = Box::into_raw(Box::new(WindowState(Box::new(callback))));
         let class_name = wide(CLASS_NAME);
-        // SAFETY: the class is registered in this process and every argument is
-        // a plain value or a pointer to a buffer that outlives the call.
+        // SAFETY: `CLASS_NAME` is registered and the NUL-terminated buffer outlives this call.
         let window = unsafe {
             CreateWindowExW(
                 WINDOW_EX_STYLE(0),
@@ -91,16 +75,13 @@ impl ThreadNotifier {
             )
         };
         let Ok(window) = window else {
-            // SAFETY: the state was created above and no window owns it.
+            // SAFETY: `state` was just allocated and no window owns it.
             unsafe { drop(Box::from_raw(state)) };
             return None;
         };
-        // SAFETY: the window was created on this thread and `state` is the box
-        // this call hands to the window procedure.
+        // SAFETY: the window was created on this thread and `state` is handed to its wndproc.
         unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, state as isize) };
-        // SAFETY: the same window and slot that were just written.
         if unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } != state as isize {
-            // SAFETY: no message has run yet, so the box is still ours.
             unsafe {
                 let _ = DestroyWindow(window);
                 drop(Box::from_raw(state));
@@ -110,56 +91,38 @@ impl ThreadNotifier {
         Some(Self {
             window,
             state,
-            // SAFETY: this thread owns the window it just created.
-            thread_id: unsafe { GetCurrentThreadId() },
+            #[cfg(debug_assertions)]
+            // SAFETY: query current OS thread ID for STA teardown verification.
+            thread_id: unsafe { windows::Win32::System::Threading::GetCurrentThreadId() },
         })
     }
 
-    /// Returns the handle the UI pipe worker posts to.
+    /// Returns the handle worker threads post to.
     pub fn waker(&self) -> ThreadWaker {
         ThreadWaker {
             window: self.window,
         }
     }
-
-    /// Destroys the window and releases its state on the owning thread.
-    fn close(&mut self) -> bool {
-        if self.window == HWND::default() || unsafe { GetCurrentThreadId() } != self.thread_id {
-            return false;
-        }
-        let state = std::mem::replace(&mut self.state, std::ptr::null_mut());
-        // SAFETY: every call below runs on the thread that created the window,
-        // and the box is freed only after the window can no longer call it.
-        unsafe {
-            SetWindowLongPtrW(self.window, GWLP_USERDATA, 0);
-            let _ = DestroyWindow(self.window);
-            if !state.is_null() {
-                drop(Box::from_raw(state));
-            }
-        }
-        self.window = HWND::default();
-        true
-    }
 }
 
 impl Drop for ThreadNotifier {
     fn drop(&mut self) {
-        if self.close() {
-            return;
-        }
-        // Unreachable in practice: this type is `!Send` and the text service is
-        // apartment-bound, so teardown runs on the creating thread. The branch
-        // exists so that a teardown from another thread disables the callback
-        // and leaks both the window and its state, rather than freeing state a
-        // window can still call.
-        // SAFETY: the pointer is either null or the state this owner created.
-        if let Some(state) = unsafe { self.state.as_ref() } {
-            state.enabled.store(false, Ordering::Release);
+        #[cfg(debug_assertions)]
+        debug_assert_eq!(
+            unsafe { windows::Win32::System::Threading::GetCurrentThreadId() },
+            self.thread_id,
+            "ThreadNotifier must be dropped on its creating STA thread"
+        );
+        // SAFETY: `ThreadNotifier` is `!Send` and apartment-bound, so teardown runs
+        // on the creating thread and `state` is freed after `DestroyWindow`.
+        unsafe {
+            SetWindowLongPtrW(self.window, GWLP_USERDATA, 0);
+            let _ = DestroyWindow(self.window);
+            drop(Box::from_raw(self.state));
         }
     }
 }
 
-/// Registers the wake window class once per process.
 fn register_window_class() -> bool {
     if CLASS_REGISTERED.load(Ordering::Acquire) {
         return true;
@@ -170,21 +133,14 @@ fn register_window_class() -> bool {
         lpszClassName: PCWSTR(class_name.as_ptr()),
         ..Default::default()
     };
-    // SAFETY: the class describes a window procedure that lives in this module
-    // and a name buffer that outlives the call.
     let registered = unsafe { RegisterClassW(&class) };
-    if registered == 0 {
-        // A second text service on this thread already registered the class.
-        let error = unsafe { GetLastError() };
-        if error != ERROR_CLASS_ALREADY_EXISTS {
-            return false;
-        }
+    if registered == 0 && unsafe { GetLastError() } != ERROR_CLASS_ALREADY_EXISTS {
+        return false;
     }
     CLASS_REGISTERED.store(true, Ordering::Release);
     true
 }
 
-/// Runs the wake callback for one wake window.
 unsafe extern "system" fn window_proc(
     window: HWND,
     message: u32,
@@ -192,22 +148,15 @@ unsafe extern "system" fn window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if message == WAKE_MESSAGE {
-        // SAFETY: the slot holds either null or the state created for this
-        // window, and this procedure runs on the owning thread.
         let state = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as *const WindowState;
         if let Some(state) = unsafe { state.as_ref() } {
-            if state.enabled.load(Ordering::Acquire) {
-                (state.callback)();
-            }
+            (state.0)();
         }
         return LRESULT(0);
     }
     if message == WM_NCDESTROY {
-        // SAFETY: the state is freed only after the window stops calling back,
-        // so clearing the slot keeps any later message harmless.
         unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, 0) };
     }
-    // SAFETY: the default procedure accepts every message for this window.
     unsafe { DefWindowProcW(window, message, wparam, lparam) }
 }
 

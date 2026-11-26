@@ -138,7 +138,7 @@ pub(crate) fn optional_engine_result<T>(result: Result<T, UiError>) -> Result<Op
 pub(crate) fn request_engine_shutdown() -> Result<(), UiError> {
     let response = engine_exchange_once(
         "settings-ui-restart",
-        &EngineRequest::Shutdown,
+        &EngineRequest::Shutdown { include_ui: false },
         SHUTDOWN_EXCHANGE_TIMEOUT,
     )?;
     expect_response(response, "engine_shutdown", |response| match response {

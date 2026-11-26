@@ -16,9 +16,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
-use yivacy_ipc::{CandidateSnapshot, CandidateStateUpdate, CandidateViewport, ScreenRect};
 #[cfg(windows)]
-use yivacy_ipc::{UiClientMessage, UI_PIPE_NAME};
+use yivacy_ipc::UiPush;
+use yivacy_ipc::{CandidateSnapshot, CandidateStateUpdate, CandidateViewport, ScreenRect};
 
 #[derive(Clone, Default)]
 pub(crate) struct CandidateState {
@@ -241,43 +241,40 @@ fn inline_limits(
 }
 
 #[cfg(windows)]
-pub(crate) fn start_candidate_server(app: AppHandle, state: CandidateState) {
-    if let Err(error) = candidate_pipe::start_listener(UI_PIPE_NAME, move |event| {
+pub(crate) fn start_candidate_client(app: AppHandle, state: CandidateState) {
+    if let Err(error) = candidate_pipe::start_client(move |event| {
         route_candidate_event(&app, &state, event);
     }) {
-        ui_debug(&format!("candidate listener failed: {error}"));
+        ui_debug(&format!("candidate client failed: {error}"));
     }
 }
 
 #[cfg(not(windows))]
-pub(crate) fn start_candidate_server(_app: AppHandle, _state: CandidateState) {}
+pub(crate) fn start_candidate_client(_app: AppHandle, _state: CandidateState) {}
 
 #[cfg(windows)]
 fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: CandidatePipeEvent) {
     let target = app.clone();
     let current = state.clone();
     let _ = app.run_on_main_thread(move || match event {
-        CandidatePipeEvent::Connected { peer } => {
+        CandidatePipeEvent::Connected(sender) => {
             let cleared = current
                 .routing
                 .lock()
-                .map(|mut routing| routing.connected(&peer))
+                .map(|mut routing| routing.connected(sender))
                 .unwrap_or(false);
             if cleared {
-                ui_debug(&format!(
-                    "candidate window hidden reason=candidate_owner_connected connection={}",
-                    peer.connection
-                ));
+                ui_debug("candidate window hidden reason=engine_reconnected");
                 emit_candidate_hide_current(&target, &current);
             }
         }
-        CandidatePipeEvent::Message { peer, message } => match message {
-            UiClientMessage::Append { candidates } => {
+        CandidatePipeEvent::Push(push) => match push {
+            UiPush::Append { candidates } => {
                 let revision = current
                     .routing
                     .lock()
                     .ok()
-                    .and_then(|mut routing| routing.append_candidates(&peer, &candidates));
+                    .and_then(|mut routing| routing.append_candidates(&candidates));
                 if let Some(native_revision) = revision {
                     #[derive(serde::Serialize, Clone)]
                     struct Append {
@@ -295,10 +292,10 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                     }
                 }
             }
-            UiClientMessage::Snapshot(snapshot) => {
+            UiPush::Snapshot(snapshot) => {
                 let result = current.routing.lock().map(|mut routing| {
                     routing
-                        .apply_snapshot(&peer, &snapshot)
+                        .apply_snapshot(&snapshot)
                         .then(|| routing.snapshot_revision())
                 });
                 match result {
@@ -313,9 +310,9 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                     Err(error) => ui_debug(&format!("snapshot routing lock failed: {error}")),
                 }
             }
-            UiClientMessage::State(state) => {
+            UiPush::State(state) => {
                 let state_update = current.routing.lock().ok().and_then(|mut routing| {
-                    let native_revision = routing.apply_state(&peer, state)?;
+                    let native_revision = routing.apply_state(state)?;
                     let empty_selectable = routing.snapshot().is_some_and(|snapshot| {
                         snapshot.selectable && snapshot.candidates.is_empty()
                     });
@@ -342,42 +339,36 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                     );
                 }
             }
-            UiClientMessage::Intent(intent) => {
+            UiPush::Intent(intent) => {
                 let intent = current
                     .routing
                     .lock()
                     .ok()
-                    .and_then(|routing| routing.route_intent(&peer, &intent));
+                    .and_then(|routing| routing.route_intent(&intent));
                 if let Some(intent) = intent {
                     if let Ok(window) = candidate_window(&target) {
                         let _ = window.emit("candidate-intent", intent);
                     }
                 }
             }
-            UiClientMessage::SettingsOpen => {
+            UiPush::OpenSettings => {
                 if let Err(error) = show_settings_window(&target) {
                     ui_debug(&format!("settings signal failed {}", error.code));
                 }
             }
-            UiClientMessage::Shutdown => {
+            UiPush::Shutdown => {
                 ui_debug("candidate UI shutdown requested");
                 target.exit(0);
             }
-            UiClientMessage::Hello { .. } => {}
         },
-        CandidatePipeEvent::Disconnected {
-            connection,
-            client_id,
-        } => {
+        CandidatePipeEvent::Disconnected => {
             let cleared = current
                 .routing
                 .lock()
-                .map(|mut routing| routing.disconnected(connection, &client_id))
+                .map(|mut routing| routing.disconnected())
                 .unwrap_or(false);
             if cleared {
-                ui_debug(&format!(
-                    "candidate window hidden reason=candidate_owner_disconnected connection={connection}"
-                ));
+                ui_debug("candidate window hidden reason=engine_disconnected");
                 emit_candidate_hide_current(&target, &current);
             }
         }

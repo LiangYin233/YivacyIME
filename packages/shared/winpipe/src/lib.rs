@@ -2,7 +2,6 @@ use std::io::{self, Read, Write};
 use std::time::Duration;
 pub mod engine;
 pub mod iocp;
-pub mod ui;
 #[cfg(windows)]
 use windows_pipe::InstantDeadline;
 
@@ -468,8 +467,8 @@ pub(crate) mod windows_pipe {
     use std::time::{Duration, Instant};
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{
-        ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE, WAIT_EVENT,
-        WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+        ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE, WAIT_FAILED,
+        WAIT_OBJECT_0, WAIT_TIMEOUT,
     };
     use windows::Win32::Storage::FileSystem::{
         CreateFileW, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
@@ -481,8 +480,7 @@ pub(crate) mod windows_pipe {
     };
     use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     use windows::Win32::System::Threading::{
-        CreateEventW, GetCurrentProcessId, ResetEvent, SetEvent, WaitForMultipleObjects,
-        WaitForSingleObject, INFINITE,
+        CreateEventW, GetCurrentProcessId, ResetEvent, WaitForSingleObject, INFINITE,
     };
     use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
@@ -497,10 +495,6 @@ pub(crate) mod windows_pipe {
     }
 
     impl ReadBuf {
-        fn available(&self) -> &[u8] {
-            &self.buf[self.pos..self.len]
-        }
-
         fn is_empty(&self) -> bool {
             self.pos >= self.len
         }
@@ -1059,210 +1053,69 @@ pub(crate) mod windows_pipe {
         }
     }
 
-    /// Manual-reset Win32 event shared between a producer thread and [`OverlappedFrameReader`].
-    pub struct PipeWakeEvent {
-        handle: OwnedHandle,
-    }
-
-    impl PipeWakeEvent {
-        pub fn new() -> io::Result<Self> {
-            Ok(Self {
-                handle: event_handle()?,
-            })
-        }
-
-        pub fn signal(&self) {
-            // SAFETY: `self.handle` is a valid manual-reset event handle.
-            let _ = unsafe { SetEvent(raw_handle(&self.handle)) };
-        }
-
-        pub fn reset(&self) {
-            // SAFETY: `self.handle` is a valid manual-reset event handle.
-            let _ = unsafe { ResetEvent(raw_handle(&self.handle)) };
-        }
-    }
-
-    /// Outcome of [`OverlappedFrameReader::wait_or_wake`].
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    pub enum WaitOutcome {
-        Readable,
-        Woken,
-        Eof,
-    }
-
-    /// Single-thread overlapped frame reader that multiplexes pipe reads with a [`PipeWakeEvent`].
-    pub struct OverlappedFrameReader {
-        stream: PipeStream,
-        read_event: OwnedHandle,
-        overlapped: Box<OVERLAPPED>,
-        io_buf: Box<[u8; READ_BUFFER_BYTES]>,
-        read_pending: bool,
-        accum: Vec<u8>,
-        accum_pos: usize,
-    }
-
-    impl OverlappedFrameReader {
-        pub fn new(stream: PipeStream) -> io::Result<Self> {
-            let read_event = event_handle()?;
-            let mut accum = Vec::with_capacity(READ_BUFFER_BYTES);
-            if let Ok(mut rb) = stream.handle.read_buf.lock() {
-                if !rb.is_empty() {
-                    accum.extend_from_slice(rb.available());
-                    let count = rb.available().len();
-                    rb.consume(count);
-                }
-            }
-            Ok(Self {
-                stream,
-                overlapped: Box::new(OVERLAPPED {
-                    hEvent: raw_handle(&read_event),
-                    ..Default::default()
-                }),
-                read_event,
-                io_buf: Box::new([0u8; READ_BUFFER_BYTES]),
-                read_pending: false,
-                accum,
-                accum_pos: 0,
-            })
-        }
-
-        /// Returns the next complete length-prefixed frame currently buffered.
-        pub fn next_frame(&mut self) -> Result<Option<&[u8]>, PipeError> {
-            let available = self.accum.len() - self.accum_pos;
-            if available < FRAME_HEADER_BYTES {
-                return Ok(None);
-            }
-            let header: [u8; FRAME_HEADER_BYTES] = self.accum
-                [self.accum_pos..self.accum_pos + FRAME_HEADER_BYTES]
-                .try_into()
-                .expect("4-byte frame header");
-            let frame_len = frame_length_from_header(header)?;
-            if available - FRAME_HEADER_BYTES < frame_len {
-                return Ok(None);
-            }
-            let start = self.accum_pos + FRAME_HEADER_BYTES;
-            let end = start + frame_len;
-            self.accum_pos = end;
-            Ok(Some(&self.accum[start..end]))
-        }
-
-        fn compact_accum(&mut self) {
-            if self.accum_pos == 0 {
-                return;
-            }
-            if self.accum_pos >= self.accum.len() {
-                self.accum.clear();
-                self.accum_pos = 0;
-            } else if self.accum_pos >= READ_BUFFER_BYTES {
-                let remaining = self.accum.len() - self.accum_pos;
-                self.accum.copy_within(self.accum_pos.., 0);
-                self.accum.truncate(remaining);
-                self.accum_pos = 0;
-            }
-        }
-
-        fn finish_overlapped_read(&mut self) -> Result<WaitOutcome, PipeError> {
-            let mut transferred = 0u32;
-            // SAFETY: called only after the overlapped read has completed.
-            let res = unsafe {
-                GetOverlappedResult(
-                    raw_handle(&self.stream.handle.raw),
-                    &*self.overlapped,
-                    &mut transferred,
-                    false,
-                )
-            };
-            match res {
-                Ok(()) if transferred > 0 => {
-                    self.accum
-                        .extend_from_slice(&self.io_buf[..transferred as usize]);
-                    Ok(WaitOutcome::Readable)
-                }
-                Ok(()) => Ok(WaitOutcome::Eof),
-                Err(error)
-                    if win32_code(&error) == windows::Win32::Foundation::ERROR_BROKEN_PIPE.0 =>
-                {
-                    Ok(WaitOutcome::Eof)
-                }
-                Err(error) => Err(PipeError::Io(pipe_io_error(error))),
-            }
-        }
-
-        /// Posts an overlapped read (if idle) and waits until either bytes arrive or `wake` signals.
-        pub fn wait_or_wake(&mut self, wake: &PipeWakeEvent) -> Result<WaitOutcome, PipeError> {
-            self.compact_accum();
-            if !self.read_pending {
-                // SAFETY: `self.read_event` is valid.
-                let _ = unsafe { ResetEvent(raw_handle(&self.read_event)) };
-                *self.overlapped = overlapped(&self.read_event);
-                let raw = raw_handle(&self.stream.handle.raw);
-                let result = {
-                    let _guard = operation_start_lock(&self.stream.handle)?;
-                    // SAFETY: `raw` is a valid overlapped pipe handle; `io_buf` and `overlapped`
-                    // remain boxed and pinned until `Drop` cancels and drains any pending I/O.
-                    unsafe {
-                        ReadFile(
-                            raw,
-                            Some(&mut self.io_buf[..]),
-                            None,
-                            Some(&mut *self.overlapped),
-                        )
-                    }
-                };
-                match result {
-                    Ok(()) => return self.finish_overlapped_read(),
-                    Err(error) if win32_code(&error) == ERROR_IO_PENDING.0 => {
-                        self.read_pending = true;
-                    }
-                    Err(error)
-                        if win32_code(&error)
-                            == windows::Win32::Foundation::ERROR_BROKEN_PIPE.0 =>
-                    {
-                        return Ok(WaitOutcome::Eof);
-                    }
-                    Err(error) => return Err(PipeError::Io(pipe_io_error(error))),
-                }
-            }
-
-            let handles = [raw_handle(&self.read_event), raw_handle(&wake.handle)];
-            // SAFETY: both handles are valid event handles for the duration of the wait.
-            let wait = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
-            if wait == WAIT_OBJECT_0 {
-                self.read_pending = false;
-                self.finish_overlapped_read()
-            } else if wait == WAIT_EVENT(WAIT_OBJECT_0.0 + 1) {
-                Ok(WaitOutcome::Woken)
-            } else if wait == WAIT_FAILED {
-                Err(PipeError::Io(io::Error::last_os_error()))
-            } else {
-                Err(PipeError::Io(io::Error::other(
-                    "unexpected named pipe wait result",
-                )))
-            }
-        }
-    }
-
-    impl Drop for OverlappedFrameReader {
-        fn drop(&mut self) {
-            if self.read_pending {
-                let raw = raw_handle(&self.stream.handle.raw);
-                // SAFETY: `overlapped` and `io_buf` must stay alive until Win32 finishes
-                // cancelling the pending overlapped read.
-                let _ = unsafe { CancelIoEx(raw, Some(&*self.overlapped)) };
-                let mut transferred = 0u32;
-                let _ =
-                    unsafe { GetOverlappedResult(raw, &*self.overlapped, &mut transferred, true) };
-                self.read_pending = false;
-            }
-        }
-    }
-
     fn wide(value: &str) -> Vec<u16> {
         OsStr::new(value).encode_wide().chain(Some(0)).collect()
     }
 
+    /// Reports whether `pid` runs inside a Windows AppContainer.
+    pub fn is_process_app_container(pid: u32) -> io::Result<bool> {
+        use windows::Win32::Security::{GetTokenInformation, TokenIsAppContainer, TOKEN_QUERY};
+        use windows::Win32::System::Threading::{
+            OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
+            .map_err(crate::os_error)?;
+        let process = own(process);
+        let mut token = HANDLE::default();
+        unsafe { OpenProcessToken(raw_handle(&process), TOKEN_QUERY, &mut token) }
+            .map_err(crate::os_error)?;
+        let token = own(token);
+        let mut is_app_container = 0u32;
+        let mut bytes = 0u32;
+        unsafe {
+            GetTokenInformation(
+                raw_handle(&token),
+                TokenIsAppContainer,
+                Some((&mut is_app_container as *mut u32).cast()),
+                std::mem::size_of::<u32>() as u32,
+                &mut bytes,
+            )
+        }
+        .map_err(crate::os_error)?;
+        Ok(is_app_container != 0)
+    }
+
+    /// Returns the full image path for `pid`.
+    pub fn process_image_path(pid: u32) -> io::Result<std::path::PathBuf> {
+        use std::os::windows::ffi::OsStringExt;
+        use windows::core::PWSTR;
+        use windows::Win32::System::Threading::{
+            OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
+            .map_err(crate::os_error)?;
+        let process = own(process);
+        let mut path = vec![0u16; 32768];
+        let mut length = path.len() as u32;
+        unsafe {
+            QueryFullProcessImageNameW(
+                raw_handle(&process),
+                PROCESS_NAME_FORMAT(0),
+                PWSTR(path.as_mut_ptr()),
+                &mut length,
+            )
+        }
+        .map_err(crate::os_error)?;
+        Ok(std::path::PathBuf::from(std::ffi::OsString::from_wide(
+            &path[..length as usize],
+        )))
+    }
+
     pub(crate) fn is_product_pipe(name: &str) -> bool {
-        name == yivacy_ipc::engine::ENGINE_PIPE_NAME || name == yivacy_ipc::UI_PIPE_NAME
+        name == yivacy_ipc::engine::ENGINE_PIPE_NAME
     }
 
     pub(crate) fn pipe_security_for_name(name: &str) -> io::Result<Option<&'static PipeSecurity>> {
@@ -1285,26 +1138,16 @@ pub(crate) mod windows_pipe {
         Ok(*SESSION_ID.get_or_init(|| session_id))
     }
 
-    fn cached_session_pipe(
-        slot: &'static OnceLock<Box<[u16]>>,
-        name: &str,
-    ) -> Result<Cow<'static, [u16]>, PipeError> {
-        if let Some(cached) = slot.get() {
-            return Ok(Cow::Borrowed(cached));
-        }
-        let session_id = current_session_id()?;
-        let built = wide(&format!("{name}.session-{session_id}")).into_boxed_slice();
-        Ok(Cow::Borrowed(slot.get_or_init(|| built)))
-    }
-
     pub(crate) fn session_scoped_name(name: &str) -> Result<Cow<'static, [u16]>, PipeError> {
         static ENGINE_PIPE_WIDE: OnceLock<Box<[u16]>> = OnceLock::new();
-        static UI_PIPE_WIDE: OnceLock<Box<[u16]>> = OnceLock::new();
 
         if name == yivacy_ipc::engine::ENGINE_PIPE_NAME {
-            cached_session_pipe(&ENGINE_PIPE_WIDE, name)
-        } else if name == yivacy_ipc::UI_PIPE_NAME {
-            cached_session_pipe(&UI_PIPE_WIDE, name)
+            if let Some(cached) = ENGINE_PIPE_WIDE.get() {
+                return Ok(Cow::Borrowed(cached));
+            }
+            let session_id = current_session_id()?;
+            let built = wide(&format!("{name}.session-{session_id}")).into_boxed_slice();
+            Ok(Cow::Borrowed(ENGINE_PIPE_WIDE.get_or_init(|| built)))
         } else {
             Ok(Cow::Owned(wide(name)))
         }
@@ -1381,56 +1224,26 @@ impl ProcessMutex {
 }
 
 #[cfg(windows)]
-pub use windows_pipe::{OverlappedFrameReader, PipeStream, PipeWakeEvent, WaitOutcome};
+pub use windows_pipe::{is_process_app_container, process_image_path, PipeStream};
 
 #[cfg(not(windows))]
 #[derive(Clone)]
 pub struct PipeStream;
 
 #[cfg(not(windows))]
-pub struct PipeWakeEvent;
-
-#[cfg(not(windows))]
-impl PipeWakeEvent {
-    pub fn new() -> io::Result<Self> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "named pipes are only available on Windows",
-        ))
-    }
-
-    pub fn signal(&self) {}
-
-    pub fn reset(&self) {}
+pub fn is_process_app_container(_pid: u32) -> io::Result<bool> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "process tokens are only available on Windows",
+    ))
 }
 
 #[cfg(not(windows))]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum WaitOutcome {
-    Readable,
-    Woken,
-    Eof,
-}
-
-#[cfg(not(windows))]
-pub struct OverlappedFrameReader;
-
-#[cfg(not(windows))]
-impl OverlappedFrameReader {
-    pub fn new(_stream: PipeStream) -> io::Result<Self> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "named pipes are only available on Windows",
-        ))
-    }
-
-    pub fn next_frame(&mut self) -> Result<Option<&[u8]>, PipeError> {
-        Err(PipeError::Unsupported)
-    }
-
-    pub fn wait_or_wake(&mut self, _wake: &PipeWakeEvent) -> Result<WaitOutcome, PipeError> {
-        Err(PipeError::Unsupported)
-    }
+pub fn process_image_path(_pid: u32) -> io::Result<std::path::PathBuf> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "process image paths are only available on Windows",
+    ))
 }
 
 #[cfg(not(windows))]

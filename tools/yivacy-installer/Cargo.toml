@@ -11,7 +11,7 @@ name = "installer"
 path = "src/main.rs"
 
 [dependencies]
-yivacy-host.workspace = true
+yivacy-host = { workspace = true, features = ["tsf-registration"] }
 yivacy-rime-import.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -20,7 +20,6 @@ ratatui = { version = "=0.30.2", default-features = false, features = ["crosster
 crossterm = "=0.29.0"
 
 [target.'cfg(windows)'.dependencies]
-yivacy-tsf.workspace = true
 yivacy-winpipe.workspace = true
 yivacy-ipc.workspace = true
 windows = { workspace = true, features = [

@@ -1,51 +1,94 @@
-use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
+#[cfg(windows)]
 use std::time::Duration;
 
+use yivacy_ipc::engine::EngineRequest;
 #[cfg(windows)]
-use yivacy_ipc::UiClientMessage;
-#[cfg(windows)]
+use yivacy_ipc::engine::{
+    decode_engine_response_envelope, encode_framed_engine_request_into, ClientRole, EngineResponse,
+    ENGINE_PIPE_NAME,
+};
 use yivacy_ipc::{
-    decode_ui_client_message, encode_framed_ui_server_into, validate_identifier, CandidateIntent,
-};
-#[cfg(not(windows))]
-use yivacy_ipc::{CandidateIntent, UiClientMessage};
-use yivacy_ipc::{CandidateSnapshot, CandidateStateUpdate, CandidateViewport, UiServerMessage};
-#[cfg(windows)]
-use yivacy_winpipe::iocp::{
-    PipeReactor, ReactorConfig, ReactorControl, ReactorHandler, ReactorWaker,
+    CandidateIntent, CandidateSnapshot, CandidateStateUpdate, CandidateViewport, UiPush,
 };
 #[cfg(windows)]
-use yivacy_winpipe::PipeError;
+use yivacy_winpipe::{
+    engine::handshake_with_role, read_frame_after_idle, write_preframed_timeout, PipeStream,
+};
 
 #[cfg(windows)]
-const HELLO_TIMEOUT: Duration = Duration::from_secs(2);
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
+#[cfg(windows)]
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
+#[cfg(windows)]
+const READ_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(windows)]
 const WRITE_TIMEOUT: Duration = Duration::from_millis(100);
 #[cfg(windows)]
-const LISTENER_RETRY: Duration = Duration::from_millis(200);
+const RECONNECT_RETRY: Duration = Duration::from_millis(200);
+#[cfg(any(windows, test))]
 const OUTBOUND_QUEUE: usize = 32;
 
-#[cfg(windows)]
-type OutboundQueue = Arc<Mutex<VecDeque<(u64, Vec<u8>)>>>;
-
 #[derive(Clone)]
-enum PeerSink {
+enum UiSink {
     #[cfg(windows)]
-    Pipe {
-        connection: u64,
-        outbound: OutboundQueue,
-        waker: ReactorWaker,
-    },
+    Pipe(mpsc::SyncSender<Vec<u8>>),
     #[cfg(test)]
-    Test(std::sync::mpsc::SyncSender<UiServerMessage>),
+    Test(mpsc::SyncSender<EngineRequest>),
 }
 
 #[derive(Clone)]
-pub struct PeerSender {
-    pub connection: u64,
-    pub client_id: String,
-    sender: Arc<Mutex<Option<PeerSink>>>,
+pub struct UiSender {
+    sink: Arc<Mutex<Option<UiSink>>>,
+}
+
+impl UiSender {
+    #[cfg(windows)]
+    fn pipe(tx: mpsc::SyncSender<Vec<u8>>) -> Self {
+        Self {
+            sink: Arc::new(Mutex::new(Some(UiSink::Pipe(tx)))),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test(tx: mpsc::SyncSender<EngineRequest>) -> Self {
+        Self {
+            sink: Arc::new(Mutex::new(Some(UiSink::Test(tx)))),
+        }
+    }
+
+    #[cfg(windows)]
+    fn close(&self) {
+        if let Ok(mut guard) = self.sink.lock() {
+            guard.take();
+        }
+    }
+
+    fn send(&self, request: EngineRequest) -> Result<(), RoutingError> {
+        let guard = self.sink.lock().map_err(|_| RoutingError::Disconnected)?;
+        let Some(sink) = guard.as_ref() else {
+            return Err(RoutingError::Disconnected);
+        };
+        match sink {
+            #[cfg(windows)]
+            UiSink::Pipe(tx) => {
+                let mut framed = Vec::with_capacity(64);
+                encode_framed_engine_request_into(0, &request, &mut framed)
+                    .map_err(|_| RoutingError::Invalid)?;
+                tx.try_send(framed).map_err(try_send_error)
+            }
+            #[cfg(test)]
+            UiSink::Test(tx) => tx.try_send(request).map_err(try_send_error),
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn try_send_error<T>(error: mpsc::TrySendError<T>) -> RoutingError {
+    match error {
+        mpsc::TrySendError::Full(_) => RoutingError::Full,
+        mpsc::TrySendError::Disconnected(_) => RoutingError::Disconnected,
+    }
 }
 
 #[derive(Default)]
@@ -54,8 +97,7 @@ pub struct CandidateRouting {
     layout_revision: u64,
     snapshot_revision: u64,
     snapshot: Option<CandidateSnapshot>,
-    snapshot_owner: Option<PeerSender>,
-    current_connections: HashMap<String, u64>,
+    server: Option<UiSender>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -68,32 +110,21 @@ pub enum RoutingError {
 }
 
 impl CandidateRouting {
-    pub fn append_candidates(
-        &mut self,
-        peer: &PeerSender,
-        candidates: &[yivacy_ipc::CandidateItem],
-    ) -> Option<u64> {
-        if self.owner_connection() != Some(peer.connection) {
-            return None;
-        }
+    pub fn append_candidates(&mut self, candidates: &[yivacy_ipc::CandidateItem]) -> Option<u64> {
         self.snapshot
             .as_mut()?
             .candidates
             .extend_from_slice(candidates);
-        // A tail append extends the list without replacing the pages the
-        // window already measured, so it keeps the layout generation open.
+        // Extending the tail keeps the opened layout generation current.
         self.revision += 1;
         Some(self.revision)
     }
+
     pub fn revision(&self) -> u64 {
         self.revision
     }
 
     /// Returns the revision that opened the current layout generation.
-    ///
-    /// A size report measured at or after this revision still describes the
-    /// page the window shows; anything older measured a page that no longer
-    /// exists.
     pub fn layout_revision(&self) -> u64 {
         self.layout_revision
     }
@@ -109,7 +140,6 @@ impl CandidateRouting {
 
     pub fn set_local_snapshot(&mut self, snapshot: &CandidateSnapshot) -> u64 {
         self.publish_snapshot(snapshot);
-        self.snapshot_owner = None;
         self.snapshot_revision
     }
 
@@ -124,27 +154,16 @@ impl CandidateRouting {
         Some(self.revision)
     }
 
-    fn owner_connection(&self) -> Option<u64> {
-        self.snapshot_owner.as_ref().map(|owner| owner.connection)
-    }
-
-    fn visible_owner(&self) -> Option<&PeerSender> {
-        self.snapshot().filter(|snapshot| snapshot.visible)?;
-        self.snapshot_owner.as_ref()
-    }
-
-    fn clear_snapshot(&mut self) {
+    fn clear_snapshot(&mut self) -> bool {
+        if self.snapshot.is_none() {
+            return false;
+        }
+        let had_visible = self.snapshot.as_ref().is_some_and(|s| s.visible);
         self.publish_layout_change();
         self.snapshot = None;
-        self.snapshot_owner = None;
+        had_visible
     }
 
-    /// Advances the revision and opens a new layout generation.
-    ///
-    /// Every change that can invalidate a measured page goes through here: a
-    /// replaced candidate list, presentation metadata, the anchor, and the
-    /// owner. Appending tail rows only advances the revision so the page the
-    /// window already measured stays current while the bridge keeps streaming.
     fn publish_layout_change(&mut self) {
         self.revision += 1;
         self.layout_revision = self.revision;
@@ -156,45 +175,26 @@ impl CandidateRouting {
         self.snapshot = Some(snapshot.clone());
     }
 
-    /// Records the live connection for a stable TSF client identity. A reconnect
-    /// replaces the old pipe before any snapshots from the new pipe are routed.
-    pub fn connected(&mut self, peer: &PeerSender) -> bool {
-        let previous = self
-            .current_connections
-            .insert(peer.client_id.clone(), peer.connection);
-        if previous.is_some_and(|previous| previous != peer.connection)
-            && previous == self.owner_connection()
-        {
-            self.clear_snapshot();
-            true
-        } else {
-            false
-        }
+    pub fn connected(&mut self, sender: UiSender) -> bool {
+        self.server = Some(sender);
+        self.clear_snapshot()
     }
 
-    /// Applies an inbound snapshot and updates the candidate owner atomically.
-    /// A hidden snapshot is accepted only from the peer that owns the visible
-    /// candidate surface. Snapshots from the current connection are processed
-    /// in pipe arrival order.
-    pub fn apply_snapshot(&mut self, peer: &PeerSender, snapshot: &CandidateSnapshot) -> bool {
-        if self.current_connections.get(&peer.client_id) != Some(&peer.connection) {
-            return false;
-        }
-        if !snapshot.visible
-            && self.visible_owner().map(|owner| owner.connection) != Some(peer.connection)
-        {
+    pub fn disconnected(&mut self) -> bool {
+        self.server = None;
+        self.clear_snapshot()
+    }
+
+    pub fn apply_snapshot(&mut self, snapshot: &CandidateSnapshot) -> bool {
+        if self.server.is_none() {
             return false;
         }
         self.publish_snapshot(snapshot);
-        self.snapshot_owner = Some(peer.clone());
         true
     }
 
-    /// Applies metadata while preserving the current rows and their owner.
-    pub fn apply_state(&mut self, peer: &PeerSender, state: CandidateStateUpdate) -> Option<u64> {
-        if self.owner_connection() != Some(peer.connection) {
-            return None;
-        }
+    pub fn apply_state(&mut self, state: CandidateStateUpdate) -> Option<u64> {
+        self.server.as_ref()?;
         let snapshot = self.snapshot.as_mut()?;
         if snapshot.visible == state.visible
             && snapshot.selectable == state.selectable
@@ -209,25 +209,23 @@ impl CandidateRouting {
         Some(self.revision)
     }
 
-    pub fn route_intent(
-        &self,
-        peer: &PeerSender,
-        intent: &CandidateIntent,
-    ) -> Option<CandidateIntent> {
-        (self.visible_owner()?.connection == peer.connection).then(|| intent.clone())
+    pub fn route_intent(&self, intent: &CandidateIntent) -> Option<CandidateIntent> {
+        self.snapshot()
+            .filter(|snapshot| snapshot.visible)
+            .map(|_| intent.clone())
     }
 
-    /// Checks the window's list before addressing the bridge's copy of it.
+    /// Validates the window's active list before sending selection to `yivacy-server`.
     pub fn send_candidate_select(
         &self,
         candidate_id: u32,
         snapshot_revision: u64,
     ) -> Result<(), RoutingError> {
         let snapshot = self.snapshot.as_ref().ok_or(RoutingError::Unavailable)?;
-        if snapshot_revision != self.snapshot_revision {
+        if !snapshot.visible || !snapshot.selectable {
             return Err(RoutingError::Stale);
         }
-        if !snapshot.selectable {
+        if snapshot_revision != self.snapshot_revision {
             return Err(RoutingError::Stale);
         }
         if !snapshot
@@ -237,7 +235,7 @@ impl CandidateRouting {
         {
             return Err(RoutingError::Invalid);
         }
-        self.send_ui_message(UiServerMessage::Select {
+        self.send_engine_request(EngineRequest::UiSelect {
             candidate_id,
             snapshot_revision: snapshot.revision,
         })
@@ -245,6 +243,9 @@ impl CandidateRouting {
 
     pub fn send_candidate_viewport(&self, viewport: CandidateViewport) -> Result<(), RoutingError> {
         let snapshot = self.snapshot.as_ref().ok_or(RoutingError::Unavailable)?;
+        if !snapshot.visible {
+            return Err(RoutingError::Unavailable);
+        }
         if viewport.generation != snapshot.generation {
             return Err(RoutingError::Stale);
         }
@@ -271,229 +272,93 @@ impl CandidateRouting {
         if !valid {
             return Err(RoutingError::Invalid);
         }
-        self.send_ui_message(UiServerMessage::Viewport(viewport))
+        self.send_engine_request(EngineRequest::UiViewport(viewport))
     }
 
-    fn send_ui_message(&self, message: UiServerMessage) -> Result<(), RoutingError> {
-        let active = self.visible_owner().ok_or(RoutingError::Unavailable)?;
-        let sender = active
-            .sender
-            .lock()
-            .map_err(|_| RoutingError::Disconnected)?;
-        let Some(sink) = sender.as_ref() else {
-            return Err(RoutingError::Disconnected);
-        };
-        match sink {
-            #[cfg(windows)]
-            PeerSink::Pipe {
-                connection,
-                outbound,
-                waker,
-            } => {
-                let mut framed = Vec::with_capacity(64);
-                encode_framed_ui_server_into(&message, &mut framed)
-                    .map_err(|_| RoutingError::Invalid)?;
-                let mut queue = outbound.lock().map_err(|_| RoutingError::Disconnected)?;
-                if queue.len() >= OUTBOUND_QUEUE {
-                    return Err(RoutingError::Full);
-                }
-                queue.push_back((*connection, framed));
-                drop(queue);
-                waker.wake();
-                Ok(())
-            }
-            #[cfg(test)]
-            PeerSink::Test(tx) => tx.try_send(message).map_err(|error| match error {
-                std::sync::mpsc::TrySendError::Full(_) => RoutingError::Full,
-                std::sync::mpsc::TrySendError::Disconnected(_) => RoutingError::Disconnected,
-            }),
-        }
-    }
-
-    /// Clears routing state only when the disconnected connection owns it.
-    pub fn disconnected(&mut self, connection: u64, client_id: &str) -> bool {
-        if self.current_connections.get(client_id) != Some(&connection) {
-            return false;
-        }
-        self.current_connections.remove(client_id);
-        if self.owner_connection() == Some(connection) {
-            self.clear_snapshot();
-            true
-        } else {
-            false
-        }
+    fn send_engine_request(&self, request: EngineRequest) -> Result<(), RoutingError> {
+        let sender = self.server.as_ref().ok_or(RoutingError::Unavailable)?;
+        sender.send(request)
     }
 }
 
 #[cfg(windows)]
 pub enum CandidatePipeEvent {
-    Connected {
-        peer: PeerSender,
-    },
-    Message {
-        peer: PeerSender,
-        message: UiClientMessage,
-    },
-    Disconnected {
-        connection: u64,
-        client_id: String,
-    },
+    Connected(UiSender),
+    Push(UiPush),
+    Disconnected,
 }
 
 #[cfg(windows)]
-struct CandidatePipeHandler {
-    callback: Arc<dyn Fn(CandidatePipeEvent) + Send + Sync>,
-    outbound: OutboundQueue,
-    client_connections: HashMap<String, u64>,
-    greeted_peers: HashMap<u64, PeerSender>,
-}
-
-#[cfg(windows)]
-impl ReactorHandler for CandidatePipeHandler {
-    fn on_connect(
-        &mut self,
-        _connection: u64,
-        _client_pid: u32,
-        _control: &mut ReactorControl<'_>,
-    ) {
-    }
-
-    fn on_frame(&mut self, connection: u64, frame: &[u8], control: &mut ReactorControl<'_>) {
-        let Ok(message) = decode_ui_client_message(frame) else {
-            control.close(connection);
-            return;
-        };
-
-        if let Some(peer) = self.greeted_peers.get(&connection).cloned() {
-            match message {
-                UiClientMessage::Snapshot(_)
-                | UiClientMessage::Append { .. }
-                | UiClientMessage::State(_)
-                | UiClientMessage::Intent(_)
-                | UiClientMessage::SettingsOpen
-                | UiClientMessage::Shutdown => {
-                    (self.callback)(CandidatePipeEvent::Message { peer, message });
-                }
-                UiClientMessage::Hello { .. } => {
-                    control.close(connection);
-                }
-            }
-            return;
-        }
-
-        let UiClientMessage::Hello { client_id } = message else {
-            control.close(connection);
-            return;
-        };
-        if !validate_identifier(&client_id) {
-            control.close(connection);
-            return;
-        }
-        if self
-            .client_connections
-            .get(&client_id)
-            .is_some_and(|&current| current > connection)
-        {
-            control.close(connection);
-            return;
-        }
-
-        let replaced = self
-            .client_connections
-            .insert(client_id.clone(), connection);
-        let peer = PeerSender {
-            connection,
-            client_id: client_id.clone(),
-            sender: Arc::new(Mutex::new(Some(PeerSink::Pipe {
-                connection,
-                outbound: Arc::clone(&self.outbound),
-                waker: control.waker(),
-            }))),
-        };
-        self.greeted_peers.insert(connection, peer.clone());
-        (self.callback)(CandidatePipeEvent::Connected { peer });
-        if let Some(old_connection) = replaced {
-            if old_connection != connection {
-                control.close(old_connection);
-                if let Some(old_peer) = self.greeted_peers.remove(&old_connection) {
-                    if let Ok(mut sender) = old_peer.sender.lock() {
-                        sender.take();
-                    }
-                    (self.callback)(CandidatePipeEvent::Disconnected {
-                        connection: old_connection,
-                        client_id: old_peer.client_id,
-                    });
-                }
-            }
-        }
-    }
-
-    fn on_disconnect(&mut self, connection: u64, _control: &mut ReactorControl<'_>) {
-        let Some(peer) = self.greeted_peers.remove(&connection) else {
-            return;
-        };
-        if let Ok(mut sender) = peer.sender.lock() {
-            sender.take();
-        }
-        if self
-            .client_connections
-            .get(&peer.client_id)
-            .is_some_and(|&current| current == connection)
-        {
-            self.client_connections.remove(&peer.client_id);
-        }
-        (self.callback)(CandidatePipeEvent::Disconnected {
-            connection,
-            client_id: peer.client_id,
-        });
-    }
-
-    fn on_wake(&mut self, control: &mut ReactorControl<'_>) {
-        loop {
-            let next = self
-                .outbound
-                .lock()
-                .ok()
-                .and_then(|mut queue| queue.pop_front());
-            let Some((connection, framed)) = next else {
-                break;
-            };
-            control.send(connection, &framed);
-        }
-    }
-
-    fn on_accept_error(&mut self, _error: &PipeError) {}
-}
-
-#[cfg(windows)]
-pub fn start_listener(
-    pipe_name: impl Into<String>,
+pub fn start_client(
     callback: impl Fn(CandidatePipeEvent) + Send + Sync + 'static,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     use std::thread;
 
-    let pipe_name = pipe_name.into();
     let callback = Arc::new(callback);
+    let client_id = format!("ui-{}", std::process::id());
     thread::Builder::new()
         .name("yivacy-ui-pipe".to_owned())
-        .spawn(move || {
-            let config = ReactorConfig {
-                pipe_name,
-                first_instance: true,
-                accept_retry: LISTENER_RETRY,
-                first_frame_timeout: Some(HELLO_TIMEOUT),
-                inter_frame_timeout: None,
-                write_timeout: WRITE_TIMEOUT,
+        .spawn(move || loop {
+            let Ok(mut stream) = PipeStream::connect(ENGINE_PIPE_NAME, CONNECT_TIMEOUT) else {
+                thread::sleep(RECONNECT_RETRY);
+                continue;
             };
-            let handler = CandidatePipeHandler {
-                callback,
-                outbound: Arc::new(Mutex::new(VecDeque::with_capacity(OUTBOUND_QUEUE))),
-                client_connections: HashMap::new(),
-                greeted_peers: HashMap::new(),
-            };
-            if let Err(error) = PipeReactor::run(config, handler) {
-                crate::diagnostics::ui_debug(&format!("candidate pipe reactor stopped: {error}"));
+            if handshake_with_role(
+                &mut stream,
+                &client_id,
+                ClientRole::Ui,
+                std::time::Instant::now() + HANDSHAKE_TIMEOUT,
+            )
+            .is_err()
+            {
+                thread::sleep(RECONNECT_RETRY);
+                continue;
             }
+
+            let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(OUTBOUND_QUEUE);
+            let mut writer_stream = stream.clone();
+            let writer_handle = thread::Builder::new()
+                .name("yivacy-ui-pipe-writer".to_owned())
+                .spawn(move || {
+                    while let Ok(frame) = rx.recv() {
+                        if write_preframed_timeout(&mut writer_stream, &frame, WRITE_TIMEOUT)
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+
+            let sender = UiSender::pipe(tx);
+            callback(CandidatePipeEvent::Connected(sender.clone()));
+
+            let mut stop_process = false;
+            while let Ok(Some(frame)) = read_frame_after_idle(&mut stream, READ_FRAME_TIMEOUT) {
+                let Ok(envelope) = decode_engine_response_envelope(&frame) else {
+                    break;
+                };
+                if envelope.request_id == 0 {
+                    if let EngineResponse::UiPush(push) = envelope.response {
+                        let is_shutdown = matches!(push, UiPush::Shutdown);
+                        callback(CandidatePipeEvent::Push(push));
+                        if is_shutdown {
+                            stop_process = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            sender.close();
+            drop(stream);
+            if let Ok(handle) = writer_handle {
+                let _ = handle.join();
+            }
+            callback(CandidatePipeEvent::Disconnected);
+            if stop_process {
+                break;
+            }
+            thread::sleep(RECONNECT_RETRY);
         })
 }
 

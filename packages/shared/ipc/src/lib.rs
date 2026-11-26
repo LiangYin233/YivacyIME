@@ -4,30 +4,16 @@
 //! engine server (`yivacy-server`), and the Tauri candidate window. Transport
 //! implementations live in `yivacy-winpipe`. This layer owns wire values and
 //! the frame-size bound shared by every channel.
-//!
-//! Channels:
-//!
-//! - [`candidate`]: bridge -> candidate window snapshots, intents, and
-//!   window -> bridge selection/viewport reports.
-//! - [`engine`]: bridge input and UI runtime-configuration requests to the backend,
-//!   built on deliberately mirrored value types. The mirror keeps algorithm changes
-//!   from forcing a bridge rebuild: internal model types (`Snapshot`, `Action`) stay
-//!   inside the backend and are projected onto [`engine::SessionView`].
-//!
-//! Communication endpoints use stable names. Ship producers and consumers as
-//! one coordinated runtime when changing a message shape.
 
 pub mod candidate;
 mod codec;
 pub mod engine;
+pub mod tsf_ids;
 
 pub use candidate::{
-    decode_ui_client_message, decode_ui_server_message, encode_framed_ui_append_into,
-    encode_framed_ui_client_into, encode_framed_ui_intent_into, encode_framed_ui_server_into,
-    encode_framed_ui_snapshot_into, encode_framed_ui_state_into, CandidateIntent, CandidateItem,
-    CandidateNav, CandidateSnapshot, CandidateSnapshotRef, CandidateStateUpdate, CandidateViewport,
-    ScreenRect, UiClientMessage, UiServerMessage, CANDIDATES_PER_TRANSFER_PAGE, MAX_CANDIDATES,
-    UI_PIPE_NAME,
+    CandidateIntent, CandidateItem, CandidateNav, CandidateSnapshot, CandidateStateUpdate,
+    CandidateViewport, HostCandidateBatch, HostCandidateItem, ScreenRect, UiPush,
+    CANDIDATES_PER_TRANSFER_PAGE, MAX_CANDIDATES,
 };
 
 /// Length prefix byte width shared across all local pipe frames.
@@ -40,7 +26,7 @@ pub const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 /// Maximum length of a bounded request identifier.
 pub const MAX_REQUEST_ID_BYTES: usize = 64;
 
-/// Stable numeric error code reported by both channels.
+/// Stable numeric error code reported by the engine channel.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u32)]
 pub enum ProtocolErrorCode {

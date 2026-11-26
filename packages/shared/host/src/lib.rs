@@ -14,6 +14,8 @@ pub mod key_mappings;
 pub mod log_timestamp;
 pub mod package;
 pub mod process;
+#[cfg(all(windows, feature = "tsf-registration"))]
+pub mod tsf_registration;
 pub mod ui_contracts;
 
 pub use config::{is_debug_log_level, EngineConfig, RuntimeConfig, ServerParameters};

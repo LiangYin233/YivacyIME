@@ -1,30 +1,12 @@
-//! Projection from internal session state onto the engine wire contract.
-//!
-//! The bridge consumes `SessionView` directly: it never re-derives UTF-16
-//! lengths or visibility from internal structures.
+//! Projection from internal session state onto the single-pipe engine contract.
 
 use yivacy_engine::{Candidate, CandidateAttribute, KeyStroke, Snapshot, SnapshotStatus};
-use yivacy_ipc::engine::{CandidateUpdateKind, KeyStrokeView, SessionView};
+use yivacy_ipc::engine::{KeyStrokeView, TeardownPolicy, TextEdit};
+use yivacy_ipc::{CandidateItem, HostCandidateBatch, HostCandidateItem};
 
-/// Immutable view of one internal snapshot.
-pub fn session_view(
-    snapshot: &Snapshot,
-    candidates_selectable: bool,
-    teardown_policy: yivacy_engine::TeardownPolicy,
-) -> SessionView {
-    let mut view = retained_session_view(snapshot, candidates_selectable, teardown_policy);
-    view.candidate_update = CandidateUpdateKind::Replace;
-    view.candidates = snapshot.candidates.iter().map(candidate_item).collect();
-    view
-}
-
-/// A composition edit that retains the already-published candidate contents.
-pub fn retained_session_view(
-    snapshot: &Snapshot,
-    candidates_selectable: bool,
-    teardown_policy: yivacy_engine::TeardownPolicy,
-) -> SessionView {
-    SessionView {
+/// Minimal document edit projected from an engine snapshot.
+pub fn text_edit(snapshot: &Snapshot, teardown_policy: TeardownPolicy) -> TextEdit {
+    TextEdit {
         composing: !snapshot.preedit.is_empty(),
         preedit: snapshot.preedit.clone(),
         cursor_utf16: snapshot.cursor_utf16,
@@ -34,15 +16,35 @@ pub fn retained_session_view(
             .map(|commit| commit.text.clone()),
         end_composition: matches!(snapshot.status, SnapshotStatus::Idle),
         teardown_policy,
-        candidates_selectable,
-        generation: snapshot.generation,
-        candidate_update: CandidateUpdateKind::Keep,
-        candidates: Vec::new(),
     }
 }
 
-fn candidate_item(candidate: &Candidate) -> yivacy_ipc::CandidateItem {
-    yivacy_ipc::CandidateItem {
+/// Candidate rows projected for the custom UI candidate window.
+pub fn candidate_items(snapshot: &Snapshot) -> Vec<CandidateItem> {
+    snapshot.candidates.iter().map(candidate_item).collect()
+}
+
+/// Compact candidate batch pushed to TSF only for UIless native rendering.
+pub fn host_candidates(
+    items: &[CandidateItem],
+    generation: u64,
+    selectable: bool,
+) -> HostCandidateBatch {
+    HostCandidateBatch {
+        generation,
+        selectable,
+        candidates: items
+            .iter()
+            .map(|item| HostCandidateItem {
+                id: item.id,
+                text: item.text.clone(),
+            })
+            .collect(),
+    }
+}
+
+fn candidate_item(candidate: &Candidate) -> CandidateItem {
+    CandidateItem {
         id: candidate.id,
         text: candidate.text.clone(),
         annotation: display_annotation(candidate),

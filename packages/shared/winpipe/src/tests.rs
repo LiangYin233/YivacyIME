@@ -159,27 +159,7 @@ macro_rules! yivacy_tests {
             assert!(read_frame_timeout_into(&mut cli, Duration::from_secs(2), &mut scratch).unwrap());
             assert_eq!(scratch, b"second");
 
-            // 2. OverlappedFrameReader interleaves pending read with PipeWakeEvent.
-            let pipe_wake = unique_name(r"\\.\pipe\YivacyIme.Test.Wake");
-            let cli_wake = std::thread::spawn({
-                let pipe_wake = pipe_wake.clone();
-                move || PipeStream::connect(&pipe_wake, Duration::from_secs(2)).unwrap()
-            });
-            let srv_wake = PipeStream::server_timeout(&pipe_wake, true, Duration::from_secs(2)).unwrap();
-            let mut cli_stream = cli_wake.join().unwrap();
-            let wake = PipeWakeEvent::new().unwrap();
-            let mut reader = OverlappedFrameReader::new(srv_wake).unwrap();
-            wake.signal();
-            assert_eq!(reader.wait_or_wake(&wake).unwrap(), WaitOutcome::Woken);
-            wake.reset();
-            write_frame_timeout(&mut cli_stream, b"hello-wake", Duration::from_secs(2)).unwrap();
-            assert_eq!(reader.wait_or_wake(&wake).unwrap(), WaitOutcome::Readable);
-            assert_eq!(reader.next_frame().unwrap(), Some(&b"hello-wake"[..]));
-            assert_eq!(reader.next_frame().unwrap(), None);
-            drop(cli_stream);
-            assert_eq!(reader.wait_or_wake(&wake).unwrap(), WaitOutcome::Eof);
-
-            // 3. IOCP PipeReactor echoes frames from multiple clients and exits on shutdown_after_flush.
+            // 2. IOCP PipeReactor echoes frames from multiple clients and exits on shutdown_after_flush.
             struct EchoHandler {
                 waker_tx: mpsc::Sender<crate::iocp::ReactorWaker>,
                 woken: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -275,7 +255,7 @@ macro_rules! yivacy_tests {
                 move || {
                     let mut stream = PipeStream::server_timeout(&pipe, true, Duration::from_secs(2)).unwrap();
                     let hello = decode_engine_request_envelope(&read_frame_timeout(&mut stream, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
-                    assert!(matches!(hello.request, EngineRequest::Hello { ref client_id } if client_id == "cli-1"));
+                    assert!(matches!(hello.request, EngineRequest::Hello { ref client_id, .. } if client_id == "cli-1"));
                     let mut framed = Vec::new();
                     encode_framed_engine_response_into(
                         hello.request_id,
@@ -299,6 +279,7 @@ macro_rules! yivacy_tests {
                             learning_pending: 0,
                             dictionary_size: 1,
                             session_count: 0,
+                            ui_pid: None,
                         }),
                         &mut framed,
                     )
@@ -350,46 +331,6 @@ macro_rules! yivacy_tests {
                 ExchangeError::Rejected(yivacy_ipc::engine::error_code::RESOURCE_LIMIT)
             ));
             srv2.join().unwrap();
-        }
-    };
-    (ui) => {
-        use super::*;
-        use crate::read_frame_timeout;
-        use yivacy_ipc::{decode_ui_client_message, CandidateStateUpdate, ScreenRect};
-
-        #[cfg(windows)]
-        #[test]
-        fn ui_handshake_and_candidate_message_transfer_round_trip() {
-            use std::sync::atomic::{AtomicU64, Ordering};
-            static NEXT: AtomicU64 = AtomicU64::new(1);
-            let pipe = format!(
-                r"\\.\pipe\YivacyIme.Test.Ui.{}.{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            );
-            let srv = std::thread::spawn({
-                let pipe = pipe.clone();
-                move || {
-                    let mut stream = PipeStream::server_timeout(&pipe, true, Duration::from_secs(2)).unwrap();
-                    let m1 = decode_ui_client_message(&read_frame_timeout(&mut stream, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
-                    let m2 = decode_ui_client_message(&read_frame_timeout(&mut stream, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
-                    (m1, m2)
-                }
-            });
-
-            let mut client = PipeStream::connect(&pipe, Duration::from_secs(2)).unwrap();
-            handshake(&mut client, "tsf-1", Duration::from_secs(2)).unwrap();
-            let update = CandidateStateUpdate {
-                visible: true,
-                selectable: true,
-                anchor: ScreenRect { left: 10, top: 20, right: 30, bottom: 40 },
-            };
-            write_message(&mut client, &UiClientMessage::State(update), Duration::from_secs(2)).unwrap();
-            drop(client);
-
-            let (m1, m2) = srv.join().unwrap();
-            assert_eq!(m1, UiClientMessage::Hello { client_id: "tsf-1".into() });
-            assert_eq!(m2, UiClientMessage::State(update));
         }
     };
 }

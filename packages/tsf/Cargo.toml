@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [lib]
-crate-type = ["cdylib", "rlib"]
+crate-type = ["cdylib"]
 
 [dependencies]
 parking_lot = "0.12.5"
@@ -17,7 +17,7 @@ yivacy-winpipe.workspace = true
 [target.'cfg(windows)'.dependencies]
 # `Win32_Graphics_Gdi` carries the window-class bindings (`WNDCLASSW`,
 # `RegisterClassW`) the wake window needs, not a drawing dependency.
-windows = { workspace = true, features = ["Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Security"] }
+windows = { workspace = true, features = ["Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_SystemInformation"] }
 windows-core.workspace = true
 
 [dev-dependencies]

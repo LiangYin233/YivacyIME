@@ -1,13 +1,12 @@
 //! Windows Named Pipe transport for the engine host.
 //!
-//! Runs a single-thread IOCP pipe reactor that multiplexes requests per client
-//! connection directly on the host thread, offloading only background candidate
+//! Runs a single-thread IOCP pipe reactor that multiplexes TSF, UI, and control
+//! connections directly on the host thread, offloading only background candidate
 //! computation to a dedicated worker thread.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
@@ -15,22 +14,25 @@ use std::time::Duration;
 #[path = "engine_host/mod.rs"]
 pub(crate) mod engine_host;
 
-use engine_host::{ConnectionId, HostWork, QueryId, RequestId};
+use engine_host::{ConnectionId, HostPush, HostStep, HostWork, QueryId, RequestId};
 pub use engine_host::{EngineHost, HostOptions};
 use yivacy_ipc::engine::{
-    decode_engine_request_envelope, encode_framed_candidate_append_into,
-    encode_framed_candidate_preview_into, encode_framed_engine_response_into, error_code,
-    CandidateUpdateKind, EngineRequest, EngineResponse, ENGINE_PIPE_NAME,
+    decode_engine_request_envelope, encode_framed_engine_response_into,
+    encode_framed_ui_push_append_into, encode_framed_ui_push_snapshot_into, error_code, ClientRole,
+    EngineRequest, EngineResponse, ENGINE_PIPE_NAME,
 };
-use yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE;
+use yivacy_ipc::{ProtocolErrorCode, UiPush, CANDIDATES_PER_TRANSFER_PAGE};
 use yivacy_winpipe::iocp::{
     PipeReactor, ReactorConfig, ReactorControl, ReactorHandler, ReactorWaker,
 };
-use yivacy_winpipe::PipeError;
+#[cfg(not(test))]
+use yivacy_winpipe::process_image_path;
+use yivacy_winpipe::{is_process_app_container, PipeError};
 
 #[derive(Clone, Debug, Default)]
 pub struct ServerOptions {
     pub log_path: Option<PathBuf>,
+    pub logs_dir: Option<PathBuf>,
     pub log_level: String,
     pub parameters: yivacy_host::ServerParameters,
 }
@@ -87,7 +89,6 @@ impl Logger {
         self.write_line(&line, &mut std::io::stdout().lock());
     }
 
-    /// Logs a warning prefixed with the connection that produced it.
     fn connection_warn(&self, connection: ConnectionId, message: fmt::Arguments<'_>) {
         self.log(
             LogSeverity::Warn,
@@ -105,8 +106,6 @@ impl Logger {
                     use std::io::Write;
                     writeln!(file, "{line}")
                 });
-            // Runtime launchers also capture stdout in the log file. Use a
-            // single destination, falling back to stdout if file output fails.
             if written.is_ok() {
                 return;
             }
@@ -135,14 +134,12 @@ fn log_level_value(level: &str) -> u8 {
 struct QueryComplete {
     owner: ConnectionId,
     query_id: QueryId,
-    request_id: RequestId,
     result: Result<Option<yivacy_engine::CandidateQueryResult>, yivacy_engine::YivacyError>,
 }
 
 struct QueryJob {
     owner: ConnectionId,
     query_id: QueryId,
-    request_id: RequestId,
     query: yivacy_engine::CandidateQuery,
 }
 
@@ -170,7 +167,6 @@ impl QueryWorker {
                         queue.push_back(QueryComplete {
                             owner: job.owner,
                             query_id: job.query_id,
-                            request_id: job.request_id,
                             result,
                         });
                     }
@@ -193,7 +189,6 @@ impl QueryWorker {
             .send(QueryJob {
                 owner: work.owner,
                 query_id: work.query_id,
-                request_id: work.request_id,
                 query: work.query,
             })
             .is_ok()
@@ -203,39 +198,59 @@ impl QueryWorker {
 struct PendingReply {
     connection: ConnectionId,
     wire_request_id: u64,
-    allow_preview: bool,
-    cancellation: Option<Arc<AtomicBool>>,
 }
 
-pub(crate) fn encode_response_frames_into(
-    wire_request_id: u64,
-    response: &EngineResponse,
-    allow_preview: bool,
-    out: &mut Vec<u8>,
-) -> Result<(), String> {
+pub(crate) fn encode_ui_push_frames_into(push: &UiPush, out: &mut Vec<u8>) -> Result<(), String> {
     out.clear();
-    if allow_preview {
-        if let EngineResponse::Update(view) = response {
-            if view.candidates_selectable
-                && view.commit.is_none()
-                && view.candidate_update == CandidateUpdateKind::Replace
-                && view.candidates.len() > CANDIDATES_PER_TRANSFER_PAGE
-            {
-                let (head, tail) = view.candidates.split_at(CANDIDATES_PER_TRANSFER_PAGE);
-                encode_framed_candidate_preview_into(wire_request_id, view, head, out)
-                    .map_err(|error| format!("encode {}", error.as_u32()))?;
-                encode_framed_candidate_append_into(wire_request_id, view, tail, out)
-                    .map_err(|error| format!("encode {}", error.as_u32()))?;
-                return Ok(());
-            }
+    if let UiPush::Snapshot(snapshot) = push {
+        if snapshot.visible && snapshot.candidates.len() > CANDIDATES_PER_TRANSFER_PAGE {
+            let (head, tail) = snapshot.candidates.split_at(CANDIDATES_PER_TRANSFER_PAGE);
+            encode_framed_ui_push_snapshot_into(snapshot, head, out)
+                .map_err(|error| format!("encode {}", error.as_u32()))?;
+            encode_framed_ui_push_append_into(tail, out)
+                .map_err(|error| format!("encode {}", error.as_u32()))?;
+            return Ok(());
         }
     }
-    encode_framed_engine_response_into(wire_request_id, response, out)
+    encode_framed_engine_response_into(0, &EngineResponse::UiPush(push.clone()), out)
         .map_err(|error| format!("encode {}", error.as_u32()))
+}
+
+fn verify_ui_client_identity(pid: u32) -> bool {
+    if !matches!(is_process_app_container(pid), Ok(false)) {
+        return false;
+    }
+    #[cfg(not(test))]
+    {
+        let Ok(client_path) = process_image_path(pid) else {
+            return false;
+        };
+        let Some(expected) = crate::sibling_ui_executable() else {
+            return false;
+        };
+        paths_match(&client_path, &expected)
+    }
+    #[cfg(test)]
+    true
+}
+
+#[cfg(not(test))]
+fn paths_match(left: &std::path::Path, right: &std::path::Path) -> bool {
+    let left_canon = std::fs::canonicalize(left);
+    let right_canon = std::fs::canonicalize(right);
+    match (left_canon, right_canon) {
+        (Ok(a), Ok(b)) => a
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&b.to_string_lossy()),
+        _ => left
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy()),
+    }
 }
 
 struct ServerCore {
     parameters: yivacy_host::ServerParameters,
+    logs_dir: Option<PathBuf>,
     host: Option<EngineHost>,
     logger: Logger,
     query_worker: Arc<QueryWorker>,
@@ -249,6 +264,7 @@ struct ServerCore {
 impl ServerCore {
     fn new(
         parameters: yivacy_host::ServerParameters,
+        logs_dir: Option<PathBuf>,
         host: EngineHost,
         logger: Logger,
     ) -> Result<Self, ServerError> {
@@ -262,6 +278,7 @@ impl ServerCore {
         })?;
         Ok(Self {
             parameters,
+            logs_dir,
             host: Some(host),
             logger,
             query_worker,
@@ -279,26 +296,24 @@ impl ServerCore {
         id
     }
 
-    fn send_reply(
+    fn send_response(
         &mut self,
         connection: ConnectionId,
         wire_request_id: u64,
-        allow_preview: bool,
         response: &EngineResponse,
         control: &mut ReactorControl<'_>,
     ) {
+        if !self.connections.contains_key(&connection) {
+            return;
+        }
         let close_after_response = matches!(
             response,
             EngineResponse::Error {
                 code: error_code::HELLO_REQUIRED,
             }
         );
-        match encode_response_frames_into(
-            wire_request_id,
-            response,
-            allow_preview,
-            &mut self.encode_buf,
-        ) {
+        self.encode_buf.clear();
+        match encode_framed_engine_response_into(wire_request_id, response, &mut self.encode_buf) {
             Ok(()) => {
                 if !control.send(connection, &self.encode_buf) {
                     self.logger
@@ -310,78 +325,140 @@ impl ServerCore {
                 }
             }
             Err(error) => {
-                self.logger
-                    .connection_warn(connection, format_args!("frame write failed ({error})"));
+                self.logger.connection_warn(
+                    connection,
+                    format_args!("frame write failed ({})", error.as_u32()),
+                );
                 control.close(connection);
             }
         }
     }
 
-    fn dispatch_request_replies(
-        &mut self,
-        host_request_id: RequestId,
-        connection: ConnectionId,
-        wire_request_id: u64,
-        allow_preview: bool,
-        replies: Vec<(RequestId, EngineResponse)>,
-        control: &mut ReactorControl<'_>,
-    ) -> bool {
-        let mut current_replied = false;
-        for (reply_id, response) in replies {
-            if reply_id == host_request_id {
-                current_replied = true;
-                self.send_reply(
+    fn send_pushes(&mut self, pushes: Vec<HostPush>, control: &mut ReactorControl<'_>) {
+        for push in pushes {
+            match push {
+                HostPush::Tsf {
                     connection,
-                    wire_request_id,
-                    allow_preview,
-                    &response,
-                    control,
-                );
-            } else if let Some(pending) = self.pending_replies.remove(&reply_id) {
-                self.send_reply(
-                    pending.connection,
-                    pending.wire_request_id,
-                    pending.allow_preview,
-                    &response,
-                    control,
-                );
+                    response,
+                } => {
+                    self.send_response(connection, 0, &response, control);
+                }
+                HostPush::Ui { connection, push } => {
+                    if !self.connections.contains_key(&connection) {
+                        continue;
+                    }
+                    match encode_ui_push_frames_into(&push, &mut self.encode_buf) {
+                        Ok(()) => {
+                            if !control.send(connection, &self.encode_buf) {
+                                self.logger.connection_warn(
+                                    connection,
+                                    format_args!("ui push write failed (closed)"),
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            self.logger.connection_warn(
+                                connection,
+                                format_args!("ui push encode failed ({error})"),
+                            );
+                            control.close(connection);
+                        }
+                    }
+                }
             }
         }
-        current_replied
     }
 
-    fn dispatch_pending_replies(
+    fn dispatch_step(
         &mut self,
-        replies: Vec<(RequestId, EngineResponse)>,
+        current: Option<(RequestId, ConnectionId, u64)>,
+        step: HostStep,
         control: &mut ReactorControl<'_>,
     ) {
-        for (request_id, response) in replies {
-            if let Some(pending) = self.pending_replies.remove(&request_id) {
-                self.send_reply(
-                    pending.connection,
-                    pending.wire_request_id,
-                    pending.allow_preview,
-                    &response,
-                    control,
+        if step.shutdown_requested {
+            if let Some(host) = self.host.take() {
+                let teardown = host.shutdown();
+                self.logger.log(
+                    LogSeverity::Info,
+                    &format!(
+                        "shutdown requested by a client; released {} session(s); learning {:?}",
+                        teardown.sessions_closed, teardown.learning
+                    ),
+                );
+            }
+            self.send_pushes(step.pushes, control);
+            for (reply_id, response) in step.replies {
+                if let Some((host_request_id, conn, wire_id)) = current {
+                    if reply_id == host_request_id && wire_id != 0 {
+                        self.send_response(conn, wire_id, &response, control);
+                    }
+                }
+            }
+            if let Some((_, conn, _)) = current {
+                control.shutdown_after_flush(
+                    conn,
+                    Duration::from_millis(self.parameters.shutdown_ack_timeout_ms),
+                );
+            }
+            return;
+        }
+
+        let mut current_replied = false;
+        for (reply_id, response) in step.replies {
+            if let Some((host_request_id, conn, wire_id)) = current {
+                if reply_id == host_request_id {
+                    current_replied = true;
+                    if wire_id != 0 {
+                        self.send_response(conn, wire_id, &response, control);
+                    }
+                    continue;
+                }
+            }
+            if let Some(pending) = self.pending_replies.remove(&reply_id) {
+                if pending.wire_request_id != 0 {
+                    self.send_response(
+                        pending.connection,
+                        pending.wire_request_id,
+                        &response,
+                        control,
+                    );
+                }
+            }
+        }
+        if let Some((host_request_id, connection, wire_request_id)) = current {
+            if !current_replied && wire_request_id != 0 {
+                self.pending_replies.insert(
+                    host_request_id,
+                    PendingReply {
+                        connection,
+                        wire_request_id,
+                    },
                 );
             }
         }
-    }
 
-    fn dispatch_query_work(&mut self, work: Option<HostWork>, control: &mut ReactorControl<'_>) {
-        if let Some(work) = work {
-            let (owner, query_id, request_id) = (work.owner, work.query_id, work.request_id);
+        self.send_pushes(step.pushes, control);
+        for conn in step.close_connections {
+            self.connections.remove(&conn);
+            self.pending_replies
+                .retain(|_, pending| pending.connection != conn);
+            control.close(conn);
+        }
+        if step.spawn_settings_ui {
+            crate::spawn_ui_process(self.logs_dir.as_deref(), true);
+        }
+        if let Some(work) = step.work {
+            let (owner, query_id) = (work.owner, work.query_id);
             if !self.query_worker.submit(work) {
                 if let Some(host) = self.host.as_mut() {
                     let recovery = host.finish_query(
                         owner,
                         query_id,
-                        request_id,
                         Err(yivacy_engine::YivacyError::new(
                             yivacy_engine::ErrorCode::Internal,
                         )),
                     );
-                    self.dispatch_pending_replies(recovery.replies, control);
+                    self.dispatch_step(None, recovery, control);
                 }
             }
         }
@@ -403,14 +480,8 @@ impl ServerCore {
             let Some(host) = self.host.as_mut() else {
                 break;
             };
-            let step = host.finish_query(
-                completed.owner,
-                completed.query_id,
-                completed.request_id,
-                completed.result,
-            );
-            self.dispatch_pending_replies(step.replies, control);
-            self.dispatch_query_work(step.work, control);
+            let step = host.finish_query(completed.owner, completed.query_id, completed.result);
+            self.dispatch_step(None, step, control);
         }
     }
 }
@@ -437,81 +508,48 @@ impl ReactorHandler for ServerCore {
             control.close(connection);
             return;
         };
-        let allow_preview = matches!(envelope.request, EngineRequest::QueryCandidates { .. });
-        let cancellation = allow_preview.then(|| Arc::new(AtomicBool::new(false)));
+        if matches!(
+            envelope.request,
+            EngineRequest::Hello {
+                role: ClientRole::Ui,
+                ..
+            }
+        ) && !verify_ui_client_identity(process_id)
+        {
+            self.logger.connection_warn(
+                connection,
+                format_args!("rejected UI hello from pid {process_id}"),
+            );
+            let response = EngineResponse::Error {
+                code: ProtocolErrorCode::InvalidPayload.as_u32(),
+            };
+            if envelope.request_id != 0 {
+                self.send_response(connection, envelope.request_id, &response, control);
+            }
+            self.connections.remove(&connection);
+            control.close_after_write(connection);
+            return;
+        }
         let host_request_id = self.allocate_request_id();
         let Some(host) = self.host.as_mut() else {
             control.close(connection);
             return;
         };
-        let step = host.handle_request(
-            host_request_id,
-            connection,
-            process_id,
-            envelope.request,
-            cancellation.clone(),
-        );
-        if step.shutdown_requested {
-            let teardown = self.host.take().expect("host checked").shutdown();
-            self.logger.log(
-                LogSeverity::Info,
-                &format!(
-                    "shutdown requested by a client; released {} session(s); learning {:?}",
-                    teardown.sessions_closed, teardown.learning
-                ),
-            );
-            self.dispatch_request_replies(
-                host_request_id,
-                connection,
-                envelope.request_id,
-                false,
-                step.replies,
-                control,
-            );
-            control.shutdown_after_flush(
-                connection,
-                Duration::from_millis(self.parameters.shutdown_ack_timeout_ms),
-            );
-            return;
-        }
-
-        let current_replied = self.dispatch_request_replies(
-            host_request_id,
-            connection,
-            envelope.request_id,
-            allow_preview,
-            step.replies,
+        let step = host.handle_request(host_request_id, connection, process_id, envelope.request);
+        self.dispatch_step(
+            Some((host_request_id, connection, envelope.request_id)),
+            step,
             control,
         );
-        if !current_replied {
-            self.pending_replies.insert(
-                host_request_id,
-                PendingReply {
-                    connection,
-                    wire_request_id: envelope.request_id,
-                    allow_preview,
-                    cancellation,
-                },
-            );
-        }
-        self.dispatch_query_work(step.work, control);
     }
 
     fn on_disconnect(&mut self, connection: u64, control: &mut ReactorControl<'_>) {
         self.connections.remove(&connection);
-        self.pending_replies.retain(|_, pending| {
-            if pending.connection == connection {
-                if let Some(cancellation) = &pending.cancellation {
-                    cancellation.store(true, Ordering::Release);
-                }
-                false
-            } else {
-                true
-            }
-        });
+        self.pending_replies
+            .retain(|_, pending| pending.connection != connection);
         if let Some(host) = self.host.as_mut() {
             let step = host.disconnect(connection);
-            self.dispatch_pending_replies(step.replies, control);
+            self.dispatch_step(None, step, control);
         }
     }
 
@@ -543,7 +581,7 @@ pub fn serve(host: EngineHost, options: ServerOptions) -> Result<(), ServerError
         inter_frame_timeout: Some(frame_timeout),
         write_timeout: Duration::from_millis(options.parameters.write_timeout_ms),
     };
-    let mut core = ServerCore::new(options.parameters, host, logger.clone())?;
+    let mut core = ServerCore::new(options.parameters, options.logs_dir, host, logger.clone())?;
     let result = PipeReactor::run(config, &mut core);
     if let Err(error) = result {
         if let Some(host) = core.host.take() {

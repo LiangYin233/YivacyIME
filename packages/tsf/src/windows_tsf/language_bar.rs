@@ -51,7 +51,7 @@ impl ITfCompartmentEventSink_Impl for CompartmentEventSink_Impl {
     }
 }
 
-pub(super) fn advise_compartment_sink(
+fn advise_compartment_sink(
     compartment: &ITfCompartment,
     on_change: impl Fn(GUID) + 'static,
 ) -> windows::core::Result<CompartmentSubscription> {
@@ -65,6 +65,117 @@ pub(super) fn advise_compartment_sink(
     // SAFETY: `ITfCompartmentEventSink::IID` matches `unknown` and the COM thread owns `source`.
     let cookie = unsafe { source.AdviseSink(&ITfCompartmentEventSink::IID, &unknown) }?;
     Ok(CompartmentSubscription { source, cookie })
+}
+
+pub(super) fn compartment_value(compartment: &ITfCompartment) -> Option<i32> {
+    let value = unsafe { compartment.GetValue().ok()? };
+    (value.vt() == VT_I4)
+        .then(|| i32::try_from(&value).ok())
+        .flatten()
+}
+
+/// Watches `N` integer TSF compartments via sink events with polling fallback.
+pub(super) struct CompartmentWatch<const N: usize> {
+    // Drop subscriptions before releasing the compartments they advise.
+    subscriptions: Vec<CompartmentSubscription>,
+    compartments: [Option<ITfCompartment>; N],
+    guids: [GUID; N],
+    values: [Option<i32>; N],
+    event_driven: bool,
+}
+
+impl<const N: usize> CompartmentWatch<N> {
+    pub(super) fn new(guids: [GUID; N]) -> Self {
+        Self {
+            subscriptions: Vec::new(),
+            compartments: [const { None }; N],
+            guids,
+            values: [None; N],
+            event_driven: false,
+        }
+    }
+
+    pub(super) fn attach_compartments(
+        &mut self,
+        compartments: [Option<ITfCompartment>; N],
+        on_change: impl Fn(GUID) + Clone + 'static,
+    ) {
+        self.subscriptions.clear();
+        let mut subscriptions = Vec::with_capacity(N);
+        let mut event_driven = true;
+        for (i, compartment) in compartments.iter().enumerate() {
+            self.values[i] = compartment.as_ref().and_then(compartment_value);
+            if let Some(compartment) = compartment {
+                match advise_compartment_sink(compartment, on_change.clone()) {
+                    Ok(sub) => subscriptions.push(sub),
+                    Err(error) => {
+                        tsf_debug!("compartment sink advise failed: {error}");
+                        event_driven = false;
+                    }
+                }
+            }
+        }
+        self.compartments = compartments;
+        self.event_driven = event_driven;
+        if event_driven {
+            self.subscriptions = subscriptions;
+        }
+    }
+
+    pub(super) fn refresh(&mut self) -> bool {
+        let mut changed = false;
+        for i in 0..N {
+            let next = self.compartments[i].as_ref().and_then(compartment_value);
+            if next != self.values[i] {
+                self.values[i] = next;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub(super) fn on_change(&mut self, guid: GUID) -> bool {
+        if let Some(index) = self.guids.iter().position(|candidate| *candidate == guid) {
+            let next = self.compartments[index]
+                .as_ref()
+                .and_then(compartment_value);
+            let changed = next != self.values[index];
+            self.values[index] = next;
+            changed
+        } else {
+            self.refresh()
+        }
+    }
+
+    pub(super) fn value(&self, index: usize) -> Option<i32> {
+        self.values[index]
+    }
+
+    pub(super) fn is_event_driven(&self) -> bool {
+        self.event_driven
+    }
+
+    pub(super) fn set_value(
+        &mut self,
+        index: usize,
+        thread_id: u32,
+        value: i32,
+    ) -> windows::core::Result<bool> {
+        if let Some(compartment) = self.compartments[index].as_ref() {
+            let variant = variant_i4(value);
+            unsafe { compartment.SetValue(thread_id, &variant)? };
+        }
+        let changed = self.values[index] != Some(value);
+        self.values[index] = Some(value);
+        Ok(changed)
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.subscriptions.clear();
+        self.compartments = [const { None }; N];
+        self.values = [None; N];
+        self.event_driven = false;
+    }
 }
 
 struct CachedIcon(HICON);
@@ -89,11 +200,7 @@ pub(crate) struct LanguageBarState {
     input_open: Cell<bool>,
     generation: Cell<u64>,
     thread_id: Cell<u32>,
-    event_driven: Cell<bool>,
-    // Drop subscriptions before releasing the compartments they advise.
-    subscriptions: RefCell<Vec<CompartmentSubscription>>,
-    compartment: RefCell<Option<ITfCompartment>>,
-    open_compartment: RefCell<Option<ITfCompartment>>,
+    watch: RefCell<CompartmentWatch<2>>,
     sink: RefCell<Option<ITfLangBarItemSink>>,
     icons: RefCell<[Option<CachedIcon>; 2]>,
 }
@@ -105,10 +212,10 @@ impl Default for LanguageBarState {
             input_open: Cell::new(true),
             generation: Cell::new(0),
             thread_id: Cell::new(0),
-            event_driven: Cell::new(false),
-            subscriptions: RefCell::new(Vec::new()),
-            compartment: RefCell::new(None),
-            open_compartment: RefCell::new(None),
+            watch: RefCell::new(CompartmentWatch::new([
+                GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
+                GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
+            ])),
             sink: RefCell::new(None),
             icons: RefCell::new([None, None]),
         }
@@ -126,7 +233,7 @@ impl LanguageBarState {
         self.generation.get()
     }
     pub(crate) fn is_event_driven(&self) -> bool {
-        self.event_driven.get()
+        self.watch.borrow().is_event_driven()
     }
 
     pub(super) fn reset(
@@ -136,93 +243,44 @@ impl LanguageBarState {
         open_compartment: ITfCompartment,
         shared_state: Weak<SharedState>,
     ) {
-        self.subscriptions.borrow_mut().clear();
-        self.event_driven.set(false);
         self.thread_id.set(thread_id);
-
-        let mut subs = Vec::with_capacity(2);
-        let mut all_advised = true;
-        for target in [&compartment, &open_compartment] {
-            let mode_weak = Rc::downgrade(self);
-            let shared_weak = shared_state.clone();
-            match advise_compartment_sink(target, move |guid| {
+        let mode_weak = Rc::downgrade(self);
+        self.watch.borrow_mut().attach_compartments(
+            [Some(compartment), Some(open_compartment)],
+            move |guid| {
                 let Some(mode_state) = mode_weak.upgrade() else {
                     return;
                 };
                 mode_state.on_compartment_changed(guid);
-                if let Some(shared) = shared_weak.upgrade() {
+                if let Some(shared) = shared_state.upgrade() {
                     if !shared.busy.get() {
                         shared.reconcile_input_mode();
                     }
                 }
-            }) {
-                Ok(sub) => subs.push(sub),
-                Err(error) => {
-                    tsf_debug!("language bar compartment sink failed: {error}");
-                    all_advised = false;
-                }
-            }
-        }
-
-        self.compartment.borrow_mut().replace(compartment);
-        self.open_compartment.borrow_mut().replace(open_compartment);
-        if all_advised {
-            *self.subscriptions.borrow_mut() = subs;
-            self.event_driven.set(true);
-        } else {
-            drop(subs);
-        }
-
+            },
+        );
         self.mode.set(InputMode::Chinese);
         self.input_open.set(true);
         self.generation.set(self.generation.get().wrapping_add(1));
-        self.refresh();
+        self.sync_from_watch();
     }
 
     fn on_compartment_changed(&self, guid: GUID) {
-        let (conversion, open) = if guid == GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION {
-            (
-                self.compartment
-                    .borrow()
-                    .as_ref()
-                    .and_then(compartment_value),
-                None,
-            )
-        } else if guid == GUID_COMPARTMENT_KEYBOARD_OPENCLOSE {
-            (
-                None,
-                self.open_compartment
-                    .borrow()
-                    .as_ref()
-                    .and_then(compartment_value),
-            )
-        } else {
-            self.refresh();
-            return;
-        };
-        if self.update_from_values(conversion, open) {
-            self.notify_item_updated();
-        }
+        let _ = self.watch.borrow_mut().on_change(guid);
+        self.sync_from_watch();
     }
 
     /// Refreshes input state changed by the text host or another text service.
     pub(crate) fn refresh(&self) {
-        let conversion = self
-            .compartment
-            .borrow()
-            .as_ref()
-            .and_then(compartment_value);
-        let open = self
-            .open_compartment
-            .borrow()
-            .as_ref()
-            .and_then(compartment_value);
-        if self.update_from_values(conversion, open) {
-            self.notify_item_updated();
-        }
+        let _ = self.watch.borrow_mut().refresh();
+        self.sync_from_watch();
     }
 
-    fn update_from_values(&self, conversion: Option<i32>, open: Option<i32>) -> bool {
+    fn sync_from_watch(&self) {
+        let (conversion, open) = {
+            let watch = self.watch.borrow();
+            (watch.value(0), watch.value(1))
+        };
         let mode = conversion.map_or(self.mode.get(), |value| {
             if value & TF_CONVERSIONMODE_NATIVE as i32 != 0 {
                 InputMode::Chinese
@@ -231,13 +289,12 @@ impl LanguageBarState {
             }
         });
         let input_open = open.map_or(self.input_open.get(), |value| value != 0);
-        let changed = mode != self.mode.get() || input_open != self.input_open.get();
-        if changed {
+        if mode != self.mode.get() || input_open != self.input_open.get() {
             self.mode.set(mode);
             self.input_open.set(input_open);
             self.generation.set(self.generation.get().wrapping_add(1));
+            self.notify_item_updated();
         }
-        changed
     }
 
     fn notify_item_updated(&self) {
@@ -250,32 +307,21 @@ impl LanguageBarState {
     }
 
     pub(crate) fn clear(&self) {
-        self.subscriptions.borrow_mut().clear();
-        self.event_driven.set(false);
+        self.watch.borrow_mut().clear();
         self.thread_id.set(0);
-        self.compartment.borrow_mut().take();
-        self.open_compartment.borrow_mut().take();
         self.sink.borrow_mut().take();
         *self.icons.borrow_mut() = [None, None];
     }
 
     pub(crate) fn toggle(&self) -> windows::core::Result<()> {
-        let next = match self.mode() {
-            InputMode::Chinese => InputMode::English,
-            InputMode::English => InputMode::Chinese,
+        let conversion = match self.mode() {
+            InputMode::Chinese => TF_CONVERSIONMODE_ALPHANUMERIC,
+            InputMode::English => TF_CONVERSIONMODE_NATIVE,
         };
-        let conversion = match next {
-            InputMode::Chinese => TF_CONVERSIONMODE_NATIVE,
-            InputMode::English => TF_CONVERSIONMODE_ALPHANUMERIC,
-        };
-        let value = variant_i4(conversion as i32);
-        let compartment = self.compartment.borrow().clone();
-        if let Some(compartment) = compartment {
-            unsafe { compartment.SetValue(self.thread_id.get(), &value)? };
-        }
-        if self.update_from_values(Some(conversion as i32), None) {
-            self.notify_item_updated();
-        }
+        self.watch
+            .borrow_mut()
+            .set_value(0, self.thread_id.get(), conversion as i32)?;
+        self.sync_from_watch();
         Ok(())
     }
 
@@ -294,13 +340,6 @@ impl LanguageBarState {
         self.icons.borrow_mut()[index] = Some(loaded);
         Ok(copy)
     }
-}
-
-fn compartment_value(compartment: &ITfCompartment) -> Option<i32> {
-    let value = unsafe { compartment.GetValue().ok()? };
-    (value.vt() == VT_I4)
-        .then(|| i32::try_from(&value).ok())
-        .flatten()
 }
 
 #[implement(ITfLangBarItemButton, ITfSource)]

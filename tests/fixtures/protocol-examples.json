@@ -1,22 +1,46 @@
 {
   "engine_pipe": "\\\\.\\pipe\\YivacyIme.Engine",
-  "ui_pipe": "\\\\.\\pipe\\YivacyIme.Ui",
   "pipe_examples": [
     {
-      "label": "hello",
+      "label": "hello-tsf",
       "channel": "engine",
-      "direction": "TSF/tool -> server",
+      "direction": "TSF -> server",
       "message": {
         "kind": "hello",
         "payload": {
-          "client_id": "tsf-2a-1"
+          "client_id": "tsf-2a-1",
+          "role": "tsf"
+        }
+      }
+    },
+    {
+      "label": "hello-ui",
+      "channel": "engine",
+      "direction": "UI -> server",
+      "message": {
+        "kind": "hello",
+        "payload": {
+          "client_id": "yivacy-ui",
+          "role": "ui"
+        }
+      }
+    },
+    {
+      "label": "hello-control",
+      "channel": "engine",
+      "direction": "tool -> server",
+      "message": {
+        "kind": "hello",
+        "payload": {
+          "client_id": "settings-ui",
+          "role": "control"
         }
       }
     },
     {
       "label": "hello-response",
       "channel": "engine",
-      "direction": "server -> TSF/tool",
+      "direction": "server -> client",
       "message": {
         "kind": "hello",
         "payload": {
@@ -43,17 +67,6 @@
       }
     },
     {
-      "label": "settings-hello",
-      "channel": "engine",
-      "direction": "UI -> server",
-      "message": {
-        "kind": "hello",
-        "payload": {
-          "client_id": "settings-ui"
-        }
-      }
-    },
-    {
       "label": "attach",
       "channel": "engine",
       "direction": "TSF -> server",
@@ -64,17 +77,14 @@
     {
       "label": "attach-update",
       "channel": "engine",
-      "direction": "server -> client",
+      "direction": "server -> TSF",
       "message": {
         "kind": "update",
         "payload": {
           "composing": false,
           "cursor_utf16": 0,
           "end_composition": true,
-          "teardown_policy": "commit_preedit",
-          "candidates_selectable": true,
-          "generation": 1,
-          "candidate_update": "replace"
+          "teardown_policy": "commit_preedit"
         }
       }
     },
@@ -100,17 +110,14 @@
     {
       "label": "commit-update",
       "channel": "engine",
-      "direction": "server -> client",
+      "direction": "server -> TSF",
       "message": {
         "kind": "update",
         "payload": {
           "composing": false,
           "commit": "中",
           "end_composition": true,
-          "teardown_policy": "commit_preedit",
-          "candidates_selectable": true,
-          "generation": 1,
-          "candidate_update": "replace"
+          "teardown_policy": "commit_preedit"
         }
       }
     },
@@ -139,7 +146,7 @@
       }
     },
     {
-      "label": "status",
+      "label": "status-response",
       "channel": "engine",
       "direction": "server -> client",
       "message": {
@@ -152,7 +159,8 @@
           "learning_persisted": 11,
           "learning_pending": 1,
           "dictionary_size": 2,
-          "session_count": 1
+          "session_count": 1,
+          "ui_pid": 4321
         }
       }
     },
@@ -172,11 +180,14 @@
       "channel": "engine",
       "direction": "tool -> server",
       "message": {
-        "kind": "shutdown"
+        "kind": "shutdown",
+        "payload": {
+          "include_ui": true
+        }
       }
     },
     {
-      "label": "shutdown",
+      "label": "shutdown-response",
       "channel": "engine",
       "direction": "server -> client",
       "message": {
@@ -184,130 +195,36 @@
       }
     },
     {
-      "label": "hello",
-      "channel": "ui",
-      "direction": "TSF -> UI",
+      "label": "update-presentation",
+      "channel": "engine",
+      "direction": "TSF -> server",
       "message": {
-        "type": "hello",
+        "kind": "update_presentation",
         "payload": {
-          "client_id": "tsf-2a-1"
-        }
-      }
-    },
-    {
-      "label": "snapshot",
-      "channel": "ui",
-      "direction": "TSF -> UI",
-      "message": {
-        "type": "snapshot",
-        "payload": {
-          "revision": 1,
-          "generation": 1,
-          "selected_id": 1,
-          "visible": true,
           "anchor": {
             "left": 240,
             "top": 180,
             "right": 280,
             "bottom": 210
           },
-          "candidates": [
-            {
-              "id": 1,
-              "text": "书",
-              "annotation": null
-            }
-          ],
-          "selectable": true
+          "custom_ui": true
         }
       }
     },
     {
-      "label": "candidate-state",
-      "channel": "ui",
-      "direction": "TSF -> UI",
+      "label": "open-settings",
+      "channel": "engine",
+      "direction": "TSF -> server",
       "message": {
-        "type": "state",
-        "payload": {
-          "visible": true,
-          "selectable": false,
-          "anchor": {
-            "left": 240,
-            "top": 180,
-            "right": 280,
-            "bottom": 210
-          }
-        }
+        "kind": "open_settings"
       }
     },
     {
-      "label": "hidden-snapshot",
-      "channel": "ui",
-      "direction": "TSF -> UI",
+      "label": "ui-select",
+      "channel": "engine",
+      "direction": "UI -> server",
       "message": {
-        "type": "snapshot",
-        "payload": {
-          "revision": 2,
-          "generation": 2,
-          "visible": false,
-          "anchor": {
-            "left": 0,
-            "top": 0,
-            "right": 0,
-            "bottom": 0
-          },
-          "candidates": [],
-          "selectable": false,
-          "selected_id": null
-        }
-      }
-    },
-    {
-      "label": "intent-move",
-      "channel": "ui",
-      "direction": "TSF -> UI",
-      "message": {
-        "type": "intent",
-        "payload": {
-          "nav": {
-            "move": {
-              "delta": 1
-            }
-          },
-          "navigation_id": 1
-        }
-      }
-    },
-    {
-      "label": "intent-page",
-      "channel": "ui",
-      "direction": "TSF -> UI",
-      "message": {
-        "type": "intent",
-        "payload": {
-          "nav": {
-            "page": {
-              "delta": 1
-            }
-          },
-          "navigation_id": 1
-        }
-      }
-    },
-    {
-      "label": "settings-open",
-      "channel": "ui",
-      "direction": "TSF -> UI",
-      "message": {
-        "type": "settings_open"
-      }
-    },
-    {
-      "label": "select",
-      "channel": "ui",
-      "direction": "UI -> owning TSF",
-      "message": {
-        "type": "select",
+        "kind": "ui_select",
         "payload": {
           "candidate_id": 1,
           "snapshot_revision": 1
@@ -315,11 +232,11 @@
       }
     },
     {
-      "label": "viewport",
-      "channel": "ui",
-      "direction": "UI -> owning TSF",
+      "label": "ui-viewport",
+      "channel": "engine",
+      "direction": "UI -> server",
       "message": {
-        "type": "viewport",
+        "kind": "ui_viewport",
         "payload": {
           "page_index": 0,
           "generation": 1,
@@ -332,30 +249,147 @@
       }
     },
     {
-      "label": "pending-snapshot",
-      "channel": "ui",
-      "direction": "TSF -> UI",
+      "label": "push-edit",
+      "channel": "engine",
+      "direction": "server -> TSF",
       "message": {
-        "type": "snapshot",
+        "kind": "push_edit",
         "payload": {
-          "revision": 3,
-          "generation": 3,
-          "visible": true,
-          "selectable": false,
-          "anchor": {
-            "left": 240,
-            "top": 180,
-            "right": 280,
-            "bottom": 210
-          },
+          "composing": false,
+          "commit": "书",
+          "end_composition": true,
+          "teardown_policy": "commit_preedit"
+        }
+      }
+    },
+    {
+      "label": "push-host-candidates",
+      "channel": "engine",
+      "direction": "server -> TSF",
+      "message": {
+        "kind": "push_host_candidates",
+        "payload": {
+          "generation": 1,
+          "selectable": true,
           "candidates": [
             {
               "id": 1,
-              "text": "书",
-              "annotation": null
+              "text": "书"
             }
-          ],
-          "selected_id": null
+          ]
+        }
+      }
+    },
+    {
+      "label": "ui-push-snapshot",
+      "channel": "engine",
+      "direction": "server -> UI",
+      "message": {
+        "kind": "ui_push",
+        "payload": {
+          "type": "snapshot",
+          "payload": {
+            "revision": 1,
+            "generation": 1,
+            "selected_id": 1,
+            "visible": true,
+            "anchor": {
+              "left": 240,
+              "top": 180,
+              "right": 280,
+              "bottom": 210
+            },
+            "candidates": [
+              {
+                "id": 1,
+                "text": "书",
+                "annotation": null
+              }
+            ],
+            "selectable": true
+          }
+        }
+      }
+    },
+    {
+      "label": "ui-push-append",
+      "channel": "engine",
+      "direction": "server -> UI",
+      "message": {
+        "kind": "ui_push",
+        "payload": {
+          "type": "append",
+          "payload": {
+            "candidates": [
+              {
+                "id": 2,
+                "text": "数",
+                "annotation": null
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "label": "ui-push-state",
+      "channel": "engine",
+      "direction": "server -> UI",
+      "message": {
+        "kind": "ui_push",
+        "payload": {
+          "type": "state",
+          "payload": {
+            "visible": true,
+            "selectable": false,
+            "anchor": {
+              "left": 240,
+              "top": 180,
+              "right": 280,
+              "bottom": 210
+            }
+          }
+        }
+      }
+    },
+    {
+      "label": "ui-push-intent-move",
+      "channel": "engine",
+      "direction": "server -> UI",
+      "message": {
+        "kind": "ui_push",
+        "payload": {
+          "type": "intent",
+          "payload": {
+            "nav": {
+              "move": {
+                "delta": 1
+              }
+            },
+            "navigation_id": 1
+          }
+        }
+      }
+    },
+    {
+      "label": "ui-push-open-settings",
+      "channel": "engine",
+      "direction": "server -> UI",
+      "message": {
+        "kind": "ui_push",
+        "payload": {
+          "type": "open_settings"
+        }
+      }
+    },
+    {
+      "label": "ui-push-shutdown",
+      "channel": "engine",
+      "direction": "server -> UI",
+      "message": {
+        "kind": "ui_push",
+        "payload": {
+          "type": "shutdown"
         }
       }
     },
@@ -425,51 +459,8 @@
           "phase": "up",
           "context": {
             "input_mode": "chinese",
-            "viewport": {
-              "generation": 1,
-              "page_start": 0,
-              "page_len": 2,
-              "selected_index": 0
-            },
             "tap_chorded": true
           }
-        }
-      }
-    },
-    {
-      "label": "query-candidates",
-      "channel": "engine",
-      "direction": "TSF -> server",
-      "message": {
-        "kind": "query_candidates",
-        "payload": {
-          "client_id": "tsf-2a-1",
-          "refresh_id": 1
-        }
-      }
-    },
-    {
-      "label": "candidate-preview",
-      "channel": "engine",
-      "direction": "server -> client",
-      "message": {
-        "kind": "candidate_preview",
-        "payload": {
-          "composing": true,
-          "preedit": "sh",
-          "cursor_utf16": 2,
-          "end_composition": false,
-          "teardown_policy": "commit_preedit",
-          "candidates": [
-            {
-              "id": 1,
-              "text": "书",
-              "annotation": null
-            }
-          ],
-          "candidates_selectable": true,
-          "generation": 1,
-          "candidate_update": "replace"
         }
       }
     },
@@ -482,14 +473,11 @@
         "payload": {
           "disposition": "consume",
           "effect": null,
-          "view": {
+          "edit": {
             "composing": false,
             "commit": "你",
             "end_composition": true,
-            "teardown_policy": "commit_preedit",
-            "candidates_selectable": true,
-            "generation": 1,
-            "candidate_update": "replace"
+            "teardown_policy": "commit_preedit"
           }
         }
       }
@@ -547,39 +535,6 @@
       }
     },
     {
-      "label": "user-dictionary-page-frequency",
-      "channel": "engine",
-      "direction": "UI -> server",
-      "message": {
-        "kind": "user_dictionary_page",
-        "payload": {
-          "layer": "frequency",
-          "offset": 0,
-          "page_size": 8
-        }
-      }
-    },
-    {
-      "label": "user-dictionary-page-frequency-result",
-      "channel": "engine",
-      "direction": "server -> UI",
-      "message": {
-        "kind": "user_dictionary_page",
-        "payload": {
-          "layer": "frequency",
-          "offset": 0,
-          "total_count": 1,
-          "entries": [
-            {
-              "code": "nihao",
-              "text": "你好",
-              "frequency": 7
-            }
-          ]
-        }
-      }
-    },
-    {
       "label": "user-dictionary-delete",
       "channel": "engine",
       "direction": "UI -> server",
@@ -590,14 +545,6 @@
           "code": "nihao",
           "text": "你好"
         }
-      }
-    },
-    {
-      "label": "user-dictionary-delete-result",
-      "channel": "engine",
-      "direction": "server -> UI",
-      "message": {
-        "kind": "ack"
       }
     },
     {
@@ -612,14 +559,6 @@
       }
     },
     {
-      "label": "user-dictionary-clear-result",
-      "channel": "engine",
-      "direction": "server -> UI",
-      "message": {
-        "kind": "ack"
-      }
-    },
-    {
       "label": "user-data-export",
       "channel": "engine",
       "direction": "UI -> server",
@@ -627,66 +566,6 @@
         "kind": "user_data_export",
         "payload": {
           "path": "C:\\Users\\example\\yivacy-user-data.json"
-        }
-      }
-    },
-    {
-      "label": "user-data-export-result",
-      "channel": "engine",
-      "direction": "server -> UI",
-      "message": {
-        "kind": "ack"
-      }
-    },
-    {
-      "label": "append-update",
-      "channel": "engine",
-      "direction": "server -> client",
-      "message": {
-        "kind": "update",
-        "payload": {
-          "composing": true,
-          "preedit": "sh",
-          "cursor_utf16": 2,
-          "end_composition": false,
-          "teardown_policy": "commit_preedit",
-          "candidates": [
-            {
-              "id": 1,
-              "text": "书",
-              "annotation": null
-            },
-            {
-              "id": 2,
-              "text": "数",
-              "annotation": null
-            }
-          ],
-          "candidates_selectable": true,
-          "generation": 1,
-          "candidate_update": "append"
-        }
-      }
-    },
-    {
-      "label": "append",
-      "channel": "ui",
-      "direction": "TSF -> UI",
-      "message": {
-        "type": "append",
-        "payload": {
-          "candidates": [
-            {
-              "id": 1,
-              "text": "书",
-              "annotation": null
-            },
-            {
-              "id": 2,
-              "text": "数",
-              "annotation": null
-            }
-          ]
         }
       }
     }

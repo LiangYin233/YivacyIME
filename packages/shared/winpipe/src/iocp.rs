@@ -255,9 +255,9 @@ mod imp {
             }
         }
 
-        /// Stops accepting new connections, closes every other connection, and
-        /// exits [`PipeReactor::run`] once `connection`'s pending write flushes
-        /// or `timeout` expires.
+        /// Stops accepting new connections, closes idle connections, flushes queued
+        /// writes on remaining connections, and exits [`PipeReactor::run`] once
+        /// `connection` and any flushing peers finish or `timeout` expires.
         pub fn shutdown_after_flush(&mut self, connection: u64, timeout: Duration) {
             self.core.stopping = true;
             self.core.accept_retry_at = None;
@@ -270,7 +270,17 @@ mod imp {
                 .filter(|&id| id != connection)
                 .collect();
             for other in others {
-                self.core.begin_close(other);
+                let flushing = self.core.connections.get_mut(&other).is_some_and(|conn| {
+                    if conn.write_in_flight || !conn.write_pending.is_empty() {
+                        conn.close_after_write = true;
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if !flushing {
+                    self.core.begin_close(other);
+                }
             }
             let deadline = Instant::now() + timeout;
             if let Some(conn) = self.core.connections.get_mut(&connection) {
@@ -407,14 +417,16 @@ mod imp {
             if !self.stopping {
                 return false;
             }
-            if let Some((target_id, deadline)) = self.shutdown_target {
+            if let Some((_, deadline)) = self.shutdown_target {
                 if Instant::now() >= deadline {
                     return true;
                 }
-                if let Some(conn) = self.connections.get(&target_id) {
-                    if conn.write_in_flight || !conn.write_pending.is_empty() {
-                        return false;
-                    }
+                if self
+                    .connections
+                    .values()
+                    .any(|conn| conn.write_in_flight || !conn.write_pending.is_empty())
+                {
+                    return false;
                 }
                 return true;
             }

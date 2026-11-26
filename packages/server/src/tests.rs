@@ -15,18 +15,25 @@ macro_rules! yivacy_tests {
                 std::fs::create_dir_all(&path).unwrap();
                 Self(path)
             }
-            fn path(&self) -> &Path { &self.0 }
+            fn path(&self) -> &Path {
+                &self.0
+            }
         }
         impl Drop for TempDir {
-            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
         }
 
         #[test]
         fn cli_parse_validate_octagram_and_extension_loading_enforce_contracts() {
             let parsed = parse(vec![
-                "--dictionary".into(), "d.bin".into(),
-                "--log".into(), "s.log".into(),
-                "--data-dir".into(), "data".into(),
+                "--dictionary".into(),
+                "d.bin".into(),
+                "--log".into(),
+                "s.log".into(),
+                "--data-dir".into(),
+                "data".into(),
             ])
             .unwrap();
             assert_eq!(parsed.dictionary, Some(PathBuf::from("d.bin")));
@@ -47,8 +54,13 @@ macro_rules! yivacy_tests {
             let mut minimal = vec![0u8; 52];
             minimal[..17].copy_from_slice(b"Rime::Grammar/1.0");
             minimal[36..52].copy_from_slice(
-                &[2u32.to_le_bytes(), 4i32.to_le_bytes(), 0u32.to_le_bytes(), 1u32.to_le_bytes()]
-                    .concat(),
+                &[
+                    2u32.to_le_bytes(),
+                    4i32.to_le_bytes(),
+                    0u32.to_le_bytes(),
+                    1u32.to_le_bytes(),
+                ]
+                .concat(),
             );
             let valid_gram = dir.path().join("valid.gram");
             std::fs::write(&valid_gram, &minimal).unwrap();
@@ -57,7 +69,6 @@ macro_rules! yivacy_tests {
                 ExitCode::SUCCESS
             );
 
-            // Extension resources: missing user overrides still load builtin; user override merges; bad JSON fails.
             let missing_emoji = dir.path().join("no_emoji.json");
             let missing_symbol = dir.path().join("no_symbol.json");
             let loaded = load_extension_resources(&missing_emoji, &missing_symbol).unwrap();
@@ -65,9 +76,17 @@ macro_rules! yivacy_tests {
             assert!(!loaded.symbol_table.lookup("jia").is_empty());
 
             let user_emoji = dir.path().join("emoji.json");
-            std::fs::write(&user_emoji, r#"[{"codes":["tagtest"],"emoji":"✨","label":null}]"#.as_bytes()).unwrap();
+            std::fs::write(
+                &user_emoji,
+                r#"[{"codes":["tagtest"],"emoji":"✨","label":null}]"#.as_bytes(),
+            )
+            .unwrap();
             let user_symbol = dir.path().join("symbol.json");
-            std::fs::write(&user_symbol, r#"[{"codes":["symtest"],"symbol":"§","label":null}]"#.as_bytes()).unwrap();
+            std::fs::write(
+                &user_symbol,
+                r#"[{"codes":["symtest"],"symbol":"§","label":null}]"#.as_bytes(),
+            )
+            .unwrap();
             let with_override = load_extension_resources(&user_emoji, &user_symbol).unwrap();
             assert_eq!(with_override.emoji_table.lookup("tagtest")[0].emoji, "✨");
             assert_eq!(with_override.symbol_table.lookup("symtest")[0].symbol, "§");
@@ -80,24 +99,29 @@ macro_rules! yivacy_tests {
     };
     (server) => {
         use super::*;
+        use std::sync::atomic::Ordering;
         use yivacy_ipc::engine::{
-            decode_engine_response_envelope, encode_framed_engine_request_into,
-            CandidateUpdateKind, EngineResponseEnvelope, SessionView,
+            decode_engine_response_envelope, encode_framed_engine_request_into, ClientRole,
+            EngineResponseEnvelope,
         };
-        use yivacy_ipc::{CandidateItem, FRAME_HEADER_BYTES};
+        use yivacy_ipc::{
+            CandidateItem, CandidateSnapshot, ScreenRect, UiPush, FRAME_HEADER_BYTES,
+        };
         use yivacy_winpipe::{read_frame_timeout, write_preframed_timeout, PipeStream};
 
-        fn sample_view(count: usize, selectable: bool, commit: Option<&str>) -> SessionView {
-            SessionView {
-                composing: true,
-                preedit: "a".into(),
-                cursor_utf16: 1,
-                commit: commit.map(str::to_owned),
-                end_composition: false,
-                teardown_policy: yivacy_engine::TeardownPolicy::CommitPreedit,
-                candidates_selectable: selectable,
-                generation: 0,
-                candidate_update: CandidateUpdateKind::Replace,
+        fn sample_snapshot(count: usize, visible: bool) -> CandidateSnapshot {
+            CandidateSnapshot {
+                revision: 5,
+                generation: 2,
+                selected_id: Some(1),
+                visible,
+                selectable: true,
+                anchor: ScreenRect {
+                    left: 10,
+                    top: 20,
+                    right: 30,
+                    bottom: 40,
+                },
                 candidates: (1..=count as u32)
                     .map(|id| CandidateItem {
                         id,
@@ -118,59 +142,44 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn encode_response_frames_into_streams_preview_and_tail_for_query_candidates() {
+        fn encode_ui_push_frames_into_streams_snapshot_and_append_for_large_batches() {
             let total = CANDIDATES_PER_TRANSFER_PAGE * 2 + 2;
             let mut out = Vec::new();
-            encode_response_frames_into(
-                11,
-                &EngineResponse::Update(sample_view(total, true, None)),
-                true,
-                &mut out,
-            )
-            .unwrap();
+            encode_ui_push_frames_into(&UiPush::Snapshot(sample_snapshot(total, true)), &mut out)
+                .unwrap();
             let (first, used) = decode_framed_envelope(&out);
             let (last, used2) = decode_framed_envelope(&out[used..]);
             assert_eq!(used + used2, out.len());
-            assert_eq!(first.request_id, 11);
-            assert_eq!(last.request_id, 11);
+            assert_eq!(first.request_id, 0);
+            assert_eq!(last.request_id, 0);
             assert!(matches!(
                 first.response,
-                EngineResponse::CandidatePreview(ref v)
-                    if v.candidates.len() == CANDIDATES_PER_TRANSFER_PAGE
-                        && v.candidate_update == CandidateUpdateKind::Replace
+                EngineResponse::UiPush(UiPush::Snapshot(ref s))
+                    if s.candidates.len() == CANDIDATES_PER_TRANSFER_PAGE
             ));
             assert!(matches!(
                 last.response,
-                EngineResponse::Update(ref v)
-                    if v.candidates.len() == CANDIDATES_PER_TRANSFER_PAGE + 2
-                        && v.candidate_update == CandidateUpdateKind::Append
+                EngineResponse::UiPush(UiPush::Append { ref candidates })
+                    if candidates.len() == CANDIDATES_PER_TRANSFER_PAGE + 2
             ));
 
-            // Commit responses or non-query responses emit a single Update frame.
-            encode_response_frames_into(
-                12,
-                &EngineResponse::Update(sample_view(
-                    CANDIDATES_PER_TRANSFER_PAGE + 1,
-                    true,
-                    Some("x"),
-                )),
-                true,
+            encode_ui_push_frames_into(
+                &UiPush::Snapshot(sample_snapshot(CANDIDATES_PER_TRANSFER_PAGE, true)),
                 &mut out,
             )
             .unwrap();
             let (single, single_used) = decode_framed_envelope(&out);
             assert_eq!(single_used, out.len());
-            assert_eq!(single.request_id, 12);
+            assert_eq!(single.request_id, 0);
             assert!(matches!(
                 single.response,
-                EngineResponse::Update(v)
-                    if v.candidates.len() == CANDIDATES_PER_TRANSFER_PAGE + 1
-                        && v.candidate_update == CandidateUpdateKind::Replace
+                EngineResponse::UiPush(UiPush::Snapshot(ref s))
+                    if s.candidates.len() == CANDIDATES_PER_TRANSFER_PAGE
             ));
         }
 
         #[test]
-        fn iocp_server_multiplexes_query_and_keys_on_one_pipe_and_honors_shutdown() {
+        fn iocp_server_multiplexes_tsf_and_ui_on_one_pipe_and_honors_shutdown() {
             use std::sync::atomic::AtomicBool;
             use yivacy_engine::{
                 ConfigKeyMapping as KeyMapping, ConfigKeyMappingTrigger as KeyMappingTrigger,
@@ -207,6 +216,19 @@ macro_rules! yivacy_tests {
                 },
                 KeyMapping {
                     key: KeyPattern {
+                        virtual_key: b'I' as u16,
+                        scan_code: None,
+                        extended: None,
+                        unicode: Some('i'),
+                        modifiers: KeyModifiers(0),
+                        input_mode: Some(yivacy_engine::ConfigInputMode::Chinese),
+                        when_composing: None,
+                    },
+                    trigger: KeyMappingTrigger::Down,
+                    output: KeyOutput::InsertCode { text: "i".into() },
+                },
+                KeyMapping {
+                    key: KeyPattern {
                         virtual_key: 0x20,
                         scan_code: None,
                         extended: None,
@@ -229,6 +251,7 @@ macro_rules! yivacy_tests {
             let pipe_name = format!(r"\\.\pipe\YivacyIme.Test.SrvIocp.{}", std::process::id());
             let mut core = ServerCore::new(
                 yivacy_host::ServerParameters::DEFAULT,
+                None,
                 host,
                 Logger::new(None, "warn"),
             )
@@ -252,7 +275,6 @@ macro_rules! yivacy_tests {
                 }
             });
 
-            let mut client = PipeStream::connect(&pipe_name, Duration::from_secs(2)).unwrap();
             let send = |stream: &mut PipeStream, id: u64, req: &EngineRequest| {
                 let mut buf = Vec::new();
                 encode_framed_engine_request_into(id, req, &mut buf).unwrap();
@@ -265,64 +287,141 @@ macro_rules! yivacy_tests {
                 decode_engine_response_envelope(&bytes).unwrap()
             };
 
-            send(&mut client, 1, &EngineRequest::Hello { client_id: "c1".into() });
+            let mut ui = PipeStream::connect(&pipe_name, Duration::from_secs(2)).unwrap();
+            send(
+                &mut ui,
+                1,
+                &EngineRequest::Hello {
+                    client_id: "ui-1".into(),
+                    role: ClientRole::Ui,
+                },
+            );
             assert!(matches!(
-                recv(&mut client),
+                recv(&mut ui),
+                EngineResponseEnvelope {
+                    request_id: 1,
+                    response: EngineResponse::Hello(_)
+                }
+            ));
+
+            let mut tsf = PipeStream::connect(&pipe_name, Duration::from_secs(2)).unwrap();
+            send(
+                &mut tsf,
+                1,
+                &EngineRequest::Hello {
+                    client_id: "tsf-1".into(),
+                    role: ClientRole::Tsf,
+                },
+            );
+            assert!(matches!(
+                recv(&mut tsf),
                 EngineResponseEnvelope {
                     request_id: 1,
                     response: EngineResponse::Hello(ref hello),
-                } if !hello.debug_logging && hello.key_preflight.len() == 2
+                } if !hello.debug_logging && hello.key_preflight.len() == 3
             ));
 
-            send(&mut client, 2, &EngineRequest::Attach);
-            assert!(matches!(recv(&mut client), EngineResponseEnvelope { request_id: 2, response: EngineResponse::Update(_) }));
+            send(&mut tsf, 2, &EngineRequest::Attach);
+            assert!(matches!(
+                recv(&mut tsf),
+                EngineResponseEnvelope {
+                    request_id: 2,
+                    response: EngineResponse::Update(_)
+                }
+            ));
 
             send(
-                &mut client,
-                3,
-                &EngineRequest::RouteKeyEvent(KeyRouteRequest {
-                    phase: KeyEventPhase::Down,
-                    stroke: KeyStrokeView {
-                        virtual_key: b'N' as u16,
-                        unicode: Some('n'),
-                        ..Default::default()
+                &mut tsf,
+                0,
+                &EngineRequest::UpdatePresentation {
+                    anchor: ScreenRect {
+                        left: 100,
+                        top: 200,
+                        right: 110,
+                        bottom: 220,
                     },
-                    context: KeyContext {
-                        input_mode: yivacy_engine::ConfigInputMode::Chinese,
-                        ..Default::default()
-                    },
-                }),
+                    custom_ui: true,
+                },
             );
-            assert!(matches!(recv(&mut client), EngineResponseEnvelope { request_id: 3, response: EngineResponse::KeyDecision(_) }));
+            for (req_id, vk, ch) in [(3u64, b'N' as u16, 'n'), (4u64, b'I' as u16, 'i')] {
+                send(
+                    &mut tsf,
+                    req_id,
+                    &EngineRequest::RouteKeyEvent(KeyRouteRequest {
+                        phase: KeyEventPhase::Down,
+                        stroke: KeyStrokeView {
+                            virtual_key: vk,
+                            unicode: Some(ch),
+                            ..Default::default()
+                        },
+                        context: KeyContext {
+                            input_mode: yivacy_engine::ConfigInputMode::Chinese,
+                            ..Default::default()
+                        },
+                    }),
+                );
+                assert!(matches!(
+                    recv(&mut tsf),
+                    EngineResponseEnvelope {
+                        request_id,
+                        response: EngineResponse::KeyDecision(_)
+                    } if request_id == req_id
+                ));
+            }
 
-            // Send QueryCandidates (id 4) and Space RouteKeyEvent (id 5) back-to-back on the SAME pipe.
-            send(&mut client, 4, &EngineRequest::QueryCandidates { client_id: "c1".into(), refresh_id: 1 });
+            let push_env = recv(&mut ui);
+            let (cand_id, rev) = match push_env {
+                EngineResponseEnvelope {
+                    request_id: 0,
+                    response: EngineResponse::UiPush(UiPush::Snapshot(s)),
+                } => {
+                    assert!(s.visible && s.selectable);
+                    (s.candidates[0].id, s.revision)
+                }
+                other => panic!("expected UiPush::Snapshot, got {other:?}"),
+            };
+
+            // UI selects candidate -> TSF receives PushEdit(request_id == 0) + UI receives hidden State.
             send(
-                &mut client,
-                5,
-                &EngineRequest::RouteKeyEvent(KeyRouteRequest {
-                    phase: KeyEventPhase::Down,
-                    stroke: KeyStrokeView {
-                        virtual_key: 0x20,
-                        unicode: Some(' '),
-                        ..Default::default()
-                    },
-                    context: KeyContext {
-                        input_mode: yivacy_engine::ConfigInputMode::Chinese,
-                        ..Default::default()
-                    },
-                }),
+                &mut ui,
+                0,
+                &EngineRequest::UiSelect {
+                    candidate_id: cand_id,
+                    snapshot_revision: rev,
+                },
             );
-            let r_a = recv(&mut client);
-            let r_b = recv(&mut client);
-            let mut responses = std::collections::HashMap::new();
-            responses.insert(r_a.request_id, r_a.response);
-            responses.insert(r_b.request_id, r_b.response);
-            assert!(matches!(responses.get(&4), Some(EngineResponse::Update(v)) if v.candidates_selectable));
-            assert!(matches!(responses.get(&5), Some(EngineResponse::KeyDecision(d)) if d.view.as_ref().and_then(|v| v.commit.as_deref()) == Some("你")));
+            let tsf_push = recv(&mut tsf);
+            assert!(matches!(
+                tsf_push,
+                EngineResponseEnvelope {
+                    request_id: 0,
+                    response: EngineResponse::PushEdit(ref edit),
+                } if edit.commit.as_deref() == Some("你") && edit.end_composition
+            ));
+            let ui_hide = recv(&mut ui);
+            assert!(matches!(
+                ui_hide,
+                EngineResponseEnvelope {
+                    request_id: 0,
+                    response: EngineResponse::UiPush(UiPush::State(ref state)),
+                } if !state.visible
+            ));
 
-            send(&mut client, 6, &EngineRequest::Shutdown);
-            assert_eq!(recv(&mut client), EngineResponseEnvelope { request_id: 6, response: EngineResponse::Shutdown });
+            send(&mut tsf, 6, &EngineRequest::Shutdown { include_ui: true });
+            assert_eq!(
+                recv(&mut tsf),
+                EngineResponseEnvelope {
+                    request_id: 6,
+                    response: EngineResponse::Shutdown
+                }
+            );
+            assert!(matches!(
+                recv(&mut ui),
+                EngineResponseEnvelope {
+                    request_id: 0,
+                    response: EngineResponse::UiPush(UiPush::Shutdown)
+                }
+            ));
             assert!(host_dropped.load(Ordering::SeqCst));
             assert!(server_thread.join().unwrap());
         }

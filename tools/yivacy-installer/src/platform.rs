@@ -41,11 +41,10 @@ mod windows_platform {
     };
     use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
     use yivacy_ipc::engine::{EngineRequest, EngineResponse, ENGINE_PIPE_NAME};
-    use yivacy_ipc::{UiClientMessage, UI_PIPE_NAME};
     use yivacy_winpipe::{
-        engine as engine_transport, read_frame_after_idle, read_frame_timeout, write_frame_timeout,
-        PipeStream, ProcessMutex, ENGINE_SERVER_MUTEX_NAME, RUNTIME_SUPERVISOR_MUTEX_NAME,
-        UI_MUTEX_NAME,
+        engine as engine_transport, process_image_path, read_frame_after_idle, read_frame_timeout,
+        write_frame_timeout, PipeStream, ProcessMutex, ENGINE_SERVER_MUTEX_NAME,
+        RUNTIME_SUPERVISOR_MUTEX_NAME, UI_MUTEX_NAME,
     };
 
     const WORKER_TIMEOUT: Duration = Duration::from_secs(90);
@@ -100,7 +99,7 @@ mod windows_platform {
     }
 
     pub fn registered_runtime_dir() -> io::Result<Option<PathBuf>> {
-        yivacy_tsf::registered_dll()
+        yivacy_host::tsf_registration::registered_dll()
             .map_err(|error| tsf_error("read machine TSF DLL registration", error))
             .map(|path| path.and_then(|dll| dll.parent().map(Path::to_path_buf)))
     }
@@ -464,20 +463,13 @@ mod windows_platform {
                 })?;
 
             if saw_inaccessible
-                || processes
-                    .iter()
-                    .any(|process| file_name_eq(&process.image, SERVER_EXE))
+                || processes.iter().any(|process| {
+                    file_name_eq(&process.image, SERVER_EXE) || file_name_eq(&process.image, UI_EXE)
+                })
             {
-                request_engine_shutdown(&roots);
+                request_engine_shutdown(&roots, true);
             }
             let server_deadline = Instant::now() + SERVER_GRACEFUL_STOP_WAIT;
-            if saw_inaccessible
-                || processes
-                    .iter()
-                    .any(|process| file_name_eq(&process.image, UI_EXE))
-            {
-                request_ui_shutdown(&roots);
-            }
             let ui_deadline = Instant::now() + UI_GRACEFUL_STOP_WAIT;
 
             let mut needs_worker_stop = saw_inaccessible;
@@ -505,12 +497,12 @@ mod windows_platform {
         }
 
         fn disable_user_profile(&mut self) -> io::Result<()> {
-            yivacy_tsf::disable_current_user()
+            yivacy_host::tsf_registration::disable_current_user()
                 .map_err(|error| tsf_error("disable current-user TSF profile", error))
         }
 
         fn enable_user_profile(&mut self) -> io::Result<()> {
-            yivacy_tsf::enable_current_user()
+            yivacy_host::tsf_registration::enable_current_user()
                 .map_err(|error| tsf_error("enable current-user TSF profile", error))
         }
 
@@ -571,7 +563,7 @@ mod windows_platform {
 
         fn verify(&mut self, dll: &Path) -> io::Result<()> {
             self.release_runtime_suppression();
-            let registered = yivacy_tsf::registered_dll()
+            let registered = yivacy_host::tsf_registration::registered_dll()
                 .map_err(|error| tsf_error("verify TSF DLL registration", error))?
                 .ok_or_else(|| io::Error::other("the TSF DLL registration is missing"))?;
             if !same_path(&registered, dll) {
@@ -763,12 +755,12 @@ mod windows_platform {
                 },
                 WorkerPacket::Register { dll_path } => {
                     status_reply(validate_worker_dll(&dll_path).and_then(|()| {
-                        yivacy_tsf::register_privileged(&dll_path)
+                        yivacy_host::tsf_registration::register_privileged(&dll_path)
                             .map_err(|error| tsf_error("register privileged TSF service", error))
                     }))
                 }
                 WorkerPacket::Unregister => status_reply(
-                    yivacy_tsf::unregister_privileged()
+                    yivacy_host::tsf_registration::unregister_privileged()
                         .map_err(|error| tsf_error("unregister privileged TSF service", error)),
                 ),
                 WorkerPacket::Finish => {
@@ -1013,17 +1005,12 @@ mod windows_platform {
         let mut ui_ready = false;
         let mut last_error = None;
         while Instant::now() < *deadline {
-            if !engine_ready {
-                match engine_handshake(directory) {
-                    Ok(()) => engine_ready = true,
-                    Err(error) => last_error = Some(error),
+            match runtime_ipc_status(directory) {
+                Ok((engine, ui)) => {
+                    engine_ready = engine;
+                    ui_ready = ui;
                 }
-            }
-            if engine_ready && !ui_ready {
-                match ui_handshake(directory) {
-                    Ok(()) => ui_ready = true,
-                    Err(error) => last_error = Some(error),
-                }
+                Err(error) => last_error = Some(error),
             }
             if engine_ready && ui_ready {
                 return Ok(());
@@ -1048,51 +1035,33 @@ mod windows_platform {
         ))
     }
 
-    enum PipeKind {
-        Engine,
-        Ui,
-    }
-
-    fn connect_verified_pipe(
-        kind: PipeKind,
-        client_id: &str,
-        roots: &[PathBuf],
-    ) -> io::Result<PipeStream> {
-        let (pipe_name, expected_exe) = match kind {
-            PipeKind::Engine => (ENGINE_PIPE_NAME, SERVER_EXE),
-            PipeKind::Ui => (UI_PIPE_NAME, UI_EXE),
-        };
-        let mut pipe = PipeStream::connect(pipe_name, IPC_TIMEOUT).map_err(pipe_error)?;
+    fn connect_verified_engine_pipe(client_id: &str, roots: &[PathBuf]) -> io::Result<PipeStream> {
+        let mut pipe = PipeStream::connect(ENGINE_PIPE_NAME, IPC_TIMEOUT).map_err(pipe_error)?;
         let image = pipe_server_image(&pipe)?;
-        if !file_name_eq(&image, expected_exe) || !runtime_image_in_roots(&image, roots) {
+        if !file_name_eq(&image, SERVER_EXE) || !runtime_image_in_roots(&image, roots) {
             return Err(io::Error::other(format!(
                 "管道连接到 {}，预期位于 {:?}",
                 image.display(),
                 roots
             )));
         }
-        match kind {
-            PipeKind::Engine => {
-                let _ =
-                    engine_transport::handshake(&mut pipe, client_id, Instant::now() + IPC_TIMEOUT)
-                        .map_err(io::Error::from)?;
-            }
-            PipeKind::Ui => {
-                yivacy_winpipe::ui::handshake(&mut pipe, client_id, IPC_TIMEOUT)
-                    .map_err(io::Error::from)?;
-            }
-        }
+        let _ = engine_transport::handshake(&mut pipe, client_id, Instant::now() + IPC_TIMEOUT)
+            .map_err(io::Error::from)?;
         Ok(pipe)
     }
 
-    fn engine_handshake(directory: &Path) -> io::Result<()> {
-        let mut pipe = connect_verified_pipe(
-            PipeKind::Engine,
-            "installer-verify",
-            &[directory.to_path_buf()],
-        )?;
+    fn runtime_ipc_status(directory: &Path) -> io::Result<(bool, bool)> {
+        let roots = [directory.to_path_buf()];
+        let mut pipe = connect_verified_engine_pipe("installer-verify", &roots)?;
         match engine_exchange(&mut pipe, &EngineRequest::Status)? {
-            EngineResponse::Status(_) => Ok(()),
+            EngineResponse::Status(status) => {
+                let ui_ready = status.ui_pid.is_some_and(|pid| {
+                    process_image_path(pid).is_ok_and(|path| {
+                        file_name_eq(&path, UI_EXE) && runtime_image_in_roots(&path, &roots)
+                    })
+                });
+                Ok((true, ui_ready))
+            }
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "the engine did not return its status after the hello handshake",
@@ -1106,11 +1075,6 @@ mod windows_platform {
     ) -> io::Result<EngineResponse> {
         engine_transport::exchange(pipe, request, Instant::now() + IPC_TIMEOUT)
             .map_err(io::Error::from)
-    }
-
-    fn ui_handshake(directory: &Path) -> io::Result<()> {
-        connect_verified_pipe(PipeKind::Ui, "installer-verify", &[directory.to_path_buf()])
-            .map(|_| ())
     }
 
     fn pipe_server_image(pipe: &PipeStream) -> io::Result<PathBuf> {
@@ -1337,21 +1301,11 @@ mod windows_platform {
         }
     }
 
-    fn request_engine_shutdown(roots: &[PathBuf]) {
-        let Ok(mut pipe) = connect_verified_pipe(PipeKind::Engine, "installer-stop-runtime", roots)
-        else {
+    fn request_engine_shutdown(roots: &[PathBuf], include_ui: bool) {
+        let Ok(mut pipe) = connect_verified_engine_pipe("installer-stop-runtime", roots) else {
             return;
         };
-        let _ = engine_exchange(&mut pipe, &EngineRequest::Shutdown);
-    }
-
-    fn request_ui_shutdown(roots: &[PathBuf]) {
-        let Ok(mut pipe) = connect_verified_pipe(PipeKind::Ui, "installer-stop-runtime", roots)
-        else {
-            return;
-        };
-        let _ =
-            yivacy_winpipe::ui::write_message(&mut pipe, &UiClientMessage::Shutdown, IPC_TIMEOUT);
+        let _ = engine_exchange(&mut pipe, &EngineRequest::Shutdown { include_ui });
     }
 
     fn system_ctfmon_path() -> io::Result<PathBuf> {

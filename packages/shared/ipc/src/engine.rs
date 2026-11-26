@@ -1,17 +1,12 @@
-//! Engine channel: the only path between the Windows TSF bridge and the
-//! algorithm backend process, also used directly by the settings UI.
+//! Engine channel: the single path connecting the TSF bridge, candidate/settings UI,
+//! and CLI/installer tools to the engine server process.
 //!
 //! Frames are length-prefixed compact binary payloads bounded by
 //! [`crate::MAX_REQUEST_BYTES`], multiplexed by `request_id` on one duplex
-//! connection. A connection starts with [`EngineRequest::Hello`]; the backend
-//! answers with [`EngineResponse::Hello`]. A background candidate query can emit
-//! one [`EngineResponse::CandidatePreview`] batch before the terminal
-//! [`EngineResponse::Update`].
-//!
-//! The wire request/response types here stay independent from internal
-//! `yivacy-types` values, sharing stable rule types from `yivacy-rules`.
+//! connection. `request_id >= 1` carries request/response pairs; `request_id == 0`
+//! carries fire-and-forget async notifications and server pushes.
 
-use crate::candidate::CandidateItem;
+use crate::candidate::{CandidateViewport, HostCandidateBatch, ScreenRect, UiPush};
 use crate::ProtocolErrorCode;
 use serde::{Deserialize, Serialize};
 
@@ -46,12 +41,22 @@ fn is_zero_u16(value: &u16) -> bool {
     *value == 0
 }
 
-pub(crate) fn is_zero_u32(value: &u32) -> bool {
+fn is_zero_u32(value: &u32) -> bool {
     *value == 0
 }
 
 fn is_empty_modifiers(value: &KeyModifiers) -> bool {
     value.0 == 0
+}
+
+/// Role declared by a client connection during [`EngineRequest::Hello`].
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientRole {
+    #[default]
+    Tsf,
+    Ui,
+    Control,
 }
 
 /// One normalized platform key-down event; key-up is routed only for a key whose release the engine awaits.
@@ -84,6 +89,7 @@ pub struct KeyStrokeView {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct KeyContext {
     pub input_mode: InputMode,
+    /// Present only when the TSF host renders candidates itself (`custom_ui == false`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewport: Option<KeyCandidateViewport>,
     /// True when the host saw another key press while awaiting this tap release.
@@ -100,6 +106,62 @@ pub struct KeyRouteRequest {
     pub stroke: KeyStrokeView,
     pub phase: KeyEventPhase,
     pub context: KeyContext,
+}
+
+/// Minimal document edit payload carried between engine server and TSF without candidate arrays.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct TextEdit {
+    pub composing: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub preedit: String,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub cursor_utf16: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    pub end_composition: bool,
+    pub teardown_policy: TeardownPolicy,
+}
+
+impl TextEdit {
+    pub fn ended() -> Self {
+        Self {
+            composing: false,
+            preedit: String::new(),
+            cursor_utf16: 0,
+            commit: None,
+            end_composition: true,
+            teardown_policy: TeardownPolicy::CommitPreedit,
+        }
+    }
+
+    pub fn literal_commit(preedit: String, cursor_utf16: u32) -> Self {
+        let utf16_len = preedit.encode_utf16().count() as u32;
+        Self {
+            composing: false,
+            cursor_utf16: cursor_utf16.min(utf16_len),
+            commit: Some(preedit.clone()),
+            preedit,
+            end_composition: true,
+            teardown_policy: TeardownPolicy::CommitPreedit,
+        }
+    }
+
+    pub fn same_text(&self, other: &Self) -> bool {
+        self.composing == other.composing
+            && self.preedit == other.preedit
+            && self.cursor_utf16 == other.cursor_utf16
+            && self.commit == other.commit
+            && self.end_composition == other.end_composition
+    }
+
+    pub fn teardown(&self) -> Self {
+        match self.teardown_policy {
+            TeardownPolicy::CommitPreedit => {
+                Self::literal_commit(self.preedit.clone(), self.cursor_utf16)
+            }
+            TeardownPolicy::CancelComposition => Self::ended(),
+        }
+    }
 }
 
 /// Requests one bounded page from a user dictionary layer.
@@ -130,12 +192,14 @@ pub struct UserDataExportRequest {
     pub path: String,
 }
 
-/// One request from a bridge or tool connection.
+/// One request or one-way notification (`request_id == 0`) sent to the engine server.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
 pub enum EngineRequest {
     Hello {
         client_id: String,
+        #[serde(default)]
+        role: ClientRole,
     },
     Attach,
     Detach,
@@ -145,11 +209,20 @@ pub enum EngineRequest {
     },
     /// A complete key-down or key-up event for engine-side routing.
     RouteKeyEvent(KeyRouteRequest),
-    /// Background query for the active session owned by this main client.
-    QueryCandidates {
-        client_id: String,
-        refresh_id: u64,
+    /// One-way TSF update reporting caret anchor and whether custom UI is active (`request_id == 0`).
+    UpdatePresentation {
+        anchor: ScreenRect,
+        custom_ui: bool,
     },
+    /// Language-bar request to open the Settings window.
+    OpenSettings,
+    /// One-way UI candidate selection notification (`request_id == 0`).
+    UiSelect {
+        candidate_id: u32,
+        snapshot_revision: u64,
+    },
+    /// One-way UI viewport measurement notification (`request_id == 0`).
+    UiViewport(CandidateViewport),
     /// Returns a bounded page and the current total for one dictionary layer.
     UserDictionaryPage(UserDictionaryPageRequest),
     /// Deletes one word from one dictionary layer.
@@ -159,7 +232,10 @@ pub enum EngineRequest {
     /// Writes a complete learning export to a caller-selected file.
     UserDataExport(UserDataExportRequest),
     Status,
-    Shutdown,
+    Shutdown {
+        #[serde(default)]
+        include_ui: bool,
+    },
 }
 
 /// Greeting configuration pushed by the backend on [`EngineRequest::Hello`].
@@ -171,22 +247,27 @@ pub struct EngineHello {
     pub key_preflight: Vec<KeyPreflightRule>,
 }
 
-/// One response frame; a preview batch precedes the terminal session-view update.
+/// One response frame (`request_id >= 1`) or async server push (`request_id == 0`).
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
 pub enum EngineResponse {
     /// Greeting reply carrying server-owned debug and key-preflight state.
     Hello(EngineHello),
-    /// First selectable candidate batch; the terminal Update follows.
-    CandidatePreview(SessionView),
-    Update(SessionView),
+    /// Minimal document edit returned for Attach/Cancel/CommitCandidate.
+    Update(TextEdit),
     KeyDecision(KeyDecisionResponse),
+    /// Async document edit pushed to TSF when the UI commits a candidate (`request_id == 0`).
+    PushEdit(TextEdit),
+    /// Async candidate list pushed to TSF only in UIless mode (`custom_ui == false`, `request_id == 0`).
+    PushHostCandidates(HostCandidateBatch),
+    /// Async UI update pushed to the subscribed UI process (`request_id == 0`).
+    UiPush(UiPush),
     Error {
         /// Stable numeric code, see [`error_code`].
         code: u32,
     },
     Status(EngineStatus),
-    /// The request completed without returning a session view.
+    /// The request completed without returning a document edit.
     Ack,
     /// One bounded user dictionary page.
     UserDictionaryPage(UserDictionaryPageResponse),
@@ -202,7 +283,7 @@ pub struct UserDictionaryPageResponse {
     pub entries: Vec<UserDictionaryEntry>,
 }
 
-/// Result of routing one key. A pass-through result may carry a view that
+/// Result of routing one key. A pass-through result may carry a `TextEdit` that
 /// commits the current raw pre-edit before Windows receives the original key.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct KeyDecisionResponse {
@@ -210,50 +291,11 @@ pub struct KeyDecisionResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effect: Option<KeyEffect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub view: Option<SessionView>,
+    pub edit: Option<TextEdit>,
     /// True when the engine waits for this key's release (a tap mapping), so
     /// the host routes that release with `KeyEventPhase::Up`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub awaits_release: bool,
-}
-
-/// How a session update changes the receiver's candidate contents.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CandidateUpdateKind {
-    Keep,
-    Replace,
-    Append,
-}
-
-/// Backend composition metadata and an explicit candidate-content update.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct SessionView {
-    /// True while the session holds an uncommitted code buffer.
-    pub composing: bool,
-    /// Pre-edit text as UTF-8.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub preedit: String,
-    /// Caret offset inside the pre-edit, in UTF-16 code units.
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
-    pub cursor_utf16: u32,
-    /// Text to insert when this action committed, as UTF-8.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub commit: Option<String>,
-    /// True when the host composition must be ended by this update.
-    pub end_composition: bool,
-    /// How the host should finish this composition if an update fails.
-    pub teardown_policy: TeardownPolicy,
-    /// False while candidates describe an earlier composition state.
-    pub candidates_selectable: bool,
-    /// Candidate batch these rows belong to; a page reported for an older
-    /// generation is resolved against the engine's fresh table instead.
-    pub generation: u64,
-    /// How this message changes the receiver's candidate contents.
-    pub candidate_update: CandidateUpdateKind,
-    /// Ordered result set; CandidatePreview carries its first transfer batch.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub candidates: Vec<CandidateItem>,
 }
 
 /// Backend health and identity, returned for [`EngineRequest::Status`].
@@ -267,6 +309,8 @@ pub struct EngineStatus {
     pub learning_pending: u64,
     pub dictionary_size: usize,
     pub session_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_pid: Option<u32>,
 }
 
 /// Multiplexed request envelope carried on the engine pipe.
@@ -284,8 +328,8 @@ pub struct EngineResponseEnvelope {
 }
 
 pub use crate::codec::{
-    encode_framed_candidate_append_into, encode_framed_candidate_preview_into,
     encode_framed_engine_request_into, encode_framed_engine_response_into,
+    encode_framed_ui_push_append_into, encode_framed_ui_push_snapshot_into,
 };
 
 /// Decodes one multiplexed request envelope.

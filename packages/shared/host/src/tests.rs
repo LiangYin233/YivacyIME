@@ -287,4 +287,13 @@ macro_rules! yivacy_tests {
             assert_eq!(std::fs::read(tx.root.dictionary_manifest()).unwrap(), b"{}");
         }
     };
+    (tsf_registration) => {
+        use super::*;
+
+        #[test]
+        fn guid_registry_formatting_uses_uppercase_braced_layout() {
+            let formatted = guid_registry_text(&CLSID_YIVACY_IME);
+            assert_eq!(formatted, "{81071AD1-BCF4-4EE4-A598-93CC8954DC01}");
+        }
+    };
 }

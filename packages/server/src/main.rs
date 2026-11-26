@@ -24,7 +24,7 @@ use std::sync::Arc;
 #[cfg(windows)]
 use yivacy_host::DataRoot;
 #[cfg(windows)]
-use yivacy_winpipe::{ProcessMutex, ENGINE_SERVER_MUTEX_NAME};
+use yivacy_winpipe::{ProcessMutex, ENGINE_SERVER_MUTEX_NAME, UI_MUTEX_NAME};
 
 /// Usage or unsupported platform.
 const EXIT_USAGE: u8 = 2;
@@ -51,6 +51,44 @@ fn runtime_settings_error(error: impl std::fmt::Debug) -> ExitCode {
         "yivacy-server: runtime settings are not usable ({error:?})"
     ));
     ExitCode::from(EXIT_USAGE)
+}
+
+#[cfg(windows)]
+pub(crate) fn sibling_ui_executable() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let directory = exe.parent()?;
+    Some(directory.join("yivacy-ui.exe"))
+}
+
+#[cfg(windows)]
+pub(crate) fn spawn_ui_process(logs_dir: Option<&Path>, open_settings: bool) {
+    let Some(ui_path) = sibling_ui_executable() else {
+        return;
+    };
+    if !ui_path.is_file() || (!open_settings && ProcessMutex::exists(UI_MUTEX_NAME)) {
+        return;
+    }
+    let Some(directory) = ui_path.parent() else {
+        return;
+    };
+    let mut command = if let Some(logs_dir) = logs_dir {
+        let _ = std::fs::create_dir_all(logs_dir);
+        let log_path = logs_dir.join("ui.log");
+        match yivacy_host::process::logged_command(&ui_path, directory, &log_path) {
+            Ok(command) => command,
+            Err(_) => yivacy_host::process::hidden_null_command(&ui_path, directory),
+        }
+    } else {
+        yivacy_host::process::hidden_null_command(&ui_path, directory)
+    };
+    if open_settings {
+        command.arg("--settings");
+    }
+    if let Err(error) = command.spawn() {
+        report(format!(
+            "yivacy-server: failed to spawn UI process ({error})"
+        ));
+    }
 }
 
 fn main() -> ExitCode {
@@ -140,11 +178,6 @@ fn run(options: Options) -> ExitCode {
     };
     use server::{EngineHost, HostOptions};
 
-    let mut server_options = server::ServerOptions {
-        log_path: options.log,
-        log_level: "warn".to_owned(),
-        parameters: yivacy_host::ServerParameters::DEFAULT,
-    };
     let data_dir = options
         .data_dir
         .unwrap_or_else(yivacy_host::default_data_dir);
@@ -152,16 +185,22 @@ fn run(options: Options) -> ExitCode {
         Ok(root) => root,
         Err(error) => return runtime_settings_error(error),
     };
+    let logs_dir = root.logs_dir().to_path_buf();
+    let mut server_options = server::ServerOptions {
+        log_path: options.log,
+        logs_dir: Some(logs_dir.clone()),
+        log_level: "warn".to_owned(),
+        parameters: yivacy_host::ServerParameters::DEFAULT,
+    };
     let mut transaction = root.transaction();
     if let Err(error) = transaction.ensure_layout() {
         return runtime_settings_error(error);
     }
+    let test_dictionary = options.dictionary.is_some();
     let mut host_options = HostOptions {
         dictionary: options.dictionary,
         ..HostOptions::default()
     };
-    // The server owns persisted runtime settings; launchers only name the data
-    // root and, for tests, one explicit dictionary image.
     match transaction.read_or_create_runtime_config() {
         Ok(config) => {
             server_options.log_level = config.log_level.clone();
@@ -207,6 +246,9 @@ fn run(options: Options) -> ExitCode {
             status.learning_pending
         ))
     );
+    if !test_dictionary && !ProcessMutex::exists(UI_MUTEX_NAME) {
+        spawn_ui_process(Some(&logs_dir), false);
+    }
     match server::serve(host, server_options) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

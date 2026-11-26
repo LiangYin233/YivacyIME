@@ -31,7 +31,7 @@ pub(super) fn engine_command(command: EngineCommand) -> i32 {
 
         let (name, request) = match command {
             EngineCommand::Status => ("status", EngineRequest::Status),
-            EngineCommand::Stop => ("stop", EngineRequest::Shutdown),
+            EngineCommand::Stop => ("stop", EngineRequest::Shutdown { include_ui: false }),
         };
         match exchange_once(
             "yivacy-cli",
@@ -75,7 +75,7 @@ pub(super) fn engine_command(command: EngineCommand) -> i32 {
 pub(super) fn tsf_activate() -> i32 {
     #[cfg(windows)]
     {
-        match yivacy_tsf::activate_current_user() {
+        match yivacy_host::tsf_registration::activate_current_user() {
             Ok(()) => {
                 println!("TSF profile activation succeeded");
                 0
@@ -135,9 +135,9 @@ pub(super) fn tsf_registration(register: bool, dll_path: Option<&Path>) -> i32 {
                     return 4;
                 }
             };
-            yivacy_tsf::register_current_user_at(&resolved)
+            yivacy_host::tsf_registration::register_privileged(&resolved)
         } else {
-            yivacy_tsf::unregister_current_user()
+            yivacy_host::tsf_registration::unregister_current_user()
         };
         match result {
             Ok(()) => {

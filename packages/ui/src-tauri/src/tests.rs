@@ -98,20 +98,9 @@ macro_rules! yivacy_tests {
         use std::sync::mpsc;
         use yivacy_ipc::{CandidateItem, ScreenRect};
 
-        fn test_peer(
-            connection: u64,
-            client_id: &str,
-            capacity: usize,
-        ) -> (PeerSender, mpsc::Receiver<UiServerMessage>) {
+        fn test_sender(capacity: usize) -> (UiSender, mpsc::Receiver<EngineRequest>) {
             let (tx, rx) = mpsc::sync_channel(capacity);
-            (
-                PeerSender {
-                    connection,
-                    client_id: client_id.to_owned(),
-                    sender: Arc::new(Mutex::new(Some(PeerSink::Test(tx)))),
-                },
-                rx,
-            )
+            (UiSender::test(tx), rx)
         }
 
         fn snapshot(revision: u64, visible: bool, selectable: bool) -> CandidateSnapshot {
@@ -143,94 +132,67 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn routing_fences_stale_connections_and_preserves_layout_on_tail_append() {
+        fn routing_tracks_revisions_layout_append_and_reconnect_clears_surface() {
             let mut routing = CandidateRouting::default();
-            let (peer_a1, _rx_a1) = test_peer(1, "client-a", 4);
-            let (peer_a2, _rx_a2) = test_peer(2, "client-a", 4);
-            let (peer_b, _rx_b) = test_peer(3, "client-b", 4);
+            let (sender_a, _rx_a) = test_sender(4);
+            let (sender_b, _rx_b) = test_sender(4);
 
-            assert!(!routing.connected(&peer_a1));
-            assert!(routing.apply_snapshot(&peer_a1, &snapshot(1, true, true)));
+            assert!(!routing.connected(sender_a));
+            assert!(routing.apply_snapshot(&snapshot(1, true, true)));
             let snap_rev = routing.snapshot_revision();
             let layout_rev = routing.layout_revision();
 
             // Tail append increments `revision` while keeping layout/snapshot revisions pinned.
             let append_rev = routing
-                .append_candidates(
-                    &peer_a1,
-                    &[CandidateItem {
-                        id: 103,
-                        text: "三".into(),
-                        annotation: None,
-                    }],
-                )
-                .expect("owner tail append should succeed");
+                .append_candidates(&[CandidateItem {
+                    id: 103,
+                    text: "三".into(),
+                    annotation: None,
+                }])
+                .expect("tail append should succeed");
             assert!(append_rev > layout_rev);
             assert_eq!(routing.layout_revision(), layout_rev);
             assert_eq!(routing.snapshot_revision(), snap_rev);
 
             // Unchanged state update is a no-op; modified state opens a new layout revision.
             assert!(routing
-                .apply_state(
-                    &peer_a1,
-                    CandidateStateUpdate {
-                        visible: true,
-                        selectable: true,
-                        anchor: snapshot(1, true, true).anchor,
-                    }
-                )
+                .apply_state(CandidateStateUpdate {
+                    visible: true,
+                    selectable: true,
+                    anchor: snapshot(1, true, true).anchor,
+                })
                 .is_none());
             let new_layout = routing
-                .apply_state(
-                    &peer_a1,
-                    CandidateStateUpdate {
-                        visible: true,
-                        selectable: false,
-                        anchor: snapshot(1, true, true).anchor,
-                    },
-                )
+                .apply_state(CandidateStateUpdate {
+                    visible: true,
+                    selectable: false,
+                    anchor: snapshot(1, true, true).anchor,
+                })
                 .expect("changed selectable state should advance layout revision");
             assert_eq!(routing.layout_revision(), new_layout);
             assert_eq!(routing.snapshot_revision(), snap_rev);
 
-            // Reconnecting peer A replaces old connection and clears active ownership.
-            assert!(routing.connected(&peer_a2));
+            // Disconnect clears active snapshot; reconnect clears any remaining snapshot.
+            assert!(routing.disconnected());
             assert!(routing.snapshot().is_none());
-            assert!(!routing.apply_snapshot(&peer_a1, &snapshot(2, true, true)));
+            assert!(!routing.apply_snapshot(&snapshot(2, true, true)));
+            assert!(!routing.connected(sender_b));
+            assert!(routing.apply_snapshot(&snapshot(3, true, true)));
 
-            // Peer B cannot hide an unowned surface, then claims ownership when visible.
-            assert!(!routing.connected(&peer_b));
-            assert!(!routing.apply_snapshot(&peer_b, &snapshot(3, false, false)));
-            assert!(routing.apply_snapshot(&peer_b, &snapshot(3, true, true)));
-
-            // Stale peer A disconnect does not disturb Peer B's active surface.
-            assert!(!routing.disconnected(1, "client-a"));
-            assert!(routing.snapshot().is_some());
-
-            // Hiding via local close request hides the surface once while keeping owner routing intact.
+            // Local close request hides the surface once.
             assert!(routing.hide_active_snapshot().is_some());
             assert!(routing.hide_active_snapshot().is_none());
             let hidden = routing.snapshot().unwrap();
             assert!(!hidden.visible);
             assert!(!hidden.selectable);
-            assert!(routing
-                .apply_state(
-                    &peer_b,
-                    CandidateStateUpdate {
-                        visible: true,
-                        selectable: true,
-                        anchor: snapshot(3, true, true).anchor,
-                    }
-                )
-                .is_some());
         }
 
         #[test]
         fn routing_validates_selects_viewports_and_queue_backpressure() {
             let mut routing = CandidateRouting::default();
-            let (peer, rx) = test_peer(10, "client-main", 1);
-            routing.connected(&peer);
-            routing.apply_snapshot(&peer, &snapshot(7, true, true));
+            let (sender, rx) = test_sender(1);
+            routing.connected(sender);
+            routing.apply_snapshot(&snapshot(7, true, true));
             let snap_rev = routing.snapshot_revision();
 
             assert_eq!(
@@ -280,7 +242,7 @@ macro_rules! yivacy_tests {
             );
             assert!(matches!(
                 rx.try_recv(),
-                Ok(UiServerMessage::Select {
+                Ok(EngineRequest::UiSelect {
                     candidate_id: 102,
                     snapshot_revision: 7,
                 })

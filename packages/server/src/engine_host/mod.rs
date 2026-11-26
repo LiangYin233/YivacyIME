@@ -2,7 +2,7 @@ mod host;
 mod view;
 
 pub use host::{ConnectionId, EngineHost, HostOptions};
-pub(crate) use host::{HostWork, QueryId, RequestId};
+pub(crate) use host::{HostPush, HostStep, HostWork, QueryId, RequestId};
 
 use yivacy_ipc::engine::EngineResponse;
 

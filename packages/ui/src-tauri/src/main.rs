@@ -17,7 +17,7 @@ use crate::application::{
     acquire_single_instance, configure_settings_backdrop, disable_candidate_dwm_transitions,
 };
 use crate::candidate_window::{
-    set_candidate_snapshot_inner, set_candidate_window_visible, start_candidate_server,
+    set_candidate_snapshot_inner, set_candidate_window_visible, start_candidate_client,
     CandidateState,
 };
 use crate::diagnostics::ui_debug;
@@ -164,7 +164,7 @@ fn main() {
                 set_candidate_window_visible(&window, false)?;
             }
             if !preview_mode {
-                start_candidate_server(app.handle().clone(), state);
+                start_candidate_client(app.handle().clone(), state);
             }
             Ok(())
         })

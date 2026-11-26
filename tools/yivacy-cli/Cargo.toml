@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
-yivacy-host.workspace = true
+yivacy-host = { workspace = true, features = ["tsf-registration"] }
 serde_json.workspace = true
 yivacy-dict.workspace = true
 yivacy-ipc.workspace = true
@@ -20,9 +20,6 @@ yivacy-rime-import.workspace = true
 yivacy-types.workspace = true
 yivacy-user.workspace = true
 yivacy-winpipe.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-yivacy-tsf.workspace = true
 
 [lints]
 workspace = true

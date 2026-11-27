@@ -38,7 +38,7 @@ macro_rules! yivacy_tests {
             );
             assert_eq!(below.y, 224 - CANDIDATE_SHADOW_PADDING_TOP_PX as i32);
 
-            // Near bottom-right corner: flips above anchor and shifts left, never leaving work area.
+            // Near bottom-right corner: flips above anchor and clamps right edge to work area.
             let flipped = candidate_window_position(
                 ScreenRect {
                     left: 1850,
@@ -56,6 +56,23 @@ macro_rules! yivacy_tests {
             );
             assert!(flipped.x + size.width as i32 <= work.right);
             assert!(flipped.x >= work.left);
+
+            // Overflowing the right edge clamps the window flush with the work area right edge.
+            let right_edge_size = PhysicalSize::new(400, 120);
+            let clamped = candidate_window_position(
+                ScreenRect {
+                    left: 1600,
+                    top: 200,
+                    right: 1610,
+                    bottom: 224,
+                },
+                work,
+                right_edge_size,
+                1.0,
+            );
+            assert_eq!(clamped.x, 1920 - 400);
+            assert!(clamped.x >= work.left);
+            assert!(clamped.x + right_edge_size.width as i32 <= work.right);
         }
 
         #[test]

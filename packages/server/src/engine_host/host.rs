@@ -228,16 +228,16 @@ impl CandidateProjection {
         candidates_changed: bool,
         candidates_current: bool,
         next_revision: &mut u64,
-    ) {
-        if matches!(snapshot.status, SnapshotStatus::Idle) || snapshot.preedit.is_empty() {
+    ) -> bool {
+        if is_composition_ended(snapshot) {
             self.clear(snapshot.generation);
-            return;
+            return true;
         }
         if candidates_changed {
             let items = view::candidate_items(snapshot);
             if items.is_empty() {
                 self.clear(snapshot.generation);
-                return;
+                return false;
             }
             self.snapshot_revision = *next_revision;
             *next_revision = next_revision.wrapping_add(1).max(1);
@@ -252,6 +252,7 @@ impl CandidateProjection {
             self.visible = !self.candidates.is_empty();
             self.selectable = candidates_current && self.visible;
         }
+        false
     }
 
     fn to_ui_snapshot(&self, anchor: ScreenRect) -> CandidateSnapshot {
@@ -852,10 +853,11 @@ impl EngineHost {
         active.query_in_flight = None;
         let deferred_key = active.deferred_key.take();
 
+        let mut composition_ended = false;
         if let Ok(Some(query_result)) = result {
             if let Ok(Some(applied)) = active.session.apply_candidate_query(query_result) {
                 let current = active.session.candidates_current();
-                active.projection.apply_snapshot(
+                composition_ended = active.projection.apply_snapshot(
                     &applied.snapshot,
                     true,
                     current,
@@ -865,6 +867,9 @@ impl EngineHost {
         }
 
         if let Some((key_request_id, route)) = deferred_key {
+            if composition_ended {
+                active.presentation = None;
+            }
             let key_step = self.start_route_key(key_request_id, owner, route);
             step.replies.extend(key_step.replies);
             step.pushes.extend(key_step.pushes);
@@ -872,7 +877,7 @@ impl EngineHost {
             return step;
         }
 
-        self.reconcile_active_session(&mut step);
+        self.reconcile_after_snapshot(composition_ended, &mut step);
         step
     }
 
@@ -1026,6 +1031,15 @@ impl EngineHost {
         step
     }
 
+    fn reconcile_after_snapshot(&mut self, composition_ended: bool, step: &mut HostStep) {
+        self.reconcile_active_session(step);
+        if composition_ended {
+            if let Some(active) = self.session.as_mut() {
+                active.presentation = None;
+            }
+        }
+    }
+
     fn reconcile_active_session(&mut self, step: &mut HostStep) {
         let ui_connection = self.ui_connection;
         let Some(active) = self.session.as_mut() else {
@@ -1114,16 +1128,16 @@ impl EngineHost {
         step.replies
             .push((request_id, EngineResponse::KeyDecision(response)));
 
-        if let Some(snapshot) = decision.snapshot.as_deref() {
+        let composition_ended = decision.snapshot.as_deref().is_some_and(|snapshot| {
             active.projection.apply_snapshot(
                 snapshot,
                 decision.candidates_changed,
                 decision.candidates_current,
                 &mut self.next_snapshot_revision,
-            );
-        }
+            )
+        });
 
-        self.reconcile_active_session(&mut step);
+        self.reconcile_after_snapshot(composition_ended, &mut step);
         step
     }
 
@@ -1143,13 +1157,13 @@ impl EngineHost {
         };
         let mut step = HostStep::default();
         let edit = view::text_edit(&result.snapshot, active.session.teardown_policy());
-        active.projection.apply_snapshot(
+        let composition_ended = active.projection.apply_snapshot(
             &result.snapshot,
             true,
             active.session.candidates_current(),
             &mut self.next_snapshot_revision,
         );
-        self.reconcile_active_session(&mut step);
+        self.reconcile_after_snapshot(composition_ended, &mut step);
         step.replies
             .push((request_id, EngineResponse::Update(edit)));
         step
@@ -1177,13 +1191,13 @@ impl EngineHost {
         let mut step = HostStep::default();
         let edit = view::text_edit(&result.snapshot, active.session.teardown_policy());
         let candidates_current = active.session.candidates_current();
-        active.projection.apply_snapshot(
+        let composition_ended = active.projection.apply_snapshot(
             &result.snapshot,
             true,
             candidates_current,
             &mut self.next_snapshot_revision,
         );
-        self.reconcile_active_session(&mut step);
+        self.reconcile_after_snapshot(composition_ended, &mut step);
         step.replies
             .push((request_id, EngineResponse::Update(edit)));
         step
@@ -1253,7 +1267,7 @@ impl EngineHost {
         };
         let edit = view::text_edit(&result.snapshot, active.session.teardown_policy());
         let candidates_current = active.session.candidates_current();
-        active.projection.apply_snapshot(
+        let composition_ended = active.projection.apply_snapshot(
             &result.snapshot,
             true,
             candidates_current,
@@ -1263,7 +1277,7 @@ impl EngineHost {
             connection: active.owner,
             response: EngineResponse::PushEdit(edit),
         });
-        self.reconcile_active_session(&mut step);
+        self.reconcile_after_snapshot(composition_ended, &mut step);
         step
     }
 
@@ -1323,6 +1337,10 @@ impl EngineHost {
             Err(_) => error_response(error_code::INTERNAL),
         }
     }
+}
+
+fn is_composition_ended(snapshot: &Snapshot) -> bool {
+    matches!(snapshot.status, SnapshotStatus::Idle) || snapshot.preedit.is_empty()
 }
 
 fn key_routing_input(route: &KeyRouteRequest) -> (KeyInputEvent, KeyRoutingContext) {

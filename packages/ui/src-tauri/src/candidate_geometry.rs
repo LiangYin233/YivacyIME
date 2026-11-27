@@ -219,16 +219,7 @@ fn candidate_window_position(
     let height = i64::from(height);
 
     let below_x = i64::from(anchor.left) - x_padding;
-    let shifted_left_x = i64::from(anchor.right) + x_padding - width;
-    let fits_horizontally = |x: i64| x >= area_left && x + width <= area_right;
-    let desired_x = if fits_horizontally(below_x) {
-        below_x
-    } else if fits_horizontally(shifted_left_x) {
-        shifted_left_x
-    } else {
-        below_x
-    };
-    let x = desired_x.clamp(area_left, (area_right - width).max(area_left));
+    let x = below_x.clamp(area_left, (area_right - width).max(area_left));
 
     let below_y = i64::from(anchor.bottom) - top_padding;
     let above_y = i64::from(anchor.top) + bottom_padding - height;

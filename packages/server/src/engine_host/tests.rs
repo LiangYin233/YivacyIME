@@ -473,6 +473,106 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn composition_end_clears_presentation_so_next_composition_waits_for_new_anchor() {
+            let anchor = |left, top| ScreenRect {
+                left,
+                top,
+                right: left + 10,
+                bottom: top + 20,
+            };
+            let mut host = EngineHost::new(Engine::with_dictionary(test_dict()), None, "pres-reset")
+                .with_key_mappings(test_key_mappings());
+            let _ = host.handle(
+                2,
+                EngineRequest::Hello {
+                    client_id: "ui".into(),
+                    role: ClientRole::Ui,
+                },
+            );
+            let _ = host.handle(
+                1,
+                EngineRequest::Hello {
+                    client_id: "tsf".into(),
+                    role: ClientRole::Tsf,
+                },
+            );
+            let _ = host.handle(1, EngineRequest::Attach);
+
+            let anchor1 = anchor(50, 60);
+            let _ = host.handle(
+                1,
+                EngineRequest::UpdatePresentation {
+                    anchor: anchor1,
+                    custom_ui: true,
+                },
+            );
+
+            // First composition shows at anchor1, then ends via Space commit.
+            let step1 = host.handle_with_step(1, route_text('n'));
+            assert!(matches!(
+                step1.pushes.as_slice(),
+                [HostPush::Ui {
+                    push: UiPush::Snapshot(s),
+                    ..
+                }] if s.anchor == anchor1
+            ));
+            let commit_step = host.handle_with_step(1, EngineRequest::RouteKeyEvent(route_space()));
+            assert!(matches!(
+                commit_step.pushes.as_slice(),
+                [HostPush::Ui {
+                    push: UiPush::State(state),
+                    ..
+                }] if !state.visible
+            ));
+
+            // Starting a second composition in the same session buffers until TSF sends the new anchor.
+            let next_comp = host.handle_with_step(1, route_text('h'));
+            assert!(next_comp.pushes.is_empty());
+
+            let anchor2 = anchor(420, 260);
+            let flushed = host.handle_with_step(
+                1,
+                EngineRequest::UpdatePresentation {
+                    anchor: anchor2,
+                    custom_ui: true,
+                },
+            );
+            assert!(matches!(
+                flushed.pushes.as_slice(),
+                [HostPush::Ui {
+                    push: UiPush::Snapshot(s),
+                    ..
+                }] if s.visible && s.anchor == anchor2
+            ));
+
+            // Cancel also clears presentation so the following composition waits for anchor3.
+            let cancel_step = host.handle_with_step(1, EngineRequest::Cancel);
+            assert!(matches!(
+                cancel_step.pushes.as_slice(),
+                [HostPush::Ui {
+                    push: UiPush::State(state),
+                    ..
+                }] if !state.visible
+            ));
+            assert!(host.handle_with_step(1, route_text('n')).pushes.is_empty());
+            let anchor3 = anchor(700, 300);
+            let flushed_after_cancel = host.handle_with_step(
+                1,
+                EngineRequest::UpdatePresentation {
+                    anchor: anchor3,
+                    custom_ui: true,
+                },
+            );
+            assert!(matches!(
+                flushed_after_cancel.pushes.as_slice(),
+                [HostPush::Ui {
+                    push: UiPush::Snapshot(s),
+                    ..
+                }] if s.visible && s.anchor == anchor3
+            ));
+        }
+
+        #[test]
         fn hello_gate_session_takeover_open_settings_and_shutdown_work() {
             let engine = Engine::with_dictionary(test_dict());
             let mut host = EngineHost::new(engine, None, "commit-1")

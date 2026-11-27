@@ -591,16 +591,20 @@ fn rect_on_real_monitor(rect: RECT) -> bool {
 }
 
 pub(super) fn resolve_anchor(
-    measured: Option<RECT>,
+    caret: Option<RECT>,
     previous: RECT,
+    full_range: impl FnOnce() -> Option<RECT>,
     cursor_fallback: impl FnOnce() -> Option<RECT>,
     is_usable: impl Fn(RECT) -> bool,
 ) -> Option<RECT> {
-    if let Some(rect) = measured.filter(|&rect| is_usable(rect)) {
+    if let Some(rect) = caret.filter(|&rect| is_usable(rect)) {
         return Some(rect);
     }
     if is_usable(previous) {
         return Some(previous);
+    }
+    if let Some(rect) = full_range().filter(|&rect| is_usable(rect)) {
+        return Some(rect);
     }
     cursor_fallback().filter(|&rect| is_usable(rect))
 }
@@ -616,6 +620,14 @@ fn cursor_anchor_rect() -> Option<RECT> {
     })
 }
 
+fn measure_range_rect(ec: u32, view: &ITfContextView, range: &ITfRange) -> Option<RECT> {
+    let mut rect = RECT::default();
+    let mut clipped = false.into();
+    (unsafe { view.GetTextExt(ec, range, &mut rect, &mut clipped) }.is_ok()
+        && rect_on_real_monitor(rect))
+    .then_some(rect)
+}
+
 fn measure_composition_anchor(
     ec: u32,
     context: &ITfContext,
@@ -623,18 +635,21 @@ fn measure_composition_anchor(
     fallback_range: Option<&ITfRange>,
     previous: RECT,
 ) -> Option<RECT> {
-    let measure_range = |view: &ITfContextView, range: &ITfRange| -> Option<RECT> {
-        let mut rect = RECT::default();
-        let mut clipped = false.into();
-        (unsafe { view.GetTextExt(ec, range, &mut rect, &mut clipped) }.is_ok()
-            && rect_on_real_monitor(rect))
-        .then_some(rect)
-    };
-    let measured = unsafe { context.GetActiveView() }.ok().and_then(|view| {
-        measure_range(&view, caret_range)
-            .or_else(|| fallback_range.and_then(|range| measure_range(&view, range)))
-    });
-    resolve_anchor(measured, previous, cursor_anchor_rect, rect_on_real_monitor)
+    let view = unsafe { context.GetActiveView() }.ok();
+    let caret = view
+        .as_ref()
+        .and_then(|view| measure_range_rect(ec, view, caret_range));
+    resolve_anchor(
+        caret,
+        previous,
+        || {
+            view.as_ref()
+                .zip(fallback_range)
+                .and_then(|(view, range)| measure_range_rect(ec, view, range))
+        },
+        cursor_anchor_rect,
+        rect_on_real_monitor,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -652,6 +667,7 @@ fn apply_update(
     if is_teardown && existing.is_none() {
         return Ok(());
     }
+    let mut initial_anchor = None;
     let current = if let Some(current) = existing {
         current
     } else if edit.preedit.is_empty() && edit.commit.is_none() {
@@ -666,6 +682,12 @@ fn apply_update(
             Some(range) => range,
             None => tsf_result("GetSelection", default_selection_range(context, ec))?,
         };
+        if edit.commit.is_none() && !edit.end_composition && !rect_on_real_monitor(*anchor.borrow())
+        {
+            initial_anchor = unsafe { context.GetActiveView() }
+                .ok()
+                .and_then(|view| measure_range_rect(ec, &view, &range));
+        }
         let composition_context: ITfContextComposition = context.cast()?;
         let sink: windows::Win32::UI::TextServices::ITfCompositionSink = CompositionSink {
             composition: Rc::downgrade(composition),
@@ -715,7 +737,7 @@ fn apply_update(
                 context.SetSelection(ec, std::slice::from_ref(selection))
             }),
         )?;
-        let previous = *anchor.borrow();
+        let previous = initial_anchor.unwrap_or_else(|| *anchor.borrow());
         if let Some(rect) =
             measure_composition_anchor(ec, context, &caret_range, Some(&range), previous)
         {

@@ -479,6 +479,12 @@ macro_rules! yivacy_tests {
                 right: 80,
                 bottom: 200,
             };
+            let full = RECT {
+                left: 40,
+                top: 180,
+                right: 120,
+                bottom: 200,
+            };
             let cursor = RECT {
                 left: 300,
                 top: 400,
@@ -496,19 +502,70 @@ macro_rules! yivacy_tests {
             assert!(is_valid_anchor_rect(valid));
 
             assert_eq!(
-                resolve_anchor(Some(valid), previous, || Some(cursor), is_valid_anchor_rect),
+                resolve_anchor(
+                    Some(valid),
+                    previous,
+                    || Some(full),
+                    || Some(cursor),
+                    is_valid_anchor_rect,
+                ),
                 Some(valid)
             );
+            // Transient caret measurement failures keep the previous caret anchor instead of
+            // falling back to the composition start (`full_range.left`).
+            let mut full_called = false;
             assert_eq!(
-                resolve_anchor(Some(zero), previous, || Some(cursor), is_valid_anchor_rect),
+                resolve_anchor(
+                    Some(zero),
+                    previous,
+                    || {
+                        full_called = true;
+                        Some(full)
+                    },
+                    || Some(cursor),
+                    is_valid_anchor_rect,
+                ),
+                Some(previous)
+            );
+            assert!(!full_called);
+            assert_eq!(
+                resolve_anchor(
+                    None,
+                    previous,
+                    || Some(full),
+                    || Some(cursor),
+                    is_valid_anchor_rect,
+                ),
                 Some(previous)
             );
             assert_eq!(
-                resolve_anchor(None, zero, || Some(cursor), is_valid_anchor_rect),
+                resolve_anchor(
+                    None,
+                    zero,
+                    || Some(full),
+                    || Some(cursor),
+                    is_valid_anchor_rect,
+                ),
+                Some(full)
+            );
+            assert_eq!(
+                resolve_anchor(
+                    None,
+                    zero,
+                    || Some(zero),
+                    || Some(cursor),
+                    is_valid_anchor_rect,
+                ),
                 Some(cursor)
             );
             assert_eq!(
-                resolve_anchor(None, zero, || Some(zero), is_valid_anchor_rect),
+                resolve_anchor(
+                    None,
+                    zero,
+                    || None,
+                    || Some(zero),
+                    is_valid_anchor_rect,
+                ),
                 None
             );
         }

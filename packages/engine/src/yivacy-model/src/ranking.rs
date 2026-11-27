@@ -21,6 +21,8 @@ use yivacy_types::{
     LearningToken, YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
 };
 
+const MAX_RESERVED_FRONT_ASCII_WORDS: usize = 2;
+
 /// One candidate with the learning data resolved for it.
 pub struct RefreshedCandidate {
     /// The display text and score this candidate is ranked by.
@@ -558,7 +560,6 @@ impl<'a> CandidateRanker<'a> {
                 all_candidates,
                 code,
                 self.canonical_code,
-                None,
                 self.analysis.correction_edit_penalty_q16(),
                 full_spelling_best,
             );
@@ -799,19 +800,14 @@ impl<'a> CandidateRanker<'a> {
         } else {
             decoder_defaults::MAX_PREFIX_ENTRIES.max(decoder_defaults::MAX_PREFIX_CANDIDATES)
         };
+        let sentence_limit = sentence_bucket_limit(&tagged);
         let mut counts = BucketCounts::default();
         tagged.retain(|(entry, role)| {
-            if counts.accept(*role, prefix_limit) {
-                return true;
-            }
-            if is_exact_ascii_word(&entry.candidate, *role, self.input_code_len)
-                && counts.reserved_exact_ascii < crate::recall::MAX_RESERVED_FRONT_ASCII_WORDS
-            {
-                counts.reserved_exact_ascii += 1;
+            if counts.accept(*role, sentence_limit, prefix_limit) {
                 return true;
             }
             if is_full_ascii_sentence(&entry.candidate, *role, self.input_code_len)
-                && counts.reserved_sentence_ascii < crate::recall::MAX_RESERVED_FRONT_ASCII_WORDS
+                && counts.reserved_sentence_ascii < MAX_RESERVED_FRONT_ASCII_WORDS
             {
                 counts.reserved_sentence_ascii += 1;
                 return true;
@@ -903,10 +899,30 @@ enum CandidateRole {
     ExactWord,
 }
 
+fn sentence_syllable_count(entry: &RankedEntry) -> usize {
+    entry
+        .token_path
+        .iter()
+        .map(|token| token.reading.len().max(1))
+        .sum()
+}
+
+fn sentence_bucket_limit(tagged: &[(RankedEntry, CandidateRole)]) -> usize {
+    let is_long = tagged
+        .iter()
+        .find(|(_, role)| *role == CandidateRole::ComposedSentence)
+        .is_some_and(|(entry, _)| {
+            sentence_syllable_count(entry) >= decoder_defaults::LONG_SENTENCE_MIN_SYLLABLES
+        });
+    if is_long {
+        decoder_defaults::MAX_LONG_SENTENCE_CANDIDATES
+    } else {
+        decoder_defaults::MAX_SHORT_SENTENCE_CANDIDATES
+    }
+}
+
 #[derive(Default)]
 struct BucketCounts {
-    exact_words: usize,
-    reserved_exact_ascii: usize,
     sentences: usize,
     reserved_sentence_ascii: usize,
     partial_words: usize,
@@ -915,16 +931,10 @@ struct BucketCounts {
 }
 
 impl BucketCounts {
-    fn accept(&mut self, role: CandidateRole, prefix_limit: usize) -> bool {
+    fn accept(&mut self, role: CandidateRole, sentence_limit: usize, prefix_limit: usize) -> bool {
         let (count, limit) = match role {
-            CandidateRole::SingleChar => return true,
-            CandidateRole::ExactWord => {
-                (&mut self.exact_words, decoder_defaults::MAX_WORD_CANDIDATES)
-            }
-            CandidateRole::ComposedSentence => (
-                &mut self.sentences,
-                decoder_defaults::MAX_SENTENCE_CANDIDATES,
-            ),
+            CandidateRole::SingleChar | CandidateRole::ExactWord => return true,
+            CandidateRole::ComposedSentence => (&mut self.sentences, sentence_limit),
             CandidateRole::PartialWord => (
                 &mut self.partial_words,
                 decoder_defaults::MAX_PARTIAL_WORD_CANDIDATES,
@@ -972,8 +982,7 @@ fn promote_exact_ascii_words<T>(
     as_candidate: impl Fn(&T) -> &Candidate,
 ) {
     let front_end = front_limit.min(arranged.len());
-    let max_reserved =
-        crate::recall::MAX_RESERVED_FRONT_ASCII_WORDS.min(front_end.saturating_sub(1));
+    let max_reserved = MAX_RESERVED_FRONT_ASCII_WORDS.min(front_end.saturating_sub(1));
     if max_reserved == 0 {
         return;
     }
@@ -1279,7 +1288,6 @@ fn append_correction_candidates(
     mut ranked: Vec<RankedEntry>,
     corrections: Vec<RankedEntry>,
     input_code: &str,
-    limit: Option<usize>,
     correction_edit_penalty_q16: i32,
     full_spelling_best: Option<i32>,
 ) -> Vec<RankedEntry> {
@@ -1345,9 +1353,6 @@ fn append_correction_candidates(
     if !corrected.is_empty() {
         ranked.extend(corrected);
         ranked.sort_by(|left, right| candidate_order(&left.candidate, &right.candidate));
-        if let Some(limit) = limit {
-            retain_candidate_budget_by(&mut ranked, limit, |entry| &entry.candidate);
-        }
     }
     ranked
 }
@@ -1356,14 +1361,13 @@ fn merge_regular_and_corrections(
     entries: Vec<RankedEntry>,
     input_code: &str,
     canonical_code: &str,
-    budget_limit: Option<usize>,
     correction_edit_penalty_q16: i32,
     full_spelling_best: Option<i32>,
 ) -> Vec<RankedEntry> {
     let (corrections, regular): (Vec<_>, Vec<_>) = entries
         .into_iter()
         .partition(|entry| entry.candidate.is_correction());
-    let regular = merge_candidates(regular, input_code, canonical_code, budget_limit);
+    let regular = merge_candidates(regular, input_code, canonical_code, None);
     let corrections = merge_candidates(
         corrections,
         input_code,
@@ -1374,7 +1378,6 @@ fn merge_regular_and_corrections(
         regular,
         corrections,
         input_code,
-        budget_limit,
         correction_edit_penalty_q16,
         full_spelling_best,
     )
@@ -1414,7 +1417,6 @@ pub(crate) fn rank_final_candidates(
         entries,
         input_code,
         input_code,
-        Some(decoder_defaults::MAX_WORD_CANDIDATES),
         penalty_q16,
         full_spelling_best,
     )

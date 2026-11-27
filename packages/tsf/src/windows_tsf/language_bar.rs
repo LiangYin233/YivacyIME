@@ -13,8 +13,8 @@ use windows::Win32::UI::TextServices::{
     ITfLangBarItem_Impl, ITfMenu, ITfSource, ITfSource_Impl,
     GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
     GUID_LBI_INPUTMODE, TF_CONVERSIONMODE_NATIVE, TF_LANGBARITEMINFO, TF_LBI_CLK_LEFT,
-    TF_LBI_CLK_RIGHT, TF_LBI_ICON, TF_LBI_STATUS, TF_LBI_STATUS_BTN_TOGGLED,
-    TF_LBI_STYLE_BTN_BUTTON, TF_LBI_STYLE_SHOWNINTRAY,
+    TF_LBI_CLK_RIGHT, TF_LBI_ICON, TF_LBI_STATUS, TF_LBI_STYLE_BTN_BUTTON,
+    TF_LBI_STYLE_SHOWNINTRAY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CopyIcon, CreateIconFromResourceEx, DestroyIcon, GetSystemMetrics, HICON, LR_DEFAULTCOLOR,
@@ -458,16 +458,17 @@ impl ITfLangBarItem_Impl for LanguageBarItem_Impl {
         })
     }
     fn GetStatus(&self) -> windows::core::Result<u32> {
-        guard_com("LanguageBarItem::GetStatus", || {
-            Ok(if self.state.mode() == InputMode::Chinese {
-                TF_LBI_STATUS_BTN_TOGGLED
-            } else {
-                0
-            })
-        })
+        guard_com("LanguageBarItem::GetStatus", || Ok(0))
     }
     fn Show(&self, _show: windows::core::BOOL) -> windows::core::Result<()> {
-        Ok(())
+        guard_com("LanguageBarItem::Show", || {
+            let sink = self.state.sink.borrow().clone();
+            if let Some(sink) = sink {
+                // SAFETY: `sink` was advised via `ITfSource::AdviseSink` on this STA thread.
+                let _ = unsafe { sink.OnUpdate(TF_LBI_STATUS) };
+            }
+            Ok(())
+        })
     }
     fn GetTooltipString(&self) -> windows::core::Result<BSTR> {
         guard_com("LanguageBarItem::GetTooltipString", || {

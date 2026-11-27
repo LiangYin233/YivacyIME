@@ -610,7 +610,7 @@ impl BeamLattice {
         let candidate_limit = self
             .search
             .limit
-            .min(decoder_defaults::MAX_WORD_CANDIDATES + correction_limit);
+            .min(decoder_defaults::MAX_BEAM_CANDIDATES + correction_limit);
         let max_correction_words = match self.reserve {
             BeamPathReserve::Exact(_) => correction_limit.min(candidate_limit.saturating_sub(1)),
             BeamPathReserve::None | BeamPathReserve::Correction(_) => correction_limit,

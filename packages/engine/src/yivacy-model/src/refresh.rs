@@ -170,9 +170,9 @@ fn rank_candidates(
     let beam_settings = BeamSearchSettings::new(
         decoder_defaults::BEAM_WIDTH,
         if analysis.correction_graph.is_none() {
-            decoder_defaults::MAX_WORD_CANDIDATES
+            decoder_defaults::MAX_BEAM_CANDIDATES
         } else {
-            decoder_defaults::MAX_WORD_CANDIDATES + decoder_defaults::MAX_CORRECTION_CANDIDATES
+            decoder_defaults::MAX_BEAM_CANDIDATES + decoder_defaults::MAX_CORRECTION_CANDIDATES
         },
     )
     .with_context_settings(
@@ -202,7 +202,6 @@ fn rank_candidates(
             exact_candidates_and_texts_with_analysis(
                 dictionary,
                 analysis,
-                decoder_defaults::MAX_WORD_CANDIDATES,
                 |candidate| {
                     ranker.score_dictionary_candidate(candidate, cancellation);
                 },

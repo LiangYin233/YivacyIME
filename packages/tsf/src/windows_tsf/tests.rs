@@ -1012,6 +1012,10 @@ macro_rules! yivacy_tests {
                 let mut info = TF_LANGBARITEMINFO::default();
                 unsafe { item.GetInfo(&mut info) }.unwrap();
                 assert_eq!(info.dwStyle, TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_SHOWNINTRAY);
+                assert_eq!(unsafe { item.GetStatus() }.unwrap(), 0);
+                state.toggle().unwrap();
+                assert_eq!(unsafe { item.GetStatus() }.unwrap(), 0);
+                state.toggle().unwrap();
 
                 assert!(select_ico_frame(ICON_ZH_BYTES, 16).is_some());
                 assert!(select_ico_frame(ICON_EN_BYTES, 16).is_some());

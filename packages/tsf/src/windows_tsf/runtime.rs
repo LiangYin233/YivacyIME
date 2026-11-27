@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
-use yivacy_ipc::engine::EngineRequest;
+use yivacy_ipc::engine::{EngineRequest, EngineResponse};
 use yivacy_winpipe::{
     engine as engine_transport, ProcessMutex, ENGINE_SERVER_MUTEX_NAME,
     RUNTIME_SUPERVISOR_MUTEX_NAME,
@@ -98,17 +98,29 @@ pub(super) fn schedule_runtime_start_on_demand() {
     }
 }
 
+fn allow_foreground_window() {
+    use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
+
+    // SAFETY: `ASFW_ANY` is a documented sentinel allowing the UI/server process to take focus.
+    let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+}
+
 pub(super) fn request_settings_window() {
-    let sent = engine_transport::exchange_once(
-        "tsf-settings",
-        &EngineRequest::OpenSettings,
-        Duration::from_millis(120),
-        Duration::from_millis(500),
-    )
-    .is_ok();
+    allow_foreground_window();
+    let sent = matches!(
+        engine_transport::exchange_once(
+            "tsf-settings",
+            &EngineRequest::OpenSettings,
+            Duration::from_millis(250),
+            Duration::from_millis(800),
+        ),
+        Ok(EngineResponse::Ack)
+    );
     if sent || crate::is_app_container() {
         return;
     }
+
+    schedule_runtime_start_on_demand();
 
     let Some(module_path) = current_module_path() else {
         tsf_debug!("settings launch skipped: module path unavailable");

@@ -388,6 +388,56 @@ macro_rules! yivacy_tests {
             assert!(serde_json::from_str::<UiPreferences>(unknown_field).is_err());
         }
     };
+
+    (application) => {
+        #[cfg(windows)]
+        #[test]
+        fn settings_wakeup_receives_posted_message_and_drops_cleanly() {
+            use super::*;
+            use std::cell::Cell;
+            use std::rc::Rc;
+            use std::time::Duration;
+            use windows::Win32::Foundation::HWND;
+            use windows::Win32::UI::WindowsAndMessaging::{
+                DispatchMessageW, IsWindow, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
+            };
+
+            let class_name = format!("YivacyUiWakeTest{}", std::process::id());
+            let calls = Rc::new(Cell::new(0u32));
+            let calls_clone = Rc::clone(&calls);
+            let wakeup = wakeup::SettingsWakeup::create_with_class(&class_name, move || {
+                calls_clone.set(calls_clone.get() + 1);
+            })
+            .expect("test wakeup window should be created");
+            let raw_hwnd = wakeup.hwnd_raw();
+            let hwnd = HWND(raw_hwnd as *mut std::ffi::c_void);
+
+            assert!(wakeup::notify_window(
+                &class_name,
+                Duration::from_millis(200)
+            ));
+
+            let mut msg = MSG::default();
+            // SAFETY: pumping messages queued for this thread's test wakeup window.
+            while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                unsafe {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            assert_eq!(calls.get(), 1);
+
+            drop(wakeup);
+            // SAFETY: draining `WM_CLOSE` / `WM_DESTROY` posted by `Drop`.
+            while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                unsafe {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            assert!(!unsafe { IsWindow(Some(hwnd)) }.as_bool());
+        }
+    };
 }
 
 pub(crate) use yivacy_tests;

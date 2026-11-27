@@ -558,7 +558,7 @@ macro_rules! yivacy_tests {
         use std::sync::atomic::AtomicBool;
 
         #[test]
-        fn exact_recall_honors_hard_boundaries_and_limit() {
+        fn exact_recall_honors_hard_boundaries_and_returns_all_matches() {
             let dict = make_dict(&[
                 ("xian", "西安", 100, &["xian"]),
                 ("xian", "先贤", 50, &["xian"]),
@@ -567,14 +567,17 @@ macro_rules! yivacy_tests {
                 ("an", "安", 90, &["an"]),
             ]);
             let boundary_analysis = SegmentationAnalysis::new(&dict, "xi'an", 0);
-            let boundary_hits = exact_candidates_with_analysis(&dict, &boundary_analysis, 8, |_| {}, None).unwrap();
+            let boundary_hits =
+                exact_candidates_with_analysis(&dict, &boundary_analysis, |_| {}, None).unwrap();
             assert!(boundary_hits.is_empty());
 
             let full_analysis = SegmentationAnalysis::new(&dict, "xian", 0);
-            let limited = exact_candidates_with_analysis(&dict, &full_analysis, 2, |_| {}, None).unwrap();
-            assert_eq!(limited.len(), 2);
-            assert_eq!(limited[0].candidate.text, "西安");
-            assert_eq!(limited[1].candidate.text, "先贤");
+            let all_hits =
+                exact_candidates_with_analysis(&dict, &full_analysis, |_| {}, None).unwrap();
+            assert_eq!(all_hits.len(), 3);
+            assert_eq!(all_hits[0].candidate.text, "西安");
+            assert_eq!(all_hits[1].candidate.text, "先贤");
+            assert_eq!(all_hits[2].candidate.text, "闲仙");
         }
 
         #[test]
@@ -2049,7 +2052,10 @@ macro_rules! yivacy_tests {
                 .filter(|c| c.candidate.text.chars().count() == 1 && c.candidate.consumed_code_len == 2)
                 .count();
 
-            assert_eq!(sentence_count, yivacy_rules::decoder_defaults::MAX_SENTENCE_CANDIDATES);
+            assert_eq!(
+                sentence_count,
+                yivacy_rules::decoder_defaults::MAX_SHORT_SENTENCE_CANDIDATES
+            );
             assert_eq!(partial_count, yivacy_rules::decoder_defaults::MAX_PARTIAL_WORD_CANDIDATES);
             assert_eq!(single_count, 7);
             let multi_count = sentence_count + partial_count;
@@ -2122,6 +2128,84 @@ macro_rules! yivacy_tests {
             let first_single = exact_texts.iter().position(|t| t.chars().count() == 1).unwrap();
             assert!(exact_texts[..first_single].iter().all(|t| t.chars().count() > 1));
             assert!(exact_texts[first_single..].iter().all(|t| t.chars().count() == 1), "got {exact_texts:?}");
+        }
+
+        #[test]
+        fn sentence_caps_distinguish_short_and_long_sentences_while_exact_words_are_unlimited() {
+            let mut entries = vec![
+                ("ni", "你", 9_000, &["ni"][..]),
+                ("ni", "泥", 8_000, &["ni"][..]),
+                ("hao", "好", 9_000, &["hao"][..]),
+                ("hao", "号", 8_000, &["hao"][..]),
+                ("ma", "吗", 9_000, &["ma"][..]),
+                ("ma", "马", 8_000, &["ma"][..]),
+                ("wo", "我", 9_000, &["wo"][..]),
+                ("wo", "握", 8_000, &["wo"][..]),
+                ("men", "们", 9_000, &["men"][..]),
+                ("men", "门", 8_500, &["men"][..]),
+                ("men", "闷", 8_000, &["men"][..]),
+                ("men", "焖", 7_500, &["men"][..]),
+                ("lai", "来", 9_000, &["lai"][..]),
+                ("lai", "赖", 8_000, &["lai"][..]),
+            ];
+            let owned_exact: Vec<String> = (0..40).map(|i| format!("词组{i:02}")).collect();
+            for (i, text) in owned_exact.iter().enumerate() {
+                entries.push(("nihao", text.as_str(), 20_000 - (i as i32) * 100, &["ni", "hao"]));
+            }
+            let dict = make_dict(&entries);
+            let params = Arc::new(EngineParameters::default());
+
+            let run = |code: &str| {
+                refresh(
+                    &dict,
+                    None,
+                    None,
+                    &CandidateInput {
+                        code,
+                        context: &[],
+                        octagram_context: "",
+                        prior_utf16_len: 0,
+                        parameters: &params,
+                        previous_analysis: None,
+                        cancellation: None,
+                    },
+                    &IdentityProjection,
+                )
+                .unwrap()
+                .unwrap()
+            };
+
+            let exact_out = run("nihao");
+            let exact_word_count = exact_out
+                .candidates
+                .iter()
+                .filter(|c| {
+                    c.candidate.consumed_code_len == 5 && c.candidate.text.starts_with("词组")
+                })
+                .count();
+            assert_eq!(exact_word_count, 40);
+
+            let short_out = run("nihaomawomen");
+            let short_sentence_count = short_out
+                .candidates
+                .iter()
+                .filter(|c| c.candidate.consumed_code_len == 12 && c.token_path.len() > 1)
+                .count();
+            assert_eq!(
+                short_sentence_count,
+                yivacy_rules::decoder_defaults::MAX_SHORT_SENTENCE_CANDIDATES
+            );
+
+            let long_out = run("nihaomawomenlai");
+            let long_sentence_count = long_out
+                .candidates
+                .iter()
+                .filter(|c| c.candidate.consumed_code_len == 15 && c.token_path.len() > 1)
+                .count();
+            assert_eq!(
+                long_sentence_count,
+                yivacy_rules::decoder_defaults::MAX_LONG_SENTENCE_CANDIDATES
+            );
         }
 
         #[test]
@@ -2560,7 +2644,7 @@ macro_rules! yivacy_tests {
                 &run(Some(&model), &defaults).analysis,
                 BeamSearchSettings::new(
                     yivacy_rules::decoder_defaults::BEAM_WIDTH,
-                    yivacy_rules::decoder_defaults::MAX_WORD_CANDIDATES,
+                    yivacy_rules::decoder_defaults::MAX_BEAM_CANDIDATES,
                 )
                 .with_context_settings(
                     yivacy_rules::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,

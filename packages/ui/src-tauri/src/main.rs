@@ -72,7 +72,14 @@ fn main() {
     let preview_mode = std::env::args().any(|arg| arg == "--preview");
     let settings_mode = std::env::args().any(|arg| arg == "--settings");
     let Some(_single_instance) = acquire_single_instance() else {
-        ui_debug("duplicate instance exited");
+        if settings_mode {
+            let woken = application::notify_running_instance_open_settings();
+            ui_debug(&format!(
+                "duplicate --settings instance exited woken={woken}"
+            ));
+        } else {
+            ui_debug("duplicate instance exited");
+        }
         return;
     };
 
@@ -152,10 +159,12 @@ fn main() {
                     }
                 });
             }
+            if let Some(wakeup) = application::install_settings_wakeup(app.handle().clone()) {
+                app.manage(wakeup);
+            }
             if settings_mode {
-                if let Some(window) = app.get_webview_window("settings") {
-                    window.show()?;
-                    window.set_focus()?;
+                if let Err(error) = application::show_settings_window(app.handle()) {
+                    ui_debug(&format!("initial settings show failed {}", error.code));
                 }
             }
             if preview_mode {

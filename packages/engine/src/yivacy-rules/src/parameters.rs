@@ -161,8 +161,10 @@ pub mod decoder_defaults {
     pub const OCTAGRAM_START_EDGE_ENTRIES: usize = 24;
     pub const MAX_PREFIX_ENTRIES: usize = 16;
     pub const MAX_PREFIX_CODES: usize = 64;
-    pub const MAX_WORD_CANDIDATES: usize = 32;
-    pub const MAX_SENTENCE_CANDIDATES: usize = 16;
+    pub const MAX_BEAM_CANDIDATES: usize = 32;
+    pub const LONG_SENTENCE_MIN_SYLLABLES: usize = 6;
+    pub const MAX_LONG_SENTENCE_CANDIDATES: usize = 6;
+    pub const MAX_SHORT_SENTENCE_CANDIDATES: usize = 4;
     pub const MAX_PARTIAL_WORD_CANDIDATES: usize = 10;
     pub const MAX_PREFIX_CANDIDATES: usize = 8;
     pub const MAX_CORRECTION_CANDIDATES: usize = 4;

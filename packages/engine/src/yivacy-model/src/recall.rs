@@ -14,8 +14,6 @@ use yivacy_rules::{decoder_defaults, ranking_defaults};
 
 use yivacy_types::{is_cancelled, Candidate, CandidateAttribute, CandidateSource, SegmentKind};
 
-pub(crate) const MAX_RESERVED_FRONT_ASCII_WORDS: usize = 2;
-
 /// One recalled dictionary candidate carrying its source key identity and match kind.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct RecalledCandidate {
@@ -34,18 +32,16 @@ pub(crate) fn is_ascii_word_text(text: &str) -> bool {
 pub(crate) fn exact_candidates_with_analysis(
     dictionary: &MemoryDictionary,
     analysis: &SegmentationAnalysis,
-    limit: usize,
     rank: impl FnMut(&mut Candidate),
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<RecalledCandidate>> {
-    exact_candidates_inner(dictionary, analysis, limit, rank, None, cancellation)
+    exact_candidates_inner(dictionary, analysis, rank, None, cancellation)
 }
 
 /// Scores exact whole-input rows and collects all exact dictionary texts in one pass.
 pub(crate) fn exact_candidates_and_texts_with_analysis(
     dictionary: &MemoryDictionary,
     analysis: &SegmentationAnalysis,
-    limit: usize,
     rank: impl FnMut(&mut Candidate),
     cancellation: Option<&AtomicBool>,
 ) -> Option<(Vec<RecalledCandidate>, HashSet<String>)> {
@@ -53,7 +49,6 @@ pub(crate) fn exact_candidates_and_texts_with_analysis(
     let candidates = exact_candidates_inner(
         dictionary,
         analysis,
-        limit,
         rank,
         Some(&mut direct_texts),
         cancellation,
@@ -64,13 +59,11 @@ pub(crate) fn exact_candidates_and_texts_with_analysis(
 fn exact_candidates_inner(
     dictionary: &MemoryDictionary,
     analysis: &SegmentationAnalysis,
-    limit: usize,
     rank: impl FnMut(&mut Candidate),
     mut direct_texts: Option<&mut HashSet<String>>,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<RecalledCandidate>> {
-    let limit = limit.min(decoder_defaults::MAX_WORD_CANDIDATES);
-    if (limit == 0 && direct_texts.is_none()) || analysis.code().is_empty() {
+    if analysis.code().is_empty() {
         return Some(Vec::new());
     }
     analysis.assert_dictionary(dictionary);
@@ -99,9 +92,6 @@ fn exact_candidates_inner(
                     texts.insert(entry.text().to_owned());
                 }
             }
-            if limit == 0 {
-                continue;
-            }
             let attributes = if edge.is_abbreviation {
                 vec![CandidateAttribute::Abbreviation]
             } else {
@@ -117,15 +107,9 @@ fn exact_candidates_inner(
             );
         }
     }
-    if limit > 0 {
-        sort_dedup_and_limit_candidates(
-            &mut collector.candidates,
-            limit,
-            MAX_RESERVED_FRONT_ASCII_WORDS,
-        );
-        for (index, item) in collector.candidates.iter_mut().enumerate() {
-            item.candidate.id = (index as u32).saturating_add(1);
-        }
+    sort_dedup_and_limit_candidates(&mut collector.candidates, None);
+    for (index, item) in collector.candidates.iter_mut().enumerate() {
+        item.candidate.id = (index as u32).saturating_add(1);
     }
     (!is_cancelled(cancellation)).then_some(collector.candidates)
 }
@@ -233,7 +217,7 @@ pub(crate) fn abbreviation_candidates(
             );
         }
     }
-    sort_dedup_and_limit_candidates(&mut collector.candidates, limit, 0);
+    sort_dedup_and_limit_candidates(&mut collector.candidates, Some(limit));
     (!is_cancelled(cancellation)).then_some(collector.candidates)
 }
 
@@ -696,7 +680,7 @@ pub(crate) fn prefix_unit_candidates_with_ranking(
             );
         }
     }
-    sort_dedup_and_limit_candidates(&mut collector.candidates, limit, 0);
+    sort_dedup_and_limit_candidates(&mut collector.candidates, Some(limit));
     (!is_cancelled(cancellation)).then_some(collector.candidates)
 }
 
@@ -705,41 +689,15 @@ pub(crate) fn prefix_unit_candidates_with_ranking(
 pub(crate) fn retain_candidate_budget_by<T>(
     items: &mut Vec<T>,
     limit: usize,
-    as_candidate: impl FnMut(&T) -> &Candidate,
-) {
-    retain_budget_reserving_ascii_by(items, limit, 0, as_candidate);
-}
-
-fn retain_budget_reserving_ascii(
-    items: &mut Vec<RecalledCandidate>,
-    limit: usize,
-    reserved_ascii: usize,
-) {
-    retain_budget_reserving_ascii_by(items, limit, reserved_ascii, |item| &item.candidate);
-}
-
-/// Keeps every single character and the first `limit` words. Up to
-/// `reserved_ascii` further non-abbreviated ASCII words survive the cap.
-fn retain_budget_reserving_ascii_by<T>(
-    items: &mut Vec<T>,
-    limit: usize,
-    reserved_ascii: usize,
     mut as_candidate: impl FnMut(&T) -> &Candidate,
 ) {
     let mut retained_words = 0usize;
-    let mut reserved = 0usize;
     items.retain(|item| {
         let candidate = as_candidate(item);
         if yivacy_types::is_single_candidate_char(&candidate.text) {
             true
         } else if retained_words < limit {
             retained_words += 1;
-            true
-        } else if reserved < reserved_ascii
-            && !candidate.is_abbreviation()
-            && is_ascii_word_text(&candidate.text)
-        {
-            reserved += 1;
             true
         } else {
             false
@@ -810,11 +768,7 @@ fn recall_candidate(
     }
 }
 
-fn sort_dedup_and_limit_candidates(
-    candidates: &mut Vec<RecalledCandidate>,
-    limit: usize,
-    reserved_ascii: usize,
-) {
+fn sort_dedup_and_limit_candidates(candidates: &mut Vec<RecalledCandidate>, limit: Option<usize>) {
     candidates.sort_by(|left, right| recall_order(&left.candidate, &right.candidate));
     let mut identities: HashMap<(String, u16), usize> = HashMap::with_capacity(candidates.len());
     let mut deduped: Vec<RecalledCandidate> = Vec::with_capacity(candidates.len());
@@ -835,7 +789,9 @@ fn sort_dedup_and_limit_candidates(
         }
     }
     *candidates = deduped;
-    retain_budget_reserving_ascii(candidates, limit, reserved_ascii);
+    if let Some(limit) = limit {
+        retain_candidate_budget_by(candidates, limit, |item| &item.candidate);
+    }
 }
 
 fn recall_order(left: &Candidate, right: &Candidate) -> Ordering {

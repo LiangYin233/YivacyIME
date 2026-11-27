@@ -9,7 +9,7 @@ import {
   mountReact,
 } from "../test-support.mjs";
 
-test("GuidePage walks step-by-step through welcome, dictionary, octagram, and practice layers", async () => {
+test("GuidePage walks step-by-step through welcome, dictionary, octagram, and completion layers", async () => {
   const state = createSampleSettings({
     dictionaries: [{ file: "rime_ice.dict.yaml", name: "rime_ice", rows: 0, stale: false }],
     octagram_models: [{ id: "m1", name: "万象模型", bytes: 1024, enabled: true }],
@@ -48,7 +48,6 @@ test("GuidePage walks step-by-step through welcome, dictionary, octagram, and pr
       assert.equal(mounted.container.querySelector(".settings-nav"), null);
       assert.ok(mounted.container.querySelector(".guide-shell"));
       assert.match(mounted.container.textContent, /欢迎使用 Yivacy IME/);
-      assert.equal(mounted.container.querySelector(".guide-practice-input"), null);
 
       await clickElement(
         Array.from(mounted.container.querySelectorAll("button")).find((btn) => btn.textContent?.includes("开始配置")),
@@ -82,10 +81,9 @@ test("GuidePage walks step-by-step through welcome, dictionary, octagram, and pr
       );
       await flushUi(2);
 
-      // Layer 4 (Practice & Finish): displays input box and finishes into Settings shell.
-      const input = mounted.container.querySelector(".guide-practice-input");
-      assert.ok(input);
-      assert.equal(input.value, "");
+      // Layer 4 (Completion): summarizes dictionary/model state and finishes into Settings shell.
+      assert.match(mounted.container.textContent, /配置完成，欢迎使用字在/);
+      assert.match(mounted.container.textContent, /已启用 · 万象模型/);
       await clickElement(
         Array.from(mounted.container.querySelectorAll(".guide-nav-bar button"))
           .find((btn) => btn.textContent?.includes("完成设置")),

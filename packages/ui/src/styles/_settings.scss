@@ -521,22 +521,12 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
 }
 .guide-source-link { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; color: #1B8755; font-size: tokens.$text-xs; font-weight: 600; }
 
-.guide-readiness { display: flex; flex-wrap: wrap; gap: 16px; }
-.guide-readiness-chip {
-  display: inline-flex; align-items: center; gap: 7px; color: #5E7E6D; font-size: tokens.$text-sm;
-  .guide-dot { width: 8px; height: 8px; border-radius: 50%; background: #D1DDD5; }
-  &.is-ok { color: #1A241F; font-weight: 600; svg { color: #10B981; } }
-}
-.guide-practice-field {
-  display: flex; align-items: center; gap: 10px; padding: 4px 14px;
-  border: 1.5px solid #D1DDD5; border-radius: 8px; background: #FFFFFF;
-  &:focus-within { border-color: #10B981; }
-}
-.guide-practice-icon { color: #5E7E6D; flex: 0 0 auto; }
-.guide-practice-input {
-  flex: 1 1 auto; min-width: 0; height: 42px; padding: 0; border: 0; background: transparent;
-  font-size: tokens.$text-md; color: #1A241F;
-  &:focus { outline: 0; box-shadow: none; }
+.guide-summary-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.guide-summary-card {
+  display: grid; gap: 6px; padding: 18px 20px;
+  border: 1.5px solid #D1DDD5; border-radius: 10px; background: #FFFFFF;
+  &.is-selected { border: 2px solid #10B981; }
+  span { color: #5E7E6D; font-size: tokens.$text-xs; }
 }
 .guide-nav-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 2px; }
 .guide-cta {
@@ -553,6 +543,6 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
 }
 @media (max-width: 760px) {
   .guide-topbar { grid-template-columns: auto 1fr auto; padding: 12px 16px; }
-  .guide-source-grid { grid-template-columns: minmax(0, 1fr); }
+  .guide-source-grid, .guide-summary-cards { grid-template-columns: minmax(0, 1fr); }
   .guide-action-card { flex-direction: column; align-items: flex-start; }
 }

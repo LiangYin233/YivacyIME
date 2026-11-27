@@ -4534,7 +4534,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-host"
-version = "0.25.0"
+version = "0.25.1"
 dependencies = [
  "chrono",
  "garde",
@@ -4550,7 +4550,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-ipc"
-version = "0.25.0"
+version = "0.25.1"
 dependencies = [
  "rmp-serde",
  "serde",
@@ -4566,7 +4566,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-rime-import"
-version = "0.25.0"
+version = "0.25.1"
 dependencies = [
  "serde_yaml",
  "sha2",
@@ -4593,7 +4593,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-ui"
-version = "0.25.0"
+version = "0.25.1"
 dependencies = [
  "garde",
  "serde",
@@ -4611,7 +4611,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-winpipe"
-version = "0.25.0"
+version = "0.25.1"
 dependencies = [
  "windows",
  "yivacy-ipc",

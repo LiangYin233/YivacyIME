@@ -3,7 +3,6 @@ import ArrowBackOutlinedIcon from "@mui/icons-material/ArrowBackOutlined";
 import ArrowForwardOutlinedIcon from "@mui/icons-material/ArrowForwardOutlined";
 import CheckCircleRoundedIcon from "@mui/icons-material/CheckCircleRounded";
 import CheckOutlinedIcon from "@mui/icons-material/CheckOutlined";
-import KeyboardOutlinedIcon from "@mui/icons-material/KeyboardOutlined";
 import OpenInNewOutlinedIcon from "@mui/icons-material/OpenInNewOutlined";
 import logoUrl from "../../../../../assets/logoWithoutBg.svg?no-inline";
 import { CalligraphyPhrase } from "../components/CalligraphyPhrase";
@@ -13,14 +12,14 @@ import { FileImportSection } from "../components/FileImportSection";
 import { useSettings } from "../store";
 import { useDictionaryImport, useOctagramImport } from "../useResourceImport";
 
-type GuideStep = "welcome" | "dictionary" | "octagram" | "practice";
+type GuideStep = "welcome" | "dictionary" | "octagram" | "done";
 type TransitionDirection = "initial" | "forward" | "backward";
 
 const GUIDE_STEPS: Array<{ id: GuideStep; label: string }> = [
   { id: "welcome", label: "欢迎" },
   { id: "dictionary", label: "词库" },
   { id: "octagram", label: "模型" },
-  { id: "practice", label: "试打" },
+  { id: "done", label: "完成" },
 ];
 
 const DICTIONARY_SOURCES: Array<{
@@ -48,7 +47,6 @@ export function GuidePage() {
     dir: "initial",
   });
   const { step, dir } = navState;
-  const [practiceText, setPracticeText] = useState("");
   const stepperRef = useRef<HTMLElement>(null);
   const tabRefs = useRef<Partial<Record<GuideStep, HTMLButtonElement | null>>>({});
   const [indicator, setIndicator] = useState<{
@@ -335,7 +333,7 @@ export function GuidePage() {
                   type="button"
                   className={enabledModel ? "primary-button guide-cta" : "guide-secondary-btn"}
                   disabled={busy}
-                  onClick={() => goToStep("practice")}
+                  onClick={() => goToStep("done")}
                 >
                   <span>{enabledModel ? "下一步" : "跳过此步"}</span>
                   <ArrowForwardOutlinedIcon fontSize="small" />
@@ -344,45 +342,33 @@ export function GuidePage() {
             </section>
           ) : null}
 
-          {step === "practice" ? (
-            <section className="guide-step-view" aria-label="第三步：立即试打">
+          {step === "done" ? (
+            <section className="guide-step-view" aria-label="完成：配置就绪">
               <header className="guide-step-header">
                 <span className="guide-kicker">STEP 03 · 完成</span>
-                <h1>切回中文模式，试打一句</h1>
+                <h1>配置完成，欢迎使用字在</h1>
+                <p>现在可以在任意应用中切换 Yivacy 中文输入法畅快输入，或进入设置微调体验。</p>
               </header>
 
-              <div className="guide-readiness">
-                <span className={`guide-readiness-chip ${hasUsableDictionary ? "is-ok" : ""}`}>
-                  {hasUsableDictionary ? <CheckCircleRoundedIcon fontSize="small" /> : <span className="guide-dot" />}
-                  {dictionaries.length === 0
-                    ? "词库：未导入"
-                    : `词库：${dictionaries.length} 个（${totalRows.toLocaleString()} 条）`}
-                </span>
-                <span className={`guide-readiness-chip ${enabledModel ? "is-ok" : ""}`}>
-                  {enabledModel ? <CheckCircleRoundedIcon fontSize="small" /> : <span className="guide-dot" />}
-                  {enabledModel ? `模型：${enabledModel.name}` : "模型：未启用"}
-                </span>
-              </div>
-
-              <div className="guide-practice-field">
-                <KeyboardOutlinedIcon className="guide-practice-icon" fontSize="small" />
-                <input
-                  type="text"
-                  className="guide-practice-input"
-                  value={practiceText}
-                  onChange={(event) => setPracticeText(event.target.value)}
-                  placeholder="切换到 Yivacy 中文输入法后，在这里试打如 wusongpinyin…"
-                  aria-label="试打练习输入框"
-                />
-                {practiceText ? (
-                  <button
-                    type="button"
-                    className="text-button"
-                    onClick={() => setPracticeText("")}
-                  >
-                    清空
-                  </button>
-                ) : null}
+              <div className="guide-summary-cards">
+                <div className={`guide-summary-card ${hasUsableDictionary ? "is-selected" : ""}`}>
+                  <div className="guide-action-title">
+                    <strong>全拼词库</strong>
+                    {hasUsableDictionary ? <CheckCircleRoundedIcon className="guide-selected-icon" /> : null}
+                  </div>
+                  <span>
+                    {hasUsableDictionary
+                      ? `已就绪 · ${dictionaries.length} 个词库（${totalRows.toLocaleString()} 条）`
+                      : "尚未导入（可在设置中随时添加）"}
+                  </span>
+                </div>
+                <div className={`guide-summary-card ${enabledModel ? "is-selected" : ""}`}>
+                  <div className="guide-action-title">
+                    <strong>Octagram 搭配模型</strong>
+                    {enabledModel ? <CheckCircleRoundedIcon className="guide-selected-icon" /> : null}
+                  </div>
+                  <span>{enabledModel ? `已启用 · ${enabledModel.name}` : "未启用（可选配置）"}</span>
+                </div>
               </div>
 
               <footer className="guide-nav-bar">

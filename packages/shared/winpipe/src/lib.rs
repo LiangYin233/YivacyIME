@@ -319,31 +319,17 @@ mod pipe_security {
     unsafe impl Sync for PipeSecurity {}
 
     static CURRENT_LOGON_SECURITY: OnceLock<PipeSecurity> = OnceLock::new();
-    static ADMIN_WORKER_SECURITY: OnceLock<PipeSecurity> = OnceLock::new();
 
     impl PipeSecurity {
         pub fn for_current_logon() -> io::Result<&'static Self> {
             if let Some(cached) = CURRENT_LOGON_SECURITY.get() {
                 return Ok(cached);
             }
-            let built = Self::for_current_logon_with_admins(false)?;
+            let built = Self::build_current_logon()?;
             Ok(CURRENT_LOGON_SECURITY.get_or_init(|| built))
         }
 
-        /// Builds a DACL for a temporary installer control pipe.
-        ///
-        /// The current logon SID lets the unelevated parent connect. The
-        /// Administrators and LocalSystem ACEs let an elevated worker connect
-        /// when UAC was approved with a different administrator account.
-        pub fn for_admin_worker() -> io::Result<&'static Self> {
-            if let Some(cached) = ADMIN_WORKER_SECURITY.get() {
-                return Ok(cached);
-            }
-            let built = Self::for_current_logon_with_admins(true)?;
-            Ok(ADMIN_WORKER_SECURITY.get_or_init(|| built))
-        }
-
-        fn for_current_logon_with_admins(include_admins: bool) -> io::Result<Self> {
+        fn build_current_logon() -> io::Result<Self> {
             let mut token = windows::Win32::Foundation::HANDLE::default();
             // SAFETY: GetCurrentProcess returns a pseudo handle valid for this call,
             // and `token` is a writable handle output.
@@ -406,13 +392,9 @@ mod pipe_security {
             // SAFETY: ConvertSidToStringSidW allocates this string with LocalAlloc.
             unsafe { LocalFree(Some(HLOCAL(sid_text.0.cast()))) };
 
-            let suffix = if include_admins {
-                "(A;;GA;;;BA)(A;;GA;;;SY)"
-            } else {
-                // Product pipes must accept connections from AppContainer hosts
-                // (Settings, Taskbar Search, UWP) in addition to desktop apps.
-                "(A;;GRGW;;;AC)(A;;GRGW;;;S-1-15-2-2)S:(ML;;NW;;;LW)"
-            };
+            // Product pipes must accept connections from AppContainer hosts
+            // (Settings, Taskbar Search, UWP) in addition to desktop apps.
+            let suffix = "(A;;GRGW;;;AC)(A;;GRGW;;;S-1-15-2-2)S:(ML;;NW;;;LW)";
             let descriptor_text: Vec<u16> = format!("D:P(A;;GA;;;{sid}){suffix}\0")
                 .encode_utf16()
                 .collect();
@@ -773,7 +755,7 @@ pub(crate) mod windows_pipe {
         }
 
         pub fn server(name: &str, first_instance: bool) -> Result<Self, PipeError> {
-            Self::server_until(name, first_instance, InstantDeadline::indefinite(), false)
+            Self::server_until(name, first_instance, InstantDeadline::indefinite())
         }
 
         pub fn server_timeout(
@@ -781,34 +763,16 @@ pub(crate) mod windows_pipe {
             first_instance: bool,
             timeout: Duration,
         ) -> Result<Self, PipeError> {
-            Self::server_until(name, first_instance, InstantDeadline::after(timeout), false)
-        }
-
-        /// Creates a temporary control pipe for an elevated installer worker.
-        ///
-        /// The ordinary runtime pipes keep their existing current-logon-only
-        /// security descriptor; only this explicit server method grants access
-        /// to Administrators and LocalSystem as well.
-        pub fn server_for_admin_worker(
-            name: &str,
-            first_instance: bool,
-            timeout: Duration,
-        ) -> Result<Self, PipeError> {
-            Self::server_until(name, first_instance, InstantDeadline::after(timeout), true)
+            Self::server_until(name, first_instance, InstantDeadline::after(timeout))
         }
 
         fn server_until(
             name: &str,
             first_instance: bool,
             deadline: InstantDeadline,
-            admin_worker: bool,
         ) -> Result<Self, PipeError> {
             let wide = session_scoped_name(name)?;
-            let security = if admin_worker {
-                Some(PipeSecurity::for_admin_worker().map_err(PipeError::Io)?)
-            } else {
-                pipe_security_for_name(name).map_err(PipeError::Io)?
-            };
+            let security = pipe_security_for_name(name).map_err(PipeError::Io)?;
             let pipe_mode =
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
             let mut open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
@@ -1257,14 +1221,6 @@ impl PipeStream {
     }
 
     pub fn server_timeout(
-        _name: &str,
-        _first_instance: bool,
-        _timeout: std::time::Duration,
-    ) -> Result<Self, PipeError> {
-        Err(PipeError::Unsupported)
-    }
-
-    pub fn server_for_admin_worker(
         _name: &str,
         _first_instance: bool,
         _timeout: std::time::Duration,

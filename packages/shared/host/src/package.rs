@@ -10,8 +10,7 @@ pub const DEFAULT_DICTIONARY_LICENSES_PATH: &str = "assets/dictionary/LICENSES";
 pub const DEFAULT_EMOJI_PATH: &str = "assets/extensions/emoji.json";
 pub const DEFAULT_SYMBOL_PATH: &str = "assets/extensions/symbol.json";
 
-pub const REQUIRED_FILES: [&str; 14] = [
-    "installer.exe",
+pub const REQUIRED_FILES: [&str; 13] = [
     "yivacy-server.exe",
     DEFAULT_DICTIONARY_SOURCE_PATH,
     DEFAULT_DICTIONARY_LICENSES_PATH,
@@ -27,13 +26,7 @@ pub const REQUIRED_FILES: [&str; 14] = [
     "assets/extensions/LICENSES",
 ];
 
-/// Runtime consumers read the inventory; build provenance stays in the outer manifest.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct PackageManifest {
-    pub product: String,
-    pub files: Vec<PackageFile>,
-}
-
+/// One manifest row for a staged runtime file.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct PackageFile {
     pub path: String,

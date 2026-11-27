@@ -62,10 +62,6 @@ macro_rules! yivacy_tests {
             let logon_sec_2 = PipeSecurity::for_current_logon().unwrap();
             assert!(!logon_sec.attributes().lpSecurityDescriptor.is_null());
             assert!(std::ptr::eq(logon_sec, logon_sec_2));
-            let admin_sec = PipeSecurity::for_admin_worker().unwrap();
-            let admin_sec_2 = PipeSecurity::for_admin_worker().unwrap();
-            assert!(!admin_sec.attributes().lpSecurityDescriptor.is_null());
-            assert!(std::ptr::eq(admin_sec, admin_sec_2));
 
             let name_a = session_scoped_name(yivacy_ipc::engine::ENGINE_PIPE_NAME).unwrap();
             let name_b = session_scoped_name(yivacy_ipc::engine::ENGINE_PIPE_NAME).unwrap();

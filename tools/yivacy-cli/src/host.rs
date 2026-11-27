@@ -17,7 +17,15 @@ pub(super) enum TsfCommand {
     Register {
         dll: Option<PathBuf>,
     },
-    Unregister,
+    /// Unregister the TSF profile (`--machine` skips per-user profile disabling).
+    Unregister {
+        #[arg(long)]
+        machine: bool,
+    },
+    /// Enable the registered profile for the current user.
+    Enable,
+    /// Disable the registered profile for the current user.
+    Disable,
     Activate,
 }
 
@@ -72,17 +80,55 @@ pub(super) fn engine_command(command: EngineCommand) -> i32 {
     }
 }
 
-pub(super) fn tsf_activate() -> i32 {
+pub(super) fn run_tsf(command: TsfCommand) -> i32 {
     #[cfg(windows)]
     {
-        match yivacy_host::tsf_registration::activate_current_user() {
+        use yivacy_host::tsf_registration;
+
+        let (action, result) = match command {
+            TsfCommand::Register { dll } => {
+                let resolved = match resolve_tsf_dll_path(
+                    dll.as_deref(),
+                    std::env::var_os("YIVACY_TSF_DLL"),
+                    std::env::current_exe().ok().as_deref(),
+                ) {
+                    Ok(path) => path,
+                    Err(message) => {
+                        eprintln!("TSF profile registration failed: {message}");
+                        return 4;
+                    }
+                };
+                (
+                    "registration",
+                    tsf_registration::register_privileged(&resolved),
+                )
+            }
+            TsfCommand::Unregister { machine } => (
+                "unregistration",
+                if machine {
+                    tsf_registration::unregister_privileged()
+                } else {
+                    tsf_registration::unregister_current_user()
+                },
+            ),
+            TsfCommand::Enable => (
+                "current-user profile enabling",
+                tsf_registration::enable_current_user(),
+            ),
+            TsfCommand::Disable => (
+                "current-user profile disabling",
+                tsf_registration::disable_current_user(),
+            ),
+            TsfCommand::Activate => ("activation", tsf_registration::activate_current_user()),
+        };
+        match result {
             Ok(()) => {
-                println!("TSF profile activation succeeded");
+                println!("TSF profile {action} succeeded");
                 0
             }
             Err(error) => {
                 eprintln!(
-                    "TSF profile activation failed (HRESULT 0x{:08x}): {error}",
+                    "TSF profile {action} failed (HRESULT 0x{:08x}): {error}",
                     error.code().0 as u32
                 );
                 4
@@ -91,7 +137,8 @@ pub(super) fn tsf_activate() -> i32 {
     }
     #[cfg(not(windows))]
     {
-        eprintln!("TSF profile activation requires a Windows host");
+        let _ = command;
+        eprintln!("TSF commands require a Windows host");
         2
     }
 }
@@ -118,60 +165,6 @@ fn resolve_tsf_dll_path(
         ));
     }
     Ok(candidate)
-}
-
-pub(super) fn tsf_registration(register: bool, dll_path: Option<&Path>) -> i32 {
-    #[cfg(windows)]
-    {
-        let result = if register {
-            let resolved = match resolve_tsf_dll_path(
-                dll_path,
-                std::env::var_os("YIVACY_TSF_DLL"),
-                std::env::current_exe().ok().as_deref(),
-            ) {
-                Ok(path) => path,
-                Err(message) => {
-                    eprintln!("TSF profile registration failed: {message}");
-                    return 4;
-                }
-            };
-            yivacy_host::tsf_registration::register_privileged(&resolved)
-        } else {
-            yivacy_host::tsf_registration::unregister_current_user()
-        };
-        match result {
-            Ok(()) => {
-                println!(
-                    "TSF profile {} succeeded",
-                    if register {
-                        "registration"
-                    } else {
-                        "unregistration"
-                    }
-                );
-                0
-            }
-            Err(error) => {
-                eprintln!(
-                    "TSF profile {} failed (HRESULT 0x{:08x})",
-                    if register {
-                        "registration"
-                    } else {
-                        "unregistration"
-                    },
-                    error.code().0 as u32
-                );
-                4
-            }
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = register;
-        let _ = dll_path;
-        eprintln!("TSF profile registration requires a Windows host");
-        2
-    }
 }
 
 #[cfg(test)]

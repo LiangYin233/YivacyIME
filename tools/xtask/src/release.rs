@@ -126,6 +126,10 @@ pub(super) fn release(root: &Path, group: Group) -> Result<i32, String> {
     if code != 0 {
         return Ok(code);
     }
+    let code = package::build_installer(root, &versions)?;
+    if code != 0 {
+        return Ok(code);
+    }
     for tag in &tags {
         git(root, &["tag", "-a", tag, "-m", &format!("Release {tag}")])?;
         println!("created local tag {tag}");

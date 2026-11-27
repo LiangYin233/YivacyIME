@@ -132,10 +132,11 @@ fn run(args: Vec<String>) -> Result<i32, String> {
         [command] if command == "setup-frontend" => install_frontend_dependencies(&root),
         [command] if command == "package" => package(&root, false),
         [command, flag] if command == "package" && flag == "--debug" => package(&root, true),
+        [command] if command == "installer" => package::installer(&root),
         [command, rest @ ..] if command == "version" => versions::run(&root, rest),
         [command] if command == "verify" => release::verify(&root),
         [command, group] if command == "release" => release::release(&root, versions::Group::parse(group)?),
-        [] => Err("expected task name: default-config, key-codes [--check], version [show|check|<engine|app|both> <patch|minor|major>], verify, release <engine|app|both>, check, check-boundaries, setup-frontend, package [--debug], test-core [--golden], build-dictionary [--source <dir|file> --out <file>], build-win, register --dev, unregister --dev, benchmark".to_owned()),
+        [] => Err("expected task name: default-config, key-codes [--check], version [show|check|<engine|app|both> <patch|minor|major>|set <engine|app> <x.x.x>], verify, release <engine|app|both>, check, check-boundaries, setup-frontend, package [--debug], installer, test-core [--golden], build-dictionary [--source <dir|file> --out <file>], build-win, register --dev, unregister --dev, benchmark".to_owned()),
         [unknown, ..] => Err(format!("unsupported task: {unknown}")),
     }
 }

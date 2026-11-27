@@ -33,7 +33,7 @@ Do not bump format, protocol, or similar artifact version numbers unless explici
 - **Per-process single writer**: All published-state writes go through `DataRoot::transaction`, which holds a process-local write lock; `DataRoot::stage_resource` writes only to an unreferenced staging directory beside the data root, whose dead-PID leftovers are swept on a process's first transaction. Do not add a cross-process file lock on the data root.
 - **Session singletons**: Use named kernel mutexes only—`Local\YivacyIME-EngineServer`, `Local\YivacyIME-UI`, and `Local\YivacyIME-Runtime`—and `ENGINE_PIPE_NAME` with `FILE_FLAG_FIRST_PIPE_INSTANCE` (no configurable endpoint).
 - **Crash consistency**: Rely on atomic single-document replacement and fixed write ordering: publish a resource directory before referencing it, remove the reference before deleting it (unreferenced `import-*` directories are acceptable and never cleaned up).
-- **Dictionaries**: `dictionary/*.dict.yaml` sources merge flatly into `dictionary/build/dictionary.bin` plus `manifest.json` with no per-dictionary enable flag; the builder replaces the image before the manifest, and the engine maps only the image. YAML parsing stays in `tools/yivacy-rime-import` (invoked by the UI or installer), never in the engine.
+- **Dictionaries**: `dictionary/*.dict.yaml` sources merge flatly into `dictionary/build/dictionary.bin` plus `manifest.json` with no per-dictionary enable flag; the builder replaces the image before the manifest, and the engine maps only the image. YAML parsing stays in `tools/yivacy-rime-import` (invoked by the UI or CLI), never in the engine.
 - **Settings UI**: Single-instance and the sole command entry. Lifecycle actions (engine restart, dictionary removal, model removal) mark the shell `inert` until settled; recovery renders instead of the app and disables its own controls.
 
 ### Accepted assumptions & known exposure
@@ -42,7 +42,7 @@ Do not flag these accepted conditions or triaged windows as missing concurrency 
 
 - Data directories are per-user; kernel mutexes are session-scoped.
 - The CLI probes the engine pipe without coordination and fails if an engine answers; startup probe races and two concurrent installers are accepted.
-- The installer disables the user TSF profile, stops the runtime, and best-effort holds the RUNTIME_SUPERVISOR/ENGINE_SERVER/UI mutexes (500/250ms acquire budgets, continuing unguarded on failure) across the deploy, releasing before verify/finish.
+- The Inno Setup installer (`tools/packaging/yivacyime.iss`) stops the runtime and unregisters HKLM TSF in `PrepareToInstall`, relies on `CloseApplications=yes` and rename-aside (`MoveFileExW` on `yivacy_tsf.dll`), and invokes `yivacy.exe` subprocesses (`tsf register|enable|disable|unregister --machine`, `data init|clear`, `runtime stop|refresh|verify`); a keystroke during deploy before `tsf enable` is accepted.
 - Recycled PIDs on staging directories only delay cleanup and never remove an active stage.
 - Paused settings writes never touch `user.db`, and `settings_update` / `settings_restore_config` cannot overlap because recovery replaces the app on config load failure.
 - Engine processes load configuration once at startup and project it in memory afterwards.

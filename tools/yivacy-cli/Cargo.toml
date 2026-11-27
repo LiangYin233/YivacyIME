@@ -21,5 +21,12 @@ yivacy-types.workspace = true
 yivacy-user.workspace = true
 yivacy-winpipe.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_RemoteDesktop",
+    "Win32_UI_Shell",
+] }
+
 [lints]
 workspace = true

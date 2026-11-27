@@ -215,6 +215,7 @@ macro_rules! yivacy_tests {
     (host) => {
         use super::*;
         use crate::tests::TempDir;
+        use clap::Parser;
 
         #[test]
         fn resolve_tsf_dll_path_prefers_explicit_then_env_then_exe_sibling_and_rejects_missing() {
@@ -257,6 +258,181 @@ macro_rules! yivacy_tests {
             assert!(
                 resolve_tsf_dll_path(Some(&dir.0.join("missing.dll")), None, Some(&exe)).is_err()
             );
+        }
+
+        #[test]
+        fn tsf_lifecycle_subcommands_parse() {
+            assert!(matches!(
+                crate::Cli::try_parse_from(["yivacy", "tsf", "enable"])
+                    .unwrap()
+                    .command,
+                crate::Command::Tsf(TsfCommand::Enable)
+            ));
+            assert!(matches!(
+                crate::Cli::try_parse_from(["yivacy", "tsf", "disable"])
+                    .unwrap()
+                    .command,
+                crate::Command::Tsf(TsfCommand::Disable)
+            ));
+            assert!(matches!(
+                crate::Cli::try_parse_from(["yivacy", "tsf", "unregister", "--machine"])
+                    .unwrap()
+                    .command,
+                crate::Command::Tsf(TsfCommand::Unregister { machine: true })
+            ));
+            assert!(matches!(
+                crate::Cli::try_parse_from(["yivacy", "tsf", "unregister"])
+                    .unwrap()
+                    .command,
+                crate::Command::Tsf(TsfCommand::Unregister { machine: false })
+            ));
+        }
+    };
+
+    (data) => {
+        use super::*;
+        use crate::tests::{run_args, TempDir};
+        use yivacy_host::package::{
+            DEFAULT_DICTIONARY_SOURCE_PATH, DEFAULT_EMOJI_PATH, DEFAULT_RUNTIME_CONFIG_NAME,
+            DEFAULT_SYMBOL_PATH,
+        };
+
+        fn create_bundled_package(root: &std::path::Path) {
+            for (relative, bytes) in [
+                (
+                    DEFAULT_DICTIONARY_SOURCE_PATH,
+                    b"---\nname: bundled\n...\n\xe4\xbd\xa0\xe5\xa5\xbd\tni hao\t10\n".as_slice(),
+                ),
+                (DEFAULT_EMOJI_PATH, b"{}".as_slice()),
+                (DEFAULT_SYMBOL_PATH, b"{}".as_slice()),
+                (
+                    DEFAULT_RUNTIME_CONFIG_NAME,
+                    &serde_json::to_vec(&yivacy_host::RuntimeConfig::default()).unwrap(),
+                ),
+            ] {
+                let target = root.join(relative);
+                std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+                std::fs::write(&target, bytes).unwrap();
+            }
+        }
+
+        #[test]
+        fn data_init_and_clear_build_defaults_and_protect_non_data_roots() {
+            let dir = TempDir::new("data");
+            let pkg_dir = dir.0.join("pkg");
+            let data_dir = dir.0.join("data");
+            create_bundled_package(&pkg_dir);
+
+            assert_eq!(
+                run_args(&[
+                    "data",
+                    "init",
+                    "--program-dir",
+                    pkg_dir.to_str().unwrap(),
+                    "--data-dir",
+                    data_dir.to_str().unwrap(),
+                ]),
+                0
+            );
+            let root = DataRoot::from_path(&data_dir).unwrap();
+            assert!(root.desired_config_path().is_file());
+            assert!(root.dictionary_cache().is_file());
+            assert!(root.dictionary_manifest().is_file());
+            assert!(root.emoji_overrides_path().is_file());
+            assert!(root.symbol_overrides_path().is_file());
+
+            // Pre-existing user marker survives normal init, and is removed by init --clear.
+            let marker = data_dir.join("user-marker.txt");
+            std::fs::write(&marker, "keep").unwrap();
+            assert_eq!(
+                run_args(&[
+                    "data",
+                    "init",
+                    "--program-dir",
+                    pkg_dir.to_str().unwrap(),
+                    "--data-dir",
+                    data_dir.to_str().unwrap(),
+                ]),
+                0
+            );
+            assert!(marker.is_file());
+
+            assert_eq!(
+                run_args(&[
+                    "data",
+                    "init",
+                    "--program-dir",
+                    pkg_dir.to_str().unwrap(),
+                    "--data-dir",
+                    data_dir.to_str().unwrap(),
+                    "--clear",
+                ]),
+                0
+            );
+            assert!(!marker.exists());
+            assert!(root.dictionary_cache().is_file());
+
+            // Parent directory containing protected program dir must be refused.
+            assert_eq!(
+                run_args(&[
+                    "data",
+                    "clear",
+                    "--data-dir",
+                    dir.0.to_str().unwrap(),
+                    "--protect",
+                    pkg_dir.to_str().unwrap(),
+                ]),
+                2
+            );
+            assert!(pkg_dir.is_dir());
+
+            // Isolated data dir clears cleanly.
+            assert_eq!(
+                run_args(&["data", "clear", "--data-dir", data_dir.to_str().unwrap()]),
+                0
+            );
+            assert!(!root.dictionary_dir().exists());
+            assert!(pkg_dir.is_dir());
+        }
+    };
+
+    (runtime) => {
+        use super::*;
+        use clap::Parser;
+        use std::path::Path;
+
+        #[test]
+        fn runtime_commands_parse_and_same_path_normalizes() {
+            assert!(matches!(
+                crate::Cli::try_parse_from([
+                    "yivacy",
+                    "runtime",
+                    "stop",
+                    "--root",
+                    r"C:\Program Files\YivacyIME",
+                ])
+                .unwrap()
+                .command,
+                crate::Command::Runtime(RuntimeCommand::Stop { .. })
+            ));
+            assert!(matches!(
+                crate::Cli::try_parse_from(["yivacy", "runtime", "refresh"])
+                    .unwrap()
+                    .command,
+                crate::Command::Runtime(RuntimeCommand::Refresh)
+            ));
+            assert!(matches!(
+                crate::Cli::try_parse_from(["yivacy", "runtime", "verify"])
+                    .unwrap()
+                    .command,
+                crate::Command::Runtime(RuntimeCommand::Verify { program_dir: None })
+            ));
+            if cfg!(windows) {
+                assert!(same_path(
+                    Path::new(r"C:\Program Files\YivacyIME\"),
+                    Path::new(r"c:/program files/yivacyime"),
+                ));
+            }
         }
     };
 }

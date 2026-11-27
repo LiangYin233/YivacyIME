@@ -1,9 +1,11 @@
 use yivacy_host::files as host_file;
 
 mod benchmark;
+mod data;
 mod dictionary;
 mod host;
 mod model;
+mod runtime;
 mod user;
 
 #[cfg(test)]
@@ -11,9 +13,11 @@ mod tests;
 
 use benchmark::{benchmark, BenchmarkSize};
 use clap::{Parser, Subcommand};
+use data::{run_data, DataCommand};
 use dictionary::{run_dictionary, DictCommand};
-use host::{engine_command, tsf_activate, tsf_registration, EngineCommand, TsfCommand};
+use host::{engine_command, run_tsf, EngineCommand, TsfCommand};
 use model::{run_model, ModelCommand};
+use runtime::{run_runtime, RuntimeCommand};
 use std::ffi::OsString;
 use user::{run_user, UserCommand};
 
@@ -44,6 +48,12 @@ enum Command {
     /// Register or activate the TSF profile.
     #[command(subcommand)]
     Tsf(TsfCommand),
+    /// Initialize or clear the user data directory.
+    #[command(subcommand)]
+    Data(DataCommand),
+    /// Stop, refresh, or verify runtime components.
+    #[command(subcommand)]
+    Runtime(RuntimeCommand),
     /// Report or stop the running engine.
     #[command(subcommand)]
     Engine(EngineCommand),
@@ -69,9 +79,9 @@ fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
         Command::Model(command) => run_model(command),
         Command::User(command) => run_user(command),
         Command::Benchmark { sizes } => benchmark(&sizes),
-        Command::Tsf(TsfCommand::Register { dll }) => tsf_registration(true, dll.as_deref()),
-        Command::Tsf(TsfCommand::Unregister) => tsf_registration(false, None),
-        Command::Tsf(TsfCommand::Activate) => tsf_activate(),
+        Command::Tsf(command) => run_tsf(command),
+        Command::Data(command) => run_data(command),
+        Command::Runtime(command) => run_runtime(command),
         Command::Engine(command) => engine_command(command),
     }
 }

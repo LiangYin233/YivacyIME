@@ -14,9 +14,10 @@ use yivacy_rime_import::DiagnosticSeverity;
 /// here, so the registered path never depends on a cargo target directory.
 const ARTIFACTS_DIR: &str = "artifacts";
 /// Files removed from an existing artifact folder when it is repackaged.
-const RETIRED_ARTIFACTS: [&str; 6] = [
+const RETIRED_ARTIFACTS: [&str; 7] = [
     "install.ps1",
     "uninstall.ps1",
+    "installer.exe",
     "yivacyime.yvp",
     "LICENSES",
     "assets/dictionary/yivacyime.yvp",
@@ -31,6 +32,86 @@ struct Artifact {
     part: &'static str,
     name: &'static str,
     source: PathBuf,
+}
+
+pub(super) fn installer(root: &Path) -> Result<i32, String> {
+    let versions = super::versions::check(root)?;
+    build_installer(root, &versions)
+}
+
+pub(super) fn build_installer(
+    root: &Path,
+    versions: &super::versions::Versions,
+) -> Result<i32, String> {
+    super::ensure_windows("installer build")?;
+    let artifacts_dir = root.join(ARTIFACTS_DIR);
+    let manifest_path = artifacts_dir.join(MANIFEST_FILE);
+    if !manifest_path.is_file() {
+        return Err(format!(
+            "{} is missing; run `cargo xtask package` before building the installer",
+            manifest_path.display()
+        ));
+    }
+    let script = root.join("tools/packaging/yivacyime.iss");
+    if !script.is_file() {
+        return Err(format!("installer script is missing: {}", script.display()));
+    }
+    let iscc = find_inno_setup_compiler()?;
+    let version_define = format!("/DAppVersion={}", versions.app);
+    let source_define = format!("/DSourceDir={}", artifacts_dir.display());
+    let output_define = format!("/DOutputDir={}", artifacts_dir.display());
+    let script_arg = script.to_string_lossy().into_owned();
+    let status = std::process::Command::new(&iscc)
+        .args([&version_define, &source_define, &output_define, &script_arg])
+        .current_dir(root)
+        .status()
+        .map_err(|error| format!("could not start {}: {error}", iscc.display()))?;
+    let code = status.code().unwrap_or(1);
+    if code == 0 {
+        println!(
+            "built installer {}/YivacyIME-Setup-{}.exe",
+            ARTIFACTS_DIR, versions.app
+        );
+    }
+    Ok(code)
+}
+
+fn find_inno_setup_compiler() -> Result<PathBuf, String> {
+    if let Some(explicit) = std::env::var_os("INNO_SETUP_ISCC").filter(|value| !value.is_empty()) {
+        let path = PathBuf::from(explicit);
+        if path.is_file() {
+            return Ok(path);
+        }
+        return Err(format!(
+            "INNO_SETUP_ISCC points to a missing file: {}",
+            path.display()
+        ));
+    }
+    let mut candidates = Vec::new();
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+        candidates.push(PathBuf::from(local_app_data).join(r"Programs\Inno Setup 6\ISCC.exe"));
+    }
+    candidates.push(PathBuf::from(
+        r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+    ));
+    candidates.push(PathBuf::from(r"C:\Program Files\Inno Setup 6\ISCC.exe"));
+    if let Some(found) = candidates.into_iter().find(|path| path.is_file()) {
+        return Ok(found);
+    }
+    if let Ok(status) = std::process::Command::new("ISCC.exe")
+        .arg("/?")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+    {
+        if status.success() || status.code().is_some() {
+            return Ok(PathBuf::from("ISCC.exe"));
+        }
+    }
+    Err(
+        "Inno Setup 6.5+ compiler (ISCC.exe) not found; install with `winget install --id JRSoftware.InnoSetup --scope user` or set INNO_SETUP_ISCC"
+            .to_owned(),
+    )
 }
 
 pub(super) fn package(root: &Path, debug: bool) -> Result<i32, String> {
@@ -177,14 +258,7 @@ fn build_components(root: &Path, debug: bool, build_frontend_assets: bool) -> Re
                 APP_MANIFEST,
                 debug,
                 &jobs,
-                &[
-                    "-p",
-                    "yivacy-cli",
-                    "-p",
-                    "yivacy-installer",
-                    "-p",
-                    "yivacy-tsf",
-                ],
+                &["-p", "yivacy-cli", "-p", "yivacy-tsf"],
             )
         }),
         Box::new(|| build_frontend(root, debug, &jobs, build_frontend_assets)),
@@ -366,7 +440,6 @@ fn packaged_artifacts(profile: &str) -> Vec<Artifact> {
         .into_iter()
         .map(|name| {
             let (part, source) = match name {
-                "installer.exe" => ("installer", target.join(name)),
                 "yivacy-server.exe" => ("server", engine_target.join(name)),
                 DEFAULT_DICTIONARY_SOURCE_PATH => ("dictionary", PathBuf::from(name)),
                 DEFAULT_DICTIONARY_LICENSES_PATH => ("dictionary-license", PathBuf::from(name)),

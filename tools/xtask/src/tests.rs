@@ -146,6 +146,24 @@ macro_rules! yivacy_tests {
             assert_eq!(manifest["engine_version"], "0.14.10");
             assert_eq!(manifest["files"][0]["path"], "yivacy-server.exe");
         }
+
+        #[test]
+        fn inno_setup_script_stages_every_required_runtime_file() {
+            let root = crate::tests::repo_root();
+            let iss = std::fs::read_to_string(root.join("tools/packaging/yivacyime.iss"))
+                .expect("tools/packaging/yivacyime.iss should exist");
+            for required in yivacy_host::package::REQUIRED_FILES {
+                let windows_path = required.replace('/', "\\");
+                assert!(
+                    iss.contains(&format!("{{#SourceDir}}\\{windows_path}")),
+                    "packaging/yivacyime.iss is missing required file {windows_path}"
+                );
+            }
+            assert!(
+                iss.contains("{#SourceDir}\\manifest.json"),
+                "packaging/yivacyime.iss is missing manifest.json"
+            );
+        }
     };
 }
 

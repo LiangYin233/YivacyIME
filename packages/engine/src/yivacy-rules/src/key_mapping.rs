@@ -88,6 +88,7 @@ fn is_default_key_mapping_trigger(trigger: &KeyMappingTrigger) -> bool {
 pub enum KeyPreflightConsume {
     Always,
     WhenComposing,
+    TapToggle,
 }
 
 impl KeyPreflightConsume {
@@ -96,6 +97,7 @@ impl KeyPreflightConsume {
         match self {
             Self::Always => true,
             Self::WhenComposing => composing,
+            Self::TapToggle => false,
         }
     }
 }
@@ -125,10 +127,11 @@ pub struct KeyMapping {
 impl KeyMapping {
     /// Projects the bridge key-down preflight rule for this mapping.
     pub const fn preflight_rule(&self) -> KeyPreflightRule {
-        let consume = match self.trigger {
-            KeyMappingTrigger::Tap => KeyPreflightConsume::Always,
-            KeyMappingTrigger::Down => {
-                if self.output.consumes_key_down_when_idle() {
+        let consume = match (self.trigger, &self.output) {
+            (KeyMappingTrigger::Tap, KeyOutput::ToggleInputMode) => KeyPreflightConsume::TapToggle,
+            (KeyMappingTrigger::Tap, _) => KeyPreflightConsume::Always,
+            (KeyMappingTrigger::Down, output) => {
+                if output.consumes_key_down_when_idle() {
                     KeyPreflightConsume::Always
                 } else {
                     KeyPreflightConsume::WhenComposing

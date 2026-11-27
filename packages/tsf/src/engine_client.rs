@@ -121,7 +121,10 @@ impl SyncWaiter {
         while guard.1.is_none() {
             self.ready.wait(&mut guard);
         }
-        guard.1.take().expect("sync waiter populated")
+        guard
+            .1
+            .take()
+            .unwrap_or(Err(EngineClientError::NotConnected))
     }
 }
 
@@ -215,7 +218,11 @@ impl EngineClient {
     }
 
     pub fn set_action_waker(&self, waker: Option<ThreadWaker>) {
-        *self.shared.action_waker.lock().expect("action waker lock") = waker;
+        *self
+            .shared
+            .action_waker
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = waker;
         if let Some(waker) = waker.filter(|_| self.health().connected) {
             let _ = waker.wake();
         }
@@ -333,7 +340,7 @@ impl Drop for EngineClient {
             }
         }
         if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+            crate::windows_tsf::track_background_worker(worker);
         }
     }
 }
@@ -513,8 +520,10 @@ fn greet(shared: &Shared) -> Option<PipeStream> {
         Ok(hello) => {
             let reader_stream = stream.clone();
             debug::set_enabled(hello.debug_logging);
-            *shared.preflight_rules.lock().expect("preflight rules lock") =
-                Arc::from(hello.key_preflight);
+            *shared
+                .preflight_rules
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Arc::from(hello.key_preflight);
             {
                 let mut slot = shared.write_state.lock();
                 if slot.is_some() || shared.stop.load(Ordering::Acquire) {

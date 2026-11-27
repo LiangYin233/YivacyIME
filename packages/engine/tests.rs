@@ -1420,8 +1420,17 @@ macro_rules! yivacy_tests {
                     trigger: KeyMappingTrigger::Tap,
                     output,
                 };
-                assert!(tap_mapping.preflight_rule().consumes(false));
-                assert!(tap_mapping.preflight_rule().consumes(true));
+                if matches!(tap_mapping.output, KeyOutput::ToggleInputMode) {
+                    assert_eq!(
+                        tap_mapping.preflight_rule().consume,
+                        yivacy_rules::KeyPreflightConsume::TapToggle
+                    );
+                    assert!(!tap_mapping.preflight_rule().consumes(false));
+                    assert!(!tap_mapping.preflight_rule().consumes(true));
+                } else {
+                    assert!(tap_mapping.preflight_rule().consumes(false));
+                    assert!(tap_mapping.preflight_rule().consumes(true));
+                }
             }
         }
     };

@@ -74,6 +74,17 @@ pub(super) fn key_identity(
     }
 }
 
+/// The modifier bit a modifier key sets in its own key-down.
+pub(super) fn own_modifier_mask(virtual_key: u16) -> u16 {
+    match VIRTUAL_KEY(virtual_key) {
+        VK_SHIFT | VK_LSHIFT | VK_RSHIFT => KeyModifiers::SHIFT,
+        VK_CONTROL | VK_LCONTROL | VK_RCONTROL => KeyModifiers::CONTROL,
+        VK_MENU | VK_LMENU | VK_RMENU => KeyModifiers::ALT,
+        VK_LWIN | VK_RWIN => KeyModifiers::SUPER,
+        _ => 0,
+    }
+}
+
 /// Modifier keys type no character, so they skip the layout translation.
 pub(super) fn is_modifier_key(virtual_key: u16) -> bool {
     matches!(
@@ -253,7 +264,7 @@ impl SharedState {
         let (reason, detail) = match response {
             Some(Ok(EngineResponse::KeyDecision(decision))) => {
                 if phase == KeyEventPhase::Down && decision.awaits_release {
-                    self.tap_release.set(Some(TapRelease {
+                    self.tap_release.set(Some(TapRelease::Engine {
                         identity,
                         chorded: false,
                     }));
@@ -284,6 +295,14 @@ impl SharedState {
         false
     }
 
+    pub(super) fn toggle_input_mode_local(&self) {
+        if let Err(error) = self.mode.toggle() {
+            tsf_error("engine input mode toggle", &error);
+        } else {
+            self.reconcile_input_mode();
+        }
+    }
+
     pub(super) fn apply_key_decision(&self, key: usize, decision: KeyDecisionResponse) -> bool {
         if let Some(edit) = decision.edit {
             match self.apply_edit(key, edit, false) {
@@ -302,11 +321,7 @@ impl SharedState {
         }
         match decision.effect {
             Some(yivacy_ipc::engine::KeyEffect::ToggleInputMode) => {
-                if let Err(error) = self.mode.toggle() {
-                    tsf_error("engine input mode toggle", &error);
-                } else {
-                    self.reconcile_input_mode();
-                }
+                self.toggle_input_mode_local();
             }
             Some(yivacy_ipc::engine::KeyEffect::Navigate { nav }) => {
                 let _ = self.presenter.navigate_host(nav);

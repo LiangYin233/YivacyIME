@@ -105,6 +105,8 @@ impl SharedState {
                 .map_or(0, |edit| edit.preedit.encode_utf16().count())
         );
 
+        *anchor.borrow_mut() = RECT::default();
+
         if attached {
             if let Some(client) = self.engine.borrow().as_ref() {
                 let _ = client.send_notification(&EngineRequest::Detach);
@@ -240,12 +242,12 @@ impl SharedState {
         };
         let (context, composition, anchor, cursor, input_changed) = prepared;
         let needs_edit = input_changed || edit.commit.is_some() || edit.end_composition;
-        let anchor_rect = match if needs_edit {
+        let outcome = match if needs_edit {
             edit_session::request_update(edit_session::UpdateSession {
                 context: &context,
                 edit: edit.clone(),
                 composition,
-                anchor,
+                anchor: Rc::clone(&anchor),
                 cursor,
                 is_teardown: false,
                 state: self.self_weak.clone(),
@@ -253,9 +255,9 @@ impl SharedState {
                 force_async,
             })
         } else {
-            Ok(*anchor.borrow())
+            Ok(edit_session::UpdateOutcome::Applied(*anchor.borrow()))
         } {
-            Ok(rect) => rect,
+            Ok(outcome) => outcome,
             Err(error) => {
                 tsf_error("RequestEditSession", &error);
                 let teardown = {
@@ -290,8 +292,11 @@ impl SharedState {
         }
         if composing {
             self.presenter.ensure_negotiated();
-            self.send_presentation_update(key, screen_rect(anchor_rect));
+            if let edit_session::UpdateOutcome::Applied(anchor_rect) = outcome {
+                self.send_presentation_update(key, screen_rect(anchor_rect));
+            }
         } else {
+            *anchor.borrow_mut() = RECT::default();
             self.presenter.clear();
             if let Some(state) = self
                 .active_context

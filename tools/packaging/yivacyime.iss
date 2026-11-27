@@ -16,6 +16,7 @@ AppPublisher=Yivacy IME
 DefaultDirName={autopf}\YivacyIME
 DefaultGroupName=Yivacy IME
 DisableProgramGroupPage=yes
+UsePreviousTasks=no
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
@@ -66,13 +67,6 @@ Filename: "{app}\yivacy.exe"; Parameters: "tsf enable"; StatusMsg: "正在为当
 Filename: "{app}\yivacy.exe"; Parameters: "runtime refresh"; StatusMsg: "正在刷新系统输入服务..."; Flags: runasoriginaluser runhidden
 Filename: "{app}\yivacy.exe"; Parameters: "runtime verify"; StatusMsg: "正在启动并校验输入法服务..."; Flags: runasoriginaluser runhidden
 
-[UninstallRun]
-Filename: "{app}\yivacy.exe"; Parameters: "tsf disable"; RunOnceId: "YivacyTsfDisable"; Flags: runhidden
-Filename: "{app}\yivacy.exe"; Parameters: "runtime stop --root ""{app}"""; RunOnceId: "YivacyRuntimeStop"; Flags: runhidden
-Filename: "{app}\yivacy.exe"; Parameters: "tsf unregister --machine"; RunOnceId: "YivacyTsfUnregister"; Flags: runhidden
-Filename: "{app}\yivacy.exe"; Parameters: "data clear"; Check: ShouldClearUserDataOnUninstall; RunOnceId: "YivacyDataClear"; Flags: runhidden
-Filename: "{app}\yivacy.exe"; Parameters: "runtime refresh"; RunOnceId: "YivacyRuntimeRefresh"; Flags: runhidden
-
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\.yivacy-pending-delete"
 
@@ -80,33 +74,24 @@ Type: filesandordirs; Name: "{app}\.yivacy-pending-delete"
 const
   MOVEFILE_DELAY_UNTIL_REBOOT = 4;
 
-var
-  ClearUserDataOnUninstall: Boolean;
-
 function MoveFileExW(lpExistingFileName: string; lpNewFileName: Integer; dwFlags: DWORD): BOOL;
   external 'MoveFileExW@kernel32.dll stdcall';
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+procedure RunYivacyCommand(YivacyExe: string; Params: string);
 var
   ResultCode: Integer;
 begin
+  Exec(YivacyExe, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  YivacyExe: string;
+begin
   ExtractTemporaryFile('yivacy.exe');
-  Exec(
-    ExpandConstant('{tmp}\yivacy.exe'),
-    'runtime stop --root "' + ExpandConstant('{app}') + '"',
-    '',
-    SW_HIDE,
-    ewWaitUntilTerminated,
-    ResultCode
-  );
-  Exec(
-    ExpandConstant('{tmp}\yivacy.exe'),
-    'tsf unregister --machine',
-    '',
-    SW_HIDE,
-    ewWaitUntilTerminated,
-    ResultCode
-  );
+  YivacyExe := ExpandConstant('{tmp}\yivacy.exe');
+  RunYivacyCommand(YivacyExe, 'runtime stop --root "' + ExpandConstant('{app}') + '"');
+  RunYivacyCommand(YivacyExe, 'tsf unregister --machine');
   Result := '';
 end;
 
@@ -143,10 +128,12 @@ begin
   if FileExists(DllPath) then
   begin
     ForceDirectories(PendingDir);
-    BackupPath := PendingDir + '\yivacy_tsf.dll.' + GetDateTimeString('yyyymmddhhnnss', '', '') + '.old';
+    BackupPath := PendingDir + '\yivacy_tsf.dll.' + GetDateTimeString('yyyymmddhhnnss', #0, #0) + '.old';
     if RenameFile(DllPath, BackupPath) then
     begin
-      if not DeleteFile(BackupPath) then
+      if DeleteFile(BackupPath) then
+        RemoveDir(PendingDir)
+      else
         MoveFileExW(BackupPath, 0, MOVEFILE_DELAY_UNTIL_REBOOT);
     end;
   end;
@@ -167,15 +154,21 @@ begin
   Result := False;
 end;
 
-function InitializeUninstall(): Boolean;
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  YivacyExe: string;
+  ClearUserData: Boolean;
 begin
+  if CurUninstallStep <> usUninstall then
+    Exit;
+
   if UninstallSilent then
   begin
-    ClearUserDataOnUninstall := HasCommandLineSwitch('/CLEARDATA');
+    ClearUserData := HasCommandLineSwitch('/CLEARDATA');
   end
   else
   begin
-    ClearUserDataOnUninstall :=
+    ClearUserData :=
       MsgBox(
         '是否同时删除用户数据（词库、学习记录与个人配置）？' + #13#10 +
         '选择“否”将保留您的个人数据以便日后重装。',
@@ -183,10 +176,15 @@ begin
         MB_YESNO or MB_DEFBUTTON2
       ) = IDYES;
   end;
-  Result := True;
-end;
 
-function ShouldClearUserDataOnUninstall(): Boolean;
-begin
-  Result := ClearUserDataOnUninstall;
+  YivacyExe := ExpandConstant('{app}\yivacy.exe');
+  if not FileExists(YivacyExe) then
+    Exit;
+
+  RunYivacyCommand(YivacyExe, 'tsf disable');
+  RunYivacyCommand(YivacyExe, 'runtime stop --root "' + ExpandConstant('{app}') + '"');
+  RunYivacyCommand(YivacyExe, 'tsf unregister --machine');
+  if ClearUserData then
+    RunYivacyCommand(YivacyExe, 'data clear');
+  RunYivacyCommand(YivacyExe, 'runtime refresh');
 end;

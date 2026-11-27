@@ -36,12 +36,26 @@ impl ClosureEditSession {
     }
 }
 
+pub(super) enum UpdateOutcome {
+    Applied(RECT),
+    Deferred,
+}
+
+pub(super) fn com_identity<T: Interface>(object: &T) -> usize {
+    object.cast::<IUnknown>().map_or_else(
+        |_| object.as_raw() as usize,
+        |unknown| unknown.as_raw() as usize,
+    )
+}
+
 impl ITfEditSession_Impl for ClosureEditSession_Impl {
     fn DoEditSession(&self, ec: u32) -> windows::core::Result<()> {
-        let Some(run) = self.run.borrow_mut().take() else {
-            return Ok(());
-        };
-        run(ec)
+        guard_com("ITfEditSession.DoEditSession", || {
+            let Some(run) = self.run.borrow_mut().take() else {
+                return Ok(());
+            };
+            run(ec)
+        })
     }
 }
 
@@ -53,7 +67,7 @@ struct CompositionSink {
     _lifetime: ObjectLifetime,
 }
 
-#[implement(ITfTextLayoutSink)]
+#[implement(ITfTextLayoutSink, ITfTextEditSink)]
 struct TextLayoutSink {
     composition: Rc<RefCell<CompositionSlot>>,
     anchor: Rc<RefCell<RECT>>,
@@ -80,45 +94,51 @@ impl ITfTextLayoutSink_Impl for TextLayoutSink_Impl {
         layout_code: TfLayoutCode,
         _view: Ref<ITfContextView>,
     ) -> windows::core::Result<()> {
-        let context = context.ok()?;
-        let composition = {
-            let mut slot = self.composition.borrow_mut();
-            if !can_request_anchor_on_layout_change(
-                layout_code,
-                slot.composition.is_some(),
-                slot.in_own_edit,
-                slot.anchor_session_pending,
-            ) {
-                return Ok(());
-            }
-            let Some(composition) = slot.composition.clone() else {
-                return Ok(());
-            };
-            slot.anchor_session_pending = true;
-            composition
-        };
-        let pending_guard = ScopeGuard::new({
-            let slot = Rc::clone(&self.composition);
-            move || slot.borrow_mut().anchor_session_pending = false
-        });
-        let session = ClosureEditSession::into_interface({
-            let context = context.clone();
-            let composition_slot = Rc::clone(&self.composition);
-            let anchor = Rc::clone(&self.anchor);
-            let cursor_utf16 = Rc::clone(&self.cursor_utf16);
-            let state = self.state.clone();
-            let context_key = self.context_key;
-            move |ec| {
-                drop(pending_guard);
-                if !is_current_composition(&composition_slot, &composition) {
+        guard_com("ITfTextLayoutSink.OnLayoutChange", || {
+            let context = context.ok()?;
+            let composition = {
+                let mut slot = self.composition.borrow_mut();
+                if !can_request_anchor_on_layout_change(
+                    layout_code,
+                    slot.composition.is_some(),
+                    slot.in_own_edit,
+                    slot.anchor_session_pending,
+                ) {
                     return Ok(());
                 }
-                let caret_range = composition_caret_range(ec, &composition, cursor_utf16.get())?;
-                if let Ok(view) = unsafe { context.GetActiveView() } {
-                    let mut rect = RECT::default();
-                    let mut clipped = false.into();
-                    if unsafe { view.GetTextExt(ec, &caret_range, &mut rect, &mut clipped) }.is_ok()
-                    {
+                let Some(composition) = slot.composition.clone() else {
+                    return Ok(());
+                };
+                slot.anchor_session_pending = true;
+                composition
+            };
+            let pending_guard = ScopeGuard::new({
+                let slot = Rc::clone(&self.composition);
+                move || slot.borrow_mut().anchor_session_pending = false
+            });
+            let session = ClosureEditSession::into_interface({
+                let context = context.clone();
+                let composition_slot = Rc::clone(&self.composition);
+                let anchor = Rc::clone(&self.anchor);
+                let cursor_utf16 = Rc::clone(&self.cursor_utf16);
+                let state = self.state.clone();
+                let context_key = self.context_key;
+                move |ec| {
+                    drop(pending_guard);
+                    if !is_current_composition(&composition_slot, &composition) {
+                        return Ok(());
+                    }
+                    let caret_range =
+                        composition_caret_range(ec, &composition, cursor_utf16.get())?;
+                    let full_range = unsafe { composition.GetRange() }.ok();
+                    let previous = *anchor.borrow();
+                    if let Some(rect) = measure_composition_anchor(
+                        ec,
+                        &context,
+                        &caret_range,
+                        full_range.as_ref(),
+                        previous,
+                    ) {
                         if !is_current_composition(&composition_slot, &composition) {
                             return Ok(());
                         }
@@ -127,27 +147,102 @@ impl ITfTextLayoutSink_Impl for TextLayoutSink_Impl {
                             state.send_candidate_anchor_if_current(context_key, rect);
                         }
                     }
+                    Ok(())
                 }
-                Ok(())
+            });
+            unsafe {
+                context
+                    .RequestEditSession(self.thread_id, &session, TF_ES_READ | TF_ES_ASYNC)?
+                    .ok()?;
             }
-        });
-        unsafe {
-            context
-                .RequestEditSession(self.thread_id, &session, TF_ES_READ | TF_ES_ASYNC)?
-                .ok()?;
-        }
-        Ok(())
+            Ok(())
+        })
     }
+}
+
+impl ITfTextEditSink_Impl for TextLayoutSink_Impl {
+    fn OnEndEdit(
+        &self,
+        pic: Ref<ITfContext>,
+        ecreadonly: u32,
+        peditrecord: Ref<ITfEditRecord>,
+    ) -> windows::core::Result<()> {
+        guard_com("ITfTextEditSink.OnEndEdit", || {
+            let Ok(context) = pic.ok() else {
+                return Ok(());
+            };
+            let Ok(edit_record) = peditrecord.ok() else {
+                return Ok(());
+            };
+            let active_composition = {
+                let slot = self.composition.borrow();
+                if slot.in_own_edit {
+                    return Ok(());
+                }
+                let Some(composition) = slot.composition.clone() else {
+                    return Ok(());
+                };
+                composition
+            };
+            if unsafe { edit_record.GetSelectionStatus() }.is_ok_and(|changed| !changed.as_bool()) {
+                return Ok(());
+            }
+            let Ok(comp_range) = (unsafe { active_composition.GetRange() }) else {
+                return Ok(());
+            };
+            let Ok(sel_range) = default_selection_range(context, ecreadonly) else {
+                return Ok(());
+            };
+            let outside = unsafe {
+                let start_cmp = sel_range
+                    .CompareStart(ecreadonly, &comp_range, TF_ANCHOR_START)
+                    .unwrap_or(0);
+                let end_cmp = sel_range
+                    .CompareEnd(ecreadonly, &comp_range, TF_ANCHOR_END)
+                    .unwrap_or(0);
+                start_cmp < 0 || end_cmp > 0
+            };
+            if outside {
+                if let Some(state) = self.state.upgrade() {
+                    state.end_session(
+                        Some(self.context_key),
+                        super::composition::EndSessionDisposition::TeardownCached,
+                        false,
+                        "selection_left_composition",
+                    );
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+fn default_selection_range(context: &ITfContext, ec: u32) -> windows::core::Result<ITfRange> {
+    let mut selections = [TF_SELECTION {
+        range: std::mem::ManuallyDrop::new(None),
+        style: TF_SELECTIONSTYLE {
+            ase: TF_AE_NONE,
+            fInterimChar: false.into(),
+        },
+    }];
+    let mut fetched = 0;
+    unsafe { context.GetSelection(ec, TF_DEFAULT_SELECTION, &mut selections, &mut fetched) }?;
+    if fetched == 0 {
+        return Err(windows::core::Error::from_hresult(E_FAIL));
+    }
+    unsafe { std::mem::ManuallyDrop::take(&mut selections[0].range) }
+        .ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))
 }
 
 fn is_current_composition(
     slot: &Rc<RefCell<CompositionSlot>>,
     composition: &ITfComposition,
 ) -> bool {
+    let expected = com_identity(composition);
     slot.borrow()
         .composition
         .as_ref()
-        .is_some_and(|current| Interface::as_raw(current) == Interface::as_raw(composition))
+        .is_some_and(|current| com_identity(current) == expected)
 }
 
 pub(super) fn advise_layout_sink(
@@ -158,7 +253,7 @@ pub(super) fn advise_layout_sink(
     state: Weak<SharedState>,
     context_key: usize,
     thread_id: u32,
-) -> windows::core::Result<(ITfSource, u32)> {
+) -> windows::core::Result<(ITfSource, u32, Option<u32>)> {
     let source: ITfSource = context.cast()?;
     let sink: ITfTextLayoutSink = TextLayoutSink {
         composition,
@@ -172,7 +267,8 @@ pub(super) fn advise_layout_sink(
     .into();
     let unknown: IUnknown = sink.cast()?;
     let cookie = unsafe { source.AdviseSink(&ITfTextLayoutSink::IID, &unknown) }?;
-    Ok((source, cookie))
+    let edit_cookie = unsafe { source.AdviseSink(&ITfTextEditSink::IID, &unknown) }.ok();
+    Ok((source, cookie, edit_cookie))
 }
 
 impl windows::Win32::UI::TextServices::ITfCompositionSink_Impl for CompositionSink_Impl {
@@ -181,31 +277,34 @@ impl windows::Win32::UI::TextServices::ITfCompositionSink_Impl for CompositionSi
         _ec: u32,
         composition: Ref<ITfComposition>,
     ) -> windows::core::Result<()> {
-        let Ok(terminated) = composition.ok() else {
-            return Ok(());
-        };
-        let is_current = if let Some(slot) = self.composition.upgrade() {
-            let mut slot = slot.borrow_mut();
-            let is_current = slot
-                .composition
-                .as_ref()
-                .is_some_and(|current| Interface::as_raw(current) == Interface::as_raw(terminated));
+        guard_com("ITfCompositionSink.OnCompositionTerminated", || {
+            let Ok(terminated) = composition.ok() else {
+                return Ok(());
+            };
+            let terminated_identity = com_identity(terminated);
+            let is_current = if let Some(slot) = self.composition.upgrade() {
+                let mut slot = slot.borrow_mut();
+                let is_current = slot
+                    .composition
+                    .as_ref()
+                    .is_some_and(|current| com_identity(current) == terminated_identity);
+                if is_current {
+                    slot.composition = None;
+                    slot.generation = slot.generation.wrapping_add(1);
+                    slot.in_own_edit = false;
+                    slot.anchor_session_pending = false;
+                }
+                is_current
+            } else {
+                false
+            };
             if is_current {
-                slot.composition = None;
-                slot.generation = slot.generation.wrapping_add(1);
-                slot.in_own_edit = false;
-                slot.anchor_session_pending = false;
+                if let Some(state) = self.state.upgrade() {
+                    state.on_composition_terminated(self.context_key);
+                }
             }
-            is_current
-        } else {
-            false
-        };
-        if is_current {
-            if let Some(state) = self.state.upgrade() {
-                state.on_composition_terminated(self.context_key);
-            }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 }
 
@@ -254,12 +353,12 @@ struct DispatchEdit<'a> {
     is_teardown: bool,
     state: Weak<SharedState>,
     context_key: usize,
-    pending_counted: bool,
     flags: windows::Win32::UI::TextServices::TF_CONTEXT_EDIT_CONTEXT_FLAGS,
     log_stage: Option<&'a str>,
 }
 
-fn dispatch_edit(params: DispatchEdit<'_>) -> windows::core::Result<()> {
+/// Dispatches an edit session to TSF, tracking pending completion across `TF_S_ASYNC`.
+fn dispatch_edit(params: DispatchEdit<'_>) -> windows::core::Result<HRESULT> {
     let DispatchEdit {
         context,
         edit,
@@ -268,31 +367,28 @@ fn dispatch_edit(params: DispatchEdit<'_>) -> windows::core::Result<()> {
         is_teardown,
         state,
         context_key,
-        pending_counted,
         flags,
         log_stage,
     } = params;
     let composition_generation = composition.borrow().generation;
     let thread_id = if let Some(shared) = state.upgrade() {
-        if pending_counted {
-            shared.begin_pending_edit();
-        }
+        shared.begin_pending_edit();
         shared.thread_id.get()
     } else {
         0
     };
-    let pending_guard = pending_counted.then(|| {
-        ScopeGuard::new({
-            let state = state.clone();
-            move || {
-                if let Some(shared) = state.upgrade() {
-                    shared.finish_pending_edit();
-                }
+    let pending_guard = ScopeGuard::new({
+        let state = state.clone();
+        move || {
+            if let Some(shared) = state.upgrade() {
+                shared.finish_pending_edit();
             }
-        })
+        }
     });
+    let sync_in_flight = Rc::new(Cell::new(true));
     let session = ClosureEditSession::into_interface({
         let context = context.clone();
+        let sync_in_flight = Rc::clone(&sync_in_flight);
         move |ec| {
             tsf_debug!("DoEditSession entered");
             let run_edit = state.upgrade().is_some_and(|shared| {
@@ -304,7 +400,7 @@ fn dispatch_edit(params: DispatchEdit<'_>) -> windows::core::Result<()> {
                 )
             });
             let result = if run_edit {
-                let enter_guard = !is_teardown && !composition.borrow().in_own_edit;
+                let enter_guard = !composition.borrow().in_own_edit;
                 let _own_edit = OwnEditGuard::enter(&composition, enter_guard);
                 apply_update(
                     ec,
@@ -319,7 +415,7 @@ fn dispatch_edit(params: DispatchEdit<'_>) -> windows::core::Result<()> {
             } else {
                 Ok(())
             };
-            if pending_counted {
+            if !sync_in_flight.get() {
                 if !is_teardown {
                     if let Some(shared) = state.upgrade().filter(|_| run_edit) {
                         shared.complete_async_edit(
@@ -335,10 +431,14 @@ fn dispatch_edit(params: DispatchEdit<'_>) -> windows::core::Result<()> {
                 if let Err(error) = &result {
                     tsf_error("asynchronous edit session", error);
                 }
-                drop(pending_guard);
             }
+            drop(pending_guard);
             result
         }
+    });
+    let _in_flight_guard = ScopeGuard::new({
+        let sync_in_flight = Rc::clone(&sync_in_flight);
+        move || sync_in_flight.set(false)
     });
     let result = unsafe { context.RequestEditSession(thread_id, &session, flags) }?;
     if result.is_err() {
@@ -348,10 +448,10 @@ fn dispatch_edit(params: DispatchEdit<'_>) -> windows::core::Result<()> {
         }
         return Err(error);
     }
-    Ok(())
+    Ok(result)
 }
 
-pub(super) fn request_update(params: UpdateSession<'_>) -> windows::core::Result<RECT> {
+pub(super) fn request_update(params: UpdateSession<'_>) -> windows::core::Result<UpdateOutcome> {
     let UpdateSession {
         context,
         edit,
@@ -372,10 +472,10 @@ pub(super) fn request_update(params: UpdateSession<'_>) -> windows::core::Result
     let flags = if asynchronous {
         TF_ES_ASYNC | TF_ES_READWRITE
     } else {
-        TF_ES_SYNC | TF_ES_READWRITE
+        TF_ES_ASYNCDONTCARE | TF_ES_READWRITE
     };
-    let _own_edit = OwnEditGuard::enter(&composition, !asynchronous && !is_teardown);
-    dispatch_edit(DispatchEdit {
+    let _own_edit = OwnEditGuard::enter(&composition, !asynchronous);
+    let result = dispatch_edit(DispatchEdit {
         context,
         edit,
         composition: Rc::clone(&composition),
@@ -383,16 +483,18 @@ pub(super) fn request_update(params: UpdateSession<'_>) -> windows::core::Result
         is_teardown,
         state,
         context_key,
-        pending_counted: asynchronous,
         flags,
         log_stage: Some("RequestEditSession edit session"),
     })?;
-    let rect = *anchor.borrow();
-    Ok(rect)
+    if result == TF_S_ASYNC {
+        Ok(UpdateOutcome::Deferred)
+    } else {
+        Ok(UpdateOutcome::Applied(*anchor.borrow()))
+    }
 }
 
 pub(super) fn context_key(context: &ITfContext) -> usize {
-    Interface::as_raw(context) as usize
+    com_identity(context)
 }
 
 /// Focus callbacks may run while the host cannot grant a synchronous write
@@ -410,9 +512,9 @@ pub(super) fn request_cancellation(
         | if has_pending_edits {
             TF_ES_ASYNC
         } else {
-            windows::Win32::UI::TextServices::TF_ES_ASYNCDONTCARE
+            TF_ES_ASYNCDONTCARE
         };
-    dispatch_edit(DispatchEdit {
+    let _ = dispatch_edit(DispatchEdit {
         context,
         edit: TextEdit::ended(),
         composition,
@@ -420,10 +522,10 @@ pub(super) fn request_cancellation(
         is_teardown: true,
         state,
         context_key,
-        pending_counted: true,
         flags,
         log_stage: None,
-    })
+    })?;
+    Ok(())
 }
 
 fn apply_display_attribute(
@@ -436,6 +538,12 @@ fn apply_display_attribute(
     let value = variant_i4(atom as i32);
     unsafe { property.SetValue(ec, range, &value)? };
     Ok(())
+}
+
+fn clear_display_attribute(context: &ITfContext, ec: u32, range: &ITfRange) {
+    if let Ok(property) = unsafe { context.GetProperty(&GUID_PROP_ATTRIBUTE) } {
+        let _ = unsafe { property.Clear(ec, range) };
+    }
 }
 
 /// Registers the composition attribute through TSF's COM-independent manager.
@@ -460,6 +568,75 @@ fn register_composition_attribute() -> windows::core::Result<u32> {
     Ok(atom)
 }
 
+pub(super) fn is_valid_anchor_rect(rect: RECT) -> bool {
+    rect.right >= rect.left
+        && rect.bottom >= rect.top
+        && (rect.right > rect.left || rect.bottom > rect.top)
+}
+
+fn rect_on_real_monitor(rect: RECT) -> bool {
+    if !is_valid_anchor_rect(rect) {
+        return false;
+    }
+    let monitor = unsafe {
+        windows::Win32::Graphics::Gdi::MonitorFromPoint(
+            windows::Win32::Foundation::POINT {
+                x: rect.left,
+                y: rect.top,
+            },
+            windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONULL,
+        )
+    };
+    !monitor.is_invalid()
+}
+
+pub(super) fn resolve_anchor(
+    measured: Option<RECT>,
+    previous: RECT,
+    cursor_fallback: impl FnOnce() -> Option<RECT>,
+    is_usable: impl Fn(RECT) -> bool,
+) -> Option<RECT> {
+    if let Some(rect) = measured.filter(|&rect| is_usable(rect)) {
+        return Some(rect);
+    }
+    if is_usable(previous) {
+        return Some(previous);
+    }
+    cursor_fallback().filter(|&rect| is_usable(rect))
+}
+
+fn cursor_anchor_rect() -> Option<RECT> {
+    let mut point = windows::Win32::Foundation::POINT::default();
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut point) }.ok()?;
+    Some(RECT {
+        left: point.x,
+        top: point.y,
+        right: point.x + 1,
+        bottom: point.y + 1,
+    })
+}
+
+fn measure_composition_anchor(
+    ec: u32,
+    context: &ITfContext,
+    caret_range: &ITfRange,
+    fallback_range: Option<&ITfRange>,
+    previous: RECT,
+) -> Option<RECT> {
+    let measure_range = |view: &ITfContextView, range: &ITfRange| -> Option<RECT> {
+        let mut rect = RECT::default();
+        let mut clipped = false.into();
+        (unsafe { view.GetTextExt(ec, range, &mut rect, &mut clipped) }.is_ok()
+            && rect_on_real_monitor(rect))
+        .then_some(rect)
+    };
+    let measured = unsafe { context.GetActiveView() }.ok().and_then(|view| {
+        measure_range(&view, caret_range)
+            .or_else(|| fallback_range.and_then(|range| measure_range(&view, range)))
+    });
+    resolve_anchor(measured, previous, cursor_anchor_rect, rect_on_real_monitor)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_update(
     ec: u32,
@@ -480,22 +657,15 @@ fn apply_update(
     } else if edit.preedit.is_empty() && edit.commit.is_none() {
         return Ok(());
     } else {
-        let mut selections = [TF_SELECTION {
-            range: std::mem::ManuallyDrop::new(None),
-            style: TF_SELECTIONSTYLE {
-                ase: TF_AE_NONE,
-                fInterimChar: false.into(),
-            },
-        }];
-        let mut fetched = 0;
-        tsf_result("GetSelection", unsafe {
-            context.GetSelection(ec, 0, &mut selections, &mut fetched)
-        })?;
-        if fetched == 0 {
-            return Err(windows::core::Error::from_hresult(E_FAIL));
-        }
-        let range = unsafe { std::mem::ManuallyDrop::take(&mut selections[0].range) }
-            .ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))?;
+        let range = if let Ok(insert) = context.cast::<ITfInsertAtSelection>() {
+            unsafe { insert.InsertTextAtSelection(ec, TF_IAS_QUERYONLY, &[]) }.ok()
+        } else {
+            None
+        };
+        let range = match range {
+            Some(range) => range,
+            None => tsf_result("GetSelection", default_selection_range(context, ec))?,
+        };
         let composition_context: ITfContextComposition = context.cast()?;
         let sink: windows::Win32::UI::TextServices::ITfCompositionSink = CompositionSink {
             composition: Rc::downgrade(composition),
@@ -517,11 +687,14 @@ fn apply_update(
     }
     let range: ITfRange = tsf_result("Composition.GetRange", unsafe { current.GetRange() })?;
     if edit.end_composition {
+        clear_display_attribute(context, ec, &range);
         unsafe {
             range.SetText(ec, 0, &[])?;
-            current.EndComposition(ec)?;
         }
         composition.borrow_mut().composition = None;
+        unsafe {
+            current.EndComposition(ec)?;
+        }
     } else {
         let preedit_utf16: Vec<u16> = edit.preedit.encode_utf16().collect();
         tsf_result("Range.SetText(preedit)", unsafe {
@@ -542,14 +715,11 @@ fn apply_update(
                 context.SetSelection(ec, std::slice::from_ref(selection))
             }),
         )?;
-        if let Ok(view) = unsafe { context.GetActiveView() } {
-            // GetTextExt must use a range fetched after SetText; the range
-            // captured before the update can be empty for the first key.
-            let mut rect = RECT::default();
-            let mut clipped = false.into();
-            if unsafe { view.GetTextExt(ec, &caret_range, &mut rect, &mut clipped) }.is_ok() {
-                *anchor.borrow_mut() = rect;
-            }
+        let previous = *anchor.borrow();
+        if let Some(rect) =
+            measure_composition_anchor(ec, context, &caret_range, Some(&range), previous)
+        {
+            *anchor.borrow_mut() = rect;
         }
     }
     Ok(())
@@ -563,11 +733,10 @@ fn commit_composition(
     commit: &[u16],
 ) -> windows::core::Result<()> {
     let range = tsf_result("Composition.GetRange", unsafe { current.GetRange() })?;
+    clear_display_attribute(context, ec, &range);
     unsafe {
         range.SetText(ec, 0, commit)?;
-        current.EndComposition(ec)?;
     }
-    composition.borrow_mut().composition = None;
     tsf_result("Range.Collapse(commit)", unsafe {
         range.Collapse(ec, TF_ANCHOR_END)
     })?;
@@ -576,7 +745,11 @@ fn commit_composition(
         set_selection_range(range, |selection| unsafe {
             context.SetSelection(ec, std::slice::from_ref(selection))
         }),
-    )
+    )?;
+    composition.borrow_mut().composition = None;
+    tsf_result("Composition.EndComposition", unsafe {
+        current.EndComposition(ec)
+    })
 }
 
 fn set_selection_range(

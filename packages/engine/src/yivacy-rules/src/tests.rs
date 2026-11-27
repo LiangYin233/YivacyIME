@@ -93,6 +93,43 @@ macro_rules! yivacy_tests {
                 false
             ));
         }
+
+        #[test]
+        fn preflight_rule_classifies_tap_toggle_as_non_consuming() {
+            let toggle_rule = KeyMapping {
+                key: KeyPattern {
+                    virtual_key: VK_A,
+                    scan_code: None,
+                    extended: None,
+                    unicode: None,
+                    modifiers: KeyModifiers(0),
+                    input_mode: None,
+                    when_composing: None,
+                },
+                trigger: KeyMappingTrigger::Tap,
+                output: KeyOutput::ToggleInputMode,
+            }
+            .preflight_rule();
+            assert_eq!(toggle_rule.consume, KeyPreflightConsume::TapToggle);
+            assert!(!toggle_rule.consumes(false));
+            assert!(!toggle_rule.consumes(true));
+
+            let custom_tap = KeyMapping {
+                key: KeyPattern {
+                    virtual_key: VK_A,
+                    scan_code: None,
+                    extended: None,
+                    unicode: None,
+                    modifiers: KeyModifiers(0),
+                    input_mode: None,
+                    when_composing: None,
+                },
+                trigger: KeyMappingTrigger::Tap,
+                output: KeyOutput::Commit,
+            }
+            .preflight_rule();
+            assert_eq!(custom_tap.consume, KeyPreflightConsume::Always);
+        }
     };
     (parameters) => {
         use super::*;

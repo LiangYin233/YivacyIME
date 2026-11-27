@@ -249,7 +249,7 @@ macro_rules! yivacy_tests {
             let shift_id = key_identity(WPARAM(0x10), shift_lparam);
             let a_id = key_identity(WPARAM(0x41), LPARAM((0x1eu32 << 16) as isize));
 
-            state.tap_release.set(Some(TapRelease {
+            state.tap_release.set(Some(TapRelease::Engine {
                 identity: shift_id,
                 chorded: false,
             }));
@@ -257,14 +257,30 @@ macro_rules! yivacy_tests {
             assert!(state.awaits_release(WPARAM(0x10), shift_lparam));
             assert_eq!(
                 state.take_awaited_release(WPARAM(0x10), shift_lparam),
-                Some(TapRelease {
+                Some(TapRelease::Engine {
                     identity: shift_id,
                     chorded: true,
                 })
             );
             assert!(!state.awaits_release(WPARAM(0x10), shift_lparam));
 
-            state.tap_release.set(Some(TapRelease {
+            // Local TapToggle cancels outright on repeat or chorded non-self keys.
+            state.tap_release.set(Some(TapRelease::LocalToggle { identity: shift_id }));
+            state.mark_tap_chorded(shift_id, true);
+            assert!(state.tap_release.get().is_none());
+
+            state.tap_release.set(Some(TapRelease::LocalToggle { identity: shift_id }));
+            state.mark_tap_chorded(a_id, false);
+            assert!(state.tap_release.get().is_none());
+
+            assert!(
+                guard_com("test_panic_boundary", || -> windows::core::Result<()> {
+                    panic!("simulated com panic")
+                })
+                .is_err()
+            );
+
+            state.tap_release.set(Some(TapRelease::Engine {
                 identity: shift_id,
                 chorded: false,
             }));
@@ -446,6 +462,55 @@ macro_rules! yivacy_tests {
                 assert!(slot.borrow().in_own_edit);
             }
             assert!(!slot.borrow().in_own_edit);
+        }
+
+        #[test]
+        fn anchor_validation_and_fallback_chain_skip_degenerate_rects() {
+            let zero = RECT::default();
+            let valid = RECT {
+                left: 100,
+                top: 200,
+                right: 100,
+                bottom: 220,
+            };
+            let previous = RECT {
+                left: 80,
+                top: 180,
+                right: 80,
+                bottom: 200,
+            };
+            let cursor = RECT {
+                left: 300,
+                top: 400,
+                right: 301,
+                bottom: 401,
+            };
+
+            assert!(!is_valid_anchor_rect(zero));
+            assert!(!is_valid_anchor_rect(RECT {
+                left: 50,
+                top: 50,
+                right: 40,
+                bottom: 60,
+            }));
+            assert!(is_valid_anchor_rect(valid));
+
+            assert_eq!(
+                resolve_anchor(Some(valid), previous, || Some(cursor), is_valid_anchor_rect),
+                Some(valid)
+            );
+            assert_eq!(
+                resolve_anchor(Some(zero), previous, || Some(cursor), is_valid_anchor_rect),
+                Some(previous)
+            );
+            assert_eq!(
+                resolve_anchor(None, zero, || Some(cursor), is_valid_anchor_rect),
+                Some(cursor)
+            );
+            assert_eq!(
+                resolve_anchor(None, zero, || Some(zero), is_valid_anchor_rect),
+                None
+            );
         }
     };
     (key_preflight) => {
@@ -636,20 +701,51 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn tap_mappings_stay_claimed_and_extension_mode_claims_every_key() {
-            let preflight = preflight_from(vec![mapping(
-                pattern(VK_SHIFT, KeyModifiers::SHIFT, None, None, None),
-                KeyMappingTrigger::Tap,
-                KeyOutput::ToggleInputMode,
-            )]);
+        fn tap_toggle_stays_non_eating_and_extension_mode_claims_other_keys() {
+            let preflight = preflight_from(vec![
+                mapping(
+                    pattern(VK_SHIFT, KeyModifiers::SHIFT, None, None, None),
+                    KeyMappingTrigger::Tap,
+                    KeyOutput::ToggleInputMode,
+                ),
+                mapping(
+                    pattern(VK_0, 0, Some('0'), None, None),
+                    KeyMappingTrigger::Tap,
+                    KeyOutput::Commit,
+                ),
+            ]);
 
-            assert!(preflight.eats(
+            assert_eq!(
+                preflight.classify(
+                    &stroke(VK_SHIFT, None, KeyModifiers::SHIFT),
+                    InputMode::Chinese,
+                    false,
+                    false
+                ),
+                KeyPreflightAction::TapToggle
+            );
+            assert!(!preflight.eats(
                 &stroke(VK_SHIFT, None, KeyModifiers::SHIFT),
                 InputMode::Chinese,
                 false,
                 false
             ));
-            // An unmapped key still reaches the engine to cancel an extension mode.
+            // Extension mode does not hijack Shift-tap toggle into eating Shift.
+            assert_eq!(
+                preflight.classify(
+                    &stroke(VK_SHIFT, None, KeyModifiers::SHIFT),
+                    InputMode::Chinese,
+                    false,
+                    true
+                ),
+                KeyPreflightAction::TapToggle
+            );
+            // Non-toggle Tap mappings stay claimed.
+            assert_eq!(
+                preflight.classify(&stroke(VK_0, Some('0'), 0), InputMode::Chinese, false, false),
+                KeyPreflightAction::Consume
+            );
+            // Unmapped keys still reach the engine to cancel an extension mode.
             assert!(preflight.eats(&stroke(VK_A, Some('a'), 0), InputMode::Chinese, false, true));
         }
 
@@ -721,7 +817,8 @@ macro_rules! yivacy_tests {
         use std::sync::atomic::Ordering;
         use windows::Win32::System::Variant::VARIANT;
         use windows::Win32::UI::TextServices::{
-            ITfCompartment, ITfCompartment_Impl, ITfCompartmentEventSink, ITfSource, ITfSource_Impl,
+            ITfCompartment, ITfCompartmentEventSink, ITfCompartment_Impl, ITfSource,
+            ITfSource_Impl, TF_CONVERSIONMODE_ALPHANUMERIC,
         };
 
         #[implement(ITfCompartment, ITfSource)]
@@ -832,6 +929,37 @@ macro_rules! yivacy_tests {
                     Some(TF_CONVERSIONMODE_NATIVE as i32)
                 );
                 assert!(state.generation() > gen1);
+
+                // Non-NATIVE conversion bits such as FULLSHAPE are preserved on toggle.
+                let fullshape = windows::Win32::UI::TextServices::TF_CONVERSIONMODE_FULLSHAPE as i32;
+                let set_fullshape = variant_i4(TF_CONVERSIONMODE_NATIVE as i32 | fullshape);
+                unsafe { conversion.SetValue(1, &set_fullshape) }.unwrap();
+                state.toggle().unwrap();
+                assert_eq!(
+                    compartment_value(&conversion),
+                    Some(TF_CONVERSIONMODE_ALPHANUMERIC as i32 | fullshape)
+                );
+                state.toggle().unwrap();
+                assert_eq!(
+                    compartment_value(&conversion),
+                    Some(TF_CONVERSIONMODE_NATIVE as i32 | fullshape)
+                );
+
+                let button: windows::Win32::UI::TextServices::ITfLangBarItemButton =
+                    LanguageBarItem {
+                        state: Rc::clone(&state),
+                        _lifetime: ObjectLifetime::new(),
+                    }
+                    .into();
+                let item: windows::Win32::UI::TextServices::ITfLangBarItem = button.into();
+                let mut info = TF_LANGBARITEMINFO::default();
+                unsafe { item.GetInfo(&mut info) }.unwrap();
+                assert_eq!(info.dwStyle, TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_SHOWNINTRAY);
+
+                assert!(select_ico_frame(ICON_ZH_BYTES, 16).is_some());
+                assert!(select_ico_frame(ICON_EN_BYTES, 16).is_some());
+                assert!(select_ico_frame(&[], 16).is_none());
+                assert!(select_ico_frame(&[0, 0, 2, 0, 1, 0], 16).is_none());
 
                 state.clear();
             }

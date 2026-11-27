@@ -5,7 +5,16 @@
 //! test time and claim only the keys the engine will consume.
 
 use std::sync::Arc;
-use yivacy_ipc::engine::{InputMode, KeyPreflightRule, KeyStrokeMatch, KeyStrokeView};
+use yivacy_ipc::engine::{
+    InputMode, KeyPreflightConsume, KeyPreflightRule, KeyStrokeMatch, KeyStrokeView,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum KeyPreflightAction {
+    Consume,
+    TapToggle,
+    PassThrough,
+}
 
 /// Key-down preflight built from the rules the backend pushed on `Hello`.
 #[derive(Default)]
@@ -18,11 +27,38 @@ impl KeyPreflight {
         Self { rules }
     }
 
-    /// True when the engine is expected to consume this key-down.
+    /// Classifies a key-down against the pushed preflight rules.
     ///
-    /// Extension modes cancel on an unmapped key, so every key stays claimed
-    /// there; a tap mapping only arms its gesture on key-down, but the engine
-    /// must still see the press and its release to finish the tap.
+    /// Toggle tap mappings (`TapToggle`) are tracked locally without claiming
+    /// the key from the host; other keys stay claimed in extension modes so
+    /// unmapped keys can cancel them.
+    pub(super) fn classify(
+        &self,
+        stroke: &KeyStrokeView,
+        mode: InputMode,
+        composing: bool,
+        extension_mode: bool,
+    ) -> KeyPreflightAction {
+        let stroke = stroke_match(stroke);
+        let matched = self
+            .rules
+            .iter()
+            .find(|rule| rule.key.matches(stroke, mode, composing));
+        if matched.is_some_and(|rule| rule.consume == KeyPreflightConsume::TapToggle) {
+            return KeyPreflightAction::TapToggle;
+        }
+        if extension_mode {
+            return KeyPreflightAction::Consume;
+        }
+        if matched.is_some_and(|rule| rule.consumes(composing)) {
+            KeyPreflightAction::Consume
+        } else {
+            KeyPreflightAction::PassThrough
+        }
+    }
+
+    /// True when the engine is expected to consume this key-down.
+    #[cfg(test)]
     pub(super) fn eats(
         &self,
         stroke: &KeyStrokeView,
@@ -30,14 +66,7 @@ impl KeyPreflight {
         composing: bool,
         extension_mode: bool,
     ) -> bool {
-        if extension_mode {
-            return true;
-        }
-        let stroke = stroke_match(stroke);
-        self.rules
-            .iter()
-            .find(|rule| rule.key.matches(stroke, mode, composing))
-            .is_some_and(|rule| rule.consumes(composing))
+        self.classify(stroke, mode, composing, extension_mode) == KeyPreflightAction::Consume
     }
 }
 

@@ -13,15 +13,16 @@ mod service_interfaces;
 
 use candidate_presenter::CandidatePresenter;
 use com_server::spawn_background_task;
+pub(crate) use com_server::track_background_worker;
 pub use com_server::{DllCanUnloadNow, DllGetClassObject};
 use context::ContextDisabledWatch;
-use key_preflight::KeyPreflight;
-use key_routing::{is_modifier_key, key_identity, normalize_key, KeyIdentity};
-use runtime::{current_module_path, request_settings_window};
+use key_preflight::{KeyPreflight, KeyPreflightAction};
+use key_routing::{is_modifier_key, key_identity, normalize_key, own_modifier_mask, KeyIdentity};
+use runtime::request_settings_window;
 
 use super::engine_client::EngineClient;
 use super::notify::{ThreadNotifier, ThreadWaker};
-use language_bar::{LanguageBarItem, LanguageBarRegistration, LanguageBarState};
+use language_bar::{compartment_value, LanguageBarItem, LanguageBarRegistration, LanguageBarState};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -38,14 +39,16 @@ use windows::Win32::UI::TextServices::{
     IEnumTfDisplayAttributeInfo, IEnumTfDisplayAttributeInfo_Impl, ITfCategoryMgr,
     ITfCompartmentMgr, ITfComposition, ITfContext, ITfContextComposition, ITfContextView,
     ITfDisplayAttributeInfo, ITfDisplayAttributeInfo_Impl, ITfDisplayAttributeProvider,
-    ITfDisplayAttributeProvider_Impl, ITfDocumentMgr, ITfEditSession, ITfEditSession_Impl,
-    ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfLangBarItem, ITfLangBarItemButton,
-    ITfLangBarItemMgr, ITfProperty, ITfRange, ITfSource, ITfTextInputProcessor_Impl,
-    ITfTextLayoutSink, ITfTextLayoutSink_Impl, ITfThreadMgr, ITfThreadMgrEventSink,
-    ITfThreadMgrEventSink_Impl, TfLayoutCode, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
-    GUID_PROP_ATTRIBUTE, TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START, TF_CT_COLORREF, TF_DA_COLOR,
-    TF_DA_COLOR_0, TF_DISPLAYATTRIBUTE, TF_ES_ASYNC, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC,
-    TF_LC_DESTROY, TF_LS_SOLID, TF_SELECTION, TF_SELECTIONSTYLE,
+    ITfDisplayAttributeProvider_Impl, ITfDocumentMgr, ITfEditRecord, ITfEditSession,
+    ITfEditSession_Impl, ITfInsertAtSelection, ITfKeyEventSink, ITfKeyEventSink_Impl,
+    ITfKeystrokeMgr, ITfLangBarItem, ITfLangBarItemButton, ITfLangBarItemMgr, ITfProperty,
+    ITfRange, ITfSource, ITfTextEditSink, ITfTextEditSink_Impl, ITfTextInputProcessor_Impl,
+    ITfTextLayoutSink, ITfTextLayoutSink_Impl, ITfThreadFocusSink, ITfThreadFocusSink_Impl,
+    ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl, TfLayoutCode,
+    GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, GUID_PROP_ATTRIBUTE, TF_AE_NONE, TF_ANCHOR_END,
+    TF_ANCHOR_START, TF_CT_COLORREF, TF_DA_COLOR, TF_DA_COLOR_0, TF_DEFAULT_SELECTION,
+    TF_DISPLAYATTRIBUTE, TF_ES_ASYNC, TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE,
+    TF_IAS_QUERYONLY, TF_LC_DESTROY, TF_LS_SOLID, TF_SELECTION, TF_SELECTIONSTYLE, TF_S_ASYNC,
 };
 use yivacy_ipc::engine::TextEdit;
 use yivacy_ipc::ScreenRect;
@@ -76,6 +79,30 @@ fn tsf_error(stage: &str, error: &windows::core::Error) {
 }
 fn tsf_result<T>(stage: &str, result: windows::core::Result<T>) -> windows::core::Result<T> {
     result.inspect_err(|error| tsf_error(stage, error))
+}
+pub(super) fn guard_com<T>(
+    stage: &str,
+    work: impl FnOnce() -> windows::core::Result<T>,
+) -> windows::core::Result<T> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+        Ok(result) => result,
+        Err(_) => {
+            crate::debug::runtime_log(&format!("panic in {stage}"));
+            Err(windows::core::Error::from_hresult(E_FAIL))
+        }
+    }
+}
+
+/// Replaces a `RefCell` slot and drops the previous value after releasing the borrow.
+pub(super) fn replace_slot<T>(cell: &RefCell<T>, value: T) {
+    let previous = std::mem::replace(&mut *cell.borrow_mut(), value);
+    drop(previous);
+}
+
+/// Clears an `Option` slot inside a `RefCell` and drops any previous value after releasing the borrow.
+pub(super) fn clear_slot<T>(cell: &RefCell<Option<T>>) {
+    let previous = cell.borrow_mut().take();
+    drop(previous);
 }
 
 /// Wraps one `VT_I4` value for a TSF compartment or property write.
@@ -130,9 +157,22 @@ struct PreparedKey {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct TapRelease {
-    identity: KeyIdentity,
-    chorded: bool,
+enum TapRelease {
+    Engine {
+        identity: KeyIdentity,
+        chorded: bool,
+    },
+    LocalToggle {
+        identity: KeyIdentity,
+    },
+}
+
+impl TapRelease {
+    const fn identity(self) -> KeyIdentity {
+        match self {
+            Self::Engine { identity, .. } | Self::LocalToggle { identity } => identity,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -148,7 +188,8 @@ struct CompositionSlot {
     windows::Win32::UI::TextServices::ITfTextInputProcessorEx,
     ITfKeyEventSink,
     ITfDisplayAttributeProvider,
-    ITfThreadMgrEventSink
+    ITfThreadMgrEventSink,
+    ITfThreadFocusSink
 )]
 struct TextService {
     /// Session state shared with the wake window, so a candidate action can
@@ -179,6 +220,7 @@ struct SharedState {
     wake_pending: Cell<bool>,
     thread_manager: RefCell<Option<ITfThreadMgr>>,
     thread_manager_event_cookie: Cell<Option<u32>>,
+    thread_focus_cookie: Cell<Option<u32>>,
     thread_id: Cell<u32>,
     mode: Rc<LanguageBarState>,
     observed_mode_generation: Cell<u64>,
@@ -231,6 +273,7 @@ struct ContextState {
     cursor_utf16: Rc<Cell<u32>>,
     layout_source: ITfSource,
     layout_sink_cookie: u32,
+    edit_sink_cookie: Option<u32>,
 }
 
 enum ViewApplyResult {
@@ -247,6 +290,9 @@ impl ContextState {
 
 impl Drop for ContextState {
     fn drop(&mut self) {
+        if let Some(cookie) = self.edit_sink_cookie.take() {
+            let _ = unsafe { self.layout_source.UnadviseSink(cookie) };
+        }
         let _ = unsafe { self.layout_source.UnadviseSink(self.layout_sink_cookie) };
     }
 }
@@ -265,6 +311,7 @@ impl SharedState {
             wake_pending: Cell::new(false),
             thread_manager: RefCell::new(None),
             thread_manager_event_cookie: Cell::new(None),
+            thread_focus_cookie: Cell::new(None),
             thread_id: Cell::new(0),
             mode: Rc::new(LanguageBarState::default()),
             observed_mode_generation: Cell::new(0),
@@ -376,6 +423,10 @@ impl SharedState {
                 &windows::Win32::UI::TextServices::GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
             )?
         };
+        if compartment_value(&open_compartment).is_none_or(|value| value == 0) {
+            let open_value = variant_i4(1);
+            let _ = unsafe { open_compartment.SetValue(thread_id, &open_value) };
+        }
         self.mode.reset(
             thread_id,
             compartment,
@@ -392,14 +443,16 @@ impl SharedState {
         unsafe { manager.AddItem(&item)? };
         unsafe { item.Show(true)? };
         tsf_debug!("language bar item registered");
-        self.language_bar
-            .borrow_mut()
-            .replace(LanguageBarRegistration { manager, item });
+        super::windows_tsf::replace_slot(
+            &self.language_bar,
+            Some(LanguageBarRegistration { manager, item }),
+        );
         Ok(())
     }
 
     fn remove_language_bar(&self) {
-        if let Some(registration) = self.language_bar.borrow_mut().take() {
+        let registration = self.language_bar.borrow_mut().take();
+        if let Some(registration) = registration {
             if let Err(error) = unsafe { registration.manager.RemoveItem(&registration.item) } {
                 tsf_error("language bar RemoveItem", &error);
             }

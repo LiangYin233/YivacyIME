@@ -147,17 +147,26 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if message == WAKE_MESSAGE {
-        let state = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as *const WindowState;
-        if let Some(state) = unsafe { state.as_ref() } {
-            (state.0)();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if message == WAKE_MESSAGE {
+            let state = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as *const WindowState;
+            if let Some(state) = unsafe { state.as_ref() } {
+                (state.0)();
+            }
+            return LRESULT(0);
         }
-        return LRESULT(0);
+        if message == WM_NCDESTROY {
+            unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, 0) };
+        }
+        unsafe { DefWindowProcW(window, message, wparam, lparam) }
+    }));
+    match result {
+        Ok(value) => value,
+        Err(_) => {
+            crate::debug::runtime_log("panic in ThreadNotifier::window_proc");
+            unsafe { DefWindowProcW(window, message, wparam, lparam) }
+        }
     }
-    if message == WM_NCDESTROY {
-        unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, 0) };
-    }
-    unsafe { DefWindowProcW(window, message, wparam, lparam) }
 }
 
 #[cfg(test)]

@@ -45,15 +45,19 @@ fn compartments_disable_input(manager: &ITfCompartmentMgr) -> bool {
 impl SharedState {
     pub(super) fn is_context_disabled(&self, context: &ITfContext) -> bool {
         let key = edit_session::context_key(context);
-        if let Some(watch) = self.disabled_watch.borrow().as_ref() {
-            if watch.context_key == key {
-                if watch.watch.is_event_driven() {
-                    return watch.is_disabled();
-                }
-                return context
-                    .cast::<ITfCompartmentMgr>()
-                    .is_ok_and(|manager| compartments_disable_input(&manager));
+        let cached = self
+            .disabled_watch
+            .borrow()
+            .as_ref()
+            .filter(|watch| watch.context_key == key)
+            .map(|watch| (watch.watch.is_event_driven(), watch.is_disabled()));
+        if let Some((event_driven, disabled)) = cached {
+            if event_driven {
+                return disabled;
             }
+            return context
+                .cast::<ITfCompartmentMgr>()
+                .is_ok_and(|manager| compartments_disable_input(&manager));
         }
 
         // Unadvise old context sinks before attaching to the new context.
@@ -84,17 +88,25 @@ impl SharedState {
             watch,
         };
         let disabled = entry.is_disabled();
-        *self.disabled_watch.borrow_mut() = Some(entry);
+        super::replace_slot(&self.disabled_watch, Some(entry));
         disabled
     }
 
     fn on_context_compartment_changed(&self, context_key: usize, guid: windows::core::GUID) {
+        let refresh = {
+            let slot = self.disabled_watch.borrow();
+            let Some(entry) = slot.as_ref().filter(|w| w.context_key == context_key) else {
+                return;
+            };
+            entry.watch.prepare_refresh(Some(guid))
+        };
+        let values = refresh.read();
         let now_disabled = {
             let mut slot = self.disabled_watch.borrow_mut();
             let Some(entry) = slot.as_mut().filter(|w| w.context_key == context_key) else {
                 return;
             };
-            entry.watch.on_change(guid);
+            entry.watch.apply_refresh(values);
             entry.is_disabled()
         };
         if now_disabled && !self.busy.get() {
@@ -226,17 +238,18 @@ impl SharedState {
         if context.is_some() && !self.allow_input_context(context.as_ref()) {
             return;
         }
-        let active =
-            self.active_context.borrow().as_ref().map(|state| {
-                (
-                    state.key,
-                    state.document_manager.as_ref().zip(focus).is_some_and(
-                        |(candidate, focused)| {
-                            Interface::as_raw(candidate) == Interface::as_raw(focused)
-                        },
-                    ),
-                )
-            });
+        let active = self.active_context.borrow().as_ref().map(|state| {
+            (
+                state.key,
+                state
+                    .document_manager
+                    .as_ref()
+                    .zip(focus)
+                    .is_some_and(|(candidate, focused)| {
+                        edit_session::com_identity(candidate) == edit_session::com_identity(focused)
+                    }),
+            )
+        });
         let matches_active_document = active.is_some_and(|(_, matches)| matches);
         self.presenter.on_document_focus(matches_active_document);
         if let Some((key, matches_active_document)) = active {
@@ -325,15 +338,16 @@ impl SharedState {
         let composition = Rc::new(RefCell::new(CompositionSlot::default()));
         let anchor = Rc::new(RefCell::new(RECT::default()));
         let cursor_utf16 = Rc::new(Cell::new(0));
-        let (layout_source, layout_sink_cookie) = edit_session::advise_layout_sink(
-            context,
-            Rc::clone(&composition),
-            Rc::clone(&anchor),
-            Rc::clone(&cursor_utf16),
-            self.self_weak.clone(),
-            key,
-            self.thread_id.get(),
-        )?;
+        let (layout_source, layout_sink_cookie, edit_sink_cookie) =
+            edit_session::advise_layout_sink(
+                context,
+                Rc::clone(&composition),
+                Rc::clone(&anchor),
+                Rc::clone(&cursor_utf16),
+                self.self_weak.clone(),
+                key,
+                self.thread_id.get(),
+            )?;
         let document_manager = unsafe { context.GetDocumentMgr() }.ok();
         let state = ContextState {
             key,
@@ -347,9 +361,10 @@ impl SharedState {
             cursor_utf16,
             layout_source,
             layout_sink_cookie,
+            edit_sink_cookie,
         };
         self.presenter.set_active_context(document_manager);
-        self.active_context.borrow_mut().replace(state);
+        super::replace_slot(&self.active_context, Some(state));
         Ok(())
     }
 

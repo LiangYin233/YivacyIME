@@ -1,10 +1,10 @@
 use super::{
-    request_settings_window, tsf_debug, variant_i4, ObjectLifetime, SharedState, CLSID_YIVACY_IME,
+    guard_com, request_settings_window, tsf_debug, variant_i4, ObjectLifetime, SharedState,
+    CLSID_YIVACY_IME,
 };
-use crate::wide;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
-use windows::core::{implement, IUnknown, Interface, Ref, BSTR, GUID, PCWSTR};
+use windows::core::{implement, IUnknown, Interface, Ref, BSTR, GUID};
 use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_POINTER, RECT};
 use windows::Win32::System::Variant::VT_I4;
 use windows::Win32::UI::TextServices::{
@@ -12,15 +12,18 @@ use windows::Win32::UI::TextServices::{
     ITfLangBarItemButton, ITfLangBarItemButton_Impl, ITfLangBarItemMgr, ITfLangBarItemSink,
     ITfLangBarItem_Impl, ITfMenu, ITfSource, ITfSource_Impl,
     GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
-    GUID_LBI_INPUTMODE, TF_CONVERSIONMODE_ALPHANUMERIC, TF_CONVERSIONMODE_NATIVE,
-    TF_LANGBARITEMINFO, TF_LBI_CLK_LEFT, TF_LBI_CLK_RIGHT, TF_LBI_ICON, TF_LBI_STATUS,
-    TF_LBI_STATUS_BTN_TOGGLED, TF_LBI_STYLE_BTN_BUTTON, TF_LBI_STYLE_SHOWNINTRAY, TF_LBI_TEXT,
-    TF_LBI_TOOLTIP,
+    GUID_LBI_INPUTMODE, TF_CONVERSIONMODE_NATIVE, TF_LANGBARITEMINFO, TF_LBI_CLK_LEFT,
+    TF_LBI_CLK_RIGHT, TF_LBI_ICON, TF_LBI_STATUS, TF_LBI_STATUS_BTN_TOGGLED,
+    TF_LBI_STYLE_BTN_BUTTON, TF_LBI_STYLE_SHOWNINTRAY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CopyIcon, DestroyIcon, LoadImageW, HICON, IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE,
+    CopyIcon, CreateIconFromResourceEx, DestroyIcon, GetSystemMetrics, HICON, LR_DEFAULTCOLOR,
+    SM_CXSMICON,
 };
 use yivacy_ipc::engine::InputMode;
+
+const ICON_ZH_BYTES: &[u8] = include_bytes!("../../../../assets/yivacy-zh.ico");
+const ICON_EN_BYTES: &[u8] = include_bytes!("../../../../assets/yivacy-en.ico");
 
 /// RAII handle for one `ITfCompartmentEventSink` subscription.
 pub(super) struct CompartmentSubscription {
@@ -43,11 +46,13 @@ struct CompartmentEventSink {
 
 impl ITfCompartmentEventSink_Impl for CompartmentEventSink_Impl {
     fn OnChange(&self, rguid: *const GUID) -> windows::core::Result<()> {
-        if !rguid.is_null() {
-            // SAFETY: TSF passes a valid `GUID` pointer for `OnChange`.
-            (self.on_change)(unsafe { *rguid });
-        }
-        Ok(())
+        guard_com("CompartmentEventSink::OnChange", || {
+            if !rguid.is_null() {
+                // SAFETY: TSF passes a valid `GUID` pointer for `OnChange`.
+                (self.on_change)(unsafe { *rguid });
+            }
+            Ok(())
+        })
     }
 }
 
@@ -122,28 +127,17 @@ impl<const N: usize> CompartmentWatch<N> {
         }
     }
 
-    pub(super) fn refresh(&mut self) -> bool {
-        let mut changed = false;
-        for i in 0..N {
-            let next = self.compartments[i].as_ref().and_then(compartment_value);
-            if next != self.values[i] {
-                self.values[i] = next;
-                changed = true;
-            }
+    pub(super) fn prepare_refresh(&self, guid: Option<GUID>) -> CompartmentRefresh<N> {
+        match guid.and_then(|target| self.guids.iter().position(|candidate| *candidate == target)) {
+            Some(index) => CompartmentRefresh::Single(index, self.compartments[index].clone()),
+            None => CompartmentRefresh::All(self.compartments.clone()),
         }
-        changed
     }
 
-    pub(super) fn on_change(&mut self, guid: GUID) -> bool {
-        if let Some(index) = self.guids.iter().position(|candidate| *candidate == guid) {
-            let next = self.compartments[index]
-                .as_ref()
-                .and_then(compartment_value);
-            let changed = next != self.values[index];
-            self.values[index] = next;
-            changed
-        } else {
-            self.refresh()
+    pub(super) fn apply_refresh(&mut self, values: CompartmentValues<N>) {
+        match values {
+            CompartmentValues::Single(index, value) => self.values[index] = value,
+            CompartmentValues::All(values) => self.values = values,
         }
     }
 
@@ -164,12 +158,35 @@ impl<const N: usize> CompartmentWatch<N> {
     }
 }
 
+pub(super) enum CompartmentRefresh<const N: usize> {
+    Single(usize, Option<ITfCompartment>),
+    All([Option<ITfCompartment>; N]),
+}
+
+impl<const N: usize> CompartmentRefresh<N> {
+    pub(super) fn read(self) -> CompartmentValues<N> {
+        match self {
+            Self::Single(index, compartment) => {
+                CompartmentValues::Single(index, compartment.as_ref().and_then(compartment_value))
+            }
+            Self::All(compartments) => CompartmentValues::All(
+                compartments.map(|item| item.as_ref().and_then(compartment_value)),
+            ),
+        }
+    }
+}
+
+pub(super) enum CompartmentValues<const N: usize> {
+    Single(usize, Option<i32>),
+    All([Option<i32>; N]),
+}
+
 struct CachedIcon(HICON);
 
 impl Drop for CachedIcon {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
-            // SAFETY: `self.0` is an owned icon handle created by `LoadImageW`.
+            // SAFETY: `self.0` is an owned icon handle created by `CreateIconFromResourceEx`.
             let _ = unsafe { DestroyIcon(self.0) };
         }
     }
@@ -231,11 +248,10 @@ impl LanguageBarState {
         open_compartment: ITfCompartment,
         shared_state: Weak<SharedState>,
     ) {
-        let old_watch = std::mem::replace(
-            &mut *self.watch.borrow_mut(),
+        super::replace_slot(
+            &self.watch,
             CompartmentWatch::new(LANGUAGE_BAR_COMPARTMENTS),
         );
-        drop(old_watch);
         self.thread_id.set(thread_id);
         let mode_weak = Rc::downgrade(self);
         let mut watch = CompartmentWatch::new(LANGUAGE_BAR_COMPARTMENTS);
@@ -258,13 +274,17 @@ impl LanguageBarState {
     }
 
     fn on_compartment_changed(&self, guid: GUID) {
-        let _ = self.watch.borrow_mut().on_change(guid);
+        let refresh = self.watch.borrow().prepare_refresh(Some(guid));
+        let values = refresh.read();
+        self.watch.borrow_mut().apply_refresh(values);
         self.sync_from_watch();
     }
 
     /// Refreshes input state changed by the text host or another text service.
     pub(crate) fn refresh(&self) {
-        let _ = self.watch.borrow_mut().refresh();
+        let refresh = self.watch.borrow().prepare_refresh(None);
+        let values = refresh.read();
+        self.watch.borrow_mut().apply_refresh(values);
         self.sync_from_watch();
     }
 
@@ -299,32 +319,37 @@ impl LanguageBarState {
     }
 
     pub(crate) fn clear(&self) {
-        let old_watch = std::mem::replace(
-            &mut *self.watch.borrow_mut(),
+        super::replace_slot(
+            &self.watch,
             CompartmentWatch::new(LANGUAGE_BAR_COMPARTMENTS),
         );
-        drop(old_watch);
         self.thread_id.set(0);
-        let old_sink = self.sink.borrow_mut().take();
-        drop(old_sink);
+        super::clear_slot(&self.sink);
         *self.icons.borrow_mut() = [None, None];
     }
 
     pub(crate) fn toggle(&self) -> windows::core::Result<()> {
-        let conversion = match self.mode() {
-            InputMode::Chinese => TF_CONVERSIONMODE_ALPHANUMERIC,
-            InputMode::English => TF_CONVERSIONMODE_NATIVE,
+        let (compartment, cached) = {
+            let watch = self.watch.borrow();
+            (watch.compartment(0), watch.value(0))
         };
-        let compartment = self.watch.borrow().compartment(0);
+        let native = TF_CONVERSIONMODE_NATIVE as i32;
+        let current = compartment
+            .as_ref()
+            .and_then(compartment_value)
+            .or(cached)
+            .unwrap_or(native);
+        let conversion = match self.mode() {
+            InputMode::Chinese => current & !native,
+            InputMode::English => current | native,
+        };
         if let Some(compartment) = compartment {
-            let variant = variant_i4(conversion as i32);
+            let variant = variant_i4(conversion);
             // Release `self.watch` before calling `SetValue` because TSF synchronously
             // notifies `ITfCompartmentEventSink::OnChange` on the same thread.
             unsafe { compartment.SetValue(self.thread_id.get(), &variant)? };
         }
-        self.watch
-            .borrow_mut()
-            .set_cached_value(0, conversion as i32);
+        self.watch.borrow_mut().set_cached_value(0, conversion);
         self.sync_from_watch();
         Ok(())
     }
@@ -339,7 +364,7 @@ impl LanguageBarState {
             return unsafe { CopyIcon(cached.0) };
         }
         let loaded = CachedIcon(load_mode_icon(mode)?);
-        // SAFETY: `loaded.0` was just returned by `LoadImageW`.
+        // SAFETY: `loaded.0` was just returned by `CreateIconFromResourceEx`.
         let copy = unsafe { CopyIcon(loaded.0) }?;
         self.icons.borrow_mut()[index] = Some(loaded);
         Ok(copy)
@@ -352,64 +377,105 @@ pub(crate) struct LanguageBarItem {
     pub(super) _lifetime: ObjectLifetime,
 }
 
+fn select_ico_frame(ico: &[u8], target_size: u32) -> Option<&[u8]> {
+    if ico.len() < 6 {
+        return None;
+    }
+    let reserved = u16::from_le_bytes([ico[0], ico[1]]);
+    let icon_type = u16::from_le_bytes([ico[2], ico[3]]);
+    let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+    if reserved != 0 || icon_type != 1 || count == 0 {
+        return None;
+    }
+    let directory_end = 6usize.checked_add(count.checked_mul(16)?)?;
+    if ico.len() < directory_end {
+        return None;
+    }
+    type BestFrame<'a> = ((u32, std::cmp::Reverse<u16>), &'a [u8]);
+    let mut best: Option<BestFrame<'_>> = None;
+    for index in 0..count {
+        let entry = &ico[6 + index * 16..6 + (index + 1) * 16];
+        let width = match entry[0] {
+            0 => 256u32,
+            value => u32::from(value),
+        };
+        let height = match entry[1] {
+            0 => 256u32,
+            value => u32::from(value),
+        };
+        let frame_size = width.max(height);
+        let bit_count = u16::from_le_bytes([entry[6], entry[7]]);
+        let bytes_in_res = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]) as usize;
+        let image_offset =
+            u32::from_le_bytes([entry[12], entry[13], entry[14], entry[15]]) as usize;
+        let Some(end) = image_offset.checked_add(bytes_in_res) else {
+            continue;
+        };
+        if bytes_in_res == 0 || end > ico.len() {
+            continue;
+        }
+        let rank = (
+            frame_size.abs_diff(target_size),
+            std::cmp::Reverse(bit_count),
+        );
+        if best.as_ref().is_none_or(|(best_rank, _)| rank < *best_rank) {
+            best = Some((rank, &ico[image_offset..end]));
+        }
+    }
+    best.map(|(_, bytes)| bytes)
+}
+
 fn load_mode_icon(mode: InputMode) -> windows::core::Result<HICON> {
-    let module =
-        super::current_module_path().ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))?;
-    let file = module.with_file_name("assets").join(match mode {
-        InputMode::Chinese => "yivacy-zh.ico",
-        InputMode::English => "yivacy-en.ico",
-    });
-    let path = wide(&file.to_string_lossy());
-    // SAFETY: `path` is NUL-terminated for the duration of `LoadImageW`.
-    let handle = unsafe {
-        LoadImageW(
-            None,
-            PCWSTR(path.as_ptr()),
-            IMAGE_ICON,
-            0,
-            0,
-            LR_LOADFROMFILE | LR_DEFAULTSIZE,
-        )?
+    let bytes = match mode {
+        InputMode::Chinese => ICON_ZH_BYTES,
+        InputMode::English => ICON_EN_BYTES,
     };
-    Ok(HICON(handle.0))
+    let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
+    let frame = select_ico_frame(bytes, size as u32)
+        .ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))?;
+    // SAFETY: `frame` is a valid ICO DIB/PNG image slice from the embedded asset.
+    unsafe { CreateIconFromResourceEx(frame, true, 0x0003_0000, size, size, LR_DEFAULTCOLOR) }
 }
 
 impl ITfLangBarItem_Impl for LanguageBarItem_Impl {
     fn GetInfo(&self, info: *mut TF_LANGBARITEMINFO) -> windows::core::Result<()> {
-        if info.is_null() {
-            return Err(E_POINTER.into());
-        }
-        let mut value = TF_LANGBARITEMINFO {
-            clsidService: CLSID_YIVACY_IME,
-            guidItem: GUID_LBI_INPUTMODE,
-            dwStyle: TF_LBI_TEXT
-                | TF_LBI_TOOLTIP
-                | TF_LBI_STYLE_BTN_BUTTON
-                | TF_LBI_STYLE_SHOWNINTRAY,
-            ..Default::default()
-        };
-        let description: Vec<u16> = "Yivacy 中英文输入模式".encode_utf16().collect();
-        for (slot, unit) in value.szDescription.iter_mut().zip(description) {
-            *slot = unit;
-        }
-        unsafe { *info = value };
-        Ok(())
+        guard_com("LanguageBarItem::GetInfo", || {
+            if info.is_null() {
+                return Err(E_POINTER.into());
+            }
+            let mut value = TF_LANGBARITEMINFO {
+                clsidService: CLSID_YIVACY_IME,
+                guidItem: GUID_LBI_INPUTMODE,
+                dwStyle: TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_SHOWNINTRAY,
+                ..Default::default()
+            };
+            let description: Vec<u16> = "Yivacy 中英文输入模式".encode_utf16().collect();
+            for (slot, unit) in value.szDescription.iter_mut().zip(description) {
+                *slot = unit;
+            }
+            unsafe { *info = value };
+            Ok(())
+        })
     }
     fn GetStatus(&self) -> windows::core::Result<u32> {
-        Ok(if self.state.mode() == InputMode::Chinese {
-            TF_LBI_STATUS_BTN_TOGGLED
-        } else {
-            0
+        guard_com("LanguageBarItem::GetStatus", || {
+            Ok(if self.state.mode() == InputMode::Chinese {
+                TF_LBI_STATUS_BTN_TOGGLED
+            } else {
+                0
+            })
         })
     }
     fn Show(&self, _show: windows::core::BOOL) -> windows::core::Result<()> {
         Ok(())
     }
     fn GetTooltipString(&self) -> windows::core::Result<BSTR> {
-        Ok(BSTR::from(match self.state.mode() {
-            InputMode::Chinese => "Yivacy 中文输入（左键切换，右键打开设置）",
-            InputMode::English => "Yivacy 英文输入（左键切换，右键打开设置）",
-        }))
+        guard_com("LanguageBarItem::GetTooltipString", || {
+            Ok(BSTR::from(match self.state.mode() {
+                InputMode::Chinese => "Yivacy 中文输入（左键切换，右键打开设置）",
+                InputMode::English => "Yivacy 英文输入（左键切换，右键打开设置）",
+            }))
+        })
     }
 }
 
@@ -420,14 +486,16 @@ impl ITfLangBarItemButton_Impl for LanguageBarItem_Impl {
         _point: &windows::Win32::Foundation::POINT,
         _area: *const RECT,
     ) -> windows::core::Result<()> {
-        if click.0 == TF_LBI_CLK_RIGHT.0 {
-            request_settings_window();
-        } else if click.0 == TF_LBI_CLK_LEFT.0 {
-            if let Err(error) = self.state.toggle() {
-                tsf_debug!("language bar mode toggle failed: {error}");
+        guard_com("LanguageBarItem::OnClick", || {
+            if click.0 == TF_LBI_CLK_RIGHT.0 {
+                request_settings_window();
+            } else if click.0 == TF_LBI_CLK_LEFT.0 {
+                if let Err(error) = self.state.toggle() {
+                    tsf_debug!("language bar mode toggle failed: {error}");
+                }
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
     fn InitMenu(&self, _menu: Ref<ITfMenu>) -> windows::core::Result<()> {
         Ok(())
@@ -436,36 +504,41 @@ impl ITfLangBarItemButton_Impl for LanguageBarItem_Impl {
         Ok(())
     }
     fn GetIcon(&self) -> windows::core::Result<HICON> {
-        self.state.icon_for_mode(self.state.mode())
+        guard_com("LanguageBarItem::GetIcon", || {
+            self.state.icon_for_mode(self.state.mode())
+        })
     }
     fn GetText(&self) -> windows::core::Result<BSTR> {
-        Ok(BSTR::from(if self.state.mode() == InputMode::Chinese {
-            "中"
-        } else {
-            "EN"
-        }))
+        guard_com("LanguageBarItem::GetText", || {
+            Ok(BSTR::from(if self.state.mode() == InputMode::Chinese {
+                "中"
+            } else {
+                "EN"
+            }))
+        })
     }
 }
 
 impl ITfSource_Impl for LanguageBarItem_Impl {
     fn AdviseSink(&self, riid: *const GUID, punk: Ref<IUnknown>) -> windows::core::Result<u32> {
-        if riid.is_null() || unsafe { *riid } != ITfLangBarItemSink::IID {
-            return Err(E_NOINTERFACE.into());
-        }
-        self.state
-            .sink
-            .borrow_mut()
-            .replace(punk.ok()?.clone().cast()?);
-        Ok(1)
+        guard_com("LanguageBarItem::AdviseSink", || {
+            if riid.is_null() || unsafe { *riid } != ITfLangBarItemSink::IID {
+                return Err(E_NOINTERFACE.into());
+            }
+            let sink: ITfLangBarItemSink = punk.ok()?.clone().cast()?;
+            super::replace_slot(&self.state.sink, Some(sink));
+            Ok(1)
+        })
     }
     fn UnadviseSink(&self, cookie: u32) -> windows::core::Result<()> {
-        if cookie == 1 {
-            let old_sink = self.state.sink.borrow_mut().take();
-            drop(old_sink);
-            Ok(())
-        } else {
-            Err(E_INVALIDARG.into())
-        }
+        guard_com("LanguageBarItem::UnadviseSink", || {
+            if cookie == 1 {
+                super::clear_slot(&self.state.sink);
+                Ok(())
+            } else {
+                Err(E_INVALIDARG.into())
+            }
+        })
     }
 }
 

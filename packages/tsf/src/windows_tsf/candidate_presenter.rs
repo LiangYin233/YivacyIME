@@ -6,7 +6,7 @@
 
 use super::super::notify::ThreadWaker;
 use super::candidate_navigation::HostCandidateList;
-use super::{tsf_error, ObjectLifetime};
+use super::{guard_com, tsf_error, ObjectLifetime};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
@@ -65,57 +65,73 @@ impl CandidateElement_Impl {
 
 impl ITfUIElement_Impl for CandidateElement_Impl {
     fn GetDescription(&self) -> windows::core::Result<BSTR> {
-        Ok(BSTR::from("Yivacy candidates"))
+        guard_com("CandidateElement::GetDescription", || {
+            Ok(BSTR::from("Yivacy candidates"))
+        })
     }
 
     fn GetGUID(&self) -> windows::core::Result<GUID> {
-        Ok(ELEMENT_GUID)
+        guard_com("CandidateElement::GetGUID", || Ok(ELEMENT_GUID))
     }
 
     fn Show(&self, show: windows::core::BOOL) -> windows::core::Result<()> {
-        self.owner()?.show_host_ui(show.as_bool());
-        Ok(())
+        guard_com("CandidateElement::Show", || {
+            self.owner()?.show_host_ui(show.as_bool());
+            Ok(())
+        })
     }
 
     fn IsShown(&self) -> windows::core::Result<windows::core::BOOL> {
-        let owner = self.owner()?;
-        Ok((owner.custom_ui.get() && owner.registration.borrow().is_some()).into())
+        guard_com("CandidateElement::IsShown", || {
+            let owner = self.owner()?;
+            Ok((owner.custom_ui.get() && owner.registration.borrow().is_some()).into())
+        })
     }
 }
 
 impl ITfCandidateListUIElement_Impl for CandidateElement_Impl {
     fn GetUpdatedFlags(&self) -> windows::core::Result<u32> {
-        Ok(self.owner()?.updated_flags.get())
+        guard_com("CandidateElement::GetUpdatedFlags", || {
+            Ok(self.owner()?.updated_flags.get())
+        })
     }
 
     fn GetDocumentMgr(&self) -> windows::core::Result<ITfDocumentMgr> {
-        self.owner()?
-            .document_manager
-            .borrow()
-            .clone()
-            .ok_or_else(|| E_FAIL.into())
+        guard_com("CandidateElement::GetDocumentMgr", || {
+            self.owner()?
+                .document_manager
+                .borrow()
+                .clone()
+                .ok_or_else(|| E_FAIL.into())
+        })
     }
 
     fn GetCount(&self) -> windows::core::Result<u32> {
-        Ok(self.owner()?.host.borrow().count() as u32)
+        guard_com("CandidateElement::GetCount", || {
+            Ok(self.owner()?.host.borrow().count() as u32)
+        })
     }
 
     fn GetSelection(&self) -> windows::core::Result<u32> {
-        self.owner()?
-            .host
-            .borrow()
-            .selection()
-            .map(|index| index as u32)
-            .ok_or_else(|| windows::core::Error::from_hresult(S_FALSE))
+        guard_com("CandidateElement::GetSelection", || {
+            self.owner()?
+                .host
+                .borrow()
+                .selection()
+                .map(|index| index as u32)
+                .ok_or_else(|| windows::core::Error::from_hresult(S_FALSE))
+        })
     }
 
     fn GetString(&self, index: u32) -> windows::core::Result<BSTR> {
-        self.owner()?
-            .host
-            .borrow()
-            .candidate_text(index as usize)
-            .map(BSTR::from)
-            .ok_or_else(|| E_INVALIDARG.into())
+        guard_com("CandidateElement::GetString", || {
+            self.owner()?
+                .host
+                .borrow()
+                .candidate_text(index as usize)
+                .map(BSTR::from)
+                .ok_or_else(|| E_INVALIDARG.into())
+        })
     }
 
     fn GetPageIndex(
@@ -124,81 +140,93 @@ impl ITfCandidateListUIElement_Impl for CandidateElement_Impl {
         size: u32,
         count: *mut u32,
     ) -> windows::core::Result<()> {
-        if count.is_null() || (size != 0 && indexes.is_null()) {
-            return Err(E_POINTER.into());
-        }
-        let owner = self.owner()?;
-        let host = owner.host.borrow();
-        // SAFETY: `count` was verified non-null above.
-        unsafe {
-            *count = host.page_starts().len() as u32;
-        }
-        if size == 0 {
-            return Ok(());
-        }
-        if (size as usize) < host.page_starts().len() {
-            return Err(E_INVALIDARG.into());
-        }
-        // SAFETY: `indexes` is non-null and has space for `page_starts().len()` elements.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                host.page_starts().as_ptr(),
-                indexes,
-                host.page_starts().len(),
-            );
-        }
-        Ok(())
+        guard_com("CandidateElement::GetPageIndex", || {
+            if count.is_null() || (size != 0 && indexes.is_null()) {
+                return Err(E_POINTER.into());
+            }
+            let owner = self.owner()?;
+            let host = owner.host.borrow();
+            // SAFETY: `count` was verified non-null above.
+            unsafe {
+                *count = host.page_starts().len() as u32;
+            }
+            if size == 0 {
+                return Ok(());
+            }
+            if (size as usize) < host.page_starts().len() {
+                return Err(E_INVALIDARG.into());
+            }
+            // SAFETY: `indexes` is non-null and has space for `page_starts().len()` elements.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    host.page_starts().as_ptr(),
+                    indexes,
+                    host.page_starts().len(),
+                );
+            }
+            Ok(())
+        })
     }
 
     fn SetPageIndex(&self, indexes: *const u32, count: u32) -> windows::core::Result<()> {
-        let owner = self.owner()?;
-        if owner.custom_ui.get() {
-            return Err(E_FAIL.into());
-        }
-        if indexes.is_null() || count == 0 || count as usize > owner.host.borrow().count() {
-            return Err(E_INVALIDARG.into());
-        }
-        // SAFETY: `indexes` is non-null and `count > 0` was checked above.
-        let pages = unsafe { std::slice::from_raw_parts(indexes, count as usize) };
-        let result = owner.host.borrow_mut().set_pages(pages);
-        result
+        guard_com("CandidateElement::SetPageIndex", || {
+            let owner = self.owner()?;
+            if owner.custom_ui.get() {
+                return Err(E_FAIL.into());
+            }
+            if indexes.is_null() || count == 0 || count as usize > owner.host.borrow().count() {
+                return Err(E_INVALIDARG.into());
+            }
+            // SAFETY: `indexes` is non-null and `count > 0` was checked above.
+            let pages = unsafe { std::slice::from_raw_parts(indexes, count as usize) };
+            let result = owner.host.borrow_mut().set_pages(pages);
+            result
+        })
     }
 
     fn GetCurrentPage(&self) -> windows::core::Result<u32> {
-        Ok(self.owner()?.host.borrow().page() as u32)
+        guard_com("CandidateElement::GetCurrentPage", || {
+            Ok(self.owner()?.host.borrow().page() as u32)
+        })
     }
 }
 
 impl ITfCandidateListUIElementBehavior_Impl for CandidateElement_Impl {
     fn SetSelection(&self, index: u32) -> windows::core::Result<()> {
-        let owner = self.owner()?;
-        if owner.custom_ui.get() {
-            return Err(E_FAIL.into());
-        }
-        if owner.host.borrow().selection() == Some(index as usize) {
-            return Ok(());
-        }
-        let result = owner.host.borrow_mut().select(index as usize);
-        result
+        guard_com("CandidateElement::SetSelection", || {
+            let owner = self.owner()?;
+            if owner.custom_ui.get() {
+                return Err(E_FAIL.into());
+            }
+            if owner.host.borrow().selection() == Some(index as usize) {
+                return Ok(());
+            }
+            let result = owner.host.borrow_mut().select(index as usize);
+            result
+        })
     }
 
     fn Finalize(&self) -> windows::core::Result<()> {
-        let owner = self.owner()?;
-        let id = {
-            let host = owner.host.borrow();
-            if !host.selectable() {
-                return Err(E_FAIL.into());
-            }
-            host.selected_candidate_id().ok_or(E_FAIL)?
-        };
-        owner.queue_host_action(LocalCandidateAction::Select { candidate_id: id });
-        Ok(())
+        guard_com("CandidateElement::Finalize", || {
+            let owner = self.owner()?;
+            let id = {
+                let host = owner.host.borrow();
+                if !host.selectable() {
+                    return Err(E_FAIL.into());
+                }
+                host.selected_candidate_id().ok_or(E_FAIL)?
+            };
+            owner.queue_host_action(LocalCandidateAction::Select { candidate_id: id });
+            Ok(())
+        })
     }
 
     fn Abort(&self) -> windows::core::Result<()> {
-        self.owner()?
-            .queue_host_action(LocalCandidateAction::Cancel);
-        Ok(())
+        guard_com("CandidateElement::Abort", || {
+            self.owner()?
+                .queue_host_action(LocalCandidateAction::Cancel);
+            Ok(())
+        })
     }
 }
 
@@ -221,8 +249,7 @@ impl CandidatePresenter {
     }
 
     pub(super) fn activate(&self, manager: &ITfThreadMgr) {
-        self.ui_element_mgr
-            .replace(manager.cast::<ITfUIElementMgr>().ok());
+        super::replace_slot(&self.ui_element_mgr, manager.cast::<ITfUIElementMgr>().ok());
     }
 
     pub(super) fn set_waker(&self, waker: Option<ThreadWaker>) {
@@ -232,12 +259,13 @@ impl CandidatePresenter {
     pub(super) fn deactivate(&self) {
         self.waker.set(None);
         self.clear();
-        self.ui_element_mgr.borrow_mut().take();
+        super::clear_slot(&self.ui_element_mgr);
         self.set_active_context(None);
     }
 
     pub(super) fn set_active_context(&self, document_manager: Option<ITfDocumentMgr>) {
-        self.document_manager.replace(document_manager);
+        let old = self.document_manager.replace(document_manager);
+        drop(old);
     }
 
     pub(super) fn custom_ui(&self) -> bool {
@@ -343,7 +371,7 @@ impl CandidatePresenter {
                 if self.custom_ui.replace(custom_ui) != custom_ui {
                     self.presentation_dirty.set(true);
                 }
-                self.registration.borrow_mut().replace((manager, id));
+                super::replace_slot(&self.registration, Some((manager, id)));
             }
             Err(error) => {
                 self.end_ui();

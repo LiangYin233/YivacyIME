@@ -1,8 +1,8 @@
-CC-CEDICT - CC BY-SA 4.0 - https://www.mdbg.net/chinese/dictionary?page=cc-cedict
-THUOCL - https://github.com/thunlp/THUOCL
-Jieba - MIT License - https://github.com/fxsjy/jieba
-Rime Ice - GPL-3.0-only（词库含混合来源） - https://github.com/iDvel/rime-ice
-通用规范汉字表 - https://github.com/iDvel/The-Table-of-General-Standard-Chinese-Characters/blob/master/1-8105%E7%BA%AF%E6%B1%89%E5%AD%97%EF%BC%88%E6%8C%89%E9%A1%BA%E5%BA%8F%E6%8E%92%E5%88%97%EF%BC%89.txt
+CC-CEDICT - CC BY-SA 4.0（署名 MDBG）- https://www.mdbg.net/chinese/dictionary?page=cc-cedict
+THUOCL - 清华大学开放中文词库使用说明（仓库另附 MIT）- https://github.com/thunlp/THUOCL
+HanLP 2.1.5 + MTL 预训练模型（分词/词性/命名实体，Apache-2.0）- https://github.com/hankcs/HanLP
+pypinyin 0.55.0（拼音码生成，MIT）- https://github.com/mozillazg/python-pinyin
+通用规范汉字表 - 国务院 2013 年发布 - https://www.gov.cn/zhengce/content/2013-08/19/W020130822615096093968.pdf
 中文维基百科 - CC BY-SA 4.0 / GFDL（依页面来源核对） - https://dumps.wikimedia.org/zhwiki/latest/
 Chinese Xinhua - MIT - https://github.com/pwxcoo/chinese-xinhua
 Chinese Speech Corpus / SayIt - CC0-1.0 - https://huggingface.co/datasets/zake7749/chinese-speech-corpus

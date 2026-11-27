@@ -91,7 +91,7 @@ pub(crate) enum SettingsChange {
     },
     ResetKeyMappings,
     ImportDictionary {
-        path: String,
+        paths: Vec<String>,
     },
     RemoveDictionary {
         file: String,

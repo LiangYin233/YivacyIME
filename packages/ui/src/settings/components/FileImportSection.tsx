@@ -3,10 +3,11 @@ import AddOutlinedIcon from "@mui/icons-material/AddOutlined";
 import { hasTauri } from "../../ipc";
 
 /** Desktop dialog button and browser-preview file input for one importable resource. */
-export function FileImportSection({ label, inputId, accept, disabled, onChoose, onPreviewFileSelected }: {
+export function FileImportSection({ label, inputId, accept, multiple = false, disabled, onChoose, onPreviewFileSelected }: {
   label: string;
   inputId: string;
   accept: string;
+  multiple?: boolean;
   disabled: boolean;
   onChoose: () => void;
   onPreviewFileSelected: ChangeEventHandler<HTMLInputElement>;
@@ -20,7 +21,7 @@ export function FileImportSection({ label, inputId, accept, disabled, onChoose, 
       ) : (
         <label className="primary-button file-picker-button" htmlFor={inputId}><span><AddOutlinedIcon fontSize="inherit" /></span> {label}</label>
       )}
-      {!hasTauri ? <input id={inputId} className="file-picker-input" type="file" accept={accept} onChange={onPreviewFileSelected} /> : null}
+      {!hasTauri ? <input id={inputId} className="file-picker-input" type="file" accept={accept} multiple={multiple} onChange={onPreviewFileSelected} /> : null}
     </>
   );
 }

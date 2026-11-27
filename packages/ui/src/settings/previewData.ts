@@ -172,12 +172,14 @@ function applyPreviewChange(current: SettingsState, change: SettingsChange): Set
       draft.paging_shortcuts = [...defaultSettings.paging_shortcuts];
       break;
     case "import_dictionary": {
-      const fileName = change.path.split(/[\\/]/).pop() || change.path;
-      const name = fileName.replace(/\.dict\.yaml$/i, "");
-      draft.dictionaries = [
-        ...draft.dictionaries.filter((item) => item.file !== fileName),
-        { file: fileName, name, rows: null, stale: true },
-      ].sort((left, right) => left.file.localeCompare(right.file));
+      for (const path of change.paths) {
+        const fileName = path.split(/[\\/]/).pop() || path;
+        const name = fileName.replace(/\.dict\.yaml$/i, "");
+        draft.dictionaries = [
+          ...draft.dictionaries.filter((item) => item.file !== fileName),
+          { file: fileName, name, rows: null, stale: true },
+        ].sort((left, right) => left.file.localeCompare(right.file));
+      }
       break;
     }
     case "remove_dictionary":

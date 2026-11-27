@@ -187,7 +187,7 @@ macro_rules! yivacy_tests {
             let bad_ext = src_dir.join("notes.txt");
             std::fs::write(&bad_ext, "ignored").unwrap();
             assert_eq!(
-                import_dictionary_from_path(&root, &bad_ext)
+                import_dictionary_from_paths(&root, &[&bad_ext])
                     .unwrap_err()
                     .code,
                 "invalid_dictionary_file"
@@ -198,13 +198,13 @@ macro_rules! yivacy_tests {
             let extra_src = src_dir.join("extra.dict.yaml");
             std::fs::write(&extra_src, "---\nname: extra\n...\n世界\tshi jie\t8\n").unwrap();
 
-            let state = import_dictionary_from_path(&root, &main_src).unwrap();
+            let state = import_dictionary_from_paths(&root, &[&main_src]).unwrap();
             assert_eq!(state.dictionaries.as_ref().map(Vec::len), Some(1));
             assert!(root.dictionary_cache().is_file());
 
             // Duplicate filename is rejected.
             assert_eq!(
-                import_dictionary_from_path(&root, &main_src)
+                import_dictionary_from_paths(&root, &[&main_src])
                     .unwrap_err()
                     .code,
                 "dictionary_already_exists"
@@ -214,7 +214,7 @@ macro_rules! yivacy_tests {
             let broken_src = src_dir.join("broken.dict.yaml");
             std::fs::write(&broken_src, "not valid :::\t\n\x00").unwrap();
             assert_eq!(
-                import_dictionary_from_path(&root, &broken_src)
+                import_dictionary_from_paths(&root, &[&broken_src])
                     .unwrap_err()
                     .code,
                 "invalid_dictionary_source"
@@ -225,7 +225,7 @@ macro_rules! yivacy_tests {
                 .exists());
 
             // Adding second valid dictionary and removing the first keeps cache consistent.
-            let two = import_dictionary_from_path(&root, &extra_src).unwrap();
+            let two = import_dictionary_from_paths(&root, &[&extra_src]).unwrap();
             assert_eq!(two.dictionaries.as_ref().map(Vec::len), Some(2));
             let after_remove = remove_dictionary(&root, "main.dict.yaml").unwrap();
             let remaining = after_remove.dictionaries.unwrap();

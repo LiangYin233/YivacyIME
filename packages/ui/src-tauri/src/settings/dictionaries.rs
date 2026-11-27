@@ -21,29 +21,45 @@ pub(crate) struct BuiltDictionary {
     pub(crate) manifest: Vec<u8>,
 }
 
-pub(crate) fn import_dictionary_from_path(
+pub(crate) fn import_dictionary_from_paths<P: AsRef<Path>>(
     root: &DataRoot,
-    source_path: &Path,
+    source_paths: &[P],
 ) -> Result<SettingsState, UiError> {
-    let file = source_file_name(source_path)?;
-    let target = root
-        .dictionary_source_path(&file)
-        .map_err(|_| UiError::new("invalid_dictionary_file"))?;
-    if target.is_file() {
-        return Err(UiError::new("dictionary_already_exists"));
+    if source_paths.is_empty() {
+        return Err(UiError::new("invalid_dictionary_file"));
     }
-    let contents = read_source(source_path)?;
+    let mut staged = Vec::with_capacity(source_paths.len());
+    let mut seen_files = std::collections::HashSet::with_capacity(source_paths.len());
+    for source_path in source_paths {
+        let source_path = source_path.as_ref();
+        let file = source_file_name(source_path)?;
+        if !seen_files.insert(file.clone()) {
+            return Err(UiError::new("dictionary_already_exists"));
+        }
+        let target = root
+            .dictionary_source_path(&file)
+            .map_err(|_| UiError::new("invalid_dictionary_file"))?;
+        if target.is_file() {
+            return Err(UiError::new("dictionary_already_exists"));
+        }
+        let contents = read_source(source_path)?;
+        staged.push((file, contents));
+    }
     {
         let mut transaction = root.transaction();
-        transaction
-            .write_dictionary_source(&file, &contents)
-            .map_err(|_| UiError::new("dictionary_write_failed"))?;
+        for (file, contents) in &staged {
+            transaction
+                .write_dictionary_source(file, contents)
+                .map_err(|_| UiError::new("dictionary_write_failed"))?;
+        }
     }
     match compile(root) {
         Ok(built) => publish(root, &built),
         Err(error) => {
             let mut transaction = root.transaction();
-            let _ = transaction.remove_dictionary_source(&file);
+            for (file, _) in &staged {
+                let _ = transaction.remove_dictionary_source(file);
+            }
             Err(error)
         }
     }

@@ -66,8 +66,8 @@ impl SettingsStateStore {
                 Ok(())
             }),
             ResetKeyMappings => self.reset_key_mappings(),
-            ImportDictionary { path } => {
-                dictionaries::import_dictionary_from_path(self.root(), std::path::Path::new(&path))
+            ImportDictionary { paths } => {
+                dictionaries::import_dictionary_from_paths(self.root(), &paths)
             }
             RemoveDictionary { file } => dictionaries::remove_dictionary(self.root(), &file),
             RebuildDictionary => dictionaries::rebuild_dictionary(self.root()),

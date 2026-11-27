@@ -20,9 +20,11 @@ export function OctagramPage() {
   });
   const models = settings.octagram_models;
 
-  const applyImportedModel = async (fileName: string, path?: string) => {
+  const applyImportedModel = async (items: Array<{ fileName: string; path?: string }>) => {
+    const first = items[0];
+    if (!first) return;
     await update(
-      { type: "import_octagram_model", path: path ?? fileName },
+      { type: "import_octagram_model", path: first.path ?? first.fileName },
       "Octagram 模型已导入，请重启引擎后生效",
     );
   };

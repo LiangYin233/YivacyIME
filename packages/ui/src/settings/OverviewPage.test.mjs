@@ -57,7 +57,6 @@ test("OverviewPage dispatches typed shortcut, abbreviation, extension, and learn
     try {
       await flushUi(3);
       assert.match(mounted.container.textContent, /Ctrl \+ Space/);
-      assert.match(mounted.container.textContent, /本机词频学习已开启/);
 
       await clickElement(mounted.container.querySelector("#toggle-shortcut-left_shift"));
       await clickElement(mounted.container.querySelector("#paging-shortcut-minus_equals"));
@@ -90,7 +89,6 @@ test("OverviewPage dispatches typed shortcut, abbreviation, extension, and learn
         { type: "learning", enabled: false },
         { type: "extensions", extensions: { emoji_enabled: true, symbol_enabled: true, opencc_profile: "s2t" } },
       ]);
-      assert.match(mounted.container.textContent, /本机词频学习已关闭/);
     } finally {
       await mounted.unmount();
     }

@@ -15,6 +15,7 @@ export function DictionariesPage() {
     defaultFileName: "词库.dict.yaml",
     suffix: ".dict.yaml",
     maxBytes: MAX_DICTIONARY_SOURCE_BYTES,
+    multiple: true,
     invalidTypeMessage: "请选择 .dict.yaml 词典文件",
     invalidSizeMessage: `词库文件为空或超过 ${MAX_DICTIONARY_SOURCE_MIB} MB`,
     onError: (message) => showToast(message, "error"),
@@ -22,9 +23,9 @@ export function DictionariesPage() {
   const dictionaries = settings.dictionaries;
   const staleCount = dictionaries.filter((item) => item.stale).length;
 
-  const applyImportedDictionary = async (fileName: string, path?: string) => {
+  const applyImportedDictionary = async (items: Array<{ fileName: string; path?: string }>) => {
     await update(
-      { type: "import_dictionary", path: path ?? fileName },
+      { type: "import_dictionary", paths: items.map(({ fileName, path }) => path ?? fileName) },
       "词库已导入，词库缓存已重新生成；运行中的引擎会自动重启",
     );
   };
@@ -56,6 +57,7 @@ export function DictionariesPage() {
             label="导入词库"
             inputId="dictionary-file-input"
             accept={accept}
+            multiple
             disabled={busy}
             onChoose={() => void chooseFile(applyImportedDictionary)}
             onPreviewFileSelected={handlePreviewFile(applyImportedDictionary)}

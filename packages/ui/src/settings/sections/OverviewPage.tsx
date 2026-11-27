@@ -1,7 +1,5 @@
 import ArrowForwardOutlinedIcon from "@mui/icons-material/ArrowForwardOutlined";
 import DeleteSweepOutlinedIcon from "@mui/icons-material/DeleteSweepOutlined";
-import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
-import MemoryOutlinedIcon from "@mui/icons-material/MemoryOutlined";
 import RefreshOutlinedIcon from "@mui/icons-material/RefreshOutlined";
 import VerifiedUserOutlinedIcon from "@mui/icons-material/VerifiedUserOutlined";
 import WifiOffOutlinedIcon from "@mui/icons-material/WifiOffOutlined";
@@ -16,16 +14,6 @@ const PRIVACY_GUARANTEES = [
     Icon: WifiOffOutlinedIcon,
     title: "零联网通信",
     detail: "不包含联网或遥测模块，仅通过本机命名管道与本地引擎通信。",
-  },
-  {
-    Icon: MemoryOutlinedIcon,
-    title: "未上屏内容仅存内存",
-    detail: "正在输入的拼音与未提交候选只在当前会话内存中处理，不写入日志或词库。",
-  },
-  {
-    Icon: LockOutlinedIcon,
-    title: "密码框自动隔离",
-    detail: "遵循 Windows 安全输入模式，密码框等受限区域内自动暂停中文接管。",
   },
   {
     Icon: DeleteSweepOutlinedIcon,
@@ -302,10 +290,6 @@ export function OverviewPage() {
               </li>
             ))}
           </ul>
-          <div className={`privacy-state${settings.learning_enabled ? "" : " is-paused"}`}>
-            <span className="privacy-state-dot" aria-hidden="true" />
-            <span>{settings.learning_enabled ? "本机词频学习已开启（仅存本机）" : "本机词频学习已关闭（不记录新词频）"}</span>
-          </div>
           <div className="privacy-actions">
             <button className="text-button" onClick={() => setActiveSection("user")}>
               查看 / 清空词典 <ArrowForwardOutlinedIcon fontSize="inherit" />

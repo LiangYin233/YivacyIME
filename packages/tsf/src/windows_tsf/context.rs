@@ -202,6 +202,8 @@ impl SharedState {
                 );
                 self.preflight
                     .replace(KeyPreflight::new(client.preflight_rules()));
+                self.needs_dictionary_guide
+                    .set(client.needs_dictionary_guide());
                 health.generation
             } else {
                 tsf_debug!(
@@ -209,6 +211,7 @@ impl SharedState {
                     self.generation.get()
                 );
                 self.preflight.replace(KeyPreflight::default());
+                self.needs_dictionary_guide.set(false);
                 0
             };
             drop(engine);

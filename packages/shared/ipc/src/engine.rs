@@ -243,6 +243,8 @@ pub enum EngineRequest {
 pub struct EngineHello {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub debug_logging: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_dictionary_guide: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub key_preflight: Vec<KeyPreflightRule>,
 }
@@ -296,6 +298,9 @@ pub struct KeyDecisionResponse {
     /// the host routes that release with `KeyEventPhase::Up`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub awaits_release: bool,
+    /// True when this keystroke triggered the empty-dictionary usage guide.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guide_triggered: bool,
 }
 
 /// Backend health and identity, returned for [`EngineRequest::Status`].

@@ -219,4 +219,6 @@ export type SettingsState = {
   paging_shortcuts: PagingShortcutId[];
 };
 
-export type SettingsSection = "overview" | "appearance" | "dictionaries" | "octagram" | "user" | "system";
+export type GuideExternalLink = "rime_ice" | "rime_wanxiang" | "rime_wanxiang_data";
+
+export type SettingsSection = "overview" | "appearance" | "dictionaries" | "octagram" | "user" | "system" | "guide";

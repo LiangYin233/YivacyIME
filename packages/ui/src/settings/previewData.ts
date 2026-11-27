@@ -225,6 +225,18 @@ export function invokePreviewSettings<K extends SettingsCommand>(
       const pageArgs = args as CommandArgs<"settings_get_user_dictionary_page">;
       return getPreviewUserDictionaryPage(pageArgs.layer, pageArgs.offset, pageArgs.pageSize) as CommandResult<K>;
     }
+    case "settings_take_pending_section":
+      return null as CommandResult<K>;
+    case "settings_open_guide_link": {
+      const linkArgs = args as CommandArgs<"settings_open_guide_link">;
+      const urls = {
+        rime_ice: "https://github.com/iDvel/rime-ice",
+        rime_wanxiang: "https://github.com/amzxyz/rime-wanxiang",
+        rime_wanxiang_data: "https://github.com/amzxyz/rime-wanxiang-data",
+      };
+      window.open(urls[linkArgs.link], "_blank", "noopener,noreferrer");
+      return null as CommandResult<K>;
+    }
     case "settings_update": {
       const updateArgs = args as CommandArgs<"settings_update">;
       previewSettings = applyPreviewChange(ensurePreviewSettings(), updateArgs.change);

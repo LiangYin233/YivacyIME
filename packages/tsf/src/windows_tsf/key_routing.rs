@@ -226,6 +226,13 @@ impl SharedState {
             .is_some_and(super::ContextState::composing);
         let viewport = self.presenter.host_key_context(composing);
         let input_mode = self.mode.mode();
+        if phase == KeyEventPhase::Down
+            && !composing
+            && input_mode == yivacy_ipc::engine::InputMode::Chinese
+            && self.needs_dictionary_guide.get()
+        {
+            super::runtime::allow_foreground_window();
+        }
         let preceded_by_digit = phase == KeyEventPhase::Down && self.last_key_was_digit.get();
         let consumed = self.route_key_event(
             key,
@@ -304,6 +311,9 @@ impl SharedState {
     }
 
     pub(super) fn apply_key_decision(&self, key: usize, decision: KeyDecisionResponse) -> bool {
+        if decision.guide_triggered {
+            self.needs_dictionary_guide.set(false);
+        }
         if let Some(edit) = decision.edit {
             match self.apply_edit(key, edit, false) {
                 ViewApplyResult::Applied => {}

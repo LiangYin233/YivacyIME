@@ -110,6 +110,7 @@ pub enum UiPush {
     State(CandidateStateUpdate),
     Intent(CandidateIntent),
     OpenSettings,
+    OpenGuide,
     Shutdown,
 }
 

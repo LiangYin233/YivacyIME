@@ -98,7 +98,7 @@ pub(super) fn schedule_runtime_start_on_demand() {
     }
 }
 
-fn allow_foreground_window() {
+pub(super) fn allow_foreground_window() {
     use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
 
     // SAFETY: `ASFW_ANY` is a documented sentinel allowing the UI/server process to take focus.

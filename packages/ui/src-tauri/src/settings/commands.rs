@@ -6,8 +6,11 @@ use crate::engine_client::{
 };
 use crate::error::UiError;
 use crate::settings::lifecycle::restart_engine;
-use crate::settings::{SettingsChange, SettingsState, SettingsStateStore, UserDictionaryCounts};
+use crate::settings::{
+    PendingSettingsSection, SettingsChange, SettingsState, SettingsStateStore, UserDictionaryCounts,
+};
 use crate::ui_preferences::CandidateUiConfig;
+use serde::Deserialize;
 use std::process::Command;
 use tauri::{AppHandle, Emitter, State};
 use yivacy_ipc::engine::{
@@ -206,6 +209,72 @@ pub(crate) async fn settings_clear_user_dictionary(
         "user_dictionary_clear_task_failed",
     )
     .await
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+pub(crate) enum GuideExternalLink {
+    #[serde(rename = "rime_ice")]
+    Ice,
+    #[serde(rename = "rime_wanxiang")]
+    Wanxiang,
+    #[serde(rename = "rime_wanxiang_data")]
+    WanxiangData,
+}
+
+impl GuideExternalLink {
+    pub(crate) fn url(self) -> &'static str {
+        match self {
+            Self::Ice => "https://github.com/iDvel/rime-ice",
+            Self::Wanxiang => "https://github.com/amzxyz/rime-wanxiang",
+            Self::WanxiangData => "https://github.com/amzxyz/rime-wanxiang-data",
+        }
+    }
+}
+
+#[cfg(windows)]
+fn open_external_url(url: &str) -> Result<(), UiError> {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let operation: Vec<u16> = "open\0".encode_utf16().collect();
+    let target: Vec<u16> = url.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: `operation` and `target` are NUL-terminated UTF-16 strings referencing static HTTPS URLs.
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(operation.as_ptr()),
+            PCWSTR(target.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (result.0 as isize) <= 32 {
+        return Err(UiError::new("open_guide_link_failed"));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn open_external_url(_url: &str) -> Result<(), UiError> {
+    Err(UiError::new("open_guide_link_unsupported"))
+}
+
+#[tauri::command]
+pub(crate) fn settings_take_pending_section(
+    pending: State<'_, PendingSettingsSection>,
+) -> Option<&'static str> {
+    pending.take()
+}
+
+#[tauri::command]
+pub(crate) async fn settings_open_guide_link(link: GuideExternalLink) -> Result<(), UiError> {
+    let url = link.url();
+    super::run_blocking("open_guide_link_task_failed", move || {
+        open_external_url(url)
+    })
+    .await?
 }
 
 #[tauri::command]

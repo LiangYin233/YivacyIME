@@ -4,7 +4,8 @@ import { CandidateApp } from "./candidate/CandidateApp";
 import { SettingsApp } from "./settings/SettingsApp";
 import { SettingsProvider } from "./settings/store";
 
-const isSettings = new URLSearchParams(window.location.search).has("settings");
+const params = new URLSearchParams(window.location.search);
+const isSettings = params.has("settings") || params.has("guide");
 
 // Apply the candidate window's transparent document mode before its first
 // paint so the measured candidate page appears on a transparent native window.

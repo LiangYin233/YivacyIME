@@ -43,6 +43,8 @@ impl std::error::Error for EngineOpenError {}
 #[derive(Clone)]
 pub struct EngineOpenOptions {
     pub dictionary_path: PathBuf,
+    /// Uses an empty dictionary when `dictionary_path` does not exist on disk.
+    pub allow_missing_dictionary: bool,
     pub octagram_path: Option<PathBuf>,
     pub parameters: Arc<EngineParameters>,
     pub extension_config: ExtensionConfig,
@@ -56,6 +58,7 @@ impl EngineOpenOptions {
     pub fn new(dictionary_path: impl Into<PathBuf>) -> Self {
         Self {
             dictionary_path: dictionary_path.into(),
+            allow_missing_dictionary: false,
             octagram_path: None,
             parameters: Arc::clone(default_engine_parameters()),
             extension_config: ExtensionConfig::default(),
@@ -111,11 +114,25 @@ impl Engine {
             stage: EngineOpenStage::Parameters,
             error: YivacyError::new(ErrorCode::InvalidInput),
         })?;
-        let dictionary =
-            load_image_file(&options.dictionary_path).map_err(|error| EngineOpenError {
-                stage: EngineOpenStage::Dictionary,
-                error,
-            })?;
+        let dictionary = match load_image_file(&options.dictionary_path) {
+            Ok(dictionary) => dictionary,
+            Err(error)
+                if options.allow_missing_dictionary
+                    && error.code() == ErrorCode::Io
+                    && matches!(
+                        std::fs::symlink_metadata(&options.dictionary_path),
+                        Err(meta_error) if meta_error.kind() == std::io::ErrorKind::NotFound
+                    ) =>
+            {
+                MemoryDictionary::default()
+            }
+            Err(error) => {
+                return Err(EngineOpenError {
+                    stage: EngineOpenStage::Dictionary,
+                    error,
+                });
+            }
+        };
         let octagram_model = options
             .octagram_path
             .as_deref()

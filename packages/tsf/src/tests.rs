@@ -63,6 +63,7 @@ macro_rules! yivacy_tests {
                                 },
                                 consume: KeyPreflightConsume::Always,
                             }],
+                            needs_dictionary_guide: true,
                         }),
                     );
 
@@ -143,6 +144,7 @@ macro_rules! yivacy_tests {
                             effect: None,
                             edit: None,
                             awaits_release: false,
+                            guide_triggered: false,
                         }),
                     );
                 }
@@ -154,6 +156,7 @@ macro_rules! yivacy_tests {
             assert!(client.health().connected);
             assert!(!crate::debug::is_enabled());
             assert_eq!(client.preflight_rules().len(), 1);
+            assert!(client.needs_dictionary_guide());
 
             assert!(matches!(
                 client.request(&EngineRequest::Status).unwrap(),

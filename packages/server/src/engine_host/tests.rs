@@ -617,9 +617,9 @@ macro_rules! yivacy_tests {
                 EngineResponse::Hello(_)
             ));
 
-            // OpenSettings before UI connects flags spawn_settings_ui and replays once UI connects.
+            // OpenSettings before UI connects flags spawn_ui and replays once UI connects.
             let open_before = host.handle_with_step(1, EngineRequest::OpenSettings);
-            assert!(open_before.spawn_settings_ui);
+            assert_eq!(open_before.spawn_ui, Some(UiOpenTarget::Settings));
             let ui_hello = host.handle_with_step(
                 3,
                 EngineRequest::Hello {
@@ -635,7 +635,7 @@ macro_rules! yivacy_tests {
                 }]
             ));
             let open_after = host.handle_with_step(1, EngineRequest::OpenSettings);
-            assert!(!open_after.spawn_settings_ui);
+            assert_eq!(open_after.spawn_ui, None);
             assert!(matches!(
                 open_after.pushes.as_slice(),
                 [HostPush::Ui {
@@ -699,6 +699,11 @@ macro_rules! yivacy_tests {
             let data_dir = dir.path().join("root");
             let root = yivacy_host::DataRoot::from_path(&data_dir).unwrap();
             root.ensure_layout().unwrap();
+            std::fs::write(
+                root.dictionary_dir().join("base.dict.yaml"),
+                "nihao\t你好\t10\n",
+            )
+            .unwrap();
             root.transaction()
                 .write_dictionary_build(test_dict().to_image_bytes(), b"{}")
                 .unwrap();
@@ -836,6 +841,244 @@ macro_rules! yivacy_tests {
                     (21, EngineResponse::Error { code: error_code::NO_ACTIVE_SESSION }),
                     (22, EngineResponse::Ack)
                 ]
+            ));
+        }
+
+        #[test]
+        fn missing_dictionary_guide_triggers_once_when_chinese_composition_begins() {
+            let dir = TempDir::new("guide-empty");
+            let data_dir = dir.path().join("root");
+            let mut mappings = test_key_mappings();
+            mappings.push(KeyMapping {
+                key: KeyPattern {
+                    virtual_key: 0xBC,
+                    scan_code: None,
+                    extended: None,
+                    unicode: Some(','),
+                    modifiers: KeyModifiers(0),
+                    input_mode: Some(InputMode::Chinese),
+                    when_composing: None,
+                },
+                trigger: KeyMappingTrigger::Down,
+                output: KeyOutput::CommitTextAfterComposition {
+                    text: "，".to_owned(),
+                },
+            });
+
+            // Missing dictionary cache opens cleanly when no dictionary sources exist.
+            let mut host = EngineHost::open(HostOptions::new(data_dir))
+                .unwrap()
+                .with_key_mappings(mappings);
+            let hello = host.handle(
+                1,
+                EngineRequest::Hello {
+                    client_id: "tsf".into(),
+                    role: ClientRole::Tsf,
+                },
+            );
+            assert!(matches!(
+                hello,
+                EngineResponse::Hello(EngineHello {
+                    needs_dictionary_guide: true,
+                    ..
+                })
+            ));
+            let _ = host.handle(1, EngineRequest::Attach);
+
+            // English input does not enter composition or trigger the guide.
+            let english_step = host.handle_with_step(
+                1,
+                EngineRequest::RouteKeyEvent(KeyRouteRequest {
+                    phase: KeyEventPhase::Down,
+                    stroke: KeyStrokeView {
+                        virtual_key: b'N' as u16,
+                        unicode: Some('n'),
+                        ..Default::default()
+                    },
+                    context: KeyContext {
+                        input_mode: InputMode::English,
+                        ..Default::default()
+                    },
+                }),
+            );
+            assert_eq!(english_step.spawn_ui, None);
+            assert!(matches!(
+                english_step.replies.as_slice(),
+                [(
+                    _,
+                    EngineResponse::KeyDecision(KeyDecisionResponse {
+                        disposition: yivacy_engine::KeyDisposition::PassThrough,
+                        guide_triggered: false,
+                        ..
+                    })
+                )]
+            ));
+
+            // Chinese punctuation commit without entering preedit does not trigger the guide.
+            let comma_step = host.handle_with_step(
+                1,
+                EngineRequest::RouteKeyEvent(KeyRouteRequest {
+                    phase: KeyEventPhase::Down,
+                    stroke: KeyStrokeView {
+                        virtual_key: 0xBC,
+                        unicode: Some(','),
+                        ..Default::default()
+                    },
+                    context: KeyContext {
+                        input_mode: InputMode::Chinese,
+                        ..Default::default()
+                    },
+                }),
+            );
+            assert_eq!(comma_step.spawn_ui, None);
+            assert!(matches!(
+                comma_step.replies.as_slice(),
+                [(
+                    _,
+                    EngineResponse::KeyDecision(KeyDecisionResponse {
+                        guide_triggered: false,
+                        edit: Some(edit),
+                        ..
+                    })
+                )] if edit.commit.as_deref() == Some("，") && !edit.composing
+            ));
+
+            // First Chinese composition keystroke triggers the guide and cancels preedit.
+            let guide_step = host.handle_with_step(1, route_text('n'));
+            assert_eq!(guide_step.spawn_ui, Some(UiOpenTarget::Guide));
+            assert!(guide_step.work.is_none());
+            assert!(guide_step.pushes.is_empty());
+            assert!(matches!(
+                guide_step.replies.as_slice(),
+                [(
+                    _,
+                    EngineResponse::KeyDecision(KeyDecisionResponse {
+                        disposition: yivacy_engine::KeyDisposition::Consume,
+                        effect: None,
+                        guide_triggered: true,
+                        edit: Some(edit),
+                        ..
+                    })
+                )] if !edit.composing && edit.preedit.is_empty() && edit.commit.is_none()
+            ));
+
+            // Pending OpenGuide replays as soon as the UI connects.
+            let ui_hello = host.handle_with_step(
+                2,
+                EngineRequest::Hello {
+                    client_id: "ui".into(),
+                    role: ClientRole::Ui,
+                },
+            );
+            assert!(matches!(
+                ui_hello.pushes.as_slice(),
+                [HostPush::Ui {
+                    connection: 2,
+                    push: UiPush::OpenGuide,
+                }]
+            ));
+
+            // Later composition in the same EngineHost lifetime does not re-trigger the guide.
+            let second_hello = host.handle(
+                3,
+                EngineRequest::Hello {
+                    client_id: "tsf-2".into(),
+                    role: ClientRole::Tsf,
+                },
+            );
+            assert!(matches!(
+                second_hello,
+                EngineResponse::Hello(EngineHello {
+                    needs_dictionary_guide: false,
+                    ..
+                })
+            ));
+            let _ = host.handle(1, EngineRequest::Attach);
+            let follow_step = host.handle_with_step(1, route_text('i'));
+            assert_eq!(follow_step.spawn_ui, None);
+            assert!(!follow_step
+                .pushes
+                .iter()
+                .any(|push| matches!(push, HostPush::Ui { push: UiPush::OpenGuide, .. })));
+            assert!(matches!(
+                follow_step.replies.as_slice(),
+                [(
+                    _,
+                    EngineResponse::KeyDecision(KeyDecisionResponse {
+                        guide_triggered: false,
+                        edit: Some(edit),
+                        ..
+                    })
+                )] if edit.preedit == "i"
+            ));
+        }
+
+        #[test]
+        fn dictionary_source_suppresses_guide_and_connected_ui_receives_open_guide_push() {
+            let dir = TempDir::new("guide-sources");
+            let data_dir = dir.path().join("root");
+            let root = yivacy_host::DataRoot::from_path(&data_dir).unwrap();
+            root.ensure_layout().unwrap();
+            std::fs::write(root.dictionary_dir().join("custom.dict.yaml"), "a\t啊\t1\n").unwrap();
+
+            let mut host = EngineHost::open(HostOptions::new(data_dir))
+                .unwrap()
+                .with_key_mappings(test_key_mappings());
+            let hello = host.handle(
+                1,
+                EngineRequest::Hello {
+                    client_id: "tsf".into(),
+                    role: ClientRole::Tsf,
+                },
+            );
+            assert!(matches!(
+                hello,
+                EngineResponse::Hello(EngineHello {
+                    needs_dictionary_guide: false,
+                    ..
+                })
+            ));
+            let _ = host.handle(1, EngineRequest::Attach);
+            let step = host.handle_with_step(1, route_text('n'));
+            assert_eq!(step.spawn_ui, None);
+            assert!(matches!(
+                step.replies.as_slice(),
+                [(
+                    _,
+                    EngineResponse::KeyDecision(KeyDecisionResponse {
+                        guide_triggered: false,
+                        ..
+                    })
+                )]
+            ));
+
+            // When UI is already connected, triggering the guide pushes UiPush::OpenGuide directly.
+            let mut connected_host = EngineHost::new(Engine::with_dictionary(test_dict()), None, "commit")
+                .with_key_mappings(test_key_mappings())
+                .with_dictionary_guide(true);
+            let _ = connected_host.handle(
+                2,
+                EngineRequest::Hello {
+                    client_id: "ui".into(),
+                    role: ClientRole::Ui,
+                },
+            );
+            let _ = connected_host.handle(
+                1,
+                EngineRequest::Hello {
+                    client_id: "tsf".into(),
+                    role: ClientRole::Tsf,
+                },
+            );
+            let _ = connected_host.handle(1, EngineRequest::Attach);
+            let triggered = connected_host.handle_with_step(1, route_text('n'));
+            assert_eq!(triggered.spawn_ui, None);
+            assert!(matches!(
+                triggered.pushes.as_slice(),
+                [HostPush::Ui {
+                    connection: 2,
+                    push: UiPush::OpenGuide,
+                }]
             ));
         }
     };

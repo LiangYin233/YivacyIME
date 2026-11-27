@@ -1,6 +1,6 @@
 [package]
 name = "yivacy-ui"
-version = "0.24.6"
+version = "0.25.0"
 description = "Tauri candidate window for Yivacy IME"
 authors = ["Yivacy IME"]
 edition = "2021"
@@ -25,7 +25,7 @@ yivacy-winpipe = { path = "../../shared/winpipe" }
 yivacy-rime-import = { path = "../../../tools/yivacy-rime-import" }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Wdk_System_SystemServices"] }
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Wdk_System_SystemServices"] }
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

@@ -17,8 +17,11 @@ import { DictionariesPage } from "./sections/DictionariesPage";
 import { OctagramPage } from "./sections/OctagramPage";
 import { UserPage } from "./sections/UserPage";
 import { SystemPage } from "./sections/SystemPage";
+import { GuidePage } from "./sections/GuidePage";
 
-const SECTIONS: Record<SettingsSection, {
+type SidebarSection = Exclude<SettingsSection, "guide">;
+
+const SECTIONS: Record<SidebarSection, {
   title: string;
   Icon: ComponentType<SvgIconProps>;
   Page: ComponentType;
@@ -41,7 +44,8 @@ const ENGINE_STATE: Record<EngineState, { label: string; pill: string; dot: stri
 
 export function SettingsApp() {
   const { activeSection, setActiveSection, refreshEngineStatus, engineStatus, restartEngine, blocking, toast } = useSettings();
-  const { title, Page } = SECTIONS[activeSection];
+  const isGuide = activeSection === "guide";
+  const { title, Page } = isGuide ? SECTIONS.overview : SECTIONS[activeSection];
   const restartButtonRef = useRef<HTMLButtonElement>(null);
   const blockingOverlayRef = useRef<HTMLDivElement>(null);
   const lastFocused = useRef<HTMLElement | null>(null);
@@ -78,52 +82,58 @@ export function SettingsApp() {
 
   return (
     <>
-      <div
-        className="settings-shell"
-        aria-busy={busy}
-        inert={busy}
-        onFocusCapture={(event) => { lastFocused.current = event.target as HTMLElement; }}
-      >
-        <aside className="settings-sidebar">
-          <nav className="settings-nav" aria-label="设置导航">
-            {(Object.keys(SECTIONS) as SettingsSection[]).map((section) => {
-              const { title, Icon } = SECTIONS[section];
-              return <button key={section} className={`nav-item ${activeSection === section ? "active" : ""}`} aria-current={activeSection === section ? "page" : undefined} onClick={() => setActiveSection(section)}>
-                <span className="nav-icon"><Icon fontSize="inherit" /></span>
-                <span>{title}</span>
-              </button>;
-            })}
-          </nav>
-          <div className="brand"><img className="brand-logo" src={logoUrl} alt="Yivacy IME" /></div>
-        </aside>
-        <main className="settings-main">
-          {/* `.settings-main` is the scroll container so the sidebar stays put;
-              this inner block carries the centred reading width. */}
-          <div className="settings-content">
-            <header className="settings-header">
-              <div>
-                <h1>{title}</h1>
-              </div>
-              <div className="header-actions">
-                <div className={`engine-pill ${engineState.pill}`}>
-                  <span className={`status-dot ${engineState.dot}`}></span>
-                  <span>引擎状态：{engineState.label}</span>
+      {isGuide ? (
+        <div onFocusCapture={(event) => { lastFocused.current = event.target as HTMLElement; }}>
+          <GuidePage />
+        </div>
+      ) : (
+        <div
+          className="settings-shell"
+          aria-busy={busy}
+          inert={busy}
+          onFocusCapture={(event) => { lastFocused.current = event.target as HTMLElement; }}
+        >
+          <aside className="settings-sidebar">
+            <nav className="settings-nav" aria-label="设置导航">
+              {(Object.keys(SECTIONS) as SidebarSection[]).map((section) => {
+                const { title: navTitle, Icon } = SECTIONS[section];
+                return <button key={section} className={`nav-item ${activeSection === section ? "active" : ""}`} aria-current={activeSection === section ? "page" : undefined} onClick={() => setActiveSection(section)}>
+                  <span className="nav-icon"><Icon fontSize="inherit" /></span>
+                  <span>{navTitle}</span>
+                </button>;
+              })}
+            </nav>
+            <div className="brand"><img className="brand-logo" src={logoUrl} alt="Yivacy IME" /></div>
+          </aside>
+          <main className="settings-main">
+            {/* `.settings-main` is the scroll container so the sidebar stays put;
+                this inner block carries the centred reading width. */}
+            <div className="settings-content">
+              <header className="settings-header">
+                <div>
+                  <h1>{title}</h1>
                 </div>
-              </div>
-            </header>
-            <Page />
-          </div>
-        </main>
-        {toast ? (
-          <div className={`toast toast-${toast.tone}`} role={toast.tone === "error" ? "alert" : "status"} aria-atomic="true">
-            {toast.message}
-          </div>
-        ) : null}
-        <button ref={restartButtonRef} className="engine-restart-button" id="restart-engine" disabled={busy} aria-busy={busy} onClick={() => void restartEngine()}>
-          <RestartAltOutlinedIcon fontSize="small" />
-          <span>{blocking?.restart ? "正在重启…" : "重启引擎"}</span>
-        </button>
-      </div>
+                <div className="header-actions">
+                  <div className={`engine-pill ${engineState.pill}`}>
+                    <span className={`status-dot ${engineState.dot}`}></span>
+                    <span>引擎状态：{engineState.label}</span>
+                  </div>
+                </div>
+              </header>
+              <Page />
+            </div>
+          </main>
+          <button ref={restartButtonRef} className="engine-restart-button" id="restart-engine" disabled={busy} aria-busy={busy} onClick={() => void restartEngine()}>
+            <RestartAltOutlinedIcon fontSize="small" />
+            <span>{blocking?.restart ? "正在重启…" : "重启引擎"}</span>
+          </button>
+        </div>
+      )}
+      {toast ? (
+        <div className={`toast toast-${toast.tone}`} role={toast.tone === "error" ? "alert" : "status"} aria-atomic="true">
+          {toast.message}
+        </div>
+      ) : null}
       {blocking ? (
         <ImportOverlay
           ref={blockingOverlayRef}

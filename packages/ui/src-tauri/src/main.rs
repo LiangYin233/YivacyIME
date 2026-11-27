@@ -21,7 +21,7 @@ use crate::candidate_window::{
     CandidateState,
 };
 use crate::diagnostics::ui_debug;
-use crate::settings::SettingsStateStore;
+use crate::settings::{PendingSettingsSection, SettingsStateStore};
 use tauri::{Emitter, Manager, WindowEvent};
 use yivacy_ipc::{CandidateSnapshot, ScreenRect};
 
@@ -71,11 +71,19 @@ fn spawn_preview(app: tauri::AppHandle, state: CandidateState) {
 fn main() {
     let preview_mode = std::env::args().any(|arg| arg == "--preview");
     let settings_mode = std::env::args().any(|arg| arg == "--settings");
+    let guide_mode = std::env::args().any(|arg| arg == "--guide");
+    let open_target = if guide_mode {
+        Some(application::SettingsWakeTarget::Guide)
+    } else if settings_mode {
+        Some(application::SettingsWakeTarget::Settings)
+    } else {
+        None
+    };
     let Some(_single_instance) = acquire_single_instance() else {
-        if settings_mode {
-            let woken = application::notify_running_instance_open_settings();
+        if let Some(target) = open_target {
+            let woken = application::notify_running_instance_open(target);
             ui_debug(&format!(
-                "duplicate --settings instance exited woken={woken}"
+                "duplicate settings instance exited woken={woken} target={target:?}"
             ));
         } else {
             ui_debug("duplicate instance exited");
@@ -87,6 +95,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(CandidateState::default())
         .manage(SettingsStateStore::default())
+        .manage(PendingSettingsSection::default())
         .invoke_handler(tauri::generate_handler![
             candidate_window::get_candidate_snapshot,
             candidate_window::candidate_content_size,
@@ -99,6 +108,8 @@ fn main() {
             settings::commands::settings_restore_config,
             settings::commands::settings_get_user_dictionary_counts,
             settings::commands::settings_open_data_directory,
+            settings::commands::settings_open_guide_link,
+            settings::commands::settings_take_pending_section,
             settings::commands::settings_get_engine_status,
             settings::commands::settings_restart_engine,
             settings::commands::settings_update,
@@ -162,8 +173,8 @@ fn main() {
             if let Some(wakeup) = application::install_settings_wakeup(app.handle().clone()) {
                 app.manage(wakeup);
             }
-            if settings_mode {
-                if let Err(error) = application::show_settings_window(app.handle()) {
+            if let Some(target) = open_target {
+                if let Err(error) = application::show_settings_target(app.handle(), target) {
                     ui_debug(&format!("initial settings show failed {}", error.code));
                 }
             }

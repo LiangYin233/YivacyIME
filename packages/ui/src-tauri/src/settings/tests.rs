@@ -355,6 +355,43 @@ macro_rules! yivacy_tests {
             assert!(engine_restarted);
             assert!(engine_res.engine_applied);
         }
+
+        #[test]
+        fn guide_link_allowlist_and_pending_section_roundtrip() {
+            assert_eq!(
+                serde_json::from_str::<GuideExternalLink>(r#""rime_ice""#).unwrap(),
+                GuideExternalLink::Ice
+            );
+            assert_eq!(
+                GuideExternalLink::Ice.url(),
+                "https://github.com/iDvel/rime-ice"
+            );
+            assert_eq!(
+                serde_json::from_str::<GuideExternalLink>(r#""rime_wanxiang""#).unwrap(),
+                GuideExternalLink::Wanxiang
+            );
+            assert_eq!(
+                GuideExternalLink::Wanxiang.url(),
+                "https://github.com/amzxyz/rime-wanxiang"
+            );
+            assert_eq!(
+                serde_json::from_str::<GuideExternalLink>(r#""rime_wanxiang_data""#).unwrap(),
+                GuideExternalLink::WanxiangData
+            );
+            assert_eq!(
+                GuideExternalLink::WanxiangData.url(),
+                "https://github.com/amzxyz/rime-wanxiang-data"
+            );
+            assert!(
+                serde_json::from_str::<GuideExternalLink>(r#""https://evil.example""#).is_err()
+            );
+
+            let pending = crate::settings::PendingSettingsSection::default();
+            assert_eq!(pending.take(), None);
+            pending.set("guide");
+            assert_eq!(pending.take(), Some("guide"));
+            assert_eq!(pending.take(), None);
+        }
     };
 }
 

@@ -231,6 +231,8 @@ struct SharedState {
     busy: Cell<bool>,
     /// Local key-down preflight answering whether the engine consumes a key.
     preflight: RefCell<KeyPreflight>,
+    /// True while the backend reports no dictionary sources and has not shown the guide yet.
+    needs_dictionary_guide: Cell<bool>,
     /// Key-down already classified by `OnTestKeyDown`, so `OnKeyDown` reuses
     /// the decision and normalized stroke instead of routing a key the host kept.
     prepared_key: Cell<Option<PreparedKey>>,
@@ -318,6 +320,7 @@ impl SharedState {
             language_bar: RefCell::new(None),
             busy: Cell::new(false),
             preflight: RefCell::new(KeyPreflight::default()),
+            needs_dictionary_guide: Cell::new(false),
             prepared_key: Cell::new(None),
             tap_release: Cell::new(None),
             last_key_was_digit: Cell::new(false),

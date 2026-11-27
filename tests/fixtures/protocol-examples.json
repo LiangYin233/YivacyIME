@@ -383,6 +383,17 @@
       }
     },
     {
+      "label": "ui-push-open-guide",
+      "channel": "engine",
+      "direction": "server -> UI",
+      "message": {
+        "kind": "ui_push",
+        "payload": {
+          "type": "open_guide"
+        }
+      }
+    },
+    {
       "label": "ui-push-shutdown",
       "channel": "engine",
       "direction": "server -> UI",

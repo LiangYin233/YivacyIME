@@ -3,7 +3,7 @@
 use crate::diagnostics::ui_debug;
 use crate::error::UiError;
 use tauri::window::{Effect, EffectsBuilder};
-use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 #[cfg(windows)]
 pub(crate) fn configure_settings_backdrop(window: &WebviewWindow) {
@@ -69,6 +69,33 @@ pub(crate) fn acquire_single_instance() -> Option<()> {
     Some(())
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SettingsWakeTarget {
+    Settings,
+    Guide,
+}
+
+impl SettingsWakeTarget {
+    pub(crate) fn initial_section(self) -> Option<&'static str> {
+        match self {
+            Self::Settings => None,
+            Self::Guide => Some("guide"),
+        }
+    }
+}
+
+pub(crate) fn show_settings_target(
+    app: &AppHandle,
+    target: SettingsWakeTarget,
+) -> Result<(), UiError> {
+    if let Some(section) = target.initial_section() {
+        app.state::<crate::settings::PendingSettingsSection>()
+            .set(section);
+        let _ = app.emit_to("settings", "settings-navigate", section);
+    }
+    show_settings_window(app)
+}
+
 pub(crate) fn show_settings_window(app: &AppHandle) -> Result<(), UiError> {
     let window = app
         .get_webview_window("settings")
@@ -126,7 +153,7 @@ fn bring_window_to_foreground(window: &WebviewWindow) {
 
 #[cfg(windows)]
 mod wakeup {
-    use super::{show_settings_window, ui_debug};
+    use super::{show_settings_target, ui_debug, SettingsWakeTarget};
     use std::time::{Duration, Instant};
     use tauri::AppHandle;
     use windows::core::PCWSTR;
@@ -142,16 +169,33 @@ mod wakeup {
 
     const CLASS_NAME: &str = "YivacyUiWakeV1";
     const WM_WAKE_SETTINGS: u32 = WM_APP + 1;
+    const WAKE_TARGET_SETTINGS: usize = 0;
+    const WAKE_TARGET_GUIDE: usize = 1;
     const POLL_TIMEOUT: Duration = Duration::from_millis(2_000);
     const POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+    fn encode_target(target: SettingsWakeTarget) -> usize {
+        match target {
+            SettingsWakeTarget::Settings => WAKE_TARGET_SETTINGS,
+            SettingsWakeTarget::Guide => WAKE_TARGET_GUIDE,
+        }
+    }
+
+    fn decode_target(raw: usize) -> SettingsWakeTarget {
+        if raw == WAKE_TARGET_GUIDE {
+            SettingsWakeTarget::Guide
+        } else {
+            SettingsWakeTarget::Settings
+        }
+    }
 
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().chain(Some(0)).collect()
     }
 
-    struct WakeupState(Box<dyn Fn()>);
+    struct WakeupState(Box<dyn Fn(SettingsWakeTarget)>);
 
-    /// Message-only window owned by the Tauri main thread to wake settings from a secondary `--settings` launch.
+    /// Message-only window owned by the Tauri main thread to wake settings from a secondary launch.
     pub(crate) struct SettingsWakeup {
         window_raw: isize,
     }
@@ -159,7 +203,7 @@ mod wakeup {
     impl SettingsWakeup {
         pub(super) fn create_with_class(
             class_name: &str,
-            callback: impl Fn() + 'static,
+            callback: impl Fn(SettingsWakeTarget) + 'static,
         ) -> Option<Self> {
             let class_wide = wide(class_name);
             let class = WNDCLASSW {
@@ -234,11 +278,12 @@ mod wakeup {
     ) -> LRESULT {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if message == WM_WAKE_SETTINGS {
+                let target = decode_target(wparam.0);
                 // SAFETY: reading the `WakeupState` pointer installed on this thread before `WM_NCDESTROY`.
                 let state =
                     unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as *const WakeupState;
                 if let Some(state) = unsafe { state.as_ref() } {
-                    (state.0)();
+                    (state.0)(target);
                 }
                 return LRESULT(0);
             }
@@ -268,16 +313,21 @@ mod wakeup {
     }
 
     pub(super) fn install(app: AppHandle) -> Option<SettingsWakeup> {
-        SettingsWakeup::create_with_class(CLASS_NAME, move || {
-            if let Err(error) = show_settings_window(&app) {
+        SettingsWakeup::create_with_class(CLASS_NAME, move |target| {
+            if let Err(error) = show_settings_target(&app, target) {
                 ui_debug(&format!("settings wakeup show failed {}", error.code));
             }
         })
     }
 
-    pub(super) fn notify_window(class_name: &str, timeout: Duration) -> bool {
+    pub(super) fn notify_window(
+        class_name: &str,
+        target: SettingsWakeTarget,
+        timeout: Duration,
+    ) -> bool {
         let class_wide = wide(class_name);
         let deadline = Instant::now() + timeout;
+        let encoded = WPARAM(encode_target(target));
         loop {
             // SAFETY: `class_wide` is NUL-terminated for `FindWindowExW`.
             if let Ok(hwnd) = unsafe {
@@ -293,9 +343,8 @@ mod wakeup {
                 unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
                 // SAFETY: granting foreground rights to the owning UI process (or any process if pid is 0).
                 let _ = unsafe { AllowSetForegroundWindow(if pid != 0 { pid } else { ASFW_ANY }) };
-                // SAFETY: posting a parameterless wake notification to the owning message-only window.
-                if unsafe { PostMessageW(Some(hwnd), WM_WAKE_SETTINGS, WPARAM(0), LPARAM(0)) }
-                    .is_ok()
+                // SAFETY: posting a target-tagged wake notification to the owning message-only window.
+                if unsafe { PostMessageW(Some(hwnd), WM_WAKE_SETTINGS, encoded, LPARAM(0)) }.is_ok()
                 {
                     return true;
                 }
@@ -307,8 +356,8 @@ mod wakeup {
         }
     }
 
-    pub(super) fn notify_running_instance() -> bool {
-        notify_window(CLASS_NAME, POLL_TIMEOUT)
+    pub(super) fn notify_running_instance(target: SettingsWakeTarget) -> bool {
+        notify_window(CLASS_NAME, target, POLL_TIMEOUT)
     }
 }
 
@@ -330,13 +379,14 @@ pub(crate) fn install_settings_wakeup(app: AppHandle) -> Option<SettingsWakeup> 
     }
 }
 
-pub(crate) fn notify_running_instance_open_settings() -> bool {
+pub(crate) fn notify_running_instance_open(target: SettingsWakeTarget) -> bool {
     #[cfg(windows)]
     {
-        wakeup::notify_running_instance()
+        wakeup::notify_running_instance(target)
     }
     #[cfg(not(windows))]
     {
+        let _ = target;
         false
     }
 }

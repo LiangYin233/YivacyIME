@@ -1469,6 +1469,21 @@ macro_rules! yivacy_tests {
             assert_eq!(missing_err.stage, EngineOpenStage::Dictionary);
             assert_eq!(missing_err.error.code(), ErrorCode::Io);
 
+            let mut allow_missing_opts = EngineOpenOptions::new(&missing_dict);
+            allow_missing_opts.allow_missing_dictionary = true;
+            let empty_engine = Engine::open(allow_missing_opts)
+                .expect("allow_missing_dictionary should open empty dictionary when absent");
+            assert_eq!(empty_engine.dictionary_size(), 0);
+
+            let corrupt_dict = dir.0.join("corrupt.bin");
+            std::fs::write(&corrupt_dict, b"bad").unwrap();
+            let mut corrupt_opts = EngineOpenOptions::new(&corrupt_dict);
+            corrupt_opts.allow_missing_dictionary = true;
+            let corrupt_err = Engine::open(corrupt_opts)
+                .err()
+                .expect("corrupt dictionary file must still fail when allow_missing_dictionary is set");
+            assert_eq!(corrupt_err.stage, EngineOpenStage::Dictionary);
+
             let dict_path = dir.0.join("dict.bin");
             let dict = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("你好", ["ni", "hao"], 1_000),

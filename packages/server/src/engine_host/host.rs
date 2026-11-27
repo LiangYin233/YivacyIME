@@ -14,7 +14,7 @@ use yivacy_engine::{
 };
 use yivacy_host::{DataRoot, DataTransaction, ExtensionConfig};
 use yivacy_ipc::engine::{
-    error_code, ClientRole, EngineHello, EngineRequest, EngineResponse, EngineStatus,
+    error_code, ClientRole, EngineHello, EngineRequest, EngineResponse, EngineStatus, InputMode,
     KeyCandidateViewport, KeyDecisionResponse, KeyEffect, KeyPreflightRule, KeyRouteRequest,
     UserDataExportRequest, UserDictionaryPageResponse,
 };
@@ -135,6 +135,22 @@ pub(crate) enum HostPush {
     },
 }
 
+/// Target window/section requested when ensuring the UI process is visible.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UiOpenTarget {
+    Settings,
+    Guide,
+}
+
+impl UiOpenTarget {
+    fn into_push(self) -> UiPush {
+        match self {
+            Self::Settings => UiPush::OpenSettings,
+            Self::Guide => UiPush::OpenGuide,
+        }
+    }
+}
+
 /// Result of one host transition: completed replies, async pushes, scheduled work, and lifecycle flags.
 #[derive(Default)]
 pub(crate) struct HostStep {
@@ -143,7 +159,7 @@ pub(crate) struct HostStep {
     pub(crate) close_connections: Vec<ConnectionId>,
     pub(crate) work: Option<HostWork>,
     pub(crate) shutdown_requested: bool,
-    pub(crate) spawn_settings_ui: bool,
+    pub(crate) spawn_ui: Option<UiOpenTarget>,
 }
 
 impl HostStep {
@@ -568,7 +584,9 @@ pub struct EngineHost {
     session: Option<ActiveSession>,
     clients: HashMap<ConnectionId, Client>,
     ui_connection: Option<ConnectionId>,
-    pending_open_settings: bool,
+    pending_ui_target: Option<UiOpenTarget>,
+    needs_dictionary_guide: bool,
+    guide_prompted: bool,
     key_mappings: Vec<ConfigKeyMapping>,
     key_preflight: Vec<KeyPreflightRule>,
     debug_logging: bool,
@@ -588,7 +606,9 @@ impl EngineHost {
             session: None,
             clients: HashMap::new(),
             ui_connection: None,
-            pending_open_settings: false,
+            pending_ui_target: None,
+            needs_dictionary_guide: false,
+            guide_prompted: false,
             key_mappings: Vec::new(),
             key_preflight: Vec::new(),
             debug_logging: false,
@@ -616,6 +636,12 @@ impl EngineHost {
     }
 
     #[cfg(test)]
+    pub fn with_dictionary_guide(mut self, needs: bool) -> Self {
+        self.needs_dictionary_guide = needs;
+        self
+    }
+
+    #[cfg(test)]
     pub fn open(options: HostOptions) -> Result<Self, HostError> {
         let root = DataRoot::from_path(&options.data_dir).map_err(|_| HostError::DataRoot)?;
         let transaction = root.transaction();
@@ -638,6 +664,9 @@ impl EngineHost {
             None => None,
         };
         let learning = open_learning(transaction);
+        let allow_missing_dictionary = options.dictionary.is_none();
+        let needs_dictionary_guide = allow_missing_dictionary
+            && !yivacy_host::files::has_dictionary_sources(&transaction.dictionary_dir());
         let dictionary_path = options
             .dictionary
             .unwrap_or_else(|| transaction.dictionary_cache());
@@ -645,6 +674,7 @@ impl EngineHost {
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned());
         let mut open_options = EngineOpenOptions::new(dictionary_path);
+        open_options.allow_missing_dictionary = allow_missing_dictionary;
         open_options.octagram_path = octagram_path;
         open_options.parameters = Arc::clone(&options.parameters);
         open_options.extension_config = options.extensions;
@@ -674,7 +704,9 @@ impl EngineHost {
             session: None,
             clients: HashMap::new(),
             ui_connection: None,
-            pending_open_settings: false,
+            pending_ui_target: None,
+            needs_dictionary_guide,
+            guide_prompted: false,
             key_mappings: options.key_mappings,
             key_preflight,
             debug_logging: options.debug_logging,
@@ -729,13 +761,13 @@ impl EngineHost {
         let mut step = self.handle_request(1, connection, std::process::id(), request);
         let mut all_pushes = std::mem::take(&mut step.pushes);
         let mut all_closes = std::mem::take(&mut step.close_connections);
-        let mut spawn_settings_ui = step.spawn_settings_ui;
+        let mut spawn_ui = step.spawn_ui;
         let shutdown = step.shutdown_requested;
         loop {
             if step.work.is_none() {
                 step.pushes = all_pushes;
                 step.close_connections = all_closes;
-                step.spawn_settings_ui = spawn_settings_ui;
+                step.spawn_ui = spawn_ui;
                 step.shutdown_requested = shutdown;
                 return step;
             }
@@ -743,7 +775,7 @@ impl EngineHost {
             let mut next = self.finish_query(work.owner, work.query_id, work.query.run());
             all_pushes.append(&mut next.pushes);
             all_closes.append(&mut next.close_connections);
-            spawn_settings_ui |= next.spawn_settings_ui;
+            spawn_ui = spawn_ui.or(next.spawn_ui);
             next.replies.extend(step.replies);
             step = next;
         }
@@ -873,6 +905,7 @@ impl EngineHost {
             let key_step = self.start_route_key(key_request_id, owner, route);
             step.replies.extend(key_step.replies);
             step.pushes.extend(key_step.pushes);
+            step.spawn_ui = step.spawn_ui.or(key_step.spawn_ui);
             step.work = key_step.work;
             return step;
         }
@@ -963,6 +996,7 @@ impl EngineHost {
             EngineResponse::Hello(EngineHello {
                 debug_logging: self.debug_logging,
                 key_preflight: self.key_preflight.clone(),
+                needs_dictionary_guide: self.needs_dictionary_guide && !self.guide_prompted,
             }),
         ));
         if role == ClientRole::Ui {
@@ -976,10 +1010,10 @@ impl EngineHost {
                 active.delivered_ui = None;
                 active.sync_presentation(self.ui_connection, &mut step.pushes);
             }
-            if std::mem::take(&mut self.pending_open_settings) {
+            if let Some(target) = self.pending_ui_target.take() {
                 step.pushes.push(HostPush::Ui {
                     connection,
-                    push: UiPush::OpenSettings,
+                    push: target.into_push(),
                 });
             }
         }
@@ -1101,6 +1135,7 @@ impl EngineHost {
         }
 
         let custom_ui = active.custom_ui();
+        let was_composing = !active.session.snapshot().preedit.is_empty();
         let decision = match active.session.route_key_event(event, &context) {
             Ok(decision) => decision,
             Err(failure) => {
@@ -1109,6 +1144,43 @@ impl EngineHost {
         };
 
         let mut step = HostStep::default();
+        let entered_composition = self.needs_dictionary_guide
+            && !self.guide_prompted
+            && !was_composing
+            && route.context.input_mode == InputMode::Chinese
+            && decision.snapshot.as_deref().is_some_and(|snapshot| {
+                !snapshot.preedit.is_empty() && snapshot.committed.is_none()
+            });
+        if entered_composition {
+            self.guide_prompted = true;
+            let cancelled = match active.session.handle(Action::Cancel) {
+                Ok(result) => result,
+                Err(failure) => {
+                    return HostStep::reply(request_id, error_response(failure.code().as_u32()));
+                }
+            };
+            let edit = view::text_edit(&cancelled.snapshot, active.session.teardown_policy());
+            step.replies.push((
+                request_id,
+                EngineResponse::KeyDecision(KeyDecisionResponse {
+                    disposition: decision.disposition,
+                    effect: None,
+                    edit: Some(edit),
+                    awaits_release: decision.awaits_release,
+                    guide_triggered: true,
+                }),
+            ));
+            let composition_ended = active.projection.apply_snapshot(
+                &cancelled.snapshot,
+                true,
+                active.session.candidates_current(),
+                &mut self.next_snapshot_revision,
+            );
+            self.reconcile_after_snapshot(composition_ended, &mut step);
+            self.queue_open_ui(UiOpenTarget::Guide, &mut step);
+            return step;
+        }
+
         let mut response = key_decision_response(&active.session, &decision);
         if custom_ui {
             if let Some(KeyEffect::Navigate { nav }) = response.effect.take() {
@@ -1225,17 +1297,21 @@ impl EngineHost {
 
     fn open_settings(&mut self, request_id: RequestId) -> HostStep {
         let mut step = HostStep::reply(request_id, EngineResponse::Ack);
+        self.queue_open_ui(UiOpenTarget::Settings, &mut step);
+        step
+    }
+
+    fn queue_open_ui(&mut self, target: UiOpenTarget, step: &mut HostStep) {
         if let Some(ui) = self.ui_connection {
-            self.pending_open_settings = false;
+            self.pending_ui_target = None;
             step.pushes.push(HostPush::Ui {
                 connection: ui,
-                push: UiPush::OpenSettings,
+                push: target.into_push(),
             });
         } else {
-            self.pending_open_settings = true;
-            step.spawn_settings_ui = true;
+            self.pending_ui_target = Some(target);
+            step.spawn_ui = Some(target);
         }
-        step
     }
 
     fn ui_select(
@@ -1367,6 +1443,7 @@ fn key_decision_response(session: &Session, decision: &KeyRoutingDecision) -> Ke
             .as_deref()
             .map(|snapshot| view::text_edit(snapshot, session.teardown_policy())),
         awaits_release: decision.awaits_release,
+        guide_triggered: false,
     }
 }
 

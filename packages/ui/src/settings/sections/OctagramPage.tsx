@@ -2,32 +2,15 @@ import HubOutlinedIcon from "@mui/icons-material/HubOutlined";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import type { OctagramModelItem } from "../../types";
 import { useSettings } from "../store";
-import { useResourceImport } from "../useResourceImport";
+import { useOctagramImport } from "../useResourceImport";
 import { FileImportSection } from "../components/FileImportSection";
 import { Toggle } from "../components/Toggle";
 
 export function OctagramPage() {
   const { settings, blocking, update, showToast } = useSettings();
   const busy = blocking !== null;
-  const { chooseFile, accept, handlePreviewFile } = useResourceImport({
-    title: "导入 Octagram 模型",
-    filter: { name: "Octagram 模型", extensions: ["gram"] },
-    defaultFileName: "octagram.gram",
-    suffix: ".gram",
-    invalidTypeMessage: "请选择 .gram Octagram 模型",
-    invalidSizeMessage: "模型文件为空",
-    onError: (message) => showToast(message, "error"),
-  });
+  const { accept, chooseOctagram, handlePreviewOctagram } = useOctagramImport(update, showToast);
   const models = settings.octagram_models;
-
-  const applyImportedModel = async (items: Array<{ fileName: string; path?: string }>) => {
-    const first = items[0];
-    if (!first) return;
-    await update(
-      { type: "import_octagram_model", path: first.path ?? first.fileName },
-      "Octagram 模型已导入，请重启引擎后生效",
-    );
-  };
 
   const setEnabled = async (item: OctagramModelItem, enabled: boolean) => {
     await update(
@@ -55,8 +38,8 @@ export function OctagramPage() {
           inputId="octagram-file-input"
           accept={accept}
           disabled={busy}
-          onChoose={() => void chooseFile(applyImportedModel)}
-          onPreviewFileSelected={handlePreviewFile(applyImportedModel)}
+          onChoose={() => void chooseOctagram()}
+          onPreviewFileSelected={handlePreviewOctagram}
         />
       </section>
 

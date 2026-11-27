@@ -154,6 +154,15 @@ macro_rules! yivacy_tests {
             assert!(atomic_copy_bytes_if_absent(&guard_target, b"initial").unwrap());
             assert!(!atomic_copy_bytes_if_absent(&guard_target, b"overwrite").unwrap());
             assert_eq!(std::fs::read(&guard_target).unwrap(), b"initial");
+
+            let dict_dir = dir.path().join("dicts");
+            assert!(!has_dictionary_sources(&dict_dir));
+            std::fs::create_dir_all(dict_dir.join("nested.dict.yaml")).unwrap();
+            std::fs::write(dict_dir.join(".dict.yaml"), b"ignored").unwrap();
+            std::fs::write(dict_dir.join("notes.yaml"), b"ignored").unwrap();
+            assert!(!has_dictionary_sources(&dict_dir));
+            std::fs::write(dict_dir.join("base.dict.yaml"), b"---\nname: base\n...\n").unwrap();
+            assert!(has_dictionary_sources(&dict_dir));
         }
     };
     (debug_log) => {

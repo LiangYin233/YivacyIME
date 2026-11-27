@@ -61,11 +61,11 @@ pub(crate) fn sibling_ui_executable() -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-pub(crate) fn spawn_ui_process(logs_dir: Option<&Path>, open_settings: bool) {
+pub(crate) fn spawn_ui_process(logs_dir: Option<&Path>, open_target: Option<server::UiOpenTarget>) {
     let Some(ui_path) = sibling_ui_executable() else {
         return;
     };
-    if !ui_path.is_file() || (!open_settings && ProcessMutex::exists(UI_MUTEX_NAME)) {
+    if !ui_path.is_file() || (open_target.is_none() && ProcessMutex::exists(UI_MUTEX_NAME)) {
         return;
     }
     let Some(directory) = ui_path.parent() else {
@@ -81,8 +81,11 @@ pub(crate) fn spawn_ui_process(logs_dir: Option<&Path>, open_settings: bool) {
     } else {
         yivacy_host::process::hidden_null_command(&ui_path, directory)
     };
-    if open_settings {
-        command.arg("--settings");
+    if let Some(target) = open_target {
+        command.arg(match target {
+            server::UiOpenTarget::Settings => "--settings",
+            server::UiOpenTarget::Guide => "--guide",
+        });
     }
     if let Err(error) = command.spawn() {
         report(format!(
@@ -247,7 +250,7 @@ fn run(options: Options) -> ExitCode {
         ))
     );
     if !test_dictionary && !ProcessMutex::exists(UI_MUTEX_NAME) {
-        spawn_ui_process(Some(&logs_dir), false);
+        spawn_ui_process(Some(&logs_dir), None);
     }
     match server::serve(host, server_options) {
         Ok(()) => ExitCode::SUCCESS,

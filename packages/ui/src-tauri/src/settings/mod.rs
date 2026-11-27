@@ -22,6 +22,22 @@ mod tests;
 
 pub(crate) use store::{default_data_root, ensure_layout, SettingsStateStore};
 
+/// Stores a section requested before the settings WebView finishes mounting.
+#[derive(Default)]
+pub(crate) struct PendingSettingsSection(std::sync::Mutex<Option<&'static str>>);
+
+impl PendingSettingsSection {
+    pub(crate) fn set(&self, section: &'static str) {
+        if let Ok(mut guard) = self.0.lock() {
+            *guard = Some(section);
+        }
+    }
+
+    pub(crate) fn take(&self) -> Option<&'static str> {
+        self.0.lock().ok().and_then(|mut guard| guard.take())
+    }
+}
+
 pub(crate) async fn run_blocking<T: Send + 'static>(
     task_error: &'static str,
     task: impl FnOnce() -> T + Send + 'static,

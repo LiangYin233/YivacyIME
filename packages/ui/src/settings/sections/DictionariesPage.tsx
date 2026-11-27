@@ -1,34 +1,18 @@
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import LibraryBooksOutlinedIcon from "@mui/icons-material/LibraryBooksOutlined";
-import { MAX_DICTIONARY_SOURCE_BYTES, MAX_DICTIONARY_SOURCE_MIB } from "../../runtimeContracts";
+import WarningAmberOutlinedIcon from "@mui/icons-material/WarningAmberOutlined";
 import type { DictionaryItem } from "../../types";
 import { useSettings } from "../store";
-import { useResourceImport } from "../useResourceImport";
+import { useDictionaryImport } from "../useResourceImport";
 import { FileImportSection } from "../components/FileImportSection";
 
 export function DictionariesPage() {
-  const { settings, blocking, update, showToast } = useSettings();
+  const { settings, blocking, update, showToast, setActiveSection } = useSettings();
   const busy = blocking !== null;
-  const { chooseFile, accept, handlePreviewFile } = useResourceImport({
-    title: "导入词库",
-    filter: { name: "Rime 词典", extensions: ["yaml"] },
-    defaultFileName: "词库.dict.yaml",
-    suffix: ".dict.yaml",
-    maxBytes: MAX_DICTIONARY_SOURCE_BYTES,
-    multiple: true,
-    invalidTypeMessage: "请选择 .dict.yaml 词典文件",
-    invalidSizeMessage: `词库文件为空或超过 ${MAX_DICTIONARY_SOURCE_MIB} MB`,
-    onError: (message) => showToast(message, "error"),
-  });
+  const { accept, chooseDictionary, handlePreviewDictionary } = useDictionaryImport(update, showToast);
   const dictionaries = settings.dictionaries;
   const staleCount = dictionaries.filter((item) => item.stale).length;
-
-  const applyImportedDictionary = async (items: Array<{ fileName: string; path?: string }>) => {
-    await update(
-      { type: "import_dictionary", paths: items.map(({ fileName, path }) => path ?? fileName) },
-      "词库已导入，词库缓存已重新生成；运行中的引擎会自动重启",
-    );
-  };
+  const hasZeroRowDictionary = dictionaries.some((item) => item.rows === 0);
 
   const removeDictionary = async (item: DictionaryItem) => {
     if (!window.confirm(`确定移除“${item.name}”吗？词库文件将从本机删除，并重新生成词库缓存；运行中的引擎会自动重启。`)) return;
@@ -59,8 +43,8 @@ export function DictionariesPage() {
             accept={accept}
             multiple
             disabled={busy}
-            onChoose={() => void chooseFile(applyImportedDictionary)}
-            onPreviewFileSelected={handlePreviewFile(applyImportedDictionary)}
+            onChoose={() => void chooseDictionary()}
+            onPreviewFileSelected={handlePreviewDictionary}
           />
           <button
             className="text-button"
@@ -108,9 +92,28 @@ export function DictionariesPage() {
           <div className="empty-state dictionary-empty">
             <LibraryBooksOutlinedIcon fontSize="large" />
             <strong>还没有词库文件</strong>
+            <button
+              type="button"
+              className="text-button"
+              disabled={busy}
+              onClick={() => setActiveSection("guide")}
+            >
+              打开分步导入引导
+            </button>
           </div>
         )}
       </section>
+      {hasZeroRowDictionary ? (
+        <section className="callout" role="status">
+          <span className="callout-icon"><WarningAmberOutlinedIcon fontSize="inherit" /></span>
+          <div>
+            <strong>部分词库尚未解析出词条（0 条）</strong>
+            <p>
+              如果该文件只是包含 import_tables 的索引入口，或使用了带分号辅助码的非纯全拼格式，请改为导入词库子目录（如 cn_dicts/、dicts/）下的纯全拼分表 .dict.yaml 文件。
+            </p>
+          </div>
+        </section>
+      ) : null}
       <section className="callout">
         <span className="callout-icon"><InfoOutlinedIcon fontSize="inherit" /></span>
         <div>

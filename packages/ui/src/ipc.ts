@@ -10,6 +10,7 @@ import type {
   CandidateStateEvent,
   CandidateViewport,
   CandidateWindowLimits,
+  SettingsSection,
 } from "./types";
 
 /** True when the page runs inside the Tauri window rather than a plain browser. */
@@ -41,6 +42,8 @@ function friendlyErrorCode(code: string): string {
     dictionary_file_unavailable: "无法读取词库文件",
     dictionary_file_read_failed: "无法读取词库文件",
     runtime_dictionary_unavailable: "词库缓存不可用，请重新生成",
+    open_guide_link_failed: "无法在默认浏览器中打开链接",
+    open_guide_link_unsupported: "当前平台不支持打开外部链接",
   };
   return dictionaryMessages[code] ?? code;
 }
@@ -98,6 +101,10 @@ export function subscribeCandidateIntent(handler: (intent: CandidateIntent) => v
 
 export function subscribeCandidateDisplayChanged(handler: (limits: CandidateWindowLimits | null) => void): () => void {
   return subscribeEvent("candidate-display-changed", handler);
+}
+
+export function subscribeSettingsNavigate(handler: (section: SettingsSection) => void): () => void {
+  return subscribeEvent("settings-navigate", handler);
 }
 
 function subscribeEvent<T>(name: string, handler: (payload: T) => void): () => void {

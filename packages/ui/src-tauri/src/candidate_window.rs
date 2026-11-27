@@ -1,6 +1,6 @@
 //! Candidate routing, native geometry, and window visibility.
 
-use crate::application::show_settings_window;
+use crate::application::{show_settings_target, SettingsWakeTarget};
 use crate::candidate_geometry::{
     apply_candidate_window_geometry, candidate_display, candidate_physical_size,
     candidate_window_limits_for_display, CandidateWindowLimits,
@@ -352,8 +352,13 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                 }
             }
             UiPush::OpenSettings => {
-                if let Err(error) = show_settings_window(&target) {
+                if let Err(error) = show_settings_target(&target, SettingsWakeTarget::Settings) {
                     ui_debug(&format!("settings signal failed {}", error.code));
+                }
+            }
+            UiPush::OpenGuide => {
+                if let Err(error) = show_settings_target(&target, SettingsWakeTarget::Guide) {
+                    ui_debug(&format!("guide signal failed {}", error.code));
                 }
             }
             UiPush::Shutdown => {

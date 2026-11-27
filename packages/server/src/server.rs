@@ -15,7 +15,7 @@ use std::time::Duration;
 pub(crate) mod engine_host;
 
 use engine_host::{ConnectionId, HostPush, HostStep, HostWork, QueryId, RequestId};
-pub use engine_host::{EngineHost, HostOptions};
+pub use engine_host::{EngineHost, HostOptions, UiOpenTarget};
 use yivacy_ipc::engine::{
     decode_engine_request_envelope, encode_framed_engine_response_into,
     encode_framed_ui_push_append_into, encode_framed_ui_push_snapshot_into, error_code, ClientRole,
@@ -444,8 +444,8 @@ impl ServerCore {
                 .retain(|_, pending| pending.connection != conn);
             control.close(conn);
         }
-        if step.spawn_settings_ui {
-            crate::spawn_ui_process(self.logs_dir.as_deref(), true);
+        if let Some(target) = step.spawn_ui {
+            crate::spawn_ui_process(self.logs_dir.as_deref(), Some(target));
         }
         if let Some(work) = step.work {
             let (owner, query_id) = (work.owner, work.query_id);

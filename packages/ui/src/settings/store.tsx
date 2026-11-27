@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { hasTauri, invokeSettings } from "../ipc";
+import { hasTauri, invokeSettings, subscribeSettingsNavigate } from "../ipc";
 import type { SettingsChange } from "../commands";
 import { SettingsRecovery } from "./SettingsRecovery";
 import type { ConfigIssue, EngineRuntimeStatus, SettingsSection, SettingsState } from "../types";
@@ -40,7 +40,11 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     { kind: "loading" } | { kind: "ready" } | { kind: "error"; message: string; issues: ConfigIssue[] }
   >(() => ({ kind: "loading" }));
   const [settings, setSettings] = useState<SettingsState | null>(null);
-  const [activeSection, setActiveSection] = useState<SettingsSection>("overview");
+  const [activeSection, setActiveSection] = useState<SettingsSection>(() => (
+    typeof window !== "undefined" && new URLSearchParams(window.location.search).has("guide")
+      ? "guide"
+      : "overview"
+  ));
   const [engineStatus, setEngineStatus] = useState<EngineRuntimeStatus | null | undefined>(undefined);
   const [engineGeneration, setEngineGeneration] = useState(0);
   const [toast, setToast] = useState<{ message: string; tone: ToastTone } | null>(null);
@@ -143,6 +147,22 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   );
 
   useEffect(() => { void refresh(); }, [refresh]);
+
+  useEffect(() => {
+    let active = true;
+    const unlisten = subscribeSettingsNavigate((section) => {
+      if (!active) return;
+      setActiveSection(section);
+      void invokeSettings("settings_take_pending_section", undefined);
+    });
+    void invokeSettings("settings_take_pending_section", undefined).then((pending) => {
+      if (active && pending) setActiveSection(pending);
+    });
+    return () => {
+      active = false;
+      unlisten();
+    };
+  }, []);
 
   const value = useMemo<SettingsContextValue | null>(
     () => settings

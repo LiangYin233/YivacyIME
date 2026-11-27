@@ -166,12 +166,14 @@ macro_rules! yivacy_tests {
                 effect: None,
                 edit: Some(edit),
                 awaits_release: true,
+                guide_triggered: true,
             });
             let tap_bytes = encode_engine_response(&tap_decision).unwrap();
             assert_eq!(decode_engine_response(&tap_bytes).unwrap(), tap_decision);
 
             let hello_response = EngineResponse::Hello(EngineHello {
                 debug_logging: true,
+                needs_dictionary_guide: true,
                 key_preflight: vec![KeyPreflightRule {
                     key: KeyPattern {
                         virtual_key: 0x41,

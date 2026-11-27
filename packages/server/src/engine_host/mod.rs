@@ -1,7 +1,7 @@
 mod host;
 mod view;
 
-pub use host::{ConnectionId, EngineHost, HostOptions};
+pub use host::{ConnectionId, EngineHost, HostOptions, UiOpenTarget};
 pub(crate) use host::{HostPush, HostStep, HostWork, QueryId, RequestId};
 
 use yivacy_ipc::engine::EngineResponse;

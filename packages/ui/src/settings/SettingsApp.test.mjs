@@ -222,3 +222,73 @@ test("SettingsApp shows a single inert overlay for pause-engine updates and User
     await dom.cleanup();
   }
 });
+
+test("SettingsApp switches to full-window guide on pending section or settings-navigate event without altering normal startup", async () => {
+  const state = createSampleSettings();
+  let pendingSection = "guide";
+  const dom = installUiDom({
+    tauri: true,
+    invokeHandler: async (cmd) => {
+      if (cmd === "settings_get_state") return structuredClone(state);
+      if (cmd === "settings_get_engine_status") return null;
+      if (cmd === "settings_take_pending_section") {
+        const next = pendingSection;
+        pendingSection = null;
+        return next;
+      }
+      return undefined;
+    },
+  });
+
+  try {
+    const React = await import("react");
+    const {
+      store: { SettingsProvider },
+      app: { SettingsApp },
+    } = await loadUiModules({
+      store: "src/settings/store.tsx",
+      app: "src/settings/SettingsApp.tsx",
+    });
+
+    // Cold-start pending "guide" section enters full-window GuidePage without settings sidebar.
+    const coldMounted = await mountReact(
+      React.createElement(SettingsProvider, null, React.createElement(SettingsApp)),
+    );
+    try {
+      await flushUi(4);
+      assert.equal(coldMounted.container.querySelector(".settings-nav"), null);
+      assert.ok(coldMounted.container.querySelector(".guide-shell"));
+      assert.match(coldMounted.container.textContent, /欢迎使用 Yivacy IME/);
+
+      await clickElement(coldMounted.container.querySelector(".guide-skip-button"));
+      await flushUi(3);
+      assert.equal(coldMounted.container.querySelector(".guide-shell"), null);
+      assert.ok(coldMounted.container.querySelector(".settings-nav"));
+    } finally {
+      await coldMounted.unmount();
+    }
+
+    // Without pending section, SettingsApp stays on "overview" until warm settings-navigate arrives.
+    const warmMounted = await mountReact(
+      React.createElement(SettingsProvider, null, React.createElement(SettingsApp)),
+    );
+    try {
+      await flushUi(4);
+      const navButtons = Array.from(warmMounted.container.querySelectorAll(".settings-nav .nav-item"));
+      const overviewNav = navButtons.find((btn) => btn.textContent?.includes("输入配置"));
+      assert.equal(overviewNav?.getAttribute("aria-current"), "page");
+      assert.equal(navButtons.some((btn) => btn.textContent?.includes("使用引导")), false);
+
+      await act(async () => {
+        dom.bridge.emit("settings-navigate", "guide");
+      });
+      await flushUi(3);
+      assert.ok(warmMounted.container.querySelector(".guide-shell"));
+      assert.equal(warmMounted.container.querySelector(".settings-nav"), null);
+    } finally {
+      await warmMounted.unmount();
+    }
+  } finally {
+    await dom.cleanup();
+  }
+});

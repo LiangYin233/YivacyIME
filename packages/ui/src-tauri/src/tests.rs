@@ -394,7 +394,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn settings_wakeup_receives_posted_message_and_drops_cleanly() {
             use super::*;
-            use std::cell::Cell;
+            use std::cell::RefCell;
             use std::rc::Rc;
             use std::time::Duration;
             use windows::Win32::Foundation::HWND;
@@ -403,10 +403,10 @@ macro_rules! yivacy_tests {
             };
 
             let class_name = format!("YivacyUiWakeTest{}", std::process::id());
-            let calls = Rc::new(Cell::new(0u32));
-            let calls_clone = Rc::clone(&calls);
-            let wakeup = wakeup::SettingsWakeup::create_with_class(&class_name, move || {
-                calls_clone.set(calls_clone.get() + 1);
+            let received = Rc::new(RefCell::new(Vec::new()));
+            let received_clone = Rc::clone(&received);
+            let wakeup = wakeup::SettingsWakeup::create_with_class(&class_name, move |target| {
+                received_clone.borrow_mut().push(target);
             })
             .expect("test wakeup window should be created");
             let raw_hwnd = wakeup.hwnd_raw();
@@ -414,6 +414,12 @@ macro_rules! yivacy_tests {
 
             assert!(wakeup::notify_window(
                 &class_name,
+                SettingsWakeTarget::Settings,
+                Duration::from_millis(200)
+            ));
+            assert!(wakeup::notify_window(
+                &class_name,
+                SettingsWakeTarget::Guide,
                 Duration::from_millis(200)
             ));
 
@@ -425,7 +431,10 @@ macro_rules! yivacy_tests {
                     DispatchMessageW(&msg);
                 }
             }
-            assert_eq!(calls.get(), 1);
+            assert_eq!(
+                *received.borrow(),
+                vec![SettingsWakeTarget::Settings, SettingsWakeTarget::Guide]
+            );
 
             drop(wakeup);
             // SAFETY: draining `WM_CLOSE` / `WM_DESTROY` posted by `Drop`.

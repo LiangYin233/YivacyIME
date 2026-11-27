@@ -51,6 +51,30 @@ pub fn modified_unix_nanos(metadata: &std::fs::Metadata) -> u64 {
         .map_or(0, |duration| duration.as_nanos() as u64)
 }
 
+fn dictionary_source_parts(file_name: &std::ffi::OsStr) -> Option<(&str, &str)> {
+    let file = file_name.to_str()?;
+    let stem = file
+        .strip_suffix(crate::DataRoot::DICTIONARY_SOURCE_SUFFIX)
+        .filter(|stem| !stem.is_empty())?;
+    Some((file, stem))
+}
+
+/// Reports whether `dir` contains at least one top-level `*.dict.yaml` source file.
+pub fn has_dictionary_sources(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_file() && dictionary_source_parts(&entry.file_name()).is_some() {
+            return true;
+        }
+    }
+    false
+}
+
 /// Lists top-level `*.dict.yaml` dictionary sources under `dir`, sorted by file name.
 pub fn discover_dictionary_sources(dir: &Path) -> io::Result<Vec<DictionarySourceFile>> {
     let entries = std::fs::read_dir(dir)?;
@@ -61,15 +85,9 @@ pub fn discover_dictionary_sources(dir: &Path) -> io::Result<Vec<DictionarySourc
             continue;
         }
         let file_name = entry.file_name();
-        let Some(file) = file_name.to_str() else {
+        let Some((file, stem)) = dictionary_source_parts(&file_name) else {
             continue;
         };
-        let Some(stem) = file.strip_suffix(crate::DataRoot::DICTIONARY_SOURCE_SUFFIX) else {
-            continue;
-        };
-        if stem.is_empty() {
-            continue;
-        }
         let metadata = entry.metadata()?;
         sources.push(DictionarySourceFile {
             file: file.to_owned(),

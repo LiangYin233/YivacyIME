@@ -1,7 +1,7 @@
 import type {
   AbbreviationPresetId, CandidateUiConfig, ConfigIssue, EngineRuntimeStatus, ExtensionConfig,
-  FuzzyPinyinConfig, PagingShortcutId, SettingsState, ToggleShortcutKeyId, UserDictionaryCounts,
-  UserDictionaryLayer, UserDictionaryPage,
+  FuzzyPinyinConfig, GuideExternalLink, PagingShortcutId, SettingsSection, SettingsState,
+  ToggleShortcutKeyId, UserDictionaryCounts, UserDictionaryLayer, UserDictionaryPage,
 } from "./types";
 
 type SettingsUpdate = Omit<SettingsState, "dictionaries" | "octagram_models">
@@ -38,6 +38,8 @@ export type SettingsCommands = {
   settings_clear_user_dictionary: Command<{ scope: UserDictionaryLayer | "all" }, boolean>;
   settings_export_user_data: Command<{ path: string }, boolean>;
   settings_open_data_directory: Command<undefined, string>;
+  settings_open_guide_link: Command<{ link: GuideExternalLink }, null>;
+  settings_take_pending_section: Command<undefined, SettingsSection | null>;
   candidate_get_ui_config: Command<undefined, CandidateUiConfig>;
   settings_update: Command<{ change: SettingsChange }, SettingsUpdate>;
 };

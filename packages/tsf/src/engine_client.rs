@@ -143,6 +143,7 @@ struct Shared {
     connected: AtomicBool,
     generation: AtomicU64,
     preflight_rules: Mutex<Arc<[KeyPreflightRule]>>,
+    needs_dictionary_guide: AtomicBool,
     stop: AtomicBool,
     active_stream: Mutex<Option<PipeStream>>,
     action_waker: Mutex<Option<ThreadWaker>>,
@@ -199,6 +200,7 @@ impl EngineClient {
             connected: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             preflight_rules: Mutex::new(Arc::from([])),
+            needs_dictionary_guide: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             active_stream: Mutex::new(None),
             action_waker: Mutex::new(None),
@@ -241,6 +243,10 @@ impl EngineClient {
             .lock()
             .map(|rules| Arc::clone(&rules))
             .unwrap_or_else(|_| Arc::from([]))
+    }
+
+    pub fn needs_dictionary_guide(&self) -> bool {
+        self.shared.needs_dictionary_guide.load(Ordering::Acquire)
     }
 
     pub fn drain_pushes(&self) -> Vec<TsfPush> {
@@ -535,6 +541,9 @@ fn greet(shared: &Shared) -> Option<PipeStream> {
                     queue.clear();
                 }
                 shared.generation.store(generation, Ordering::Release);
+                shared
+                    .needs_dictionary_guide
+                    .store(hello.needs_dictionary_guide, Ordering::Release);
                 *slot = Some(ActiveWrite {
                     stream,
                     generation,

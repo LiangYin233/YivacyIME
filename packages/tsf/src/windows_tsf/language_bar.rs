@@ -155,26 +155,12 @@ impl<const N: usize> CompartmentWatch<N> {
         self.event_driven
     }
 
-    pub(super) fn set_value(
-        &mut self,
-        index: usize,
-        thread_id: u32,
-        value: i32,
-    ) -> windows::core::Result<bool> {
-        if let Some(compartment) = self.compartments[index].as_ref() {
-            let variant = variant_i4(value);
-            unsafe { compartment.SetValue(thread_id, &variant)? };
-        }
-        let changed = self.values[index] != Some(value);
-        self.values[index] = Some(value);
-        Ok(changed)
+    pub(super) fn compartment(&self, index: usize) -> Option<ITfCompartment> {
+        self.compartments[index].clone()
     }
 
-    pub(super) fn clear(&mut self) {
-        self.subscriptions.clear();
-        self.compartments = [const { None }; N];
-        self.values = [None; N];
-        self.event_driven = false;
+    pub(super) fn set_cached_value(&mut self, index: usize, value: i32) {
+        self.values[index] = Some(value);
     }
 }
 
@@ -195,6 +181,11 @@ pub(crate) struct LanguageBarRegistration {
     pub(crate) item: ITfLangBarItem,
 }
 
+const LANGUAGE_BAR_COMPARTMENTS: [GUID; 2] = [
+    GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
+    GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
+];
+
 pub(crate) struct LanguageBarState {
     mode: Cell<InputMode>,
     input_open: Cell<bool>,
@@ -212,10 +203,7 @@ impl Default for LanguageBarState {
             input_open: Cell::new(true),
             generation: Cell::new(0),
             thread_id: Cell::new(0),
-            watch: RefCell::new(CompartmentWatch::new([
-                GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
-                GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
-            ])),
+            watch: RefCell::new(CompartmentWatch::new(LANGUAGE_BAR_COMPARTMENTS)),
             sink: RefCell::new(None),
             icons: RefCell::new([None, None]),
         }
@@ -243,22 +231,26 @@ impl LanguageBarState {
         open_compartment: ITfCompartment,
         shared_state: Weak<SharedState>,
     ) {
+        let old_watch = std::mem::replace(
+            &mut *self.watch.borrow_mut(),
+            CompartmentWatch::new(LANGUAGE_BAR_COMPARTMENTS),
+        );
+        drop(old_watch);
         self.thread_id.set(thread_id);
         let mode_weak = Rc::downgrade(self);
-        self.watch.borrow_mut().attach_compartments(
-            [Some(compartment), Some(open_compartment)],
-            move |guid| {
-                let Some(mode_state) = mode_weak.upgrade() else {
-                    return;
-                };
-                mode_state.on_compartment_changed(guid);
-                if let Some(shared) = shared_state.upgrade() {
-                    if !shared.busy.get() {
-                        shared.reconcile_input_mode();
-                    }
+        let mut watch = CompartmentWatch::new(LANGUAGE_BAR_COMPARTMENTS);
+        watch.attach_compartments([Some(compartment), Some(open_compartment)], move |guid| {
+            let Some(mode_state) = mode_weak.upgrade() else {
+                return;
+            };
+            mode_state.on_compartment_changed(guid);
+            if let Some(shared) = shared_state.upgrade() {
+                if !shared.busy.get() {
+                    shared.reconcile_input_mode();
                 }
-            },
-        );
+            }
+        });
+        *self.watch.borrow_mut() = watch;
         self.mode.set(InputMode::Chinese);
         self.input_open.set(true);
         self.generation.set(self.generation.get().wrapping_add(1));
@@ -307,9 +299,14 @@ impl LanguageBarState {
     }
 
     pub(crate) fn clear(&self) {
-        self.watch.borrow_mut().clear();
+        let old_watch = std::mem::replace(
+            &mut *self.watch.borrow_mut(),
+            CompartmentWatch::new(LANGUAGE_BAR_COMPARTMENTS),
+        );
+        drop(old_watch);
         self.thread_id.set(0);
-        self.sink.borrow_mut().take();
+        let old_sink = self.sink.borrow_mut().take();
+        drop(old_sink);
         *self.icons.borrow_mut() = [None, None];
     }
 
@@ -318,9 +315,16 @@ impl LanguageBarState {
             InputMode::Chinese => TF_CONVERSIONMODE_ALPHANUMERIC,
             InputMode::English => TF_CONVERSIONMODE_NATIVE,
         };
+        let compartment = self.watch.borrow().compartment(0);
+        if let Some(compartment) = compartment {
+            let variant = variant_i4(conversion as i32);
+            // Release `self.watch` before calling `SetValue` because TSF synchronously
+            // notifies `ITfCompartmentEventSink::OnChange` on the same thread.
+            unsafe { compartment.SetValue(self.thread_id.get(), &variant)? };
+        }
         self.watch
             .borrow_mut()
-            .set_value(0, self.thread_id.get(), conversion as i32)?;
+            .set_cached_value(0, conversion as i32);
         self.sync_from_watch();
         Ok(())
     }
@@ -456,10 +460,17 @@ impl ITfSource_Impl for LanguageBarItem_Impl {
     }
     fn UnadviseSink(&self, cookie: u32) -> windows::core::Result<()> {
         if cookie == 1 {
-            self.state.sink.borrow_mut().take();
+            let old_sink = self.state.sink.borrow_mut().take();
+            drop(old_sink);
             Ok(())
         } else {
             Err(E_INVALIDARG.into())
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(language_bar);
 }

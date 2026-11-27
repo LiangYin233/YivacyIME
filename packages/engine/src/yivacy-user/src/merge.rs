@@ -1,10 +1,15 @@
-//! Backup union. No input text enters diagnostics.
+//! Backup union directly inside SQLite. No input text enters diagnostics.
 
-use super::data::{UserDataExport, UserDictionaryLayer};
-use super::overlay::{OverlayEntry, PermanentOverlayEntry, UserOverlay};
-use super::policy::Counters;
+use super::data::{
+    UserContextBigram, UserContextUnigram, UserDataEntry, UserDataExport, UserDictionaryLayer,
+};
+use super::policy::{Counters, StoreLimits};
+use super::storage::{
+    decode_reading, encode_reading, map_io, source_value, UPSERT_CONTEXT_BIGRAM_SQL,
+    UPSERT_CONTEXT_UNIGRAM_SQL, UPSERT_PERMANENT_OVERWRITE_SQL,
+};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::collections::{btree_map::Entry, BTreeMap};
 use yivacy_types::{ErrorCode, YivacyError};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -33,141 +38,295 @@ pub struct UserDataMergeReport {
     pub reading_conflicts: u64,
 }
 
-fn merge_reading(local: &mut Vec<String>, backup: Vec<String>, conflicts: &mut u64) -> bool {
+fn merge_reading(
+    local: Vec<String>,
+    backup: Vec<String>,
+    conflicts: &mut u64,
+) -> (Vec<String>, bool) {
     if !local.is_empty() || backup.is_empty() {
-        if !backup.is_empty() && *local != backup {
+        if !backup.is_empty() && local != backup {
             *conflicts += 1;
         }
-        return false;
+        return (local, false);
     }
-    *local = backup;
-    true
+    (backup, true)
 }
 
-fn merge_count(local: &mut Counters, incoming: Counters) -> bool {
+fn merge_counters(local: Counters, incoming: Counters) -> (Counters, bool) {
     let frequency = local.frequency.max(incoming.frequency);
-    let effective = local.effective_frequency.max(incoming.effective_frequency);
-    if frequency == local.frequency && effective == local.effective_frequency {
-        return false;
+    let effective_frequency = local.effective_frequency.max(incoming.effective_frequency);
+    let changed = frequency != local.frequency || effective_frequency != local.effective_frequency;
+    (
+        Counters {
+            frequency,
+            effective_frequency,
+        },
+        changed,
+    )
+}
+
+fn merge_phrase_entry(
+    select: &mut rusqlite::Statement<'_>,
+    row: UserDataEntry,
+    limits: &StoreLimits,
+    conflicts: &mut u64,
+    upsert: impl FnOnce(Counters, String) -> Result<(), YivacyError>,
+    counts: &mut MergeCounts,
+) -> Result<(), YivacyError> {
+    let incoming = Counters::from_raw(row.frequency, row.effective_frequency, limits);
+    let existing = select
+        .query_row(params![row.code, row.text], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, f64>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })
+        .optional()
+        .map_err(map_io)?;
+    match existing {
+        None => {
+            upsert(incoming, encode_reading(&row.reading))?;
+            counts.added += 1;
+        }
+        Some((freq, eff, raw_reading)) => {
+            let local = Counters::from_raw(freq, eff, limits);
+            let (merged_counters, count_changed) = merge_counters(local, incoming);
+            let (merged_reading, reading_changed) =
+                merge_reading(decode_reading(&raw_reading), row.reading, conflicts);
+            let changed = count_changed || reading_changed;
+            if changed {
+                upsert(merged_counters, encode_reading(&merged_reading))?;
+            }
+            counts.record_update(changed);
+        }
     }
-    *local = Counters {
-        frequency,
-        effective_frequency: effective,
-    };
-    true
+    Ok(())
 }
 
-fn merge_occupied_entry(
-    local_counters: &mut Counters,
-    local_reading: &mut Vec<String>,
-    incoming_counters: Counters,
-    incoming_reading: Vec<String>,
-    report: &mut MergeCounts,
-    reading_conflicts: &mut u64,
-) {
-    let count_changed = merge_count(local_counters, incoming_counters);
-    let reading_changed = merge_reading(local_reading, incoming_reading, reading_conflicts);
-    report.record_update(count_changed || reading_changed);
+trait ContextMergeRow {
+    const COUNT_SQL: &'static str;
+    const SELECT_SQL: &'static str;
+    const UPSERT_SQL: &'static str;
+    fn raw_counters(&self) -> (i64, f64);
+    fn select(&self, stmt: &mut rusqlite::Statement<'_>)
+        -> Result<Option<(i64, f64)>, YivacyError>;
+    fn upsert(
+        &self,
+        stmt: &mut rusqlite::Statement<'_>,
+        counters: Counters,
+    ) -> Result<(), YivacyError>;
 }
 
-pub(super) fn prepare_merge(
-    local: &UserOverlay,
+impl ContextMergeRow for UserContextUnigram {
+    const COUNT_SQL: &'static str = "SELECT COUNT(*) FROM user_context_unigram";
+    const SELECT_SQL: &'static str =
+        "SELECT frequency, effective_frequency FROM user_context_unigram WHERE word = ?1";
+    const UPSERT_SQL: &'static str = UPSERT_CONTEXT_UNIGRAM_SQL;
+
+    fn raw_counters(&self) -> (i64, f64) {
+        (self.frequency, self.effective_frequency)
+    }
+
+    fn select(
+        &self,
+        stmt: &mut rusqlite::Statement<'_>,
+    ) -> Result<Option<(i64, f64)>, YivacyError> {
+        stmt.query_row(params![self.word], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+            .map_err(map_io)
+    }
+
+    fn upsert(
+        &self,
+        stmt: &mut rusqlite::Statement<'_>,
+        counters: Counters,
+    ) -> Result<(), YivacyError> {
+        stmt.execute(params![
+            self.word,
+            counters.frequency,
+            counters.effective_frequency
+        ])
+        .map_err(map_io)?;
+        Ok(())
+    }
+}
+
+impl ContextMergeRow for UserContextBigram {
+    const COUNT_SQL: &'static str = "SELECT COUNT(*) FROM user_context_bigram";
+    const SELECT_SQL: &'static str =
+        "SELECT frequency, effective_frequency FROM user_context_bigram \
+         WHERE previous_word = ?1 AND next_word = ?2";
+    const UPSERT_SQL: &'static str = UPSERT_CONTEXT_BIGRAM_SQL;
+
+    fn raw_counters(&self) -> (i64, f64) {
+        (self.frequency, self.effective_frequency)
+    }
+
+    fn select(
+        &self,
+        stmt: &mut rusqlite::Statement<'_>,
+    ) -> Result<Option<(i64, f64)>, YivacyError> {
+        stmt.query_row(params![self.previous_word, self.next_word], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()
+        .map_err(map_io)
+    }
+
+    fn upsert(
+        &self,
+        stmt: &mut rusqlite::Statement<'_>,
+        counters: Counters,
+    ) -> Result<(), YivacyError> {
+        stmt.execute(params![
+            self.previous_word,
+            self.next_word,
+            counters.frequency,
+            counters.effective_frequency
+        ])
+        .map_err(map_io)?;
+        Ok(())
+    }
+}
+
+fn merge_context_rows<T: ContextMergeRow>(
+    transaction: &rusqlite::Transaction<'_>,
+    rows: Vec<T>,
+    limits: &StoreLimits,
+    counts: &mut MergeCounts,
+) -> Result<(), YivacyError> {
+    let mut count = transaction
+        .query_row(T::COUNT_SQL, [], |r| r.get::<_, i64>(0))
+        .map_err(map_io)? as usize;
+    let mut select = transaction.prepare_cached(T::SELECT_SQL).map_err(map_io)?;
+    let mut upsert = transaction.prepare_cached(T::UPSERT_SQL).map_err(map_io)?;
+    for row in rows {
+        let (frequency, effective_frequency) = row.raw_counters();
+        let incoming = Counters::from_raw(frequency, effective_frequency, limits);
+        match row.select(&mut select)? {
+            None => {
+                if count >= limits.max_context_entries {
+                    return Err(YivacyError::new(ErrorCode::ResourceLimit));
+                }
+                row.upsert(&mut upsert, incoming)?;
+                count += 1;
+                counts.added += 1;
+            }
+            Some((freq, eff)) => {
+                let (merged, changed) =
+                    merge_counters(Counters::from_raw(freq, eff, limits), incoming);
+                if changed {
+                    row.upsert(&mut upsert, merged)?;
+                }
+                counts.record_update(changed);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn merge_export(
+    connection: &mut Connection,
     backup: UserDataExport,
-) -> Result<(UserOverlay, UserDataMergeReport), YivacyError> {
-    let mut merged = local.clone();
+    limits: &StoreLimits,
+) -> Result<UserDataMergeReport, YivacyError> {
+    let transaction = connection.transaction().map_err(map_io)?;
     let mut report = UserDataMergeReport::default();
-    let limits = &local.limits;
-    for row in backup.entries {
-        let key = (row.code, row.text);
-        let incoming = Counters::from_raw(row.frequency, row.effective_frequency, limits);
-        match row.layer {
-            UserDictionaryLayer::Permanent => match merged.permanent_entries.entry(key) {
-                Entry::Vacant(entry) => {
-                    entry.insert(PermanentOverlayEntry {
-                        counters: incoming,
-                        reading: row.reading,
-                    });
-                    report.permanent.added += 1;
-                }
-                Entry::Occupied(mut entry) => {
-                    let entry = entry.get_mut();
-                    merge_occupied_entry(
-                        &mut entry.counters,
-                        &mut entry.reading,
-                        incoming,
-                        row.reading,
-                        &mut report.permanent,
-                        &mut report.reading_conflicts,
-                    );
-                }
-            },
-            UserDictionaryLayer::Frequency => match merged.counts.entry(key) {
-                Entry::Vacant(entry) => {
-                    entry.insert(OverlayEntry {
-                        counters: incoming,
-                        source: row.source.expect("validated frequency entry has source"),
-                        reading: row.reading,
-                    });
-                    report.frequency.added += 1;
-                }
-                Entry::Occupied(mut entry) => {
-                    let entry = entry.get_mut();
-                    merge_occupied_entry(
-                        &mut entry.counters,
-                        &mut entry.reading,
-                        incoming,
-                        row.reading,
-                        &mut report.frequency,
-                        &mut report.reading_conflicts,
-                    );
-                }
-            },
-        }
-    }
-    merge_context_counts(
-        &mut merged.context_unigrams,
-        backup.context_unigrams.into_iter().map(|row| {
-            (
-                row.word,
-                Counters::from_raw(row.frequency, row.effective_frequency, limits),
-            )
-        }),
-        &mut report.context_unigrams,
-    );
-    merge_context_counts(
-        &mut merged.context_bigrams,
-        backup.context_bigrams.into_iter().map(|row| {
-            (
-                (row.previous_word, row.next_word),
-                Counters::from_raw(row.frequency, row.effective_frequency, limits),
-            )
-        }),
-        &mut report.context_bigrams,
-    );
-    if merged.context_unigrams.len() > limits.max_context_entries
-        || merged.context_bigrams.len() > limits.max_context_entries
-    {
-        return Err(YivacyError::new(ErrorCode::ResourceLimit));
-    }
-    Ok((merged, report))
-}
 
-fn merge_context_counts<K: Ord>(
-    counts: &mut BTreeMap<K, Counters>,
-    incoming: impl Iterator<Item = (K, Counters)>,
-    report: &mut MergeCounts,
-) {
-    for (key, incoming) in incoming {
-        match counts.entry(key) {
-            Entry::Vacant(entry) => {
-                entry.insert(incoming);
-                report.added += 1;
-            }
-            Entry::Occupied(mut entry) => {
-                report.record_update(merge_count(entry.get_mut(), incoming))
+    {
+        let mut select_freq = transaction
+            .prepare_cached(
+                "SELECT frequency, effective_frequency, reading \
+                 FROM user_entry WHERE code = ?1 AND text = ?2",
+            )
+            .map_err(map_io)?;
+        let mut select_perm = transaction
+            .prepare_cached(
+                "SELECT frequency, effective_frequency, reading \
+                 FROM user_permanent_entry WHERE code = ?1 AND text = ?2",
+            )
+            .map_err(map_io)?;
+        let mut upsert_freq = transaction
+            .prepare_cached(
+                "INSERT INTO user_entry(code, text, frequency, effective_frequency, source, reading) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+                 ON CONFLICT(code, text) DO UPDATE SET \
+                   frequency = excluded.frequency, effective_frequency = excluded.effective_frequency, \
+                   reading = excluded.reading",
+            )
+            .map_err(map_io)?;
+        let mut upsert_perm = transaction
+            .prepare_cached(UPSERT_PERMANENT_OVERWRITE_SQL)
+            .map_err(map_io)?;
+
+        for row in backup.entries {
+            let code = row.code.clone();
+            let text = row.text.clone();
+            match row.layer {
+                UserDictionaryLayer::Permanent => {
+                    merge_phrase_entry(
+                        &mut select_perm,
+                        row,
+                        limits,
+                        &mut report.reading_conflicts,
+                        |counters, reading| {
+                            upsert_perm
+                                .execute(params![
+                                    code,
+                                    text,
+                                    counters.frequency,
+                                    counters.effective_frequency,
+                                    reading
+                                ])
+                                .map_err(map_io)?;
+                            Ok(())
+                        },
+                        &mut report.permanent,
+                    )?;
+                }
+                UserDictionaryLayer::Frequency => {
+                    let source = row.source.expect("validated frequency entry has source");
+                    merge_phrase_entry(
+                        &mut select_freq,
+                        row,
+                        limits,
+                        &mut report.reading_conflicts,
+                        |counters, reading| {
+                            upsert_freq
+                                .execute(params![
+                                    code,
+                                    text,
+                                    counters.frequency,
+                                    counters.effective_frequency,
+                                    source_value(source),
+                                    reading
+                                ])
+                                .map_err(map_io)?;
+                            Ok(())
+                        },
+                        &mut report.frequency,
+                    )?;
+                }
             }
         }
+
+        merge_context_rows(
+            &transaction,
+            backup.context_unigrams,
+            limits,
+            &mut report.context_unigrams,
+        )?;
+        merge_context_rows(
+            &transaction,
+            backup.context_bigrams,
+            limits,
+            &mut report.context_bigrams,
+        )?;
     }
+
+    transaction.commit().map_err(map_io)?;
+    Ok(report)
 }
 
 #[cfg(test)]

@@ -1,12 +1,18 @@
 //! Shared learning store and non-blocking engine sink.
 
 use super::data::{UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryPage};
-use super::overlay::PublishedContextSnapshot;
+use super::merge::merge_export;
+use super::overlay::PublishedIndex;
 #[cfg(test)]
 use super::overlay::UserOverlay;
 use super::policy::StoreLimits;
-use super::storage::parse_user_export;
-use super::writer::{enqueue_learning_event, writer_loop, WriterMessage};
+use super::storage::{
+    clear_user_rows, delete_dictionary_entry, export_json, load_overlay, parse_user_export,
+    read_dictionary_page,
+};
+use super::writer::{
+    enqueue_learning_event, replace_published, writer_loop, WriterMessage, WriterSync,
+};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -23,10 +29,10 @@ pub struct QueueStats {
     pub pending: u64,
 }
 
-/// Non-blocking learning writer with an in-memory overlay.
+/// Non-blocking learning writer with a single in-memory ranking index.
 pub struct LearningStore {
     limits: StoreLimits,
-    context_snapshot: PublishedContextSnapshot,
+    published: PublishedIndex,
     sender: SyncSender<WriterMessage>,
     writer: Option<JoinHandle<()>>,
     stats: Arc<QueueCounters>,
@@ -40,7 +46,7 @@ impl LearningSink for LearningStore {
 
     fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {
         let snapshot = self
-            .context_snapshot
+            .published
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
@@ -66,7 +72,7 @@ impl LearningStore {
         limits: StoreLimits,
     ) -> Result<Self, YivacyError> {
         let path = path.as_ref().to_path_buf();
-        let context_snapshot = PublishedContextSnapshot::default();
+        let published = PublishedIndex::default();
         let stats = Arc::new(QueueCounters {
             limit: limits.max_pending_events as u64,
             ..QueueCounters::default()
@@ -74,19 +80,18 @@ impl LearningStore {
         let available = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (sender, receiver) = mpsc::sync_channel(limits.max_pending_events);
         let (ready_sender, ready_receiver) = mpsc::sync_channel(0);
-        let writer_path = path;
-        let writer_context_snapshot = Arc::clone(&context_snapshot);
+        let writer_published = Arc::clone(&published);
         let writer_stats = Arc::clone(&stats);
         let writer_available = Arc::clone(&available);
         let writer = thread::Builder::new()
             .name("yivacy-user-writer".to_owned())
             .spawn(move || {
                 writer_loop(
-                    writer_path,
+                    path,
                     limits,
                     receiver,
                     ready_sender,
-                    writer_context_snapshot,
+                    writer_published,
                     writer_stats,
                     writer_available,
                 )
@@ -105,7 +110,7 @@ impl LearningStore {
         }
         Ok(Self {
             limits,
-            context_snapshot,
+            published,
             sender,
             writer: Some(writer),
             stats,
@@ -115,13 +120,12 @@ impl LearningStore {
 
     #[cfg(test)]
     pub fn overlay(&self) -> UserOverlay {
-        let (ack_sender, ack_receiver) = mpsc::sync_channel(0);
-        self.sender
-            .send(WriterMessage::Overlay(ack_sender))
-            .expect("writer channel accepts an overlay request");
-        ack_receiver
-            .recv()
-            .expect("writer answers overlay requests")
+        let _ = self.flush();
+        let guard = self
+            .published
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (**guard).clone()
     }
 
     /// Tries to admit an event to the in-memory queue without waiting for SQLite.
@@ -132,7 +136,11 @@ impl LearningStore {
     }
 
     pub fn stats(&self) -> QueueStats {
-        queue_stats(&self.stats)
+        QueueStats {
+            accepted: self.stats.accepted.load(Ordering::Acquire),
+            persisted: self.stats.persisted.load(Ordering::Acquire),
+            pending: self.stats.pending.load(Ordering::Acquire),
+        }
     }
 
     pub fn is_available(&self) -> bool {
@@ -141,25 +149,16 @@ impl LearningStore {
 
     /// Exports committed learning rows in a stable JSON document.
     pub fn export_json(&self) -> Result<Vec<u8>, YivacyError> {
-        self.request(ErrorCode::Io, WriterMessage::Export)
-    }
-
-    /// Validates and atomically replaces all committed learning rows.
-    pub fn import_json(&self, bytes: &[u8]) -> Result<(), YivacyError> {
-        let export = parse_user_export(bytes)?;
-        export.validate_with_limits(&self.limits)?;
-        self.request(ErrorCode::Internal, |ack| WriterMessage::Replace {
-            export,
-            ack,
-        })?;
-        Ok(())
+        self.sync(ErrorCode::Io, |sync| {
+            export_json(sync.connection, &sync.limits)
+        })
     }
 
     /// Waits for queued events; returns an I/O error if persistence has failed
     /// while events remain pending.
     /// Intended for shutdown and tests; input callbacks should only call `record`.
     pub fn flush(&self) -> Result<(), YivacyError> {
-        self.request(ErrorCode::Io, WriterMessage::Flush)
+        self.sync(ErrorCode::Io, |_| Ok(()))
     }
 
     pub fn dictionary_page(
@@ -168,11 +167,8 @@ impl LearningStore {
         offset: u64,
         page_size: u8,
     ) -> Result<UserDictionaryPage, YivacyError> {
-        self.request(ErrorCode::Internal, |ack| WriterMessage::Page {
-            layer,
-            offset,
-            page_size,
-            ack,
+        self.sync(ErrorCode::Internal, move |sync| {
+            read_dictionary_page(sync.connection, layer, offset, page_size)
         })
     }
 
@@ -182,42 +178,49 @@ impl LearningStore {
         code: String,
         text: String,
     ) -> Result<(), YivacyError> {
-        self.request(ErrorCode::Internal, |ack| WriterMessage::Delete {
-            layer,
-            code,
-            text,
-            ack,
-        })?;
-        Ok(())
+        self.sync_and_reload(ErrorCode::Internal, move |sync| {
+            delete_dictionary_entry(sync.connection, layer, &code, &text)
+        })
     }
 
     pub fn clear_dictionary(&self, scope: UserDictionaryClearScope) -> Result<(), YivacyError> {
-        self.request(ErrorCode::Internal, |ack| WriterMessage::Clear {
-            scope,
-            ack,
-        })?;
-        Ok(())
-    }
-
-    pub fn clear(&self) -> Result<(), YivacyError> {
-        self.clear_dictionary(UserDictionaryClearScope::All)
+        self.sync_and_reload(ErrorCode::Internal, move |sync| {
+            clear_user_rows(sync.connection, scope)
+        })
     }
 
     /// Atomically unions a validated backup with the committed local data.
     pub fn merge_json(&self, bytes: &[u8]) -> Result<super::UserDataMergeReport, YivacyError> {
         let export = parse_user_export(bytes)?;
         export.validate_with_limits(&self.limits)?;
-        self.request(ErrorCode::Io, |ack| WriterMessage::Merge { export, ack })
+        self.sync_and_reload(ErrorCode::Io, move |sync| {
+            merge_export(sync.connection, export, &sync.limits)
+        })
     }
 
-    fn request<T>(
+    fn sync_and_reload<T: Send + 'static>(
         &self,
         disconnected_code: ErrorCode,
-        build_message: impl FnOnce(SyncSender<Result<T, YivacyError>>) -> WriterMessage,
+        op: impl FnOnce(&mut WriterSync<'_>) -> Result<T, YivacyError> + Send + 'static,
+    ) -> Result<T, YivacyError> {
+        self.sync(disconnected_code, move |mut sync| {
+            let value = op(&mut sync)?;
+            let reloaded = load_overlay(sync.connection, sync.limits)?;
+            drop(replace_published(sync.published, Arc::new(reloaded)));
+            Ok(value)
+        })
+    }
+
+    fn sync<T: Send + 'static>(
+        &self,
+        disconnected_code: ErrorCode,
+        op: impl FnOnce(WriterSync<'_>) -> Result<T, YivacyError> + Send + 'static,
     ) -> Result<T, YivacyError> {
         let (ack_sender, ack_receiver) = mpsc::sync_channel(0);
         self.sender
-            .send(build_message(ack_sender))
+            .send(WriterMessage::Sync(Box::new(move |ready| {
+                let _ = ack_sender.send(ready.and_then(op));
+            })))
             .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
         ack_receiver
             .recv()
@@ -231,14 +234,6 @@ impl Drop for LearningStore {
         if let Some(writer) = self.writer.take() {
             let _ = writer.join();
         }
-    }
-}
-
-fn queue_stats(stats: &QueueCounters) -> QueueStats {
-    QueueStats {
-        accepted: stats.accepted.load(Ordering::Acquire),
-        persisted: stats.persisted.load(Ordering::Acquire),
-        pending: stats.pending.load(Ordering::Acquire),
     }
 }
 

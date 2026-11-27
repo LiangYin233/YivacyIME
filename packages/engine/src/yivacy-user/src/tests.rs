@@ -29,34 +29,31 @@ macro_rules! yivacy_tests {
 
         fn reference_score_q16(
             overlay: &UserOverlay,
-            snapshot: &UserContextSnapshot,
             previous: &str,
             next: &str,
         ) -> i32 {
             if previous.is_empty() {
                 return 0;
             }
-            let outgoing: f64 = overlay
-                .context_bigrams
-                .iter()
-                .filter(|((p, _), _)| p == previous)
-                .map(|(_, c)| c.effective_frequency)
-                .sum();
-            if !overlay
-                .context_bigrams
-                .keys()
-                .any(|(p, _)| p == previous)
-            {
+            let Some(outgoing_entry) = overlay.outgoing.get(previous) else {
                 return 0;
-            }
-            let vocab = snapshot.vocabulary_len.max(1) as f64;
-            let transition = overlay
-                .context_bigrams
-                .get(&(previous.to_owned(), next.to_owned()))
+            };
+            let outgoing: f64 = outgoing_entry
+                .transitions
+                .values()
+                .map(|c| c.effective_frequency)
+                .sum();
+            let vocab = overlay.unigrams.len().max(1) as f64;
+            let transition = outgoing_entry
+                .transitions
+                .get(next)
                 .map_or(0.0, |c| c.effective_frequency);
-            let unigram = snapshot.unigram_count(next).unwrap_or(0.0);
+            let unigram = overlay
+                .unigrams
+                .get(next)
+                .map_or(0.0, |u| u.counters.effective_frequency);
             let p_cond = (transition + 1.0) / (outgoing + vocab);
-            let p_uni = (unigram + 1.0) / (snapshot.total_unigrams + vocab);
+            let p_uni = (unigram + 1.0) / (overlay.total_unigrams + vocab);
             let score = (p_cond / p_uni).log2() * learning_defaults::CONTEXT_Q16_PER_LOG2_POINT;
             if !score.is_finite() {
                 return 0;
@@ -82,22 +79,20 @@ macro_rules! yivacy_tests {
             assert!((overlay.ranked_frequency("shu", "数") - 4.0).abs() < 1e-12);
 
             // Partial-selection commits enter the frequency layer first and promote to
-            // permanent_entries once frequency reaches 2 (for phrases <= 6 chars).
+            // permanent once frequency reaches 2 (for phrases <= 6 chars).
             let mut perm = path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]);
             perm.permanent = true;
             overlay.increment(&perm);
             assert_eq!(overlay.frequency("jiayi", "甲乙"), 1);
-            assert!(overlay.counts.contains_key(&("jiayi".into(), "甲乙".into())));
-            assert!(!overlay
-                .permanent_entries
-                .contains_key(&("jiayi".into(), "甲乙".into())));
+            let state = &overlay.phrases["jiayi"]["甲乙"];
+            assert!(state.frequency.is_some());
+            assert!(state.permanent.is_none());
 
             overlay.increment(&perm);
             assert_eq!(overlay.frequency("jiayi", "甲乙"), 2);
-            assert!(!overlay.counts.contains_key(&("jiayi".into(), "甲乙".into())));
-            assert!(overlay
-                .permanent_entries
-                .contains_key(&("jiayi".into(), "甲乙".into())));
+            let state = &overlay.phrases["jiayi"]["甲乙"];
+            assert!(state.frequency.is_none());
+            assert!(state.permanent.is_some());
 
             // Longer partial-selection phrases (> 6 chars) stay in frequency layer.
             let mut long_perm = path_event("cjm", "七个字以上长句", &[]);
@@ -105,28 +100,30 @@ macro_rules! yivacy_tests {
             overlay.increment(&long_perm);
             overlay.increment(&long_perm);
             assert_eq!(overlay.frequency("cjm", "七个字以上长句"), 2);
-            assert!(overlay.counts.contains_key(&("cjm".into(), "七个字以上长句".into())));
-            assert!(!overlay
-                .permanent_entries
-                .contains_key(&("cjm".into(), "七个字以上长句".into())));
+            let long_state = &overlay.phrases["cjm"]["七个字以上长句"];
+            assert!(long_state.frequency.is_some());
+            assert!(long_state.permanent.is_none());
 
             let mut follow_up = path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]);
             follow_up.permanent = false;
             overlay.increment(&follow_up);
             assert_eq!(overlay.frequency("jiayi", "甲乙"), 3);
-            assert!(!overlay.counts.contains_key(&("jiayi".into(), "甲乙".into())));
+            assert!(overlay.phrases["jiayi"]["甲乙"].frequency.is_none());
 
             // Zero-effective permanent entries still honor permanent_preference_q16 floor.
-            overlay.permanent_entries.insert(
-                ("baodi".into(), "保底".into()),
-                PermanentOverlayEntry {
+            overlay.insert_loaded_phrase(
+                "baodi".into(),
+                "保底".into(),
+                None,
+                Some(LayerEntry {
                     counters: Counters {
                         frequency: 0,
                         effective_frequency: 0.0,
                     },
                     reading: vec!["bao".into(), "di".into()],
-                },
+                }),
             );
+            overlay.rebuild_learned_word_index();
 
             let snapshot = overlay.context_score_snapshot();
             assert!(snapshot.has_ranking_data());
@@ -144,90 +141,35 @@ macro_rules! yivacy_tests {
                 learning_defaults::PERMANENT_PREFERENCE_Q16
             );
 
-            // Incremental apply_events matches full context_snapshot() across mixed batches.
-            let mut inc_overlay = UserOverlay::default();
-            let base_snapshot = inc_overlay.context_snapshot();
-            let batch1 = [
-                path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]),
-                path_event("shu", "数", &[]),
-            ];
-            for e in &batch1 {
-                inc_overlay.increment(e);
-            }
-            let inc_snapshot = base_snapshot.apply_events(&inc_overlay, &batch1);
-            assert!(Arc::ptr_eq(&inc_snapshot.base, &base_snapshot.base));
-            let mut batch2 = [path_event(
-                "jy",
-                "甲乙",
-                &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])],
-            )];
-            batch2[0].permanent = true;
-            inc_overlay.increment(&batch2[0]);
-            let mut inc_snapshot = inc_snapshot.apply_events(&inc_overlay, &batch2);
-            assert!(Arc::ptr_eq(&inc_snapshot.base, &base_snapshot.base));
-            let rebuilt = inc_overlay.context_snapshot();
-            assert_eq!(inc_snapshot.total_unigrams, rebuilt.total_unigrams);
-            assert_eq!(inc_snapshot.vocabulary_len, rebuilt.vocabulary_len);
-            assert_eq!(
-                inc_snapshot.max_word_preference_q16,
-                rebuilt.max_word_preference_q16
-            );
-            assert_eq!(inc_snapshot.score_q16("甲", "乙"), rebuilt.score_q16("甲", "乙"));
-            assert_eq!(inc_snapshot.word_preference_q16("甲"), rebuilt.word_preference_q16("甲"));
-            assert_eq!(
-                inc_snapshot.phrase_bonus_q16("jiayi", "甲乙"),
-                rebuilt.phrase_bonus_q16("jiayi", "甲乙")
-            );
-            assert!(inc_snapshot.is_permanent_phrase("jiayi", "甲乙"));
-            assert_eq!(
-                inc_snapshot.prefix_user_score_upper_bound_q16(&["甲".into()], "j", 20),
-                rebuilt.prefix_user_score_upper_bound_q16(&["甲".into()], "j", 20)
-            );
-
-            // Crossing DELTA_COMPACTION_THRESHOLD compacts the delta into a fresh base.
-            for idx in 0..DELTA_COMPACTION_THRESHOLD {
-                let code = format!("c{idx:03}");
-                let text = format!("词{idx:03}");
-                let ev = [path_event(&code, &text, &[])];
-                inc_overlay.increment(&ev[0]);
-                inc_snapshot = inc_snapshot.apply_events(&inc_overlay, &ev);
-            }
-            assert!(!Arc::ptr_eq(&inc_snapshot.base, &base_snapshot.base));
-            assert!(inc_snapshot.delta.learned_word_index.is_empty());
-
             overlay.clear();
             assert!(!overlay.context_score_snapshot().has_ranking_data());
             assert!(snapshot.has_ranking_data());
         }
 
         #[test]
-        fn published_event_batch_mutates_delta_in_place_when_unshared_and_clones_when_held() {
-            use crate::overlay::PublishedContextSnapshot;
+        fn published_event_batch_mutates_in_place_when_unshared_and_clones_when_held() {
+            use crate::overlay::PublishedIndex;
             use crate::writer::publish_event_batch;
             use std::sync::RwLock;
 
             let mut overlay = UserOverlay::default();
-            let ev1 = path_event("ni", "你", &[("ni", "ni", &["ni"])]);
+            let ev1 = path_event("ni", "你", &[("ni", "你", &["ni"])]);
             overlay.increment(&ev1);
-            let published: PublishedContextSnapshot =
-                Arc::new(RwLock::new(Arc::new(overlay.context_snapshot())));
+            let published: PublishedIndex = Arc::new(RwLock::new(Arc::new(overlay)));
 
-            // When no reader holds a snapshot Arc, apply_prepared_in_place reuses the delta Arc.
-            let initial_delta_ptr = Arc::as_ptr(&published.read().unwrap().delta);
+            // When no reader holds a snapshot Arc, publish_event_batch mutates in place.
+            let initial_ptr = Arc::as_ptr(&published.read().unwrap());
             let ev2 = path_event("hao", "好", &[("hao", "好", &["hao"])]);
-            overlay.increment(&ev2);
-            publish_event_batch(&overlay, &published, &[ev2]);
-            let after_unshared_ptr = Arc::as_ptr(&published.read().unwrap().delta);
-            assert_eq!(initial_delta_ptr, after_unshared_ptr);
+            publish_event_batch(&published, &[ev2]);
+            let after_unshared_ptr = Arc::as_ptr(&published.read().unwrap());
+            assert_eq!(initial_ptr, after_unshared_ptr);
 
-            // When a reader holds a snapshot Arc, CoW clones delta and leaves the held snapshot untouched.
+            // When a reader holds a snapshot Arc, CoW clones and leaves the held snapshot untouched.
             let held = Arc::clone(&published.read().unwrap());
             let ev3 = path_event("ma", "吗", &[("ma", "吗", &["ma"])]);
-            overlay.increment(&ev3);
-            publish_event_batch(&overlay, &published, &[ev3]);
+            publish_event_batch(&published, &[ev3]);
             let after_shared = Arc::clone(&published.read().unwrap());
-            assert!(!Arc::ptr_eq(&held.delta, &after_shared.delta));
-            assert!(Arc::ptr_eq(&held.base, &after_shared.base));
+            assert!(!Arc::ptr_eq(&held, &after_shared));
             assert_eq!(held.word_preference_q16("吗"), 0);
             assert!(after_shared.word_preference_q16("吗") > 0);
         }
@@ -281,16 +223,29 @@ macro_rules! yivacy_tests {
         #[test]
         fn precomputed_context_scores_and_prefix_upper_bounds_remain_exact() {
             let mut overlay = UserOverlay::default();
-            overlay.context_bigrams.extend([
-                (("甲".into(), "乙".into()), Counters { frequency: 7, effective_frequency: 7.0 }),
-                (("甲".into(), "丙".into()), Counters { frequency: 3, effective_frequency: 3.0 }),
-                (("乙".into(), "甲".into()), Counters { frequency: 4, effective_frequency: 4.0 }),
-            ]);
-            overlay.context_unigrams.extend([
-                ("甲".into(), Counters { frequency: 6, effective_frequency: 6.0 }),
-                ("已知".into(), Counters { frequency: 3, effective_frequency: 3.0 }),
-            ]);
-            let snapshot = overlay.context_snapshot();
+            for ((prev, next), count) in [
+                (("甲", "乙"), 7),
+                (("甲", "丙"), 3),
+                (("乙", "甲"), 4),
+            ] {
+                overlay.insert_loaded_bigram(
+                    prev.into(),
+                    next.into(),
+                    Counters {
+                        frequency: count,
+                        effective_frequency: count as f64,
+                    },
+                );
+            }
+            for (word, count) in [("甲", 6), ("已知", 3)] {
+                overlay.insert_loaded_unigram(
+                    word.into(),
+                    Counters {
+                        frequency: count,
+                        effective_frequency: count as f64,
+                    },
+                );
+            }
             for (prev, next) in [
                 ("甲", "乙"),
                 ("甲", "丙"),
@@ -301,19 +256,19 @@ macro_rules! yivacy_tests {
                 ("", "已知"),
             ] {
                 assert_eq!(
-                    snapshot.score_q16(prev, next),
-                    reference_score_q16(&overlay, &snapshot, prev, next),
+                    overlay.score_q16(prev, next),
+                    reference_score_q16(&overlay, prev, next),
                     "({prev}, {next})"
                 );
             }
             assert_eq!(
-                snapshot.score_q16("甲", "未见"),
+                overlay.score_q16("甲", "未见"),
                 context_score_q16_from_counts(
                     0.0,
-                    snapshot.base.outgoing["甲"].count,
+                    overlay.outgoing["甲"].count,
                     0.0,
-                    snapshot.vocabulary_len.max(1) as f64,
-                    snapshot.total_unigrams,
+                    overlay.unigrams.len().max(1) as f64,
+                    overlay.total_unigrams,
                 )
             );
 
@@ -323,15 +278,27 @@ macro_rules! yivacy_tests {
                 phrase_overlay.increment(&phrase);
             }
             phrase_overlay.increment(&path_event("shuzi", "数字", &[("shu", "数", &[]), ("zi", "字", &[])]));
-            let snap = phrase_overlay.context_snapshot();
             for history in [vec![], vec!["中".into()], vec!["陌生".into()]] {
                 for prefix in ["zh", "gu", "sh", "x"] {
                     for weight in [0, 20, 50] {
-                        let bound = snap.prefix_user_score_upper_bound_q16(&history, prefix, weight).unwrap();
-                        for (code, text) in [("zhongguo", "中国"), ("zhong", "中"), ("guo", "国"), ("shu", "数"), ("x", "未见")] {
+                        let bound = phrase_overlay
+                            .prefix_user_score_upper_bound_q16(&history, prefix, weight)
+                            .unwrap();
+                        for (code, text) in [
+                            ("zhongguo", "中国"),
+                            ("zhong", "中"),
+                            ("guo", "国"),
+                            ("shu", "数"),
+                            ("x", "未见"),
+                        ] {
                             if code.starts_with(prefix) {
-                                let ctx = snap.score_context_q16(&history, text).saturating_mul(i32::from(weight)) / 100;
-                                let pref = snap.word_preference_q16(text).max(snap.phrase_bonus_q16(code, text));
+                                let ctx = phrase_overlay
+                                    .score_context_q16(&history, text)
+                                    .saturating_mul(i32::from(weight))
+                                    / 100;
+                                let pref = phrase_overlay
+                                    .word_preference_q16(text)
+                                    .max(phrase_overlay.phrase_bonus_q16(code, text));
                                 assert!(ctx.saturating_add(pref) <= bound);
                             }
                         }
@@ -343,28 +310,59 @@ macro_rules! yivacy_tests {
     (merge) => {
         yivacy_tests!(support);
         use super::*;
-        use crate::overlay::UserOverlay;
+        use crate::data::UserDataExport;
         use crate::policy::StoreLimits;
+        use crate::storage::{export_json, open_connection, parse_user_export};
+        use crate::writer::publish_event_batch;
+        use std::sync::atomic::{AtomicU64, Ordering};
         use yivacy_types::ErrorCode;
 
+        struct TempMergeDb(std::path::PathBuf);
+
+        impl TempMergeDb {
+            fn new() -> Self {
+                static NEXT: AtomicU64 = AtomicU64::new(1);
+                Self(std::env::temp_dir().join(format!(
+                    "yivacy-user-merge-{}-{}.db",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::Relaxed)
+                )))
+            }
+        }
+
+        impl Drop for TempMergeDb {
+            fn drop(&mut self) {
+                for ext in ["db", "db-wal", "db-shm"] {
+                    let _ = std::fs::remove_file(self.0.with_extension(ext));
+                }
+            }
+        }
+
         #[test]
-        fn prepare_merge_merges_both_layers_detects_reading_conflicts_and_enforces_capacity() {
-            let mut local = UserOverlay::default();
-            local.limits = StoreLimits {
+        fn merge_export_merges_both_layers_detects_reading_conflicts_and_enforces_capacity() {
+            let db = TempMergeDb::new();
+            let limits = StoreLimits {
                 max_context_entries: 1,
                 ..StoreLimits::DEFAULT
             };
-            local.increment(&path_event("shu", "数", &[("shu", "数", &["shu"])]));
+            let mut conn = open_connection(&limits, &db.0).unwrap();
+            let published = crate::overlay::PublishedIndex::default();
             let mut perm = path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]);
             perm.permanent = true;
-            local.increment(&perm);
-            local.increment(&perm);
+            let mutations = publish_event_batch(
+                &published,
+                &[
+                    path_event("shu", "数", &[("shu", "数", &["shu"])]),
+                    perm.clone(),
+                    perm,
+                ],
+            );
+            crate::storage::write_mutations(&mut conn, &mutations).unwrap();
 
-            let mut backup = UserDataExport {
-                entries: local.to_entries(),
-                context_unigrams: local.to_context_unigrams(),
-                context_bigrams: Vec::new(),
-            };
+            let bytes = export_json(&conn, &limits).unwrap();
+            let mut backup: UserDataExport = parse_user_export(&bytes).unwrap();
+            backup.context_bigrams.clear();
+
             let freq_entry = backup
                 .entries
                 .iter_mut()
@@ -382,24 +380,29 @@ macro_rules! yivacy_tests {
             perm_entry.frequency = 7;
             perm_entry.effective_frequency = 9.0;
 
-            let (merged, report) = prepare_merge(&local, backup.clone()).unwrap();
+            let report = merge_export(&mut conn, backup.clone(), &limits).unwrap();
             assert_eq!(report.frequency.updated, 1);
             assert_eq!(report.permanent.updated, 1);
             assert_eq!(report.reading_conflicts, 1);
-            assert_eq!(merged.counts[&("shu".into(), "数".into())].reading, ["shu"]);
+
+            let reloaded = crate::storage::load_overlay(&conn, limits).unwrap();
             assert_eq!(
-                merged.permanent_entries[&("jiayi".into(), "甲乙".into())]
+                reloaded.phrases["shu"]["数"].frequency.as_ref().unwrap().reading,
+                ["shu"]
+            );
+            assert_eq!(
+                reloaded.phrases["jiayi"]["甲乙"]
+                    .permanent
+                    .as_ref()
+                    .unwrap()
                     .counters
                     .frequency,
                 7
             );
 
             // Idempotent re-merge reports unchanged.
-            let (_, second) = prepare_merge(&merged, UserDataExport {
-                entries: merged.to_entries(),
-                context_unigrams: merged.to_context_unigrams(),
-                context_bigrams: merged.to_context_bigrams(),
-            }).unwrap();
+            let current_export = parse_user_export(&export_json(&conn, &limits).unwrap()).unwrap();
+            let second = merge_export(&mut conn, current_export, &limits).unwrap();
             assert_eq!(second.frequency.unchanged, 1);
             assert_eq!(second.frequency.updated, 0);
             assert_eq!(second.permanent.unchanged, 1);
@@ -407,7 +410,7 @@ macro_rules! yivacy_tests {
 
             // Exceeding max_context_entries fails with ResourceLimit.
             backup.context_unigrams[0].word = "字".into();
-            let err = prepare_merge(&local, backup).unwrap_err();
+            let err = merge_export(&mut conn, backup, &limits).unwrap_err();
             assert_eq!(err.code(), ErrorCode::ResourceLimit);
         }
     };
@@ -545,9 +548,9 @@ macro_rules! yivacy_tests {
             assert!(!Arc::ptr_eq(&initial_snap, &after_record));
             assert!(after_record.is_permanent_phrase("perm", "永久"));
 
-            // Malformed import JSON (unknown field) fails cleanly without mutating state.
+            // Malformed merge JSON (unknown field) fails cleanly without mutating state.
             let bad_json = r#"{"entries":[{"layer":"frequency","code":"ci","text":"词","reading":[],"frequency":1,"effective_frequency":1.0,"source":"dictionary","extra":1}],"context_unigrams":[],"context_bigrams":[]}"#.as_bytes();
-            assert_eq!(store.import_json(bad_json).unwrap_err().code(), ErrorCode::Parse);
+            assert_eq!(store.merge_json(bad_json).unwrap_err().code(), ErrorCode::Parse);
             assert_eq!(store.overlay().frequency("shu", "数"), 1);
 
             store.delete_dictionary_entry(UserDictionaryLayer::Permanent, "perm".into(), "永久".into()).unwrap();
@@ -557,7 +560,7 @@ macro_rules! yivacy_tests {
             store.clear_dictionary(UserDictionaryClearScope::Frequency).unwrap();
             assert_eq!(store.overlay().frequency("shu", "数"), 0);
 
-            store.clear().unwrap();
+            store.clear_dictionary(UserDictionaryClearScope::All).unwrap();
             assert!(!store.context_score_snapshot().unwrap().has_ranking_data());
         }
 

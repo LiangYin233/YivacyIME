@@ -2,7 +2,7 @@
 
 use super::analysis::{EdgePayload, SegmentEdge, SegmentationAnalysis};
 use super::scoring::{BeamEntry, PreparedBeamBucket, PreparedEntryMetadata};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_dict::MemoryDictionary;
@@ -284,57 +284,40 @@ fn collect_matched_learned_words<'a>(
     correction_edit_penalty_q16: i32,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<MatchedLearnedWord<'a>>> {
+    let Some(layer) = user_context
+        .learned_word_layer()
+        .filter(|layer| !layer.is_empty())
+    else {
+        return Some(Vec::new());
+    };
     let mut scratch = TrieSearchScratch::default();
+    let index_matches = collect_index_matches(
+        graph,
+        correction_graph,
+        layer,
+        correction_edit_penalty_q16,
+        &mut scratch,
+        cancellation,
+    )?;
     let mut matched_learned_words = Vec::<MatchedLearnedWord<'a>>::with_capacity(
         decoder_defaults::MAX_LEARNED_WORDS_PER_SEARCH,
     );
-    let mut prior_seen = HashSet::<(&'a str, &'a str)>::new();
-    let mut layer_seen = Vec::<(&'a str, &'a str)>::new();
-    let mut cancelled = false;
-
-    user_context.for_each_learned_word_layer(&mut |layer| {
-        if cancelled || layer.is_empty() {
-            return;
-        }
-        let Some(index_matches) = collect_index_matches(
-            graph,
-            correction_graph,
-            layer,
-            correction_edit_penalty_q16,
-            &mut scratch,
-            cancellation,
-        ) else {
-            cancelled = true;
-            return;
+    for (group_index, matches) in index_matches {
+        let Some(group) = layer.group(group_index) else {
+            continue;
         };
-        layer_seen.clear();
-        for (group_index, matches) in index_matches {
-            let Some(group) = layer.group(group_index) else {
-                continue;
-            };
-            for learned in group
-                .words
-                .iter()
-                .take(decoder_defaults::MAX_LEARNED_WORDS_PER_SEARCH)
-            {
-                let key = (learned.code.as_str(), learned.text.as_str());
-                if prior_seen.contains(&key) {
-                    continue;
-                }
-                layer_seen.push(key);
-                retain_learned_match(
-                    &mut matched_learned_words,
-                    learned,
-                    &group.reading,
-                    &matches,
-                );
-            }
+        for learned in group
+            .words
+            .iter()
+            .take(decoder_defaults::MAX_LEARNED_WORDS_PER_SEARCH)
+        {
+            retain_learned_match(
+                &mut matched_learned_words,
+                learned,
+                &group.reading,
+                &matches,
+            );
         }
-        prior_seen.extend(layer_seen.drain(..));
-    });
-
-    if cancelled {
-        return None;
     }
     Some(matched_learned_words)
 }

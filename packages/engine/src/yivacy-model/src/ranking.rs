@@ -18,7 +18,7 @@ use yivacy_dict::MemoryDictionary;
 use yivacy_rules::{decoder_defaults, ranking_defaults};
 use yivacy_types::{
     is_cancelled, Candidate, CandidateAttribute, CandidateSource, ContextScoreSnapshot,
-    LearningToken, Segment, YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
+    LearningToken, YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
 };
 
 /// One candidate with the learning data resolved for it.
@@ -541,8 +541,6 @@ impl<'a> CandidateRanker<'a> {
         mut self,
         projection: &dyn CandidateTextProjection,
         prior_utf16_len: usize,
-        prior_char_len: usize,
-        segments: &mut [Segment],
         cancellation: Option<&AtomicBool>,
         #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
         timings: &mut CandidateStageTimings,
@@ -572,11 +570,6 @@ impl<'a> CandidateRanker<'a> {
         }) else {
             return Ok(None);
         };
-        let segment_offset = u16::try_from(prior_char_len).unwrap_or(u16::MAX);
-        for segment in segments {
-            segment.start = segment.start.saturating_add(segment_offset);
-            segment.end = segment.end.saturating_add(segment_offset);
-        }
         #[cfg(feature = "benchmark-timings")]
         {
             timings.learning_bucket_scans = 0;

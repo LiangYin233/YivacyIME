@@ -13,9 +13,9 @@ mod learning_store;
 mod merge;
 mod overlay;
 mod policy;
+mod storage;
 mod writer;
 
-mod storage;
 pub use yivacy_types::{LearningEvent, LearningToken};
 
 pub use data::{

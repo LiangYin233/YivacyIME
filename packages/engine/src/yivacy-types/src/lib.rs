@@ -268,19 +268,6 @@ impl Candidate {
     }
 }
 
-/// Exact, unparsed segment range in Unicode-scalar offsets.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct Segment {
-    /// Inclusive start position in the code buffer.
-    pub start: u16,
-    /// Exclusive end position in the code buffer.
-    pub end: u16,
-    /// Code slice represented by this segment.
-    pub code: String,
-    /// Whether this segment was found in the dictionary or retained as raw input.
-    pub kind: SegmentKind,
-}
-
 /// Segment recognition class.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -454,8 +441,9 @@ pub trait ContextScoreSnapshot: Send + Sync {
         None
     }
 
-    /// Visits each active learned-word layer in precedence order (newest layer first).
-    fn for_each_learned_word_layer<'a>(&'a self, _visit: &mut dyn FnMut(&'a dyn LearnedWordLayer)) {
+    /// Returns the active learned-word layer, if any.
+    fn learned_word_layer(&self) -> Option<&dyn LearnedWordLayer> {
+        None
     }
 
     /// Whether a phrase is present in the permanent user dictionary.
@@ -482,9 +470,6 @@ pub struct Snapshot {
     pub preedit: String,
     /// Cursor offset in UTF-16 code units.
     pub cursor_utf16: u32,
-    /// Available segment ranges into `preedit` for its remaining raw-code suffix.
-    /// Deferred edit snapshots may omit them until candidate refresh completes.
-    pub segments: Vec<Segment>,
     /// Full ordered candidate result set; the window paginates it.
     pub candidates: Vec<Candidate>,
     /// Monotonic identifier of this candidate batch. Every replacement of

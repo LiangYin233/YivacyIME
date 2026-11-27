@@ -1,7 +1,10 @@
 //! Commit and partial candidate selection transitions for [`Session`].
 
 use super::input::InputBuffer;
-use super::{CandidateRefresh, CompositionMode, PartialSelection, Session};
+use super::{
+    collect_selected_code, collect_selected_text, selected_utf16_len, CandidateRefresh,
+    CompositionMode, PartialSelection, Session,
+};
 use crate::candidates::{default_commit_candidate, take_candidate_id, CandidateLearning};
 use yivacy_types::{
     Candidate, CandidateSource, CommitResult, ErrorCode, HandleResult, LearningEvent,
@@ -12,13 +15,6 @@ pub(super) enum CommitSelection<'a> {
     Candidate(&'a Candidate),
     RawInput,
     SelectedText,
-}
-
-struct CommitComposition<'a> {
-    input: &'a InputBuffer,
-    selected_text: &'a str,
-    selected_code: &'a str,
-    selection_history: &'a [PartialSelection],
 }
 
 struct PreparedCommit {
@@ -33,22 +29,14 @@ fn is_correction_candidate(candidate: &Candidate) -> bool {
 }
 
 impl Session {
-    fn commit_composition(&self) -> CommitComposition<'_> {
-        CommitComposition {
-            input: &self.input,
-            selected_text: &self.selected_text,
-            selected_code: &self.selected_code,
-            selection_history: &self.selection_history,
-        }
-    }
-
     pub(super) fn commit_default_candidate(
         &mut self,
         mode: CompositionMode,
         suffix: &str,
     ) -> Result<HandleResult, YivacyError> {
         let prepared = self.prepare_default_commit(
-            &self.commit_composition(),
+            &self.input,
+            &self.selection_history,
             mode,
             &self.snapshot.candidates,
             &self.candidate_learning,
@@ -58,27 +46,28 @@ impl Session {
 
     fn prepare_default_commit(
         &self,
-        composition: &CommitComposition<'_>,
+        input: &InputBuffer,
+        selection_history: &[PartialSelection],
         mode: CompositionMode,
         candidates: &[Candidate],
         learning: &CandidateLearning,
     ) -> Result<PreparedCommit, YivacyError> {
-        if composition.input.is_empty() && composition.selected_text.is_empty() {
+        if input.is_empty() && selection_history.is_empty() {
             return Err(YivacyError::new(ErrorCode::NoComposition));
         }
         let candidate = if mode.is_extension() {
             candidates.first()
         } else {
-            default_commit_candidate(candidates, composition.input.len())
+            default_commit_candidate(candidates, input.len())
         };
         let selection = if let Some(candidate) = candidate {
             CommitSelection::Candidate(candidate)
-        } else if composition.input.is_empty() {
+        } else if input.is_empty() {
             CommitSelection::SelectedText
         } else {
             CommitSelection::RawInput
         };
-        self.prepare_commit(composition, selection, candidates, learning)
+        self.prepare_commit(input, selection_history, selection, candidates, learning)
     }
 
     pub(super) fn commit_selection(
@@ -87,7 +76,8 @@ impl Session {
         suffix: &str,
     ) -> Result<HandleResult, YivacyError> {
         let prepared = self.prepare_commit(
-            &self.commit_composition(),
+            &self.input,
+            &self.selection_history,
             selection,
             &self.snapshot.candidates,
             &self.candidate_learning,
@@ -119,39 +109,30 @@ impl Session {
 
     fn prepare_commit(
         &self,
-        composition: &CommitComposition<'_>,
+        input: &InputBuffer,
+        selection_history: &[PartialSelection],
         selection: CommitSelection<'_>,
         candidates: &[Candidate],
         learning: &CandidateLearning,
     ) -> Result<PreparedCommit, YivacyError> {
         let mut next_candidate_id = learning.next_id();
-        let mut canonical_text: String = composition
-            .selection_history
+        let selected_text = collect_selected_text(selection_history);
+        let mut canonical_text: String = selection_history
             .iter()
             .map(|step| step.canonical_text.as_str())
             .collect();
-        let mut selection_signals: Vec<_> = composition
-            .selection_history
+        let mut selection_signals: Vec<_> = selection_history
             .iter()
             .map(|step| step.selection_signal)
             .collect();
-        let mut skip_learning = composition
-            .selection_history
-            .iter()
-            .any(|step| !step.learnable);
-        let mut is_correction = composition
-            .selection_history
-            .iter()
-            .any(|step| step.is_correction);
+        let mut skip_learning = selection_history.iter().any(|step| !step.learnable);
+        let mut is_correction = selection_history.iter().any(|step| step.is_correction);
         let mut trailing_tokens: &[LearningToken] = &[];
-        let mut permanent_learning = !composition.selection_history.is_empty();
+        let mut permanent_learning = !selection_history.is_empty();
         let commit = match selection {
             CommitSelection::Candidate(candidate) => {
-                let (metadata, signal) = learning.selection_learning(
-                    candidates,
-                    candidate.id,
-                    composition.input.len(),
-                )?;
+                let (metadata, signal) =
+                    learning.selection_learning(candidates, candidate.id, input.len())?;
                 selection_signals.push(signal);
                 match metadata {
                     Some(metadata) => {
@@ -161,7 +142,7 @@ impl Session {
                     }
                     None if candidate.source == CandidateSource::Generated
                         && !self.mode.is_extension()
-                        && composition.selection_history.is_empty() =>
+                        && selection_history.is_empty() =>
                     {
                         canonical_text.push_str(&candidate.text);
                         permanent_learning = false;
@@ -169,27 +150,26 @@ impl Session {
                     None => skip_learning = true,
                 }
                 CommitResult {
-                    text: format!("{}{}", composition.selected_text, candidate.text),
+                    text: format!("{selected_text}{}", candidate.text),
                     source: candidate.source,
                     candidate_id: candidate.id,
                 }
             }
             CommitSelection::SelectedText => {
-                let last = composition
-                    .selection_history
+                let last = selection_history
                     .last()
                     .expect("selected text has selection history");
                 CommitResult {
-                    text: composition.selected_text.to_owned(),
+                    text: selected_text,
                     source: last.source,
                     candidate_id: last.candidate_id,
                 }
             }
             CommitSelection::RawInput => {
-                let code = composition.input.as_string();
+                let code = input.as_string();
                 canonical_text.push_str(&code);
                 CommitResult {
-                    text: format!("{}{}", composition.selected_text, code),
+                    text: format!("{selected_text}{code}"),
                     source: CandidateSource::Fallback,
                     candidate_id: take_candidate_id(&mut next_candidate_id)?,
                 }
@@ -197,18 +177,14 @@ impl Session {
         };
         let learning_event =
             if !skip_learning && !is_correction && self.engine.learning_sink.is_some() {
-                let token_path = composition
-                    .selection_history
+                let token_path = selection_history
                     .iter()
                     .flat_map(|step| step.token_path.iter().cloned())
                     .chain(trailing_tokens.iter().cloned())
                     .collect();
-                let code = format!(
-                    "{}{}",
-                    composition.selected_code,
-                    composition.input.as_string()
-                )
-                .to_ascii_lowercase();
+                let mut code = collect_selected_code(selection_history);
+                code.push_str(&input.as_string());
+                code.make_ascii_lowercase();
                 Some(LearningEvent {
                     code,
                     text: canonical_text.clone(),
@@ -245,8 +221,6 @@ impl Session {
         }
         prepared.commit.text.push_str(suffix);
         self.input.clear();
-        self.selected_text.clear();
-        self.selected_code.clear();
         self.selection_history.clear();
         self.mode = CompositionMode::Normal;
         self.input_changed();
@@ -328,7 +302,8 @@ impl Session {
 
         if consumed_len == remaining_len {
             let prepared = self.prepare_commit(
-                &self.commit_composition(),
+                &self.input,
+                &self.selection_history,
                 CommitSelection::Candidate(candidate),
                 &self.snapshot.candidates,
                 &self.candidate_learning,
@@ -345,17 +320,13 @@ impl Session {
         let consumed_code = draft_input
             .consume_prefix(consumed_len)
             .ok_or_else(|| YivacyError::new(ErrorCode::CandidateOutOfRange))?;
-        if self.selected_text.encode_utf16().count()
+        if selected_utf16_len(&self.selection_history)
             + candidate.text.encode_utf16().count()
             + draft_input.utf16_len()
             > MAX_PREEDIT_UTF16
         {
             return Err(YivacyError::new(ErrorCode::ResourceLimit));
         }
-        let mut selected_text = self.selected_text.clone();
-        selected_text.push_str(&candidate.text);
-        let mut selected_code = self.selected_code.clone();
-        selected_code.push_str(&consumed_code);
         let mut selection_history = self.selection_history.clone();
         let (canonical_text, token_path, learnable) = match candidate_metadata {
             Some(meta) => (meta.canonical_text.clone(), meta.token_path.clone(), true),
@@ -382,14 +353,9 @@ impl Session {
             let computation = computation.expect("immediate candidate query computed");
             #[cfg(feature = "benchmark-timings")]
             let timings = computation.batch.timings;
-            let draft = CommitComposition {
-                input: &draft_input,
-                selected_text: &selected_text,
-                selected_code: &selected_code,
-                selection_history: &selection_history,
-            };
             let prepared = self.prepare_default_commit(
-                &draft,
+                &draft_input,
+                &selection_history,
                 CompositionMode::Normal,
                 &computation.batch.candidates,
                 &computation.batch.learning,
@@ -401,13 +367,7 @@ impl Session {
             }
             return Ok(result);
         }
-        self.set_composition(
-            draft_input,
-            selected_text,
-            selected_code,
-            selection_history,
-            CompositionMode::Normal,
-        );
+        self.set_composition(draft_input, selection_history, CompositionMode::Normal);
         if let Some(result) = computation {
             return Ok(self.publish_computation(result, Some(SnapshotStatus::CandidateVisible)));
         }

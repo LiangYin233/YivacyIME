@@ -12,7 +12,7 @@ use yivacy_rules::{
     PinyinParameters,
 };
 
-use yivacy_types::{is_cancelled, Segment, SegmentKind, YivacyError};
+use yivacy_types::{is_cancelled, SegmentKind};
 
 /// Backing representation of one segmentation edge's key/reading.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -995,33 +995,6 @@ fn pinyin_code_edges_with_graph(
     ))
 }
 
-/// Selects spelling-valid segments using the same corpus prior and boundary cost
-/// as candidate decoding. Raw tails remain available when no dictionary path covers them.
-pub(crate) fn best_segments_with_analysis_settings(
-    dictionary: &MemoryDictionary,
-    analysis: &SegmentationAnalysis,
-    boundary_penalty_units: u8,
-    cancellation: Option<&AtomicBool>,
-) -> Result<Option<Vec<Segment>>, YivacyError> {
-    analysis.assert_dictionary(dictionary);
-    let Some(segmentation_scores_q16) =
-        score_segmentation_edges(dictionary, &analysis.edges, cancellation)
-    else {
-        return Ok(None);
-    };
-    let penalty =
-        i32::from(boundary_penalty_units.min(ranking_defaults::MAX_BOUNDARY_PENALTY_UNITS))
-            .saturating_mul(ranking_defaults::SEGMENT_BOUNDARY_Q16_PER_UNIT);
-    best_segments_from_edges(
-        dictionary,
-        analysis.code(),
-        &analysis.edges,
-        &segmentation_scores_q16,
-        penalty,
-        cancellation,
-    )
-}
-
 fn edge_entry_score_q16(
     weight_scale: DictionaryWeightScale,
     edge: &SegmentEdge,
@@ -1039,144 +1012,6 @@ fn edge_entry_score_q16(
         weight_scale,
     )
     .saturating_sub(ascii_penalty)
-}
-
-fn score_segmentation_edges(
-    dictionary: &MemoryDictionary,
-    edges: &[SegmentEdge],
-    cancellation: Option<&AtomicBool>,
-) -> Option<Vec<i32>> {
-    let weight_scale = DictionaryWeightScale::new(dictionary);
-    let mut scores = Vec::with_capacity(edges.len());
-    for edge in edges {
-        if is_cancelled(cancellation) {
-            return None;
-        }
-        let score = lookup_edge_entries(dictionary, edge, decoder_defaults::MAX_EDGE_ENTRIES)
-            .map(|entry| edge_entry_score_q16(weight_scale, edge, entry))
-            .max()
-            .unwrap_or(ranking_defaults::UNKNOWN_CONTEXT_PENALTY_Q16);
-        scores.push(score);
-    }
-    Some(scores)
-}
-
-fn best_segments_from_edges(
-    dictionary: &MemoryDictionary,
-    code: &str,
-    edges: &[SegmentEdge],
-    edge_scores_q16: &[i32],
-    boundary_penalty_q16: i32,
-    cancellation: Option<&AtomicBool>,
-) -> Result<Option<Vec<Segment>>, YivacyError> {
-    if code.is_empty() {
-        return Ok(Some(Vec::new()));
-    }
-    if is_cancelled(cancellation) {
-        return Ok(None);
-    }
-    let code_len = code.chars().count();
-    let mut by_start = vec![Vec::new(); code_len];
-    for (edge_index, edge) in edges.iter().enumerate() {
-        if edge.start < code_len {
-            by_start[edge.start].push(edge_index);
-        }
-    }
-    for values in &mut by_start {
-        if is_cancelled(cancellation) {
-            return Ok(None);
-        }
-        values.sort_by(|&left, &right| edge_order(dictionary, &edges[left], &edges[right]));
-    }
-
-    #[derive(Clone, Copy)]
-    struct State {
-        cost: i32,
-        score_q16: i32,
-        edge_count: usize,
-        prev_pos: usize,
-        edge_index: usize,
-    }
-    let mut states: Vec<Option<State>> = vec![None; code_len + 1];
-    states[0] = Some(State {
-        cost: 0,
-        score_q16: 0,
-        edge_count: 0,
-        prev_pos: 0,
-        edge_index: 0,
-    });
-    for start in 0..code_len {
-        if is_cancelled(cancellation) {
-            return Ok(None);
-        }
-        let Some(state) = states[start] else {
-            continue;
-        };
-        for &edge_index in &by_start[start] {
-            if is_cancelled(cancellation) {
-                return Ok(None);
-            }
-            let edge = &edges[edge_index];
-            let next = edge.end;
-            if next <= start || next > code_len {
-                continue;
-            }
-            let candidate = State {
-                cost: state.cost.saturating_add(edge.penalty_q16),
-                score_q16: state
-                    .score_q16
-                    .saturating_add(edge_scores_q16[edge_index])
-                    .saturating_sub(if state.edge_count == 0 {
-                        0
-                    } else {
-                        boundary_penalty_q16
-                    }),
-                edge_count: state.edge_count + 1,
-                prev_pos: start,
-                edge_index,
-            };
-            let state_key = |s: &State| (s.cost, std::cmp::Reverse(s.score_q16), s.edge_count);
-            if states[next]
-                .as_ref()
-                .is_none_or(|current| state_key(&candidate) < state_key(current))
-            {
-                states[next] = Some(candidate);
-            }
-        }
-    }
-
-    let Some(terminal) = states[code_len] else {
-        return Ok(Some(Vec::new()));
-    };
-    let mut selected_edges = Vec::with_capacity(terminal.edge_count);
-    let mut cursor = code_len;
-    while cursor > 0 {
-        if is_cancelled(cancellation) {
-            return Ok(None);
-        }
-        let state = states[cursor].expect("backpointer chain must exist");
-        selected_edges.push(state.edge_index);
-        cursor = state.prev_pos;
-    }
-    selected_edges.reverse();
-    let mut segments = Vec::with_capacity(selected_edges.len());
-    for edge_index in selected_edges {
-        if is_cancelled(cancellation) {
-            return Ok(None);
-        }
-        let edge = &edges[edge_index];
-        segments.push(Segment {
-            start: u16::try_from(edge.start)
-                .map_err(|_| yivacy_types::ErrorCode::InputTooLong)
-                .map_err(YivacyError::new)?,
-            end: u16::try_from(edge.end)
-                .map_err(|_| yivacy_types::ErrorCode::InputTooLong)
-                .map_err(YivacyError::new)?,
-            code: edge.code_str(dictionary).to_owned(),
-            kind: edge.kind,
-        });
-    }
-    Ok(Some(segments))
 }
 
 fn kind_rank(kind: SegmentKind) -> u8 {

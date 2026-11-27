@@ -14,7 +14,6 @@ pub use yivacy_model::{validate_octagram_file, OctagramModel};
 
 mod candidates;
 mod engine;
-mod key_routing;
 mod session;
 
 pub use candidates::{CandidateQuery, CandidateQueryResult};
@@ -30,6 +29,6 @@ pub use yivacy_types::{
     KeyMapping as ConfigKeyMapping, KeyMappingTrigger as ConfigKeyMappingTrigger,
     KeyModifiers as ConfigKeyModifiers, KeyOutput as ConfigKeyOutput,
     KeyPattern as ConfigKeyPattern, KeyRoutingContext, KeyRoutingDecision, KeyStroke,
-    LearningEvent, LearningSelectionSignal, LearningSink, LearningToken, Segment, Snapshot,
-    SnapshotStatus, YivacyError,
+    LearningEvent, LearningSelectionSignal, LearningSink, LearningToken, Snapshot, SnapshotStatus,
+    YivacyError,
 };

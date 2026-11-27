@@ -751,7 +751,6 @@ macro_rules! yivacy_tests {
             let snapshot = Snapshot {
                 preedit: "😀ab".into(),
                 cursor_utf16: 3,
-                segments: Vec::new(),
                 candidates: vec![Candidate {
                     id: 7,
                     text: "你好".into(),

@@ -1,32 +1,15 @@
-//! SQLite schema, dictionary management, and learning transactions.
+//! SQLite schema, dictionary management, and learning persistence.
 
 use super::data::{
-    valid_entry, UserDataExport, UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryPage,
-    UserDictionaryRow,
+    valid_entry, UserContextBigram, UserContextUnigram, UserDataEntry, UserDataExport,
+    UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryPage, UserDictionaryRow,
 };
-use super::overlay::{OverlayEntry, PermanentOverlayEntry, UserOverlay};
-use super::policy::{
-    ContextKey, ContextSlot, Counters, EntryKey, EventPlan, LearningTarget, StoreLimits,
-};
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use super::overlay::{ContextMutation, EventMutation, LayerEntry, PhraseMutation, UserOverlay};
+use super::policy::{Counters, StoreLimits};
+use rusqlite::{params, Connection, Transaction};
 use std::path::Path;
 use std::time::Duration;
-use yivacy_types::{CandidateSource, ErrorCode, LearningEvent, YivacyError};
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(super) struct ContextCounts {
-    pub(super) unigrams: i64,
-    pub(super) bigrams: i64,
-}
-
-impl ContextCounts {
-    pub(super) fn from_overlay(overlay: &UserOverlay) -> Self {
-        Self {
-            unigrams: overlay.context_unigrams.len() as i64,
-            bigrams: overlay.context_bigrams.len() as i64,
-        }
-    }
-}
+use yivacy_types::{CandidateSource, ErrorCode, YivacyError};
 
 pub(super) fn parse_user_export(bytes: &[u8]) -> Result<UserDataExport, YivacyError> {
     serde_json::from_slice(bytes).map_err(|_| YivacyError::new(ErrorCode::Parse))
@@ -81,28 +64,11 @@ fn create_user_tables(connection: &Connection) -> Result<(), YivacyError> {
         .map_err(map_io)
 }
 
-pub(super) fn load_context_counts(connection: &Connection) -> Result<ContextCounts, YivacyError> {
-    let unigrams: i64 = connection
-        .query_row("SELECT COUNT(*) FROM user_context_unigram", [], |row| {
-            row.get(0)
-        })
-        .map_err(map_io)?;
-    let bigrams: i64 = connection
-        .query_row("SELECT COUNT(*) FROM user_context_bigram", [], |row| {
-            row.get(0)
-        })
-        .map_err(map_io)?;
-    Ok(ContextCounts { unigrams, bigrams })
-}
-
-pub(super) fn load_overlay(
+fn read_export_data(
     connection: &Connection,
-    limits: StoreLimits,
-) -> Result<UserOverlay, YivacyError> {
-    let mut overlay = UserOverlay {
-        limits,
-        ..UserOverlay::default()
-    };
+    limits: &StoreLimits,
+) -> Result<UserDataExport, YivacyError> {
+    let mut entries = Vec::new();
     {
         let mut statement = connection
             .prepare(
@@ -127,14 +93,16 @@ pub(super) fn load_overlay(
             let (code, text, frequency, effective_frequency, source, reading) =
                 row.map_err(map_io)?;
             if valid_entry(&code, &text) {
-                overlay.counts.insert(
-                    (code, text),
-                    OverlayEntry {
-                        counters: Counters::from_raw(frequency, effective_frequency, &limits),
-                        source: source.ok_or_else(|| YivacyError::new(ErrorCode::Io))?,
-                        reading,
-                    },
-                );
+                let counters = Counters::from_raw(frequency, effective_frequency, limits);
+                entries.push(UserDataEntry {
+                    layer: UserDictionaryLayer::Frequency,
+                    code,
+                    text,
+                    reading,
+                    frequency: counters.frequency,
+                    effective_frequency: counters.effective_frequency,
+                    source: Some(source.ok_or_else(|| YivacyError::new(ErrorCode::Io))?),
+                });
             }
         }
     }
@@ -160,130 +128,130 @@ pub(super) fn load_overlay(
         for row in rows {
             let (code, text, frequency, effective_frequency, reading) = row.map_err(map_io)?;
             if valid_entry(&code, &text) {
-                overlay.permanent_entries.insert(
-                    (code, text),
-                    PermanentOverlayEntry {
-                        counters: Counters::from_raw(frequency, effective_frequency, &limits),
-                        reading,
-                    },
-                );
+                let counters = Counters::from_raw(frequency, effective_frequency, limits);
+                entries.push(UserDataEntry {
+                    layer: UserDictionaryLayer::Permanent,
+                    code,
+                    text,
+                    reading,
+                    frequency: counters.frequency,
+                    effective_frequency: counters.effective_frequency,
+                    source: None,
+                });
             }
         }
     }
-    {
+
+    let limit = i64::try_from(limits.max_context_entries).unwrap_or(i64::MAX);
+    let context_unigrams = {
         let mut statement = connection
             .prepare(
                 "SELECT word, frequency, effective_frequency \
                  FROM user_context_unigram ORDER BY word LIMIT ?1",
             )
             .map_err(map_io)?;
-        let limit = i64::try_from(limits.max_context_entries).unwrap_or(i64::MAX);
         let rows = statement
             .query_map(params![limit], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, f64>(2)?,
-                ))
+                let counters =
+                    Counters::from_raw(row.get::<_, i64>(1)?, row.get::<_, f64>(2)?, limits);
+                Ok(UserContextUnigram {
+                    word: row.get(0)?,
+                    frequency: counters.frequency,
+                    effective_frequency: counters.effective_frequency,
+                })
             })
             .map_err(map_io)?;
-        for row in rows {
-            let (word, frequency, effective_frequency) = row.map_err(map_io)?;
-            overlay.context_unigrams.insert(
-                word,
-                Counters::from_raw(frequency, effective_frequency, &limits),
-            );
-        }
-    }
-    {
+        rows.map(|row| row.map_err(map_io))
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    let context_bigrams = {
         let mut statement = connection
             .prepare(
                 "SELECT previous_word, next_word, frequency, effective_frequency \
                  FROM user_context_bigram ORDER BY previous_word, next_word LIMIT ?1",
             )
             .map_err(map_io)?;
-        let limit = i64::try_from(limits.max_context_entries).unwrap_or(i64::MAX);
         let rows = statement
             .query_map(params![limit], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, f64>(3)?,
-                ))
+                let counters =
+                    Counters::from_raw(row.get::<_, i64>(2)?, row.get::<_, f64>(3)?, limits);
+                Ok(UserContextBigram {
+                    previous_word: row.get(0)?,
+                    next_word: row.get(1)?,
+                    frequency: counters.frequency,
+                    effective_frequency: counters.effective_frequency,
+                })
             })
             .map_err(map_io)?;
-        for row in rows {
-            let (previous_word, next_word, frequency, effective_frequency) = row.map_err(map_io)?;
-            overlay.context_bigrams.insert(
-                (previous_word, next_word),
-                Counters::from_raw(frequency, effective_frequency, &limits),
-            );
-        }
-    }
-    Ok(overlay)
+        rows.map(|row| row.map_err(map_io))
+            .collect::<Result<Vec<_>, _>>()?
+    };
+
+    Ok(UserDataExport {
+        entries,
+        context_unigrams,
+        context_bigrams,
+    })
 }
 
-pub(super) fn overlay_from_export(export: UserDataExport, limits: StoreLimits) -> UserOverlay {
+pub(super) fn load_overlay(
+    connection: &Connection,
+    limits: StoreLimits,
+) -> Result<UserOverlay, YivacyError> {
+    let export = read_export_data(connection, &limits)?;
     let mut overlay = UserOverlay {
         limits,
         ..UserOverlay::default()
     };
     for entry in export.entries {
-        let counters = Counters::from_raw(entry.frequency, entry.effective_frequency, &limits);
+        let layer = LayerEntry {
+            counters: Counters {
+                frequency: entry.frequency,
+                effective_frequency: entry.effective_frequency,
+            },
+            reading: entry.reading,
+        };
         match entry.layer {
             UserDictionaryLayer::Frequency => {
-                overlay.counts.insert(
-                    (entry.code, entry.text),
-                    OverlayEntry {
-                        counters,
-                        source: entry.source.expect("validated frequency entry has source"),
-                        reading: entry.reading,
-                    },
-                );
+                overlay.insert_loaded_phrase(entry.code, entry.text, Some(layer), None);
             }
             UserDictionaryLayer::Permanent => {
-                overlay.permanent_entries.insert(
-                    (entry.code, entry.text),
-                    PermanentOverlayEntry {
-                        counters,
-                        reading: entry.reading,
-                    },
-                );
+                overlay.insert_loaded_phrase(entry.code, entry.text, None, Some(layer));
             }
         }
     }
-    for entry in export
-        .context_unigrams
-        .into_iter()
-        .take(limits.max_context_entries)
-    {
-        overlay.context_unigrams.insert(
-            entry.word,
-            Counters::from_raw(entry.frequency, entry.effective_frequency, &limits),
+    for row in export.context_unigrams {
+        overlay.insert_loaded_unigram(
+            row.word,
+            Counters {
+                frequency: row.frequency,
+                effective_frequency: row.effective_frequency,
+            },
         );
     }
-    for entry in export
-        .context_bigrams
-        .into_iter()
-        .take(limits.max_context_entries)
-    {
-        overlay.context_bigrams.insert(
-            (entry.previous_word, entry.next_word),
-            Counters::from_raw(entry.frequency, entry.effective_frequency, &limits),
+    for row in export.context_bigrams {
+        overlay.insert_loaded_bigram(
+            row.previous_word,
+            row.next_word,
+            Counters {
+                frequency: row.frequency,
+                effective_frequency: row.effective_frequency,
+            },
         );
     }
-    overlay
+    overlay.rebuild_learned_word_index();
+    Ok(overlay)
 }
 
-const UPSERT_ENTRY_OVERWRITE_SQL: &str = "\
-    INSERT INTO user_entry(code, text, frequency, effective_frequency, source, reading) \
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
-    ON CONFLICT(code, text) DO UPDATE SET \
-      frequency = excluded.frequency, effective_frequency = excluded.effective_frequency, \
-      source = excluded.source, reading = excluded.reading";
+pub(super) fn export_json(
+    connection: &Connection,
+    limits: &StoreLimits,
+) -> Result<Vec<u8>, YivacyError> {
+    let export = read_export_data(connection, limits)?;
+    serde_json::to_vec_pretty(&export).map_err(|_| YivacyError::new(ErrorCode::Internal))
+}
 
-const UPSERT_PERMANENT_OVERWRITE_SQL: &str = "\
+pub(super) const UPSERT_PERMANENT_OVERWRITE_SQL: &str = "\
     INSERT INTO user_permanent_entry(code, text, frequency, effective_frequency, reading) \
     VALUES (?1, ?2, ?3, ?4, ?5) \
     ON CONFLICT(code, text) DO UPDATE SET \
@@ -307,173 +275,117 @@ const UPSERT_PERMANENT_PRESERVE_READING_SQL: &str = "\
       reading = CASE WHEN excluded.reading != '' \
                      THEN excluded.reading ELSE user_permanent_entry.reading END";
 
-const UPSERT_CONTEXT_UNIGRAM_SQL: &str = "\
+pub(super) const UPSERT_CONTEXT_UNIGRAM_SQL: &str = "\
     INSERT INTO user_context_unigram(word, frequency, effective_frequency) \
     VALUES (?1, ?2, ?3) \
     ON CONFLICT(word) DO UPDATE SET \
       frequency = excluded.frequency, effective_frequency = excluded.effective_frequency";
 
-const UPSERT_CONTEXT_BIGRAM_SQL: &str = "\
+pub(super) const UPSERT_CONTEXT_BIGRAM_SQL: &str = "\
     INSERT INTO user_context_bigram(previous_word, next_word, frequency, effective_frequency) \
     VALUES (?1, ?2, ?3, ?4) \
     ON CONFLICT(previous_word, next_word) DO UPDATE SET \
       frequency = excluded.frequency, effective_frequency = excluded.effective_frequency";
 
-const SELECT_ENTRY_COUNTERS_SQL: &str =
-    "SELECT frequency, effective_frequency FROM user_entry WHERE code = ?1 AND text = ?2";
 const DELETE_ENTRY_SQL: &str = "DELETE FROM user_entry WHERE code = ?1 AND text = ?2";
-const SELECT_PERMANENT_COUNTERS_SQL: &str =
-    "SELECT frequency, effective_frequency FROM user_permanent_entry WHERE code = ?1 AND text = ?2";
-const SELECT_UNIGRAM_COUNTERS_SQL: &str =
-    "SELECT frequency, effective_frequency FROM user_context_unigram WHERE word = ?1";
-const SELECT_BIGRAM_COUNTERS_SQL: &str =
-    "SELECT frequency, effective_frequency FROM user_context_bigram WHERE previous_word = ?1 AND next_word = ?2";
 
-pub(super) fn merge_data(
+pub(super) fn write_mutations(
     connection: &mut Connection,
-    local: &UserOverlay,
-    merged: &UserOverlay,
+    mutations: &[EventMutation],
 ) -> Result<(), YivacyError> {
     let transaction = connection.transaction().map_err(map_io)?;
     {
         let mut entry_stmt = transaction
-            .prepare_cached(UPSERT_ENTRY_OVERWRITE_SQL)
+            .prepare_cached(UPSERT_ENTRY_PRESERVE_READING_SQL)
             .map_err(map_io)?;
-        for (key, row) in &merged.counts {
-            let (code, text) = key;
-            if local.counts.get(key) == Some(row) {
-                continue;
-            }
-            let reading = encode_reading(&row.reading);
-            entry_stmt
-                .execute(params![
-                    code,
-                    text,
-                    row.counters.frequency,
-                    row.counters.effective_frequency,
-                    source_value(row.source),
-                    reading
-                ])
-                .map_err(map_io)?;
-        }
-        let mut permanent_stmt = transaction
-            .prepare_cached(UPSERT_PERMANENT_OVERWRITE_SQL)
+        let mut perm_stmt = transaction
+            .prepare_cached(UPSERT_PERMANENT_PRESERVE_READING_SQL)
             .map_err(map_io)?;
-        for (key, row) in &merged.permanent_entries {
-            let (code, text) = key;
-            if local.permanent_entries.get(key) == Some(row) {
-                continue;
-            }
-            let reading = encode_reading(&row.reading);
-            permanent_stmt
-                .execute(params![
-                    code,
-                    text,
-                    row.counters.frequency,
-                    row.counters.effective_frequency,
-                    reading
-                ])
-                .map_err(map_io)?;
-        }
+        let mut delete_entry_stmt = transaction
+            .prepare_cached(DELETE_ENTRY_SQL)
+            .map_err(map_io)?;
         let mut unigram_stmt = transaction
             .prepare_cached(UPSERT_CONTEXT_UNIGRAM_SQL)
             .map_err(map_io)?;
-        for (word, row) in &merged.context_unigrams {
-            if local.context_unigrams.get(word) == Some(row) {
-                continue;
-            }
-            unigram_stmt
-                .execute(params![word, row.frequency, row.effective_frequency])
-                .map_err(map_io)?;
-        }
         let mut bigram_stmt = transaction
             .prepare_cached(UPSERT_CONTEXT_BIGRAM_SQL)
             .map_err(map_io)?;
-        for (key, row) in &merged.context_bigrams {
-            let (previous, next) = key;
-            if local.context_bigrams.get(key) == Some(row) {
-                continue;
-            }
-            bigram_stmt
-                .execute(params![
-                    previous,
-                    next,
-                    row.frequency,
-                    row.effective_frequency
-                ])
-                .map_err(map_io)?;
-        }
-    }
-    transaction.commit().map_err(map_io)
-}
 
-pub(super) fn replace_data(
-    connection: &mut Connection,
-    export: &UserDataExport,
-) -> Result<(), YivacyError> {
-    let transaction = connection.transaction().map_err(map_io)?;
-    clear_tables(&transaction, &ALL_TABLES)?;
-    {
-        let mut entry_stmt = transaction
-            .prepare_cached(UPSERT_ENTRY_OVERWRITE_SQL)
-            .map_err(map_io)?;
-        let mut permanent_stmt = transaction
-            .prepare_cached(UPSERT_PERMANENT_OVERWRITE_SQL)
-            .map_err(map_io)?;
-        for entry in &export.entries {
-            let reading = encode_reading(&entry.reading);
-            match entry.layer {
-                UserDictionaryLayer::Frequency => {
+        for mutation in mutations {
+            match &mutation.phrase {
+                PhraseMutation::UpsertFrequency {
+                    code,
+                    text,
+                    counters,
+                    source,
+                    reading,
+                } => {
                     entry_stmt
                         .execute(params![
-                            entry.code,
-                            entry.text,
-                            entry.frequency,
-                            entry.effective_frequency,
-                            source_value(
-                                entry.source.expect("validated frequency entry has source")
-                            ),
-                            reading,
+                            code,
+                            text,
+                            counters.frequency,
+                            counters.effective_frequency,
+                            source_value(*source),
+                            encode_reading(reading),
                         ])
                         .map_err(map_io)?;
                 }
-                UserDictionaryLayer::Permanent => {
-                    permanent_stmt
+                PhraseMutation::UpsertPermanent {
+                    code,
+                    text,
+                    counters,
+                    reading,
+                }
+                | PhraseMutation::Promote {
+                    code,
+                    text,
+                    counters,
+                    reading,
+                } => {
+                    perm_stmt
                         .execute(params![
-                            entry.code,
-                            entry.text,
-                            entry.frequency,
-                            entry.effective_frequency,
-                            reading
+                            code,
+                            text,
+                            counters.frequency,
+                            counters.effective_frequency,
+                            encode_reading(reading),
                         ])
                         .map_err(map_io)?;
+                    if matches!(mutation.phrase, PhraseMutation::Promote { .. }) {
+                        delete_entry_stmt
+                            .execute(params![code, text])
+                            .map_err(map_io)?;
+                    }
                 }
             }
-        }
-        let mut unigram_stmt = transaction
-            .prepare_cached(UPSERT_CONTEXT_UNIGRAM_SQL)
-            .map_err(map_io)?;
-        for entry in &export.context_unigrams {
-            unigram_stmt
-                .execute(params![
-                    entry.word,
-                    entry.frequency,
-                    entry.effective_frequency
-                ])
-                .map_err(map_io)?;
-        }
-        let mut bigram_stmt = transaction
-            .prepare_cached(UPSERT_CONTEXT_BIGRAM_SQL)
-            .map_err(map_io)?;
-        for entry in &export.context_bigrams {
-            bigram_stmt
-                .execute(params![
-                    entry.previous_word,
-                    entry.next_word,
-                    entry.frequency,
-                    entry.effective_frequency,
-                ])
-                .map_err(map_io)?;
+            for context in &mutation.contexts {
+                match context {
+                    ContextMutation::Unigram { word, counters } => {
+                        unigram_stmt
+                            .execute(params![
+                                word,
+                                counters.frequency,
+                                counters.effective_frequency
+                            ])
+                            .map_err(map_io)?;
+                    }
+                    ContextMutation::Bigram {
+                        previous_word,
+                        next_word,
+                        counters,
+                    } => {
+                        bigram_stmt
+                            .execute(params![
+                                previous_word,
+                                next_word,
+                                counters.frequency,
+                                counters.effective_frequency,
+                            ])
+                            .map_err(map_io)?;
+                    }
+                }
+            }
         }
     }
     transaction.commit().map_err(map_io)
@@ -577,7 +489,7 @@ pub(super) fn delete_dictionary_entry(
     transaction.commit().map_err(map_io)
 }
 
-fn source_value(source: CandidateSource) -> i64 {
+pub(super) fn source_value(source: CandidateSource) -> i64 {
     match source {
         CandidateSource::Dictionary => 1,
         CandidateSource::Fallback => 2,
@@ -595,213 +507,11 @@ fn source_from_i64(value: Option<i64>) -> rusqlite::Result<Option<CandidateSourc
     }
 }
 
-pub(super) fn write_events(
-    limits: &StoreLimits,
-    connection: &mut Connection,
-    context_counts: &mut ContextCounts,
-    events: &[LearningEvent],
-) -> Result<(), YivacyError> {
-    let transaction = connection.transaction().map_err(map_io)?;
-    let mut staged_counts = *context_counts;
-    let mut target = SqlTarget {
-        transaction: &transaction,
-        context_limit: limits.max_context_entries as i64,
-        context_counts: &mut staged_counts,
-        pending_new_context: false,
-    };
-    for event in events {
-        super::policy::apply_event(&mut target, limits, event)?;
-    }
-    transaction.commit().map_err(map_io)?;
-    *context_counts = staged_counts;
-    Ok(())
-}
-
-/// Applies the shared learning policy inside one SQLite transaction.
-struct SqlTarget<'a, 'connection> {
-    transaction: &'a Transaction<'connection>,
-    context_limit: i64,
-    context_counts: &'a mut ContextCounts,
-    pending_new_context: bool,
-}
-
-impl SqlTarget<'_, '_> {
-    fn resolve_context_slot(
-        &mut self,
-        previous: Option<Counters>,
-        current_count: i64,
-    ) -> ContextSlot {
-        match previous {
-            Some(counters) => ContextSlot::Writable(counters),
-            None if current_count >= self.context_limit => ContextSlot::Full,
-            None => {
-                self.pending_new_context = true;
-                ContextSlot::Writable(Counters::default())
-            }
-        }
-    }
-}
-
-impl LearningTarget for SqlTarget<'_, '_> {
-    fn entry(&self, key: &EntryKey) -> Result<Counters, YivacyError> {
-        let mut stmt = self
-            .transaction
-            .prepare_cached(SELECT_ENTRY_COUNTERS_SQL)
-            .map_err(map_io)?;
-        stmt.query_row(params![key.0, key.1], counters_from_row)
-            .optional()
-            .map_err(map_io)
-            .map(|previous| previous.unwrap_or_default())
-    }
-
-    fn store_entry(
-        &mut self,
-        key: &EntryKey,
-        plan: &EventPlan<'_>,
-        counters: Counters,
-    ) -> Result<(), YivacyError> {
-        let reading = encode_reading(&plan.reading);
-        let mut stmt = self
-            .transaction
-            .prepare_cached(UPSERT_ENTRY_PRESERVE_READING_SQL)
-            .map_err(map_io)?;
-        stmt.execute(params![
-            key.0,
-            key.1,
-            counters.frequency,
-            counters.effective_frequency,
-            source_value(plan.source),
-            reading,
-        ])
-        .map(|_| ())
-        .map_err(map_io)
-    }
-
-    fn remove_entry(&mut self, key: &EntryKey) -> Result<(), YivacyError> {
-        let mut stmt = self
-            .transaction
-            .prepare_cached(DELETE_ENTRY_SQL)
-            .map_err(map_io)?;
-        stmt.execute(params![key.0, key.1])
-            .map(|_| ())
-            .map_err(map_io)
-    }
-
-    fn permanent_entry(&self, key: &EntryKey) -> Result<Option<Counters>, YivacyError> {
-        let mut stmt = self
-            .transaction
-            .prepare_cached(SELECT_PERMANENT_COUNTERS_SQL)
-            .map_err(map_io)?;
-        stmt.query_row(params![key.0, key.1], counters_from_row)
-            .optional()
-            .map_err(map_io)
-    }
-
-    fn store_permanent(
-        &mut self,
-        key: &EntryKey,
-        plan: &EventPlan<'_>,
-        counters: Counters,
-    ) -> Result<(), YivacyError> {
-        let reading = encode_reading(&plan.reading);
-        let mut stmt = self
-            .transaction
-            .prepare_cached(UPSERT_PERMANENT_PRESERVE_READING_SQL)
-            .map_err(map_io)?;
-        stmt.execute(params![
-            key.0,
-            key.1,
-            counters.frequency,
-            counters.effective_frequency,
-            reading,
-        ])
-        .map(|_| ())
-        .map_err(map_io)
-    }
-
-    fn context_slot(&mut self, key: ContextKey<'_>) -> Result<ContextSlot, YivacyError> {
-        self.pending_new_context = false;
-        match key {
-            ContextKey::Unigram(word) => {
-                let mut stmt = self
-                    .transaction
-                    .prepare_cached(SELECT_UNIGRAM_COUNTERS_SQL)
-                    .map_err(map_io)?;
-                let previous = stmt
-                    .query_row(params![word], counters_from_row)
-                    .optional()
-                    .map_err(map_io)?;
-                Ok(self.resolve_context_slot(previous, self.context_counts.unigrams))
-            }
-            ContextKey::Bigram(previous_word, next_word) => {
-                let mut stmt = self
-                    .transaction
-                    .prepare_cached(SELECT_BIGRAM_COUNTERS_SQL)
-                    .map_err(map_io)?;
-                let previous = stmt
-                    .query_row(params![previous_word, next_word], counters_from_row)
-                    .optional()
-                    .map_err(map_io)?;
-                Ok(self.resolve_context_slot(previous, self.context_counts.bigrams))
-            }
-        }
-    }
-
-    fn store_context(
-        &mut self,
-        key: ContextKey<'_>,
-        counters: Counters,
-    ) -> Result<(), YivacyError> {
-        let sql = match key {
-            ContextKey::Unigram(_) => UPSERT_CONTEXT_UNIGRAM_SQL,
-            ContextKey::Bigram(_, _) => UPSERT_CONTEXT_BIGRAM_SQL,
-        };
-        let mut statement = self.transaction.prepare_cached(sql).map_err(map_io)?;
-        match key {
-            ContextKey::Unigram(word) => {
-                statement
-                    .execute(params![
-                        word,
-                        counters.frequency,
-                        counters.effective_frequency,
-                    ])
-                    .map_err(map_io)?;
-                if self.pending_new_context {
-                    self.context_counts.unigrams += 1;
-                    self.pending_new_context = false;
-                }
-            }
-            ContextKey::Bigram(previous_word, next_word) => {
-                statement
-                    .execute(params![
-                        previous_word,
-                        next_word,
-                        counters.frequency,
-                        counters.effective_frequency,
-                    ])
-                    .map_err(map_io)?;
-                if self.pending_new_context {
-                    self.context_counts.bigrams += 1;
-                    self.pending_new_context = false;
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-fn counters_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Counters> {
-    Ok(Counters {
-        frequency: row.get(0)?,
-        effective_frequency: row.get(1)?,
-    })
-}
-
-fn encode_reading(reading: &[String]) -> String {
+pub(super) fn encode_reading(reading: &[String]) -> String {
     reading.join(" ")
 }
 
-fn decode_reading(raw: &str) -> Vec<String> {
+pub(super) fn decode_reading(raw: &str) -> Vec<String> {
     if raw.is_empty() {
         Vec::new()
     } else {
@@ -809,7 +519,7 @@ fn decode_reading(raw: &str) -> Vec<String> {
     }
 }
 
-fn map_io(error: impl std::fmt::Display) -> YivacyError {
+pub(super) fn map_io(error: impl std::fmt::Display) -> YivacyError {
     #[cfg(test)]
     eprintln!("learning write failed: {error}");
     #[cfg(not(test))]

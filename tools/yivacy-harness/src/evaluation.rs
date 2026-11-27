@@ -123,7 +123,6 @@ pub struct StageTimingReport {
     pub beam: BTreeMap<String, StageTimingSummary>,
     pub work: BTreeMap<String, WorkCountSummary>,
     pub analysis: StageTimingSummary,
-    pub segments: StageTimingSummary,
     pub exact_candidates: StageTimingSummary,
     pub decode_beam: StageTimingSummary,
     pub abbreviation: StageTimingSummary,
@@ -139,7 +138,7 @@ pub struct WorkCountSummary {
 }
 
 #[cfg(feature = "benchmark-timings")]
-const STAGE_COUNT: usize = 13;
+const STAGE_COUNT: usize = 12;
 #[cfg(feature = "benchmark-timings")]
 const BEAM_STAGE_COUNT: usize = 7;
 #[cfg(feature = "benchmark-timings")]
@@ -191,7 +190,6 @@ impl StageTimingSamples {
             timings.cleanup_ns,
             timings.snapshot_ns,
             timings.analysis_ns,
-            timings.segments_ns,
             timings.exact_candidates_ns,
             timings.decode_beam_ns,
             timings.abbreviation_ns,
@@ -239,7 +237,7 @@ impl StageTimingSamples {
     }
 
     fn finish(self) -> StageTimingReport {
-        let [classification, decoded_merge, learning_paths, final_merge, cleanup, snapshot, analysis, segments, exact_candidates, decode_beam, abbreviation, prefix_recall, prefix_unit_candidates] =
+        let [classification, decoded_merge, learning_paths, final_merge, cleanup, snapshot, analysis, exact_candidates, decode_beam, abbreviation, prefix_recall, prefix_unit_candidates] =
             self.stages.map(summarize_times);
         StageTimingReport {
             classification,
@@ -259,7 +257,6 @@ impl StageTimingSamples {
                 .map(|(name, count)| (name.to_owned(), count))
                 .collect(),
             analysis,
-            segments,
             exact_candidates,
             decode_beam,
             abbreviation,

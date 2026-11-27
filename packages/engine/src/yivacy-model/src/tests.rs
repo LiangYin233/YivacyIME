@@ -102,7 +102,6 @@ macro_rules! yivacy_tests {
             phrase_bonuses: BTreeMap<(String, String), i32>,
             permanent: BTreeMap<(String, String), bool>,
             learned_words: Option<TestLearnedLayer>,
-            delta_learned_words: Option<TestLearnedLayer>,
             active: bool,
         }
 
@@ -188,16 +187,10 @@ macro_rules! yivacy_tests {
                 Some(scaled_ctx.saturating_add(max_word.max(max_phrase)))
             }
 
-            fn for_each_learned_word_layer<'a>(
-                &'a self,
-                visit: &mut dyn FnMut(&'a dyn LearnedWordLayer),
-            ) {
-                if let Some(delta) = &self.delta_learned_words {
-                    visit(delta);
-                }
-                if let Some(base) = &self.learned_words {
-                    visit(base);
-                }
+            fn learned_word_layer(&self) -> Option<&dyn LearnedWordLayer> {
+                self.learned_words
+                    .as_ref()
+                    .map(|layer| layer as &dyn LearnedWordLayer)
             }
 
             fn is_permanent_phrase(&self, code: &str, text: &str) -> bool {
@@ -1104,10 +1097,8 @@ macro_rules! yivacy_tests {
                     context: &[],
                     octagram_context: "",
                     prior_utf16_len: 0,
-                    prior_char_len: 0,
                     parameters: &params,
                     previous_analysis: None,
-                    include_segments: true,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -1140,10 +1131,8 @@ macro_rules! yivacy_tests {
                     context: &[],
                     octagram_context: "",
                     prior_utf16_len: 0,
-                    prior_char_len: 0,
                     parameters: &params,
                     previous_analysis: None,
-                    include_segments: true,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -1827,44 +1816,6 @@ macro_rules! yivacy_tests {
                 ni_edges[0].learned_bucket.as_ref().map(|b| b.len()),
                 Some(1)
             );
-
-            // Delta learned index overrides matching (code, text) entries from base without duplication.
-            let overriding_context = TestUserContext {
-                active: true,
-                learned_words: Some(TestLearnedLayer::new(vec![LearnedWord {
-                    code: "ni".into(),
-                    text: "拟".into(),
-                    reading: vec!["ni".into()],
-                    preference_q16: 12_000,
-                    permanent: false,
-                }])),
-                delta_learned_words: Some(TestLearnedLayer::new(vec![LearnedWord {
-                    code: "ni".into(),
-                    text: "拟".into(),
-                    reading: vec!["ni".into()],
-                    preference_q16: 24_000,
-                    permanent: true,
-                }])),
-                ..Default::default()
-            };
-            let override_scoring = BeamScoringContext {
-                octagram: None,
-                initial_context: &[],
-                octagram_context: "",
-                user_context: Some(&overriding_context),
-            };
-            let override_edges =
-                build_beam_edges(&dict, &analysis, 2, 0, &override_scoring, None).unwrap();
-            let ni_bucket = override_edges[0]
-                .iter()
-                .find(|edge| edge.edge.code_str(&dict) == "ni" && edge.edge.end == 2)
-                .unwrap()
-                .learned_bucket
-                .as_ref()
-                .unwrap();
-            assert_eq!(ni_bucket.len(), 1);
-            assert_eq!(ni_bucket.words()[0].preference_q16, 24_000);
-            assert!(ni_bucket.words()[0].permanent);
         }
 
         #[test]
@@ -1979,10 +1930,8 @@ macro_rules! yivacy_tests {
                     context: &[],
                     octagram_context: "",
                     prior_utf16_len: 0,
-                    prior_char_len: 0,
                     parameters: &params,
                     previous_analysis: None,
-                    include_segments: true,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -1990,7 +1939,6 @@ macro_rules! yivacy_tests {
             .unwrap()
             .unwrap();
 
-            assert!(!out.segments.is_empty());
             assert!(out.candidates.iter().any(|c| c.candidate.text == "你好" && !c.token_path.is_empty()));
             assert!(out.candidates.iter().any(|c| c.candidate.text == "泥嚎"));
             assert!(out.candidates.iter().any(|c| c.candidate.text == "你好吗"));
@@ -2004,10 +1952,8 @@ macro_rules! yivacy_tests {
                     context: &[],
                     octagram_context: "",
                     prior_utf16_len: 0,
-                    prior_char_len: 0,
                     parameters: &params,
                     previous_analysis: Some(&out.analysis),
-                    include_segments: true,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2027,10 +1973,8 @@ macro_rules! yivacy_tests {
                     context: &[],
                     octagram_context: "",
                     prior_utf16_len: 0,
-                    prior_char_len: 0,
                     parameters: &params,
                     previous_analysis: None,
-                    include_segments: true,
                     cancellation: Some(&cancelled),
                 },
                 &IdentityProjection,
@@ -2079,10 +2023,8 @@ macro_rules! yivacy_tests {
                     context: &[],
                     octagram_context: "",
                     prior_utf16_len: 0,
-                    prior_char_len: 0,
                     parameters: &params,
                     previous_analysis: None,
-                    include_segments: true,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2129,10 +2071,8 @@ macro_rules! yivacy_tests {
                     context: &[],
                     octagram_context: "",
                     prior_utf16_len: 0,
-                    prior_char_len: 0,
                     parameters: &params,
                     previous_analysis: None,
-                    include_segments: true,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2164,10 +2104,8 @@ macro_rules! yivacy_tests {
                     context: &[],
                     octagram_context: "",
                     prior_utf16_len: 0,
-                    prior_char_len: 0,
                     parameters: &params,
                     previous_analysis: None,
-                    include_segments: true,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2234,10 +2172,8 @@ macro_rules! yivacy_tests {
                         context: &[],
                         octagram_context: "",
                         prior_utf16_len: 0,
-                        prior_char_len: 0,
                         parameters: &params,
                         previous_analysis: None,
-                        include_segments: true,
                         cancellation: None,
                     },
                     &IdentityProjection,
@@ -2404,10 +2340,8 @@ macro_rules! yivacy_tests {
                         context: &[],
                         octagram_context: "",
                         prior_utf16_len: 0,
-                        prior_char_len: 0,
                         parameters: &params,
                         previous_analysis: None,
-                        include_segments: true,
                         cancellation: None,
                     },
                     &IdentityProjection,
@@ -2447,10 +2381,8 @@ macro_rules! yivacy_tests {
                     context: &[],
                     octagram_context: "",
                     prior_utf16_len: 0,
-                    prior_char_len: 0,
                     parameters: &disabled,
                     previous_analysis: None,
-                    include_segments: true,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2499,10 +2431,8 @@ macro_rules! yivacy_tests {
                         context: &[],
                         octagram_context: "",
                         prior_utf16_len: 0,
-                        prior_char_len: 0,
                         parameters: custom_params,
                         previous_analysis: None,
-                        include_segments: true,
                         cancellation: None,
                     },
                     &IdentityProjection,
@@ -2564,10 +2494,8 @@ macro_rules! yivacy_tests {
                     context: &[],
                     octagram_context: "",
                     prior_utf16_len: 0,
-                    prior_char_len: 0,
                     parameters: &cap_params,
                     previous_analysis: None,
-                    include_segments: true,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2613,10 +2541,8 @@ macro_rules! yivacy_tests {
                         context: &[],
                         octagram_context: "",
                         prior_utf16_len: 0,
-                        prior_char_len: 0,
                         parameters: params,
                         previous_analysis: None,
-                        include_segments: true,
                         cancellation: None,
                     },
                     &IdentityProjection,
@@ -2679,10 +2605,8 @@ macro_rules! yivacy_tests {
                     context: &[],
                     octagram_context: "",
                     prior_utf16_len: 0,
-                    prior_char_len: 0,
                     parameters: &params,
                     previous_analysis: None,
-                    include_segments: true,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2701,10 +2625,8 @@ macro_rules! yivacy_tests {
                     context: &[],
                     octagram_context: "",
                     prior_utf16_len: 0,
-                    prior_char_len: 0,
                     parameters: &params,
                     previous_analysis: None,
-                    include_segments: true,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2782,10 +2704,8 @@ macro_rules! yivacy_tests {
                         context: &[],
                         octagram_context: "",
                         prior_utf16_len: 0,
-                        prior_char_len: 0,
                         parameters: &params,
                         previous_analysis: None,
-                        include_segments: true,
                         cancellation: None,
                     },
                     &IdentityProjection,
@@ -2922,10 +2842,8 @@ macro_rules! yivacy_tests {
                     context: &[],
                     octagram_context: "",
                     prior_utf16_len: 0,
-                    prior_char_len: 0,
                     parameters: &params,
                     previous_analysis: None,
-                    include_segments: false,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2944,10 +2862,8 @@ macro_rules! yivacy_tests {
                     context: &[],
                     octagram_context: "",
                     prior_utf16_len: 0,
-                    prior_char_len: 0,
                     parameters: &params,
                     previous_analysis: None,
-                    include_segments: false,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2967,10 +2883,8 @@ macro_rules! yivacy_tests {
                     context: &[],
                     octagram_context: "",
                     prior_utf16_len: 0,
-                    prior_char_len: 0,
                     parameters: &params,
                     previous_analysis: None,
-                    include_segments: false,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2995,10 +2909,8 @@ macro_rules! yivacy_tests {
                     context: &[],
                     octagram_context: "",
                     prior_utf16_len: 0,
-                    prior_char_len: 0,
                     parameters: &fuzzy_params,
                     previous_analysis: None,
-                    include_segments: false,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -3149,10 +3061,8 @@ macro_rules! yivacy_tests {
                     context: &[],
                     octagram_context: "",
                     prior_utf16_len: 0,
-                    prior_char_len: 0,
                     parameters: &params,
                     previous_analysis: None,
-                    include_segments: true,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -3170,10 +3080,8 @@ macro_rules! yivacy_tests {
                     context: &[],
                     octagram_context: "今天",
                     prior_utf16_len: 0,
-                    prior_char_len: 0,
                     parameters: &params,
                     previous_analysis: None,
-                    include_segments: true,
                     cancellation: None,
                 },
                 &IdentityProjection,

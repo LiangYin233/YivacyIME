@@ -40,7 +40,7 @@ members = [
 exclude = ["../shared/host", "../shared/ipc", "../shared/winpipe"]
 
 [workspace.package]
-version = "0.22.7"
+version = "0.22.8"
 edition = "2021"
 rust-version = "1.96"
 license = "MIT"
@@ -61,6 +61,7 @@ yivacy-winpipe = { path = "../shared/winpipe" }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = { version = "=1.0.149" }
 memmap2 = { version = "=0.9.11" }
+rustc-hash = "2.1"
 rusqlite = { version = "=0.40.2", features = ["bundled"] }
 
 [workspace.lints.rust]

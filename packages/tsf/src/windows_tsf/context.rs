@@ -57,7 +57,8 @@ impl SharedState {
         }
 
         // Unadvise old context sinks before attaching to the new context.
-        *self.disabled_watch.borrow_mut() = None;
+        let old_watch = self.disabled_watch.borrow_mut().take();
+        drop(old_watch);
 
         let mut watch = CompartmentWatch::new([
             GUID_COMPARTMENT_KEYBOARD_DISABLED,
@@ -254,7 +255,8 @@ impl SharedState {
     }
 
     pub(super) fn on_service_focus_lost(&self) {
-        self.disabled_watch.borrow_mut().take();
+        let old_watch = self.disabled_watch.borrow_mut().take();
+        drop(old_watch);
         self.end_session(
             None,
             EndSessionDisposition::TeardownCached,

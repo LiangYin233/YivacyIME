@@ -715,4 +715,127 @@ macro_rules! yivacy_tests {
             ));
         }
     };
+    (language_bar) => {
+        use super::super::{COM_TEST_LOCK, LIVE_COM_OBJECTS};
+        use super::*;
+        use std::sync::atomic::Ordering;
+        use windows::Win32::System::Variant::VARIANT;
+        use windows::Win32::UI::TextServices::{
+            ITfCompartment, ITfCompartment_Impl, ITfCompartmentEventSink, ITfSource, ITfSource_Impl,
+        };
+
+        #[implement(ITfCompartment, ITfSource)]
+        struct MockCompartment {
+            guid: GUID,
+            value: Cell<i32>,
+            sink: RefCell<Option<ITfCompartmentEventSink>>,
+            _lifetime: ObjectLifetime,
+        }
+
+        impl MockCompartment {
+            fn new(guid: GUID, initial: i32) -> Self {
+                Self {
+                    guid,
+                    value: Cell::new(initial),
+                    sink: RefCell::new(None),
+                    _lifetime: ObjectLifetime::new(),
+                }
+            }
+        }
+
+        impl ITfCompartment_Impl for MockCompartment_Impl {
+            fn SetValue(
+                &self,
+                _tid: u32,
+                pvarvalue: *const VARIANT,
+            ) -> windows::core::Result<()> {
+                if pvarvalue.is_null() {
+                    return Err(E_POINTER.into());
+                }
+                // SAFETY: caller provides a valid `VARIANT` pointer per COM contract.
+                let variant = unsafe { &*pvarvalue };
+                let next = (variant.vt() == VT_I4)
+                    .then(|| i32::try_from(variant).ok())
+                    .flatten()
+                    .ok_or_else(|| windows::core::Error::from(E_INVALIDARG))?;
+                self.value.set(next);
+                let sink = self.sink.borrow().clone();
+                if let Some(sink) = sink {
+                    // Mimic msctf.dll dispatching synchronous `OnChange` during `SetValue`.
+                    unsafe { sink.OnChange(&self.guid)? };
+                }
+                Ok(())
+            }
+
+            fn GetValue(&self) -> windows::core::Result<VARIANT> {
+                Ok(variant_i4(self.value.get()))
+            }
+        }
+
+        impl ITfSource_Impl for MockCompartment_Impl {
+            fn AdviseSink(
+                &self,
+                riid: *const GUID,
+                punk: Ref<IUnknown>,
+            ) -> windows::core::Result<u32> {
+                if riid.is_null() || unsafe { *riid } != ITfCompartmentEventSink::IID {
+                    return Err(E_NOINTERFACE.into());
+                }
+                self.sink.borrow_mut().replace(punk.ok()?.clone().cast()?);
+                Ok(1)
+            }
+
+            fn UnadviseSink(&self, cookie: u32) -> windows::core::Result<()> {
+                if cookie == 1 {
+                    let old = self.sink.borrow_mut().take();
+                    drop(old);
+                    Ok(())
+                } else {
+                    Err(E_INVALIDARG.into())
+                }
+            }
+        }
+
+        #[test]
+        fn language_bar_toggle_survives_synchronous_compartment_onchange() {
+            let _lock = COM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let before = LIVE_COM_OBJECTS.load(Ordering::SeqCst);
+            {
+                let state = Rc::new(LanguageBarState::default());
+                let conversion: ITfCompartment = MockCompartment::new(
+                    GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
+                    TF_CONVERSIONMODE_NATIVE as i32,
+                )
+                .into();
+                let open: ITfCompartment =
+                    MockCompartment::new(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, 1).into();
+
+                state.reset(1, conversion.clone(), open, Weak::new());
+                assert!(state.is_event_driven());
+                assert_eq!(state.mode(), InputMode::Chinese);
+                assert!(state.input_open());
+                let gen0 = state.generation();
+
+                state.toggle().unwrap();
+                assert_eq!(state.mode(), InputMode::English);
+                assert_eq!(
+                    compartment_value(&conversion),
+                    Some(TF_CONVERSIONMODE_ALPHANUMERIC as i32)
+                );
+                let gen1 = state.generation();
+                assert!(gen1 > gen0);
+
+                state.toggle().unwrap();
+                assert_eq!(state.mode(), InputMode::Chinese);
+                assert_eq!(
+                    compartment_value(&conversion),
+                    Some(TF_CONVERSIONMODE_NATIVE as i32)
+                );
+                assert!(state.generation() > gen1);
+
+                state.clear();
+            }
+            assert_eq!(LIVE_COM_OBJECTS.load(Ordering::SeqCst), before);
+        }
+    };
 }

@@ -67,7 +67,7 @@ pub(super) type PreparedBeamBucket<'a> = Arc<PreparedBeamBucketData<'a>>;
 pub(super) struct HistorySnapshot {
     pub(super) tokens: Arc<[String]>,
     full_hash: u64,
-    window_cache: OnceLock<(usize, Option<usize>, u64)>,
+    window_cache: OnceLock<(Option<usize>, u64)>,
 }
 
 impl HistorySnapshot {
@@ -81,9 +81,8 @@ impl HistorySnapshot {
         }
     }
 
-    fn window_and_hash(&self, model: &dyn ContextScoreSnapshot) -> (usize, Option<usize>, u64) {
-        let scorer_identity = std::ptr::from_ref(model) as *const () as usize;
-        let compute = || {
+    fn window_and_hash(&self, model: &dyn ContextScoreSnapshot) -> (Option<usize>, u64) {
+        *self.window_cache.get_or_init(|| {
             let window = model.context_history_window(&self.tokens);
             let history_hash = if window.is_some() {
                 let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -92,23 +91,16 @@ impl HistorySnapshot {
             } else {
                 self.full_hash
             };
-            (scorer_identity, window, history_hash)
-        };
-        let cached = *self.window_cache.get_or_init(compute);
-        if cached.0 == scorer_identity {
-            cached
-        } else {
-            compute()
-        }
+            (window, history_hash)
+        })
     }
 
     pub(super) fn rank_key(&self, model: &dyn ContextScoreSnapshot) -> HistoryRankKey {
-        let (scorer_identity, window, hash) = self.window_and_hash(model);
+        let (window, hash) = self.window_and_hash(model);
         HistoryRankKey {
             tokens: Arc::clone(&self.tokens),
             window,
             hash,
-            scorer_identity,
         }
     }
 }
@@ -119,7 +111,6 @@ pub(super) struct HistoryRankKey {
     pub(super) tokens: Arc<[String]>,
     pub(super) window: Option<usize>,
     pub(super) hash: u64,
-    pub(super) scorer_identity: usize,
 }
 
 impl HistoryRankKey {
@@ -130,7 +121,7 @@ impl HistoryRankKey {
 
 impl Hash for HistoryRankKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        (self.hash, self.window, self.scorer_identity).hash(state);
+        (self.hash, self.window).hash(state);
     }
 }
 
@@ -138,7 +129,6 @@ impl PartialEq for HistoryRankKey {
     fn eq(&self, other: &Self) -> bool {
         self.hash == other.hash
             && self.window == other.window
-            && self.scorer_identity == other.scorer_identity
             && (Arc::ptr_eq(&self.tokens, &other.tokens) || self.suffix() == other.suffix())
     }
 }
@@ -190,17 +180,23 @@ pub(super) fn resolve_initial_octagram_words<'a>(
 pub(super) struct RootScoringPath<'a> {
     previous_word: Cow<'a, str>,
     last_word: Cow<'a, str>,
-    history_cache: OnceLock<HistorySnapshot>,
+    history: HistorySnapshot,
 }
 
 impl<'a> RootScoringPath<'a> {
     pub(super) fn new(initial_context: &'a [LearningToken], octagram_context: &'a str) -> Self {
         let (previous_word, last_word) =
             resolve_initial_octagram_words(initial_context, octagram_context);
+        let history = HistorySnapshot::new(
+            initial_context
+                .iter()
+                .map(|token| token.text.clone())
+                .collect(),
+        );
         Self {
             previous_word,
             last_word,
-            history_cache: OnceLock::new(),
+            history,
         }
     }
 }
@@ -230,15 +226,8 @@ impl ScoredPathContext for RootScoringPath<'_> {
         self.last_word.as_ref()
     }
 
-    fn history_snapshot(&self, initial_context: &[LearningToken]) -> &HistorySnapshot {
-        self.history_cache.get_or_init(|| {
-            HistorySnapshot::new(
-                initial_context
-                    .iter()
-                    .map(|token| token.text.clone())
-                    .collect(),
-            )
-        })
+    fn history_snapshot(&self, _initial_context: &[LearningToken]) -> &HistorySnapshot {
+        &self.history
     }
 }
 
@@ -326,13 +315,7 @@ pub(super) struct BeamModelSettings {
 pub(super) struct PreparedEntryMetadata {
     score_q16: i32,
     octagram_word: Option<PreparedOctagramWord>,
-    user_static_scores: OnceLock<PreparedUserStaticScores>,
-}
-
-struct PreparedUserStaticScores {
-    scorer_identity: usize,
-    word_preference_q16: i32,
-    phrase_bonus_q16: i32,
+    user_static_scores: OnceLock<(i32, i32)>,
 }
 
 impl PreparedEntryMetadata {
@@ -371,24 +354,12 @@ impl PreparedEntryMetadata {
     ) -> i32 {
         let text = entry.text();
         let context_score = model.score_context_q16(&history.tokens, text);
-        let scorer_identity = std::ptr::from_ref(model) as *const () as usize;
-        let (word_preference, phrase_bonus) = match self.user_static_scores.get() {
-            Some(scores) if scores.scorer_identity == scorer_identity => {
-                (scores.word_preference_q16, scores.phrase_bonus_q16)
-            }
-            _ => {
-                let scores = (
-                    model.word_preference_q16(text),
-                    model.phrase_bonus_q16(entry.code(), text),
-                );
-                let _ = self.user_static_scores.set(PreparedUserStaticScores {
-                    scorer_identity,
-                    word_preference_q16: scores.0,
-                    phrase_bonus_q16: scores.1,
-                });
-                scores
-            }
-        };
+        let &(word_preference, phrase_bonus) = self.user_static_scores.get_or_init(|| {
+            (
+                model.word_preference_q16(text),
+                model.phrase_bonus_q16(entry.code(), text),
+            )
+        });
         weighted_user_score_q16(context_score, word_preference, phrase_bonus, weight_percent)
     }
 }

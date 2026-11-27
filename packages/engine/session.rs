@@ -2,7 +2,7 @@
 
 mod commit;
 mod input;
-mod key_execution;
+mod key_routing;
 
 use super::candidates::{
     CandidateComputation, CandidateInput, CandidateLearning, CandidateQuery, CandidateQueryResult,
@@ -10,8 +10,8 @@ use super::candidates::{
 #[cfg(feature = "benchmark-timings")]
 use super::engine::CandidateStageTimings;
 use super::engine::Engine;
-use super::key_routing::KeyRouteState;
 use input::InputBuffer;
+use key_routing::KeyRouteState;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::Arc;
 use std::thread;
@@ -19,8 +19,8 @@ use std::thread::ThreadId;
 use yivacy_extensions::TeardownPolicy;
 use yivacy_types::{
     Action, Candidate, CandidateSource, CommitResult, ErrorCode, HandleResult,
-    KeyMapping as ConfigKeyMapping, KeyStroke, LearningSelectionSignal, LearningToken, Segment,
-    Snapshot, SnapshotStatus, YivacyError, MAX_PREEDIT_UTF16,
+    KeyMapping as ConfigKeyMapping, KeyStroke, LearningSelectionSignal, LearningToken, Snapshot,
+    SnapshotStatus, YivacyError, MAX_PREEDIT_UTF16,
 };
 
 /// Explicit composition mode owned by [`Session`].
@@ -45,13 +45,6 @@ enum CandidateRefresh {
     Deferred,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum SelectionPatch {
-    Unchanged,
-    PopLast,
-    Clear,
-}
-
 /// A single-thread-owned, deterministic input state machine.
 pub struct Session {
     instance: u64,
@@ -60,8 +53,6 @@ pub struct Session {
     engine: Engine,
     owner_thread: ThreadId,
     input: InputBuffer,
-    selected_text: String,
-    selected_code: String,
     selection_history: Vec<PartialSelection>,
     committed_gram_context: String,
     candidate_learning: CandidateLearning,
@@ -95,28 +86,53 @@ struct PartialSelection {
     is_correction: bool,
 }
 
-fn preedit_and_cursor(selected_text: &str, input: &InputBuffer) -> (String, u32) {
-    let selected_utf16 = u32::try_from(selected_text.encode_utf16().count()).unwrap_or(u32::MAX);
-    (
-        format!("{}{}", selected_text, input.as_string()),
-        selected_utf16.saturating_add(input.cursor_utf16()),
-    )
+fn collect_selected_text(selections: &[PartialSelection]) -> String {
+    selections
+        .iter()
+        .map(|selection| selection.rendered_text.as_str())
+        .collect()
+}
+
+fn collect_selected_code(selections: &[PartialSelection]) -> String {
+    selections
+        .iter()
+        .map(|selection| selection.code.as_str())
+        .collect()
+}
+
+fn selected_utf16_len(selections: &[PartialSelection]) -> usize {
+    selections
+        .iter()
+        .map(|selection| selection.rendered_text.encode_utf16().count())
+        .sum()
+}
+
+fn selected_code_char_len(selections: &[PartialSelection]) -> usize {
+    selections
+        .iter()
+        .map(|selection| selection.code.chars().count())
+        .sum()
+}
+
+fn preedit_and_cursor(selections: &[PartialSelection], input: &InputBuffer) -> (String, u32) {
+    let mut preedit = collect_selected_text(selections);
+    let selected_utf16 = u32::try_from(preedit.encode_utf16().count()).unwrap_or(u32::MAX);
+    preedit.push_str(&input.as_string());
+    (preedit, selected_utf16.saturating_add(input.cursor_utf16()))
 }
 
 fn make_snapshot(
-    selected_text: &str,
+    selections: &[PartialSelection],
     input: &InputBuffer,
-    segments: Vec<Segment>,
     candidates: Vec<Candidate>,
     generation: u64,
     status: SnapshotStatus,
     committed: Option<CommitResult>,
 ) -> Snapshot {
-    let (preedit, cursor_utf16) = preedit_and_cursor(selected_text, input);
+    let (preedit, cursor_utf16) = preedit_and_cursor(selections, input);
     Snapshot {
         preedit,
         cursor_utf16,
-        segments,
         candidates,
         generation,
         status,
@@ -126,10 +142,10 @@ fn make_snapshot(
 
 fn derive_status(
     input_empty: bool,
-    selected_text_empty: bool,
+    selections_empty: bool,
     candidates_empty: bool,
 ) -> SnapshotStatus {
-    if input_empty && selected_text_empty {
+    if input_empty && selections_empty {
         SnapshotStatus::Idle
     } else if input_empty || candidates_empty {
         SnapshotStatus::Composing
@@ -164,8 +180,6 @@ impl Session {
             engine,
             owner_thread: thread::current().id(),
             input: InputBuffer::with_limit(max_code_length),
-            selected_text: String::new(),
-            selected_code: String::new(),
             selection_history: Vec::new(),
             committed_gram_context: String::new(),
             candidate_learning: CandidateLearning::new(1),
@@ -178,7 +192,6 @@ impl Session {
             snapshot: Arc::new(Snapshot {
                 preedit: String::new(),
                 cursor_utf16: 0,
-                segments: Vec::new(),
                 candidates: Vec::new(),
                 generation: 0,
                 status: SnapshotStatus::Idle,
@@ -188,14 +201,12 @@ impl Session {
     }
 
     fn is_composing(&self) -> bool {
-        !self.input.is_empty() || !self.selected_text.is_empty()
+        !self.input.is_empty() || !self.selection_history.is_empty()
     }
 
     /// Returns whether the current ordinary input is an eligible extension trigger.
     fn can_enter_extension_mode(&self) -> bool {
         !self.mode.is_extension()
-            && self.selected_text.is_empty()
-            && self.selected_code.is_empty()
             && self.selection_history.is_empty()
             && self.input.cursor() == self.input.len()
             && self
@@ -230,52 +241,11 @@ impl Session {
     fn set_composition(
         &mut self,
         input: InputBuffer,
-        selected_text: String,
-        selected_code: String,
         selection_history: Vec<PartialSelection>,
         mode: CompositionMode,
     ) {
         self.input = input;
-        self.selected_text = selected_text;
-        self.selected_code = selected_code;
         self.selection_history = selection_history;
-        self.mode = mode;
-        self.input_changed();
-    }
-
-    fn apply_composition_patch(
-        &mut self,
-        input: InputBuffer,
-        patch: SelectionPatch,
-        mode: CompositionMode,
-    ) {
-        self.input = input;
-        match patch {
-            SelectionPatch::Unchanged => {}
-            SelectionPatch::PopLast => {
-                if let Some(selection) = self.selection_history.pop() {
-                    if self.selected_text.ends_with(&selection.rendered_text)
-                        && self.selected_code.ends_with(&selection.code)
-                    {
-                        self.selected_text.truncate(
-                            self.selected_text
-                                .len()
-                                .saturating_sub(selection.rendered_text.len()),
-                        );
-                        self.selected_code.truncate(
-                            self.selected_code
-                                .len()
-                                .saturating_sub(selection.code.len()),
-                        );
-                    }
-                }
-            }
-            SelectionPatch::Clear => {
-                self.selected_text.clear();
-                self.selected_code.clear();
-                self.selection_history.clear();
-            }
-        }
         self.mode = mode;
         self.input_changed();
     }
@@ -321,7 +291,7 @@ impl Session {
         let status = status.unwrap_or_else(|| {
             derive_status(
                 self.input.is_empty(),
-                self.selected_text.is_empty(),
+                self.selection_history.is_empty(),
                 batch.candidates.is_empty(),
             )
         });
@@ -338,9 +308,8 @@ impl Session {
             snapshot_ns,
             {
                 make_snapshot(
-                    &self.selected_text,
+                    &self.selection_history,
                     &self.input,
-                    batch.segments,
                     batch.candidates,
                     generation,
                     status,
@@ -367,50 +336,56 @@ impl Session {
             Some(next_id) => self.candidate_learning = CandidateLearning::new(next_id),
             None => self.candidate_learning.clear(),
         }
-        let snapshot = Arc::make_mut(&mut self.snapshot);
-        snapshot.segments.clear();
-        snapshot.candidates.clear();
-        snapshot.generation = snapshot.generation.wrapping_add(1);
-        self.publish_in_place(candidates_current, clear_analysis_cache, status, committed)
+        if clear_analysis_cache {
+            self.analysis_cache = None;
+        }
+        self.candidates_current = candidates_current;
+        let generation = self.snapshot.generation.wrapping_add(1);
+        let status = status.unwrap_or_else(|| {
+            derive_status(
+                self.input.is_empty(),
+                self.selection_history.is_empty(),
+                true,
+            )
+        });
+        let snapshot = Arc::new(make_snapshot(
+            &self.selection_history,
+            &self.input,
+            Vec::new(),
+            generation,
+            status,
+            committed.clone(),
+        ));
+        self.snapshot = Arc::clone(&snapshot);
+        HandleResult {
+            snapshot,
+            committed,
+        }
     }
 
     fn publish_retained(
         &mut self,
-        clear_segments: bool,
         candidates_current: bool,
         clear_analysis_cache: bool,
-    ) -> HandleResult {
-        if clear_segments {
-            Arc::make_mut(&mut self.snapshot).segments.clear();
-        }
-        self.publish_in_place(candidates_current, clear_analysis_cache, None, None)
-    }
-
-    fn publish_in_place(
-        &mut self,
-        candidates_current: bool,
-        clear_analysis_cache: bool,
-        status: Option<SnapshotStatus>,
-        committed: Option<CommitResult>,
     ) -> HandleResult {
         if clear_analysis_cache {
             self.analysis_cache = None;
         }
         self.candidates_current = candidates_current;
-        let (preedit, cursor_utf16) = preedit_and_cursor(&self.selected_text, &self.input);
-        let derived_status = derive_status(
+        let (preedit, cursor_utf16) = preedit_and_cursor(&self.selection_history, &self.input);
+        let status = derive_status(
             self.input.is_empty(),
-            self.selected_text.is_empty(),
+            self.selection_history.is_empty(),
             self.snapshot.candidates.is_empty(),
         );
         let snapshot = Arc::make_mut(&mut self.snapshot);
         snapshot.preedit = preedit;
         snapshot.cursor_utf16 = cursor_utf16;
-        snapshot.status = status.unwrap_or(derived_status);
-        snapshot.committed = committed.clone();
+        snapshot.status = status;
+        snapshot.committed = None;
         HandleResult {
             snapshot: Arc::clone(&self.snapshot),
-            committed,
+            committed: None,
         }
     }
 
@@ -482,14 +457,7 @@ impl Session {
             code,
             context: selected_token_context(selection_history),
             octagram_context: self.gram_context().to_owned(),
-            prior_utf16_len: selection_history
-                .iter()
-                .map(|selection| selection.rendered_text.encode_utf16().count())
-                .sum(),
-            prior_char_len: selection_history
-                .iter()
-                .map(|selection| selection.rendered_text.chars().count())
-                .sum(),
+            prior_utf16_len: selected_utf16_len(selection_history),
             analysis_cache: self.analysis_cache.clone(),
             next_candidate_id: self.candidate_learning.next_id(),
         }
@@ -527,25 +495,15 @@ impl Session {
         result: CandidateQueryResult,
     ) -> Result<Option<HandleResult>, YivacyError> {
         self.ensure_owner_thread()?;
-        let Some(computation) = self.accept_candidate_query(result) else {
-            return Ok(None);
-        };
-        Ok(Some(self.publish_computation(computation, None)))
-    }
-
-    fn accept_candidate_query(
-        &mut self,
-        result: CandidateQueryResult,
-    ) -> Option<CandidateComputation> {
         if result.cancellation.load(AtomicOrdering::Acquire)
             || result.instance != self.instance
             || result.revision != self.revision
         {
-            return None;
+            return Ok(None);
         }
         // A finished query must permit a retry even if its post-commit fails.
         self.refresh_cancellation = None;
-        Some(result.computation)
+        Ok(Some(self.publish_computation(result.computation, None)))
     }
 
     /// Applies one action to the current session state.
@@ -680,24 +638,18 @@ impl Session {
         };
         let cursor_only = matches!(&action, Action::MoveCursor { .. });
         let resets_session = matches!(&action, Action::Reset);
-        let (input, patch, effective_selected_text, effective_history_len) =
-            self.build_composition_draft(action)?;
+        let (input, effective_history_len) = self.build_composition_draft(action)?;
         let code = input.as_string();
         let next_mode =
             self.resolve_next_mode(&code, &raw_input, cursor_only, exits_extension_mode);
         let is_extension = next_mode.is_extension();
         let clear_analysis_cache = exits_extension_mode
             || (refresh == CandidateRefresh::Immediate && (code.is_empty() || is_extension));
-        let composing = !code.is_empty() || !effective_selected_text.is_empty();
+        let composing = !code.is_empty() || effective_history_len > 0;
 
         enum PlannedPublish {
-            Clear {
-                candidates_current: bool,
-            },
-            Retain {
-                clear_segments: bool,
-                candidates_current: bool,
-            },
+            Clear { candidates_current: bool },
+            Retain { candidates_current: bool },
             Computed(Box<CandidateComputation>),
         }
 
@@ -712,11 +664,10 @@ impl Session {
         } else if cursor_only
             || (refresh == CandidateRefresh::Immediate
                 && code == raw_input
-                && effective_selected_text.len() == self.selected_text.len()
+                && effective_history_len == self.selection_history.len()
                 && self.candidates_current)
         {
             PlannedPublish::Retain {
-                clear_segments: false,
                 candidates_current: self.candidates_current,
             }
         } else if refresh == CandidateRefresh::Deferred {
@@ -724,7 +675,6 @@ impl Session {
             // both segmentation and candidate ranking run once the input has
             // settled in `refresh_candidates`.
             PlannedPublish::Retain {
-                clear_segments: true,
                 candidates_current: false,
             }
         } else {
@@ -734,7 +684,10 @@ impl Session {
             )?))
         };
 
-        self.apply_composition_patch(input, patch, next_mode);
+        self.input = input;
+        self.selection_history.truncate(effective_history_len);
+        self.mode = next_mode;
+        self.input_changed();
         if resets_session {
             self.clear_committed_gram_context();
         }
@@ -745,10 +698,9 @@ impl Session {
             PlannedPublish::Clear { candidates_current } => {
                 self.publish_cleared(None, candidates_current, clear_analysis_cache, None, None)
             }
-            PlannedPublish::Retain {
-                clear_segments,
-                candidates_current,
-            } => self.publish_retained(clear_segments, candidates_current, clear_analysis_cache),
+            PlannedPublish::Retain { candidates_current } => {
+                self.publish_retained(candidates_current, clear_analysis_cache)
+            }
         };
         let candidates_changed =
             result.snapshot.preedit.is_empty() || was_extension != is_extension;
@@ -813,12 +765,9 @@ impl Session {
         Ok(Some((action, exits_extension_mode)))
     }
 
-    fn build_composition_draft(
-        &self,
-        action: Action,
-    ) -> Result<(InputBuffer, SelectionPatch, &str, usize), YivacyError> {
+    fn build_composition_draft(&self, action: Action) -> Result<(InputBuffer, usize), YivacyError> {
         let mut input = self.input.clone();
-        let mut patch = SelectionPatch::Unchanged;
+        let mut history_len = self.selection_history.len();
 
         match action {
             Action::Key(_) | Action::InsertText(_) | Action::Delete | Action::MoveCursor { .. } => {
@@ -826,12 +775,8 @@ impl Session {
             }
             Action::Backspace if input.cursor() == 0 => {
                 if let Some(selection) = self.selection_history.last() {
-                    if self.selected_text.ends_with(&selection.rendered_text)
-                        && self.selected_code.ends_with(&selection.code)
-                    {
-                        input.prepend(&selection.code)?;
-                    }
-                    patch = SelectionPatch::PopLast;
+                    input.prepend(&selection.code)?;
+                    history_len -= 1;
                 } else {
                     input.apply(&Action::Backspace)?;
                 }
@@ -841,55 +786,28 @@ impl Session {
             }
             Action::Cancel | Action::Reset => {
                 input.clear();
-                patch = SelectionPatch::Clear;
+                history_len = 0;
             }
             Action::Commit | Action::CommitText(_) => {
                 return Err(YivacyError::new(ErrorCode::InvalidInput));
             }
         }
 
-        let (selected_text_len, selected_code_len, history_len) = match patch {
-            SelectionPatch::Unchanged => (
-                self.selected_text.len(),
-                self.selected_code.len(),
-                self.selection_history.len(),
-            ),
-            SelectionPatch::PopLast => {
-                let popped = self.selection_history.last().filter(|selection| {
-                    self.selected_text.ends_with(&selection.rendered_text)
-                        && self.selected_code.ends_with(&selection.code)
-                });
-                (
-                    popped.map_or(self.selected_text.len(), |s| {
-                        self.selected_text
-                            .len()
-                            .saturating_sub(s.rendered_text.len())
-                    }),
-                    popped.map_or(self.selected_code.len(), |s| {
-                        self.selected_code.len().saturating_sub(s.code.len())
-                    }),
-                    self.selection_history.len().saturating_sub(1),
-                )
-            }
-            SelectionPatch::Clear => (0, 0, 0),
-        };
-        let effective_selected_text = &self.selected_text[..selected_text_len];
-        let effective_selected_code = &self.selected_code[..selected_code_len];
-
+        let effective_selections = &self.selection_history[..history_len];
         // Count the locked pinyin prefix with the remaining raw code.
         if input
             .len()
-            .saturating_add(effective_selected_code.chars().count())
+            .saturating_add(selected_code_char_len(effective_selections))
             > yivacy_rules::PinyinParameters::DEFAULT_MAX_CODE_LENGTH
         {
             return Err(YivacyError::new(ErrorCode::InputTooLong));
         }
-        let preedit_utf16 = effective_selected_text.encode_utf16().count() + input.utf16_len();
+        let preedit_utf16 = selected_utf16_len(effective_selections) + input.utf16_len();
         if preedit_utf16 > MAX_PREEDIT_UTF16 {
             return Err(YivacyError::new(ErrorCode::ResourceLimit));
         }
 
-        Ok((input, patch, effective_selected_text, history_len))
+        Ok((input, history_len))
     }
 
     fn ensure_owner_thread(&self) -> Result<(), YivacyError> {

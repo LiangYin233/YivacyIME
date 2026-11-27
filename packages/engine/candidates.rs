@@ -11,7 +11,7 @@ use yivacy_model::RefreshedCandidate;
 use yivacy_rules::OpenCcProfile;
 use yivacy_types::{
     is_cancelled, Candidate, CandidateSource, ErrorCode, LearningSelectionSignal, LearningToken,
-    Segment, YivacyError,
+    YivacyError,
 };
 
 pub(super) struct CandidateInput {
@@ -19,7 +19,6 @@ pub(super) struct CandidateInput {
     pub(super) context: Vec<LearningToken>,
     pub(super) octagram_context: String,
     pub(super) prior_utf16_len: usize,
-    pub(super) prior_char_len: usize,
     pub(super) analysis_cache: Option<Arc<yivacy_model::SegmentationAnalysis>>,
     pub(super) next_candidate_id: u32,
 }
@@ -159,7 +158,6 @@ pub(super) fn take_candidate_id(next_id: &mut u32) -> Result<u32, YivacyError> {
 pub(super) struct CandidateBatch {
     #[cfg(feature = "benchmark-timings")]
     pub(super) timings: CandidateStageTimings,
-    pub(super) segments: Vec<Segment>,
     pub(super) candidates: Vec<Candidate>,
     pub(super) learning: CandidateLearning,
 }
@@ -231,7 +229,6 @@ impl Engine {
         Ok(Some(CandidateBatch {
             #[cfg(feature = "benchmark-timings")]
             timings: CandidateStageTimings::default(),
-            segments: Vec::new(),
             candidates,
             learning: CandidateLearning::new(next_id),
         }))
@@ -250,7 +247,6 @@ impl Engine {
                 batch: CandidateBatch {
                     #[cfg(feature = "benchmark-timings")]
                     timings: CandidateStageTimings::default(),
-                    segments: Vec::new(),
                     candidates: Vec::new(),
                     learning: CandidateLearning::new(input.next_candidate_id),
                 },
@@ -282,10 +278,8 @@ impl Engine {
             context: &input.context,
             octagram_context: &input.octagram_context,
             prior_utf16_len: input.prior_utf16_len,
-            prior_char_len: input.prior_char_len,
             parameters: &self.parameters,
             previous_analysis: input.analysis_cache.as_deref(),
-            include_segments: false,
             cancellation,
         };
         let Some(output) = yivacy_model::refresh(
@@ -341,7 +335,6 @@ impl Engine {
             batch: CandidateBatch {
                 #[cfg(feature = "benchmark-timings")]
                 timings: output.timings,
-                segments: output.segments,
                 candidates,
                 learning,
             },

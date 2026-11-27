@@ -1,19 +1,10 @@
 //! Bounded event admission and the single SQLite writer loop.
 
-use super::data::{
-    valid_entry, UserDataExport, UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryPage,
-};
+use super::data::valid_entry;
 use super::learning_store::QueueCounters;
-use super::overlay::{
-    PreparedDeltaBatch, PublishedContextSnapshot, UserContextSnapshot, UserOverlay,
-    DELTA_COMPACTION_THRESHOLD,
-};
+use super::overlay::{EventMutation, PublishedIndex, UserOverlay};
 use super::policy::StoreLimits;
-use super::storage::{
-    clear_user_rows, delete_dictionary_entry, load_context_counts, load_overlay, merge_data,
-    open_connection, overlay_from_export, read_dictionary_page, replace_data, write_events,
-    ContextCounts,
-};
+use super::storage::{load_overlay, open_connection, write_mutations};
 use rusqlite::Connection;
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -24,36 +15,17 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use yivacy_types::{ErrorCode, LearningEvent, YivacyError};
 
+pub(super) struct WriterSync<'a> {
+    pub(super) connection: &'a mut Connection,
+    pub(super) limits: StoreLimits,
+    pub(super) published: &'a PublishedIndex,
+}
+
+pub(super) type SyncTask = Box<dyn FnOnce(Result<WriterSync<'_>, YivacyError>) + Send>;
+
 pub(super) enum WriterMessage {
     Event(LearningEvent),
-    Flush(SyncSender<Result<(), YivacyError>>),
-    Export(SyncSender<Result<Vec<u8>, YivacyError>>),
-    #[cfg(test)]
-    Overlay(SyncSender<UserOverlay>),
-    Page {
-        layer: UserDictionaryLayer,
-        offset: u64,
-        page_size: u8,
-        ack: SyncSender<Result<UserDictionaryPage, YivacyError>>,
-    },
-    Delete {
-        layer: UserDictionaryLayer,
-        code: String,
-        text: String,
-        ack: SyncSender<Result<(), YivacyError>>,
-    },
-    Clear {
-        scope: UserDictionaryClearScope,
-        ack: SyncSender<Result<(), YivacyError>>,
-    },
-    Replace {
-        export: UserDataExport,
-        ack: SyncSender<Result<(), YivacyError>>,
-    },
-    Merge {
-        export: UserDataExport,
-        ack: SyncSender<Result<super::UserDataMergeReport, YivacyError>>,
-    },
+    Sync(SyncTask),
     Shutdown,
 }
 
@@ -67,12 +39,10 @@ struct WriterWorker {
     path: PathBuf,
     limits: StoreLimits,
     connection: Connection,
-    overlay: UserOverlay,
-    context_counts: ContextCounts,
-    context_snapshot: PublishedContextSnapshot,
+    published: PublishedIndex,
     stats: Arc<QueueCounters>,
     available: Arc<std::sync::atomic::AtomicBool>,
-    pending: VecDeque<LearningEvent>,
+    pending: VecDeque<EventMutation>,
     retry_delay: Duration,
     retry_at: Instant,
     deferred_message: Option<WriterMessage>,
@@ -85,12 +55,7 @@ impl WriterWorker {
         }
         let batch_len = self.pending.len().min(self.limits.event_publication_batch);
         let batch = &self.pending.make_contiguous()[..batch_len];
-        match write_events(
-            &self.limits,
-            &mut self.connection,
-            &mut self.context_counts,
-            batch,
-        ) {
+        match write_mutations(&mut self.connection, batch) {
             Ok(()) => {
                 self.pending.drain(..batch_len);
                 self.available.store(true, Ordering::Release);
@@ -112,9 +77,6 @@ impl WriterWorker {
                     .saturating_mul(self.limits.retry_multiplier)
                     .min(Duration::from_millis(self.limits.retry_max_ms));
                 if let Ok(reopened) = open_connection(&self.limits, &self.path) {
-                    if let Ok(counts) = load_context_counts(&reopened) {
-                        self.context_counts = counts;
-                    }
                     self.connection = reopened;
                 }
                 false
@@ -140,77 +102,6 @@ impl WriterWorker {
         }
     }
 
-    fn handle_message(
-        &mut self,
-        message: WriterMessage,
-        receiver: &mpsc::Receiver<WriterMessage>,
-    ) -> bool {
-        match message {
-            WriterMessage::Event(event) => self.handle_event_batch(event, receiver),
-            WriterMessage::Flush(ack) => {
-                let _ = ack.send(require_idle(self.pending.is_empty()));
-            }
-            WriterMessage::Export(ack) => {
-                let result = require_idle(self.pending.is_empty())
-                    .and_then(|()| export_overlay(&self.overlay));
-                let _ = ack.send(result);
-            }
-            #[cfg(test)]
-            WriterMessage::Overlay(ack) => {
-                let _ = ack.send(self.overlay.clone());
-            }
-            WriterMessage::Page {
-                layer,
-                offset,
-                page_size,
-                ack,
-            } => {
-                let result = require_idle(self.pending.is_empty()).and_then(|()| {
-                    read_dictionary_page(&self.connection, layer, offset, page_size)
-                });
-                let _ = ack.send(result);
-            }
-            WriterMessage::Delete {
-                layer,
-                code,
-                text,
-                ack,
-            } => {
-                let result = self.apply_idle_mutation(
-                    |connection| delete_dictionary_entry(connection, layer, &code, &text),
-                    |overlay| overlay.remove_entry(layer, &code, &text),
-                );
-                let _ = ack.send(result);
-            }
-            WriterMessage::Clear { scope, ack } => {
-                let result = self.apply_idle_mutation(
-                    |connection| clear_user_rows(connection, scope),
-                    |overlay| match scope {
-                        UserDictionaryClearScope::Frequency => overlay.clear_frequency(),
-                        UserDictionaryClearScope::Permanent => overlay.permanent_entries.clear(),
-                        UserDictionaryClearScope::All => overlay.clear(),
-                    },
-                );
-                let _ = ack.send(result);
-            }
-            WriterMessage::Replace { export, ack } => {
-                let result = require_idle(self.pending.is_empty()).and_then(|()| {
-                    replace_data(&mut self.connection, &export)?;
-                    self.overlay = overlay_from_export(export, self.limits);
-                    self.context_counts = ContextCounts::from_overlay(&self.overlay);
-                    publish_context_snapshot(&self.overlay, &self.context_snapshot);
-                    Ok(())
-                });
-                let _ = ack.send(result);
-            }
-            WriterMessage::Merge { export, ack } => {
-                let _ = ack.send(self.handle_merge(export));
-            }
-            WriterMessage::Shutdown => return false,
-        }
-        true
-    }
-
     fn handle_event_batch(
         &mut self,
         first: LearningEvent,
@@ -228,41 +119,9 @@ impl WriterWorker {
                 Err(mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected) => break,
             }
         }
-        for event in &events {
-            self.overlay.increment(event);
-        }
-        publish_event_batch(&self.overlay, &self.context_snapshot, &events);
-        self.pending.extend(events);
-    }
-
-    fn apply_idle_mutation(
-        &mut self,
-        write_db: impl FnOnce(&mut Connection) -> Result<(), YivacyError>,
-        update_overlay: impl FnOnce(&mut UserOverlay),
-    ) -> Result<(), YivacyError> {
-        require_idle(self.pending.is_empty())?;
-        write_db(&mut self.connection)?;
-        update_overlay(&mut self.overlay);
-        self.context_counts = ContextCounts::from_overlay(&self.overlay);
-        publish_context_snapshot(&self.overlay, &self.context_snapshot);
-        Ok(())
-    }
-
-    fn handle_merge(
-        &mut self,
-        export: UserDataExport,
-    ) -> Result<super::UserDataMergeReport, YivacyError> {
-        require_idle(self.pending.is_empty())?;
-        let (merged, report) = super::merge::prepare_merge(&self.overlay, export)?;
-        // Allocate both publications before committing SQLite.
-        let snapshot = Arc::new(merged.context_snapshot());
-        merge_data(&mut self.connection, &self.overlay, &merged)?;
-        let previous = std::mem::replace(&mut self.overlay, merged);
-        self.context_counts = ContextCounts::from_overlay(&self.overlay);
-        let previous_context = publish_snapshot(&self.context_snapshot, snapshot);
-        drop(previous);
-        drop(previous_context);
-        Ok(report)
+        let mutations = publish_event_batch(&self.published, &events);
+        debug_assert_eq!(mutations.len(), events.len());
+        self.pending.extend(mutations);
     }
 }
 
@@ -271,39 +130,36 @@ pub(super) fn writer_loop(
     limits: StoreLimits,
     receiver: mpsc::Receiver<WriterMessage>,
     ready_sender: SyncSender<Result<(), YivacyError>>,
-    context_snapshot: PublishedContextSnapshot,
+    published: PublishedIndex,
     stats: Arc<QueueCounters>,
     available: Arc<std::sync::atomic::AtomicBool>,
 ) {
-    let (connection, overlay) = match open_connection(&limits, &path).and_then(|connection| {
-        load_overlay(&connection, limits).map(|overlay| (connection, overlay))
+    let connection = match open_connection(&limits, &path).and_then(|connection| {
+        let overlay = load_overlay(&connection, limits)?;
+        drop(replace_published(&published, Arc::new(overlay)));
+        Ok(connection)
     }) {
-        Ok(pair) => {
+        Ok(connection) => {
             available.store(true, Ordering::Release);
-            pair
+            connection
         }
         Err(error) => {
             let _ = ready_sender.send(Err(error));
             return;
         }
     };
-    let retry_delay = Duration::from_millis(limits.retry_initial_ms);
-    let context_counts = ContextCounts::from_overlay(&overlay);
     let mut worker = WriterWorker {
         path,
         limits,
         connection,
-        overlay,
-        context_counts,
-        context_snapshot,
+        published,
         stats,
         available,
         pending: VecDeque::new(),
-        retry_delay,
+        retry_delay: Duration::from_millis(limits.retry_initial_ms),
         retry_at: Instant::now(),
         deferred_message: None,
     };
-    publish_context_snapshot(&worker.overlay, &worker.context_snapshot);
     let _ = ready_sender.send(Ok(()));
     loop {
         if worker.try_flush_batch() {
@@ -314,76 +170,63 @@ pub(super) fn writer_loop(
             NextMessage::RetryDue => continue,
             NextMessage::Disconnected => break,
         };
-        if !worker.handle_message(message, &receiver) {
-            break;
+        match message {
+            WriterMessage::Event(event) => worker.handle_event_batch(event, &receiver),
+            WriterMessage::Sync(task) => {
+                if worker.pending.is_empty() {
+                    task(Ok(WriterSync {
+                        connection: &mut worker.connection,
+                        limits: worker.limits,
+                        published: &worker.published,
+                    }));
+                } else {
+                    task(Err(YivacyError::new(ErrorCode::Io)));
+                }
+            }
+            WriterMessage::Shutdown => break,
         }
-    }
-}
-
-fn require_idle(pending_is_empty: bool) -> Result<(), YivacyError> {
-    if pending_is_empty {
-        Ok(())
-    } else {
-        Err(YivacyError::new(ErrorCode::Io))
     }
 }
 
 pub(super) fn publish_event_batch(
-    overlay: &UserOverlay,
-    published: &RwLock<Arc<UserContextSnapshot>>,
+    published: &RwLock<Arc<UserOverlay>>,
     events: &[LearningEvent],
-) {
-    let batch = PreparedDeltaBatch::from_events(events);
-    if batch.is_empty() {
-        return;
-    }
-    let previous = {
-        let mut guard = published
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(snapshot_mut) = Arc::get_mut(&mut *guard) {
-            snapshot_mut.apply_prepared_in_place(overlay, &batch);
-            if snapshot_mut.delta_entries_len() >= DELTA_COMPACTION_THRESHOLD {
-                drop(guard);
-                let compacted = Arc::new(overlay.context_snapshot());
-                Some(publish_snapshot(published, compacted))
-            } else {
-                None
-            }
-        } else {
-            let current = Arc::clone(&*guard);
-            drop(guard);
-            let next = Arc::new(current.apply_prepared(overlay, &batch));
-            Some(publish_snapshot(published, next))
-        }
-    };
-    drop(previous);
-}
-
-fn publish_context_snapshot(overlay: &UserOverlay, published: &RwLock<Arc<UserContextSnapshot>>) {
-    let previous = publish_snapshot(published, Arc::new(overlay.context_snapshot()));
-    drop(previous);
-}
-
-/// Replaces the published snapshot and hands the previous one back so the
-/// caller can drop it after the lock is released.
-fn publish_snapshot(
-    published: &RwLock<Arc<UserContextSnapshot>>,
-    snapshot: Arc<UserContextSnapshot>,
-) -> Arc<UserContextSnapshot> {
-    let mut published = published
+) -> Vec<EventMutation> {
+    let mut mutations = Vec::with_capacity(events.len());
+    let mut guard = published
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    std::mem::replace(&mut *published, snapshot)
+    if let Some(index) = Arc::get_mut(&mut *guard) {
+        for event in events {
+            if let Some(mutation) = index.apply_event(event) {
+                mutations.push(mutation);
+            }
+        }
+        return mutations;
+    }
+    let current = Arc::clone(&*guard);
+    drop(guard);
+    let mut next = (*current).clone();
+    for event in events {
+        if let Some(mutation) = next.apply_event(event) {
+            mutations.push(mutation);
+        }
+    }
+    let previous = replace_published(published, Arc::new(next));
+    drop(previous);
+    mutations
 }
 
-fn export_overlay(overlay: &UserOverlay) -> Result<Vec<u8>, YivacyError> {
-    let export = UserDataExport {
-        entries: overlay.to_entries(),
-        context_unigrams: overlay.to_context_unigrams(),
-        context_bigrams: overlay.to_context_bigrams(),
-    };
-    serde_json::to_vec_pretty(&export).map_err(|_| YivacyError::new(ErrorCode::Internal))
+/// Replaces the published index and returns the previous snapshot so the
+/// caller drops it outside the lock.
+pub(super) fn replace_published(
+    published: &RwLock<Arc<UserOverlay>>,
+    next: Arc<UserOverlay>,
+) -> Arc<UserOverlay> {
+    let mut guard = published
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    std::mem::replace(&mut *guard, next)
 }
 
 pub(super) fn enqueue_learning_event(

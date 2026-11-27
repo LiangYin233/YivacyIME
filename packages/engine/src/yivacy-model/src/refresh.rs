@@ -7,7 +7,7 @@
 //! Per-stage timings are reported alongside the batch when the
 //! `benchmark-timings` feature is enabled.
 
-use crate::analysis::{best_segments_with_analysis_settings, SegmentationAnalysis};
+use crate::analysis::SegmentationAnalysis;
 use crate::beam::{BeamDecodeEnv, BeamLattice, BeamSearchSettings, BeamStageTimings};
 use crate::octagram::OctagramModel;
 use crate::ranking::CandidateRanker;
@@ -23,7 +23,7 @@ use std::sync::Arc;
 use yivacy_dict::MemoryDictionary;
 use yivacy_pinyin::{can_split_pinyin, canonicalize_code, is_single_vowel_syllable};
 use yivacy_rules::{decoder_defaults, ranking_defaults, EngineParameters, PinyinParameters};
-use yivacy_types::{is_cancelled, LearningSink, LearningToken, Segment, YivacyError};
+use yivacy_types::{is_cancelled, LearningSink, LearningToken, YivacyError};
 
 /// Everything one refresh needs from its caller.
 pub struct CandidateInput<'a> {
@@ -34,26 +34,16 @@ pub struct CandidateInput<'a> {
     pub octagram_context: &'a str,
     /// Display width already consumed by committed selections, in UTF-16 units.
     pub prior_utf16_len: usize,
-    /// Character count already consumed by committed selections.
-    pub prior_char_len: usize,
     pub parameters: &'a Arc<EngineParameters>,
     pub previous_analysis: Option<&'a SegmentationAnalysis>,
-    pub include_segments: bool,
     pub cancellation: Option<&'a AtomicBool>,
 }
 
 /// A finished refresh.
 pub struct CandidateOutput {
     pub analysis: SegmentationAnalysis,
-    pub segments: Vec<Segment>,
     pub candidates: Vec<RefreshedCandidate>,
     pub timings: CandidateStageTimings,
-}
-
-/// Finalized segments and candidates produced for one refresh.
-struct RankedBatch {
-    segments: Vec<Segment>,
-    candidates: Vec<RefreshedCandidate>,
 }
 
 /// Returns whether the code can only ever resolve to one terminal vowel.
@@ -129,7 +119,7 @@ pub fn refresh(
         learning,
         projection,
     };
-    let Some(ranked) = rank_candidates(
+    let Some(candidates) = rank_candidates(
         services,
         input,
         &canonical_code,
@@ -142,8 +132,7 @@ pub fn refresh(
     };
     Ok(Some(CandidateOutput {
         analysis,
-        segments: ranked.segments,
-        candidates: ranked.candidates,
+        candidates,
         timings,
     }))
 }
@@ -155,7 +144,7 @@ fn rank_candidates(
     single_final_query: bool,
     analysis: &SegmentationAnalysis,
     timings: &mut CandidateStageTimings,
-) -> Result<Option<RankedBatch>, YivacyError> {
+) -> Result<Option<Vec<RefreshedCandidate>>, YivacyError> {
     let RefreshServices {
         dictionary,
         octagram,
@@ -167,21 +156,6 @@ fn rank_candidates(
     if is_cancelled(cancellation) {
         return Ok(None);
     }
-    let mut segments = if input.include_segments {
-        let Some(segments) = yivacy_rules::measure_stage!(&mut *timings, segments_ns, {
-            best_segments_with_analysis_settings(
-                dictionary,
-                analysis,
-                ranking_defaults::BOUNDARY_PENALTY_UNITS,
-                cancellation,
-            )?
-        }) else {
-            return Ok(None);
-        };
-        segments
-    } else {
-        Vec::new()
-    };
     let user_context_snapshot = learning.and_then(|sink| sink.context_score_snapshot());
     let user_context_for_ranking = user_context_snapshot
         .as_deref()
@@ -337,21 +311,12 @@ fn rank_candidates(
         ranker.record_partial_candidates(candidates);
     }
 
-    let Some(finalized) = ranker.finalize(
-        projection,
-        input.prior_utf16_len,
-        input.prior_char_len,
-        &mut segments,
-        cancellation,
-        timings,
-    )?
+    let Some(finalized) =
+        ranker.finalize(projection, input.prior_utf16_len, cancellation, timings)?
     else {
         return Ok(None);
     };
-    Ok(Some(RankedBatch {
-        segments,
-        candidates: finalized,
-    }))
+    Ok(Some(finalized))
 }
 
 #[cfg(test)]

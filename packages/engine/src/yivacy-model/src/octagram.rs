@@ -142,7 +142,6 @@ impl EncodedUnicodePrefix {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 struct OctagramScoreKey {
-    model_identity: usize,
     context_suffix: CompactUnicodeKey,
     word_prefix: CompactUnicodeKey,
     word_prefix_covers_word: bool,
@@ -150,14 +149,8 @@ struct OctagramScoreKey {
 }
 
 impl OctagramScoreKey {
-    fn new(
-        model: &OctagramModel,
-        context_suffix: CompactUnicodeKey,
-        word: &PreparedOctagramWord,
-        is_rear: bool,
-    ) -> Self {
+    fn new(context_suffix: CompactUnicodeKey, word: &PreparedOctagramWord, is_rear: bool) -> Self {
         Self {
-            model_identity: std::ptr::from_ref(model) as usize,
             context_suffix,
             word_prefix: word.prefix,
             word_prefix_covers_word: word.prefix_covers_word,
@@ -169,19 +162,7 @@ impl OctagramScoreKey {
 /// Stable identity key for caches that depend only on Octagram's bounded
 /// scoring context suffix.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct OctagramScoringContextKey {
-    model_identity: usize,
-    context_suffix: CompactUnicodeKey,
-}
-
-impl OctagramScoringContextKey {
-    fn new(model: &OctagramModel, context_suffix: CompactUnicodeKey) -> Self {
-        Self {
-            model_identity: std::ptr::from_ref(model) as usize,
-            context_suffix,
-        }
-    }
-}
+pub(crate) struct OctagramScoringContextKey(CompactUnicodeKey);
 
 #[derive(Clone, Copy)]
 struct PreparedContextSuffix {
@@ -201,7 +182,6 @@ impl PreparedContextSuffix {
 /// Context-side work shared while scoring every entry reached by one beam path.
 #[derive(Clone, Copy)]
 pub(crate) struct PreparedOctagramContext {
-    model_identity: usize,
     context_suffix: CompactUnicodeKey,
     suffixes: [PreparedContextSuffix; MAX_CONTEXT_CHARS],
     suffix_count: u8,
@@ -209,10 +189,7 @@ pub(crate) struct PreparedOctagramContext {
 
 impl PreparedOctagramContext {
     pub(crate) fn scoring_suffix_key(&self) -> OctagramScoringContextKey {
-        OctagramScoringContextKey {
-            model_identity: self.model_identity,
-            context_suffix: self.context_suffix,
-        }
+        OctagramScoringContextKey(self.context_suffix)
     }
 
     fn has_any_query_node(&self) -> bool {
@@ -235,7 +212,6 @@ pub(crate) struct PreparedOctagramWord {
     prefix: CompactUnicodeKey,
     encoded_prefix: EncodedUnicodePrefix,
     prefix_covers_word: bool,
-    model_identity: usize,
     rear_value: OnceLock<Option<u32>>,
 }
 
@@ -270,7 +246,7 @@ impl OctagramScoreCache {
         last_word: &str,
     ) -> PreparedOctagramContext {
         let context_suffix = CompactUnicodeKey::suffix_parts(previous_word, last_word);
-        let context_key = OctagramScoringContextKey::new(model, context_suffix);
+        let context_key = OctagramScoringContextKey(context_suffix);
         if let Some(context) = self.contexts.get(&context_key) {
             return *context;
         }
@@ -293,7 +269,7 @@ impl OctagramScoreCache {
         is_rear: bool,
     ) -> f64 {
         let score_key = (self.scores.len() < self.max_entries)
-            .then(|| OctagramScoreKey::new(model, context.context_suffix, word, is_rear));
+            .then(|| OctagramScoreKey::new(context.context_suffix, word, is_rear));
         if let Some(key) = score_key {
             if let Some(score) = self.scores.get(&key) {
                 return *score;
@@ -372,7 +348,6 @@ impl OctagramModel {
             context_start = usize::from(context_end);
         }
         PreparedOctagramContext {
-            model_identity: std::ptr::from_ref(self) as usize,
             context_suffix,
             suffixes,
             suffix_count: context_length as u8,
@@ -382,12 +357,10 @@ impl OctagramModel {
     pub(crate) fn prepare_word(&self, word: &str) -> PreparedOctagramWord {
         let (prefix, prefix_covers_word) = CompactUnicodeKey::from_prefix(word);
         let encoded_prefix = prefix.encode();
-        let model_identity = std::ptr::from_ref(self) as usize;
         PreparedOctagramWord {
             prefix,
             encoded_prefix,
             prefix_covers_word,
-            model_identity,
             rear_value: OnceLock::new(),
         }
     }
@@ -436,11 +409,7 @@ impl OctagramModel {
         }
 
         if is_rear && word.prefix_covers_word {
-            let rear_value = if word.model_identity == std::ptr::from_ref(self) as usize {
-                *word.rear_value.get_or_init(|| self.rear_value(word_query))
-            } else {
-                self.rear_value(word_query)
-            };
+            let rear_value = *word.rear_value.get_or_init(|| self.rear_value(word_query));
             if let Some(value) = rear_value {
                 result =
                     result.max(value as f64 / STORED_VALUE_SCALE + octagram_defaults::REAR_PENALTY);

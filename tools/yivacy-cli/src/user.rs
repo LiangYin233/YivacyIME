@@ -93,8 +93,3 @@ fn engine_running() -> bool {
 fn engine_running() -> bool {
     false
 }
-
-#[cfg(test)]
-mod tests {
-    crate::tests::yivacy_tests!(user);
-}

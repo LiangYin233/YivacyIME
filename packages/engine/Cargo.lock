@@ -969,7 +969,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-host"
-version = "0.24.5"
+version = "0.24.6"
 dependencies = [
  "chrono",
  "garde",
@@ -985,7 +985,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-ipc"
-version = "0.24.5"
+version = "0.24.6"
 dependencies = [
  "rmp-serde",
  "serde",
@@ -1053,7 +1053,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-winpipe"
-version = "0.24.5"
+version = "0.24.6"
 dependencies = [
  "windows",
  "yivacy-ipc",

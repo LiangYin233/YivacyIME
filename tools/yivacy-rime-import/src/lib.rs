@@ -196,22 +196,12 @@ impl BuildState {
                     Some(text) => *name = Some(text.to_owned()),
                     None => self.error(file, 1, "name_must_be_string"),
                 },
-                "version" | "columns" | "yivacy_code_kind" => {}
+                "columns" => {}
                 "sort" => match value.as_str() {
                     Some("by_weight") => {}
                     Some("original") => self.warn(file, 1, "sort_original_ignored"),
                     _ => self.warn(file, 1, "unsupported_metadata_sort"),
                 },
-                "use_preset_vocabulary" => {
-                    if value.as_bool() != Some(false) {
-                        self.error(file, 1, "use_preset_vocabulary_unsupported");
-                    }
-                }
-                "vocabulary" => self.error(file, 1, "vocabulary_unsupported"),
-                "import_tables" => self.warn(file, 1, "import_tables_merged"),
-                "__include" | "patch" | "schema" | "speller" | "translator" => {
-                    self.error(file, 1, format!("unsupported_metadata_{key}"));
-                }
                 _ => self.warn(file, 1, format!("unsupported_metadata_{key}")),
             }
         }

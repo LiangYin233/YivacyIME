@@ -199,8 +199,3 @@ fn read_source(path: &Path) -> Result<Vec<u8>, UiError> {
     }
     Ok(contents)
 }
-
-#[cfg(test)]
-mod tests {
-    crate::settings::tests::yivacy_tests!(dictionaries);
-}

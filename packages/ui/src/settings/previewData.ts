@@ -84,12 +84,7 @@ const defaultSettings: SettingsState = {
   },
   data_dir: previewDataDirectory,
   log_level: "warn",
-  dictionaries: [{
-    file: "yivacyime.dict.yaml",
-    name: "Yivacy 默认词典",
-    rows: 1_066_723,
-    stale: false,
-  }],
+  dictionaries: [],
   octagram_models: PREVIEW_OCTAGRAM_MODELS,
   key_mappings: __YIVACY_DEFAULT_KEY_MAPPINGS__,
   toggle_input_shortcuts: ["left_shift", "right_shift"],

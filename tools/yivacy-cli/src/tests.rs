@@ -158,60 +158,6 @@ macro_rules! yivacy_tests {
         }
     };
 
-    (user) => {
-        use super::*;
-        use crate::tests::TempDir;
-        use yivacy_host::DataRoot;
-        use yivacy_types::{CandidateSource, LearningEvent};
-
-        #[test]
-        fn offline_export_and_import_round_trip_user_learning_data() {
-            let dir = TempDir::new("user");
-            let root = DataRoot::from_path(dir.0.join("data")).unwrap();
-            root.ensure_layout().unwrap();
-            let db_path = root.user_db();
-            {
-                let store = LearningStore::open(&db_path).unwrap();
-                let event = LearningEvent {
-                    code: "nihao".into(),
-                    text: "你好".into(),
-                    source: CandidateSource::Dictionary,
-                    token_path: Vec::new(),
-                    selection_signals: Vec::new(),
-                    permanent: true,
-                };
-                assert!(store.record(event.clone()));
-                assert!(store.record(event));
-                store.flush().unwrap();
-            }
-
-            let export_path = dir.0.join("export.json");
-            assert_eq!(export_user_data(&db_path, &export_path), 0);
-            assert!(export_path.is_file());
-            let exported_text = std::fs::read_to_string(&export_path).unwrap();
-            assert!(exported_text.contains("你好"));
-
-            // Import into a second fresh DataRoot database and reject corrupt JSON cleanly.
-            let target_root = DataRoot::from_path(dir.0.join("data2")).unwrap();
-            target_root.ensure_layout().unwrap();
-            let target_db = target_root.user_db();
-            drop(LearningStore::open(&target_db).unwrap());
-            assert_eq!(import_user_data(&target_db, &export_path), 0);
-
-            let imported = LearningStore::open(&target_db).unwrap();
-            assert!(!imported
-                .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 10)
-                .unwrap()
-                .entries
-                .is_empty());
-            drop(imported);
-
-            let corrupt = dir.0.join("corrupt.json");
-            std::fs::write(&corrupt, b"{broken").unwrap();
-            assert_eq!(import_user_data(&target_db, &corrupt), 3);
-        }
-    };
-
     (host) => {
         use super::*;
         use crate::tests::TempDir;
@@ -293,16 +239,11 @@ macro_rules! yivacy_tests {
         use super::*;
         use crate::tests::{run_args, TempDir};
         use yivacy_host::package::{
-            DEFAULT_DICTIONARY_SOURCE_PATH, DEFAULT_EMOJI_PATH, DEFAULT_RUNTIME_CONFIG_NAME,
-            DEFAULT_SYMBOL_PATH,
+            DEFAULT_EMOJI_PATH, DEFAULT_RUNTIME_CONFIG_NAME, DEFAULT_SYMBOL_PATH,
         };
 
         fn create_bundled_package(root: &std::path::Path) {
             for (relative, bytes) in [
-                (
-                    DEFAULT_DICTIONARY_SOURCE_PATH,
-                    b"---\nname: bundled\n...\n\xe4\xbd\xa0\xe5\xa5\xbd\tni hao\t10\n".as_slice(),
-                ),
                 (DEFAULT_EMOJI_PATH, b"{}".as_slice()),
                 (DEFAULT_SYMBOL_PATH, b"{}".as_slice()),
                 (

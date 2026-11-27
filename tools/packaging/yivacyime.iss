@@ -49,8 +49,6 @@ Source: "{#SourceDir}\manifest.json"; DestDir: "{app}"; Flags: ignoreversion uni
 Source: "{#SourceDir}\assets\logo.ico"; DestDir: "{app}\assets"; Flags: ignoreversion uninsrestartdelete
 Source: "{#SourceDir}\assets\yivacy-zh.ico"; DestDir: "{app}\assets"; Flags: ignoreversion uninsrestartdelete
 Source: "{#SourceDir}\assets\yivacy-en.ico"; DestDir: "{app}\assets"; Flags: ignoreversion uninsrestartdelete
-Source: "{#SourceDir}\assets\dictionary\yivacyime.dict.yaml"; DestDir: "{app}\assets\dictionary"; Flags: ignoreversion uninsrestartdelete
-Source: "{#SourceDir}\assets\dictionary\LICENSES"; DestDir: "{app}\assets\dictionary"; Flags: ignoreversion uninsrestartdelete
 Source: "{#SourceDir}\assets\extensions\emoji.json"; DestDir: "{app}\assets\extensions"; Flags: ignoreversion uninsrestartdelete
 Source: "{#SourceDir}\assets\extensions\symbol.json"; DestDir: "{app}\assets\extensions"; Flags: ignoreversion uninsrestartdelete
 Source: "{#SourceDir}\assets\extensions\LICENSES"; DestDir: "{app}\assets\extensions"; Flags: ignoreversion uninsrestartdelete

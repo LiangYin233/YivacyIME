@@ -371,7 +371,7 @@ fn parses_whitespace_rows_across_column_orders_and_ignores_missing_ellipsis_head
 
     // Header-only YAML without `...` imports 0 rows and emits no diagnostics.
     let header_only = dir.0.join("header_only.dict.yaml");
-    std::fs::write(&header_only, "---\nname: empty\nversion: \"1.0\"\n").unwrap();
+    std::fs::write(&header_only, "---\nname: empty\n").unwrap();
     let r5 = build_file(&header_only).unwrap();
     assert!(
         r5.diagnostics.is_empty(),

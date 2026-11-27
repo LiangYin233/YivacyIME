@@ -44,14 +44,12 @@ pub struct BuildManifest {
 }
 
 pub struct InstalledResources {
-    dictionary_name: String,
-    dictionary_source: Vec<u8>,
     emoji: Vec<u8>,
     symbol: Vec<u8>,
 }
 
 impl InstalledResources {
-    /// Loads bundled dictionary and emoji defaults from a staged or installed directory.
+    /// Loads bundled emoji and symbol defaults from a staged or installed directory.
     pub fn load_from_package(program_dir: &Path) -> io::Result<Self> {
         let read_bundled = |relative: &str, label: &str| {
             std::fs::read(program_dir.join(relative)).map_err(|error| {
@@ -61,23 +59,9 @@ impl InstalledResources {
                 )
             })
         };
-        let dictionary_source = read_bundled(
-            package::DEFAULT_DICTIONARY_SOURCE_PATH,
-            "bundled dictionary",
-        )?;
-        let dictionary_name = Path::new(package::DEFAULT_DICTIONARY_SOURCE_PATH)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| io::Error::other("invalid bundled dictionary file name"))?
-            .to_owned();
         let emoji = read_bundled(package::DEFAULT_EMOJI_PATH, "bundled emoji overrides")?;
         let symbol = read_bundled(package::DEFAULT_SYMBOL_PATH, "bundled symbol overrides")?;
-        Ok(Self {
-            dictionary_name,
-            dictionary_source,
-            emoji,
-            symbol,
-        })
+        Ok(Self { emoji, symbol })
     }
 
     /// Writes the bundled sources and keeps a usable user configuration.
@@ -100,8 +84,6 @@ impl InstalledResources {
     fn install_resources(&self, root: &mut DataTransaction<'_>) -> io::Result<()> {
         root.ensure_layout()
             .map_err(|_| io::Error::other("could not create data layout"))?;
-        root.write_dictionary_source(&self.dictionary_name, &self.dictionary_source)
-            .map_err(io::Error::other)?;
         files::atomic_copy_bytes_if_absent(&root.emoji_overrides_path(), &self.emoji)?;
         files::atomic_copy_bytes_if_absent(&root.symbol_overrides_path(), &self.symbol)?;
         Ok(())

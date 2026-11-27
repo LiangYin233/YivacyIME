@@ -61,9 +61,7 @@ export function createSampleSettings(overrides = {}) {
     },
     data_dir: "C:\\Users\\test\\AppData\\Local\\YivacyIME",
     log_level: "warn",
-    dictionaries: [
-      { file: "yivacyime.dict.yaml", name: "Yivacy 默认词典", rows: 1000, stale: false },
-    ],
+    dictionaries: [],
     octagram_models: [],
     key_mappings: [],
     toggle_input_shortcuts: ["left_shift", "right_shift"],

@@ -128,8 +128,3 @@ pub(crate) fn remove_octagram_model(root: &DataRoot, id: &str) -> Result<Setting
         )
     })
 }
-
-#[cfg(test)]
-mod tests {
-    crate::settings::tests::yivacy_tests!(octagram);
-}

@@ -117,7 +117,6 @@ export function DictionariesPage() {
           <strong>合并为一个词库</strong>
           <p>
             所有 .dict.yaml 会合并成一个缓存，没有逐个启用或停用；同码同词取最大权重。没有词库时缓存为空。
-            许可证见应用安装目录下的 assets/dictionary/LICENSES。
           </p>
         </div>
       </section>

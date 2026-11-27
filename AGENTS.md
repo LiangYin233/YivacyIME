@@ -69,7 +69,7 @@ For implementation tasks, autonomously bump the affected group once after the im
 
 Use `cargo xtask version show|check`, `cargo xtask version <engine|app|both> <patch|minor|major>`, or `cargo xtask version set <engine|app> <x.x.x>` instead of editing versions by hand. Keep semantic versions separate from Git provenance (`EngineStatus.engine_version` tracks `yivacy-engine`, `engine_commit` tracks Git metadata, and `artifacts/manifest.json` records both).
 
-To release, commit release changes first and run `cargo xtask release <engine|app|both>` (requires a clean working tree and unused target tags; validates, packages, and creates local annotated tags).
+To release, commit release changes first and run `cargo xtask release <engine|app|both>` (requires a clean working tree, unused target tags, and Inno Setup 6 `ISCC.exe`; validates, packages, builds the installer, and creates local annotated tags).
 
 ## Validation and packaging
 
@@ -82,6 +82,8 @@ To release, commit release changes first and run `cargo xtask release <engine|ap
 ### Packaging & runtime resources
 
 Run `cargo xtask package` once right before committing whenever pending changes touch shipped code or packaged runtime inputs (Rust/frontend source, shipped config, packaging scripts, icons, or packaged assets/manifests)—even if the user only asks to commit. Skip it for read-only, doc-only, or test-only tasks, and during intermediate edits, unless explicitly requested.
+
+Run `cargo xtask installer` (requires Inno Setup 6 `ISCC.exe`) after `cargo xtask package` to compile `tools/packaging/yivacyime.iss` into `artifacts/YivacyIME-Setup-<app_version>.exe` whenever pending changes touch installer packaging scripts or when producing a distributable installer.
 
 The staged runtime lives in `artifacts/` (never claim a build is complete from `target/` alone). Keep packaged UI and canonical `assets/` icons inside `artifacts/` (`assets/` is where TSF looks them up). Package `assets/dictionary/yivacyime.dict.yaml` and `LICENSES` only; installation and recovery compile them into `dictionary/build/`.
 

@@ -163,6 +163,28 @@ macro_rules! yivacy_tests {
                 iss.contains("{#SourceDir}\\manifest.json"),
                 "packaging/yivacyime.iss is missing manifest.json"
             );
+            assert!(
+                !iss.contains("restartreplace"),
+                "packaging/yivacyime.iss must not stage restartreplace for runtime files"
+            );
+            assert!(
+                iss.contains("'is-*.tmp'"),
+                "packaging/yivacyime.iss must sweep is-*.tmp before installing"
+            );
+            for binary in [
+                "yivacy.exe",
+                "yivacy-server.exe",
+                "yivacy-ui.exe",
+                "yivacy_tsf.dll",
+            ] {
+                assert!(
+                    iss.lines().any(|line| {
+                        line.contains(&format!("{{#SourceDir}}\\{binary}"))
+                            && line.contains("BeforeInstall: RenameLockedTarget")
+                    }),
+                    "packaging/yivacyime.iss must rename locked {binary} aside before install"
+                );
+            }
         }
     };
 }

@@ -40,10 +40,10 @@ Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 Name: "cleardata"; Description: "清空现有用户数据并重新初始化"; Flags: unchecked
 
 [Files]
-Source: "{#SourceDir}\yivacy.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
-Source: "{#SourceDir}\yivacy-server.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
-Source: "{#SourceDir}\yivacy-ui.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
-Source: "{#SourceDir}\yivacy_tsf.dll"; DestDir: "{app}"; BeforeInstall: RenameLockedTsfDll; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "{#SourceDir}\yivacy.exe"; DestDir: "{app}"; BeforeInstall: RenameLockedTarget; Flags: ignoreversion uninsrestartdelete
+Source: "{#SourceDir}\yivacy-server.exe"; DestDir: "{app}"; BeforeInstall: RenameLockedTarget; Flags: ignoreversion uninsrestartdelete
+Source: "{#SourceDir}\yivacy-ui.exe"; DestDir: "{app}"; BeforeInstall: RenameLockedTarget; Flags: ignoreversion uninsrestartdelete
+Source: "{#SourceDir}\yivacy_tsf.dll"; DestDir: "{app}"; BeforeInstall: RenameLockedTarget; Flags: ignoreversion uninsrestartdelete
 Source: "{#SourceDir}\config.default.json"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
 Source: "{#SourceDir}\manifest.json"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
 Source: "{#SourceDir}\assets\logo.ico"; DestDir: "{app}\assets"; Flags: ignoreversion uninsrestartdelete
@@ -93,48 +93,88 @@ begin
   Result := '';
 end;
 
-procedure SweepPendingDelete(PendingDir: string);
+function PendingDeleteDir: string;
+begin
+  Result := ExpandConstant('{app}\.yivacy-pending-delete');
+end;
+
+procedure SweepMatchingFiles(DirPath: string; Pattern: string);
 var
   FindRec: TFindRec;
 begin
-  if not DirExists(PendingDir) then
+  if not FindFirst(DirPath + '\' + Pattern, FindRec) then
     Exit;
-  if FindFirst(PendingDir + '\*', FindRec) then
-  begin
-    try
-      repeat
-        if (FindRec.Name <> '.') and (FindRec.Name <> '..') and
-           ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0) then
-          DeleteFile(PendingDir + '\' + FindRec.Name);
-      until not FindNext(FindRec);
-    finally
-      FindClose(FindRec);
-    end;
+  try
+    repeat
+      if (FindRec.Name <> '.') and (FindRec.Name <> '..') and
+         ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0) then
+        DeleteFile(DirPath + '\' + FindRec.Name);
+    until not FindNext(FindRec);
+  finally
+    FindClose(FindRec);
   end;
-  RemoveDir(PendingDir);
 end;
 
-procedure RenameLockedTsfDll;
+procedure SweepPendingInstallArtifacts;
 var
+  AppDir: string;
   PendingDir: string;
-  DllPath: string;
+begin
+  AppDir := ExpandConstant('{app}');
+  PendingDir := PendingDeleteDir;
+  SweepMatchingFiles(PendingDir, '*');
+  RemoveDir(PendingDir);
+  SweepMatchingFiles(AppDir, 'is-*.tmp');
+end;
+
+function BuildBackupPath(PendingDir: string; TargetPath: string): string;
+var
+  BaseName: string;
+  Stamp: string;
+  Counter: Integer;
+  Candidate: string;
+begin
+  BaseName := ExtractFileName(TargetPath);
+  Stamp := GetDateTimeString('yyyymmddhhnnss', #0, #0);
+  Counter := 0;
+  repeat
+    Candidate := PendingDir + '\' + BaseName + '.' + Stamp + '.' + IntToStr(Counter) + '.old';
+    Counter := Counter + 1;
+  until not FileExists(Candidate);
+  Result := Candidate;
+end;
+
+procedure RenameLockedTarget;
+var
+  TargetPath: string;
+  PendingDir: string;
   BackupPath: string;
 begin
-  PendingDir := ExpandConstant('{app}\.yivacy-pending-delete');
-  SweepPendingDelete(PendingDir);
-  DllPath := ExpandConstant('{app}\yivacy_tsf.dll');
-  if FileExists(DllPath) then
+  TargetPath := ExpandConstant(CurrentFileName);
+  if not FileExists(TargetPath) then
+    Exit;
+  PendingDir := PendingDeleteDir;
+  if not ForceDirectories(PendingDir) then
   begin
-    ForceDirectories(PendingDir);
-    BackupPath := PendingDir + '\yivacy_tsf.dll.' + GetDateTimeString('yyyymmddhhnnss', #0, #0) + '.old';
-    if RenameFile(DllPath, BackupPath) then
-    begin
-      if DeleteFile(BackupPath) then
-        RemoveDir(PendingDir)
-      else
-        MoveFileExW(BackupPath, 0, MOVEFILE_DELAY_UNTIL_REBOOT);
-    end;
+    Log('RenameLockedTarget: ForceDirectories failed for ' + PendingDir);
+    Exit;
   end;
+  BackupPath := BuildBackupPath(PendingDir, TargetPath);
+  if not RenameFile(TargetPath, BackupPath) then
+  begin
+    Log('RenameLockedTarget: RenameFile failed for ' + TargetPath);
+    Exit;
+  end;
+  if DeleteFile(BackupPath) then
+    RemoveDir(PendingDir)
+  else if not MoveFileExW(BackupPath, 0, MOVEFILE_DELAY_UNTIL_REBOOT) then
+    Log('RenameLockedTarget: MoveFileExW failed for ' + BackupPath);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then
+    SweepPendingInstallArtifacts;
 end;
 
 function HasCommandLineSwitch(SwitchName: string): Boolean;

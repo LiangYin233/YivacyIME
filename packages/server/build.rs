@@ -5,6 +5,7 @@ use std::process::Command;
 #[cfg(not(test))]
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=Cargo.toml");
 
     let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
         .map(PathBuf::from)
@@ -17,6 +18,12 @@ fn main() {
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "unknown".to_owned());
     println!("cargo:rustc-env=YIVACY_ENGINE_COMMIT={commit}");
+
+    yivacy_winres::embed_version_resource(&yivacy_winres::PackageMetadata {
+        target: yivacy_winres::ResourceTarget::Binary("yivacy-server"),
+        file_description: "Yivacy IME Engine Server",
+        file_name: "yivacy-server.exe",
+    });
 }
 
 fn git_path(working_dir: &Path, args: &[&str]) -> Option<String> {

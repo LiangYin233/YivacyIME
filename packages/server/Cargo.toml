@@ -19,6 +19,9 @@ yivacy-ipc.workspace = true
 yivacy-user.workspace = true
 yivacy-winpipe.workspace = true
 
+[build-dependencies]
+yivacy-winres.workspace = true
+
 [dev-dependencies]
 yivacy-dict.workspace = true
 

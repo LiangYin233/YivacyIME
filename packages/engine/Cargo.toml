@@ -37,10 +37,10 @@ members = [
     "src/yivacy-model",
     "../server",
 ]
-exclude = ["../shared/host", "../shared/ipc", "../shared/winpipe"]
+exclude = ["../shared/host", "../shared/ipc", "../shared/winpipe", "../shared/winres"]
 
 [workspace.package]
-version = "0.23.0"
+version = "0.23.1"
 edition = "2021"
 rust-version = "1.96"
 license = "MIT"
@@ -58,6 +58,7 @@ yivacy-engine = { path = "." }
 yivacy-host = { path = "../shared/host" }
 yivacy-ipc = { path = "../shared/ipc" }
 yivacy-winpipe = { path = "../shared/winpipe" }
+yivacy-winres = { path = "../shared/winres" }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = { version = "=1.0.149" }
 memmap2 = { version = "=0.9.11" }

@@ -26,6 +26,7 @@ const HOST_COMPONENTS: &[&str] = &[
     "packages/tsf",
     "packages/ui/src-tauri",
     "packages/shared/host",
+    "packages/shared/winres",
     "tools/yivacy-cli",
     "tools/yivacy-harness",
 ];
@@ -61,6 +62,9 @@ const SERVER_ALLOWED: &[&str] = &[
     "yivacy-user",
     "yivacy-winpipe",
 ];
+
+/// Build-script-only crates allowed for the engine server.
+const SERVER_BUILD_ALLOWED: &[&str] = &["yivacy-winres"];
 
 /// Portable crates the engine orchestration facade links directly.
 const CORE_ALLOWED: &[&str] = &[
@@ -110,10 +114,15 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
             "the engine server must stay a binary; remove the [lib] target from {SERVER_MANIFEST}"
         ));
     }
-    check_manifest_dependencies(&server_manifest, SERVER_ALLOWED, "the engine server")?;
+    check_manifest_dependencies(
+        &server_manifest,
+        SERVER_ALLOWED,
+        SERVER_BUILD_ALLOWED,
+        "the engine server",
+    )?;
 
     let host_manifest = read_manifest(root, HOST_MANIFEST)?;
-    check_manifest_dependencies(&host_manifest, HOST_ALLOWED, "shared host services")?;
+    check_manifest_dependencies(&host_manifest, HOST_ALLOWED, &[], "shared host services")?;
     for component in HOST_COMPONENTS {
         check_source_module_paths(&root.join(component))?;
     }
@@ -131,11 +140,12 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
         .parse()
         .map_err(|error| format!("could not parse {ENGINE_MANIFEST}: {error}"))?;
     check_engine_manifest_neutral(&library_manifest, Path::new(ENGINE_MANIFEST))?;
-    check_manifest_dependencies(&library_manifest, CORE_ALLOWED, "the engine facade")?;
+    check_manifest_dependencies(&library_manifest, CORE_ALLOWED, &[], "the engine facade")?;
     let extensions_manifest = read_manifest(root, EXTENSIONS_MANIFEST)?;
     check_manifest_dependencies(
         &extensions_manifest,
         EXTENSIONS_ALLOWED,
+        &[],
         "the engine extensions crate",
     )?;
     check_engine_platform_neutral(root, &engine_root_manifest)?;
@@ -303,22 +313,28 @@ fn engine_platform_marker(source: &str) -> Option<&'static str> {
     .find(|marker| source.contains(marker))
 }
 
-/// Rejects every shipped dependency outside `allowed`.
+/// Rejects every shipped dependency outside `allowed` and build dependency outside `build_allowed`.
 ///
 /// Test-only sections are skipped: a `[dev-dependencies]` entry never reaches
 /// the packaged artifact.
 fn check_manifest_dependencies(
     manifest: &Document,
     allowed: &[&str],
+    build_allowed: &[&str],
     subject: &str,
 ) -> Result<(), String> {
     for (section, dependency) in manifest_dependencies(manifest) {
         if section.ends_with("dev-dependencies") {
             continue;
         }
-        if !allowed.contains(&dependency.as_str()) {
+        let section_allowed = if section.ends_with("build-dependencies") {
+            build_allowed
+        } else {
+            allowed
+        };
+        if !section_allowed.contains(&dependency.as_str()) {
             return Err(format!(
-                "{subject} may only link {allowed:?}; {dependency} is declared in [{section}]"
+                "{subject} may only link {section_allowed:?} in [{section}]; found {dependency}"
             ));
         }
     }

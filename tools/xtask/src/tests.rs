@@ -90,6 +90,19 @@ macro_rules! yivacy_tests {
             )
             .unwrap();
             assert!(check_source_module_paths(&crate_root).is_err());
+
+            let build_dep_doc: toml_edit::Document =
+                "[dependencies]\nserde = \"1\"\n[build-dependencies]\nyivacy-winres = \"0.1\"\n"
+                    .parse()
+                    .unwrap();
+            assert!(check_manifest_dependencies(
+                &build_dep_doc,
+                &["serde"],
+                &["yivacy-winres"],
+                "test",
+            )
+            .is_ok());
+            assert!(check_manifest_dependencies(&build_dep_doc, &["serde"], &[], "test").is_err());
         }
     };
 

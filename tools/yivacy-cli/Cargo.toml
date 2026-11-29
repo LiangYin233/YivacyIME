@@ -28,5 +28,8 @@ windows = { workspace = true, features = [
     "Win32_UI_Shell",
 ] }
 
+[build-dependencies]
+yivacy-winres.workspace = true
+
 [lints]
 workspace = true

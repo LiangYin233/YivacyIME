@@ -112,9 +112,9 @@ pub(crate) fn show_settings_window(app: &AppHandle) -> Result<(), UiError> {
 
 #[cfg(windows)]
 fn bring_window_to_foreground(window: &WebviewWindow) {
-    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::System::Threading::GetCurrentProcessId;
     use windows::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
+        AllowSetForegroundWindow, BringWindowToTop, GetForegroundWindow, SetForegroundWindow,
         SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
     };
 
@@ -123,29 +123,16 @@ fn bring_window_to_foreground(window: &WebviewWindow) {
     };
     // SAFETY: `hwnd` is a valid top-level window handle returned by Tauri for the settings window.
     unsafe {
+        let _ = AllowSetForegroundWindow(GetCurrentProcessId());
         let _ = BringWindowToTop(hwnd);
         if SetForegroundWindow(hwnd).as_bool() {
             return;
-        }
-        let foreground = GetForegroundWindow();
-        let fg_thread = if !foreground.is_invalid() && foreground != hwnd {
-            GetWindowThreadProcessId(foreground, None)
-        } else {
-            0
-        };
-        let cur_thread = GetCurrentThreadId();
-        if fg_thread != 0
-            && fg_thread != cur_thread
-            && AttachThreadInput(cur_thread, fg_thread, true).as_bool()
-        {
-            let _ = BringWindowToTop(hwnd);
-            let _ = SetForegroundWindow(hwnd);
-            let _ = AttachThreadInput(cur_thread, fg_thread, false);
         }
         if GetForegroundWindow() != hwnd {
             let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
             let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
             let _ = SetWindowPos(hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags);
+            let _ = BringWindowToTop(hwnd);
             let _ = SetForegroundWindow(hwnd);
         }
     }

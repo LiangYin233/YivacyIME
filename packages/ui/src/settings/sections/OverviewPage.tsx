@@ -22,45 +22,12 @@ const PRIVACY_GUARANTEES = [
   },
 ] as const;
 
-const OPENCC_OPTION_GROUPS: { label: string; options: { value: OpenCcProfile; label: string }[] }[] = [
-  {
-    label: "简体中文出发",
-    options: [
-      { value: "s2t", label: "简体 → 繁体" },
-      { value: "s2tw", label: "简体 → 台湾正体" },
-      { value: "s2twp", label: "简体 → 台湾正体（含惯用词）" },
-      { value: "s2hk", label: "简体 → 香港繁体" },
-      { value: "s2hkp", label: "简体 → 香港繁体（含惯用词）" },
-    ],
-  },
-  {
-    label: "繁体中文出发",
-    options: [
-      { value: "t2s", label: "繁体 → 简体" },
-      { value: "t2tw", label: "繁体 → 台湾正体" },
-      { value: "t2twp", label: "繁体 → 台湾正体（含惯用词）" },
-      { value: "t2hk", label: "繁体 → 香港繁体" },
-      { value: "t2hkp", label: "繁体 → 香港繁体（含惯用词）" },
-    ],
-  },
-  {
-    label: "台湾正体出发",
-    options: [
-      { value: "tw2s", label: "台湾正体 → 简体" },
-      { value: "tw2sp", label: "台湾正体 → 简体（含惯用词）" },
-      { value: "tw2t", label: "台湾正体 → 繁体" },
-      { value: "tw2tp", label: "台湾正体 → 繁体（含惯用词）" },
-    ],
-  },
-  {
-    label: "香港繁体出发",
-    options: [
-      { value: "hk2s", label: "香港繁体 → 简体" },
-      { value: "hk2sp", label: "香港繁体 → 简体（含惯用词）" },
-      { value: "hk2t", label: "香港繁体 → 繁体" },
-      { value: "hk2tp", label: "香港繁体 → 繁体（含惯用词）" },
-    ],
-  },
+const OPENCC_OPTIONS: { value: OpenCcProfile; label: string }[] = [
+  { value: "s2t", label: "简体 → 繁体" },
+  { value: "s2tw", label: "简体 → 台湾正体" },
+  { value: "s2twp", label: "简体 → 台湾正体（含惯用词）" },
+  { value: "s2hk", label: "简体 → 香港繁体" },
+  { value: "s2hkp", label: "简体 → 香港繁体（含惯用词）" },
 ];
 
 const TOGGLE_SHORTCUTS: { id: ToggleShortcutKeyId; label: string }[] = [
@@ -251,12 +218,8 @@ export function OverviewPage() {
                 )}
               >
                 <option value="unchanged">保持原文</option>
-                {OPENCC_OPTION_GROUPS.map((group) => (
-                  <optgroup key={group.label} label={group.label}>
-                    {group.options.map((option) => (
-                      <option key={option.value} value={option.value}>{option.label}</option>
-                    ))}
-                  </optgroup>
+                {OPENCC_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>{option.label}</option>
                 ))}
               </SettingsSelect>
             </label>

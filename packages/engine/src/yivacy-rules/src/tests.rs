@@ -19,7 +19,7 @@ macro_rules! yivacy_tests {
             assert!(!loaded_legacy.emoji_enabled);
             assert!(loaded_legacy.symbol_enabled);
 
-            assert_eq!(OpenCcProfile::ALL.len(), 19);
+            assert_eq!(OpenCcProfile::ALL.len(), 6);
             let mut names = BTreeSet::new();
             for profile in OpenCcProfile::ALL {
                 let json = serde_json::to_string(&profile).unwrap();

@@ -4,20 +4,25 @@
 //! into one dictionary image plus a manifest. Row-level problems become
 //! diagnostics; any error diagnostic invalidates the whole build.
 
+use opencc_fmmseg::{OpenCC, OpenccConfig};
+use pinyin::{Pinyin, ToPinyinMulti};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::OnceLock;
 use yivacy_dict::{DictionaryBuilder, DictionaryEntry, DictionaryInsertOutcome, MemoryDictionary};
 use yivacy_host::files::{
     discover_dictionary_sources, modified_unix_nanos, sha256_hex, DictionarySourceFile,
 };
 pub use yivacy_host::{BuildManifest, DiagnosticSeverity, ImportDiagnostic, SourceFile};
 use yivacy_pinyin::{
-    canonicalize_syllable, flatten_code, infer_reading, is_pinyin_syllable, normalize_code_char,
-    MAX_CODE_LENGTH,
+    canonicalize_syllable, flatten_code, infer_reading, is_erased_spelling, is_pinyin_syllable,
+    normalize_code_char, MAX_CODE_LENGTH,
 };
 use yivacy_types::{is_valid_entry_text, ErrorCode, YivacyError};
+
+const MAX_AUTO_PINYIN_VARIANTS: usize = 16;
 
 /// Result of compiling one source file or a whole source directory.
 pub struct BuildReport {
@@ -110,6 +115,7 @@ fn hash_source(file: &str, bytes: &[u8], digest: &mut Sha256) {
 /// Column layout and code kind of one source file header.
 struct RimeHeader {
     columns: Vec<String>,
+    columns_explicit: bool,
     literal_codes: bool,
 }
 
@@ -117,9 +123,28 @@ struct RimeHeader {
 struct BuildState {
     builder: DictionaryBuilder,
     diagnostics: Vec<ImportDiagnostic>,
+    opencc: OnceLock<OpenCC>,
 }
 
 impl BuildState {
+    fn converter(&self) -> &OpenCC {
+        self.opencc.get_or_init(|| {
+            let mut converter = OpenCC::new();
+            converter.set_parallel(false);
+            converter
+        })
+    }
+
+    fn to_simplified<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        if text.is_ascii() {
+            return Cow::Borrowed(text);
+        }
+        Cow::Owned(
+            self.converter()
+                .convert_with_config(text, OpenccConfig::T2s, false),
+        )
+    }
+
     fn push_diagnostic(
         &mut self,
         severity: DiagnosticSeverity,
@@ -159,6 +184,7 @@ impl BuildState {
                 self.error(file, 1, "invalid_yaml_header");
                 Some(RimeHeader {
                     columns: default_columns(),
+                    columns_explicit: false,
                     literal_codes: false,
                 })
             }
@@ -206,24 +232,25 @@ impl BuildState {
             }
         }
 
-        let columns = match mapping.get(serde_yaml::Value::String("columns".to_owned())) {
-            None => default_columns(),
-            Some(value) => {
-                let Some(values) = value.as_sequence() else {
-                    self.error(file, 1, "columns_must_be_sequence");
-                    return None;
-                };
-                let Some(columns) = values
-                    .iter()
-                    .map(|value| value.as_str().map(str::to_owned))
-                    .collect::<Option<Vec<_>>>()
-                else {
-                    self.error(file, 1, "columns_must_be_strings");
-                    return None;
-                };
-                columns
-            }
-        };
+        let (columns_explicit, columns) =
+            match mapping.get(serde_yaml::Value::String("columns".to_owned())) {
+                None => (false, default_columns()),
+                Some(value) => {
+                    let Some(values) = value.as_sequence() else {
+                        self.error(file, 1, "columns_must_be_sequence");
+                        return None;
+                    };
+                    let Some(columns) = values
+                        .iter()
+                        .map(|value| value.as_str().map(str::to_owned))
+                        .collect::<Option<Vec<_>>>()
+                    else {
+                        self.error(file, 1, "columns_must_be_strings");
+                        return None;
+                    };
+                    (true, columns)
+                }
+            };
         if columns.is_empty()
             || columns
                 .iter()
@@ -236,10 +263,8 @@ impl BuildState {
             self.error(file, 1, "columns_contain_duplicate_field");
             return None;
         }
-        if !columns.iter().any(|column| column == "text")
-            || !columns.iter().any(|column| column == "code")
-        {
-            self.error(file, 1, "columns_require_text_and_code");
+        if !columns.iter().any(|column| column == "text") {
+            self.error(file, 1, "columns_require_text");
             return None;
         }
         let literal_codes =
@@ -251,8 +276,13 @@ impl BuildState {
                     return None;
                 }
             };
+        if literal_codes && !columns.iter().any(|column| column == "code") {
+            self.error(file, 1, "yivacy_code_kind_literal_requires_code");
+            return None;
+        }
         Some(RimeHeader {
             columns,
+            columns_explicit,
             literal_codes,
         })
     }
@@ -265,7 +295,7 @@ impl BuildState {
         header: &RimeHeader,
     ) -> usize {
         let mut accepted_rows = 0usize;
-        let layout = ColumnLayout::from_columns(&header.columns);
+        let layout = ColumnLayout::from_header(header);
         let mut tab_parts = Vec::new();
         let mut ws_tokens = Vec::new();
         for (offset, line) in rows.lines().enumerate() {
@@ -279,40 +309,10 @@ impl BuildState {
                 self.error(file, line_number, "row_has_too_few_columns");
                 continue;
             };
-            let text = fields.text;
-            let raw_code = fields.code;
-            let normalized_raw_code = if header.literal_codes {
-                raw_code.chars().map(normalize_code_char).collect()
-            } else {
-                normalize_pinyin_source_code(raw_code.as_ref())
-            };
-            let has_explicit_boundaries = normalized_raw_code
-                .chars()
-                .any(|ch| ch.is_whitespace() || ch == '\'');
-            let (raw_tokens, raw_joined) = if has_explicit_boundaries {
-                let mut joined = String::with_capacity(normalized_raw_code.len());
-                let tokens: Vec<&str> = normalized_raw_code
-                    .split(|ch: char| ch.is_whitespace() || ch == '\'')
-                    .filter(|token| !token.is_empty())
-                    .inspect(|token| joined.push_str(token))
-                    .collect();
-                (tokens, std::borrow::Cow::Owned(joined))
-            } else {
-                (
-                    Vec::new(),
-                    std::borrow::Cow::Borrowed(normalized_raw_code.as_str()),
-                )
-            };
-            if !is_valid_entry_text(text) {
+            let raw_text = fields.text;
+            let text = self.to_simplified(raw_text.as_ref()).into_owned();
+            if !is_valid_entry_text(&text) {
                 self.error(file, line_number, "text_is_empty_or_too_long");
-                continue;
-            }
-            if raw_joined.is_empty() || raw_joined.chars().count() > MAX_CODE_LENGTH {
-                self.error(file, line_number, "code_is_empty_or_too_long");
-                continue;
-            }
-            if !raw_joined.bytes().all(|byte| byte.is_ascii_lowercase()) {
-                self.warn(file, line_number, "code_contains_unsupported_chars");
                 continue;
             }
             let weight = match fields.weight {
@@ -325,52 +325,223 @@ impl BuildState {
                     }
                 },
             };
-            if fields
+            let annotation = fields
                 .annotation
-                .is_some_and(|annotation| !is_valid_entry_text(annotation))
+                .map(|value| self.to_simplified(value).into_owned());
+            if annotation
+                .as_deref()
+                .is_some_and(|value| !is_valid_entry_text(value))
             {
                 self.error(file, line_number, "annotation_is_too_long");
                 continue;
             }
-            let syllables = if header.literal_codes {
-                None
-            } else if has_explicit_boundaries {
-                let canonical: Vec<String> = raw_tokens
-                    .iter()
-                    .map(|token| canonicalize_syllable(token))
-                    .collect();
-                canonical
-                    .iter()
-                    .any(|token| is_pinyin_syllable(token))
-                    .then_some(canonical)
-            } else if !text.is_ascii() {
-                infer_reading(text, &flatten_code(&raw_joined))
-            } else {
-                None
+
+            let target = RowTarget {
+                file,
+                line_number,
+                weight,
+                annotation: annotation.as_deref(),
             };
-            let mut entry = match syllables {
-                Some(syllables) => DictionaryEntry::from_syllables(text, syllables, weight),
-                None => DictionaryEntry::from_literal_code(text, raw_joined.into_owned(), weight),
+            let accepted = match fields.code {
+                Some(raw_code) => self.push_explicit_code_row(
+                    target,
+                    header.literal_codes,
+                    &text,
+                    raw_code.as_ref(),
+                ),
+                None => self.push_auto_pinyin_row(target, raw_text.as_ref(), &text),
             };
-            if let Some(annotation) = fields.annotation {
-                entry = entry.with_annotation(annotation);
-            }
-            accepted_rows += 1;
-            match self.builder.push(entry) {
-                Ok(DictionaryInsertOutcome::DuplicateMerged) => {
-                    self.warn(file, line_number, "duplicate_merged_max");
-                }
-                Ok(DictionaryInsertOutcome::Inserted | DictionaryInsertOutcome::Skipped) => {}
-                Err(error) => {
-                    self.error(
-                        file,
-                        line_number,
-                        format!("dictionary_entry_rejected_{}", error.code().as_u32()),
-                    );
-                }
+            if accepted {
+                accepted_rows += 1;
             }
         }
         accepted_rows
+    }
+
+    fn push_explicit_code_row(
+        &mut self,
+        target: RowTarget<'_>,
+        literal_codes: bool,
+        text: &str,
+        raw_code: &str,
+    ) -> bool {
+        let normalized_raw_code: String = if literal_codes {
+            raw_code.chars().map(normalize_code_char).collect()
+        } else {
+            normalize_pinyin_source_code(raw_code)
+        };
+        let has_explicit_boundaries = normalized_raw_code
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch == '\'');
+        let (raw_tokens, raw_joined) = if has_explicit_boundaries {
+            let mut joined = String::with_capacity(normalized_raw_code.len());
+            let tokens: Vec<&str> = normalized_raw_code
+                .split(|ch: char| ch.is_whitespace() || ch == '\'')
+                .filter(|token| !token.is_empty())
+                .inspect(|token| joined.push_str(token))
+                .collect();
+            (tokens, Cow::Owned(joined))
+        } else {
+            (Vec::new(), Cow::Borrowed(normalized_raw_code.as_str()))
+        };
+        if raw_joined.is_empty() || raw_joined.chars().count() > MAX_CODE_LENGTH {
+            self.error(target.file, target.line_number, "code_is_empty_or_too_long");
+            return false;
+        }
+        if !raw_joined.bytes().all(|byte| byte.is_ascii_lowercase()) {
+            self.warn(
+                target.file,
+                target.line_number,
+                "code_contains_unsupported_chars",
+            );
+            return false;
+        }
+        let syllables = if literal_codes {
+            None
+        } else if has_explicit_boundaries {
+            let canonical: Vec<String> = raw_tokens
+                .iter()
+                .map(|token| canonicalize_syllable(token))
+                .collect();
+            canonical
+                .iter()
+                .any(|token| is_pinyin_syllable(token))
+                .then_some(canonical)
+        } else if !text.is_ascii() {
+            infer_reading(text, &flatten_code(&raw_joined))
+        } else {
+            None
+        };
+        let entry = match syllables {
+            Some(syllables) => DictionaryEntry::from_syllables(text, syllables, target.weight),
+            None => {
+                DictionaryEntry::from_literal_code(text, raw_joined.into_owned(), target.weight)
+            }
+        };
+        self.push_entry(target, entry);
+        true
+    }
+
+    fn push_auto_pinyin_row(&mut self, target: RowTarget<'_>, raw_text: &str, text: &str) -> bool {
+        let plan = match self.plan_auto_pinyin(raw_text) {
+            Ok(plan) => plan,
+            Err(diagnostic) => {
+                self.warn(target.file, target.line_number, diagnostic);
+                return false;
+            }
+        };
+        match plan {
+            AutoPinyinPlan::ErasedOnly => true,
+            AutoPinyinPlan::LiteralAscii(code) => {
+                if code.is_empty() || code.len() > MAX_CODE_LENGTH {
+                    self.error(target.file, target.line_number, "code_is_empty_or_too_long");
+                    return false;
+                }
+                self.push_entry(
+                    target,
+                    DictionaryEntry::from_literal_code(text, code, target.weight),
+                );
+                true
+            }
+            AutoPinyinPlan::SyllableChoices(choices) => {
+                let variants = expand_syllable_choices(&choices);
+                if variants.iter().any(|syllables| {
+                    let code_len: usize = syllables.iter().map(String::len).sum();
+                    code_len == 0 || code_len > MAX_CODE_LENGTH
+                }) {
+                    self.error(target.file, target.line_number, "code_is_empty_or_too_long");
+                    return false;
+                }
+                for syllables in variants {
+                    self.push_entry(
+                        target,
+                        DictionaryEntry::from_syllables(text, syllables, target.weight),
+                    );
+                }
+                true
+            }
+        }
+    }
+
+    fn push_entry(&mut self, target: RowTarget<'_>, mut entry: DictionaryEntry) {
+        if let Some(annotation) = target.annotation {
+            entry = entry.with_annotation(annotation);
+        }
+        match self.builder.push(entry) {
+            Ok(DictionaryInsertOutcome::DuplicateMerged) => {
+                self.warn(target.file, target.line_number, "duplicate_merged_max");
+            }
+            Ok(DictionaryInsertOutcome::Inserted | DictionaryInsertOutcome::Skipped) => {}
+            Err(error) => {
+                self.error(
+                    target.file,
+                    target.line_number,
+                    format!("dictionary_entry_rejected_{}", error.code().as_u32()),
+                );
+            }
+        }
+    }
+
+    fn plan_auto_pinyin(&self, raw_text: &str) -> Result<AutoPinyinPlan, &'static str> {
+        let mut ascii_run = String::new();
+        let mut has_hanzi = false;
+        let mut erased_only = false;
+        let mut choices: Vec<Vec<String>> = Vec::new();
+
+        for ch in raw_text.chars() {
+            if ch.is_ascii_alphabetic() {
+                ascii_run.push(ch.to_ascii_lowercase());
+                continue;
+            }
+            if !ascii_run.is_empty() {
+                choices.push(vec![std::mem::take(&mut ascii_run)]);
+            }
+            if ch.is_ascii() {
+                return Err("code_contains_unsupported_chars");
+            }
+            match self.lookup_char_syllables(ch) {
+                CharPinyin::Syllables(syllables) => {
+                    has_hanzi = true;
+                    choices.push(syllables);
+                }
+                CharPinyin::ErasedOnly => {
+                    has_hanzi = true;
+                    erased_only = true;
+                }
+                CharPinyin::Unsupported => return Err("code_contains_unsupported_chars"),
+            }
+        }
+        if !ascii_run.is_empty() {
+            choices.push(vec![ascii_run]);
+        }
+        if erased_only {
+            return Ok(AutoPinyinPlan::ErasedOnly);
+        }
+        if !has_hanzi {
+            let literal: String = choices.into_iter().flatten().collect();
+            return Ok(AutoPinyinPlan::LiteralAscii(literal));
+        }
+        Ok(AutoPinyinPlan::SyllableChoices(choices))
+    }
+
+    fn lookup_char_syllables(&self, ch: char) -> CharPinyin {
+        if let Some(result) = lookup_multi_pinyin(ch) {
+            return result;
+        }
+        // Traditional-form lookups reduce simplification homographs, while a T2s
+        // fallback recovers rare Traditional variants missing from pinyin-data.
+        let mut utf8 = [0u8; 4];
+        let single = ch.encode_utf8(&mut utf8);
+        let simplified = self
+            .converter()
+            .convert_with_config(single, OpenccConfig::T2s, false);
+        let mut chars = simplified.chars();
+        match (chars.next(), chars.next()) {
+            (Some(simp_ch), None) if simp_ch != ch => {
+                lookup_multi_pinyin(simp_ch).unwrap_or(CharPinyin::Unsupported)
+            }
+            _ => CharPinyin::Unsupported,
+        }
     }
 
     /// Finalizes the report, dropping the dictionary when any row failed.
@@ -422,26 +593,95 @@ fn scan_yaml_header(contents: &str) -> (&str, usize, &str) {
     (contents, 1, "")
 }
 
+#[derive(Clone, Copy)]
+struct RowTarget<'a> {
+    file: &'a str,
+    line_number: u32,
+    weight: i32,
+    annotation: Option<&'a str>,
+}
+
+enum AutoPinyinPlan {
+    LiteralAscii(String),
+    SyllableChoices(Vec<Vec<String>>),
+    ErasedOnly,
+}
+
+enum CharPinyin {
+    Syllables(Vec<String>),
+    ErasedOnly,
+    Unsupported,
+}
+
+fn lookup_multi_pinyin(ch: char) -> Option<CharPinyin> {
+    let multi = ch.to_pinyin_multi()?;
+    let mut syllables = Vec::with_capacity(multi.count());
+    let mut saw_erased = false;
+    for reading in multi.into_iter().map(Pinyin::with_tone) {
+        let normalized = normalize_pinyin_source_code(reading);
+        let canonical = canonicalize_syllable(&normalized);
+        if is_pinyin_syllable(&canonical) {
+            if !syllables.iter().any(|existing| existing == &canonical) {
+                syllables.push(canonical);
+            }
+        } else if is_erased_spelling(&canonical) {
+            saw_erased = true;
+        }
+    }
+    if !syllables.is_empty() {
+        Some(CharPinyin::Syllables(syllables))
+    } else if saw_erased {
+        Some(CharPinyin::ErasedOnly)
+    } else {
+        Some(CharPinyin::Unsupported)
+    }
+}
+
+fn expand_syllable_choices(choices: &[Vec<String>]) -> Vec<Vec<String>> {
+    let total_variants = choices
+        .iter()
+        .try_fold(1usize, |acc, options| acc.checked_mul(options.len()))
+        .filter(|&count| count <= MAX_AUTO_PINYIN_VARIANTS);
+
+    if total_variants.is_none_or(|total| total <= 1) {
+        return vec![choices.iter().map(|options| options[0].clone()).collect()];
+    }
+
+    let mut variants = vec![Vec::with_capacity(choices.len())];
+    for options in choices {
+        let mut next = Vec::with_capacity(variants.len() * options.len());
+        for prefix in &variants {
+            for option in options {
+                let mut row = Vec::with_capacity(choices.len());
+                row.extend(prefix.iter().cloned());
+                row.push(option.clone());
+                next.push(row);
+            }
+        }
+        variants = next;
+    }
+    variants
+}
+
 struct ColumnLayout {
     len: usize,
     text: usize,
-    code: usize,
+    code: Option<usize>,
     weight: Option<usize>,
     annotation: Option<usize>,
     trailing_annotation: bool,
     non_annotation_after_weight: usize,
+    allow_omitted_code: bool,
 }
 
 impl ColumnLayout {
-    fn from_columns(columns: &[String]) -> Self {
+    fn from_header(header: &RimeHeader) -> Self {
+        let columns = &header.columns;
         let text = columns
             .iter()
             .position(|column| column == "text")
             .expect("header validation requires a text column");
-        let code = columns
-            .iter()
-            .position(|column| column == "code")
-            .expect("header validation requires a code column");
+        let code = columns.iter().position(|column| column == "code");
         let weight = columns.iter().position(|column| column == "weight");
         let annotation = columns.iter().position(|column| column == "annotation");
         let trailing_annotation = columns.last().is_some_and(|column| column == "annotation");
@@ -459,13 +699,14 @@ impl ColumnLayout {
             annotation,
             trailing_annotation,
             non_annotation_after_weight,
+            allow_omitted_code: !header.columns_explicit || code.is_none(),
         }
     }
 }
 
 struct ParsedRow<'a> {
-    text: &'a str,
-    code: Cow<'a, str>,
+    text: Cow<'a, str>,
+    code: Option<Cow<'a, str>>,
     weight: Option<&'a str>,
     annotation: Option<&'a str>,
 }
@@ -489,6 +730,18 @@ fn parse_rime_row<'a>(
     if line.contains('\t') {
         tab_parts.clear();
         tab_parts.extend(line.split('\t').map(str::trim));
+        if layout.allow_omitted_code
+            && layout.code.is_some()
+            && tab_parts.len() == 2
+            && token_looks_like_weight(tab_parts[1])
+        {
+            return Some(ParsedRow {
+                text: Cow::Borrowed(tab_parts[0]),
+                code: None,
+                weight: Some(tab_parts[1]),
+                annotation: None,
+            });
+        }
         let missing = layout.len.saturating_sub(tab_parts.len());
         match (missing, layout.weight, layout.trailing_annotation) {
             (1, _, true) => tab_parts.push(""),
@@ -503,8 +756,10 @@ fn parse_rime_row<'a>(
             return None;
         }
         return Some(ParsedRow {
-            text: tab_parts[layout.text],
-            code: Cow::Borrowed(tab_parts[layout.code]),
+            text: Cow::Borrowed(tab_parts[layout.text]),
+            code: layout
+                .code
+                .map(|code_index| Cow::Borrowed(tab_parts[code_index])),
             weight: layout.weight.and_then(|i| tab_parts.get(i).copied()),
             annotation: layout
                 .annotation
@@ -516,8 +771,12 @@ fn parse_rime_row<'a>(
 
     ws_tokens.clear();
     ws_tokens.extend(line.split_whitespace());
+    let anchor_index = layout.code.unwrap_or(layout.text);
     let weight_token_index = layout.weight.and_then(|index| {
-        let token_index = if index < layout.code {
+        if layout.code.is_none() && ws_tokens.len() < 2 {
+            return None;
+        }
+        let token_index = if index < anchor_index {
             Some(index)
         } else {
             ws_tokens
@@ -527,16 +786,38 @@ fn parse_rime_row<'a>(
         token_looks_like_weight(ws_tokens.get(token_index)?).then_some(token_index)
     });
     let value_count = ws_tokens.len() - usize::from(weight_token_index.is_some());
-    if value_count < 2 {
-        return None;
-    }
 
     let mut values = ws_tokens
         .iter()
         .enumerate()
         .filter(|(index, _)| Some(*index) != weight_token_index)
         .map(|(_, token)| *token);
-    let (text, code) = if layout.text < layout.code {
+
+    let Some(code_index) = layout.code else {
+        if value_count == 0 {
+            return None;
+        }
+        return Some(ParsedRow {
+            text: join_tokens(values, value_count),
+            code: None,
+            weight: weight_token_index.map(|index| ws_tokens[index]),
+            annotation: None,
+        });
+    };
+
+    if value_count == 1 && layout.allow_omitted_code {
+        return Some(ParsedRow {
+            text: Cow::Borrowed(values.next()?),
+            code: None,
+            weight: weight_token_index.map(|index| ws_tokens[index]),
+            annotation: None,
+        });
+    }
+    if value_count < 2 {
+        return None;
+    }
+
+    let (text, code) = if layout.text < code_index {
         let text = values.next()?;
         let code = join_tokens(values, value_count - 1);
         (text, code)
@@ -546,8 +827,8 @@ fn parse_rime_row<'a>(
         (text, code)
     };
     Some(ParsedRow {
-        text,
-        code,
+        text: Cow::Borrowed(text),
+        code: Some(code),
         weight: weight_token_index.map(|index| ws_tokens[index]),
         annotation: None,
     })

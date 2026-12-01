@@ -416,3 +416,226 @@ fn streaming_builder_warns_on_duplicate_rows_and_retains_max_weight() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].weight(), 50);
 }
+
+#[test]
+fn auto_generates_multi_pinyin_for_codeless_columns_and_default_headers() {
+    let dir = TempDir::new("auto-pinyin");
+
+    // Explicit `columns: [text]` and `[text, weight]` (both tab and whitespace delimited).
+    let codeless = dir.0.join("codeless.dict.yaml");
+    std::fs::write(
+        &codeless,
+        "---\nname: codeless\ncolumns:\n  - text\n  - weight\n...\n\
+         重庆\t90\n\
+         银行 80\n\
+         绿色\n\
+         略\t15\n\
+         AD钙奶\t40\n\
+         make\n",
+    )
+    .unwrap();
+
+    let report = build_file(&codeless).unwrap();
+    assert!(
+        report.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        report.diagnostics
+    );
+
+    let cq1: Vec<_> = report.dictionary.lookup("chongqing", 8).collect();
+    let cq2: Vec<_> = report.dictionary.lookup("zhongqing", 8).collect();
+    assert_eq!(cq1.len(), 1);
+    assert_eq!(cq1[0].text(), "重庆");
+    assert_eq!(cq1[0].weight(), 90);
+    assert_eq!(cq2.len(), 1);
+    assert_eq!(cq2[0].text(), "重庆");
+
+    let yh1: Vec<_> = report.dictionary.lookup("yinhang", 8).collect();
+    let yh2: Vec<_> = report.dictionary.lookup("yinxing", 8).collect();
+    assert_eq!(yh1[0].text(), "银行");
+    assert_eq!(yh1[0].weight(), 80);
+    assert_eq!(yh2[0].text(), "银行");
+
+    let lvse: Vec<_> = report.dictionary.lookup("lvse", 8).collect();
+    assert_eq!(lvse.len(), 1);
+    assert_eq!(lvse[0].syllables().collect::<Vec<_>>(), vec!["lv", "se"]);
+    assert_eq!(
+        report
+            .dictionary
+            .lookup("lve", 8)
+            .next()
+            .unwrap()
+            .syllables()
+            .collect::<Vec<_>>(),
+        vec!["lve"]
+    );
+
+    let ad: Vec<_> = report.dictionary.lookup("adgainai", 8).collect();
+    assert_eq!(ad[0].text(), "AD钙奶");
+    assert_eq!(
+        ad[0].syllables().collect::<Vec<_>>(),
+        vec!["ad", "gai", "nai"]
+    );
+
+    let make: Vec<_> = report.dictionary.lookup("make", 8).collect();
+    assert_eq!(make[0].text(), "make");
+    assert!(!make[0].reading_is_authoritative());
+
+    // Default header without explicit `columns:` supports omitted code rows,
+    // rejects invalid weights with Warning, and drops image if explicit code is empty.
+    let mixed_default = dir.0.join("default_mixed.dict.yaml");
+    std::fs::write(
+        &mixed_default,
+        "---\nname: default_mixed\n...\n\
+         明确\tming que\t60\n\
+         单列词\n\
+         双列带权\t70\n\
+         空白带权 75\n\
+         5G手机\n\
+         坏权\t50%\n\
+         呣\n",
+    )
+    .unwrap();
+    let mixed_report = build_file(&mixed_default).unwrap();
+    assert!(
+        mixed_report
+            .diagnostics
+            .iter()
+            .all(|d| d.severity == DiagnosticSeverity::Warning),
+        "unexpected errors: {:?}",
+        mixed_report.diagnostics
+    );
+    assert_eq!(mixed_report.diagnostics.len(), 2);
+    assert_eq!(
+        mixed_report
+            .dictionary
+            .lookup("mingque", 8)
+            .next()
+            .unwrap()
+            .text(),
+        "明确"
+    );
+    assert_eq!(
+        mixed_report
+            .dictionary
+            .lookup("danlieci", 8)
+            .next()
+            .unwrap()
+            .text(),
+        "单列词"
+    );
+    assert_eq!(
+        mixed_report
+            .dictionary
+            .lookup("shuangliedaiquan", 8)
+            .next()
+            .unwrap()
+            .weight(),
+        70
+    );
+    assert_eq!(
+        mixed_report
+            .dictionary
+            .lookup("kongbaidaiquan", 8)
+            .next()
+            .unwrap()
+            .weight(),
+        75
+    );
+    assert_eq!(mixed_report.dictionary.lookup("m", 8).count(), 0);
+
+    // Explicit `columns: [text, code, weight]` still requires `code`.
+    let strict_columns = dir.0.join("strict.dict.yaml");
+    std::fs::write(
+        &strict_columns,
+        "---\nname: strict\ncolumns:\n  - text\n  - code\n  - weight\n...\n单列\n",
+    )
+    .unwrap();
+    let strict_report = build_file(&strict_columns).unwrap();
+    assert!(
+        strict_report
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == DiagnosticSeverity::Error
+                && d.message == "row_has_too_few_columns")
+    );
+    assert_eq!(strict_report.dictionary.candidate_count(), 0);
+
+    // `yivacy_code_kind: literal` requires a `code` column.
+    let bad_literal = dir.0.join("bad_literal.dict.yaml");
+    std::fs::write(
+        &bad_literal,
+        "---\nname: bad_literal\nyivacy_code_kind: literal\ncolumns:\n  - text\n...\n测试\n",
+    )
+    .unwrap();
+    let bad_literal_report = build_file(&bad_literal).unwrap();
+    assert!(bad_literal_report.diagnostics.iter().any(|d| {
+        d.severity == DiagnosticSeverity::Error
+            && d.message == "yivacy_code_kind_literal_requires_code"
+    }));
+}
+
+#[test]
+fn caps_auto_pinyin_polyphone_expansion_and_converts_traditional_entries_to_simplified() {
+    let dir = TempDir::new("t2s-and-polyphone-cap");
+
+    // 5 polyphonic characters (> 16 combinations) collapse to the single primary reading.
+    // Traditional entries convert to Simplified, and duplicates merge by max weight.
+    let file = dir.0.join("t2s.dict.yaml");
+    std::fs::write(
+        &file,
+        "---\nname: t2s\ncolumns:\n  - text\n  - weight\n...\n\
+         重長行樂還\t10\n\
+         頭髮\t55\n\
+         圖書館\t80\n\
+         AD鈣奶\t66\n",
+    )
+    .unwrap();
+
+    let report = build_file(&file).unwrap();
+    assert!(
+        report.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        report.diagnostics
+    );
+
+    let hair: Vec<_> = report.dictionary.lookup("toufa", 8).collect();
+    assert_eq!(hair.len(), 1);
+    assert_eq!(hair[0].text(), "头发");
+    assert_eq!(hair[0].weight(), 55);
+
+    let library: Vec<_> = report.dictionary.lookup("tushuguan", 8).collect();
+    assert_eq!(library.len(), 1);
+    assert_eq!(library[0].text(), "图书馆");
+
+    let ad: Vec<_> = report.dictionary.lookup("adgainai", 8).collect();
+    assert_eq!(ad[0].text(), "AD钙奶");
+
+    // Primary-only fallback for the 5-char polyphone keeps total candidates far below combinatorial expansion.
+    assert!(report.dictionary.candidate_count() < 10);
+
+    // Explicit-code Traditional and Simplified rows merge after T2s conversion.
+    let merged = dir.0.join("merged.dict.yaml");
+    std::fs::write(
+        &merged,
+        "---\nname: merged\n...\n\
+         測試\tce shi\t20\t繁體注釋\n\
+         测试\tce shi\t90\n",
+    )
+    .unwrap();
+    let merged_report = build_file(&merged).unwrap();
+    assert_eq!(merged_report.manifest.total_rows, 1);
+    assert_eq!(
+        merged_report
+            .diagnostics
+            .iter()
+            .filter(|d| d.message == "duplicate_merged_max")
+            .count(),
+        1
+    );
+    let rows: Vec<_> = merged_report.dictionary.lookup("ceshi", 8).collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].text(), "测试");
+    assert_eq!(rows[0].weight(), 90);
+    assert_eq!(rows[0].annotation(), Some("繁体注释"));
+}

@@ -6,6 +6,8 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+opencc-fmmseg.workspace = true
+pinyin.workspace = true
 serde_yaml.workspace = true
 sha2.workspace = true
 yivacy-dict.workspace = true

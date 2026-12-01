@@ -274,8 +274,6 @@ impl Candidate {
 pub enum SegmentKind {
     /// The complete code has an exact dictionary match.
     Exact,
-    /// No exact dictionary code exists; input remains available as a literal fallback.
-    Raw,
     /// The input ends in an unfinished dictionary code and is used for prefix recall.
     Partial,
 }

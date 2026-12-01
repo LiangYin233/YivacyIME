@@ -1,11 +1,12 @@
 //! Exact, abbreviation, and prefix candidate recall.
 
 use super::analysis::{lookup_edge_entries, CandidateMatchKind, SegmentationAnalysis};
-use super::scoring::{multi_syllable_length_penalty, subtract_prefix_penalties};
-use super::weights::{entry_score_q16_with_length_bonus, DictionaryWeightScale};
+use super::scoring::subtract_prefix_penalties;
+use super::weights::DictionaryWeightScale;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::BinaryHeap;
 use std::ops::Range;
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::{DictionaryEntryView, MemoryDictionary, PrefixIndexNode, PrefixIndexSummary};
@@ -45,7 +46,7 @@ pub(crate) fn exact_candidates_and_texts_with_analysis(
     rank: impl FnMut(&mut Candidate),
     cancellation: Option<&AtomicBool>,
 ) -> Option<(Vec<RecalledCandidate>, HashSet<String>)> {
-    let mut direct_texts = HashSet::new();
+    let mut direct_texts = HashSet::default();
     let candidates = exact_candidates_inner(
         dictionary,
         analysis,
@@ -107,7 +108,7 @@ fn exact_candidates_inner(
             );
         }
     }
-    sort_dedup_and_limit_candidates(&mut collector.candidates, None);
+    sort_and_dedup_candidates(&mut collector.candidates);
     for (index, item) in collector.candidates.iter_mut().enumerate() {
         item.candidate.id = (index as u32).saturating_add(1);
     }
@@ -118,6 +119,7 @@ fn exact_candidates_inner(
 pub(crate) struct RecallOptions<'a> {
     pub(crate) limit: usize,
     pub(crate) excluded_texts: Option<&'a HashSet<String>>,
+    pub(crate) has_context: bool,
     pub(crate) cancellation: Option<&'a AtomicBool>,
 }
 
@@ -132,6 +134,7 @@ pub(crate) fn abbreviation_candidates(
     let RecallOptions {
         limit,
         excluded_texts,
+        has_context,
         cancellation,
     } = options;
     let limit = limit.min(decoder_defaults::MAX_PREFIX_ENTRIES);
@@ -183,11 +186,16 @@ pub(crate) fn abbreviation_candidates(
             }
         }
     }
+    let spelling_limit = if has_context {
+        usize::MAX
+    } else {
+        (limit * 4).max(64)
+    };
     let spelling_matches = dictionary.codes_matching_spelling(
         abbreviation,
         rules,
         decoder_defaults::MAX_SPELLING_STATES,
-        usize::MAX,
+        spelling_limit,
         cancellation,
     )?;
     if is_cancelled(cancellation) {
@@ -217,8 +225,79 @@ pub(crate) fn abbreviation_candidates(
             );
         }
     }
-    sort_dedup_and_limit_candidates(&mut collector.candidates, Some(limit));
+    sort_and_dedup_candidates(&mut collector.candidates);
+    retain_stratified_abbreviation_words(dictionary, &mut collector.candidates, limit);
     (!is_cancelled(cancellation)).then_some(collector.candidates)
+}
+
+const ABBREVIATION_STRATA_RESERVE: usize = 2;
+
+/// Keeps all single characters and distributes word quota across distinct target
+/// syllable counts before filling remaining capacity by global score order.
+fn retain_stratified_abbreviation_words(
+    dictionary: &MemoryDictionary,
+    candidates: &mut Vec<RecalledCandidate>,
+    limit: usize,
+) {
+    let mut singles = Vec::new();
+    let mut words = Vec::new();
+    for item in candidates.drain(..) {
+        if yivacy_types::is_single_candidate_char(&item.candidate.text) {
+            singles.push(item);
+        } else {
+            words.push(item);
+        }
+    }
+    if words.len() > limit {
+        let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
+        for (index, item) in words.iter().enumerate() {
+            let syl_len = item
+                .key_id
+                .map_or(0, |key_id| dictionary.key_syllables(key_id).len());
+            if let Some((_, indices)) = groups.iter_mut().find(|(len, _)| *len == syl_len) {
+                indices.push(index);
+            } else {
+                groups.push((syl_len, vec![index]));
+            }
+        }
+        if groups.len() > 1 {
+            let mut keep = vec![false; words.len()];
+            let mut kept_count = 0usize;
+            for round in 0..ABBREVIATION_STRATA_RESERVE {
+                for (_, indices) in &groups {
+                    if kept_count >= limit {
+                        break;
+                    }
+                    if let Some(&idx) = indices.get(round) {
+                        if !keep[idx] {
+                            keep[idx] = true;
+                            kept_count += 1;
+                        }
+                    }
+                }
+            }
+            for item_keep in &mut keep {
+                if kept_count >= limit {
+                    break;
+                }
+                if !*item_keep {
+                    *item_keep = true;
+                    kept_count += 1;
+                }
+            }
+            let mut idx = 0usize;
+            words.retain(|_| {
+                let retained = keep[idx];
+                idx += 1;
+                retained
+            });
+        } else {
+            words.truncate(limit);
+        }
+    }
+    candidates.extend(singles);
+    candidates.extend(words);
+    candidates.sort_by(|left, right| recall_order(&left.candidate, &right.candidate));
 }
 
 struct PrefixBaseScore {
@@ -236,23 +315,16 @@ impl PrefixBaseScore {
         }
     }
 
-    fn row_score(&self, weight: i32, text_len: usize, code_len: usize) -> i32 {
-        self.score(self.weight_scale.score_q16(weight), text_len, code_len)
+    fn row_score(&self, weight: i32, code_len: usize) -> i32 {
+        self.score(self.weight_scale.score_q16(weight), code_len)
     }
 
-    fn score(&self, weight_score: i32, text_len: usize, code_len: usize) -> i32 {
+    fn score(&self, weight_score: i32, code_len: usize) -> i32 {
         let remaining =
             i32::try_from(code_len.saturating_sub(self.stripped_len)).unwrap_or(i32::MAX);
-        self.weight_scale
-            .add_length_bonus(
-                weight_score,
-                text_len,
-                ranking_defaults::LENGTH_BONUS_PER_CHARACTER_Q16,
-            )
-            .saturating_sub(
-                remaining
-                    .saturating_mul(ranking_defaults::PREFIX_COMPLETION_PENALTY_PER_LETTER_Q16),
-            )
+        weight_score.saturating_sub(
+            remaining.saturating_mul(ranking_defaults::PREFIX_COMPLETION_PENALTY_PER_LETTER_Q16),
+        )
     }
 
     fn candidate(&self, entry: DictionaryEntryView<'_>, base_score: i32) -> RecalledCandidate {
@@ -280,7 +352,6 @@ impl PrefixBaseScore {
 /// Runtime adjustments that bound the score of prefix rows.
 pub(crate) struct PrefixScoreBounds {
     pub(crate) context_adjustment_upper_q16: i32,
-    pub(crate) multi_syllable_query: bool,
     pub(crate) flattened_code_len: usize,
     pub(crate) complete_code_exists: bool,
 }
@@ -288,18 +359,12 @@ pub(crate) struct PrefixScoreBounds {
 impl PrefixScoreBounds {
     fn supports(&self) -> bool {
         ranking_defaults::Q16_SCORE_UNIT >= 0
-            && ranking_defaults::LENGTH_BONUS_PER_CHARACTER_Q16 >= 0
             && ranking_defaults::PREFIX_COMPLETION_PENALTY_PER_LETTER_Q16 >= 0
-            && (!self.multi_syllable_query
-                || ranking_defaults::MULTI_SYLLABLE_LENGTH_DISCOUNT_Q16 >= 0)
             && ranking_defaults::COMPLETE_CODE_EXTENSION_PENALTY_Q16 >= 0
     }
 
-    fn apply(&self, mut score: i32, text_len: usize, code_len: usize) -> i32 {
+    fn apply(&self, mut score: i32, code_len: usize) -> i32 {
         score = score.saturating_add(self.context_adjustment_upper_q16);
-        if self.multi_syllable_query {
-            score = score.saturating_sub(multi_syllable_length_penalty(text_len));
-        }
         subtract_prefix_penalties(
             score,
             self.complete_code_exists && code_len > self.flattened_code_len,
@@ -320,6 +385,7 @@ pub(crate) fn prefix_candidates(
     let RecallOptions {
         limit,
         excluded_texts,
+        has_context: _,
         cancellation,
     } = options;
     let limit = limit.min(decoder_defaults::MAX_PREFIX_ENTRIES);
@@ -507,12 +573,9 @@ impl<'a, Rank: FnMut(&mut Candidate)> PrefixRecall<'a, Rank> {
                 }
                 let is_single = yivacy_types::is_single_candidate_char(entry.text());
                 if class.matches(is_single) {
-                    let unit_len = yivacy_types::text_unit_len(entry.text());
-                    let score = self.scoring.row_score(
-                        entry.weight(),
-                        unit_len,
-                        entry.code().chars().count(),
-                    );
+                    let score = self
+                        .scoring
+                        .row_score(entry.weight(), entry.code().chars().count());
                     self.insert(entry, score);
                 }
             }
@@ -569,10 +632,9 @@ impl<'a, Rank: FnMut(&mut Candidate)> PrefixRecall<'a, Rank> {
                 {
                     continue;
                 }
-                let unit_len = yivacy_types::text_unit_len(entry.text());
                 let code_len = entry.code().chars().count();
-                let score = self.scoring.row_score(entry.weight(), unit_len, code_len);
-                let upper_score = bounds.apply(score, unit_len, code_len);
+                let score = self.scoring.row_score(entry.weight(), code_len);
+                let upper_score = bounds.apply(score, code_len);
                 if self
                     .selection
                     .word_floor()
@@ -606,10 +668,9 @@ fn pending_prefix<'a>(
     if words.has_zero_weight && words.max_weight > 0 {
         weight_score = weight_score.max(scoring.weight_scale.score_q16(0));
     }
-    // The largest length bonus and smallest deductions can come from
-    // different rows. Applying both in scoring order bounds every row.
-    let score = scoring.score(weight_score, words.max_text_len, words.min_code_len);
-    let upper_score = bounds.apply(score, words.min_text_len, words.min_code_len);
+    // Smallest deductions give an admissible upper bound across all rows in this subtree.
+    let score = scoring.score(weight_score, words.min_code_len);
+    let upper_score = bounds.apply(score, words.min_code_len);
     Some(PendingPrefix { upper_score, node })
 }
 
@@ -643,7 +704,8 @@ pub(crate) fn prefix_unit_candidates_with_ranking(
     dictionary: &MemoryDictionary,
     analysis: &SegmentationAnalysis,
     limit: usize,
-    rank: impl FnMut(&mut Candidate),
+    has_context: bool,
+    mut rank: impl FnMut(&mut Candidate),
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<RecalledCandidate>> {
     let code = analysis.code();
@@ -656,7 +718,8 @@ pub(crate) fn prefix_unit_candidates_with_ranking(
     }
     let code_len = code.chars().count();
     let limit = limit.min(decoder_defaults::MAX_PARTIAL_WORD_CANDIDATES);
-    let mut collector = RecallCollector::new(dictionary, rank);
+    let weight_scale = DictionaryWeightScale::new(dictionary);
+    let mut selection = RecallSelection::new(limit);
     let edges = &analysis.edges;
     for edge in edges
         .iter()
@@ -666,22 +729,37 @@ pub(crate) fn prefix_unit_candidates_with_ranking(
             return None;
         }
         let consumed_code_len = u16::try_from(edge.end).unwrap_or(u16::MAX);
+        let uncovered_penalty = (code_len.saturating_sub(edge.end) as i32)
+            .saturating_mul(ranking_defaults::INCOMPLETE_CODE_PENALTY_Q16);
         for entry in lookup_edge_entries(dictionary, edge, usize::MAX) {
             if is_cancelled(cancellation) {
                 return None;
             }
-            collector.push_entry(
+            let raw_score = weight_scale
+                .score_q16(entry.weight())
+                .saturating_sub(edge.penalty_q16);
+            if !has_context && !yivacy_types::is_single_candidate_char(entry.text()) {
+                let adjusted = raw_score.saturating_sub(uncovered_penalty);
+                if selection.word_floor().is_some_and(|floor| adjusted < floor) {
+                    continue;
+                }
+            }
+            let mut candidate = recall_candidate(
                 entry,
                 consumed_code_len,
                 entry.code(),
-                edge.penalty_q16,
+                raw_score,
                 Vec::new(),
-                CandidateMatchKind::PartialSelection,
             );
+            rank(&mut candidate);
+            selection.insert(RecalledCandidate {
+                candidate,
+                key_id: Some(entry.key_id()),
+                match_kind: CandidateMatchKind::PartialSelection,
+            });
         }
     }
-    sort_dedup_and_limit_candidates(&mut collector.candidates, Some(limit));
-    (!is_cancelled(cancellation)).then_some(collector.candidates)
+    (!is_cancelled(cancellation)).then(|| selection.finish())
 }
 
 /// Keeps every single-character candidate and up to `limit` word or phrase candidates.
@@ -707,7 +785,6 @@ pub(crate) fn retain_candidate_budget_by<T>(
 
 struct RecallCollector<F> {
     weight_scale: DictionaryWeightScale,
-    bonus_per_character_q16: i32,
     rank: F,
     candidates: Vec<RecalledCandidate>,
 }
@@ -716,7 +793,6 @@ impl<F: FnMut(&mut Candidate)> RecallCollector<F> {
     fn new(dictionary: &MemoryDictionary, rank: F) -> Self {
         Self {
             weight_scale: DictionaryWeightScale::new(dictionary),
-            bonus_per_character_q16: ranking_defaults::LENGTH_BONUS_PER_CHARACTER_Q16,
             rank,
             candidates: Vec::new(),
         }
@@ -731,13 +807,10 @@ impl<F: FnMut(&mut Candidate)> RecallCollector<F> {
         attributes: Vec<CandidateAttribute>,
         match_kind: CandidateMatchKind,
     ) {
-        let score = entry_score_q16_with_length_bonus(
-            entry.weight(),
-            entry.text(),
-            self.bonus_per_character_q16,
-            self.weight_scale,
-        )
-        .saturating_sub(penalty_q16);
+        let score = self
+            .weight_scale
+            .score_q16(entry.weight())
+            .saturating_sub(penalty_q16);
         let mut candidate = recall_candidate(entry, consumed_code_len, code, score, attributes);
         (self.rank)(&mut candidate);
         self.candidates.push(RecalledCandidate {
@@ -768,9 +841,10 @@ fn recall_candidate(
     }
 }
 
-fn sort_dedup_and_limit_candidates(candidates: &mut Vec<RecalledCandidate>, limit: Option<usize>) {
+fn sort_and_dedup_candidates(candidates: &mut Vec<RecalledCandidate>) {
     candidates.sort_by(|left, right| recall_order(&left.candidate, &right.candidate));
-    let mut identities: HashMap<(String, u16), usize> = HashMap::with_capacity(candidates.len());
+    let mut identities: HashMap<(String, u16), usize> =
+        HashMap::with_capacity_and_hasher(candidates.len(), Default::default());
     let mut deduped: Vec<RecalledCandidate> = Vec::with_capacity(candidates.len());
     for item in candidates.drain(..) {
         let key = (
@@ -789,9 +863,6 @@ fn sort_dedup_and_limit_candidates(candidates: &mut Vec<RecalledCandidate>, limi
         }
     }
     *candidates = deduped;
-    if let Some(limit) = limit {
-        retain_candidate_budget_by(candidates, limit, |item| &item.candidate);
-    }
 }
 
 fn recall_order(left: &Candidate, right: &Candidate) -> Ordering {
@@ -808,7 +879,7 @@ pub(super) struct RecallSelection {
 impl RecallSelection {
     pub(super) fn new(limit: usize) -> Self {
         Self {
-            singles: HashMap::new(),
+            singles: HashMap::default(),
             words: Vec::with_capacity(limit),
             limit,
         }

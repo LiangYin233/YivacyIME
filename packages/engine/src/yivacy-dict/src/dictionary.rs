@@ -79,6 +79,10 @@ impl<'a> DictionaryEntryView<'a> {
         self.key_id
     }
 
+    pub fn row_id(self) -> u32 {
+        self.row_id
+    }
+
     pub fn syllables(self) -> SyllableIter<'a> {
         self.dictionary.key_syllables(self.key_id)
     }
@@ -292,14 +296,6 @@ impl MemoryDictionary {
         self.layout.key_count
     }
 
-    /// Returns whether every row of `key_id` shares the same character unit length.
-    pub fn key_has_uniform_unit_len(&self, key_id: u32) -> bool {
-        (key_id as usize) < self.layout.key_count
-            && self
-                .layout
-                .key_has_uniform_unit_len(self.bytes(), key_id as usize)
-    }
-
     /// Narrows a lexical key range to keys starting with `prefix`, returning `(exact_range, prefix_range)`.
     pub fn narrow_code_prefix(
         &self,
@@ -484,6 +480,10 @@ impl MemoryDictionary {
     pub fn key_rows(&self, key_id: u32) -> Range<usize> {
         self.layout
             .table_range(self.bytes(), table::KEY_ROWS, key_id as usize)
+    }
+
+    pub fn entry_view(&self, key_id: u32, row_id: u32) -> DictionaryEntryView<'_> {
+        DictionaryEntryView::from_image(self, key_id, row_id)
     }
 
     pub(crate) fn row_range(

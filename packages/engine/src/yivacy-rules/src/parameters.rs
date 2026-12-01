@@ -180,13 +180,15 @@ pub mod decoder_defaults {
     pub const PRUNE_BATCH_MULTIPLIER: usize = 2;
     pub const PRUNE_BATCH_MINIMUM: usize = 32;
     pub const LEARNED_MATCHES_PER_START: usize = 1;
+    pub const FULL_SPELLING_CORRECTION_MAX_LEN: usize = 10;
+    pub const MAX_FULL_SPELLING_ABBREVIATION_LEN: usize = 12;
 }
 
 /// Internal Q16 scoring weights and penalties.
 pub mod ranking_defaults {
     pub const USER_CONTEXT_WEIGHT_PERCENT: u8 = 20;
     pub const BOUNDARY_PENALTY_UNITS: u8 = 32;
-    pub const OCTAGRAM_BOUNDARY_PENALTY_UNITS: u8 = 24;
+    pub const OCTAGRAM_BOUNDARY_PENALTY_UNITS: u8 = 56;
     pub const CORRECTION_EDIT_PENALTY_Q16: i32 = 34_087;
     pub const FULL_SPELLING_CORRECTION_EDIT_PENALTY_Q16: i32 = 81_920;
     pub const EMBEDDED_LITERAL_PENALTY_Q16: i32 = 131_072;
@@ -196,14 +198,10 @@ pub mod ranking_defaults {
     pub const PREFIX_COMPLETION_PENALTY_PER_LETTER_Q16: i32 = 1 << 8;
     pub const COMPLETE_CODE_EXTENSION_PENALTY_Q16: i32 = 1 << 16;
     pub const SEGMENT_BOUNDARY_Q16_PER_UNIT: i32 = 1_024;
-    pub const LENGTH_BONUS_PER_CHARACTER_Q16: i32 = 2_048;
-    pub const LENGTH_BONUS_CHARACTER_LIMIT: usize = 8;
     pub const Q16_SCORE_UNIT: i32 = 4_096;
     pub const ZERO_WEIGHT_MASS_RATIO: f64 = 0.5;
     pub const UNKNOWN_CONTEXT_PENALTY_Q16: i32 = -196_608;
-    pub const MULTI_SYLLABLE_LENGTH_DISCOUNT_Q16: i32 = 4_096;
     pub const INCOMPLETE_CODE_PENALTY_Q16: i32 = 131_072;
-    pub const RAW_SEGMENT_PENALTY_Q16: i32 = 1 << 16;
     pub const MAX_USER_CONTEXT_WEIGHT_PERCENT: u8 = 50;
     pub const MAX_BOUNDARY_PENALTY_UNITS: u8 = 64;
     pub const JUNK_SENTENCE_MARGIN_Q16: i32 = 65_536;
@@ -244,6 +242,7 @@ pub mod cache_defaults {
     pub const MAX_USER_BUCKET_ROWS: usize = 65536;
     pub const MAX_BEAM_USER_SCORES: usize = 16384;
     pub const MAX_OCTAGRAM_CONTEXTS: usize = 8192;
+    pub const MAX_PREPARED_BUCKETS: usize = 2048;
 }
 
 #[cfg(test)]

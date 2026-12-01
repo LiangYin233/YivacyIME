@@ -5,9 +5,9 @@ use super::octagram::{
     OctagramContextCache, OctagramModel, PreparedOctagramContext, PreparedOctagramWord,
     OCTAGRAM_CONTEXT_CHARS,
 };
-use super::weights::{entry_score_q16_with_length_bonus, DictionaryWeightScale};
+use super::weights::DictionaryWeightScale;
+use rustc_hash::FxHashMap as HashMap;
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 use yivacy_dict::{DictionaryEntryView, MemoryDictionary};
@@ -51,17 +51,18 @@ impl<'a> BeamEntry<'a> {
     }
 }
 
-pub(super) struct PreparedBeamEntry<'a> {
-    pub(super) entry: DictionaryEntryView<'a>,
+pub(super) struct PreparedBeamEntry {
+    pub(super) key_id: u32,
+    pub(super) row_id: u32,
     pub(super) metadata: PreparedEntryMetadata,
 }
 
-pub(super) struct PreparedBeamBucketData<'a> {
-    pub(super) entries: Box<[PreparedBeamEntry<'a>]>,
+pub(super) struct PreparedBeamBucketData {
+    pub(super) entries: Box<[PreparedBeamEntry]>,
     pub(super) sorted_by_static_score: bool,
 }
 
-pub(super) type PreparedBeamBucket<'a> = Arc<PreparedBeamBucketData<'a>>;
+pub(super) type PreparedBeamBucket = Arc<PreparedBeamBucketData>;
 
 #[derive(Debug)]
 pub(super) struct HistorySnapshot {
@@ -261,13 +262,6 @@ pub(super) fn segment_boundary_penalty_q16(edge_count: u16, settings: &BeamModel
     }
 }
 
-pub(super) fn multi_syllable_length_penalty(text_len: usize) -> i32 {
-    let extra_characters = text_len
-        .saturating_sub(1)
-        .min(ranking_defaults::LENGTH_BONUS_CHARACTER_LIMIT) as i32;
-    extra_characters.saturating_mul(ranking_defaults::MULTI_SYLLABLE_LENGTH_DISCOUNT_Q16)
-}
-
 pub(super) fn subtract_prefix_penalties(score_q16: i32, penalize_extension: bool) -> i32 {
     let score_q16 = score_q16.saturating_sub(ranking_defaults::PARTIAL_PREFIX_PENALTY_Q16);
     if penalize_extension {
@@ -277,8 +271,8 @@ pub(super) fn subtract_prefix_penalties(score_q16: i32, penalize_extension: bool
     }
 }
 
-pub(super) fn octagram_score_q16_with_scale(score: f64, q16_per_score_point: f64) -> i32 {
-    let scaled = score * q16_per_score_point;
+pub(super) fn octagram_net_score_q16(raw_score: f64, q16_per_score_point: f64) -> i32 {
+    let scaled = (raw_score - octagram_defaults::NON_COLLOCATION_PENALTY) * q16_per_score_point;
     if scaled.is_nan() {
         return 0;
     }
@@ -309,15 +303,10 @@ pub(super) struct BeamModelSettings {
     pub(super) user_context_weight_percent: u8,
     pub(super) boundary_penalty_units: u8,
     pub(super) weight_scale: DictionaryWeightScale,
-    pub(super) length_bonus_per_character_q16: i32,
     pub(super) octagram_q16_per_score_point: f64,
-    #[cfg(test)]
     pub(super) max_edge_entries: usize,
-    #[cfg(test)]
     pub(super) max_octagram_single_syllable_entries: usize,
-    #[cfg(test)]
     pub(super) max_octagram_multi_syllable_entries: usize,
-    #[cfg(test)]
     pub(super) octagram_start_edge_entries: usize,
 }
 
@@ -333,16 +322,7 @@ impl PreparedEntryMetadata {
         settings: &BeamModelSettings,
         octagram: Option<&OctagramModel>,
     ) -> Self {
-        let score_q16 = entry_score_q16_with_length_bonus(
-            entry.weight(),
-            entry.text(),
-            settings.length_bonus_per_character_q16,
-            settings.weight_scale,
-        );
-        Self::with_score(score_q16, entry, octagram)
-    }
-
-    fn with_score(score_q16: i32, entry: BeamEntry<'_>, octagram: Option<&OctagramModel>) -> Self {
+        let score_q16 = settings.weight_scale.score_q16(entry.weight());
         Self {
             score_q16,
             octagram_word: octagram.map(|model| model.prepare_word(entry.text())),
@@ -389,36 +369,17 @@ enum BucketCacheKey {
     Unmatched(String, Option<Vec<String>>),
 }
 
-#[derive(Clone)]
-pub(super) struct TextInternerSnapshot {
-    text_ids: HashMap<Arc<str>, usize>,
-    next_text_id: usize,
-}
-
-pub(super) struct PreparedEntryCache<'a> {
-    buckets: HashMap<BucketCacheKey, PreparedBeamBucket<'a>>,
-    text_ids: HashMap<Arc<str>, usize>,
-    empty_word: Arc<str>,
-    next_text_id: usize,
+#[derive(Default)]
+pub(super) struct PreparedEntryCache {
+    dictionary_owner_id: u64,
+    octagram_ptr: Option<usize>,
+    user_context_ptr: Option<usize>,
+    budget_signature: (usize, usize, usize),
+    buckets: HashMap<BucketCacheKey, PreparedBeamBucket>,
     #[cfg(feature = "benchmark-timings")]
     prepared_rows: usize,
     #[cfg(feature = "benchmark-timings")]
     pub(super) bucket_cache_hits: u64,
-}
-
-impl Default for PreparedEntryCache<'_> {
-    fn default() -> Self {
-        Self {
-            buckets: HashMap::new(),
-            text_ids: HashMap::new(),
-            empty_word: Arc::from(""),
-            next_text_id: 1,
-            #[cfg(feature = "benchmark-timings")]
-            prepared_rows: 0,
-            #[cfg(feature = "benchmark-timings")]
-            bucket_cache_hits: 0,
-        }
-    }
 }
 
 /// Scores reused across paths in one beam decode with immutable scoring models.
@@ -443,7 +404,7 @@ impl<'data> BeamScoreCache<'data> {
         Self {
             limit: cache_defaults::MAX_BEAM_USER_SCORES,
             octagram_contexts,
-            user_scores: HashMap::new(),
+            user_scores: HashMap::default(),
         }
     }
 
@@ -486,17 +447,37 @@ impl<'data> BeamScoreCache<'data> {
     }
 }
 
-impl<'a> PreparedEntryCache<'a> {
-    pub(super) fn snapshot_interner(&self) -> TextInternerSnapshot {
-        TextInternerSnapshot {
-            text_ids: self.text_ids.clone(),
-            next_text_id: self.next_text_id,
+impl PreparedEntryCache {
+    pub(super) fn prepare_for_decode(
+        &mut self,
+        dictionary_owner_id: u64,
+        octagram_ptr: Option<usize>,
+        user_context_ptr: Option<usize>,
+        settings: &BeamModelSettings,
+    ) {
+        let budget_signature = (
+            settings.max_edge_entries,
+            settings.max_octagram_single_syllable_entries,
+            settings.max_octagram_multi_syllable_entries,
+        );
+        if self.dictionary_owner_id != dictionary_owner_id
+            || self.octagram_ptr != octagram_ptr
+            || self.user_context_ptr != user_context_ptr
+            || self.budget_signature != budget_signature
+        {
+            self.buckets.clear();
+            self.dictionary_owner_id = dictionary_owner_id;
+            self.octagram_ptr = octagram_ptr;
+            self.user_context_ptr = user_context_ptr;
+            self.budget_signature = budget_signature;
+        } else if self.buckets.len() > (cache_defaults::MAX_PREPARED_BUCKETS * 3) / 4 {
+            self.buckets.clear();
         }
-    }
-
-    pub(super) fn restore_interner(&mut self, snapshot: &TextInternerSnapshot) {
-        self.text_ids = snapshot.text_ids.clone();
-        self.next_text_id = snapshot.next_text_id;
+        #[cfg(feature = "benchmark-timings")]
+        {
+            self.prepared_rows = 0;
+            self.bucket_cache_hits = 0;
+        }
     }
 
     #[cfg(feature = "benchmark-timings")]
@@ -507,24 +488,6 @@ impl<'a> PreparedEntryCache<'a> {
     #[cfg(feature = "benchmark-timings")]
     pub(super) fn bucket_count(&self) -> usize {
         self.buckets.len()
-    }
-
-    pub(super) fn intern_text_id(&mut self, text: &str) -> usize {
-        self.intern_word(text).0
-    }
-
-    pub(super) fn intern_word(&mut self, text: &str) -> (usize, Arc<str>) {
-        if text.is_empty() {
-            return (0, Arc::clone(&self.empty_word));
-        }
-        if let Some((word, &text_id)) = self.text_ids.get_key_value(text) {
-            return (text_id, Arc::clone(word));
-        }
-        let text_id = self.next_text_id;
-        self.next_text_id = self.next_text_id.saturating_add(1);
-        let word: Arc<str> = Arc::from(text);
-        self.text_ids.insert(Arc::clone(&word), text_id);
-        (text_id, word)
     }
 
     pub(super) fn prepare_learned_word(
@@ -546,12 +509,12 @@ impl<'a> PreparedEntryCache<'a> {
 
     pub(super) fn get_or_prepare_bucket(
         &mut self,
-        dictionary: &'a MemoryDictionary,
+        dictionary: &MemoryDictionary,
         edge: &SegmentEdge,
         settings: &BeamModelSettings,
         octagram: Option<&OctagramModel>,
         has_user_context: bool,
-    ) -> PreparedBeamBucket<'a> {
+    ) -> PreparedBeamBucket {
         let resolved_key_id = edge.key_id().or_else(|| {
             let (code, reading) = edge.owned_parts()?;
             dictionary.resolve_edge_key_id(code, reading)
@@ -586,32 +549,25 @@ impl<'a> PreparedEntryCache<'a> {
         {
             self.prepared_rows += entries.len();
         }
-        let bucket: PreparedBeamBucket<'a> = Arc::new(PreparedBeamBucketData {
+        let bucket: PreparedBeamBucket = Arc::new(PreparedBeamBucketData {
             entries: entries.into_boxed_slice(),
             sorted_by_static_score,
         });
-        self.buckets.insert(key, Arc::clone(&bucket));
+        if self.buckets.len() < cache_defaults::MAX_PREPARED_BUCKETS {
+            self.buckets.insert(key, Arc::clone(&bucket));
+        }
         bucket
     }
 }
 
 fn octagram_bucket_limit(edge: &SegmentEdge, settings: &BeamModelSettings) -> usize {
     let is_multi_syllable = edge.syllable_len().is_some_and(|len| len > 1);
-    #[cfg(test)]
-    let (multi, single, max_edge) = (
-        settings.max_octagram_multi_syllable_entries,
-        settings.max_octagram_single_syllable_entries,
-        settings.max_edge_entries,
-    );
-    #[cfg(not(test))]
-    let (multi, single, max_edge) = (
-        decoder_defaults::MAX_OCTAGRAM_MULTI_SYLLABLE_ENTRIES,
-        decoder_defaults::MAX_OCTAGRAM_SINGLE_SYLLABLE_ENTRIES,
-        decoder_defaults::MAX_EDGE_ENTRIES,
-    );
-    let _ = settings;
-    let limit = if is_multi_syllable { multi } else { single };
-    limit.max(max_edge)
+    let limit = if is_multi_syllable {
+        settings.max_octagram_multi_syllable_entries
+    } else {
+        settings.max_octagram_single_syllable_entries
+    };
+    limit.max(settings.max_edge_entries)
 }
 
 fn static_entry_order(
@@ -625,22 +581,18 @@ fn static_entry_order(
         .then_with(|| left.0.code().cmp(right.0.code()))
 }
 
-fn prepare_bucket_entries<'a>(
-    dictionary: &'a MemoryDictionary,
+fn prepare_bucket_entries(
+    dictionary: &MemoryDictionary,
     key_id: u32,
     edge: &SegmentEdge,
     settings: &BeamModelSettings,
     octagram: Option<&OctagramModel>,
     has_user_context: bool,
-) -> (Vec<PreparedBeamEntry<'a>>, bool) {
-    #[cfg(test)]
-    let max_edge_entries = settings.max_edge_entries;
-    #[cfg(not(test))]
-    let max_edge_entries = decoder_defaults::MAX_EDGE_ENTRIES;
+) -> (Vec<PreparedBeamEntry>, bool) {
     let limit = if octagram.is_some() {
         Some(octagram_bucket_limit(edge, settings))
     } else if !has_user_context {
-        Some(max_edge_entries)
+        Some(settings.max_edge_entries)
     } else {
         None
     };
@@ -648,58 +600,34 @@ fn prepare_bucket_entries<'a>(
         let entries = dictionary
             .lookup_key(key_id, usize::MAX)
             .map(|entry| PreparedBeamEntry {
-                entry,
+                key_id,
+                row_id: entry.row_id(),
                 metadata: PreparedEntryMetadata::new(BeamEntry::Image(entry), settings, octagram),
             })
             .collect();
         return (entries, false);
     };
 
-    let uniform_by_weight = dictionary.key_has_uniform_unit_len(key_id)
-        && ranking_defaults::ZERO_WEIGHT_MASS_RATIO <= 1.0;
-    if uniform_by_weight {
-        let mut entries: Vec<_> = dictionary
-            .lookup_key(key_id, limit)
-            .map(|entry| PreparedBeamEntry {
-                entry,
-                metadata: PreparedEntryMetadata::new(BeamEntry::Image(entry), settings, octagram),
-            })
-            .collect();
-        entries.sort_by(|left, right| {
-            static_entry_order(
-                (left.entry, left.metadata.score_q16()),
-                (right.entry, right.metadata.score_q16()),
-            )
-        });
-        return (entries, true);
-    }
-
-    let mut scored: Vec<_> = dictionary
-        .lookup_key(key_id, usize::MAX)
-        .map(|entry| {
-            let score_q16 = entry_score_q16_with_length_bonus(
-                entry.weight(),
-                entry.text(),
-                settings.length_bonus_per_character_q16,
-                settings.weight_scale,
-            );
-            (entry, score_q16)
+    let mut entries: Vec<_> = dictionary
+        .lookup_key(key_id, limit)
+        .map(|entry| PreparedBeamEntry {
+            key_id,
+            row_id: entry.row_id(),
+            metadata: PreparedEntryMetadata::new(BeamEntry::Image(entry), settings, octagram),
         })
         .collect();
-    yivacy_types::retain_top_sorted(&mut scored, limit, |left, right| {
-        static_entry_order(*left, *right)
-    });
-    let entries = scored
-        .into_iter()
-        .map(|(entry, score_q16)| PreparedBeamEntry {
-            entry,
-            metadata: PreparedEntryMetadata::with_score(
-                score_q16,
-                BeamEntry::Image(entry),
-                octagram,
+    entries.sort_by(|left, right| {
+        static_entry_order(
+            (
+                dictionary.entry_view(left.key_id, left.row_id),
+                left.metadata.score_q16(),
             ),
-        })
-        .collect();
+            (
+                dictionary.entry_view(right.key_id, right.row_id),
+                right.metadata.score_q16(),
+            ),
+        )
+    });
     (entries, true)
 }
 
@@ -714,17 +642,12 @@ impl BeamModelSettings {
             user_context_weight_percent,
             boundary_penalty_units,
             weight_scale,
-            length_bonus_per_character_q16: ranking_defaults::LENGTH_BONUS_PER_CHARACTER_Q16,
             octagram_q16_per_score_point: octagram_defaults::Q16_PER_SCORE_POINT,
-            #[cfg(test)]
             max_edge_entries: decoder_defaults::MAX_EDGE_ENTRIES,
-            #[cfg(test)]
             max_octagram_single_syllable_entries:
                 decoder_defaults::MAX_OCTAGRAM_SINGLE_SYLLABLE_ENTRIES,
-            #[cfg(test)]
             max_octagram_multi_syllable_entries:
                 decoder_defaults::MAX_OCTAGRAM_MULTI_SYLLABLE_ENTRIES,
-            #[cfg(test)]
             octagram_start_edge_entries: decoder_defaults::OCTAGRAM_START_EDGE_ENTRIES,
         }
     }
@@ -735,7 +658,6 @@ impl BeamModelSettings {
             user_context_weight_percent,
             boundary_penalty_units,
             weight_scale: DictionaryWeightScale::default(),
-            length_bonus_per_character_q16: ranking_defaults::LENGTH_BONUS_PER_CHARACTER_Q16,
             octagram_q16_per_score_point: octagram_defaults::Q16_PER_SCORE_POINT,
             max_edge_entries: decoder_defaults::MAX_EDGE_ENTRIES,
             max_octagram_single_syllable_entries:
@@ -798,7 +720,7 @@ impl<'model> BeamScoringContext<'model> {
         prepared_context?
             .constant_score(ends_input)
             .map(|raw_score| {
-                octagram_score_q16_with_scale(raw_score, settings.octagram_q16_per_score_point)
+                octagram_net_score_q16(raw_score, settings.octagram_q16_per_score_point)
             })
     }
 
@@ -858,7 +780,7 @@ impl<'model> BeamScoringContext<'model> {
                     }
                 };
                 let raw_score = model.score_prepared_word(context, word, input.ends_input);
-                octagram_score_q16_with_scale(raw_score, settings.octagram_q16_per_score_point)
+                octagram_net_score_q16(raw_score, settings.octagram_q16_per_score_point)
             })
         });
         let user_score_q16 = input.prepared_user_score.unwrap_or_else(|| {
@@ -976,7 +898,7 @@ pub(super) fn score_dictionary_text_with_context(
                 }
             };
             let raw_score = model.score_prepared_word(context, &word, ends_input);
-            octagram_score_q16_with_scale(raw_score, settings.octagram_q16_per_score_point)
+            octagram_net_score_q16(raw_score, settings.octagram_q16_per_score_point)
         })
     } else {
         0

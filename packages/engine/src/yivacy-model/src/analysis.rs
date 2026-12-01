@@ -1,8 +1,8 @@
 //! Pinyin segmentation graph construction and candidate match classification.
 
-use super::weights::{entry_score_q16_with_length_bonus, DictionaryWeightScale};
+use super::weights::DictionaryWeightScale;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_dict::{DictionaryEntryView, MemoryDictionary};
@@ -82,31 +82,6 @@ impl SegmentEdge {
             },
             kind: SegmentKind::Exact,
             penalty_q16: 0,
-            correction_edits: 0,
-            correction_syllables: 0,
-            is_abbreviation: false,
-            is_fuzzy: false,
-            penalize_embedded_ascii: false,
-        }
-    }
-
-    /// Owned partial or raw fallback edge without a dictionary key or reading.
-    pub(super) fn owned_literal(
-        start: usize,
-        end: usize,
-        code: String,
-        kind: SegmentKind,
-        penalty_q16: i32,
-    ) -> Self {
-        Self {
-            start,
-            end,
-            payload: EdgePayload::Owned {
-                code,
-                reading: None,
-            },
-            kind,
-            penalty_q16,
             correction_edits: 0,
             correction_syllables: 0,
             is_abbreviation: false,
@@ -395,18 +370,25 @@ impl SegmentationAnalysis {
             cancellation,
             previous.map(|analysis| &analysis.pinyin_match_cache),
         )?;
-        let effective_sentence_edits = if max_correction_edits == 0 {
+        let input_char_len = graph.input_len();
+        let effective_sentence_edits = if max_correction_edits == 0
+            || (full_spelling_coverage
+                && input_char_len > decoder_defaults::FULL_SPELLING_CORRECTION_MAX_LEN)
+        {
             0
         } else if full_spelling_coverage {
             max_correction_edits
         } else {
             PinyinParameters::MAX_SENTENCE_CORRECTION_EDITS.max(max_correction_edits)
         };
-        let mut correction_match_caches = previous
-            .map(|analysis| analysis.correction_match_caches.clone())
-            .unwrap_or_default();
+        let mut correction_match_caches = if max_correction_edits == 0 {
+            [None, None]
+        } else {
+            previous
+                .map(|analysis| analysis.correction_match_caches.clone())
+                .unwrap_or_default()
+        };
         let (correction_graph, correction_edges) = if effective_sentence_edits == 0 {
-            correction_match_caches = [None, None];
             (None, Vec::new())
         } else {
             let cache_slot = usize::from(full_spelling_coverage);
@@ -568,7 +550,7 @@ fn mark_embedded_literal_edges(chars: &[char], edges: &mut [SegmentEdge]) {
     }
 }
 
-fn collect_literal_and_raw_edges(
+fn collect_literal_edges(
     dictionary: &MemoryDictionary,
     chars: &[char],
     cancellation: Option<&AtomicBool>,
@@ -578,7 +560,6 @@ fn collect_literal_and_raw_edges(
         if is_cancelled(cancellation) {
             return None;
         }
-        let mut has_exact_tail = false;
         let mut last_literal_key_id = None;
         let mut key = String::with_capacity(chars.len() - start);
         let mut prefix_bounds = 0..dictionary.key_count();
@@ -589,7 +570,6 @@ fn collect_literal_and_raw_edges(
             let ch = chars[end - 1];
             if ch == '\'' {
                 if let Some(key_id) = last_literal_key_id {
-                    has_exact_tail |= end == chars.len();
                     edges.push(SegmentEdge::dictionary_literal(start, end, key_id));
                 }
                 continue;
@@ -598,7 +578,6 @@ fn collect_literal_and_raw_edges(
             let (exact_range, next_prefix_bounds) =
                 dictionary.narrow_code_prefix(prefix_bounds, &key);
             prefix_bounds = next_prefix_bounds;
-            let has_any_exact = !exact_range.is_empty();
             let literal_key_id = exact_range
                 .into_iter()
                 .find(|&key_id| !dictionary.key_is_authoritative(key_id as u32))
@@ -609,66 +588,30 @@ fn collect_literal_and_raw_edges(
                 break;
             }
             last_literal_key_id = literal_key_id;
-            if has_any_exact {
-                has_exact_tail |= end == chars.len();
-            }
             if let Some(key_id) = literal_key_id {
                 edges.push(SegmentEdge::dictionary_literal(start, end, key_id));
             }
         }
-
-        // Only the suffix at the current input end may be partial. A complete
-        // exact edge wins over a prefix edge for the same range.
-        if !has_exact_tail && !key.is_empty() && !prefix_bounds.is_empty() {
-            edges.push(SegmentEdge::owned_literal(
-                start,
-                chars.len(),
-                key,
-                SegmentKind::Partial,
-                ranking_defaults::PARTIAL_PREFIX_PENALTY_Q16,
-            ));
-        }
-
-        // Raw edges preserve coverage and provide the explicit fallback path.
-        edges.push(SegmentEdge::owned_literal(
-            start,
-            start + 1,
-            chars[start].to_string(),
-            SegmentKind::Raw,
-            ranking_defaults::RAW_SEGMENT_PENALTY_Q16,
-        ));
     }
     Some(edges)
 }
 
 fn apply_segment_edge_budget(
     dictionary: &MemoryDictionary,
-    edges: Vec<SegmentEdge>,
+    mut ranked_edges: Vec<SegmentEdge>,
     input_len: usize,
     full_spelling_coverage: bool,
     max_segment_edges: usize,
     cancellation: Option<&AtomicBool>,
 ) -> Option<(Vec<SegmentEdge>, bool)> {
-    let mut raw_edges = Vec::new();
-    let mut ranked_edges = Vec::with_capacity(edges.len());
-    for edge in edges {
-        if edge.kind == SegmentKind::Raw {
-            raw_edges.push(edge);
-        } else {
-            ranked_edges.push(edge);
-        }
-    }
-    let non_raw_limit = max_segment_edges.saturating_sub(raw_edges.len());
     let mut post_full_spelling = full_spelling_coverage;
-    // Raw coverage and an available complete route take priority over the total edge budget.
-    // Keep this minimum set even when no budget remains for alternatives.
-    if ranked_edges.len() > non_raw_limit {
+    if ranked_edges.len() > max_segment_edges {
         ranked_edges = if full_spelling_coverage {
             let (pruned, primary_pruned) = retain_full_spelling_budget(
                 dictionary,
                 ranked_edges,
                 input_len,
-                non_raw_limit,
+                max_segment_edges,
                 cancellation,
             )?;
             if primary_pruned {
@@ -680,12 +623,11 @@ fn apply_segment_edge_budget(
                 dictionary,
                 ranked_edges,
                 input_len,
-                non_raw_limit,
+                max_segment_edges,
                 cancellation,
             )?
         };
     }
-    ranked_edges.extend(raw_edges);
     ranked_edges.sort_by(|left, right| edge_order(dictionary, left, right));
     Some((ranked_edges, post_full_spelling))
 }
@@ -709,7 +651,7 @@ fn segment_edges_inner_with_graph(
         return None;
     }
     let chars: Vec<char> = code.chars().collect();
-    let mut edges = collect_literal_and_raw_edges(dictionary, &chars, cancellation)?;
+    let mut edges = collect_literal_edges(dictionary, &chars, cancellation)?;
     let (pinyin_edges, pinyin_match_cache) = pinyin_code_edges_with_graph(
         dictionary,
         graph,
@@ -747,19 +689,24 @@ fn retain_full_spelling_budget(
     dictionary: &MemoryDictionary,
     ranked_edges: Vec<SegmentEdge>,
     input_len: usize,
-    non_raw_limit: usize,
+    max_segment_edges: usize,
     cancellation: Option<&AtomicBool>,
 ) -> Option<(Vec<SegmentEdge>, bool)> {
     let (mut primary, secondary): (Vec<_>, Vec<_>) = ranked_edges
         .into_iter()
         .partition(is_zero_penalty_full_spelling_edge);
-    if primary.len() <= non_raw_limit {
-        let remaining = non_raw_limit - primary.len();
+    if primary.len() <= max_segment_edges {
+        let remaining = max_segment_edges - primary.len();
         primary.extend(secondary.into_iter().take(remaining));
         return Some((primary, false));
     }
-    let pruned =
-        prune_mixed_segment_edges(dictionary, primary, input_len, non_raw_limit, cancellation)?;
+    let pruned = prune_mixed_segment_edges(
+        dictionary,
+        primary,
+        input_len,
+        max_segment_edges,
+        cancellation,
+    )?;
     Some((pruned, true))
 }
 
@@ -814,14 +761,14 @@ pub(super) fn prune_mixed_segment_edges(
         });
         // Give different consumed spans a turn before retaining homophonic
         // alternatives for one span at the same input position.
-        let mut seen_ends = HashSet::new();
+        let mut seen_ends = HashSet::default();
         let (mut spans, alternatives): (Vec<_>, Vec<_>) = bucket
             .drain(..)
             .partition(|index| seen_ends.insert(edges[*index].end));
         spans.extend(alternatives);
         *bucket = spans;
     }
-    let mut selected = HashSet::new();
+    let mut selected = HashSet::default();
     if can_complete[0] {
         let mut position = 0;
         while position < input_len {
@@ -868,7 +815,7 @@ fn append_cross_boundary_transposition_edges(
     edges: &mut Vec<SegmentEdge>,
     cancellation: Option<&AtomicBool>,
 ) -> Option<()> {
-    let mut best_by_key: HashMap<(usize, usize, String), (usize, i32, u8)> = HashMap::new();
+    let mut best_by_key: HashMap<(usize, usize, String), (usize, i32, u8)> = HashMap::default();
     for (index, edge) in edges.iter().enumerate() {
         let key = (edge.start, edge.end, edge.code_str(dictionary).to_owned());
         let score = (edge.penalty_q16, edge.correction_edits);
@@ -1013,20 +960,15 @@ fn edge_entry_score_q16(
     } else {
         0
     };
-    entry_score_q16_with_length_bonus(
-        entry.weight(),
-        entry.text(),
-        ranking_defaults::LENGTH_BONUS_PER_CHARACTER_Q16,
-        weight_scale,
-    )
-    .saturating_sub(ascii_penalty)
+    weight_scale
+        .score_q16(entry.weight())
+        .saturating_sub(ascii_penalty)
 }
 
 fn kind_rank(kind: SegmentKind) -> u8 {
     match kind {
         SegmentKind::Exact => 0,
         SegmentKind::Partial => 1,
-        SegmentKind::Raw => 2,
     }
 }
 

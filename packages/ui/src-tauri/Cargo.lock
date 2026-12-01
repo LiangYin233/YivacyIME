@@ -4524,7 +4524,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-dict"
-version = "0.23.3"
+version = "0.23.4"
 dependencies = [
  "memmap2",
  "rustc-hash",
@@ -4559,7 +4559,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-pinyin"
-version = "0.23.3"
+version = "0.23.4"
 dependencies = [
  "yivacy-rules",
 ]
@@ -4578,14 +4578,14 @@ dependencies = [
 
 [[package]]
 name = "yivacy-rules"
-version = "0.23.3"
+version = "0.23.4"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "yivacy-types"
-version = "0.23.3"
+version = "0.23.4"
 dependencies = [
  "serde",
  "yivacy-rules",

@@ -379,9 +379,6 @@ fn expand_multi_edit_step(
             }
         }
     }
-    for candidate in collect_spelling_derivations(spelling) {
-        enqueue_spelling_variant(candidate, next_edits, match_penalty, best_edits, pending);
-    }
     if let Some(targets) = rules.one_edit_variants.get(spelling) {
         for &(target, step_penalty) in targets {
             enqueue_spelling_variant(
@@ -393,36 +390,6 @@ fn expand_multi_edit_step(
             );
         }
     }
-}
-
-fn collect_spelling_derivations(spelling: &str) -> Vec<String> {
-    let initial = pinyin_initial(spelling);
-    let body = &spelling[initial.len()..];
-    let mut derived = Vec::new();
-    for &(initials, canonical_suffix, misspellings) in FINAL_SPELLING_DERIVATIONS {
-        if initials.contains(&initial) && misspellings.contains(&body) {
-            derived.push(format!("{initial}{canonical_suffix}"));
-        }
-    }
-    for &(typed_initial, canonical_initial, finals) in INITIAL_SPELLING_DERIVATIONS {
-        let Some(final_part) = spelling.strip_prefix(typed_initial) else {
-            continue;
-        };
-        if finals.contains(&final_part) {
-            derived.push(format!("{canonical_initial}{final_part}"));
-        }
-    }
-    if initial.len() == 1
-        && MISSING_VOWEL_INITIALS.contains(initial)
-        && body == MISSING_VOWEL_MISSPELLED_FINAL
-    {
-        derived.extend(
-            MISSING_VOWEL_CANONICAL_FINALS
-                .iter()
-                .map(|final_part| format!("{initial}{final_part}")),
-        );
-    }
-    derived
 }
 
 fn enqueue_spelling_variant(
@@ -438,15 +405,6 @@ fn enqueue_spelling_variant(
     }
     best_edits.insert(spelling.clone(), score);
     pending.push_back((spelling, edits, match_penalty));
-}
-
-fn pinyin_initial(spelling: &str) -> &'static str {
-    PINYIN_RULES
-        .initials
-        .iter()
-        .copied()
-        .find(|initial| spelling.starts_with(initial))
-        .unwrap_or("")
 }
 
 fn qwerty_neighbors(byte: u8) -> ([(u8, i32); 6], usize) {

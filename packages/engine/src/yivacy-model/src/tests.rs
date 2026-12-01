@@ -648,6 +648,7 @@ macro_rules! yivacy_tests {
                 RecallOptions {
                     limit: 4,
                     excluded_texts: None,
+                    has_context: false,
                     cancellation: Some(&cancelled),
                 },
                 None,
@@ -669,6 +670,7 @@ macro_rules! yivacy_tests {
             let opts = |limit| RecallOptions {
                 limit,
                 excluded_texts: None,
+                has_context: false,
                 cancellation: None,
             };
 
@@ -686,9 +688,49 @@ macro_rules! yivacy_tests {
             let a_hits = prefix_candidates(&dict, "ai", opts(8), None, |_| {}).unwrap();
             assert!(a_hits.iter().any(|c| c.candidate.text == "AI"));
         }
+
+        #[test]
+        fn stratified_abbreviation_recall_preserves_multi_syllable_words() {
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("正适合", ["zheng", "shi", "hao"], 500),
+                DictionaryEntry::from_syllables("招商会", ["zhao", "shang", "hui"], 450),
+                DictionaryEntry::from_syllables("这时候", ["zhe", "shi", "hou"], 400),
+                DictionaryEntry::from_syllables("知识", ["zhi", "shi"], 50_000),
+                DictionaryEntry::from_syllables("这是", ["zhe", "shi"], 45_000),
+                DictionaryEntry::from_syllables("真实", ["zhen", "shi"], 40_000),
+                DictionaryEntry::from_syllables("注释", ["zhu", "shi"], 35_000),
+            ]);
+            let rules = SpellingRules::default();
+            let abbr = abbreviation_candidates(
+                &dict,
+                "zhsh",
+                &rules,
+                RecallOptions {
+                    limit: 4,
+                    excluded_texts: None,
+                    has_context: false,
+                    cancellation: None,
+                },
+                |_| {},
+            )
+            .unwrap();
+            let texts: Vec<_> = abbr.iter().map(|c| c.candidate.text.as_str()).collect();
+            assert!(
+                texts.iter().any(|text| *text == "正适合" || *text == "招商会"),
+                "stratified recall must reserve slots for 3-syllable words even when 2-syllable words score higher: {texts:?}"
+            );
+            assert!(
+                texts.iter().any(|text| *text == "知识"),
+                "top 2-syllable abbreviation should remain retained: {texts:?}"
+            );
+        }
     };
     (ranking) => {
+        yivacy_tests!(support);
+        yivacy_tests!(gram_support);
         use super::*;
+        use crate::analysis::SegmentationAnalysis;
+        use crate::octagram::{encode_unicode, OctagramModel};
         use crate::recall::candidate_order;
         use yivacy_types::{CandidateAttribute, CandidateSource};
 
@@ -946,6 +988,35 @@ macro_rules! yivacy_tests {
                 "exact single-token candidate must participate in ordinary_best and gate weak correction: {ranked:?}"
             );
         }
+
+        #[test]
+        fn prefix_score_bounds_stays_active_with_initial_octagram_context() {
+            let mut key = encode_unicode("中国");
+            key.extend_from_slice(&encode_unicode("人"));
+            let gram = TempGram::write(&build_gram_bytes(&[(&key, 80_000)]));
+            let model = OctagramModel::open(gram.path()).unwrap();
+            let dict = make_dict(&[("ren", "人", 5_000, &["ren"])]);
+            let analysis = SegmentationAnalysis::new(&dict, "re", 0);
+            let model_settings = BeamModelSettings::for_dictionary(&dict, 100, 32);
+            let scoring = BeamScoringContext {
+                octagram: Some(&model),
+                initial_context: &[],
+                octagram_context: "中国",
+                user_context: None,
+            };
+            let ranker = CandidateRanker::new(
+                &dict,
+                &analysis,
+                &model_settings,
+                scoring,
+                "re",
+                false,
+            );
+            let bounds = ranker
+                .prefix_score_bounds()
+                .expect("initial Octagram context must keep prefix_score_bounds active");
+            assert!(bounds.context_adjustment_upper_q16 > 0);
+        }
     };
     (beam) => {
         yivacy_tests!(support);
@@ -964,8 +1035,6 @@ macro_rules! yivacy_tests {
             tokens: &[&str],
             prev_word: &str,
             last_word: &str,
-            prev_id: usize,
-            last_id: usize,
             score_q16: i64,
         ) -> TestPartialPath {
             let mut node = u32::MAX;
@@ -977,9 +1046,10 @@ macro_rules! yivacy_tests {
                     text_hash = text_hash.wrapping_mul(0x100000001b3);
                 }
                 text_len += word.len();
+                let word_id = arena.intern_word(word);
                 node = arena.extend(
                     node,
-                    Arc::from(*word),
+                    word_id,
                     None,
                     Some(TestEdgeTokenRef {
                         position: 0,
@@ -987,6 +1057,8 @@ macro_rules! yivacy_tests {
                     }),
                 );
             }
+            let last_word_id = arena.intern_word(last_word);
+            let previous_word_id = arena.intern_word(prev_word);
             TestPartialPath {
                 node,
                 token_count: tokens.len(),
@@ -1000,10 +1072,8 @@ macro_rules! yivacy_tests {
                 abbreviation_used: false,
                 ends_with_partial: false,
                 uses_penalized_embedded_literal: false,
-                last_word: Arc::from(last_word),
-                previous_word: Arc::from(prev_word),
-                last_word_id: last_id,
-                previous_word_id: prev_id,
+                last_word_id,
+                previous_word_id,
             }
         }
 
@@ -1011,13 +1081,13 @@ macro_rules! yivacy_tests {
         fn beam_path_pruning_enforces_per_context_cap_and_text_deduplication() {
             let mut arena = TestPathArena::default();
             let mut paths = vec![
-                test_path(&mut arena, &["同文"], "前", "词A", 1, 10, 1000),
-                test_path(&mut arena, &["同文"], "前", "词A", 1, 10, 900),
-                test_path(&mut arena, &["异文"], "前", "词A", 1, 10, 800),
-                test_path(&mut arena, &["别文"], "前", "词B", 1, 20, 700),
+                test_path(&mut arena, &["同文"], "前", "词A", 1000),
+                test_path(&mut arena, &["同文"], "前", "词A", 900),
+                test_path(&mut arena, &["异文"], "前", "词A", 800),
+                test_path(&mut arena, &["别文"], "前", "词B", 700),
             ];
             let mut scratch = TestPruneScratch::default();
-            test_prune_paths(&arena, &mut paths, 4, 1, TestBeamPathReserve::None, &mut scratch);
+            test_prune_paths(&mut arena, &mut paths, 4, 1, TestBeamPathReserve::None, false, &mut scratch);
             assert_eq!(paths.len(), 2);
             assert_eq!(arena.full_text(paths[0].node), "同文");
             assert_eq!(arena.full_text(paths[1].node), "别文");
@@ -1026,16 +1096,16 @@ macro_rules! yivacy_tests {
         #[test]
         fn beam_path_pruning_reserves_exact_paths_against_higher_scoring_corrections() {
             let mut arena = TestPathArena::default();
-            let mut corr_a = test_path(&mut arena, &["纠1"], "前", "纠1", 1, 1, 4_000);
+            let mut corr_a = test_path(&mut arena, &["纠1"], "前", "纠1", 4_000);
             corr_a.correction_edits = 1;
-            let mut corr_b = test_path(&mut arena, &["纠2"], "前", "纠2", 1, 2, 3_900);
+            let mut corr_b = test_path(&mut arena, &["纠2"], "前", "纠2", 3_900);
             corr_b.correction_edits = 1;
-            let mut corr_c = test_path(&mut arena, &["纠3"], "前", "纠3", 1, 3, 3_800);
+            let mut corr_c = test_path(&mut arena, &["纠3"], "前", "纠3", 3_800);
             corr_c.correction_edits = 1;
-            let mut corr_d = test_path(&mut arena, &["纠4"], "前", "纠4", 1, 4, 3_700);
+            let mut corr_d = test_path(&mut arena, &["纠4"], "前", "纠4", 3_700);
             corr_d.correction_edits = 1;
-            let exact_a = test_path(&mut arena, &["精1"], "前", "精1", 1, 5, 200);
-            let exact_b = test_path(&mut arena, &["精2"], "前", "精2", 1, 6, 100);
+            let exact_a = test_path(&mut arena, &["精1"], "前", "精1", 200);
+            let exact_b = test_path(&mut arena, &["精2"], "前", "精2", 100);
 
             let mut paths = vec![
                 corr_a.clone(),
@@ -1046,14 +1116,14 @@ macro_rules! yivacy_tests {
                 exact_b,
             ];
             let mut scratch = TestPruneScratch::default();
-            test_prune_paths(&arena, &mut paths, 4, 1, TestBeamPathReserve::Exact(2), &mut scratch);
+            test_prune_paths(&mut arena, &mut paths, 4, 1, TestBeamPathReserve::Exact(2), false, &mut scratch);
             assert_eq!(paths.len(), 4);
             let texts: Vec<_> = paths.iter().map(|path| arena.full_text(path.node)).collect();
             assert_eq!(texts, vec!["纠1", "纠2", "精1", "精2"]);
 
             // When fewer exact paths exist than the reserve, deferred corrections fill remaining slots.
             let mut sparse = vec![corr_a, corr_b, corr_c, corr_d, exact_a];
-            test_prune_paths(&arena, &mut sparse, 4, 1, TestBeamPathReserve::Exact(2), &mut scratch);
+            test_prune_paths(&mut arena, &mut sparse, 4, 1, TestBeamPathReserve::Exact(2), false, &mut scratch);
             assert_eq!(sparse.len(), 4);
             let sparse_texts: Vec<_> = sparse.iter().map(|path| arena.full_text(path.node)).collect();
             assert_eq!(sparse_texts, vec!["纠1", "纠2", "纠3", "精1"]);
@@ -1203,13 +1273,13 @@ macro_rules! yivacy_tests {
                 ("yishi", "仪式", 800, &["yi", "shi"]),
                 ("yishi", "医师", 700, &["yi", "shi"]),
                 ("yishi", "遗失", 600, &["yi", "shi"]),
-                // Non-uniform unit length bucket ("xian"): low-weight 2-char phrase gets length bonus.
+                // Non-uniform unit length bucket ("xian") keeps top entries by static weight.
                 ("xian", "先", 1_000, &[]),
                 ("xian", "现", 900, &[]),
                 ("xian", "线", 800, &[]),
                 ("xian", "县", 700, &[]),
                 ("xian", "鲜", 600, &[]),
-                ("xian", "西安", 850, &[]),
+                ("xian", "西安", 1_850, &[]),
             ]);
             let mut settings = BeamModelSettings::for_dictionary(
                 &dict,
@@ -1219,7 +1289,6 @@ macro_rules! yivacy_tests {
             settings.max_edge_entries = 2;
             settings.max_octagram_single_syllable_entries = 4;
             settings.max_octagram_multi_syllable_entries = 3;
-            settings.length_bonus_per_character_q16 = 4_096;
             let mut gram_key = encode_unicode("前");
             gram_key.extend_from_slice(&encode_unicode("一"));
             let gram = TempGram::write(&build_gram_bytes(&[(&gram_key, 50_000)]));
@@ -1247,7 +1316,11 @@ macro_rules! yivacy_tests {
             assert_eq!(yi_bucket.entries.len(), 4);
             assert!(yi_bucket.sorted_by_static_score);
             assert_eq!(
-                yi_bucket.entries.iter().map(|r| r.entry.text()).collect::<Vec<_>>(),
+                yi_bucket
+                    .entries
+                    .iter()
+                    .map(|r| dict.entry_view(r.key_id, r.row_id).text())
+                    .collect::<Vec<_>>(),
                 vec!["一", "以", "意", "议"]
             );
 
@@ -1274,7 +1347,11 @@ macro_rules! yivacy_tests {
             assert_eq!(yishi_bucket.entries.len(), 3);
             assert!(yishi_bucket.sorted_by_static_score);
             assert_eq!(
-                yishi_bucket.entries.iter().map(|r| r.entry.text()).collect::<Vec<_>>(),
+                yishi_bucket
+                    .entries
+                    .iter()
+                    .map(|r| dict.entry_view(r.key_id, r.row_id).text())
+                    .collect::<Vec<_>>(),
                 vec!["一时", "意识", "仪式"]
             );
 
@@ -1299,7 +1376,11 @@ macro_rules! yivacy_tests {
                 cache_gram.get_or_prepare_bucket(&dict, &xian_edge, &settings, Some(&model), false);
             assert_eq!(xian_bucket.entries.len(), 4);
             assert!(xian_bucket.sorted_by_static_score);
-            assert_eq!(xian_bucket.entries[0].entry.text(), "西安");
+            assert_eq!(
+                dict.entry_view(xian_bucket.entries[0].key_id, xian_bucket.entries[0].row_id)
+                    .text(),
+                "西安"
+            );
 
             // Non-uniform bucket without octagram/user context truncates to max_edge_entries by static score.
             let mut cache_plain = PreparedEntryCache::default();
@@ -1308,7 +1389,11 @@ macro_rules! yivacy_tests {
             assert_eq!(xian_plain.entries.len(), 2);
             assert!(xian_plain.sorted_by_static_score);
             assert_eq!(
-                xian_plain.entries.iter().map(|r| r.entry.text()).collect::<Vec<_>>(),
+                xian_plain
+                    .entries
+                    .iter()
+                    .map(|r| dict.entry_view(r.key_id, r.row_id).text())
+                    .collect::<Vec<_>>(),
                 vec!["西安", "先"]
             );
         }
@@ -1370,6 +1455,7 @@ macro_rules! yivacy_tests {
             assert_eq!(dict_bucket.entries.len(), 6);
             let edge_view = BeamEdgeView {
                 beam_edge: &beam_edge,
+                dictionary: &dict,
                 dictionary_entries: &dict_bucket,
                 learned_metadata: &[],
             };
@@ -1385,10 +1471,15 @@ macro_rules! yivacy_tests {
             let mut scratch = TestRankEdgeScratch::new();
 
             let mut arena = TestPathArena::default();
-            // 1. Root path without initial octagram context stops early at octagram_start_edge_entries (4).
-            let mut root_path = test_path(&mut arena, &[], "", "", 0, 0, 0);
+            let mut root_path = test_path(&mut arena, &[], "", "", 0);
             root_path.edge_count = 0;
+            let miss_path = test_path(&mut arena, &["无匹配"], "", "无匹配", 1_000);
+            let extreme_path = test_path(&mut arena, &["无匹配"], "", "无匹配", i64::from(i32::MIN) + 10);
+            let hit_path = test_path(&mut arena, &["前"], "", "前", 1_000);
+
+            // 1. Root path without initial octagram context stops early at octagram_start_edge_entries (4).
             let root_ctx = TestPathScoringContext {
+                arena: &arena,
                 path: &root_path,
                 history: None,
             };
@@ -1414,12 +1505,12 @@ macro_rules! yivacy_tests {
                     .iter()
                     .map(|e| e.entry.text())
                     .collect::<Vec<_>>(),
-                vec!["一", "以", "意", "尾字"]
+                vec!["一", "以", "意", "议"]
             );
 
             // 2. Path with non-matching context and !ends_input stops early at max_edge_entries (3).
-            let miss_path = test_path(&mut arena, &["无匹配"], "", "无匹配", 0, 1, 1_000);
             let miss_path_ctx = TestPathScoringContext {
+                arena: &arena,
                 path: &miss_path,
                 history: None,
             };
@@ -1443,8 +1534,8 @@ macro_rules! yivacy_tests {
             assert!(!miss_status.cache_hit);
 
             // 2b. Extreme i64 path scores still reuse the cached relative ranking without rescan.
-            let extreme_path = test_path(&mut arena, &["无匹配"], "", "无匹配", 0, 1, i64::from(i32::MIN) + 10);
             let extreme_path_ctx = TestPathScoringContext {
+                arena: &arena,
                 path: &extreme_path,
                 history: None,
             };
@@ -1468,8 +1559,8 @@ macro_rules! yivacy_tests {
             assert_eq!(scratch.ranked_entries()[0].entry.text(), "一");
 
             // 3. Matching context node scans all 6 prepared entries and promotes collocation "后".
-            let hit_path = test_path(&mut arena, &["前"], "", "前", 0, 2, 1_000);
             let hit_path_ctx = TestPathScoringContext {
+                arena: &arena,
                 path: &hit_path,
                 history: None,
             };
@@ -1533,6 +1624,7 @@ macro_rules! yivacy_tests {
                 prepared_cache.get_or_prepare_bucket(&dict, &seg_edge, &settings, None, true);
             let edge_view = BeamEdgeView {
                 beam_edge: &beam_edge,
+                dictionary: &dict,
                 dictionary_entries: &dict_bucket,
                 learned_metadata: &[],
             };
@@ -1554,15 +1646,19 @@ macro_rules! yivacy_tests {
             let mut scratch = TestRankEdgeScratch::new();
 
             let mut arena = TestPathArena::default();
-            let normal_a = test_path(&mut arena, &["远A", "前"], "远A", "前", 1, 2, 1_000);
-            let normal_b = test_path(&mut arena, &["远B", "前"], "远B", "前", 3, 2, 2_000);
+            let normal_a = test_path(&mut arena, &["远A", "前"], "远A", "前", 1_000);
+            let normal_b = test_path(&mut arena, &["远B", "前"], "远B", "前", 2_000);
+            let extreme = test_path(&mut arena, &["远A", "前"], "远A", "前", i64::from(i32::MIN) + 10);
             let hist_a = arena.history_snapshot(normal_a.node, normal_a.token_count, &[]);
             let hist_b = arena.history_snapshot(normal_b.node, normal_b.token_count, &[]);
+            let hist_extreme = arena.history_snapshot(extreme.node, extreme.token_count, &[]);
             let ctx_a = TestPathScoringContext {
+                arena: &arena,
                 path: &normal_a,
                 history: Some(&hist_a),
             };
             let ctx_b = TestPathScoringContext {
+                arena: &arena,
                 path: &normal_b,
                 history: Some(&hist_b),
             };
@@ -1588,9 +1684,8 @@ macro_rules! yivacy_tests {
             assert!(second.cache_eligible);
             assert!(second.cache_hit);
 
-            let extreme = test_path(&mut arena, &["远A", "前"], "远A", "前", 1, 2, i64::from(i32::MIN) + 10);
-            let hist_extreme = arena.history_snapshot(extreme.node, extreme.token_count, &[]);
             let ctx_extreme = TestPathScoringContext {
+                arena: &arena,
                 path: &extreme,
                 history: Some(&hist_extreme),
             };
@@ -1905,6 +2000,120 @@ macro_rules! yivacy_tests {
                     .as_ref()
                     .is_some_and(|bucket| bucket.words().iter().any(|w| w.text == "高优短语"))
             }));
+        }
+
+        #[test]
+        fn beam_path_pruning_enforces_beam_width_and_recombined_cap_with_reserve() {
+            let mut arena = TestPathArena::default();
+            let mut paths = Vec::new();
+            for i in 0..8 {
+                let text = format!("纠{i}");
+                let mut path = test_path(&mut arena, &[&text], "前", &text, 5_000 - (i as i64) * 10);
+                path.correction_edits = 1;
+                paths.push(path);
+            }
+            for i in 0..8 {
+                let text = format!("精{i}");
+                let path = test_path(&mut arena, &[&text], "前", &text, 4_000 - (i as i64) * 10);
+                paths.push(path);
+            }
+            let mut scratch = TestPruneScratch::default();
+            test_prune_paths(
+                &mut arena,
+                &mut paths,
+                6,
+                1,
+                TestBeamPathReserve::Correction(2),
+                true,
+                &mut scratch,
+            );
+            assert_eq!(paths.len(), 6, "recombination with reserve must not exceed beam_width");
+            assert_eq!(
+                paths.iter().filter(|p| p.correction_edits > 0).count(),
+                6.min(8).min(paths.len()),
+                "protected higher-scoring corrections keep up to their available slots"
+            );
+
+            // Repeated batch pruning on the same winner must cap total recombined arcs at 4.
+            let mut batch_arena = TestPathArena::default();
+            let winner = test_path(&mut batch_arena, &["头", "中", "国"], "中", "国", 10_000);
+            let mut batch1 = vec![winner.clone()];
+            for i in 0..5 {
+                let prefix = format!("异{i}");
+                batch1.push(test_path(
+                    &mut batch_arena,
+                    &[&prefix, "中", "国"],
+                    "中",
+                    "国",
+                    9_900 - (i as i64) * 10,
+                ));
+            }
+            test_prune_paths(
+                &mut batch_arena,
+                &mut batch1,
+                4,
+                1,
+                TestBeamPathReserve::None,
+                true,
+                &mut scratch,
+            );
+            assert_eq!(batch_arena.recombined(winner.node).len(), 4);
+
+            let mut batch2 = vec![batch1[0].clone()];
+            for i in 5..8 {
+                let prefix = format!("异{i}");
+                batch2.push(test_path(
+                    &mut batch_arena,
+                    &[&prefix, "中", "国"],
+                    "中",
+                    "国",
+                    9_800 - (i as i64) * 10,
+                ));
+            }
+            test_prune_paths(
+                &mut batch_arena,
+                &mut batch2,
+                4,
+                1,
+                TestBeamPathReserve::None,
+                true,
+                &mut scratch,
+            );
+            assert_eq!(
+                batch_arena.recombined(winner.node).len(),
+                4,
+                "total recombined arcs across batches must remain capped at 4"
+            );
+        }
+
+        #[test]
+        fn markov_recombination_kbest_recovers_pruned_prefix_ambiguities() {
+            let dict = make_dict(&[
+                ("ta", "他", 50_000, &["ta"]),
+                ("ta", "她", 49_500, &["ta"]),
+                ("ta", "它", 49_000, &["ta"]),
+                ("zai", "在", 50_000, &["zai"]),
+                ("kan", "看", 50_000, &["kan"]),
+                ("shu", "书", 50_000, &["shu"]),
+            ]);
+            let analysis = SegmentationAnalysis::new(&dict, "tazaikanshu", 0);
+            // paths_per_context = 1 collapses 他在看书 / 她在看书 / 它在看书 at intermediate positions,
+            // so only Markov recombination K-best can recover 她在看书 and 它在看书 at the end.
+            let settings = BeamSearchSettings::new(4, 8).with_context_settings(0, 16, 1);
+            let decoded = beam_candidates_with_analysis(
+                &dict,
+                &analysis,
+                settings,
+                None,
+                &[],
+                None,
+                None,
+            )
+            .unwrap();
+            let texts: Vec<_> = decoded.iter().map(|d| d.candidate.text.as_str()).collect();
+            assert!(texts.contains(&"他在看书"), "{texts:?}");
+            assert!(texts.contains(&"她在看书"), "{texts:?}");
+            assert!(texts.contains(&"它在看书"), "{texts:?}");
         }
     };
     (refresh) => {
@@ -2692,7 +2901,7 @@ macro_rules! yivacy_tests {
                 )
                 .with_context_settings(
                     yivacy_rules::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
-                    yivacy_rules::ranking_defaults::BOUNDARY_PENALTY_UNITS,
+                    yivacy_rules::ranking_defaults::MAX_BOUNDARY_PENALTY_UNITS,
                     yivacy_rules::decoder_defaults::PATHS_PER_CONTEXT,
                 ),
                 Some(&model),
@@ -3289,6 +3498,81 @@ macro_rules! yivacy_tests {
             .unwrap();
             assert_eq!(sentence.candidates[0].candidate.text, "摆着");
         }
+
+        #[test]
+        fn beam_prefix_cache_reuses_horizon_with_learned_words_and_matches_fresh_refresh() {
+            let dict = make_dict(&[
+                ("wo", "我", 80_000, &["wo"]),
+                ("men", "们", 80_000, &["men"]),
+                ("women", "我们", 90_000, &["wo", "men"]),
+                ("xia", "下", 40_000, &["xia"]),
+                ("wu", "午", 40_000, &["wu"]),
+                ("xiawu", "下午", 85_000, &["xia", "wu"]),
+                ("qu", "去", 75_000, &["qu"]),
+            ]);
+            let params = Arc::new(EngineParameters::default());
+            let learned_ctx = Arc::new(TestUserContext {
+                active: true,
+                learned_words: Some(TestLearnedLayer::new(vec![LearnedWord {
+                    code: "women".into(),
+                    text: "我门".into(),
+                    reading: vec!["wo".into(), "men".into()],
+                    preference_q16: 60_000,
+                    permanent: false,
+                }])),
+                ..Default::default()
+            });
+            let sink = TestLearningSink(learned_ctx);
+
+            let mut prev_analysis = None;
+            let mut prev_beam = None;
+            let full_input = "womenxiawuqu";
+            for end in 1..=full_input.len() {
+                let prefix = &full_input[..end];
+                let inc = refresh(
+                    &dict,
+                    None,
+                    Some(&sink),
+                    &CandidateInput {
+                        code: prefix,
+                        context: &[],
+                        octagram_context: "",
+                        prior_utf16_len: 0,
+                        parameters: &params,
+                        previous_analysis: prev_analysis.as_ref(),
+                        previous_beam_cache: prev_beam.as_ref(),
+                        cancellation: None,
+                    },
+                    &IdentityProjection,
+                )
+                .unwrap()
+                .unwrap();
+                let fresh = refresh(
+                    &dict,
+                    None,
+                    Some(&sink),
+                    &CandidateInput {
+                        code: prefix,
+                        context: &[],
+                        octagram_context: "",
+                        prior_utf16_len: 0,
+                        parameters: &params,
+                        previous_analysis: None,
+                        previous_beam_cache: None,
+                        cancellation: None,
+                    },
+                    &IdentityProjection,
+                )
+                .unwrap()
+                .unwrap();
+                assert_eq!(
+                    inc.candidates, fresh.candidates,
+                    "learned-edge incremental refresh must match fresh on prefix={prefix}"
+                );
+                prev_analysis = Some(inc.analysis);
+                prev_beam = inc.beam_cache;
+            }
+        }
     };
     (octagram) => {
         yivacy_tests!(support);
@@ -3709,7 +3993,7 @@ macro_rules! yivacy_tests {
                 ("yi", "一", 50_000, &["yi"]),
             ]);
             let code = "xiananaishiyi";
-            // 13 raw edges + 7 non-raw edges = 20 total budget (< 17 zero-penalty exact edges).
+            // Budget of 20 edges is smaller than the full exact edge set.
             let analysis = SegmentationAnalysis::new_incremental_with_max_edges(
                 &dict,
                 code,
@@ -3737,6 +4021,52 @@ macro_rules! yivacy_tests {
                     .any(|edge| edge.start == 11 && edge.end == 13 && edge.code_str(&dict) == "yi"),
                 "high-weight trailing exact edge should survive budget pruning"
             );
+        }
+
+        #[test]
+        fn long_full_spelling_skips_correction_graph_while_short_recovers_bejiing() {
+            let dict = make_dict(&[
+                ("bei", "北", 50_000, &["bei"]),
+                ("jing", "京", 50_000, &["jing"]),
+                ("beijing", "北京", 100_000, &["bei", "jing"]),
+                ("be", "波", 500, &["be"]),
+                ("ji", "几", 500, &["ji"]),
+                ("ing", "嗯", 100, &["ng"]),
+                ("wo", "我", 80_000, &["wo"]),
+                ("men", "们", 80_000, &["men"]),
+                ("xia", "下", 40_000, &["xia"]),
+                ("wu", "午", 40_000, &["wu"]),
+                ("qu", "去", 75_000, &["qu"]),
+            ]);
+            let params = Arc::new(EngineParameters::default());
+
+            // "bejiing" (len 7 <= 10) has accidental full-spelling coverage in full dicts or
+            // partial coverage; even if covered by full syllables, correction_graph stays active.
+            let short_analysis = SegmentationAnalysis::new_incremental(
+                &dict,
+                "bejiing",
+                1,
+                None,
+                Arc::clone(&params),
+                None,
+            )
+            .unwrap();
+            assert!(short_analysis.correction_graph.is_some());
+            assert!(!short_analysis.correction_edges.is_empty());
+
+            // Long valid full-spelling sentence (len 12 > 10) skips correction_graph completely.
+            let long_analysis = SegmentationAnalysis::new_incremental(
+                &dict,
+                "womenxiawuqu",
+                1,
+                None,
+                params,
+                None,
+            )
+            .unwrap();
+            assert!(long_analysis.full_spelling_coverage);
+            assert!(long_analysis.correction_graph.is_none());
+            assert!(long_analysis.correction_edges.is_empty());
         }
     };
 }

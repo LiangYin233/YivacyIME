@@ -3,6 +3,7 @@
 use crate::dictionary::{MemoryDictionary, TrieCursor};
 use rustc_hash::FxHashMap as FastHashMap;
 use std::cell::RefCell;
+use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -566,10 +567,23 @@ impl MemoryDictionary {
                 let matches = &mut scratch.matches;
                 let mut visited_states = 0usize;
                 let bytes = spelling.as_bytes();
+                let mut top_weights: BinaryHeap<Reverse<i32>> = if limit < usize::MAX {
+                    BinaryHeap::with_capacity(limit.saturating_add(1))
+                } else {
+                    BinaryHeap::new()
+                };
 
                 while let Some(entry) = search.pending.pop() {
                     if is_cancelled(cancellation) {
                         return None;
+                    }
+                    if limit < usize::MAX
+                        && top_weights.len() >= limit
+                        && top_weights
+                            .peek()
+                            .is_some_and(|Reverse(floor)| entry.max_weight < *floor)
+                    {
+                        break;
                     }
                     if search
                         .best_seen
@@ -590,13 +604,24 @@ impl MemoryDictionary {
                     if syllable_offset == bytes.len() {
                         if entry.omitted_letters > 0 {
                             if let Some(key_id) = self.trie_terminal(entry.cursor) {
-                                matches
-                                    .entry(key_id)
-                                    .and_modify(|best| {
+                                use std::collections::hash_map::Entry;
+                                match matches.entry(key_id) {
+                                    Entry::Occupied(mut occupied) => {
+                                        let best = occupied.get_mut();
                                         *best = (*best)
-                                            .min((entry.match_penalty, entry.omitted_letters))
-                                    })
-                                    .or_insert((entry.match_penalty, entry.omitted_letters));
+                                            .min((entry.match_penalty, entry.omitted_letters));
+                                    }
+                                    Entry::Vacant(vacant) => {
+                                        vacant.insert((entry.match_penalty, entry.omitted_letters));
+                                        if limit < usize::MAX {
+                                            top_weights
+                                                .push(Reverse(self.key_max_weight(key_id as u32)));
+                                            if top_weights.len() > limit {
+                                                top_weights.pop();
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                         continue;

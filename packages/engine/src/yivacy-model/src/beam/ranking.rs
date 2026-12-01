@@ -7,8 +7,8 @@ use super::super::scoring::{
     EntryScoreParts, ExtensionScoreInput, HistoryRankKey, ScoredPathContext,
 };
 use super::path::PathScoringContext;
+use rustc_hash::FxHashMap as HashMap;
 use std::cmp::Ordering;
-use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_rules::{cache_defaults, decoder_defaults, ranking_defaults};
@@ -185,7 +185,7 @@ impl<'edge> RankEdgeScratch<'edge> {
             ranked_entries: Vec::with_capacity(max_entries),
             all_parts: Vec::new(),
             relative_entries: Vec::with_capacity(max_entries),
-            text_indices: HashMap::with_capacity(max_entries * 2),
+            text_indices: HashMap::with_capacity_and_hasher(max_entries * 2, Default::default()),
         }
     }
 
@@ -326,21 +326,12 @@ fn resolve_max_edge_entries(
     let is_octagram_sentence_start = scoring.octagram.is_some()
         && !scoring.has_initial_octagram_context()
         && path.edge_count() == 0;
-    #[cfg(test)]
-    let (start_entries, max_entries) = (
-        settings.octagram_start_edge_entries,
-        settings.max_edge_entries,
-    );
-    #[cfg(not(test))]
-    let (start_entries, max_entries) = (
-        decoder_defaults::OCTAGRAM_START_EDGE_ENTRIES,
-        decoder_defaults::MAX_EDGE_ENTRIES,
-    );
-    let _ = settings;
     if is_octagram_sentence_start {
-        start_entries.max(max_entries)
+        settings
+            .octagram_start_edge_entries
+            .max(settings.max_edge_entries)
     } else {
-        max_entries
+        settings.max_edge_entries
     }
 }
 

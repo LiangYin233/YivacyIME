@@ -2,7 +2,8 @@
 
 use super::analysis::{EdgePayload, SegmentEdge, SegmentationAnalysis};
 use super::scoring::{BeamEntry, PreparedBeamBucket, PreparedEntryMetadata};
-use std::collections::{BTreeMap, HashMap};
+use rustc_hash::FxHashMap as HashMap;
+use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_dict::MemoryDictionary;
@@ -56,15 +57,16 @@ pub(super) struct BeamEdge<'a> {
     pub(super) learned_bucket: Option<Arc<LearnedBucket<'a>>>,
 }
 
-pub(super) struct PreparedBeamEdgeData<'a> {
-    pub(super) dictionary_entries: PreparedBeamBucket<'a>,
+pub(super) struct PreparedBeamEdgeData {
+    pub(super) dictionary_entries: PreparedBeamBucket,
     pub(super) learned_metadata: Vec<Arc<PreparedEntryMetadata>>,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct BeamEdgeView<'edge, 'dictionary, 'user> {
     pub(super) beam_edge: &'edge BeamEdge<'user>,
-    pub(super) dictionary_entries: &'edge PreparedBeamBucket<'dictionary>,
+    pub(super) dictionary: &'dictionary MemoryDictionary,
+    pub(super) dictionary_entries: &'edge PreparedBeamBucket,
     pub(super) learned_metadata: &'edge [Arc<PreparedEntryMetadata>],
 }
 
@@ -105,10 +107,16 @@ impl<'edge, 'dictionary, 'user> BeamEdgeView<'edge, 'dictionary, 'user> {
         'dictionary: 'data,
         'user: 'data,
     {
+        let dictionary = self.dictionary;
         self.dictionary_entries
             .entries
             .iter()
-            .map(|row| (BeamEntry::Image(row.entry), &row.metadata))
+            .map(move |row| {
+                (
+                    BeamEntry::Image(dictionary.entry_view(row.key_id, row.row_id)),
+                    &row.metadata,
+                )
+            })
             .chain(
                 self.beam_edge
                     .learned_bucket
@@ -188,7 +196,7 @@ fn collect_index_matches(
     graph.match_reading_trie(&trie, 0, 0, max_states, scratch, || {
         is_cancelled(cancellation)
     })?;
-    let mut by_group = HashMap::<usize, Vec<PinyinGraphMatch>>::new();
+    let mut by_group = HashMap::<usize, Vec<PinyinGraphMatch>>::default();
     for (group_index, matched) in scratch.drain_matches() {
         by_group.entry(group_index).or_default().push(matched);
     }
@@ -219,7 +227,7 @@ fn collect_index_matches(
             scratch,
             || is_cancelled(cancellation),
         )?;
-        let mut corr_by_group = HashMap::<usize, Vec<PinyinGraphMatch>>::new();
+        let mut corr_by_group = HashMap::<usize, Vec<PinyinGraphMatch>>::default();
         for (group_index, matched) in scratch.drain_matches() {
             corr_by_group.entry(group_index).or_default().push(matched);
         }
@@ -381,7 +389,7 @@ fn emit_learned_edges<'a>(
             }
         }
     }
-    let mut buckets = HashMap::<(String, Option<Vec<String>>), Arc<LearnedBucket<'a>>>::new();
+    let mut buckets = HashMap::<(String, Option<Vec<String>>), Arc<LearnedBucket<'a>>>::default();
     for (target_edges, drafts) in edges_by_start.iter_mut().zip(drafts_by_start) {
         for (edge, words) in drafts {
             let key = {

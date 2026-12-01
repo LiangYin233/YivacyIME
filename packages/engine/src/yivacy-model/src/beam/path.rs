@@ -4,13 +4,22 @@ use super::super::learned::BeamEdge;
 use super::super::scoring::{resolve_initial_octagram_words, HistorySnapshot, ScoredPathContext};
 use super::ranking::ScoredBeamEntry;
 use crate::analysis::SegmentEdge;
+use rustc_hash::FxHashMap as HashMap;
 use std::cmp::Ordering;
-use std::collections::HashMap;
 use std::sync::Arc;
 use yivacy_dict::MemoryDictionary;
 use yivacy_types::{ContextScoreSnapshot, LearningToken, SegmentKind};
 
 pub(in super::super) const ROOT_NODE: u32 = u32::MAX;
+const MAX_RECOMBINED_ALTERNATIVES: usize = 4;
+const RECOMBINATION_MARGIN_Q16: i64 = 163_840;
+
+#[derive(Clone, Copy, Debug)]
+pub(in super::super) struct RecombinedArc {
+    pub(in super::super) alt_node: u32,
+    pub(in super::super) score_gap: i64,
+    pub(in super::super) octagram_gap: i64,
+}
 
 #[derive(Clone, Debug)]
 pub(in super::super) struct PartialPath {
@@ -26,24 +35,20 @@ pub(in super::super) struct PartialPath {
     pub(in super::super) abbreviation_used: bool,
     pub(in super::super) ends_with_partial: bool,
     pub(in super::super) uses_penalized_embedded_literal: bool,
-    pub(in super::super) last_word: Arc<str>,
-    pub(in super::super) previous_word: Arc<str>,
-    pub(in super::super) last_word_id: usize,
-    pub(in super::super) previous_word_id: usize,
+    pub(in super::super) last_word_id: u32,
+    pub(in super::super) previous_word_id: u32,
 }
 
 impl PartialPath {
     pub(in super::super) fn root(
         initial_context: &[LearningToken],
         octagram_context: &str,
-        intern_text_id: &mut impl FnMut(&str) -> usize,
+        arena: &mut PathArena,
     ) -> Self {
         let (previous_word, last_word) =
             resolve_initial_octagram_words(initial_context, octagram_context);
-        let last_word: Arc<str> = Arc::from(last_word.as_ref());
-        let previous_word: Arc<str> = Arc::from(previous_word.as_ref());
-        let last_word_id = intern_text_id(&last_word);
-        let previous_word_id = intern_text_id(&previous_word);
+        let last_word_id = arena.intern_word(&last_word);
+        let previous_word_id = arena.intern_word(&previous_word);
         Self {
             node: ROOT_NODE,
             token_count: 0,
@@ -57,8 +62,6 @@ impl PartialPath {
             abbreviation_used: false,
             ends_with_partial: false,
             uses_penalized_embedded_literal: false,
-            last_word,
-            previous_word,
             last_word_id,
             previous_word_id,
         }
@@ -70,15 +73,15 @@ impl PartialPath {
         edge: &SegmentEdge,
         token_ref: EdgeTokenRef,
         scored: ScoredBeamEntry<'_>,
-        interned_word: (usize, Arc<str>),
     ) -> Self {
-        let (word_id, word) = interned_word;
+        let word = scored.entry.text();
+        let word_id = arena.intern_word(word);
         let annotation = (self.token_count == 0)
-            .then(|| scored.entry.annotation().map(Arc::from))
+            .then(|| scored.entry.annotation().map(Box::from))
             .flatten();
-        let text_hash = extend_text_hash(self.text_hash, &word);
+        let text_hash = extend_text_hash(self.text_hash, word);
         let text_len = self.text_len.saturating_add(word.len());
-        let node = arena.extend(self.node, Arc::clone(&word), annotation, Some(token_ref));
+        let node = arena.extend(self.node, word_id, annotation, Some(token_ref));
         let (score_q16, octagram_score_q16, user_score_q16) = scored.scores;
         Self {
             node,
@@ -93,9 +96,7 @@ impl PartialPath {
             abbreviation_used: self.abbreviation_used || edge.is_abbreviation,
             ends_with_partial: edge.kind == SegmentKind::Partial,
             uses_penalized_embedded_literal: self.uses_penalized_embedded_literal
-                || (edge.penalize_embedded_ascii && scored.entry.text().is_ascii()),
-            last_word: word,
-            previous_word: Arc::clone(&self.last_word),
+                || (edge.penalize_embedded_ascii && word.is_ascii()),
             last_word_id: word_id,
             previous_word_id: self.last_word_id,
         }
@@ -103,6 +104,7 @@ impl PartialPath {
 }
 
 pub(in super::super) struct PathScoringContext<'a> {
+    pub(in super::super) arena: &'a PathArena,
     pub(in super::super) path: &'a PartialPath,
     pub(in super::super) history: Option<&'a HistorySnapshot>,
 }
@@ -125,11 +127,11 @@ impl ScoredPathContext for PathScoringContext<'_> {
     }
 
     fn previous_word(&self) -> &str {
-        &self.path.previous_word
+        self.arena.word(self.path.previous_word_id)
     }
 
     fn last_word(&self) -> &str {
-        &self.path.last_word
+        self.arena.word(self.path.last_word_id)
     }
 
     fn history_snapshot(&self, _initial_context: &[LearningToken]) -> &HistorySnapshot {
@@ -139,16 +141,70 @@ impl ScoredPathContext for PathScoringContext<'_> {
 }
 
 #[derive(Clone, Debug)]
+struct WordPool {
+    words: Vec<Arc<str>>,
+    ids: HashMap<Arc<str>, u32>,
+}
+
+impl Default for WordPool {
+    fn default() -> Self {
+        Self {
+            words: vec![Arc::from("")],
+            ids: HashMap::default(),
+        }
+    }
+}
+
+impl WordPool {
+    fn len(&self) -> usize {
+        self.words.len()
+    }
+
+    fn clone_prefix(&self, len: usize) -> Self {
+        let len = len.min(self.words.len()).max(1);
+        let words = self.words[..len].to_vec();
+        let mut ids = HashMap::with_capacity_and_hasher(len, Default::default());
+        for (index, word) in words.iter().enumerate().skip(1) {
+            ids.insert(Arc::clone(word), index as u32);
+        }
+        Self { words, ids }
+    }
+
+    fn intern(&mut self, text: &str) -> u32 {
+        if text.is_empty() {
+            return 0;
+        }
+        if let Some(&id) = self.ids.get(text) {
+            return id;
+        }
+        let id = u32::try_from(self.words.len()).expect("beam word pool fits in u32");
+        let word: Arc<str> = Arc::from(text);
+        self.words.push(Arc::clone(&word));
+        self.ids.insert(word, id);
+        id
+    }
+
+    #[inline(always)]
+    fn get(&self, id: u32) -> &str {
+        self.words.get(id as usize).map(AsRef::as_ref).unwrap_or("")
+    }
+}
+
+#[derive(Clone, Debug)]
 struct PathNode {
     parent: u32,
-    word: Arc<str>,
-    annotation: Option<Arc<str>>,
+    word_id: u32,
+    annotation: Option<Box<str>>,
     token: Option<EdgeTokenRef>,
+    // Out-of-line so the common zero-recombination PathNode shrinks by two words.
+    #[allow(clippy::box_collection)]
+    recombined: Option<Box<Vec<RecombinedArc>>>,
 }
 
 #[derive(Clone, Debug, Default)]
 pub(in super::super) struct PathArena {
     nodes: Vec<PathNode>,
+    word_pool: WordPool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -184,16 +240,19 @@ impl BeamPathReserve {
 
 #[derive(Default)]
 pub(in super::super) struct PruneScratch {
-    context_counts: HashMap<(usize, usize, u8), PruneContext>,
+    context_counts: HashMap<(u32, u32, u8, bool, bool), PruneContext>,
     text_indices: Vec<(usize, Option<usize>)>,
     selected: Vec<usize>,
     deferred: Vec<usize>,
+    recombined_pending: Vec<(u32, RecombinedArc)>,
 }
 
 #[derive(Default)]
 struct PruneContext {
     count: usize,
     text_index: Option<usize>,
+    winner_index: Option<usize>,
+    recombined_count: usize,
 }
 
 impl PathArena {
@@ -201,28 +260,130 @@ impl PathArena {
         self.nodes.len()
     }
 
-    pub(in super::super) fn clone_prefix(&self, len: usize) -> Self {
-        let len = len.min(self.nodes.len());
+    pub(in super::super) fn word_pool_len(&self) -> usize {
+        self.word_pool.len()
+    }
+
+    pub(in super::super) fn intern_word(&mut self, text: &str) -> u32 {
+        self.word_pool.intern(text)
+    }
+
+    #[inline(always)]
+    pub(in super::super) fn word(&self, id: u32) -> &str {
+        self.word_pool.get(id)
+    }
+
+    pub(in super::super) fn clone_prefix(&self, node_len: usize, word_pool_len: usize) -> Self {
+        let node_len = node_len.min(self.nodes.len());
         Self {
-            nodes: self.nodes[..len].to_vec(),
+            nodes: self.nodes[..node_len].to_vec(),
+            word_pool: self.word_pool.clone_prefix(word_pool_len),
         }
     }
 
     pub(in super::super) fn extend(
         &mut self,
         parent: u32,
-        word: Arc<str>,
-        annotation: Option<Arc<str>>,
+        word_id: u32,
+        annotation: Option<Box<str>>,
         token: Option<EdgeTokenRef>,
     ) -> u32 {
         let id = u32::try_from(self.nodes.len()).expect("beam path node count fits in u32");
         self.nodes.push(PathNode {
             parent,
-            word,
+            word_id,
             annotation,
             token,
+            recombined: None,
         });
         id
+    }
+
+    pub(in super::super) fn add_recombined(&mut self, winner_node: u32, arc: RecombinedArc) {
+        if let Some(node) = (winner_node != ROOT_NODE)
+            .then(|| self.nodes.get_mut(winner_node as usize))
+            .flatten()
+        {
+            let arcs = node
+                .recombined
+                .get_or_insert_with(|| Box::new(Vec::with_capacity(2)));
+            if arcs.len() < MAX_RECOMBINED_ALTERNATIVES
+                && !arcs
+                    .iter()
+                    .any(|existing| existing.alt_node == arc.alt_node)
+            {
+                arcs.push(arc);
+            }
+        }
+    }
+
+    pub(in super::super) fn recombined(&self, node: u32) -> &[RecombinedArc] {
+        self.get(node)
+            .and_then(|item| item.recombined.as_deref())
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub(in super::super) fn collect_chain(&self, node: u32) -> Vec<u32> {
+        let mut chain = Vec::new();
+        let mut current = node;
+        while let Some(item) = self.get(current) {
+            chain.push(current);
+            current = item.parent;
+        }
+        chain.reverse();
+        chain
+    }
+
+    pub(in super::super) fn chain_full_text(&self, chain: &[u32]) -> String {
+        let total_len: usize = chain
+            .iter()
+            .filter_map(|&node| self.get(node))
+            .map(|item| self.word(item.word_id).len())
+            .sum();
+        let mut text = String::with_capacity(total_len);
+        for &node in chain {
+            if let Some(item) = self.get(node) {
+                text.push_str(self.word(item.word_id));
+            }
+        }
+        text
+    }
+
+    pub(in super::super) fn chain_learning_tokens(
+        &self,
+        chain: &[u32],
+        dictionary: &MemoryDictionary,
+        edges_by_start: &[Vec<BeamEdge<'_>>],
+    ) -> Vec<LearningToken> {
+        chain
+            .iter()
+            .filter_map(|&node| {
+                let item = self.get(node)?;
+                let token_ref = item.token?;
+                let edge = &edges_by_start
+                    .get(usize::from(token_ref.position))?
+                    .get(usize::from(token_ref.edge_index))?
+                    .edge;
+                let code = edge.code_str(dictionary).to_owned();
+                let reading = match edge.reading_iter(dictionary) {
+                    Some(syllables) => syllables.map(str::to_owned).collect(),
+                    None => vec![code.clone()],
+                };
+                Some(LearningToken {
+                    code,
+                    text: self.word(item.word_id).to_owned(),
+                    reading,
+                })
+            })
+            .collect()
+    }
+
+    pub(in super::super) fn chain_first_annotation(&self, chain: &[u32]) -> Option<String> {
+        if chain.len() != 1 {
+            return None;
+        }
+        self.get(chain[0])
+            .and_then(|item| item.annotation.as_deref().map(str::to_owned))
     }
 
     fn get(&self, node: u32) -> Option<&PathNode> {
@@ -235,15 +396,16 @@ impl PathArena {
         let mut count = 0usize;
         let mut current = node;
         while let Some(item) = self.get(current) {
+            let word = self.word(item.word_id);
             if count < stack.len() {
-                stack[count] = item.word.as_ref();
+                stack[count] = word;
                 count += 1;
                 current = item.parent;
             } else {
                 let mut heap = Vec::with_capacity(count + 8);
                 heap.extend_from_slice(&stack);
                 while let Some(more) = self.get(current) {
-                    heap.push(more.word.as_ref());
+                    heap.push(self.word(more.word_id));
                     current = more.parent;
                 }
                 heap.reverse();
@@ -254,6 +416,7 @@ impl PathArena {
         f(&stack[..count])
     }
 
+    #[cfg(test)]
     pub(in super::super) fn full_text(&self, node: u32) -> String {
         self.with_forward_words(node, |words| {
             let total_len: usize = words.iter().map(|word| word.len()).sum();
@@ -271,20 +434,20 @@ impl PathArena {
         }
         let mut left_cur = self.get(left);
         let mut right_cur = self.get(right);
-        let mut left_rem = left_cur.map_or(&[][..], |n| n.word.as_bytes());
-        let mut right_rem = right_cur.map_or(&[][..], |n| n.word.as_bytes());
+        let mut left_rem = left_cur.map_or(&[][..], |n| self.word(n.word_id).as_bytes());
+        let mut right_rem = right_cur.map_or(&[][..], |n| self.word(n.word_id).as_bytes());
         loop {
             if left_rem.is_empty() {
                 left_cur = left_cur.and_then(|n| self.get(n.parent));
                 if let Some(n) = left_cur {
-                    left_rem = n.word.as_bytes();
+                    left_rem = self.word(n.word_id).as_bytes();
                     continue;
                 }
             }
             if right_rem.is_empty() {
                 right_cur = right_cur.and_then(|n| self.get(n.parent));
                 if let Some(n) = right_cur {
-                    right_rem = n.word.as_bytes();
+                    right_rem = self.word(n.word_id).as_bytes();
                     continue;
                 }
             }
@@ -368,55 +531,12 @@ impl PathArena {
         let nodes = self.token_nodes(node, token_count);
         let mut history = Vec::with_capacity(initial_context.len().saturating_add(nodes.len()));
         history.extend(initial_context.iter().map(|token| token.text.clone()));
-        history.extend(nodes.into_iter().map(|item| item.word.to_string()));
+        history.extend(
+            nodes
+                .into_iter()
+                .map(|item| self.word(item.word_id).to_owned()),
+        );
         HistorySnapshot::new(history)
-    }
-
-    pub(in super::super) fn learning_tokens(
-        &self,
-        node: u32,
-        token_count: usize,
-        dictionary: &MemoryDictionary,
-        edges_by_start: &[Vec<BeamEdge<'_>>],
-    ) -> Vec<LearningToken> {
-        self.token_nodes(node, token_count)
-            .into_iter()
-            .filter_map(|item| {
-                let token_ref = item.token?;
-                let edge = &edges_by_start
-                    .get(usize::from(token_ref.position))?
-                    .get(usize::from(token_ref.edge_index))?
-                    .edge;
-                let code = edge.code_str(dictionary).to_owned();
-                let reading = match edge.reading_iter(dictionary) {
-                    Some(syllables) => syllables.map(str::to_owned).collect(),
-                    None => vec![code.clone()],
-                };
-                Some(LearningToken {
-                    code,
-                    text: item.word.to_string(),
-                    reading,
-                })
-            })
-            .collect()
-    }
-
-    pub(in super::super) fn first_annotation(
-        &self,
-        node: u32,
-        token_count: usize,
-    ) -> Option<String> {
-        if token_count != 1 {
-            return None;
-        }
-        let mut current = node;
-        while let Some(item) = self.get(current) {
-            if item.token.is_some() {
-                return item.annotation.as_deref().map(str::to_owned);
-            }
-            current = item.parent;
-        }
-        None
     }
 }
 
@@ -460,8 +580,120 @@ pub(super) fn path_order(arena: &PathArena, left: &PartialPath, right: &PartialP
         .then_with(|| left.correction_edits.cmp(&right.correction_edits))
         .then_with(|| right.edge_count.cmp(&left.edge_count))
         .then_with(|| arena.cmp_full_text(left.node, right.node))
-        .then_with(|| left.last_word.cmp(&right.last_word))
-        .then_with(|| left.previous_word.cmp(&right.previous_word))
+        .then_with(|| {
+            arena
+                .word(left.last_word_id)
+                .cmp(arena.word(right.last_word_id))
+        })
+        .then_with(|| {
+            arena
+                .word(left.previous_word_id)
+                .cmp(arena.word(right.previous_word_id))
+        })
+}
+
+fn context_key(path: &PartialPath) -> (u32, u32, u8, bool, bool) {
+    (
+        path.previous_word_id,
+        path.last_word_id,
+        path.correction_edits,
+        path.abbreviation_used,
+        path.uses_penalized_embedded_literal,
+    )
+}
+
+fn group_contains_full_text(
+    arena: &PathArena,
+    group: &PruneContext,
+    path: &PartialPath,
+    paths: &[PartialPath],
+    text_indices: &[(usize, Option<usize>)],
+) -> bool {
+    let mut previous = group.text_index;
+    while let Some(node_index) = previous {
+        let (prior_index, prior_previous) = text_indices[node_index];
+        let prior = &paths[prior_index];
+        if prior.text_hash == path.text_hash
+            && prior.text_len == path.text_len
+            && arena.eq_full_text(prior.node, path.node)
+        {
+            return true;
+        }
+        previous = prior_previous;
+    }
+    false
+}
+
+fn try_append_recombined_arc(
+    arena: &PathArena,
+    group: &mut PruneContext,
+    index: usize,
+    path: &PartialPath,
+    paths: &[PartialPath],
+    text_indices: &mut Vec<(usize, Option<usize>)>,
+    recombined_pending: &mut Vec<(u32, RecombinedArc)>,
+) {
+    let Some(winner_index) = group.winner_index else {
+        return;
+    };
+    let winner = &paths[winner_index];
+    if group
+        .recombined_count
+        .saturating_add(arena.recombined(winner.node).len())
+        >= MAX_RECOMBINED_ALTERNATIVES
+    {
+        return;
+    }
+    let score_gap = winner.score_q16.saturating_sub(path.score_q16);
+    if (0..=RECOMBINATION_MARGIN_Q16).contains(&score_gap) && path.node != winner.node {
+        text_indices.push((index, group.text_index));
+        group.text_index = Some(text_indices.len() - 1);
+        group.recombined_count += 1;
+        recombined_pending.push((
+            winner.node,
+            RecombinedArc {
+                alt_node: path.node,
+                score_gap,
+                octagram_gap: winner
+                    .octagram_score_q16
+                    .saturating_sub(path.octagram_score_q16),
+            },
+        ));
+    }
+}
+
+fn try_recombine_into_existing(
+    arena: &PathArena,
+    index: usize,
+    path: &PartialPath,
+    paths: &[PartialPath],
+    scratch: &mut PruneScratch,
+) -> bool {
+    let key = context_key(path);
+    let PruneScratch {
+        context_counts,
+        text_indices,
+        recombined_pending,
+        ..
+    } = scratch;
+    let Some(group) = context_counts.get_mut(&key) else {
+        return false;
+    };
+    if group.winner_index.is_none() {
+        return false;
+    }
+    if !group_contains_full_text(arena, group, path, paths, text_indices) {
+        try_append_recombined_arc(
+            arena,
+            group,
+            index,
+            path,
+            paths,
+            text_indices,
+            recombined_pending,
+        );
+    }
+    true
 }
 
 fn try_select_path(
@@ -470,50 +702,65 @@ fn try_select_path(
     path: &PartialPath,
     paths: &[PartialPath],
     paths_per_context: usize,
+    recombine: bool,
     scratch: &mut PruneScratch,
 ) -> bool {
-    let context = (
-        path.previous_word_id,
-        path.last_word_id,
-        path.correction_edits,
-    );
-    let group = scratch.context_counts.entry(context).or_default();
-    if group.count >= paths_per_context {
+    let key = context_key(path);
+    let PruneScratch {
+        context_counts,
+        text_indices,
+        selected,
+        recombined_pending,
+        ..
+    } = scratch;
+    let group = context_counts.entry(key).or_default();
+    if group_contains_full_text(arena, group, path, paths, text_indices) {
         return false;
     }
-    let mut previous = group.text_index;
-    while let Some(node_index) = previous {
-        let (prior_index, prior_previous) = scratch.text_indices[node_index];
-        let prior = &paths[prior_index];
-        if prior.text_hash == path.text_hash
-            && prior.text_len == path.text_len
-            && arena.eq_full_text(prior.node, path.node)
-        {
-            return false;
+    if group.count >= paths_per_context {
+        if recombine {
+            try_append_recombined_arc(
+                arena,
+                group,
+                index,
+                path,
+                paths,
+                text_indices,
+                recombined_pending,
+            );
         }
-        previous = prior_previous;
+        return false;
     }
-    scratch.text_indices.push((index, group.text_index));
-    group.text_index = Some(scratch.text_indices.len() - 1);
+    text_indices.push((index, group.text_index));
+    group.text_index = Some(text_indices.len() - 1);
+    if group.winner_index.is_none() {
+        group.winner_index = Some(index);
+    }
     group.count += 1;
-    scratch.selected.push(index);
+    selected.push(index);
     true
 }
 
 pub(in super::super) fn prune_paths(
-    arena: &PathArena,
+    arena: &mut PathArena,
     paths: &mut Vec<PartialPath>,
     beam_width: usize,
     paths_per_context: usize,
     reserve: BeamPathReserve,
+    recombine: bool,
     scratch: &mut PruneScratch,
 ) {
     paths.sort_by(|left, right| path_order(arena, left, right));
-    let paths_per_context = paths_per_context.max(1);
+    let paths_per_context = if recombine {
+        1
+    } else {
+        paths_per_context.max(1)
+    };
     scratch.context_counts.clear();
     scratch.text_indices.clear();
     scratch.selected.clear();
     scratch.deferred.clear();
+    scratch.recombined_pending.clear();
     let reserve_slots = reserve.slots();
     let has_protected = reserve_slots > 0 && paths.iter().any(|path| reserve.protects(path));
     let unprotected_cap = if has_protected {
@@ -522,37 +769,74 @@ pub(in super::super) fn prune_paths(
         beam_width
     };
     let mut selected_protected = 0usize;
+    let mut min_selected_score = i64::MAX;
     for (index, path) in paths.iter().enumerate() {
-        let is_protected = reserve_slots > 0 && reserve.protects(path);
-        if !is_protected && scratch.selected.len() - selected_protected >= unprotected_cap {
-            scratch.deferred.push(index);
+        if scratch.selected.len() == beam_width {
+            if !recombine
+                || min_selected_score.saturating_sub(path.score_q16) > RECOMBINATION_MARGIN_Q16
+            {
+                break;
+            }
+            try_recombine_into_existing(arena, index, path, paths, scratch);
             continue;
         }
-        if try_select_path(arena, index, path, paths, paths_per_context, scratch) && is_protected {
-            selected_protected += 1;
+        let is_protected = reserve_slots > 0 && reserve.protects(path);
+        if !is_protected && scratch.selected.len() - selected_protected >= unprotected_cap {
+            if !(recombine && try_recombine_into_existing(arena, index, path, paths, scratch)) {
+                scratch.deferred.push(index);
+            }
+            continue;
         }
-        if scratch.selected.len() == beam_width {
-            break;
+        if try_select_path(
+            arena,
+            index,
+            path,
+            paths,
+            paths_per_context,
+            recombine,
+            scratch,
+        ) {
+            min_selected_score = min_selected_score.min(path.score_q16);
+            if is_protected {
+                selected_protected += 1;
+            }
+            if !recombine && scratch.selected.len() == beam_width {
+                break;
+            }
         }
     }
     if scratch.selected.len() < beam_width && !scratch.deferred.is_empty() {
         let deferred = std::mem::take(&mut scratch.deferred);
         for &index in &deferred {
             if scratch.selected.len() == beam_width {
-                break;
+                if !recombine
+                    || min_selected_score.saturating_sub(paths[index].score_q16)
+                        > RECOMBINATION_MARGIN_Q16
+                {
+                    break;
+                }
+                try_recombine_into_existing(arena, index, &paths[index], paths, scratch);
+                continue;
             }
-            try_select_path(
+            if try_select_path(
                 arena,
                 index,
                 &paths[index],
                 paths,
                 paths_per_context,
+                recombine,
                 scratch,
-            );
+            ) {
+                min_selected_score = min_selected_score.min(paths[index].score_q16);
+            }
         }
         scratch.deferred = deferred;
         scratch.selected.sort_unstable();
     }
+    for &(winner_node, arc) in &scratch.recombined_pending {
+        arena.add_recombined(winner_node, arc);
+    }
+    scratch.recombined_pending.clear();
     let mut selected = scratch.selected.iter().copied().peekable();
     let mut index = 0;
     paths.retain(|_| {

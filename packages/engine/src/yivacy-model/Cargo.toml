@@ -10,6 +10,7 @@ benchmark-timings = []
 
 [dependencies]
 memmap2.workspace = true
+rustc-hash.workspace = true
 yivacy-dict.workspace = true
 yivacy-pinyin.workspace = true
 yivacy-rules.workspace = true

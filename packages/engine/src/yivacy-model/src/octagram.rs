@@ -3,12 +3,11 @@
 //! Octagram scores are collocation ranking values. They are not conditional
 //! probabilities and should only be used as a bounded candidate reranker.
 
-use std::collections::HashMap;
+use memmap2::{Mmap, MmapOptions};
+use rustc_hash::FxHashMap as HashMap;
 use std::fs::File;
 use std::path::Path;
-use std::sync::OnceLock;
-
-use memmap2::{Mmap, MmapOptions};
+use std::sync::{Arc, OnceLock};
 use yivacy_rules::{cache_defaults, octagram_defaults};
 use yivacy_types::{ErrorCode, YivacyError};
 
@@ -103,15 +102,17 @@ impl CompactUnicodeKey {
     fn encode(self) -> EncodedUnicodePrefix {
         let mut encoded = EncodedUnicodePrefix::default();
         let mut length = 0;
+        let mut char_end_mask = 0u64;
         for (character_index, &character) in self.characters[..self.len()].iter().enumerate() {
             let (bytes, byte_count) = encode_unicode_character(character);
             let end = length + byte_count;
             encoded.bytes[length..end].copy_from_slice(&bytes[..byte_count]);
             length = end;
             encoded.character_ends[character_index] = length as u8;
+            char_end_mask |= 1u64 << end;
         }
         encoded.length = length as u8;
-        encoded.character_count = self.length;
+        encoded.char_end_mask = char_end_mask;
         encoded
     }
 }
@@ -122,7 +123,7 @@ struct EncodedUnicodePrefix {
     bytes: [u8; MAX_CONTEXT_CHARS * MAX_ENCODED_UNICODE],
     length: u8,
     character_ends: [u8; MAX_CONTEXT_CHARS],
-    character_count: u8,
+    char_end_mask: u64,
 }
 
 impl Default for EncodedUnicodePrefix {
@@ -131,7 +132,7 @@ impl Default for EncodedUnicodePrefix {
             bytes: [0; MAX_CONTEXT_CHARS * MAX_ENCODED_UNICODE],
             length: 0,
             character_ends: [0; MAX_CONTEXT_CHARS],
-            character_count: 0,
+            char_end_mask: 0,
         }
     }
 }
@@ -141,6 +142,7 @@ impl EncodedUnicodePrefix {
         &self.bytes[..usize::from(self.length)]
     }
 
+    #[inline]
     fn unicode_length_at(&self, byte_length: usize) -> Option<usize> {
         if byte_length > usize::from(self.length) {
             return None;
@@ -148,10 +150,11 @@ impl EncodedUnicodePrefix {
         if byte_length == 0 {
             return Some(0);
         }
-        self.character_ends[..usize::from(self.character_count)]
-            .iter()
-            .position(|end| usize::from(*end) == byte_length)
-            .map(|character_index| character_index + 1)
+        let bit = 1u64 << byte_length;
+        if self.char_end_mask & bit == 0 {
+            return None;
+        }
+        Some((self.char_end_mask & (bit - 1)).count_ones() as usize + 1)
     }
 }
 
@@ -217,7 +220,7 @@ impl OctagramContextCache {
     pub(crate) fn new(max_entries: usize) -> Self {
         Self {
             max_entries,
-            contexts: HashMap::new(),
+            contexts: HashMap::default(),
         }
     }
 
@@ -263,9 +266,10 @@ impl OctagramContextCache {
 /// access is range checked so malformed offsets cannot escape the mapped array.
 #[derive(Clone)]
 pub struct OctagramModel {
-    mapping: std::sync::Arc<Mmap>,
+    mapping: Arc<Mmap>,
     array_offset: usize,
     array_units: usize,
+    max_leaf_value: Arc<OnceLock<u32>>,
 }
 
 impl std::fmt::Debug for OctagramModel {
@@ -287,10 +291,53 @@ impl OctagramModel {
             .map_err(|_| YivacyError::new(ErrorCode::Io))?;
         let (array_offset, array_units) = parse_metadata(&mapping)?;
         Ok(Self {
-            mapping: std::sync::Arc::new(mapping),
+            mapping: Arc::new(mapping),
             array_offset,
             array_units,
+            max_leaf_value: Arc::new(OnceLock::new()),
         })
+    }
+
+    #[inline(always)]
+    fn array_bytes(&self) -> &[u8] {
+        let end = self.array_offset + self.array_units * DARTS_UNIT_SIZE;
+        &self.mapping[self.array_offset..end]
+    }
+
+    fn max_leaf_value(&self) -> u32 {
+        *self.max_leaf_value.get_or_init(|| {
+            let mut max_val = 0u32;
+            for chunk in self.array_bytes().chunks_exact(DARTS_UNIT_SIZE) {
+                let unit = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                if unit & (1 << 31) != 0 {
+                    max_val = max_val.max(darts_value(unit));
+                }
+            }
+            max_val
+        })
+    }
+
+    pub(crate) fn max_context_score_q16(
+        &self,
+        context: &PreparedOctagramContext,
+        q16_per_score_point: f64,
+    ) -> i32 {
+        let max_stored = f64::from(self.max_leaf_value()) / STORED_VALUE_SCALE;
+        let max_penalty = if context.live_count == 0 {
+            octagram_defaults::REAR_PENALTY
+        } else {
+            octagram_defaults::COLLOCATION_PENALTY
+                .max(octagram_defaults::WEAK_COLLOCATION_PENALTY)
+                .max(octagram_defaults::REAR_PENALTY)
+        };
+        let raw_upper = (max_stored + max_penalty).max(octagram_defaults::NON_COLLOCATION_PENALTY);
+        let net_upper = raw_upper - octagram_defaults::NON_COLLOCATION_PENALTY;
+        let scaled = (net_upper * q16_per_score_point).ceil();
+        if scaled.is_nan() {
+            0
+        } else {
+            scaled.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+        }
     }
 
     pub(crate) fn prepare_context_parts(
@@ -409,18 +456,13 @@ impl OctagramModel {
         rear_value
     }
 
+    #[inline(always)]
     fn unit(&self, index: u32) -> Option<u32> {
-        let index = index as usize;
-        if index >= self.array_units {
-            return None;
-        }
-        // `parse_metadata` validates that `array_offset + array_units * size`
-        // fits the mapping. The bounds check above therefore makes these
-        // index calculations safe for every model opened by this type.
-        let start = self.array_offset + index * DARTS_UNIT_SIZE;
-        let end = start + DARTS_UNIT_SIZE;
-        let raw: [u8; DARTS_UNIT_SIZE] = self.mapping.get(start..end)?.try_into().ok()?;
-        Some(u32::from_le_bytes(raw))
+        let byte_offset = (index as usize) * DARTS_UNIT_SIZE;
+        let bytes = self
+            .array_bytes()
+            .get(byte_offset..byte_offset + DARTS_UNIT_SIZE)?;
+        Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
     }
 
     fn for_each_common_prefix_search_from_node(

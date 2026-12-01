@@ -23,6 +23,8 @@ const FRONTEND_MANIFEST: &str = "packages/ui/src-tauri/Cargo.toml";
 const FRONTEND_DIR: &str = "packages/ui";
 const FRONTEND_LOCK_MARKER: &str = "packages/ui/node_modules/.package-lock.json";
 const FRONTEND_DEPS_STAMP: &str = "packages/ui/node_modules/.yivacy-deps-stamp.sha256";
+/// 32-bit Windows target triple for the WOW64 TSF bridge DLL.
+const X86_WINDOWS_TARGET: &str = "i686-pc-windows-msvc";
 /// Workspaces driven together by `run_workspace_cargo`. The window is its own
 /// workspace with its own feature set, so `check_workspace` runs it separately.
 const WORKSPACE_MANIFESTS: &[&str] = &[APP_MANIFEST, ENGINE_MANIFEST];
@@ -77,11 +79,22 @@ fn run(args: Vec<String>) -> Result<i32, String> {
         ),
         [command, rest @ ..] if command == "build-dictionary" => build_dictionary(&root, rest),
         [command] if command == "build-win" => {
-            run_cargo(&root, &[
+            let code = run_cargo(&root, &[
                 "build",
                 "--offline",
                 "--target",
                 "x86_64-pc-windows-msvc",
+                "-p",
+                "yivacy-tsf",
+            ])?;
+            if code != 0 {
+                return Ok(code);
+            }
+            run_cargo(&root, &[
+                "build",
+                "--offline",
+                "--target",
+                X86_WINDOWS_TARGET,
                 "-p",
                 "yivacy-tsf",
             ])
@@ -92,8 +105,25 @@ fn run(args: Vec<String>) -> Result<i32, String> {
             if code != 0 {
                 return Ok(code);
             }
+            let code = run_cargo(&root, &[
+                "build",
+                "--offline",
+                "--target",
+                X86_WINDOWS_TARGET,
+                "-p",
+                "yivacy-tsf",
+            ])?;
+            if code != 0 {
+                return Ok(code);
+            }
             let dll_path = root.join("target").join("debug").join("yivacy_tsf.dll");
+            let dll_x86_path = root
+                .join("target")
+                .join(X86_WINDOWS_TARGET)
+                .join("debug")
+                .join("yivacy_tsf.dll");
             let dll_arg = dll_path.to_string_lossy().into_owned();
+            let dll_x86_arg = dll_x86_path.to_string_lossy().into_owned();
             run_cargo(&root, &[
                 "run",
                 "--offline",
@@ -103,6 +133,8 @@ fn run(args: Vec<String>) -> Result<i32, String> {
                 "tsf",
                 "register",
                 &dll_arg,
+                "--dll-x86",
+                &dll_x86_arg,
             ])
         }
         [command, dev_flag] if command == "unregister" && dev_flag == "--dev" => {

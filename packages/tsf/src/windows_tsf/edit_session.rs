@@ -555,7 +555,11 @@ fn register_composition_attribute() -> windows::core::Result<u32> {
     if let Some(atom) = ATOM.get() {
         return Ok(*atom);
     }
-    #[link(name = "msctf", kind = "raw-dylib")]
+    #[cfg_attr(
+        target_arch = "x86",
+        link(name = "msctf", kind = "raw-dylib", import_name_type = "undecorated")
+    )]
+    #[cfg_attr(not(target_arch = "x86"), link(name = "msctf", kind = "raw-dylib"))]
     unsafe extern "system" {
         #[link_name = "TF_CreateCategoryMgr"]
         fn create_category(category: *mut *mut std::ffi::c_void) -> windows::core::HRESULT;

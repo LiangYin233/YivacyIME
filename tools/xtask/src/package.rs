@@ -1,6 +1,7 @@
 use super::{
     npm_command, parallel_jobs, run_cargo_for_manifest, run_in, run_parallel_branches,
     APP_MANIFEST, ENGINE_MANIFEST, ENGINE_TARGET_DIR, FRONTEND_DIR, FRONTEND_MANIFEST,
+    X86_WINDOWS_TARGET,
 };
 use std::path::{Path, PathBuf};
 use yivacy_host::package::{
@@ -249,12 +250,22 @@ fn build_components(root: &Path, debug: bool, build_frontend_assets: bool) -> Re
             )
         }),
         Box::new(|| {
-            build_rust(
+            let code = build_rust(
                 root,
                 APP_MANIFEST,
                 debug,
                 &jobs,
                 &["-p", "yivacy-cli", "-p", "yivacy-tsf"],
+            )?;
+            if code != 0 {
+                return Ok(code);
+            }
+            build_rust(
+                root,
+                APP_MANIFEST,
+                debug,
+                &jobs,
+                &["--target", X86_WINDOWS_TARGET, "-p", "yivacy-tsf"],
             )
         }),
         Box::new(|| build_frontend(root, debug, &jobs, build_frontend_assets)),
@@ -379,6 +390,13 @@ fn packaged_artifacts(profile: &str) -> Vec<Artifact> {
             let (part, source) = match name {
                 "yivacy-server.exe" => ("server", engine_target.join(name)),
                 "yivacy_tsf.dll" => ("tsf", target.join(name)),
+                "yivacy_tsf_x86.dll" => (
+                    "tsf",
+                    Path::new("target")
+                        .join(X86_WINDOWS_TARGET)
+                        .join(profile)
+                        .join("yivacy_tsf.dll"),
+                ),
                 "yivacy-ui.exe" => (
                     "ui",
                     Path::new(FRONTEND_DIR)

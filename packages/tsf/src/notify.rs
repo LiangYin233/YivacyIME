@@ -11,10 +11,37 @@ use windows::Win32::Foundation::{
     GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, PostMessageW,
-    RegisterClassW, SetWindowLongPtrW, GWLP_USERDATA, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_APP, WM_NCDESTROY, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, PostMessageW, RegisterClassW, GWLP_USERDATA,
+    HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_NCDESTROY, WNDCLASSW,
 };
+
+#[cfg(target_pointer_width = "64")]
+unsafe fn get_user_data_ptr(window: HWND) -> isize {
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW;
+    // SAFETY: caller guarantees `window` is a valid HWND created by this module.
+    unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) }
+}
+
+#[cfg(target_pointer_width = "32")]
+unsafe fn get_user_data_ptr(window: HWND) -> isize {
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowLongW;
+    // SAFETY: caller guarantees `window` is a valid HWND created by this module.
+    unsafe { GetWindowLongW(window, GWLP_USERDATA) as isize }
+}
+
+#[cfg(target_pointer_width = "64")]
+unsafe fn set_user_data_ptr(window: HWND, value: isize) -> isize {
+    use windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW;
+    // SAFETY: caller guarantees `window` is a valid HWND on its owning thread.
+    unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, value) }
+}
+
+#[cfg(target_pointer_width = "32")]
+unsafe fn set_user_data_ptr(window: HWND, value: isize) -> isize {
+    use windows::Win32::UI::WindowsAndMessaging::SetWindowLongW;
+    // SAFETY: caller guarantees `window` is a valid HWND on its owning thread.
+    unsafe { SetWindowLongW(window, GWLP_USERDATA, value as i32) as isize }
+}
 
 const WAKE_MESSAGE: u32 = WM_APP + 1;
 const CLASS_NAME: &str = "YivacyTsfWakeV1";
@@ -80,8 +107,8 @@ impl ThreadNotifier {
             return None;
         };
         // SAFETY: the window was created on this thread and `state` is handed to its wndproc.
-        unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, state as isize) };
-        if unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } != state as isize {
+        unsafe { set_user_data_ptr(window, state as isize) };
+        if unsafe { get_user_data_ptr(window) } != state as isize {
             unsafe {
                 let _ = DestroyWindow(window);
                 drop(Box::from_raw(state));
@@ -116,7 +143,7 @@ impl Drop for ThreadNotifier {
         // SAFETY: `ThreadNotifier` is `!Send` and apartment-bound, so teardown runs
         // on the creating thread and `state` is freed after `DestroyWindow`.
         unsafe {
-            SetWindowLongPtrW(self.window, GWLP_USERDATA, 0);
+            set_user_data_ptr(self.window, 0);
             let _ = DestroyWindow(self.window);
             drop(Box::from_raw(self.state));
         }
@@ -149,14 +176,14 @@ unsafe extern "system" fn window_proc(
 ) -> LRESULT {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if message == WAKE_MESSAGE {
-            let state = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as *const WindowState;
+            let state = unsafe { get_user_data_ptr(window) } as *const WindowState;
             if let Some(state) = unsafe { state.as_ref() } {
                 (state.0)();
             }
             return LRESULT(0);
         }
         if message == WM_NCDESTROY {
-            unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, 0) };
+            unsafe { set_user_data_ptr(window, 0) };
         }
         unsafe { DefWindowProcW(window, message, wparam, lparam) }
     }));

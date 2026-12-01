@@ -204,10 +204,62 @@ macro_rules! yivacy_tests {
             assert!(
                 resolve_tsf_dll_path(Some(&dir.0.join("missing.dll")), None, Some(&exe)).is_err()
             );
+
+            let explicit_x86 = dir.0.join("explicit-x86.dll");
+            let env_x86 = dir.0.join("env-x86.dll");
+            let sibling_x86 = exe_dir.join("yivacy_tsf_x86.dll");
+            std::fs::write(&explicit_x86, b"dll").unwrap();
+            std::fs::write(&env_x86, b"dll").unwrap();
+
+            assert!(resolve_tsf_dll_x86_path(None, None, &sibling_dll).is_err());
+            assert!(
+                resolve_tsf_dll_x86_path(None, Some(std::ffi::OsString::new()), &sibling_dll)
+                    .is_err()
+            );
+
+            std::fs::write(&sibling_x86, b"dll").unwrap();
+            assert_eq!(
+                resolve_tsf_dll_x86_path(
+                    Some(&explicit_x86),
+                    Some(env_x86.as_os_str().to_owned()),
+                    &sibling_dll
+                )
+                .unwrap(),
+                explicit_x86
+            );
+            assert_eq!(
+                resolve_tsf_dll_x86_path(None, Some(env_x86.as_os_str().to_owned()), &sibling_dll)
+                    .unwrap(),
+                env_x86
+            );
+            assert_eq!(
+                resolve_tsf_dll_x86_path(None, None, &sibling_dll).unwrap(),
+                sibling_x86
+            );
+            assert!(
+                resolve_tsf_dll_x86_path(Some(&dir.0.join("missing-x86.dll")), None, &sibling_dll)
+                    .is_err()
+            );
         }
 
         #[test]
         fn tsf_lifecycle_subcommands_parse() {
+            assert!(matches!(
+                crate::Cli::try_parse_from([
+                    "yivacy",
+                    "tsf",
+                    "register",
+                    "a.dll",
+                    "--dll-x86",
+                    "b.dll",
+                ])
+                .unwrap()
+                .command,
+                crate::Command::Tsf(TsfCommand::Register {
+                    dll: Some(ref dll),
+                    dll_x86: Some(ref dll_x86),
+                }) if dll == Path::new("a.dll") && dll_x86 == Path::new("b.dll")
+            ));
             assert!(matches!(
                 crate::Cli::try_parse_from(["yivacy", "tsf", "enable"])
                     .unwrap()

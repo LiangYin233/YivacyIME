@@ -44,6 +44,7 @@ Source: "{#SourceDir}\yivacy.exe"; DestDir: "{app}"; BeforeInstall: RenameLocked
 Source: "{#SourceDir}\yivacy-server.exe"; DestDir: "{app}"; BeforeInstall: RenameLockedTarget; Flags: ignoreversion uninsrestartdelete
 Source: "{#SourceDir}\yivacy-ui.exe"; DestDir: "{app}"; BeforeInstall: RenameLockedTarget; Flags: ignoreversion uninsrestartdelete
 Source: "{#SourceDir}\yivacy_tsf.dll"; DestDir: "{app}"; BeforeInstall: RenameLockedTarget; Flags: ignoreversion uninsrestartdelete
+Source: "{#SourceDir}\yivacy_tsf_x86.dll"; DestDir: "{app}"; BeforeInstall: RenameLockedTarget; Flags: ignoreversion uninsrestartdelete
 Source: "{#SourceDir}\config.default.json"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
 Source: "{#SourceDir}\manifest.json"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
 Source: "{#SourceDir}\assets\logo.ico"; DestDir: "{app}\assets"; Flags: ignoreversion uninsrestartdelete
@@ -58,7 +59,7 @@ Name: "{autoprograms}\Yivacy IME 设置"; Filename: "{app}\yivacy-ui.exe"; Param
 
 [Run]
 Filename: "{sys}\icacls.exe"; Parameters: """{app}"" /grant ""*S-1-15-2-1:(OI)(CI)(RX)"" /grant ""*S-1-15-2-2:(OI)(CI)(RX)"" /T /C /Q"; StatusMsg: "正在配置应用沙盒访问权限..."; Flags: runhidden
-Filename: "{app}\yivacy.exe"; Parameters: "tsf register ""{app}\yivacy_tsf.dll"""; StatusMsg: "正在注册输入法组件..."; Flags: runhidden
+Filename: "{app}\yivacy.exe"; Parameters: "tsf register ""{app}\yivacy_tsf.dll"" --dll-x86 ""{app}\yivacy_tsf_x86.dll"""; StatusMsg: "正在注册输入法组件..."; Flags: runhidden
 Filename: "{app}\yivacy.exe"; Parameters: "data init"; Tasks: not cleardata; StatusMsg: "正在初始化默认资源与词典..."; Flags: runasoriginaluser runhidden
 Filename: "{app}\yivacy.exe"; Parameters: "data init --clear"; Tasks: cleardata; StatusMsg: "正在清空并重建默认资源与词典..."; Flags: runasoriginaluser runhidden
 Filename: "{app}\yivacy.exe"; Parameters: "tsf enable"; StatusMsg: "正在为当前用户启用输入法..."; Flags: runasoriginaluser runhidden

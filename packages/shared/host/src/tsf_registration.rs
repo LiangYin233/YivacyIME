@@ -7,13 +7,16 @@ use windows::core::{s, w, Error, Result, BOOL, GUID, HRESULT, PCWSTR};
 use windows::Win32::Foundation::{
     FreeLibrary, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, E_FAIL, E_INVALIDARG, E_POINTER,
 };
+use windows::Win32::Storage::FileSystem::DELETE;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::System::Registry::{
-    RegDeleteTreeW, RegGetValueW, RegSetKeyValueW, HKEY_LOCAL_MACHINE, REG_SZ, RRF_RT_REG_SZ,
+    RegCloseKey, RegDeleteTreeW, RegGetValueW, RegOpenKeyExW, RegSetKeyValueW, HKEY,
+    HKEY_LOCAL_MACHINE, KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE, KEY_READ, KEY_WOW64_32KEY,
+    KEY_WOW64_64KEY, KEY_WRITE, REG_SAM_FLAGS, REG_SZ, RRF_RT_REG_SZ,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
 use windows::Win32::UI::TextServices::{
@@ -87,24 +90,67 @@ pub fn activate_current_user() -> Result<()> {
     })
 }
 
-/// Registers the machine COM class, TSF language profile, and categories.
-pub fn register_privileged(dll_path: &Path) -> Result<()> {
+struct RegistryKey(HKEY);
+
+impl Drop for RegistryKey {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            // SAFETY: `self.0` is an owned registry handle opened by `RegOpenKeyExW`.
+            let _ = unsafe { RegCloseKey(self.0) };
+        }
+    }
+}
+
+fn open_clsid_root(access: REG_SAM_FLAGS) -> Result<Option<RegistryKey>> {
+    let subkey = wide(CTF_CLSID_PATH);
+    let mut handle = HKEY::default();
+    let status = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(subkey.as_ptr()),
+            Some(0),
+            access,
+            &mut handle,
+        )
+    };
+    if status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND {
+        return Ok(None);
+    }
+    status.ok()?;
+    Ok(Some(RegistryKey(handle)))
+}
+
+/// Registers the machine COM class (64-bit and 32-bit views), TSF language profile, and categories.
+pub fn register_privileged(dll_x64: &Path, dll_x86: &Path) -> Result<()> {
     with_ole(|| {
-        register_class_inner(dll_path)?;
-        register_profile_and_categories_inner(dll_path)
+        register_class_inner(dll_x64, KEY_WOW64_64KEY)?;
+        register_class_inner(dll_x86, KEY_WOW64_32KEY)?;
+        register_profile_and_categories_inner(dll_x64)
     })
 }
 
-/// Reads the DLL path in the machine COM class mapping.
+/// Reads the 64-bit DLL path in the machine COM class mapping.
 pub fn registered_dll() -> Result<Option<PathBuf>> {
+    registered_dll_for_view(KEY_WOW64_64KEY)
+}
+
+/// Reads the 32-bit DLL path in the WOW64 machine COM class mapping.
+pub fn registered_dll_x86() -> Result<Option<PathBuf>> {
+    registered_dll_for_view(KEY_WOW64_32KEY)
+}
+
+fn registered_dll_for_view(view: REG_SAM_FLAGS) -> Result<Option<PathBuf>> {
+    let Some(root) = open_clsid_root(KEY_READ | view)? else {
+        return Ok(None);
+    };
     let subkey = wide(&format!(
-        r"{CTF_CLSID_PATH}\{}\InprocServer32",
+        r"{}\InprocServer32",
         guid_registry_text(&CLSID_YIVACY_IME)
     ));
     let mut byte_count = 0;
     let status = unsafe {
         RegGetValueW(
-            HKEY_LOCAL_MACHINE,
+            root.0,
             PCWSTR(subkey.as_ptr()),
             PCWSTR::null(),
             RRF_RT_REG_SZ,
@@ -120,7 +166,7 @@ pub fn registered_dll() -> Result<Option<PathBuf>> {
     let mut value = vec![0u16; (byte_count as usize).div_ceil(size_of::<u16>())];
     unsafe {
         RegGetValueW(
-            HKEY_LOCAL_MACHINE,
+            root.0,
             PCWSTR(subkey.as_ptr()),
             PCWSTR::null(),
             RRF_RT_REG_SZ,
@@ -187,22 +233,27 @@ fn set_current_user_profile_enabled(enabled: bool) -> Result<()> {
     result
 }
 
-fn register_class_inner(dll_path: &Path) -> Result<()> {
+fn register_class_inner(dll_path: &Path, view: REG_SAM_FLAGS) -> Result<()> {
+    let clsid_root = step(
+        "open CLSID registry root",
+        open_clsid_root(KEY_WRITE | view),
+    )?
+    .ok_or_else(|| Error::from_hresult(E_FAIL))?;
     let dll_path = dll_path.to_string_lossy();
-    let root = format!(
-        r"{CTF_CLSID_PATH}\{}",
-        guid_registry_text(&CLSID_YIVACY_IME)
-    );
+    let root = guid_registry_text(&CLSID_YIVACY_IME);
     let inproc = format!(r"{root}\InprocServer32");
 
-    step("write CLSID", set_registry_string(&root, "", "Yivacy IME"))?;
+    step(
+        "write CLSID",
+        set_registry_string(clsid_root.0, &root, "", "Yivacy IME"),
+    )?;
     step(
         "write InprocServer32",
-        set_registry_string(&inproc, "", &dll_path),
+        set_registry_string(clsid_root.0, &inproc, "", &dll_path),
     )?;
     step(
         "write ThreadingModel",
-        set_registry_string(&inproc, "ThreadingModel", "Apartment"),
+        set_registry_string(clsid_root.0, &inproc, "ThreadingModel", "Apartment"),
     )
 }
 
@@ -254,11 +305,18 @@ fn register_profile_and_categories_inner(dll_path: &Path) -> Result<()> {
 
 fn unregister_privileged_inner() -> Result<()> {
     unregister_profile_and_categories_inner()?;
-    let key = wide(&format!(
-        r"{CTF_CLSID_PATH}\{}",
-        guid_registry_text(&CLSID_YIVACY_IME)
-    ));
-    let status = unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, PCWSTR(key.as_ptr())) };
+    delete_clsid_tree(KEY_WOW64_64KEY)?;
+    delete_clsid_tree(KEY_WOW64_32KEY)
+}
+
+fn delete_clsid_tree(view: REG_SAM_FLAGS) -> Result<()> {
+    let Some(root) =
+        open_clsid_root(KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE | REG_SAM_FLAGS(DELETE.0) | view)?
+    else {
+        return Ok(());
+    };
+    let key = wide(&guid_registry_text(&CLSID_YIVACY_IME));
+    let status = unsafe { RegDeleteTreeW(root.0, PCWSTR(key.as_ptr())) };
     if status != ERROR_FILE_NOT_FOUND && status != ERROR_PATH_NOT_FOUND {
         status.ok()?;
     }
@@ -286,7 +344,7 @@ fn unregister_profile_and_categories_inner() -> Result<()> {
     Ok(())
 }
 
-fn set_registry_string(subkey: &str, value_name: &str, value: &str) -> Result<()> {
+fn set_registry_string(root: HKEY, subkey: &str, value_name: &str, value: &str) -> Result<()> {
     let subkey = wide(subkey);
     let value_name = wide(value_name);
     let value = wide(value);
@@ -298,7 +356,7 @@ fn set_registry_string(subkey: &str, value_name: &str, value: &str) -> Result<()
     let byte_len = (value.len() * size_of::<u16>()) as u32;
     unsafe {
         RegSetKeyValueW(
-            HKEY_LOCAL_MACHINE,
+            root,
             PCWSTR(subkey.as_ptr()),
             name,
             REG_SZ.0,

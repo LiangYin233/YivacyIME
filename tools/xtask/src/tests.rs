@@ -189,6 +189,7 @@ macro_rules! yivacy_tests {
                 "yivacy-server.exe",
                 "yivacy-ui.exe",
                 "yivacy_tsf.dll",
+                "yivacy_tsf_x86.dll",
             ] {
                 assert!(
                     iss.lines().any(|line| {

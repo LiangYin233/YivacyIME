@@ -8,9 +8,10 @@ pub const DEFAULT_RUNTIME_CONFIG_NAME: &str = "config.default.json";
 pub const DEFAULT_EMOJI_PATH: &str = "assets/extensions/emoji.json";
 pub const DEFAULT_SYMBOL_PATH: &str = "assets/extensions/symbol.json";
 
-pub const REQUIRED_FILES: [&str; 11] = [
+pub const REQUIRED_FILES: [&str; 12] = [
     "yivacy-server.exe",
     "yivacy_tsf.dll",
+    "yivacy_tsf_x86.dll",
     "yivacy-ui.exe",
     "yivacy.exe",
     DEFAULT_RUNTIME_CONFIG_NAME,

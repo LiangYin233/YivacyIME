@@ -13,9 +13,11 @@ pub(super) enum EngineCommand {
 /// TSF profile commands.
 #[derive(Subcommand)]
 pub(super) enum TsfCommand {
-    /// Register the profile, using `YIVACY_TSF_DLL` or the sibling DLL when no path is given.
+    /// Register the profile, using `YIVACY_TSF_DLL` / `YIVACY_TSF_DLL_X86` or sibling DLLs when no paths are given.
     Register {
         dll: Option<PathBuf>,
+        #[arg(long)]
+        dll_x86: Option<PathBuf>,
     },
     /// Unregister the TSF profile (`--machine` skips per-user profile disabling).
     Unregister {
@@ -86,8 +88,8 @@ pub(super) fn run_tsf(command: TsfCommand) -> i32 {
         use yivacy_host::tsf_registration;
 
         let (action, result) = match command {
-            TsfCommand::Register { dll } => {
-                let resolved = match resolve_tsf_dll_path(
+            TsfCommand::Register { dll, dll_x86 } => {
+                let resolved_x64 = match resolve_tsf_dll_path(
                     dll.as_deref(),
                     std::env::var_os("YIVACY_TSF_DLL"),
                     std::env::current_exe().ok().as_deref(),
@@ -98,9 +100,20 @@ pub(super) fn run_tsf(command: TsfCommand) -> i32 {
                         return 4;
                     }
                 };
+                let resolved_x86 = match resolve_tsf_dll_x86_path(
+                    dll_x86.as_deref(),
+                    std::env::var_os("YIVACY_TSF_DLL_X86"),
+                    &resolved_x64,
+                ) {
+                    Ok(path) => path,
+                    Err(message) => {
+                        eprintln!("TSF profile registration failed: {message}");
+                        return 4;
+                    }
+                };
                 (
                     "registration",
-                    tsf_registration::register_privileged(&resolved),
+                    tsf_registration::register_privileged(&resolved_x64, &resolved_x86),
                 )
             }
             TsfCommand::Unregister { machine } => (
@@ -144,27 +157,61 @@ pub(super) fn run_tsf(command: TsfCommand) -> i32 {
 }
 
 #[cfg(any(windows, test))]
-fn resolve_tsf_dll_path(
+fn resolve_dll_candidate(
     explicit_path: Option<&Path>,
     env_path: Option<std::ffi::OsString>,
-    current_exe: Option<&Path>,
+    fallback: impl FnOnce() -> Result<std::path::PathBuf, String>,
+    label: &str,
+    hint: &str,
 ) -> Result<std::path::PathBuf, String> {
     let candidate = if let Some(path) = explicit_path {
         path.to_path_buf()
     } else if let Some(path) = env_path.filter(|value| !value.is_empty()) {
         std::path::PathBuf::from(path)
     } else {
-        let exe = current_exe
-            .ok_or_else(|| "could not resolve executable path for yivacy_tsf.dll".to_owned())?;
-        exe.with_file_name("yivacy_tsf.dll")
+        fallback()?
     };
     if !candidate.is_file() {
         return Err(format!(
-            "TSF DLL not found: {} (pass [dll] or set YIVACY_TSF_DLL)",
+            "{label} not found: {} ({hint})",
             candidate.display()
         ));
     }
     Ok(candidate)
+}
+
+#[cfg(any(windows, test))]
+fn resolve_tsf_dll_path(
+    explicit_path: Option<&Path>,
+    env_path: Option<std::ffi::OsString>,
+    current_exe: Option<&Path>,
+) -> Result<std::path::PathBuf, String> {
+    resolve_dll_candidate(
+        explicit_path,
+        env_path,
+        || {
+            current_exe
+                .map(|exe| exe.with_file_name("yivacy_tsf.dll"))
+                .ok_or_else(|| "could not resolve executable path for yivacy_tsf.dll".to_owned())
+        },
+        "TSF DLL",
+        "pass [dll] or set YIVACY_TSF_DLL",
+    )
+}
+
+#[cfg(any(windows, test))]
+fn resolve_tsf_dll_x86_path(
+    explicit_path: Option<&Path>,
+    env_path: Option<std::ffi::OsString>,
+    dll_x64: &Path,
+) -> Result<std::path::PathBuf, String> {
+    resolve_dll_candidate(
+        explicit_path,
+        env_path,
+        || Ok(dll_x64.with_file_name("yivacy_tsf_x86.dll")),
+        "32-bit TSF DLL",
+        "pass --dll-x86 or set YIVACY_TSF_DLL_X86",
+    )
 }
 
 #[cfg(test)]

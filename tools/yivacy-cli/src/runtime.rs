@@ -14,7 +14,7 @@ pub(super) enum RuntimeCommand {
     Refresh,
     /// Verify TSF registration, start engine and UI, and wait for Named Pipe readiness.
     Verify {
-        /// Program directory containing yivacy_tsf.dll, yivacy-server.exe, and yivacy-ui.exe (defaults to executable directory).
+        /// Program directory containing yivacy_tsf.dll, yivacy_tsf_x86.dll, yivacy-server.exe, and yivacy-ui.exe (defaults to executable directory).
         #[arg(long)]
         program_dir: Option<PathBuf>,
     },
@@ -98,6 +98,7 @@ mod windows_runtime {
     const SERVER_EXE: &str = "yivacy-server.exe";
     const UI_EXE: &str = "yivacy-ui.exe";
     const TSF_DLL: &str = "yivacy_tsf.dll";
+    const TSF_DLL_X86: &str = "yivacy_tsf_x86.dll";
 
     struct ProcessEntry {
         pid: u32,
@@ -113,6 +114,11 @@ mod windows_runtime {
             }
         }
         if let Ok(Some(dll)) = yivacy_host::tsf_registration::registered_dll() {
+            if let Some(parent) = dll.parent() {
+                raw_roots.push(parent.to_path_buf());
+            }
+        }
+        if let Ok(Some(dll)) = yivacy_host::tsf_registration::registered_dll_x86() {
             if let Some(parent) = dll.parent() {
                 raw_roots.push(parent.to_path_buf());
             }
@@ -158,22 +164,16 @@ mod windows_runtime {
                 .ok_or_else(|| io::Error::other("executable has no parent directory"))?
                 .to_path_buf(),
         };
-        let dll = directory.join(TSF_DLL);
-        let registered = yivacy_host::tsf_registration::registered_dll()
-            .map_err(|error| {
-                io::Error::other(format!(
-                    "verify TSF DLL registration failed (HRESULT 0x{:08x}): {error}",
-                    error.code().0 as u32
-                ))
-            })?
-            .ok_or_else(|| io::Error::other("the TSF DLL registration is missing"))?;
-        if !same_path(&registered, &dll) {
-            return Err(io::Error::other(format!(
-                "the TSF DLL registration points to {}, expected {}",
-                registered.display(),
-                dll.display()
-            )));
-        }
+        verify_registered_dll(
+            &directory.join(TSF_DLL),
+            "TSF DLL",
+            yivacy_host::tsf_registration::registered_dll,
+        )?;
+        verify_registered_dll(
+            &directory.join(TSF_DLL_X86),
+            "32-bit TSF DLL",
+            yivacy_host::tsf_registration::registered_dll_x86,
+        )?;
 
         start_runtime(&directory)?;
         let deadline = Instant::now() + VERIFY_TIMEOUT;
@@ -182,6 +182,29 @@ mod windows_runtime {
             "verified TSF registration and runtime IPC in {}",
             directory.display()
         );
+        Ok(())
+    }
+
+    fn verify_registered_dll(
+        expected: &Path,
+        label: &str,
+        read_registered: fn() -> windows::core::Result<Option<PathBuf>>,
+    ) -> io::Result<()> {
+        let registered = read_registered()
+            .map_err(|error| {
+                io::Error::other(format!(
+                    "verify {label} registration failed (HRESULT 0x{:08x}): {error}",
+                    error.code().0 as u32
+                ))
+            })?
+            .ok_or_else(|| io::Error::other(format!("the {label} registration is missing")))?;
+        if !same_path(&registered, expected) {
+            return Err(io::Error::other(format!(
+                "the {label} registration points to {}, expected {}",
+                registered.display(),
+                expected.display()
+            )));
+        }
         Ok(())
     }
 

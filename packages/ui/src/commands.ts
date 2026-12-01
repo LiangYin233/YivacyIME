@@ -17,7 +17,6 @@ export type SettingsChange =
   | { type: "paging_shortcut"; id: PagingShortcutId; enabled: boolean }
   | { type: "abbreviation"; id: AbbreviationPresetId; enabled: boolean }
   | { type: "fuzzy_pinyin"; fuzzy_pinyin: FuzzyPinyinConfig }
-  | { type: "reset_key_mappings" }
   | { type: "import_dictionary"; paths: string[] }
   | { type: "remove_dictionary"; file: string }
   | { type: "rebuild_dictionary" }

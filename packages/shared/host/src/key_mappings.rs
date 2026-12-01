@@ -1,183 +1,43 @@
-//! Default physical-key mappings, validation, and display labels for runtime configuration.
+//! Default physical-key mappings and shortcut presets for runtime configuration.
 
+use serde::{Deserialize, Serialize};
 use yivacy_rules::key_codes::*;
 use yivacy_rules::{
     CandidateNav, InputMode, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
 };
 
-/// Maximum encoded key mappings carried in a runtime configuration.
-pub const MAX_KEY_MAPPINGS_JSON_BYTES: usize = 32 * 1024;
+/// Preset keys that toggle Chinese/English input mode on tap.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToggleShortcutKey {
+    LeftShift,
+    RightShift,
+}
 
-/// Display labels for named virtual keys shared by settings and key-mapping views.
-pub const VIRTUAL_KEY_LABELS: &[(u16, &str)] = &[
-    (VK_BACK, "Backspace"),
-    (VK_TAB, "Tab"),
-    (VK_RETURN, "Enter"),
-    (VK_SHIFT, "Shift"),
-    (VK_CONTROL, "Ctrl"),
-    (VK_MENU, "Alt"),
-    (VK_CAPITAL, "Caps Lock"),
-    (VK_ESCAPE, "Esc"),
-    (VK_SPACE, "Space"),
-    (VK_PRIOR, "Page Up"),
-    (VK_NEXT, "Page Down"),
-    (VK_END, "End"),
-    (VK_HOME, "Home"),
-    (VK_LEFT, "←"),
-    (VK_UP, "↑"),
-    (VK_RIGHT, "→"),
-    (VK_DOWN, "↓"),
-    (VK_SNAPSHOT, "Print Screen"),
-    (VK_INSERT, "Insert"),
-    (VK_DELETE, "Delete"),
-    (VK_LWIN, "Win"),
-    (VK_RWIN, "Win"),
-    (VK_LSHIFT, "左 Shift"),
-    (VK_RSHIFT, "右 Shift"),
-    (VK_LCONTROL, "左 Ctrl"),
-    (VK_RCONTROL, "右 Ctrl"),
-    (VK_LMENU, "左 Alt"),
-    (VK_RMENU, "右 Alt"),
-    (VK_OEM_1, ";"),
-    (VK_OEM_PLUS, "="),
-    (VK_OEM_COMMA, ","),
-    (VK_OEM_MINUS, "-"),
-    (VK_OEM_PERIOD, "."),
-    (VK_OEM_2, "/"),
-    (VK_OEM_3, "`"),
-    (VK_OEM_4, "["),
-    (VK_OEM_5, "\\"),
-    (VK_OEM_6, "]"),
-    (VK_OEM_7, "'"),
-];
+/// Preset shortcuts that page through candidate lists while composing.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PagingShortcut {
+    PageUpDown,
+    MinusEquals,
+}
 
-/// Display order and labels for key modifier bits.
-pub const KEY_MODIFIER_LABELS: &[(u16, &str)] = &[
-    (KeyModifiers::CONTROL, "Ctrl"),
-    (KeyModifiers::ALT, "Alt"),
-    (KeyModifiers::SHIFT, "Shift"),
-    (KeyModifiers::SUPER, "Win"),
-];
+/// Default input-mode toggle shortcuts.
+pub fn default_toggle_input_shortcuts() -> Vec<ToggleShortcutKey> {
+    vec![ToggleShortcutKey::LeftShift, ToggleShortcutKey::RightShift]
+}
 
-/// Formats one non-zero virtual-key code using the shared display table.
-pub fn virtual_key_label(virtual_key: u16) -> std::borrow::Cow<'static, str> {
-    if matches!(virtual_key, VK_0..=VK_9 | VK_A..=VK_Z) {
-        return std::borrow::Cow::Owned((virtual_key as u8 as char).to_string());
-    }
-    if matches!(virtual_key, VK_F1..=VK_F24) {
-        return std::borrow::Cow::Owned(format!("F{}", virtual_key - VK_F1 + 1));
-    }
-    if let Some((_, label)) = VIRTUAL_KEY_LABELS
+/// Default candidate paging shortcuts.
+pub fn default_paging_shortcuts() -> Vec<PagingShortcut> {
+    vec![PagingShortcut::PageUpDown, PagingShortcut::MinusEquals]
+}
+
+/// Reports whether every element in `items` is unique.
+pub(crate) fn has_unique_items<T: Eq>(items: &[T]) -> bool {
+    items
         .iter()
-        .find(|(code, _)| *code == virtual_key)
-    {
-        return std::borrow::Cow::Borrowed(label);
-    }
-    std::borrow::Cow::Owned(format!("VK {:02X}", virtual_key))
-}
-
-/// Validates bounded key mappings and rejects patterns that can overlap.
-pub fn validate_key_mappings(mappings: &[KeyMapping]) -> bool {
-    if mappings.len() > 256
-        || serde_json::to_vec(mappings)
-            .map_or(true, |bytes| bytes.len() > MAX_KEY_MAPPINGS_JSON_BYTES)
-    {
-        return false;
-    }
-    for (index, mapping) in mappings.iter().enumerate() {
-        let key = mapping.key;
-        if key.virtual_key == 0
-            || key.virtual_key > 0xff
-            || key.scan_code.is_some_and(|scan| scan > 0xff)
-            || !key.modifiers.is_valid()
-            || mappings[..index].iter().any(|prior| {
-                key_patterns_overlap(&prior.key, &key)
-                    && !identical_modifier_alias_mappings(prior, mapping)
-            })
-        {
-            return false;
-        }
-        match &mapping.output {
-            KeyOutput::InsertCode { text }
-            | KeyOutput::CommitText { text }
-            | KeyOutput::CommitTextAfterComposition { text }
-            | KeyOutput::EnterExtensionOrCommitText { text } => {
-                if !valid_mapped_text(text) {
-                    return false;
-                }
-            }
-            KeyOutput::AlternateTextAfterComposition { first, second } => {
-                if !valid_mapped_text(first) || !valid_mapped_text(second) {
-                    return false;
-                }
-            }
-            KeyOutput::MoveCursor { delta: 0 } => return false,
-            KeyOutput::SelectCandidateAt { ordinal: 0 } => return false,
-            KeyOutput::Navigate {
-                nav: CandidateNav::Move { delta: 0 } | CandidateNav::Page { delta: 0 },
-            } => return false,
-            _ => {}
-        }
-    }
-    true
-}
-
-fn valid_mapped_text(text: &str) -> bool {
-    !text.is_empty() && text.chars().count() <= 256 && !text.chars().any(char::is_control)
-}
-
-fn key_patterns_overlap(left: &KeyPattern, right: &KeyPattern) -> bool {
-    let modifier_overlap = [
-        (VK_SHIFT, SC_LSHIFT, false),
-        (VK_SHIFT, SC_RSHIFT, false),
-        (VK_CONTROL, SC_CONTROL, false),
-        (VK_CONTROL, SC_CONTROL, true),
-        (VK_MENU, SC_ALT, false),
-        (VK_MENU, SC_ALT, true),
-    ]
-    .into_iter()
-    .any(|(virtual_key, scan_code, extended)| {
-        yivacy_rules::virtual_key_matches(left.virtual_key, virtual_key, scan_code, extended)
-            && yivacy_rules::virtual_key_matches(
-                right.virtual_key,
-                virtual_key,
-                scan_code,
-                extended,
-            )
-            && left.scan_code.is_none_or(|value| value == scan_code)
-            && right.scan_code.is_none_or(|value| value == scan_code)
-            && left.extended.is_none_or(|value| value == extended)
-            && right.extended.is_none_or(|value| value == extended)
-    });
-
-    (left.virtual_key == right.virtual_key || modifier_overlap)
-        && left.modifiers == right.modifiers
-        && left
-            .scan_code
-            .zip(right.scan_code)
-            .is_none_or(|(a, b)| a == b)
-        && left
-            .extended
-            .zip(right.extended)
-            .is_none_or(|(a, b)| a == b)
-        && left.unicode.zip(right.unicode).is_none_or(|(a, b)| a == b)
-        && left
-            .when_composing
-            .zip(right.when_composing)
-            .is_none_or(|(a, b)| a == b)
-        && left
-            .input_mode
-            .zip(right.input_mode)
-            .is_none_or(|(a, b)| a == b)
-}
-
-fn identical_modifier_alias_mappings(left: &KeyMapping, right: &KeyMapping) -> bool {
-    let mut left_key = left.key;
-    left_key.virtual_key = right.key.virtual_key;
-    left.key.virtual_key != right.key.virtual_key
-        && left_key == right.key
-        && left.trigger == right.trigger
-        && left.output == right.output
+        .enumerate()
+        .all(|(index, item)| !items[..index].contains(item))
 }
 
 pub(crate) fn default_key_mapping(
@@ -214,8 +74,7 @@ fn default_composing_key_mapping(
     mapping
 }
 
-/// Builds the three default Shift input-mode toggle mappings (`VK_SHIFT`, `VK_LSHIFT`, `VK_RSHIFT`).
-pub fn default_toggle_mappings() -> [KeyMapping; 3] {
+fn default_toggle_mappings() -> [KeyMapping; 3] {
     [VK_SHIFT, VK_LSHIFT, VK_RSHIFT].map(|virtual_key| {
         default_key_mapping(
             virtual_key,
@@ -227,8 +86,7 @@ pub fn default_toggle_mappings() -> [KeyMapping; 3] {
     })
 }
 
-/// Builds a composing Chinese-mode page navigation mapping for a virtual key and modifier mask.
-pub fn page_navigation_mapping(virtual_key: u16, modifiers: u16, delta: i8) -> KeyMapping {
+fn page_navigation_mapping(virtual_key: u16, modifiers: u16, delta: i8) -> KeyMapping {
     default_composing_key_mapping(
         virtual_key,
         modifiers,
@@ -240,8 +98,7 @@ pub fn page_navigation_mapping(virtual_key: u16, modifiers: u16, delta: i8) -> K
     )
 }
 
-/// Builds the four default `PageUp` / `PageDown` paging mappings.
-pub fn default_paging_mappings() -> [KeyMapping; 4] {
+fn default_paging_mappings() -> [KeyMapping; 4] {
     [
         (VK_PRIOR, KeyModifiers::SHIFT, -1),
         (VK_NEXT, KeyModifiers::SHIFT, 1),
@@ -251,7 +108,11 @@ pub fn default_paging_mappings() -> [KeyMapping; 4] {
     .map(|(virtual_key, modifiers, delta)| page_navigation_mapping(virtual_key, modifiers, delta))
 }
 
-pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
+/// Builds the complete engine key-mapping table from the user's shortcut selections.
+pub fn build_key_mappings(
+    toggle_shortcuts: &[ToggleShortcutKey],
+    paging_shortcuts: &[PagingShortcut],
+) -> Vec<KeyMapping> {
     use CandidateNav::Move;
     use KeyMappingTrigger::Down;
     use KeyOutput::*;
@@ -279,17 +140,35 @@ pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
         },
     );
     single_quote.key.when_composing = Some(false);
-    let mut mappings = Vec::from(default_toggle_mappings());
+
+    let toggle_canonical = default_toggle_mappings();
+    let left_shift = toggle_shortcuts.contains(&ToggleShortcutKey::LeftShift);
+    let right_shift = toggle_shortcuts.contains(&ToggleShortcutKey::RightShift);
+    let mut mappings = Vec::new();
+    if left_shift && right_shift {
+        mappings.push(toggle_canonical[0].clone());
+    }
+    if left_shift {
+        mappings.push(toggle_canonical[1].clone());
+    }
+    if right_shift {
+        mappings.push(toggle_canonical[2].clone());
+    }
+
     mappings.extend([
         default_key_mapping(VK_SPACE, 0, chinese, Down, Commit),
         default_key_mapping(VK_RETURN, 0, chinese, Down, Commit),
         default_key_mapping(VK_RETURN, KeyModifiers::SHIFT, chinese, Down, Commit),
     ]);
-    mappings.extend(default_paging_mappings());
-    mappings.extend([
-        page_navigation_mapping(VK_OEM_MINUS, 0, -1),
-        page_navigation_mapping(VK_OEM_PLUS, 0, 1),
-    ]);
+    if paging_shortcuts.contains(&PagingShortcut::PageUpDown) {
+        mappings.extend(default_paging_mappings());
+    }
+    if paging_shortcuts.contains(&PagingShortcut::MinusEquals) {
+        mappings.extend([
+            page_navigation_mapping(VK_OEM_MINUS, 0, -1),
+            page_navigation_mapping(VK_OEM_PLUS, 0, 1),
+        ]);
+    }
     mappings.extend([(VK_LEFT, -1), (VK_RIGHT, 1)].map(|(virtual_key, delta)| {
         default_composing_key_mapping(virtual_key, 0, chinese, Down, MoveCursor { delta })
     }));

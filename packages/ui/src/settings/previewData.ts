@@ -86,9 +86,7 @@ const defaultSettings: SettingsState = {
   log_level: "warn",
   dictionaries: [],
   octagram_models: PREVIEW_OCTAGRAM_MODELS,
-  key_mappings: __YIVACY_DEFAULT_KEY_MAPPINGS__,
   toggle_input_shortcuts: ["left_shift", "right_shift"],
-  custom_toggle_keys: [],
   paging_shortcuts: ["page_up_down", "minus_equals"],
 };
 
@@ -107,7 +105,6 @@ function loadPreviewSettings(): SettingsState {
       if (merged.octagram_models.length === 0) {
         merged.octagram_models = structuredClone(PREVIEW_OCTAGRAM_MODELS);
       }
-      merged.key_mappings = structuredClone(__YIVACY_DEFAULT_KEY_MAPPINGS__);
       return merged;
     }
   } catch {
@@ -159,12 +156,6 @@ function applyPreviewChange(current: SettingsState, change: SettingsChange): Set
     case "abbreviation":
       if (change.id === "first_letter") draft.first_letter_abbreviation = change.enabled;
       else draft.retroflex_abbreviation = change.enabled;
-      break;
-    case "reset_key_mappings":
-      draft.key_mappings = structuredClone(defaultSettings.key_mappings);
-      draft.toggle_input_shortcuts = [...defaultSettings.toggle_input_shortcuts];
-      draft.custom_toggle_keys = [...defaultSettings.custom_toggle_keys];
-      draft.paging_shortcuts = [...defaultSettings.paging_shortcuts];
       break;
     case "import_dictionary": {
       for (const path of change.paths) {

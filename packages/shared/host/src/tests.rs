@@ -78,7 +78,29 @@ macro_rules! yivacy_tests {
             let runtime = RuntimeConfig::default();
             Validate::validate(&runtime).unwrap();
             assert_eq!(runtime.log_level, "warn");
-            assert!(!runtime.key_mappings.is_empty());
+            assert_eq!(
+                runtime.toggle_input_shortcuts,
+                vec![ToggleShortcutKey::LeftShift, ToggleShortcutKey::RightShift]
+            );
+            assert_eq!(
+                runtime.paging_shortcuts,
+                vec![PagingShortcut::PageUpDown, PagingShortcut::MinusEquals]
+            );
+
+            let dup_toggle = RuntimeConfig {
+                toggle_input_shortcuts: vec![
+                    ToggleShortcutKey::LeftShift,
+                    ToggleShortcutKey::LeftShift,
+                ],
+                ..runtime.clone()
+            };
+            assert!(Validate::validate(&dup_toggle).is_err());
+
+            let dup_paging = RuntimeConfig {
+                paging_shortcuts: vec![PagingShortcut::PageUpDown, PagingShortcut::PageUpDown],
+                ..runtime.clone()
+            };
+            assert!(Validate::validate(&dup_paging).is_err());
 
             let bad_model = RuntimeConfig {
                 octagram_model_id: Some("INVALID".into()),
@@ -123,6 +145,58 @@ macro_rules! yivacy_tests {
             ))
             .unwrap();
             assert_eq!(shipped, EngineConfig::default());
+        }
+
+        #[test]
+        fn build_key_mappings_projects_toggle_and_paging_shortcuts() {
+            use yivacy_rules::key_codes::{
+                VK_LSHIFT, VK_OEM_MINUS, VK_OEM_PLUS, VK_RSHIFT, VK_SHIFT,
+            };
+            use yivacy_rules::{CandidateNav, KeyOutput};
+
+            let all_defaults = crate::key_mappings::build_key_mappings(
+                &[ToggleShortcutKey::LeftShift, ToggleShortcutKey::RightShift],
+                &[PagingShortcut::PageUpDown, PagingShortcut::MinusEquals],
+            );
+            assert!(all_defaults.iter().any(|m| {
+                m.key.virtual_key == VK_SHIFT && m.output == KeyOutput::ToggleInputMode
+            }));
+            assert!(all_defaults.iter().any(|m| {
+                m.key.virtual_key == VK_LSHIFT && m.output == KeyOutput::ToggleInputMode
+            }));
+            assert!(all_defaults.iter().any(|m| {
+                m.key.virtual_key == VK_RSHIFT && m.output == KeyOutput::ToggleInputMode
+            }));
+            assert!(all_defaults.iter().any(|m| {
+                m.key.virtual_key == VK_OEM_MINUS
+                    && m.key.modifiers.0 == 0
+                    && matches!(
+                        m.output,
+                        KeyOutput::Navigate {
+                            nav: CandidateNav::Page { delta: -1 }
+                        }
+                    )
+            }));
+
+            let left_only_no_minus = crate::key_mappings::build_key_mappings(
+                &[ToggleShortcutKey::LeftShift],
+                &[PagingShortcut::PageUpDown],
+            );
+            assert!(!left_only_no_minus
+                .iter()
+                .any(|m| m.output == KeyOutput::ToggleInputMode && m.key.virtual_key != VK_LSHIFT));
+            assert_eq!(
+                left_only_no_minus
+                    .iter()
+                    .filter(|m| {
+                        m.output == KeyOutput::PassThrough
+                            && m.key.modifiers.0 == 0
+                            && (m.key.virtual_key == VK_OEM_MINUS
+                                || m.key.virtual_key == VK_OEM_PLUS)
+                    })
+                    .count(),
+                2
+            );
         }
     };
     (files) => {

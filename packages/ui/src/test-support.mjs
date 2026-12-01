@@ -63,9 +63,7 @@ export function createSampleSettings(overrides = {}) {
     log_level: "warn",
     dictionaries: [],
     octagram_models: [],
-    key_mappings: [],
     toggle_input_shortcuts: ["left_shift", "right_shift"],
-    custom_toggle_keys: [],
     paging_shortcuts: ["page_up_down", "minus_equals"],
     ...overrides,
   };
@@ -236,7 +234,6 @@ export async function loadUiModules(entries) {
     plugins: [uiTestPlugin],
     define: {
       __APP_VERSION__: '"0.17.11"',
-      __YIVACY_DEFAULT_KEY_MAPPINGS__: "[]",
       __YIVACY_PREVIEW_DATA_DIR__: '""',
     },
   });

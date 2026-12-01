@@ -4,7 +4,6 @@ import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { env } from "node:process";
 import { join, resolve } from "node:path";
-import { defaultRuntimeConfig } from "./default-config.mjs";
 
 const appVersion = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")).version as string;
 
@@ -19,7 +18,6 @@ export default defineConfig(({ command }) => ({
   optimizeDeps: { entries: ["index.html"] },
   define: {
     __APP_VERSION__: JSON.stringify(appVersion),
-    __YIVACY_DEFAULT_KEY_MAPPINGS__: JSON.stringify(defaultRuntimeConfig.key_mappings),
     ...(command === "serve"
       ? { __YIVACY_PREVIEW_DATA_DIR__: JSON.stringify(previewDataDirectory()) }
       : {}),

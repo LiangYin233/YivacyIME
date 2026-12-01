@@ -209,7 +209,10 @@ fn run(options: Options) -> ExitCode {
             server_options.log_level = config.log_level.clone();
             host_options.debug_logging = yivacy_host::is_debug_log_level(&config.log_level);
             host_options.octagram_model_id = config.octagram_model_id;
-            host_options.key_mappings = config.key_mappings;
+            host_options.key_mappings = yivacy_host::key_mappings::build_key_mappings(
+                &config.toggle_input_shortcuts,
+                &config.paging_shortcuts,
+            );
             host_options.extensions = config.extensions;
         }
         Err(error) => return runtime_settings_error(error),

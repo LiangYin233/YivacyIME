@@ -1,12 +1,14 @@
 //! Persisted engine configuration and its defaults.
 
-use crate::key_mappings::{default_key_mappings, validate_key_mappings};
+use crate::key_mappings::{
+    default_paging_shortcuts, default_toggle_input_shortcuts, has_unique_items, PagingShortcut,
+    ToggleShortcutKey,
+};
 use garde::Validate;
 use serde::{Deserialize, Serialize};
 use yivacy_ipc::validate_identifier;
 use yivacy_rules::{
-    EngineParameters, ExtensionConfig, KeyMapping, LearningParameters, OctagramParameters,
-    PinyinParameters,
+    EngineParameters, ExtensionConfig, LearningParameters, OctagramParameters, PinyinParameters,
 };
 
 /// The saved log level that enables verbose host diagnostics.
@@ -28,9 +30,14 @@ pub struct RuntimeConfig {
     pub octagram_model_id: Option<String>,
     #[garde(custom(valid_log_level))]
     pub log_level: String,
-    /// Expert key mappings loaded from the user-edited runtime JSON.
-    #[garde(custom(valid_key_mappings))]
-    pub key_mappings: Vec<KeyMapping>,
+    /// Input-mode toggle shortcuts enabled in settings.
+    #[serde(default = "default_toggle_input_shortcuts")]
+    #[garde(custom(valid_unique_items))]
+    pub toggle_input_shortcuts: Vec<ToggleShortcutKey>,
+    /// Candidate paging shortcuts enabled in settings.
+    #[serde(default = "default_paging_shortcuts")]
+    #[garde(custom(valid_unique_items))]
+    pub paging_shortcuts: Vec<PagingShortcut>,
     /// Candidate output extensions, persisted in config.json.
     #[serde(default)]
     #[garde(skip)]
@@ -42,7 +49,8 @@ impl Default for RuntimeConfig {
         Self {
             octagram_model_id: None,
             log_level: "warn".to_owned(),
-            key_mappings: default_key_mappings(),
+            toggle_input_shortcuts: default_toggle_input_shortcuts(),
+            paging_shortcuts: default_paging_shortcuts(),
             extensions: ExtensionConfig::default(),
         }
     }
@@ -141,11 +149,8 @@ fn valid_log_level(value: &str, _: &()) -> garde::Result {
     )
 }
 
-fn valid_key_mappings(value: &[KeyMapping], _: &()) -> garde::Result {
-    check(
-        validate_key_mappings(value),
-        "invalid or overlapping key mappings",
-    )
+fn valid_unique_items<T: Eq>(value: &[T], _: &()) -> garde::Result {
+    check(has_unique_items(value), "duplicate shortcut entries")
 }
 
 #[cfg(test)]

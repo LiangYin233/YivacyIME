@@ -169,12 +169,6 @@ export function OverviewPage() {
                 }}
               />
             </div>
-            {settings.custom_toggle_keys.length > 0 ? (
-              <div className="setting-line">
-                <span><strong>自定义切换键</strong><small>来自配置文件，修改需编辑 config.json</small></span>
-                <div className="shortcut-custom-keys">{settings.custom_toggle_keys.join("、")}</div>
-              </div>
-            ) : null}
             <div className="setting-line shortcut-setting">
               <span><strong>候选翻页</strong><small>中文输入时使用，重启引擎后生效</small></span>
               <ShortcutToggleGroup

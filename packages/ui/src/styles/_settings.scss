@@ -188,27 +188,6 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
   input[type="number"] { width: 72px; height: 32px; padding: 0 8px; font-size: tokens.$text-sm; }
 }
 .setting-line.log-level-setting > span:first-child { flex: 0 0 auto; white-space: nowrap; }
-.key-mappings-view { margin-top: 13px; }
-.key-mappings-summary { margin-bottom: 10px; color: tokens.$text-muted; font-size: tokens.$text-xs; }
-.key-mapping-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 1fr; gap: 8px; }
-.key-mapping-row {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); grid-template-areas: "trigger arrow result" "conditions conditions conditions";
-  align-content: space-between; align-items: center; gap: 6px 3px; min-width: 0; margin: 0; padding: 8px;
-  border: 1px solid #e5efe8; border-radius: 10px; background: #f8fcf9;
-}
-.key-mapping-trigger { grid-area: trigger; display: flex; align-items: center; justify-content: flex-start; gap: 7px; min-width: 0; }
-.key-mapping-label { flex: 0 0 auto; color: tokens.$text-muted; font-size: tokens.$text-xs; }
-.key-mapping-keys {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 2px; min-width: 0; color: tokens.$text-muted; font-size: tokens.$text-xs;
-  kbd { flex: 0 0 auto; min-width: 24px; padding: 4px 3px; border: 1px solid #d8e8de; border-radius: 6px; color: tokens.$text-primary; background: #fff; box-shadow: 0 1px 1px rgba(36, 93, 65, .06); font-family: inherit; font-size: tokens.$text-xs; font-weight: 600; text-align: center; white-space: nowrap; }
-}
-.key-mapping-arrow { grid-area: arrow; justify-self: center; color: #4f8a6b; font-size: 14px; }
-.key-mapping-result { grid-area: result; display: flex; align-items: center; flex-wrap: wrap; gap: 3px; min-width: 0; }
-.key-mapping-result strong { color: tokens.$text-secondary; font-size: tokens.$text-xs; font-weight: 600; }
-.key-mapping-result code { max-width: 100%; overflow-wrap: anywhere; white-space: pre-wrap; }
-.key-mapping-conditions { grid-area: conditions; display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
-.key-mapping-conditions span { padding: 2px 6px; border-radius: 5px; color: tokens.$text-secondary; background: #edf6f0; font-size: tokens.$text-xs; }
-.key-mappings-empty { padding: 20px; border: 1px dashed tokens.$soft-border; border-radius: 9px; color: tokens.$text-muted; background: #f8fcf9; font-size: tokens.$text-sm; text-align: center; }
 
 .engine-restart-button {
   position: fixed; right: 28px; bottom: 26px; z-index: 19; display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 42px; padding: 0 18px; border: 0; border-radius: 999px; color: #fff; background: tokens.$brand-strong; box-shadow: 0 6px 18px rgba(15, 92, 54, .24); font-size: tokens.$text-sm; font-weight: 600; transition: background .15s, box-shadow .15s, transform .15s;
@@ -231,7 +210,6 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
 .shortcut-toggle-group { display: flex; align-items: center; flex: 0 1 auto; flex-wrap: wrap; gap: 8px 16px; min-width: 0; }
 .shortcut-toggle { display: inline-flex; align-items: center; gap: 7px; }
 .shortcut-toggle label { color: tokens.$text-secondary; font-size: tokens.$text-sm; white-space: nowrap; cursor: pointer; }
-.shortcut-custom-keys { max-width: 300px; color: tokens.$text-secondary; font-size: tokens.$text-sm; text-align: right; overflow-wrap: anywhere; }
 .rail-panel { padding: 17px 18px; border: 1px solid tokens.$soft-border; border-radius: tokens.$panel-radius; background: tokens.$surface; box-shadow: 0 2px 8px rgba(36, 93, 65, .035); }
 .rail-heading {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; color: tokens.$text-primary; font-size: tokens.$text-md;
@@ -291,13 +269,7 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
   }
 }
 
-/* Key mapping cards use two columns by default and add a third on wide screens. */
-@media (min-width: 1360px) {
-  .key-mapping-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-}
-
 @media (max-width: 760px) {
-  .key-mapping-list { grid-template-columns: minmax(0, 1fr); }
   .octagram-row { flex-wrap: wrap; gap: 9px; }
   .octagram-main { min-width: calc(100% - 48px); }
   .octagram-status { margin-left: 43px; text-align: left; }

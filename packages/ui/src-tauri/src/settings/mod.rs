@@ -2,9 +2,9 @@
 
 use crate::error::UiError;
 use crate::settings::abbreviations::AbbreviationPreset;
-use crate::settings::shortcuts::PagingShortcut;
 use crate::ui_preferences::CandidateUiConfig;
 use serde::{Deserialize, Serialize};
+use yivacy_host::key_mappings::{PagingShortcut, ToggleShortcutKey};
 use yivacy_host::{ExtensionConfig, FuzzyPinyinConfig};
 
 pub(crate) mod abbreviations;
@@ -14,7 +14,6 @@ pub(crate) mod dictionaries;
 pub(crate) mod lifecycle;
 pub(crate) mod octagram;
 pub(crate) mod recovery;
-pub(crate) mod shortcuts;
 pub(crate) mod store;
 
 #[cfg(test)]
@@ -92,7 +91,7 @@ pub(crate) enum SettingsChange {
         level: String,
     },
     ToggleShortcuts {
-        keys: Vec<String>,
+        keys: Vec<ToggleShortcutKey>,
     },
     PagingShortcut {
         id: PagingShortcut,
@@ -105,7 +104,6 @@ pub(crate) enum SettingsChange {
     FuzzyPinyin {
         fuzzy_pinyin: FuzzyPinyinConfig,
     },
-    ResetKeyMappings,
     ImportDictionary {
         paths: Vec<String>,
     },
@@ -143,11 +141,7 @@ pub(crate) struct SettingsState {
     dictionaries: Option<Vec<DictionaryItem>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     octagram_models: Option<Vec<OctagramModelItem>>,
-    /// Effective key mappings parsed from the expert-edited config.json.
-    key_mappings: Vec<yivacy_ipc::engine::KeyMapping>,
     /// Enabled input-mode toggle preset key ids from config.json.
-    toggle_input_shortcuts: Vec<String>,
-    /// Display labels of expert-edited toggle mappings from config.json.
-    custom_toggle_keys: Vec<String>,
+    toggle_input_shortcuts: Vec<ToggleShortcutKey>,
     paging_shortcuts: Vec<PagingShortcut>,
 }

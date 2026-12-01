@@ -830,7 +830,11 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn default_mappings_keep_the_common_paths() {
-            let preflight = preflight_from(yivacy_host::RuntimeConfig::default().key_mappings);
+            let config = yivacy_host::RuntimeConfig::default();
+            let preflight = preflight_from(yivacy_host::key_mappings::build_key_mappings(
+                &config.toggle_input_shortcuts,
+                &config.paging_shortcuts,
+            ));
             let chinese = InputMode::Chinese;
 
             assert!(preflight.eats(&stroke(VK_A, Some('a'), 0), chinese, false, false));

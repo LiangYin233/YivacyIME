@@ -4,13 +4,10 @@ import MemoryOutlinedIcon from "@mui/icons-material/MemoryOutlined";
 import MenuBookOutlinedIcon from "@mui/icons-material/MenuBookOutlined";
 import { hasTauri, invokeSettings } from "../../ipc";
 import { useSettings } from "../store";
-import { usePendingAction } from "../usePendingAction";
-import { KeyMappingsView } from "../components/KeyMappingsView";
 import { SettingsSelect } from "../components/SettingsSelect";
 
 export function SystemPage() {
   const { settings, engineStatus, update, showToast } = useSettings();
-  const [resettingKeyMappings, runPending] = usePendingAction();
   const openDataDirectory = async () => {
     if (!hasTauri) {
       showToast("请在桌面应用中打开数据目录", "error");
@@ -23,12 +20,6 @@ export function SystemPage() {
     );
     if (openedPath) showToast("已打开数据目录");
   };
-
-  const resetKeyMappings = () =>
-    runPending(() => update(
-      { type: "reset_key_mappings" },
-      "默认键位已恢复，重启引擎后生效",
-    ));
 
   return (
     <div className="page-stack">
@@ -59,19 +50,6 @@ export function SystemPage() {
           <div className="status-item"><span className="status-icon blue"><MenuBookOutlinedIcon fontSize="inherit" /></span><div><span>已加载词条</span><strong>{engineStatus?.dictionary_size.toLocaleString() ?? "—"}</strong></div></div>
           <div className="status-item"><span className="status-icon blue"><HistoryOutlinedIcon fontSize="inherit" /></span><div><span>APP 版本</span><strong>{__APP_VERSION__}</strong></div></div>
         </div>
-      </section>
-      <section className="panel">
-        <div className="panel-heading">
-          <div><h2>按键映射</h2></div>
-          <button
-            className="text-button"
-            disabled={resettingKeyMappings}
-            onClick={() => void resetKeyMappings()}
-          >
-            {resettingKeyMappings ? "正在恢复…" : "恢复默认映射"}
-          </button>
-        </div>
-        <KeyMappingsView mappings={settings.key_mappings} />
       </section>
     </div>
   );

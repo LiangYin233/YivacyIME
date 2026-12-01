@@ -3,9 +3,9 @@
 use crate::error::UiError;
 use crate::settings::abbreviations::{self, AbbreviationPreset};
 use crate::settings::catalog::{discover_dictionaries, discover_octagram_models};
-use crate::settings::shortcuts::{self, PagingShortcut};
 use crate::settings::{dictionaries, octagram, SettingsChange, SettingsState};
 use crate::ui_preferences::{self, CandidateUiConfig, UiPreferences};
+use yivacy_host::key_mappings::{PagingShortcut, ToggleShortcutKey};
 use yivacy_host::{
     ConfigError, DataRoot, DataTransaction, EngineConfig, ExtensionConfig,
     RuntimeConfig as StoredRuntimeConfig,
@@ -65,7 +65,6 @@ impl SettingsStateStore {
                 engine.pinyin.fuzzy = fuzzy_pinyin;
                 Ok(())
             }),
-            ResetKeyMappings => self.reset_key_mappings(),
             ImportDictionary { paths } => {
                 dictionaries::import_dictionary_from_paths(self.root(), &paths)
             }
@@ -196,23 +195,16 @@ impl SettingsStateStore {
         Ok(next)
     }
 
-    pub(crate) fn reset_key_mappings(&self) -> Result<SettingsState, UiError> {
+    pub(crate) fn set_toggle_shortcuts(
+        &self,
+        keys: Vec<ToggleShortcutKey>,
+    ) -> Result<SettingsState, UiError> {
         self.update_runtime_config(|config| {
-            config.key_mappings = StoredRuntimeConfig::default().key_mappings;
-            Ok(())
-        })
-    }
-
-    pub(crate) fn set_toggle_shortcuts(&self, keys: Vec<String>) -> Result<SettingsState, UiError> {
-        let presets = shortcuts::toggle_shortcut_mappings(&keys)
-            .ok_or_else(|| UiError::new("invalid_toggle_shortcut"))?;
-        self.update_runtime_config(|config| {
-            let split = shortcuts::split_toggle_mappings(&config.key_mappings);
-            config.key_mappings = presets
-                .into_iter()
-                .chain(split.custom_toggles)
-                .chain(split.others)
-                .collect();
+            config.toggle_input_shortcuts =
+                [ToggleShortcutKey::LeftShift, ToggleShortcutKey::RightShift]
+                    .into_iter()
+                    .filter(|preset| keys.contains(preset))
+                    .collect();
             Ok(())
         })
     }
@@ -223,7 +215,16 @@ impl SettingsStateStore {
         enabled: bool,
     ) -> Result<SettingsState, UiError> {
         self.update_runtime_config(|config| {
-            shortcuts::apply_paging_shortcut(&mut config.key_mappings, id, enabled);
+            config.paging_shortcuts = [PagingShortcut::PageUpDown, PagingShortcut::MinusEquals]
+                .into_iter()
+                .filter(|preset| {
+                    if *preset == id {
+                        enabled
+                    } else {
+                        config.paging_shortcuts.contains(preset)
+                    }
+                })
+                .collect();
             Ok(())
         })
     }
@@ -313,12 +314,10 @@ fn settings_from_parts(
     candidate_ui: CandidateUiConfig,
     resources: SettingsResources,
 ) -> SettingsState {
-    let selection = shortcuts::detect_toggle_shortcuts(&config.key_mappings);
     let (first_letter_abbreviation, retroflex_abbreviation) =
         abbreviations::selection(&engine.pinyin.abbreviations);
     let mut settings = SettingsState {
-        toggle_input_shortcuts: selection.presets,
-        custom_toggle_keys: selection.custom,
+        toggle_input_shortcuts: config.toggle_input_shortcuts.clone(),
         candidate_ui,
         extensions: config.extensions,
         learning_enabled: engine.learning.enabled,
@@ -330,8 +329,7 @@ fn settings_from_parts(
         log_level: config.log_level.clone(),
         dictionaries: None,
         octagram_models: None,
-        key_mappings: config.key_mappings.clone(),
-        paging_shortcuts: shortcuts::paging_selection(&config.key_mappings),
+        paging_shortcuts: config.paging_shortcuts.clone(),
     };
     if matches!(
         resources,

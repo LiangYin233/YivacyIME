@@ -11,7 +11,7 @@ import {
 } from "../test-support.mjs";
 
 test("OverviewPage dispatches typed shortcut, abbreviation, extension, and learning changes", async () => {
-  let state = createSampleSettings({ custom_toggle_keys: ["Ctrl + Space"] });
+  let state = createSampleSettings();
 
   const dom = installUiDom({
     tauri: true,
@@ -56,7 +56,6 @@ test("OverviewPage dispatches typed shortcut, abbreviation, extension, and learn
 
     try {
       await flushUi(3);
-      assert.match(mounted.container.textContent, /Ctrl \+ Space/);
 
       await clickElement(mounted.container.querySelector("#toggle-shortcut-left_shift"));
       await clickElement(mounted.container.querySelector("#paging-shortcut-minus_equals"));

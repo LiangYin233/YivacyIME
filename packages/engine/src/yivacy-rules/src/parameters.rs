@@ -156,8 +156,8 @@ fn is_valid_abbreviation_prefix(value: &str) -> bool {
 pub mod decoder_defaults {
     pub const MAX_SEGMENT_EDGES: usize = 256;
     pub const MAX_EDGE_ENTRIES: usize = 16;
-    pub const MAX_OCTAGRAM_SINGLE_SYLLABLE_ENTRIES: usize = 64;
-    pub const MAX_OCTAGRAM_MULTI_SYLLABLE_ENTRIES: usize = 32;
+    pub const MAX_OCTAGRAM_SINGLE_SYLLABLE_ENTRIES: usize = 40;
+    pub const MAX_OCTAGRAM_MULTI_SYLLABLE_ENTRIES: usize = 24;
     pub const OCTAGRAM_START_EDGE_ENTRIES: usize = 24;
     pub const MAX_PREFIX_ENTRIES: usize = 16;
     pub const MAX_PREFIX_CODES: usize = 64;
@@ -175,8 +175,8 @@ pub mod decoder_defaults {
     pub const MAX_PINYIN_CODE_MATCHES: usize = 4_096;
     pub const MAX_LEARNED_WORDS_PER_SEARCH: usize = 256;
     pub const PATHS_PER_CONTEXT: usize = 2;
-    pub const BEAM_WIDTH: usize = 48;
-    pub const OCTAGRAM_START_BEAM_WIDTH: usize = 64;
+    pub const BEAM_WIDTH: usize = 24;
+    pub const OCTAGRAM_START_BEAM_WIDTH: usize = 40;
     pub const PRUNE_BATCH_MULTIPLIER: usize = 2;
     pub const PRUNE_BATCH_MINIMUM: usize = 32;
     pub const LEARNED_MATCHES_PER_START: usize = 1;
@@ -206,6 +206,9 @@ pub mod ranking_defaults {
     pub const RAW_SEGMENT_PENALTY_Q16: i32 = 1 << 16;
     pub const MAX_USER_CONTEXT_WEIGHT_PERCENT: u8 = 50;
     pub const MAX_BOUNDARY_PENALTY_UNITS: u8 = 64;
+    pub const JUNK_SENTENCE_MARGIN_Q16: i32 = 65_536;
+    pub const AMBIGUOUS_SEAM_PENALTY_Q16: i32 = 2_048;
+    pub const FUNCTION_WORD_BONUS_Q16: i32 = 8_192;
 }
 
 /// Internal Octagram collocation scaling constants.
@@ -240,7 +243,7 @@ pub mod cache_defaults {
     pub const MAX_BEAM_RANKS: usize = 1024;
     pub const MAX_USER_BUCKET_ROWS: usize = 65536;
     pub const MAX_BEAM_USER_SCORES: usize = 16384;
-    pub const MAX_CORRECTION_SCORES: usize = 8192;
+    pub const MAX_OCTAGRAM_CONTEXTS: usize = 8192;
 }
 
 #[cfg(test)]

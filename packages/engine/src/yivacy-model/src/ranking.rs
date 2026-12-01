@@ -24,6 +24,7 @@ use yivacy_types::{
 const MAX_RESERVED_FRONT_ASCII_WORDS: usize = 2;
 
 /// One candidate with the learning data resolved for it.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RefreshedCandidate {
     /// The display text and score this candidate is ranked by.
     pub candidate: Candidate,
@@ -779,7 +780,7 @@ impl<'a> CandidateRanker<'a> {
         &self,
         candidates: Vec<RankedEntry>,
     ) -> Vec<(RankedEntry, CandidateRole)> {
-        let mut tagged: Vec<_> = candidates
+        let tagged: Vec<_> = candidates
             .into_iter()
             .map(|entry| {
                 let role = self.classify_candidate(&entry);
@@ -800,21 +801,56 @@ impl<'a> CandidateRanker<'a> {
         } else {
             decoder_defaults::MAX_PREFIX_ENTRIES.max(decoder_defaults::MAX_PREFIX_CANDIDATES)
         };
+        let best_exact_full_word_score = tagged
+            .iter()
+            .filter(|(entry, role)| {
+                *role == CandidateRole::ExactWord
+                    && !entry.candidate.is_abbreviation()
+                    && !entry.candidate.is_correction()
+                    && usize::from(entry.candidate.consumed_code_len) == self.input_code_len
+            })
+            .map(|(entry, _)| entry.candidate.score_q16)
+            .max();
         let sentence_limit = sentence_bucket_limit(&tagged);
         let mut counts = BucketCounts::default();
-        tagged.retain(|(entry, role)| {
-            if counts.accept(*role, sentence_limit, prefix_limit) {
-                return true;
+        let mut seen_sentence_prefixes: Vec<(usize, String)> = Vec::new();
+        let mut retained = Vec::with_capacity(tagged.len());
+        for (entry, role) in tagged {
+            let is_ascii_reserved =
+                is_full_ascii_sentence(&entry.candidate, role, self.input_code_len);
+            if role == CandidateRole::ComposedSentence && !is_ascii_reserved {
+                if best_exact_full_word_score.is_some_and(|best_word| {
+                    entry.candidate.score_q16
+                        < best_word.saturating_sub(ranking_defaults::JUNK_SENTENCE_MARGIN_Q16)
+                }) {
+                    continue;
+                }
+                if let Some((char_count, prefix)) = sentence_stem_prefix(&entry.candidate.text) {
+                    if seen_sentence_prefixes
+                        .iter()
+                        .any(|(c, p)| *c == char_count && p == prefix)
+                    {
+                        continue;
+                    }
+                }
             }
-            if is_full_ascii_sentence(&entry.candidate, *role, self.input_code_len)
-                && counts.reserved_sentence_ascii < MAX_RESERVED_FRONT_ASCII_WORDS
+            if counts.accept(role, sentence_limit, prefix_limit) {
+                if role == CandidateRole::ComposedSentence {
+                    if let Some((char_count, prefix)) = sentence_stem_prefix(&entry.candidate.text)
+                    {
+                        seen_sentence_prefixes.push((char_count, prefix.to_owned()));
+                    }
+                }
+                retained.push((entry, role));
+                continue;
+            }
+            if is_ascii_reserved && counts.reserved_sentence_ascii < MAX_RESERVED_FRONT_ASCII_WORDS
             {
                 counts.reserved_sentence_ascii += 1;
-                return true;
+                retained.push((entry, role));
             }
-            false
-        });
-        tagged
+        }
+        retained
     }
 
     /// Lays out the final candidate order: single characters placed last on
@@ -825,6 +861,19 @@ impl<'a> CandidateRanker<'a> {
         tagged: Vec<(RankedEntry, CandidateRole)>,
     ) -> Vec<RankedEntry> {
         let mut arranged = self.place_single_chars(tagged);
+        if self.analysis.full_spelling_coverage {
+            if let Some(last_full_index) = arranged.iter().rposition(|(entry, role)| {
+                is_full_spelling_word_or_sentence(entry, *role, self.input_code_len)
+            }) {
+                if arranged[..last_full_index]
+                    .iter()
+                    .any(|(_, role)| *role == CandidateRole::Correction)
+                {
+                    arranged[..=last_full_index]
+                        .sort_by_key(|(_, role)| *role == CandidateRole::Correction);
+                }
+            }
+        }
         if self.input_code_len >= 2 {
             promote_exact_ascii_words(
                 &mut arranged,
@@ -951,6 +1000,29 @@ impl BucketCounts {
         *count += 1;
         true
     }
+}
+
+fn sentence_stem_prefix(text: &str) -> Option<(usize, &str)> {
+    let char_count = text.chars().count();
+    if char_count < 4 {
+        return None;
+    }
+    let (last_idx, _) = text.char_indices().next_back()?;
+    Some((char_count, &text[..last_idx]))
+}
+
+fn is_full_spelling_word_or_sentence(
+    entry: &RankedEntry,
+    role: CandidateRole,
+    input_code_len: usize,
+) -> bool {
+    matches!(
+        role,
+        CandidateRole::ExactWord | CandidateRole::ComposedSentence
+    ) && !entry.candidate.is_abbreviation()
+        && !entry.candidate.is_correction()
+        && !entry.is_prefix_completion
+        && usize::from(entry.candidate.consumed_code_len) == input_code_len
 }
 
 fn is_full_ascii_dictionary_candidate(candidate: &Candidate, input_code_len: usize) -> bool {

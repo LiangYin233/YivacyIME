@@ -11,10 +11,10 @@ use super::learned::{
     add_learned_edges, suppress_redundant_beam_abbreviations, BeamEdge, BeamEdgeView,
     LearnedBucket, PreparedBeamEdgeData,
 };
-use super::octagram::OctagramModel;
+use super::octagram::{OctagramContextCache, OctagramModel};
 use super::scoring::{
     candidate_attributes, BeamModelSettings, BeamScoreCache, BeamScoringContext,
-    PreparedEntryCache, PreparedEntryMetadata,
+    PreparedEntryCache, PreparedEntryMetadata, TextInternerSnapshot,
 };
 use path::{
     candidate_has_permanent_user_entry, path_order, prune_paths, BeamPathReserve, EdgeTokenRef,
@@ -23,7 +23,7 @@ use path::{
 use ranking::{rank_edge_entries, BeamRankCache, EdgeRankRequest, RankEdgeScratch};
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use yivacy_dict::MemoryDictionary;
 use yivacy_rules::{decoder_defaults, ranking_defaults};
 #[cfg(test)]
@@ -219,6 +219,97 @@ impl StartDiversification {
     }
 }
 
+#[derive(Clone)]
+struct BeamPrefixSnapshot {
+    dictionary_owner_id: u64,
+    octagram_ptr: Option<usize>,
+    user_context_ptr: Option<usize>,
+    initial_context: Vec<LearningToken>,
+    octagram_context: String,
+    search: BeamSearchSettings,
+    full_spelling_coverage: bool,
+    max_correction_edits: u8,
+    start_beam_width: usize,
+    start_positions: Vec<bool>,
+    prev_code_len: usize,
+    edges_by_start: Vec<Vec<SegmentEdge>>,
+    has_learned: Vec<bool>,
+    finalized_beams: Vec<Vec<PartialPath>>,
+    arena_len_before_pos: Vec<usize>,
+    arena: PathArena,
+    interner: TextInternerSnapshot,
+}
+
+/// Reusable dual-slot prefix beam state and cross-keystroke Octagram context cache.
+#[derive(Clone)]
+pub struct BeamPrefixCache {
+    octagram_ptr: Option<usize>,
+    octagram_contexts: Arc<Mutex<OctagramContextCache>>,
+    slots: [Option<Arc<BeamPrefixSnapshot>>; 2],
+}
+
+fn octagram_identity(octagram: Option<&OctagramModel>) -> Option<usize> {
+    octagram.map(|model| std::ptr::from_ref(model) as usize)
+}
+
+fn user_context_identity(
+    user_context: Option<&dyn yivacy_types::ContextScoreSnapshot>,
+) -> Option<usize> {
+    user_context.map(|snapshot| std::ptr::from_ref(snapshot) as *const () as usize)
+}
+
+fn compute_reusable_horizon(
+    previous: Option<&BeamPrefixSnapshot>,
+    env: BeamDecodeEnv<'_, '_, '_>,
+    analysis: &SegmentationAnalysis,
+    search: BeamSearchSettings,
+    start: &StartDiversification,
+    edges_by_start: &[Vec<BeamEdge<'_>>],
+) -> usize {
+    let Some(prev) = previous else {
+        return 0;
+    };
+    if prev.dictionary_owner_id != env.dictionary.owner_id()
+        || prev.octagram_ptr != octagram_identity(env.scoring.octagram)
+        || prev.user_context_ptr != user_context_identity(env.scoring.user_context)
+        || prev.initial_context != env.scoring.initial_context
+        || prev.octagram_context != env.scoring.octagram_context
+        || prev.search != search
+        || prev.full_spelling_coverage != analysis.full_spelling_coverage
+        || prev.max_correction_edits != analysis.max_sentence_correction_edits
+        || prev.start_beam_width != start.beam_width
+    {
+        return 0;
+    }
+    let code_len = edges_by_start.len();
+    let limit = code_len.min(prev.prev_code_len);
+    let mut horizon = 0;
+    for (pos, curr_edges) in edges_by_start.iter().enumerate().take(limit) {
+        if prev.start_positions[pos] != start.positions[pos]
+            || prev.has_learned[pos]
+            || curr_edges.iter().any(|edge| edge.learned_bucket.is_some())
+        {
+            break;
+        }
+        let prev_edges = &prev.edges_by_start[pos];
+        if prev_edges.len() != curr_edges.len()
+            || prev_edges
+                .iter()
+                .zip(curr_edges.iter())
+                .any(|(left, right)| left != &right.edge)
+        {
+            break;
+        }
+        if prev_edges.iter().any(|edge| edge.end >= prev.prev_code_len)
+            || curr_edges.iter().any(|edge| edge.edge.end >= code_len)
+        {
+            break;
+        }
+        horizon = pos + 1;
+    }
+    horizon
+}
+
 /// Encapsulates shared read-only services and cancellation for one beam decode.
 #[derive(Clone, Copy)]
 pub(super) struct BeamDecodeEnv<'a, 'cache, 'user> {
@@ -249,12 +340,13 @@ impl BeamLattice {
         analysis: &SegmentationAnalysis,
         reserve: BeamPathReserve,
         start: StartDiversification,
+        arena: PathArena,
         root: PartialPath,
     ) -> Self {
         let mut beams = vec![Vec::new(); code_len + 1];
         beams[0].push(root);
         Self {
-            arena: PathArena::default(),
+            arena,
             beams,
             pending_prune: vec![false; code_len + 1],
             retained_exact_score_floors: vec![None; code_len + 1],
@@ -343,18 +435,20 @@ impl BeamLattice {
         }
     }
 
-    /// Decodes complete paths reusing a caller-owned prepared-entry cache.
+    /// Decodes complete paths reusing a caller-owned prepared-entry cache and
+    /// optional prefix beam cache from the preceding keystroke.
     pub(super) fn decode<'cache>(
         env: BeamDecodeEnv<'_, 'cache, '_>,
         analysis: &SegmentationAnalysis,
         search: BeamSearchSettings,
         prepared_entries: &mut PreparedEntryCache<'cache>,
+        previous_beam_cache: Option<&BeamPrefixCache>,
         #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
         timings: &mut BeamStageTimings,
-    ) -> Option<Vec<DecodedCandidate>> {
+    ) -> Option<(Vec<DecodedCandidate>, Option<BeamPrefixCache>)> {
         let code = analysis.code();
         if code.is_empty() || search.beam_width == 0 || search.limit == 0 {
-            return Some(Vec::new());
+            return Some((Vec::new(), None));
         }
         analysis.assert_dictionary(env.dictionary);
         if is_cancelled(env.cancellation) {
@@ -386,13 +480,61 @@ impl BeamLattice {
             &edges_by_start,
             reserve,
         );
+        let slot_index = usize::from(analysis.full_spelling_coverage);
+        let prev_slot = previous_beam_cache.and_then(|cache| cache.slots[slot_index].as_deref());
+        let horizon =
+            compute_reusable_horizon(prev_slot, env, analysis, search, &start, &edges_by_start);
+        let initial_arena = if horizon > 0 {
+            let prev = prev_slot.expect("horizon > 0 requires previous slot");
+            prepared_entries.restore_interner(&prev.interner);
+            let arena_len = prev
+                .arena_len_before_pos
+                .get(horizon)
+                .copied()
+                .unwrap_or_else(|| prev.arena.len());
+            prev.arena.clone_prefix(arena_len)
+        } else {
+            PathArena::default()
+        };
+        let octagram_ptr = octagram_identity(env.scoring.octagram);
+        let shared_octagram_contexts = previous_beam_cache
+            .filter(|prev| prev.octagram_ptr == octagram_ptr)
+            .map(|prev| Arc::clone(&prev.octagram_contexts));
+        let mut initial_octagram_contexts = shared_octagram_contexts
+            .as_ref()
+            .and_then(|shared| {
+                shared
+                    .try_lock()
+                    .ok()
+                    .map(|mut guard| std::mem::take(&mut *guard))
+            })
+            .filter(|cache| cache.has_capacity())
+            .unwrap_or_else(OctagramContextCache::with_default_limit);
+        initial_octagram_contexts.trim_between_refreshes();
+
         let root = PartialPath::root(
             env.scoring.initial_context,
             env.scoring.octagram_context,
             &mut |text| prepared_entries.intern_text_id(text),
         );
-        let mut lattice = Self::new(code_len, search, analysis, reserve, start, root);
-        lattice.expand_positions(env, &edges_by_start, prepared_entries, timings)?;
+        let mut lattice = Self::new(
+            code_len,
+            search,
+            analysis,
+            reserve,
+            start,
+            initial_arena,
+            root,
+        );
+        let (finalized_beams, arena_len_before_pos, octagram_contexts) = lattice.expand_positions(
+            env,
+            &edges_by_start,
+            prepared_entries,
+            prev_slot,
+            horizon,
+            initial_octagram_contexts,
+            timings,
+        )?;
         let candidates = yivacy_rules::measure_stage!(timings, finish_ns, {
             lattice.collect_decoded(
                 env.dictionary,
@@ -408,29 +550,131 @@ impl BeamLattice {
             timings.prepared_buckets = prepared_entries.bucket_count() as u64;
             timings.bucket_cache_hits = prepared_entries.bucket_cache_hits;
         }
+        let snapshot = Arc::new(BeamPrefixSnapshot {
+            dictionary_owner_id: env.dictionary.owner_id(),
+            octagram_ptr,
+            user_context_ptr: user_context_identity(env.scoring.user_context),
+            initial_context: env.scoring.initial_context.to_vec(),
+            octagram_context: env.scoring.octagram_context.to_owned(),
+            search,
+            full_spelling_coverage: analysis.full_spelling_coverage,
+            max_correction_edits,
+            start_beam_width: lattice.start.beam_width,
+            start_positions: std::mem::take(&mut lattice.start.positions),
+            prev_code_len: code_len,
+            edges_by_start: edges_by_start
+                .iter()
+                .map(|edges| {
+                    edges
+                        .iter()
+                        .map(|beam_edge| beam_edge.edge.clone())
+                        .collect()
+                })
+                .collect(),
+            has_learned: edges_by_start
+                .iter()
+                .map(|edges| {
+                    edges
+                        .iter()
+                        .any(|beam_edge| beam_edge.learned_bucket.is_some())
+                })
+                .collect(),
+            finalized_beams,
+            arena_len_before_pos,
+            arena: std::mem::take(&mut lattice.arena),
+            interner: prepared_entries.snapshot_interner(),
+        });
+        let other_slot = previous_beam_cache.and_then(|prev| prev.slots[1 - slot_index].clone());
+        let slots = if slot_index == 0 {
+            [Some(snapshot), other_slot]
+        } else {
+            [other_slot, Some(snapshot)]
+        };
+        let octagram_contexts = match shared_octagram_contexts {
+            Some(shared) => {
+                if let Ok(mut guard) = shared.try_lock() {
+                    *guard = octagram_contexts;
+                }
+                shared
+            }
+            None => Arc::new(Mutex::new(octagram_contexts)),
+        };
+        let cache = BeamPrefixCache {
+            octagram_ptr,
+            octagram_contexts,
+            slots,
+        };
         yivacy_rules::measure_stage!(timings, cleanup_ns, {
             drop(lattice);
             drop(edges_by_start);
         });
-        Some(candidates)
+        Some((candidates, Some(cache)))
     }
 
-    fn expand_positions<'cache, 'user>(
+    #[allow(clippy::too_many_arguments)]
+    fn expand_positions<'cache, 'user, 'data>(
         &mut self,
         env: BeamDecodeEnv<'_, 'cache, 'user>,
         edges_by_start: &[Vec<BeamEdge<'user>>],
         prepared_entries: &mut PreparedEntryCache<'cache>,
+        previous_beam_cache: Option<&BeamPrefixSnapshot>,
+        horizon: usize,
+        initial_octagram_contexts: OctagramContextCache,
         #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
         timings: &mut BeamStageTimings,
-    ) -> Option<()> {
+    ) -> Option<(Vec<Vec<PartialPath>>, Vec<usize>, OctagramContextCache)>
+    where
+        'cache: 'data,
+        'user: 'data,
+    {
         let code_len = edges_by_start.len();
-        let mut prepared_edges: Vec<PreparedBeamEdgeData<'cache>> = Vec::new();
+        let mut finalized_beams = vec![Vec::new(); code_len];
+        let mut arena_len_before_pos = vec![0usize; code_len];
+        let mut prepared_edges: Vec<Option<PreparedBeamEdgeData<'cache>>> = Vec::new();
         let mut learned_prepared = HashMap::<usize, Arc<PreparedEntryMetadata>>::new();
-        let mut score_cache = BeamScoreCache::new();
-        let mut rank_cache = BeamRankCache::default();
-        let mut rank_scratch = RankEdgeScratch::new();
+        let mut score_cache =
+            BeamScoreCache::<'data>::with_octagram_contexts(initial_octagram_contexts);
+        let mut rank_cache = BeamRankCache::<'data>::default();
+        let mut rank_scratch = RankEdgeScratch::<'data>::new();
 
-        for (position, search_edges) in edges_by_start.iter().enumerate() {
+        if horizon > 0 {
+            let prev = previous_beam_cache.expect("horizon > 0 requires previous cache");
+            self.beams[0].clear();
+            self.pending_prune[0] = false;
+            for position in 0..horizon {
+                if is_cancelled(env.cancellation) {
+                    return None;
+                }
+                finalized_beams[position] = prev.finalized_beams[position].clone();
+                arena_len_before_pos[position] = prev.arena_len_before_pos[position];
+                rank_cache.begin_position();
+                let search_edges = &edges_by_start[position];
+                if finalized_beams[position].is_empty()
+                    || !search_edges
+                        .iter()
+                        .any(|search_edge| search_edge.edge.end >= horizon)
+                {
+                    continue;
+                }
+                self.expand_position_paths(
+                    env,
+                    position,
+                    code_len,
+                    horizon,
+                    &finalized_beams[position],
+                    search_edges,
+                    prepared_entries,
+                    &mut prepared_edges,
+                    &mut learned_prepared,
+                    &mut score_cache,
+                    &mut rank_cache,
+                    &mut rank_scratch,
+                    timings,
+                )?;
+            }
+        }
+
+        for (position, search_edges) in edges_by_start.iter().enumerate().skip(horizon) {
             if is_cancelled(env.cancellation) {
                 return None;
             }
@@ -439,114 +683,28 @@ impl BeamLattice {
                     self.prune_if_pending(position);
                 });
             }
+            arena_len_before_pos[position] = self.arena.len();
+            finalized_beams[position] = self.beams[position].clone();
             rank_cache.begin_position();
             let current = std::mem::take(&mut self.beams[position]);
             if current.is_empty() {
                 continue;
             }
-            prepared_edges.clear();
-            yivacy_rules::measure_stage!(timings, prepare_ns, {
-                prepared_edges.reserve(search_edges.len());
-                for search_edge in search_edges {
-                    if is_cancelled(env.cancellation) {
-                        return None;
-                    }
-                    let dictionary_entries = prepared_entries.get_or_prepare_bucket(
-                        env.dictionary,
-                        &search_edge.edge,
-                        env.settings,
-                        env.scoring.octagram,
-                        env.scoring.user_context.is_some(),
-                    );
-                    let learned_metadata = prepare_learned_metadata(
-                        search_edge.learned_bucket.as_ref(),
-                        prepared_entries,
-                        &mut learned_prepared,
-                        env.settings,
-                        env.scoring.octagram,
-                    );
-                    prepared_edges.push(PreparedBeamEdgeData {
-                        dictionary_entries,
-                        learned_metadata,
-                    });
-                }
-            });
-            let position_u16 = u16::try_from(position).unwrap_or(u16::MAX);
-            for path in current {
-                if is_cancelled(env.cancellation) {
-                    return None;
-                }
-                let path_history = env.scoring.user_context.map(|_| {
-                    self.arena.history_snapshot(
-                        path.node,
-                        path.token_count,
-                        env.scoring.initial_context,
-                    )
-                });
-                let path_ctx = PathScoringContext {
-                    path: &path,
-                    history: path_history.as_ref(),
-                };
-                let prepared_context = env
-                    .scoring
-                    .prepared_octagram_context(&path_ctx, Some(&mut score_cache));
-                for (edge_index, (search_edge, prepared_data)) in
-                    search_edges.iter().zip(prepared_edges.iter()).enumerate()
-                {
-                    if is_cancelled(env.cancellation) {
-                        return None;
-                    }
-                    if path
-                        .correction_edits
-                        .saturating_add(search_edge.edge.correction_edits)
-                        > self.max_correction_edits
-                    {
-                        continue;
-                    }
-                    let request = EdgeRankRequest {
-                        scoring: env.scoring,
-                        path: &path_ctx,
-                        edge: BeamEdgeView {
-                            beam_edge: search_edge,
-                            dictionary_entries: &prepared_data.dictionary_entries,
-                            learned_metadata: &prepared_data.learned_metadata,
-                        },
-                        ends_input: search_edge.edge.end == code_len,
-                        settings: env.settings,
-                        prepared_context: prepared_context.as_ref(),
-                    };
-                    let rank_status = yivacy_rules::measure_stage!(
-                        timings,
-                        score_ns,
-                        rank_edge_entries(
-                            &request,
-                            &mut score_cache,
-                            &mut rank_cache,
-                            &mut rank_scratch,
-                            env.cancellation,
-                        )
-                    )?;
-                    #[cfg(feature = "benchmark-timings")]
-                    {
-                        timings.ranked_rows += rank_status.scanned_rows as u64;
-                        timings.rank_cache_hits += u64::from(rank_status.cache_hit);
-                    }
-                    #[cfg(not(feature = "benchmark-timings"))]
-                    let _ = rank_status;
-                    let token_ref = EdgeTokenRef {
-                        position: position_u16,
-                        edge_index: u16::try_from(edge_index).unwrap_or(u16::MAX),
-                    };
-                    self.push_ranked_edge_paths(
-                        &path,
-                        &search_edge.edge,
-                        token_ref,
-                        prepared_entries,
-                        &mut rank_scratch,
-                        timings,
-                    );
-                }
-            }
+            self.expand_position_paths(
+                env,
+                position,
+                code_len,
+                0,
+                &current,
+                search_edges,
+                prepared_entries,
+                &mut prepared_edges,
+                &mut learned_prepared,
+                &mut score_cache,
+                &mut rank_cache,
+                &mut rank_scratch,
+                timings,
+            )?;
         }
         // Forward edges finish appending before a position is read. The terminal
         // position needs the same prune before results are collected.
@@ -554,6 +712,145 @@ impl BeamLattice {
             yivacy_rules::measure_stage!(timings, expand_prune_ns, {
                 self.prune_if_pending(code_len);
             });
+        }
+        Some((
+            finalized_beams,
+            arena_len_before_pos,
+            score_cache.into_octagram_contexts(),
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn expand_position_paths<'cache, 'user, 'data>(
+        &mut self,
+        env: BeamDecodeEnv<'_, 'cache, 'user>,
+        position: usize,
+        code_len: usize,
+        min_edge_end: usize,
+        current: &[PartialPath],
+        search_edges: &[BeamEdge<'user>],
+        prepared_entries: &mut PreparedEntryCache<'cache>,
+        prepared_edges: &mut Vec<Option<PreparedBeamEdgeData<'cache>>>,
+        learned_prepared: &mut HashMap<usize, Arc<PreparedEntryMetadata>>,
+        score_cache: &mut BeamScoreCache<'data>,
+        rank_cache: &mut BeamRankCache<'data>,
+        rank_scratch: &mut RankEdgeScratch<'data>,
+        #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
+        timings: &mut BeamStageTimings,
+    ) -> Option<()>
+    where
+        'cache: 'data,
+        'user: 'data,
+    {
+        prepared_edges.clear();
+        yivacy_rules::measure_stage!(timings, prepare_ns, {
+            prepared_edges.reserve(search_edges.len());
+            for search_edge in search_edges {
+                if is_cancelled(env.cancellation) {
+                    return None;
+                }
+                if search_edge.edge.end < min_edge_end {
+                    prepared_edges.push(None);
+                    continue;
+                }
+                let dictionary_entries = prepared_entries.get_or_prepare_bucket(
+                    env.dictionary,
+                    &search_edge.edge,
+                    env.settings,
+                    env.scoring.octagram,
+                    env.scoring.user_context.is_some(),
+                );
+                let learned_metadata = prepare_learned_metadata(
+                    search_edge.learned_bucket.as_ref(),
+                    prepared_entries,
+                    learned_prepared,
+                    env.settings,
+                    env.scoring.octagram,
+                );
+                prepared_edges.push(Some(PreparedBeamEdgeData {
+                    dictionary_entries,
+                    learned_metadata,
+                }));
+            }
+        });
+        let position_u16 = u16::try_from(position).unwrap_or(u16::MAX);
+        for path in current {
+            if is_cancelled(env.cancellation) {
+                return None;
+            }
+            let path_history = env.scoring.user_context.map(|_| {
+                self.arena.history_snapshot(
+                    path.node,
+                    path.token_count,
+                    env.scoring.initial_context,
+                )
+            });
+            let path_ctx = PathScoringContext {
+                path,
+                history: path_history.as_ref(),
+            };
+            let prepared_context = env
+                .scoring
+                .prepared_octagram_context(&path_ctx, Some(score_cache));
+            for (edge_index, (search_edge, prepared_slot)) in
+                search_edges.iter().zip(prepared_edges.iter()).enumerate()
+            {
+                let Some(prepared_data) = prepared_slot.as_ref() else {
+                    continue;
+                };
+                if is_cancelled(env.cancellation) {
+                    return None;
+                }
+                if path
+                    .correction_edits
+                    .saturating_add(search_edge.edge.correction_edits)
+                    > self.max_correction_edits
+                {
+                    continue;
+                }
+                let request = EdgeRankRequest {
+                    scoring: env.scoring,
+                    path: &path_ctx,
+                    edge: BeamEdgeView {
+                        beam_edge: search_edge,
+                        dictionary_entries: &prepared_data.dictionary_entries,
+                        learned_metadata: &prepared_data.learned_metadata,
+                    },
+                    ends_input: search_edge.edge.end == code_len,
+                    settings: env.settings,
+                    prepared_context: prepared_context.as_ref(),
+                };
+                let rank_status = yivacy_rules::measure_stage!(
+                    timings,
+                    score_ns,
+                    rank_edge_entries(
+                        &request,
+                        score_cache,
+                        rank_cache,
+                        rank_scratch,
+                        env.cancellation,
+                    )
+                )?;
+                #[cfg(feature = "benchmark-timings")]
+                {
+                    timings.ranked_rows += rank_status.scanned_rows as u64;
+                    timings.rank_cache_hits += u64::from(rank_status.cache_hit);
+                }
+                #[cfg(not(feature = "benchmark-timings"))]
+                let _ = rank_status;
+                let token_ref = EdgeTokenRef {
+                    position: position_u16,
+                    edge_index: u16::try_from(edge_index).unwrap_or(u16::MAX),
+                };
+                self.push_ranked_edge_paths(
+                    path,
+                    &search_edge.edge,
+                    token_ref,
+                    prepared_entries,
+                    rank_scratch,
+                    timings,
+                );
+            }
         }
         Some(())
     }
@@ -639,8 +936,13 @@ impl BeamLattice {
             let token_path =
                 self.arena
                     .learning_tokens(path.node, path.token_count, dictionary, edges_by_start);
-            let permanent_user_entry =
-                candidate_has_permanent_user_entry(scoring.user_context, code, &text, &token_path);
+            let permanent_user_entry = path.correction_edits == 0
+                && candidate_has_permanent_user_entry(
+                    scoring.user_context,
+                    code,
+                    &text,
+                    &token_path,
+                );
             let match_kind = if path.ends_with_partial {
                 CandidateMatchKind::PrefixCompletion
             } else if path.abbreviation_used {
@@ -714,8 +1016,10 @@ pub(crate) fn beam_candidates_with_analysis(
         analysis,
         search,
         &mut prepared_entries,
+        None,
         &mut timings,
     )
+    .map(|(candidates, _)| candidates)
 }
 
 /// Builds the per-position search edges from the analysis graphs.

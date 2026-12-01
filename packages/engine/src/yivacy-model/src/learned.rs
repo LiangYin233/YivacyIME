@@ -374,6 +374,7 @@ fn emit_learned_edges<'a>(
                     correction_edits: matched.correction_edits,
                     correction_syllables: matched.correction_syllables,
                     is_abbreviation: !matched.is_partial && matched.used_abbreviation,
+                    is_fuzzy: false,
                     penalize_embedded_ascii: false,
                 };
                 edges.push((edge, vec![learned]));

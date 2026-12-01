@@ -8,7 +8,9 @@
 //! `benchmark-timings` feature is enabled.
 
 use crate::analysis::SegmentationAnalysis;
-use crate::beam::{BeamDecodeEnv, BeamLattice, BeamSearchSettings, BeamStageTimings};
+use crate::beam::{
+    BeamDecodeEnv, BeamLattice, BeamPrefixCache, BeamSearchSettings, BeamStageTimings,
+};
 use crate::octagram::OctagramModel;
 use crate::ranking::CandidateRanker;
 pub use crate::ranking::{CandidateTextProjection, RefreshedCandidate};
@@ -36,12 +38,14 @@ pub struct CandidateInput<'a> {
     pub prior_utf16_len: usize,
     pub parameters: &'a Arc<EngineParameters>,
     pub previous_analysis: Option<&'a SegmentationAnalysis>,
+    pub previous_beam_cache: Option<&'a BeamPrefixCache>,
     pub cancellation: Option<&'a AtomicBool>,
 }
 
 /// A finished refresh.
 pub struct CandidateOutput {
     pub analysis: SegmentationAnalysis,
+    pub beam_cache: Option<BeamPrefixCache>,
     pub candidates: Vec<RefreshedCandidate>,
     pub timings: CandidateStageTimings,
 }
@@ -119,7 +123,7 @@ pub fn refresh(
         learning,
         projection,
     };
-    let Some(candidates) = rank_candidates(
+    let Some((candidates, beam_cache)) = rank_candidates(
         services,
         input,
         &canonical_code,
@@ -132,10 +136,13 @@ pub fn refresh(
     };
     Ok(Some(CandidateOutput {
         analysis,
+        beam_cache,
         candidates,
         timings,
     }))
 }
+
+type RankedCandidateBatch = (Vec<RefreshedCandidate>, Option<BeamPrefixCache>);
 
 fn rank_candidates(
     services: RefreshServices<'_>,
@@ -144,7 +151,7 @@ fn rank_candidates(
     single_final_query: bool,
     analysis: &SegmentationAnalysis,
     timings: &mut CandidateStageTimings,
-) -> Result<Option<Vec<RefreshedCandidate>>, YivacyError> {
+) -> Result<Option<RankedCandidateBatch>, YivacyError> {
     let RefreshServices {
         dictionary,
         octagram,
@@ -215,7 +222,7 @@ fn rank_candidates(
 
     let mut prepared_entries = PreparedEntryCache::default();
     let mut beam_timings = BeamStageTimings::default();
-    let decoded_sentences = yivacy_rules::measure_stage!(&mut *timings, decode_beam_ns, {
+    let decoded = yivacy_rules::measure_stage!(&mut *timings, decode_beam_ns, {
         BeamLattice::decode(
             BeamDecodeEnv {
                 dictionary,
@@ -226,6 +233,7 @@ fn rank_candidates(
             analysis,
             beam_settings,
             &mut prepared_entries,
+            input.previous_beam_cache,
             &mut beam_timings,
         )
     });
@@ -236,7 +244,7 @@ fn rank_candidates(
     {
         timings.beam = beam_timings;
     }
-    let Some(decoded_sentences) = decoded_sentences else {
+    let Some((decoded_sentences, beam_cache)) = decoded else {
         return Ok(None);
     };
     ranker.merge_beam_results(decoded_sentences, timings);
@@ -315,7 +323,7 @@ fn rank_candidates(
     else {
         return Ok(None);
     };
-    Ok(Some(finalized))
+    Ok(Some((finalized, beam_cache)))
 }
 
 #[cfg(test)]

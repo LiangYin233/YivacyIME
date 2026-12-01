@@ -25,6 +25,8 @@ pub(in super::super) struct BeamRankCacheKey {
     dictionary_bucket_identity: usize,
     learned_bucket_identity: Option<usize>,
     ends_input: bool,
+    has_prior_edge: bool,
+    is_correction_edge: bool,
     penalize_embedded_ascii: bool,
     octagram_suffix: Option<OctagramScoringContextKey>,
     user_history: Option<HistoryRankKey>,
@@ -244,6 +246,8 @@ pub(in super::super) fn beam_rank_cache_key(
         dictionary_bucket_identity: edge.dictionary_bucket_identity(),
         learned_bucket_identity: edge.learned_bucket_identity(),
         ends_input,
+        has_prior_edge: path.edge_count() > 0,
+        is_correction_edge: edge.edge().correction_edits > 0,
         penalize_embedded_ascii: edge.edge().penalize_embedded_ascii,
         octagram_suffix: prepared_context.map(PreparedOctagramContext::scoring_suffix_key),
         user_history,
@@ -365,9 +369,12 @@ where
         if is_cancelled(cancellation) {
             return None;
         }
+        let is_correction_edge = request.edge.edge().correction_edits > 0;
         let input = ExtensionScoreInput {
             entry,
             ends_input: request.ends_input,
+            has_prior_edge: request.path.edge_count() > 0,
+            is_correction_edge,
             settings: request.settings,
             edge_penalty_q16: params.edge_penalty,
             embedded_literal_penalty_q16: params.embedded_literal_penalty_q16,

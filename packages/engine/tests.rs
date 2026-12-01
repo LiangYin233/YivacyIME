@@ -489,7 +489,7 @@ macro_rules! yivacy_tests {
             session.commit_candidate(s2t_id).unwrap();
             assert_eq!(session.gram_context(), "汉语");
 
-            // Subsequent dictionary commits append and keep the trailing 3 characters.
+            // Subsequent dictionary commits append and keep the trailing 5 characters.
             session.handle(Action::InsertText("kaixin".into())).unwrap();
             let kaixin_id = session
                 .snapshot()
@@ -499,12 +499,12 @@ macro_rules! yivacy_tests {
                 .unwrap()
                 .id;
             session.commit_candidate(kaixin_id).unwrap();
-            assert_eq!(session.gram_context(), "语开心");
+            assert_eq!(session.gram_context(), "汉语开心");
 
             // Action::Cancel preserves committed context; pure modifier PassThrough preserves it.
             session.handle(Action::InsertText("ni".into())).unwrap();
             session.handle(Action::Cancel).unwrap();
-            assert_eq!(session.gram_context(), "语开心");
+            assert_eq!(session.gram_context(), "汉语开心");
 
             let routing_ctx = KeyRoutingContext {
                 input_mode: InputMode::Chinese,
@@ -520,7 +520,7 @@ macro_rules! yivacy_tests {
             };
             let shift_res = session.route_key_event(shift_down, &routing_ctx).unwrap();
             assert_eq!(shift_res.disposition, KeyDisposition::PassThrough);
-            assert_eq!(session.gram_context(), "语开心");
+            assert_eq!(session.gram_context(), "汉语开心");
 
             let backspace_up = KeyInputEvent {
                 phase: KeyEventPhase::Up,
@@ -530,7 +530,7 @@ macro_rules! yivacy_tests {
                 },
             };
             let _ = session.route_key_event(backspace_up, &routing_ctx).unwrap();
-            assert_eq!(session.gram_context(), "语开心");
+            assert_eq!(session.gram_context(), "汉语开心");
 
             // Non-modifier editing PassThrough (e.g. Backspace when idle) clears context.
             let backspace_down = KeyInputEvent {

@@ -20,7 +20,7 @@ const ARRAY_POINTER_OFFSET: usize = FORMAT_FIELD_SIZE + 4 + 4;
 const DARTS_UNIT_SIZE: usize = 4;
 const DARTS_MAX_RESULTS: usize = 8;
 const MAX_ENCODED_UNICODE: usize = 8;
-const COLLOCATION_MAX_LENGTH: usize = 4;
+const COLLOCATION_MAX_LENGTH: usize = 6;
 const MAX_CONTEXT_CHARS: usize = if MAX_ENCODED_UNICODE < COLLOCATION_MAX_LENGTH - 1 {
     MAX_ENCODED_UNICODE
 } else {
@@ -30,9 +30,9 @@ const MAX_CONTEXT_CHARS: usize = if MAX_ENCODED_UNICODE < COLLOCATION_MAX_LENGTH
 pub const OCTAGRAM_CONTEXT_CHARS: usize = MAX_CONTEXT_CHARS;
 const STORED_VALUE_SCALE: f64 = 10_000.0;
 
-/// A canonical, allocation-free representation of up to three Unicode scalars.
+/// A canonical, allocation-free representation of up to five Unicode scalars.
 ///
-/// Octagram only considers the last three context scalars and the first three
+/// Octagram considers up to the last five context scalars and the first five
 /// word scalars. Keep their full `char` values so cache equality follows the
 /// same Unicode boundaries as the scorer.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -42,6 +42,11 @@ struct CompactUnicodeKey {
 }
 
 impl CompactUnicodeKey {
+    const EMPTY: Self = Self {
+        characters: ['\0'; MAX_CONTEXT_CHARS],
+        length: 0,
+    };
+
     fn from_prefix(text: &str) -> (Self, bool) {
         let mut characters = ['\0'; MAX_CONTEXT_CHARS];
         let mut source = text.chars();
@@ -81,8 +86,18 @@ impl CompactUnicodeKey {
         usize::from(self.length)
     }
 
-    fn is_empty(self) -> bool {
-        self.length == 0
+    fn tail(self, start: usize) -> Self {
+        let len = self.len();
+        if start >= len {
+            return Self::EMPTY;
+        }
+        let mut characters = ['\0'; MAX_CONTEXT_CHARS];
+        let remaining = len - start;
+        characters[..remaining].copy_from_slice(&self.characters[start..len]);
+        Self {
+            characters,
+            length: remaining as u8,
+        }
     }
 
     fn encode(self) -> EncodedUnicodePrefix {
@@ -140,40 +155,24 @@ impl EncodedUnicodePrefix {
     }
 }
 
+/// Stable identity key for caches that depend only on Octagram's canonical
+/// live context suffix.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-struct OctagramScoreKey {
-    context_suffix: CompactUnicodeKey,
-    word_prefix: CompactUnicodeKey,
-    word_prefix_covers_word: bool,
-    is_rear: bool,
+pub(crate) struct OctagramScoringContextKey {
+    live_suffix: CompactUnicodeKey,
+    first_live_is_full_context: bool,
 }
-
-impl OctagramScoreKey {
-    fn new(context_suffix: CompactUnicodeKey, word: &PreparedOctagramWord, is_rear: bool) -> Self {
-        Self {
-            context_suffix,
-            word_prefix: word.prefix,
-            word_prefix_covers_word: word.prefix_covers_word,
-            is_rear,
-        }
-    }
-}
-
-/// Stable identity key for caches that depend only on Octagram's bounded
-/// scoring context suffix.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct OctagramScoringContextKey(CompactUnicodeKey);
 
 #[derive(Clone, Copy)]
-struct PreparedContextSuffix {
-    query_node: Option<u32>,
-    suffix_length: usize,
+struct LiveContextSuffix {
+    query_node: u32,
+    suffix_length: u8,
     is_full_context: bool,
 }
 
-impl PreparedContextSuffix {
+impl LiveContextSuffix {
     const EMPTY: Self = Self {
-        query_node: None,
+        query_node: 0,
         suffix_length: 0,
         is_full_context: false,
     };
@@ -182,25 +181,18 @@ impl PreparedContextSuffix {
 /// Context-side work shared while scoring every entry reached by one beam path.
 #[derive(Clone, Copy)]
 pub(crate) struct PreparedOctagramContext {
-    context_suffix: CompactUnicodeKey,
-    suffixes: [PreparedContextSuffix; MAX_CONTEXT_CHARS],
-    suffix_count: u8,
+    scoring_key: OctagramScoringContextKey,
+    live_suffixes: [LiveContextSuffix; MAX_CONTEXT_CHARS],
+    live_count: u8,
 }
 
 impl PreparedOctagramContext {
     pub(crate) fn scoring_suffix_key(&self) -> OctagramScoringContextKey {
-        OctagramScoringContextKey(self.context_suffix)
-    }
-
-    fn has_any_query_node(&self) -> bool {
-        self.suffixes
-            .iter()
-            .take(usize::from(self.suffix_count))
-            .any(|suffix| suffix.query_node.is_some())
+        self.scoring_key
     }
 
     pub(crate) fn constant_score(&self, is_rear: bool) -> Option<f64> {
-        if self.context_suffix.is_empty() || (!is_rear && !self.has_any_query_node()) {
+        if !is_rear && self.live_count == 0 {
             Some(octagram_defaults::NON_COLLOCATION_PENALTY)
         } else {
             None
@@ -209,31 +201,37 @@ impl PreparedOctagramContext {
 }
 
 pub(crate) struct PreparedOctagramWord {
-    prefix: CompactUnicodeKey,
     encoded_prefix: EncodedUnicodePrefix,
     prefix_covers_word: bool,
     rear_value: OnceLock<Option<u32>>,
 }
 
-/// Bounded memoization for the repeated Octagram lookups within one correction search.
-pub(crate) struct OctagramScoreCache {
+/// Bounded memoization for prepared Octagram contexts across beam refreshes.
+#[derive(Clone, Default)]
+pub(crate) struct OctagramContextCache {
     max_entries: usize,
-    scores: HashMap<OctagramScoreKey, f64>,
-    contexts: HashMap<OctagramScoringContextKey, PreparedOctagramContext>,
+    contexts: HashMap<CompactUnicodeKey, PreparedOctagramContext>,
 }
 
-impl Default for OctagramScoreCache {
-    fn default() -> Self {
-        Self::new(cache_defaults::MAX_CORRECTION_SCORES)
-    }
-}
-
-impl OctagramScoreCache {
+impl OctagramContextCache {
     pub(crate) fn new(max_entries: usize) -> Self {
         Self {
             max_entries,
-            scores: HashMap::new(),
             contexts: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn with_default_limit() -> Self {
+        Self::new(cache_defaults::MAX_OCTAGRAM_CONTEXTS)
+    }
+
+    pub(crate) fn has_capacity(&self) -> bool {
+        self.max_entries > 0
+    }
+
+    pub(crate) fn trim_between_refreshes(&mut self) {
+        if self.contexts.len() > (self.max_entries * 3) / 4 {
+            self.contexts.clear();
         }
     }
 
@@ -246,40 +244,16 @@ impl OctagramScoreCache {
         last_word: &str,
     ) -> PreparedOctagramContext {
         let context_suffix = CompactUnicodeKey::suffix_parts(previous_word, last_word);
-        let context_key = OctagramScoringContextKey(context_suffix);
-        if let Some(context) = self.contexts.get(&context_key) {
+        if let Some(context) = self.contexts.get(&context_suffix) {
             return *context;
         }
 
         let context_capacity_reached = self.contexts.len() >= self.max_entries;
         let context = model.prepare_context_suffix(context_suffix);
         if !context_capacity_reached {
-            self.contexts.insert(context_key, context);
+            self.contexts.insert(context_suffix, context);
         }
         context
-    }
-
-    /// Scores a prepared word, bypassing score-cache probes after the bounded
-    /// score cache fills. Recomputing a score preserves its exact value.
-    pub(crate) fn score_prepared_cached(
-        &mut self,
-        model: &OctagramModel,
-        context: &PreparedOctagramContext,
-        word: &PreparedOctagramWord,
-        is_rear: bool,
-    ) -> f64 {
-        let score_key = (self.scores.len() < self.max_entries)
-            .then(|| OctagramScoreKey::new(context.context_suffix, word, is_rear));
-        if let Some(key) = score_key {
-            if let Some(score) = self.scores.get(&key) {
-                return *score;
-            }
-        }
-        let score = model.score_prepared_word(context, word, is_rear);
-        if let Some(key) = score_key {
-            self.scores.insert(key, score);
-        }
-        score
     }
 }
 
@@ -332,7 +306,9 @@ impl OctagramModel {
         let context_query = context_suffix.encode();
         let context_query_bytes = context_query.as_slice();
         let context_length = context_suffix.len();
-        let mut suffixes = [PreparedContextSuffix::EMPTY; MAX_CONTEXT_CHARS];
+        let mut live_suffixes = [LiveContextSuffix::EMPTY; MAX_CONTEXT_CHARS];
+        let mut live_count = 0usize;
+        let mut first_live = None;
         let mut context_start = 0;
         for (start_index, &context_end) in context_query
             .character_ends
@@ -340,17 +316,33 @@ impl OctagramModel {
             .take(context_length)
             .enumerate()
         {
-            suffixes[start_index] = PreparedContextSuffix {
-                query_node: self.query_node_after_prefix(&context_query_bytes[context_start..]),
-                suffix_length: context_length - start_index,
-                is_full_context: start_index == 0,
-            };
+            if let Some(query_node) =
+                self.query_node_after_prefix(&context_query_bytes[context_start..])
+            {
+                first_live.get_or_insert(start_index);
+                live_suffixes[live_count] = LiveContextSuffix {
+                    query_node,
+                    suffix_length: (context_length - start_index) as u8,
+                    is_full_context: start_index == 0,
+                };
+                live_count += 1;
+            }
             context_start = usize::from(context_end);
         }
+        let scoring_key = match first_live {
+            Some(index) => OctagramScoringContextKey {
+                live_suffix: context_suffix.tail(index),
+                first_live_is_full_context: index == 0,
+            },
+            None => OctagramScoringContextKey {
+                live_suffix: CompactUnicodeKey::EMPTY,
+                first_live_is_full_context: false,
+            },
+        };
         PreparedOctagramContext {
-            context_suffix,
-            suffixes,
-            suffix_count: context_length as u8,
+            scoring_key,
+            live_suffixes,
+            live_count: live_count as u8,
         }
     }
 
@@ -358,7 +350,6 @@ impl OctagramModel {
         let (prefix, prefix_covers_word) = CompactUnicodeKey::from_prefix(word);
         let encoded_prefix = prefix.encode();
         PreparedOctagramWord {
-            prefix,
             encoded_prefix,
             prefix_covers_word,
             rear_value: OnceLock::new(),
@@ -371,21 +362,11 @@ impl OctagramModel {
         word: &PreparedOctagramWord,
         is_rear: bool,
     ) -> f64 {
-        if context.context_suffix.is_empty() {
-            return octagram_defaults::NON_COLLOCATION_PENALTY;
-        }
         let word_query = word.encoded_prefix.as_slice();
         let mut result = octagram_defaults::NON_COLLOCATION_PENALTY;
-        for suffix in context
-            .suffixes
-            .iter()
-            .take(usize::from(context.suffix_count))
-        {
-            let Some(query_node) = suffix.query_node else {
-                continue;
-            };
+        for suffix in &context.live_suffixes[..usize::from(context.live_count)] {
             self.for_each_common_prefix_search_from_node(
-                query_node,
+                suffix.query_node,
                 word_query,
                 DARTS_MAX_RESULTS,
                 |value, matched_bytes| {
@@ -395,7 +376,8 @@ impl OctagramModel {
                     };
                     let matches_whole_query =
                         suffix.is_full_context && matched_bytes == word_query.len();
-                    let penalty = if suffix.suffix_length.saturating_add(matched_length)
+                    let penalty = if usize::from(suffix.suffix_length)
+                        .saturating_add(matched_length)
                         >= octagram_defaults::COLLOCATION_MIN_LENGTH
                         || matches_whole_query
                     {

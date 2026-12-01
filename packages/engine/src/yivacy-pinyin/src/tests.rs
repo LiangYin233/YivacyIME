@@ -416,3 +416,39 @@ fn fuzzy_pinyin_respects_flags_and_combines_initial_with_final() {
         .iter()
         .any(|e| e.end == 3 && e.syllable == Some("nve") && e.is_fuzzy));
 }
+
+#[test]
+fn ambiguous_seam_penalizes_unseparated_triangle_only_and_matches_incremental() {
+    let xian = PinyinGraph::new("xian", 0);
+    let an_edge = xian
+        .edges_from(2)
+        .iter()
+        .find(|e| e.end == 4 && e.syllable == Some("an"))
+        .expect("an edge should exist");
+    assert!(an_edge.is_ambiguous_seam);
+    assert_eq!(
+        an_edge.match_penalty,
+        ranking_defaults::AMBIGUOUS_SEAM_PENALTY_Q16
+    );
+    let whole_edge = xian
+        .edges_from(0)
+        .iter()
+        .find(|e| e.end == 4 && e.syllable == Some("xian"))
+        .expect("xian edge should exist");
+    assert!(!whole_edge.is_ambiguous_seam);
+    assert_eq!(whole_edge.match_penalty, 0);
+
+    let sep = PinyinGraph::new("xi'an", 0);
+    let sep_an = sep
+        .edges_from(3)
+        .iter()
+        .find(|e| e.end == 5 && e.syllable == Some("an"))
+        .expect("separated an edge should exist");
+    assert!(!sep_an.is_ambiguous_seam);
+    assert_eq!(sep_an.match_penalty, 0);
+
+    let cold = PinyinGraph::new("wozaixianren", 0);
+    let base = PinyinGraph::new("wozaixia", 0);
+    let inc = PinyinGraph::new_incremental("wozaixianren", 0, Some(&base));
+    assert_eq!(inc, cold);
+}

@@ -138,7 +138,7 @@ impl ScoredPathContext for PathScoringContext<'_> {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct PathNode {
     parent: u32,
     word: Arc<str>,
@@ -146,7 +146,7 @@ struct PathNode {
     token: Option<EdgeTokenRef>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(in super::super) struct PathArena {
     nodes: Vec<PathNode>,
 }
@@ -197,6 +197,17 @@ struct PruneContext {
 }
 
 impl PathArena {
+    pub(in super::super) fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub(in super::super) fn clone_prefix(&self, len: usize) -> Self {
+        let len = len.min(self.nodes.len());
+        Self {
+            nodes: self.nodes[..len].to_vec(),
+        }
+    }
+
     pub(in super::super) fn extend(
         &mut self,
         parent: u32,

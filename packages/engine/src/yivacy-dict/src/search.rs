@@ -26,6 +26,7 @@ pub struct PinyinCodeMatch {
     pub match_penalty: i32,
     pub is_partial: bool,
     pub is_abbreviation: bool,
+    pub is_fuzzy: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -96,6 +97,7 @@ struct CompactPinyinMatch {
     match_penalty: i32,
     is_partial: bool,
     is_abbreviation: bool,
+    is_fuzzy: bool,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -131,6 +133,7 @@ struct GraphQueueEntry {
     edits: u8,
     corrected_syllables: u8,
     is_abbreviation: bool,
+    is_fuzzy: bool,
     position: usize,
     cursor: TrieCursor,
 }
@@ -149,6 +152,7 @@ impl Ord for GraphQueueEntry {
             .then_with(|| other.edits.cmp(&self.edits))
             .then_with(|| other.corrected_syllables.cmp(&self.corrected_syllables))
             .then_with(|| other.is_abbreviation.cmp(&self.is_abbreviation))
+            .then_with(|| other.is_fuzzy.cmp(&self.is_fuzzy))
             .then_with(|| other.position.cmp(&self.position))
             .then_with(|| other.cursor.cmp(&self.cursor))
     }
@@ -169,16 +173,17 @@ struct IndexedGraphEdge {
     match_penalty: i32,
     is_partial: bool,
     is_abbreviation: bool,
+    is_fuzzy: bool,
     syllable: IndexedGraphSyllable,
 }
 
 type GraphSearchState = (usize, TrieCursor, u8);
-type GraphMatchMap = FastHashMap<(usize, usize, bool), (i32, u8, u8, bool)>;
+type GraphMatchMap = FastHashMap<(usize, usize, bool), (i32, u8, u8, bool, bool)>;
 
 #[derive(Default)]
 struct PinyinGraphSearchScratch {
     pending: BinaryHeap<GraphQueueEntry>,
-    best_seen: FastHashMap<GraphSearchState, (i32, u8, bool)>,
+    best_seen: FastHashMap<GraphSearchState, (i32, u8, bool, bool)>,
     scheduled: usize,
     matches: GraphMatchMap,
     graph_edge_offsets: Vec<usize>,
@@ -236,18 +241,20 @@ impl PinyinGraphSearchScratch {
             edits: 0,
             corrected_syllables: 0,
             is_abbreviation: false,
+            is_fuzzy: false,
             position: start,
             cursor: root,
         });
         self.best_seen.clear();
-        self.best_seen.insert((start, root, 0), (0, 0, false));
+        self.best_seen
+            .insert((start, root, 0), (0, 0, false, false));
         self.scheduled = 1;
     }
 
     fn schedule(
         &mut self,
         state: GraphSearchState,
-        score: (i32, u8, bool),
+        score: (i32, u8, bool, bool),
         max_weight: i32,
         max_states: usize,
     ) {
@@ -269,6 +276,7 @@ impl PinyinGraphSearchScratch {
             edits: score.1,
             corrected_syllables: state.2,
             is_abbreviation: score.2,
+            is_fuzzy: score.3,
             position: state.0,
             cursor: state.1,
         });
@@ -313,7 +321,11 @@ impl PinyinGraphSearchScratch {
                     correction_syllables: edge.correction_syllables,
                     match_penalty: edge.match_penalty,
                     is_partial: edge.is_partial,
-                    is_abbreviation: !edge.is_fuzzy && !edge.is_partial && edge.match_penalty > 0,
+                    is_abbreviation: !edge.is_fuzzy
+                        && !edge.is_partial
+                        && !edge.is_ambiguous_seam
+                        && edge.match_penalty > 0,
+                    is_fuzzy: edge.is_fuzzy,
                     syllable,
                 });
                 Some(())
@@ -351,6 +363,7 @@ impl PinyinGraphSearchScratch {
                                 match_penalty: 0,
                                 is_partial: false,
                                 is_abbreviation: false,
+                                is_fuzzy: false,
                                 syllable: IndexedGraphSyllable::Id(token_id),
                             });
                         } else if reaches_end
@@ -367,6 +380,7 @@ impl PinyinGraphSearchScratch {
                                 match_penalty: penalty,
                                 is_partial: true,
                                 is_abbreviation: false,
+                                is_fuzzy: false,
                                 syllable: IndexedGraphSyllable::Id(token_id),
                             });
                         }
@@ -424,6 +438,7 @@ fn retain_graph_match(
     correction_edits: u8,
     correction_syllables: u8,
     is_abbreviation: bool,
+    is_fuzzy: bool,
 ) {
     matches
         .entry((end, key_id, is_partial))
@@ -433,6 +448,7 @@ fn retain_graph_match(
                 correction_edits,
                 correction_syllables,
                 is_abbreviation,
+                is_fuzzy,
             ))
         })
         .or_insert((
@@ -440,6 +456,7 @@ fn retain_graph_match(
             correction_edits,
             correction_syllables,
             is_abbreviation,
+            is_fuzzy,
         ));
 }
 
@@ -862,6 +879,7 @@ impl MemoryDictionary {
                 match_penalty: head.item.match_penalty,
                 is_partial: head.item.is_partial,
                 is_abbreviation: head.item.is_abbreviation,
+                is_fuzzy: head.item.is_fuzzy,
             });
             let next_index = head.match_index + 1;
             if let Some(item) = cached_starts[head.start_index].matches.get(next_index) {
@@ -898,7 +916,15 @@ impl MemoryDictionary {
             if scratch
                 .best_seen
                 .get(&(entry.position, entry.cursor, entry.corrected_syllables))
-                .is_some_and(|best| *best < (entry.penalty, entry.edits, entry.is_abbreviation))
+                .is_some_and(|best| {
+                    *best
+                        < (
+                            entry.penalty,
+                            entry.edits,
+                            entry.is_abbreviation,
+                            entry.is_fuzzy,
+                        )
+                })
             {
                 continue;
             }
@@ -919,6 +945,7 @@ impl MemoryDictionary {
                         entry.edits,
                         entry.corrected_syllables,
                         entry.is_abbreviation,
+                        entry.is_fuzzy,
                     );
                 }
             }
@@ -931,7 +958,13 @@ impl MemoryDictionary {
             .map(
                 |(
                     (end, key_id, is_partial),
-                    (match_penalty, correction_edits, correction_syllables, is_abbreviation),
+                    (
+                        match_penalty,
+                        correction_edits,
+                        correction_syllables,
+                        is_abbreviation,
+                        is_fuzzy,
+                    ),
                 )| CompactPinyinMatch {
                     end,
                     key_id,
@@ -940,6 +973,7 @@ impl MemoryDictionary {
                     match_penalty,
                     is_partial,
                     is_abbreviation,
+                    is_fuzzy,
                 },
             )
             .collect();
@@ -974,6 +1008,7 @@ impl MemoryDictionary {
                 .saturating_add(edge.correction_syllables);
             let next_penalty = entry.penalty.saturating_add(edge.match_penalty);
             let next_is_abbr = entry.is_abbreviation || edge.is_abbreviation;
+            let next_is_fuzzy = entry.is_fuzzy || edge.is_fuzzy;
             let next_cursor = match edge.syllable {
                 IndexedGraphSyllable::Boundary => {
                     if config.mode.accepts_edits(next_edits) {
@@ -987,12 +1022,13 @@ impl MemoryDictionary {
                                 next_edits,
                                 next_corrected_syllables,
                                 next_is_abbr,
+                                next_is_fuzzy,
                             );
                         }
                     }
                     scratch.schedule(
                         (edge.end, entry.cursor, next_corrected_syllables),
-                        (next_penalty, next_edits, next_is_abbr),
+                        (next_penalty, next_edits, next_is_abbr, next_is_fuzzy),
                         self.trie_max_weight(entry.cursor),
                         config.max_states_per_start,
                     );
@@ -1019,6 +1055,7 @@ impl MemoryDictionary {
                             next_edits,
                             next_corrected_syllables,
                             next_is_abbr,
+                            next_is_fuzzy,
                         );
                     }
                 }
@@ -1026,7 +1063,7 @@ impl MemoryDictionary {
             }
             scratch.schedule(
                 (edge.end, next_cursor, next_corrected_syllables),
-                (next_penalty, next_edits, next_is_abbr),
+                (next_penalty, next_edits, next_is_abbr, next_is_fuzzy),
                 self.trie_max_weight(next_cursor),
                 config.max_states_per_start,
             );

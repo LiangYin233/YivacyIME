@@ -416,6 +416,8 @@ macro_rules! yivacy_tests {
                 &ExtensionScoreInput {
                     entry: BeamEntry::Image(entry),
                     ends_input: true,
+                    has_prior_edge: false,
+                    is_correction_edge: false,
                     settings: &settings,
                     edge_penalty_q16: 0,
                     embedded_literal_penalty_q16: 0,
@@ -435,6 +437,8 @@ macro_rules! yivacy_tests {
                 &ExtensionScoreInput {
                     entry: BeamEntry::Image(entry),
                     ends_input: true,
+                    has_prior_edge: false,
+                    is_correction_edge: false,
                     settings: &settings,
                     edge_penalty_q16: 500,
                     embedded_literal_penalty_q16: 0,
@@ -481,6 +485,8 @@ macro_rules! yivacy_tests {
                 &ExtensionScoreInput {
                     entry: BeamEntry::Image(entry),
                     ends_input: true,
+                    has_prior_edge: false,
+                    is_correction_edge: false,
                     settings: &settings,
                     edge_penalty_q16: 0,
                     embedded_literal_penalty_q16: 0,
@@ -496,6 +502,8 @@ macro_rules! yivacy_tests {
                 &ExtensionScoreInput {
                     entry: BeamEntry::Image(entry),
                     ends_input: true,
+                    has_prior_edge: false,
+                    is_correction_edge: false,
                     settings: &settings,
                     edge_penalty_q16: 0,
                     embedded_literal_penalty_q16: 0,
@@ -544,7 +552,24 @@ macro_rules! yivacy_tests {
             assert_eq!(resolve_initial_octagram_words(&[], "喜欢"), ("".into(), "喜欢".into()));
             assert_eq!(resolve_initial_octagram_words(&one, "喜欢"), ("喜欢".into(), "吃".into()));
             assert_eq!(resolve_initial_octagram_words(&two_short, "今天"), ("今天真".into(), "好".into()));
-            assert_eq!(resolve_initial_octagram_words(&two_long, "前文"), ("今天".into(), "天气".into()));
+            assert_eq!(resolve_initial_octagram_words(&two_long, "前文"), ("前文今天".into(), "天气".into()));
+
+            let five_plus = [
+                yivacy_types::LearningToken {
+                    code: "jintiantianqi".into(),
+                    text: "今天天气".into(),
+                    reading: vec!["jin".into(), "tian".into(), "tian".into(), "qi".into()],
+                },
+                yivacy_types::LearningToken {
+                    code: "zhenhao".into(),
+                    text: "真好".into(),
+                    reading: vec!["zhen".into(), "hao".into()],
+                },
+            ];
+            assert_eq!(
+                resolve_initial_octagram_words(&five_plus, "前文"),
+                ("今天天气".into(), "真好".into())
+            );
 
             let root = RootScoringPath::new(&[], "喜欢");
             assert_eq!(root.previous_word(), "");
@@ -1102,6 +1127,7 @@ macro_rules! yivacy_tests {
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
+                    previous_beam_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -1136,6 +1162,7 @@ macro_rules! yivacy_tests {
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
+                    previous_beam_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -1212,6 +1239,7 @@ macro_rules! yivacy_tests {
                 correction_edits: 0,
                 correction_syllables: 0,
                 is_abbreviation: false,
+                is_fuzzy: false,
                 penalize_embedded_ascii: false,
             };
             let yi_bucket =
@@ -1238,6 +1266,7 @@ macro_rules! yivacy_tests {
                 correction_edits: 0,
                 correction_syllables: 0,
                 is_abbreviation: false,
+                is_fuzzy: false,
                 penalize_embedded_ascii: false,
             };
             let yishi_bucket =
@@ -1263,6 +1292,7 @@ macro_rules! yivacy_tests {
                 correction_edits: 0,
                 correction_syllables: 0,
                 is_abbreviation: false,
+                is_fuzzy: false,
                 penalize_embedded_ascii: false,
             };
             let xian_bucket =
@@ -1327,6 +1357,7 @@ macro_rules! yivacy_tests {
                 correction_edits: 0,
                 correction_syllables: 0,
                 is_abbreviation: false,
+                is_fuzzy: false,
                 penalize_embedded_ascii: false,
             };
             let beam_edge = crate::learned::BeamEdge {
@@ -1935,6 +1966,7 @@ macro_rules! yivacy_tests {
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
+                    previous_beam_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -1957,6 +1989,7 @@ macro_rules! yivacy_tests {
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: Some(&out.analysis),
+                    previous_beam_cache: out.beam_cache.as_ref(),
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -1978,6 +2011,7 @@ macro_rules! yivacy_tests {
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
+                    previous_beam_cache: None,
                     cancellation: Some(&cancelled),
                 },
                 &IdentityProjection,
@@ -2028,6 +2062,7 @@ macro_rules! yivacy_tests {
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
+                    previous_beam_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2079,6 +2114,7 @@ macro_rules! yivacy_tests {
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
+                    previous_beam_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2112,6 +2148,7 @@ macro_rules! yivacy_tests {
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
+                    previous_beam_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2167,6 +2204,7 @@ macro_rules! yivacy_tests {
                         prior_utf16_len: 0,
                         parameters: &params,
                         previous_analysis: None,
+                    previous_beam_cache: None,
                         cancellation: None,
                     },
                     &IdentityProjection,
@@ -2258,6 +2296,7 @@ macro_rules! yivacy_tests {
                         prior_utf16_len: 0,
                         parameters: &params,
                         previous_analysis: None,
+                    previous_beam_cache: None,
                         cancellation: None,
                     },
                     &IdentityProjection,
@@ -2426,6 +2465,7 @@ macro_rules! yivacy_tests {
                         prior_utf16_len: 0,
                         parameters: &params,
                         previous_analysis: None,
+                    previous_beam_cache: None,
                         cancellation: None,
                     },
                     &IdentityProjection,
@@ -2467,6 +2507,7 @@ macro_rules! yivacy_tests {
                     prior_utf16_len: 0,
                     parameters: &disabled,
                     previous_analysis: None,
+                    previous_beam_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2517,6 +2558,7 @@ macro_rules! yivacy_tests {
                         prior_utf16_len: 0,
                         parameters: custom_params,
                         previous_analysis: None,
+                    previous_beam_cache: None,
                         cancellation: None,
                     },
                     &IdentityProjection,
@@ -2580,6 +2622,7 @@ macro_rules! yivacy_tests {
                     prior_utf16_len: 0,
                     parameters: &cap_params,
                     previous_analysis: None,
+                    previous_beam_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2627,6 +2670,7 @@ macro_rules! yivacy_tests {
                         prior_utf16_len: 0,
                         parameters: params,
                         previous_analysis: None,
+                    previous_beam_cache: None,
                         cancellation: None,
                     },
                     &IdentityProjection,
@@ -2691,6 +2735,7 @@ macro_rules! yivacy_tests {
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
+                    previous_beam_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2711,6 +2756,7 @@ macro_rules! yivacy_tests {
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
+                    previous_beam_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2790,6 +2836,7 @@ macro_rules! yivacy_tests {
                         prior_utf16_len: 0,
                         parameters: &params,
                         previous_analysis: None,
+                    previous_beam_cache: None,
                         cancellation: None,
                     },
                     &IdentityProjection,
@@ -2928,6 +2975,7 @@ macro_rules! yivacy_tests {
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
+                    previous_beam_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2948,6 +2996,7 @@ macro_rules! yivacy_tests {
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
+                    previous_beam_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2969,6 +3018,7 @@ macro_rules! yivacy_tests {
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
+                    previous_beam_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2995,6 +3045,7 @@ macro_rules! yivacy_tests {
                     prior_utf16_len: 0,
                     parameters: &fuzzy_params,
                     previous_analysis: None,
+                    previous_beam_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -3008,6 +3059,235 @@ macro_rules! yivacy_tests {
                 .expect("fuzzy zh_z should surface 知道 for zidao");
             assert!(!zhidao.candidate.is_abbreviation());
             assert!(!zhidao.candidate.is_correction());
+        }
+
+        #[test]
+        fn tail_duplicate_sentences_junk_margin_and_correction_ordering_apply() {
+            let dict = make_dict(&[
+                ("ni", "你", 9_000, &["ni"]),
+                ("hao", "好", 9_000, &["hao"]),
+                ("ma", "吗", 9_000, &["ma"]),
+                ("wo", "我", 9_000, &["wo"]),
+                ("wo", "握", 8_000, &["wo"]),
+                ("men", "们", 9_000, &["men"]),
+                ("men", "门", 8_500, &["men"]),
+                ("men", "闷", 8_000, &["men"]),
+                ("men", "焖", 7_500, &["men"]),
+                ("men", "瞒", 5_000, &["men"]),
+                ("zhe", "着", 9_000, &["zhe"]),
+                ("zhe", "这", 8_000, &["zhe"]),
+                ("jiao", "叫", 5_000, &["jiao"]),
+                ("jiao", "交", 4_000, &["jiao"]),
+                ("tian", "天", 100_000, &["tian"]),
+                ("tian", "甜", 80_000, &["tian"]),
+                ("tian", "添", 70_000, &["tian"]),
+                ("tian", "田", 60_000, &["tian"]),
+                ("tian", "填", 50_000, &["tian"]),
+                ("ming", "明", 100_000, &["ming"]),
+                ("ming", "名", 90_000, &["ming"]),
+                ("mingtian", "明天", 100_000, &["ming", "tian"]),
+            ]);
+            let params = Arc::new(EngineParameters::default());
+
+            // 1. Tail-only duplicates on >=4-char sentences are filtered out so distinct stems survive.
+            let sent = refresh(
+                &dict,
+                None,
+                None,
+                &CandidateInput {
+                    code: "nihaomawomen",
+                    context: &[],
+                    octagram_context: "",
+                    prior_utf16_len: 0,
+                    parameters: &params,
+                    previous_analysis: None,
+                    previous_beam_cache: None,
+                    cancellation: None,
+                },
+                &IdentityProjection,
+            )
+            .unwrap()
+            .unwrap();
+            let full_texts: Vec<_> = sent
+                .candidates
+                .iter()
+                .filter(|c| c.candidate.consumed_code_len == 12)
+                .map(|c| c.candidate.text.as_str())
+                .collect();
+            assert!(full_texts.contains(&"你好吗我们"));
+            assert!(!full_texts.contains(&"你好吗我门"));
+            assert!(full_texts.contains(&"你好吗握们"));
+
+            // 2. Full-spelling sentences/words rank ahead of correction hits even if correction scores higher,
+            // while typo-only queries keep corrections first.
+            let corr_dict = make_dict(&[
+                ("bao", "保", 80_000, &["bao"]),
+                ("xiu", "修", 80_000, &["xiu"]),
+                ("huan", "换", 10_000, &["huan"]),
+                ("huan", "缓", 60_000, &["huan"]),
+                ("guan", "关", 500_000, &["guan"]),
+                ("xin", "新", 80_000, &["xin"]),
+                ("xin", "心", 90_000, &["xin"]),
+                ("baoxiu", "保修", 90_000, &["bao", "xiu"]),
+                ("guanxin", "关心", 500_000, &["guan", "xin"]),
+                ("huanxin", "换新", 5_000, &["huan", "xin"]),
+            ]);
+            let full_vs_corr = refresh(
+                &corr_dict,
+                None,
+                None,
+                &CandidateInput {
+                    code: "baoxiuhuanxin",
+                    context: &[],
+                    octagram_context: "",
+                    prior_utf16_len: 0,
+                    parameters: &params,
+                    previous_analysis: None,
+                    previous_beam_cache: None,
+                    cancellation: None,
+                },
+                &IdentityProjection,
+            )
+            .unwrap()
+            .unwrap();
+            let first_corr = full_vs_corr
+                .candidates
+                .iter()
+                .position(|c| c.candidate.is_correction());
+            let last_full = full_vs_corr
+                .candidates
+                .iter()
+                .rposition(|c| {
+                    c.candidate.consumed_code_len == 13
+                        && !c.candidate.is_correction()
+                        && !c.candidate.is_abbreviation()
+                });
+            if let (Some(corr_idx), Some(full_idx)) = (first_corr, last_full) {
+                assert!(full_idx < corr_idx, "got {:?}", full_vs_corr.candidates);
+            }
+
+            // 3. Correction edges must not receive positive user preference boost.
+            let mut user_ctx = TestUserContext {
+                active: true,
+                history_window: Some(2),
+                ..Default::default()
+            };
+            user_ctx.word_prefs.insert("明天".into(), 200_000);
+            user_ctx
+                .permanent
+                .insert(("mingtian".into(), "明天".into()), true);
+            let sink = TestLearningSink(Arc::new(user_ctx));
+            let user_dict = make_dict(&[
+                ("mi", "米", 20_000, &["mi"]),
+                ("g", "g", 1, &["g"]),
+                ("tian", "天", 20_000, &["tian"]),
+                ("mingtian", "明天", 30_000, &["ming", "tian"]),
+            ]);
+            let typo_only = refresh(
+                &user_dict,
+                None,
+                Some(&sink),
+                &CandidateInput {
+                    code: "migntian",
+                    context: &[],
+                    octagram_context: "",
+                    prior_utf16_len: 0,
+                    parameters: &params,
+                    previous_analysis: None,
+                    previous_beam_cache: None,
+                    cancellation: None,
+                },
+                &IdentityProjection,
+            )
+            .unwrap()
+            .unwrap();
+            let typo_no_user = refresh(
+                &user_dict,
+                None,
+                None,
+                &CandidateInput {
+                    code: "migntian",
+                    context: &[],
+                    octagram_context: "",
+                    prior_utf16_len: 0,
+                    parameters: &params,
+                    previous_analysis: None,
+                    previous_beam_cache: None,
+                    cancellation: None,
+                },
+                &IdentityProjection,
+            )
+            .unwrap()
+            .unwrap();
+            let mingtian = typo_only
+                .candidates
+                .iter()
+                .find(|c| c.candidate.text == "明天")
+                .unwrap();
+            let mingtian_no_user = typo_no_user
+                .candidates
+                .iter()
+                .find(|c| c.candidate.text == "明天")
+                .unwrap();
+            assert!(mingtian.candidate.is_correction());
+            assert_eq!(mingtian.candidate.score_q16, mingtian_no_user.candidate.score_q16);
+            assert!(!mingtian
+                .candidate
+                .attributes
+                .contains(&yivacy_types::CandidateAttribute::User));
+        }
+
+        #[test]
+        fn function_word_protection_applies_only_in_multi_word_sentences() {
+            let dict = make_dict(&[
+                ("bai", "摆", 80_000, &["bai"]),
+                ("zhe", "这", 120_000, &["zhe"]),
+                ("zhe", "着", 90_000, &["zhe"]),
+                ("zhe", "哲", 10_000, &["zhe"]),
+            ]);
+            let params = Arc::new(EngineParameters::default());
+
+            // Single syllable `zhe` preserves static frequency order ("这" > "着").
+            let single = refresh(
+                &dict,
+                None,
+                None,
+                &CandidateInput {
+                    code: "zhe",
+                    context: &[],
+                    octagram_context: "",
+                    prior_utf16_len: 0,
+                    parameters: &params,
+                    previous_analysis: None,
+                    previous_beam_cache: None,
+                    cancellation: None,
+                },
+                &IdentityProjection,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(single.candidates[0].candidate.text, "这");
+
+            // Multi-word transition `bai + zhe` rebates particle "着" against boundary penalty.
+            let sentence = refresh(
+                &dict,
+                None,
+                None,
+                &CandidateInput {
+                    code: "baizhe",
+                    context: &[],
+                    octagram_context: "",
+                    prior_utf16_len: 0,
+                    parameters: &params,
+                    previous_analysis: None,
+                    previous_beam_cache: None,
+                    cancellation: None,
+                },
+                &IdentityProjection,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(sentence.candidates[0].candidate.text, "摆着");
         }
     };
     (octagram) => {
@@ -3099,6 +3379,43 @@ macro_rules! yivacy_tests {
                     .abs()
                     < 1e-9
             );
+
+            // Empty context with is_rear=true still evaluates `$` rear penalty,
+            // and up to 5-char context matches long collocations.
+            let empty_ctx = model.prepare_context_parts("", "");
+            assert!(empty_ctx.constant_score(false).is_some());
+            assert!(empty_ctx.constant_score(true).is_none());
+            assert!(
+                (model.score_prepared_word(&empty_ctx, &rear_word, true)
+                    - (10.0 + yivacy_rules::octagram_defaults::REAR_PENALTY))
+                    .abs()
+                    < 1e-9
+            );
+
+            let mut long_key = encode_unicode("一二三四五");
+            long_key.extend_from_slice(&encode_unicode("六"));
+            let mut four_rear = encode_unicode("四字成语");
+            four_rear.push(b'$');
+            let long_gram = TempGram::write(&build_gram_bytes(&[
+                (&long_key, 40_000),
+                (&four_rear, 120_000),
+            ]));
+            let long_model = OctagramModel::open(long_gram.path()).unwrap();
+            let long_ctx = long_model.prepare_context_parts("零一二", "三四五");
+            let long_word = long_model.prepare_word("六");
+            assert!(
+                (long_model.score_prepared_word(&long_ctx, &long_word, false)
+                    - (4.0 + yivacy_rules::octagram_defaults::COLLOCATION_PENALTY))
+                    .abs()
+                    < 1e-9
+            );
+            let idiom_word = long_model.prepare_word("四字成语");
+            assert!(
+                (long_model.score_prepared_word(&empty_ctx, &idiom_word, true)
+                    - (12.0 + yivacy_rules::octagram_defaults::REAR_PENALTY))
+                    .abs()
+                    < 1e-9
+            );
         }
 
         #[test]
@@ -3147,6 +3464,7 @@ macro_rules! yivacy_tests {
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
+                    previous_beam_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -3166,6 +3484,7 @@ macro_rules! yivacy_tests {
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
+                    previous_beam_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -3177,6 +3496,189 @@ macro_rules! yivacy_tests {
                 .candidate
                 .attributes
                 .contains(&CandidateAttribute::Gram));
+        }
+
+        #[test]
+        fn incremental_beam_prefix_cache_matches_fresh_refresh_across_keystrokes() {
+            struct LocalIdentityProjection;
+            impl crate::refresh::CandidateTextProjection for LocalIdentityProjection {
+                fn project(&self, text: &str) -> String {
+                    text.to_owned()
+                }
+                fn is_identity(&self) -> bool {
+                    true
+                }
+            }
+            let dict = make_dict(&[
+                ("wo", "我", 80_000, &["wo"]),
+                ("men", "们", 80_000, &["men"]),
+                ("women", "我们", 90_000, &["wo", "men"]),
+                ("xia", "下", 40_000, &["xia"]),
+                ("wu", "午", 40_000, &["wu"]),
+                ("xiawu", "下午", 85_000, &["xia", "wu"]),
+                ("qu", "去", 75_000, &["qu"]),
+                ("qu", "区", 76_000, &["qu"]),
+                ("tu", "图", 30_000, &["tu"]),
+                ("shu", "书", 30_000, &["shu"]),
+                ("guan", "馆", 30_000, &["guan"]),
+                ("tushuguan", "图书馆", 95_000, &["tu", "shu", "guan"]),
+                ("jin", "今", 50_000, &["jin"]),
+                ("tian", "天", 50_000, &["tian"]),
+                ("jintian", "今天", 92_000, &["jin", "tian"]),
+            ]);
+            let mut xiawu_qu = encode_unicode("下午");
+            xiawu_qu.extend_from_slice(&encode_unicode("去"));
+            let mut qu_tu = encode_unicode("去图");
+            qu_tu.extend_from_slice(&encode_unicode("书"));
+            let gram = TempGram::write(&build_gram_bytes(&[
+                (&xiawu_qu, 200_000),
+                (&qu_tu, 180_000),
+            ]));
+            let model = OctagramModel::open(gram.path()).unwrap();
+            let params = Arc::new(EngineParameters::default());
+
+            for use_gram in [false, true] {
+                let octagram = use_gram.then_some(&model);
+                let mut prev_analysis = None;
+                let mut prev_beam = None;
+                let full_input = "womenxiawuqutushuguan";
+                for end in 1..=full_input.len() {
+                    let prefix = &full_input[..end];
+                    let inc = crate::refresh::refresh(
+                        &dict,
+                        octagram,
+                        None,
+                        &crate::refresh::CandidateInput {
+                            code: prefix,
+                            context: &[],
+                            octagram_context: "",
+                            prior_utf16_len: 0,
+                            parameters: &params,
+                            previous_analysis: prev_analysis.as_ref(),
+                            previous_beam_cache: prev_beam.as_ref(),
+                            cancellation: None,
+                        },
+                        &LocalIdentityProjection,
+                    )
+                    .unwrap()
+                    .unwrap();
+                    let fresh = crate::refresh::refresh(
+                        &dict,
+                        octagram,
+                        None,
+                        &crate::refresh::CandidateInput {
+                            code: prefix,
+                            context: &[],
+                            octagram_context: "",
+                            prior_utf16_len: 0,
+                            parameters: &params,
+                            previous_analysis: None,
+                            previous_beam_cache: None,
+                            cancellation: None,
+                        },
+                        &LocalIdentityProjection,
+                    )
+                    .unwrap()
+                    .unwrap();
+                    assert_eq!(
+                        inc.candidates, fresh.candidates,
+                        "mismatch on prefix={prefix} use_gram={use_gram}"
+                    );
+                    prev_analysis = Some(inc.analysis);
+                    prev_beam = inc.beam_cache;
+                }
+
+                // Also verify backspace transition matches fresh decode.
+                let backspaced = crate::refresh::refresh(
+                    &dict,
+                    octagram,
+                    None,
+                    &crate::refresh::CandidateInput {
+                        code: "womenxiawuqutushugua",
+                        context: &[],
+                        octagram_context: "",
+                        prior_utf16_len: 0,
+                        parameters: &params,
+                        previous_analysis: prev_analysis.as_ref(),
+                        previous_beam_cache: prev_beam.as_ref(),
+                        cancellation: None,
+                    },
+                    &LocalIdentityProjection,
+                )
+                .unwrap()
+                .unwrap();
+                let fresh_back = crate::refresh::refresh(
+                    &dict,
+                    octagram,
+                    None,
+                    &crate::refresh::CandidateInput {
+                        code: "womenxiawuqutushugua",
+                        context: &[],
+                        octagram_context: "",
+                        prior_utf16_len: 0,
+                        parameters: &params,
+                        previous_analysis: None,
+                        previous_beam_cache: None,
+                        cancellation: None,
+                    },
+                    &LocalIdentityProjection,
+                )
+                .unwrap()
+                .unwrap();
+                assert_eq!(backspaced.candidates, fresh_back.candidates);
+            }
+        }
+
+        #[test]
+        fn canonical_live_suffix_key_and_full_cache_hits_remain_exact() {
+            let mut zhong_guo = encode_unicode("中");
+            zhong_guo.extend_from_slice(&encode_unicode("国"));
+            let mut guo_rear = encode_unicode("国");
+            guo_rear.push(b'$');
+            let gram = TempGram::write(&build_gram_bytes(&[
+                (&zhong_guo, 100_000),
+                (&guo_rear, 50_000),
+            ]));
+            let model = OctagramModel::open(gram.path()).expect("gram fixture should open");
+            let word = model.prepare_word("国");
+
+            let dead_a = model.prepare_context_parts("", "丙中");
+            let dead_b = model.prepare_context_parts("", "丁中");
+            assert_eq!(dead_a.scoring_suffix_key(), dead_b.scoring_suffix_key());
+            assert_eq!(
+                model.score_prepared_word(&dead_a, &word, false),
+                model.score_prepared_word(&dead_b, &word, false)
+            );
+
+            // Entire context `"中"` is live (`first_live_is_full_context = true`), whereas `"丙中"`
+            // trims dead leading `'丙'` (`first_live_is_full_context = false`). Keep their keys distinct.
+            let full_live = model.prepare_context_parts("", "中");
+            assert_ne!(full_live.scoring_suffix_key(), dead_a.scoring_suffix_key());
+
+            let mut cache = OctagramContextCache::new(4);
+            let cached_z = cache.prepare_parts_cached(&model, "", "中");
+            assert_eq!(cache.contexts.len(), 1);
+            let cached_a = cache.prepare_parts_cached(&model, "", "丙中");
+            let cached_b = cache.prepare_parts_cached(&model, "", "丁中");
+            let cached_c = cache.prepare_parts_cached(&model, "", "甲中");
+            assert_eq!(cache.contexts.len(), 4);
+            assert_eq!(cached_a.scoring_suffix_key(), dead_a.scoring_suffix_key());
+            assert_eq!(cached_b.scoring_suffix_key(), dead_b.scoring_suffix_key());
+            assert_eq!(cached_c.scoring_suffix_key(), cached_a.scoring_suffix_key());
+
+            // At max_entries, further misses still compute exact results without overflowing
+            // while existing cached entries keep serving identical keys.
+            let uncached_d = cache.prepare_parts_cached(&model, "", "乙中");
+            assert_eq!(uncached_d.scoring_suffix_key(), dead_a.scoring_suffix_key());
+            assert_eq!(cache.contexts.len(), 4);
+            assert_eq!(
+                cache.prepare_parts_cached(&model, "", "中").scoring_suffix_key(),
+                cached_z.scoring_suffix_key()
+            );
+
+            // Over 3/4 capacity (4 * 3 / 4 = 3), trim_between_refreshes clears contexts.
+            cache.trim_between_refreshes();
+            assert!(cache.contexts.is_empty());
         }
     };
     (analysis) => {

@@ -2,7 +2,7 @@
 
 use super::analysis::SegmentEdge;
 use super::octagram::{
-    OctagramModel, OctagramScoreCache, PreparedOctagramContext, PreparedOctagramWord,
+    OctagramContextCache, OctagramModel, PreparedOctagramContext, PreparedOctagramWord,
     OCTAGRAM_CONTEXT_CHARS,
 };
 use super::weights::{entry_score_q16_with_length_bonus, DictionaryWeightScale};
@@ -239,6 +239,15 @@ pub(super) struct BeamScoringContext<'a> {
     pub(super) user_context: Option<&'a dyn ContextScoreSnapshot>,
 }
 
+pub(super) fn function_word_bonus_q16(text: &str, code: &str) -> i32 {
+    match (text, code) {
+        ("的" | "地" | "得", "de") | ("了", "le") | ("着", "zhe") | ("过", "guo") => {
+            ranking_defaults::FUNCTION_WORD_BONUS_Q16
+        }
+        _ => 0,
+    }
+}
+
 pub(super) fn segment_boundary_penalty_q16(edge_count: u16, settings: &BeamModelSettings) -> i32 {
     if edge_count == 0 {
         0
@@ -380,6 +389,12 @@ enum BucketCacheKey {
     Unmatched(String, Option<Vec<String>>),
 }
 
+#[derive(Clone)]
+pub(super) struct TextInternerSnapshot {
+    text_ids: HashMap<Arc<str>, usize>,
+    next_text_id: usize,
+}
+
 pub(super) struct PreparedEntryCache<'a> {
     buckets: HashMap<BucketCacheKey, PreparedBeamBucket<'a>>,
     text_ids: HashMap<Arc<str>, usize>,
@@ -409,7 +424,7 @@ impl Default for PreparedEntryCache<'_> {
 /// Scores reused across paths in one beam decode with immutable scoring models.
 pub(super) struct BeamScoreCache<'data> {
     limit: usize,
-    octagram_scores: OctagramScoreCache,
+    octagram_contexts: OctagramContextCache,
     pub(super) user_scores: HashMap<(HistoryRankKey, &'data str, &'data str, u8), i32>,
 }
 
@@ -421,11 +436,19 @@ impl Default for BeamScoreCache<'_> {
 
 impl<'data> BeamScoreCache<'data> {
     pub(super) fn new() -> Self {
+        Self::with_octagram_contexts(OctagramContextCache::with_default_limit())
+    }
+
+    pub(super) fn with_octagram_contexts(octagram_contexts: OctagramContextCache) -> Self {
         Self {
             limit: cache_defaults::MAX_BEAM_USER_SCORES,
-            octagram_scores: OctagramScoreCache::new(cache_defaults::MAX_CORRECTION_SCORES),
+            octagram_contexts,
             user_scores: HashMap::new(),
         }
+    }
+
+    pub(super) fn into_octagram_contexts(self) -> OctagramContextCache {
+        self.octagram_contexts
     }
 
     pub(super) fn prepare_octagram_parts(
@@ -434,7 +457,7 @@ impl<'data> BeamScoreCache<'data> {
         previous_word: &str,
         last_word: &str,
     ) -> PreparedOctagramContext {
-        self.octagram_scores
+        self.octagram_contexts
             .prepare_parts_cached(model, previous_word, last_word)
     }
 
@@ -464,6 +487,18 @@ impl<'data> BeamScoreCache<'data> {
 }
 
 impl<'a> PreparedEntryCache<'a> {
+    pub(super) fn snapshot_interner(&self) -> TextInternerSnapshot {
+        TextInternerSnapshot {
+            text_ids: self.text_ids.clone(),
+            next_text_id: self.next_text_id,
+        }
+    }
+
+    pub(super) fn restore_interner(&mut self, snapshot: &TextInternerSnapshot) {
+        self.text_ids = snapshot.text_ids.clone();
+        self.next_text_id = snapshot.next_text_id;
+    }
+
     #[cfg(feature = "benchmark-timings")]
     pub(super) fn row_count(&self) -> usize {
         self.prepared_rows
@@ -728,6 +763,8 @@ impl BeamModelSettings {
 pub(super) struct ExtensionScoreInput<'a, 'data> {
     pub(super) entry: BeamEntry<'data>,
     pub(super) ends_input: bool,
+    pub(super) has_prior_edge: bool,
+    pub(super) is_correction_edge: bool,
     pub(super) settings: &'a BeamModelSettings,
     pub(super) edge_penalty_q16: i32,
     pub(super) embedded_literal_penalty_q16: i32,
@@ -820,15 +857,7 @@ impl<'model> BeamScoringContext<'model> {
                         &prepared
                     }
                 };
-                let raw_score = match score_cache.as_deref_mut() {
-                    Some(cache) => cache.octagram_scores.score_prepared_cached(
-                        model,
-                        context,
-                        word,
-                        input.ends_input,
-                    ),
-                    None => model.score_prepared_word(context, word, input.ends_input),
-                };
+                let raw_score = model.score_prepared_word(context, word, input.ends_input);
                 octagram_score_q16_with_scale(raw_score, settings.octagram_q16_per_score_point)
             })
         });
@@ -853,17 +882,29 @@ impl<'model> BeamScoringContext<'model> {
                 }
             })
         });
+        let user_score_q16 = if input.is_correction_edge {
+            user_score_q16.min(0)
+        } else {
+            user_score_q16
+        };
         let ascii_penalty =
             if input.embedded_literal_penalty_q16 > 0 && input.entry.text().is_ascii() {
                 input.embedded_literal_penalty_q16
             } else {
                 0
             };
+        let raw_boundary = segment_boundary_penalty_q16(path.edge_count(), settings);
+        let function_word_bonus = if input.has_prior_edge {
+            function_word_bonus_q16(input.entry.text(), input.entry.code()).min(raw_boundary)
+        } else {
+            0
+        };
         EntryScoreParts {
             base: input.prepared_entry.score_q16.saturating_sub(ascii_penalty),
             user: user_score_q16,
             octagram: octagram_score,
-            boundary_penalty: segment_boundary_penalty_q16(path.edge_count(), settings),
+            function_word_bonus,
+            boundary_penalty: raw_boundary.saturating_sub(function_word_bonus),
             edge_penalty: input.edge_penalty_q16,
         }
     }
@@ -874,6 +915,7 @@ pub(super) struct EntryScoreParts {
     pub(super) base: i32,
     pub(super) user: i32,
     pub(super) octagram: i32,
+    pub(super) function_word_bonus: i32,
     pub(super) boundary_penalty: i32,
     pub(super) edge_penalty: i32,
 }
@@ -894,12 +936,17 @@ impl EntryScoreParts {
     }
 
     pub(super) fn relative_delta(self) -> i64 {
-        i64::from(self.base) + i64::from(self.user) + i64::from(self.octagram)
+        i64::from(self.base)
+            + i64::from(self.user)
+            + i64::from(self.octagram)
+            + i64::from(self.function_word_bonus)
     }
 
     pub(super) fn with_penalties(self, boundary_penalty: i32, edge_penalty: i32) -> Self {
+        let effective_boundary =
+            boundary_penalty.saturating_sub(self.function_word_bonus.min(boundary_penalty));
         Self {
-            boundary_penalty,
+            boundary_penalty: effective_boundary,
             edge_penalty,
             ..self
         }

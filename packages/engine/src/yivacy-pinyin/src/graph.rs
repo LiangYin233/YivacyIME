@@ -10,6 +10,7 @@ use crate::{
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::sync::Arc;
+use yivacy_rules::ranking_defaults;
 
 /// One legal full, abbreviated, partial, or apostrophe-boundary graph edge.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -30,6 +31,8 @@ pub struct PinyinGraphEdge {
     pub is_partial: bool,
     /// True when produced by an enabled fuzzy-pinyin equivalence.
     pub is_fuzzy: bool,
+    /// True when this full-spelling syllable participates in an ambiguous split seam.
+    pub is_ambiguous_seam: bool,
 }
 
 impl PinyinGraphEdge {
@@ -52,6 +55,7 @@ impl PinyinGraphEdge {
             match_penalty,
             is_partial,
             is_fuzzy,
+            is_ambiguous_seam: false,
         }
     }
 }
@@ -143,8 +147,10 @@ impl PinyinGraph {
             0
         };
         let valid_correction_setting = max_correction_edits <= rules.correction_edit_limit;
-        let mut edges_by_start = Vec::with_capacity(chars.len() + 1);
+        let mut edges_by_start: Vec<Arc<[PinyinGraphEdge]>> = Vec::with_capacity(chars.len() + 1);
         let mut abbreviation_edges_by_start = Vec::with_capacity(chars.len() + 1);
+        let mut rebuilt_edges: Vec<Vec<PinyinGraphEdge>> =
+            Vec::with_capacity(chars.len().saturating_sub(reusable_starts));
         for start in 0..chars.len() {
             if start < reusable_starts {
                 if let Some(old) = previous {
@@ -159,8 +165,12 @@ impl PinyinGraph {
             } else {
                 (Vec::new(), Vec::new())
             };
-            edges_by_start.push(Arc::from(edges));
+            rebuilt_edges.push(edges);
             abbreviation_edges_by_start.push(Arc::from(abbreviation_edges));
+        }
+        apply_ambiguous_seam_penalties(&edges_by_start, &mut rebuilt_edges, reusable_starts);
+        for edges in rebuilt_edges {
+            edges_by_start.push(Arc::from(edges));
         }
         edges_by_start.push(Arc::from([]));
         abbreviation_edges_by_start.push(Arc::from([]));
@@ -647,6 +657,85 @@ fn build_graph_edges_for_start(
     (edges, abbreviation_edges)
 }
 
+fn is_plain_full_syllable_edge(edge: &PinyinGraphEdge) -> bool {
+    edge.correction_edits == 0 && !edge.is_partial && !edge.is_fuzzy && edge.syllable.is_some()
+}
+
+fn edges_at_position<'a>(
+    reused: &'a [Arc<[PinyinGraphEdge]>],
+    rebuilt: &'a [Vec<PinyinGraphEdge>],
+    reusable_starts: usize,
+    position: usize,
+) -> &'a [PinyinGraphEdge] {
+    if position < reusable_starts {
+        reused[position].as_ref()
+    } else {
+        rebuilt[position - reusable_starts].as_slice()
+    }
+}
+
+fn apply_ambiguous_seam_penalties(
+    reused: &[Arc<[PinyinGraphEdge]>],
+    rebuilt: &mut [Vec<PinyinGraphEdge>],
+    reusable_starts: usize,
+) {
+    for offset in 0..rebuilt.len() {
+        let j = reusable_starts + offset;
+        let min_p = j.saturating_sub(MAX_PINYIN_SYLLABLE_LENGTH);
+        let mut modified = false;
+        let edge_count = rebuilt[offset].len();
+        for edge_idx in 0..edge_count {
+            let edge = rebuilt[offset][edge_idx];
+            if !is_plain_full_syllable_edge(&edge) {
+                continue;
+            }
+            let q = edge.end;
+            let has_triangle = (min_p..j).any(|p| {
+                let p_edges = edges_at_position(reused, rebuilt, reusable_starts, p);
+                let mut has_pj = false;
+                let mut has_pq = false;
+                for pe in p_edges {
+                    if !is_plain_full_syllable_edge(pe) {
+                        continue;
+                    }
+                    if pe.end == j {
+                        has_pj = true;
+                    } else if pe.end == q {
+                        has_pq = true;
+                    }
+                    if has_pj && has_pq {
+                        return true;
+                    }
+                }
+                false
+            });
+            if has_triangle {
+                let target = &mut rebuilt[offset][edge_idx];
+                target.is_ambiguous_seam = true;
+                target.match_penalty = target
+                    .match_penalty
+                    .saturating_add(ranking_defaults::AMBIGUOUS_SEAM_PENALTY_Q16);
+                modified = true;
+            }
+        }
+        if modified {
+            sort_edges_output(&mut rebuilt[offset]);
+        }
+    }
+}
+
+fn sort_edges_output(edges: &mut [PinyinGraphEdge]) {
+    edges.sort_by(|left, right| {
+        left.end
+            .cmp(&right.end)
+            .then_with(|| left.correction_edits.cmp(&right.correction_edits))
+            .then_with(|| left.is_fuzzy.cmp(&right.is_fuzzy))
+            .then_with(|| left.match_penalty.cmp(&right.match_penalty))
+            .then_with(|| left.is_partial.cmp(&right.is_partial))
+            .then_with(|| left.syllable.cmp(&right.syllable))
+    });
+}
+
 fn dedup_and_sort_edges(
     edges: &mut Vec<PinyinGraphEdge>,
     abbreviation_edges: &mut Vec<PinyinGraphEdge>,
@@ -667,15 +756,7 @@ fn dedup_and_sort_edges(
             && left.is_partial == right.is_partial
             && left.syllable == right.syllable
     });
-    edges.sort_by(|left, right| {
-        left.end
-            .cmp(&right.end)
-            .then_with(|| left.correction_edits.cmp(&right.correction_edits))
-            .then_with(|| left.is_fuzzy.cmp(&right.is_fuzzy))
-            .then_with(|| left.match_penalty.cmp(&right.match_penalty))
-            .then_with(|| left.is_partial.cmp(&right.is_partial))
-            .then_with(|| left.syllable.cmp(&right.syllable))
-    });
+    sort_edges_output(edges);
     abbreviation_edges.sort_by(|left, right| {
         left.end
             .cmp(&right.end)

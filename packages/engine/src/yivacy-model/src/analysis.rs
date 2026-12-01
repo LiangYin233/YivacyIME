@@ -39,6 +39,7 @@ pub(crate) struct SegmentEdge {
     pub(crate) correction_edits: u8,
     pub(crate) correction_syllables: u8,
     pub(crate) is_abbreviation: bool,
+    pub(crate) is_fuzzy: bool,
     pub(crate) penalize_embedded_ascii: bool,
 }
 
@@ -84,6 +85,7 @@ impl SegmentEdge {
             correction_edits: 0,
             correction_syllables: 0,
             is_abbreviation: false,
+            is_fuzzy: false,
             penalize_embedded_ascii: false,
         }
     }
@@ -108,6 +110,7 @@ impl SegmentEdge {
             correction_edits: 0,
             correction_syllables: 0,
             is_abbreviation: false,
+            is_fuzzy: false,
             penalize_embedded_ascii: false,
         }
     }
@@ -472,7 +475,10 @@ impl SegmentationAnalysis {
 }
 
 pub(super) fn is_zero_penalty_full_spelling_edge(edge: &SegmentEdge) -> bool {
-    edge.kind == SegmentKind::Exact && edge.correction_edits == 0 && edge.penalty_q16 == 0
+    edge.kind == SegmentKind::Exact
+        && edge.correction_edits == 0
+        && !edge.is_abbreviation
+        && !edge.is_fuzzy
 }
 
 fn has_zero_penalty_full_spelling_path(input_len: usize, edges: &[SegmentEdge]) -> bool {
@@ -909,6 +915,7 @@ fn append_cross_boundary_transposition_edges(
                 correction_edits: 1,
                 correction_syllables: 1,
                 is_abbreviation: false,
+                is_fuzzy: false,
                 penalize_embedded_ascii: false,
             };
             let target_idx = if let Some((idx, _, _)) = existing {
@@ -988,6 +995,7 @@ fn pinyin_code_edges_with_graph(
                 correction_edits: matched.correction_edits,
                 correction_syllables: matched.correction_syllables,
                 is_abbreviation: matched.is_abbreviation,
+                is_fuzzy: matched.is_fuzzy,
                 penalize_embedded_ascii: false,
             })
             .collect(),

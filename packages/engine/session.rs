@@ -57,6 +57,7 @@ pub struct Session {
     committed_gram_context: String,
     candidate_learning: CandidateLearning,
     analysis_cache: Option<Arc<yivacy_model::SegmentationAnalysis>>,
+    beam_cache: Option<Arc<yivacy_model::BeamPrefixCache>>,
     candidates_current: bool,
     mode: CompositionMode,
     #[cfg(feature = "benchmark-timings")]
@@ -184,6 +185,7 @@ impl Session {
             committed_gram_context: String::new(),
             candidate_learning: CandidateLearning::new(1),
             analysis_cache: None,
+            beam_cache: None,
             candidates_current: true,
             mode: CompositionMode::Normal,
             #[cfg(feature = "benchmark-timings")]
@@ -285,6 +287,7 @@ impl Session {
         CandidateComputation {
             batch,
             analysis_cache,
+            beam_cache,
         }: CandidateComputation,
         status: Option<SnapshotStatus>,
     ) -> HandleResult {
@@ -301,6 +304,7 @@ impl Session {
         }
         self.candidate_learning = batch.learning;
         self.analysis_cache = analysis_cache;
+        self.beam_cache = beam_cache;
         self.candidates_current = true;
         let generation = self.snapshot.generation.wrapping_add(1);
         let snapshot = Arc::new(yivacy_rules::measure_stage!(
@@ -338,6 +342,7 @@ impl Session {
         }
         if clear_analysis_cache {
             self.analysis_cache = None;
+            self.beam_cache = None;
         }
         self.candidates_current = candidates_current;
         let generation = self.snapshot.generation.wrapping_add(1);
@@ -370,6 +375,7 @@ impl Session {
     ) -> HandleResult {
         if clear_analysis_cache {
             self.analysis_cache = None;
+            self.beam_cache = None;
         }
         self.candidates_current = candidates_current;
         let (preedit, cursor_utf16) = preedit_and_cursor(&self.selection_history, &self.input);
@@ -459,6 +465,7 @@ impl Session {
             octagram_context: self.gram_context().to_owned(),
             prior_utf16_len: selected_utf16_len(selection_history),
             analysis_cache: self.analysis_cache.clone(),
+            beam_cache: self.beam_cache.clone(),
             next_candidate_id: self.candidate_learning.next_id(),
         }
     }

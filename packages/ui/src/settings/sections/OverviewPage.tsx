@@ -7,7 +7,7 @@ import { useSettings } from "../store";
 import { Toggle } from "../components/Toggle";
 import { SettingsSelect } from "../components/SettingsSelect";
 import { usePendingAction } from "../usePendingAction";
-import type { FuzzyPinyinConfig, OpenCcProfile, PagingShortcutId, ToggleShortcutKeyId } from "../../types";
+import type { CandidateTagConfig, FuzzyPinyinConfig, OpenCcProfile, PagingShortcutId, ToggleShortcutKeyId } from "../../types";
 
 const PRIVACY_GUARANTEES = [
   {
@@ -49,6 +49,13 @@ const FUZZY_PINYIN_OPTIONS: { id: keyof FuzzyPinyinConfig; label: string }[] = [
   { id: "in_ing", label: "in / ing" },
   { id: "n_l", label: "n / l" },
   { id: "f_h", label: "f / h" },
+];
+
+const CANDIDATE_TAG_OPTIONS: { id: keyof CandidateTagConfig; label: string }[] = [
+  { id: "gram", label: "gram" },
+  { id: "user", label: "user" },
+  { id: "onnx", label: "onnx" },
+  { id: "correction", label: "纠错" },
 ];
 
 function withToggled<T extends string>(all: readonly { id: T }[], current: readonly T[], id: T, enabled: boolean): T[] {
@@ -205,6 +212,35 @@ export function OverviewPage() {
               disabled={savingInputPreference}
               onChange={(symbol_enabled) => void saveExtensions({ symbol_enabled }, "符号联想设置已保存，重启引擎后生效")}
             />
+            <div className="setting-line shortcut-setting">
+              <span><strong>候选标签显示</strong><small>候选词旁显示来源与模型小标签；保存后即时生效</small></span>
+              <div className="checkbox-group" role="group" aria-label="候选标签显示">
+                {CANDIDATE_TAG_OPTIONS.map((option) => {
+                  const id = `candidate-tag-${option.id}`;
+                  return (
+                    <label className="checkbox-pill" htmlFor={id} key={option.id}>
+                      <input
+                        id={id}
+                        type="checkbox"
+                        checked={settings.candidate_tags[option.id]}
+                        disabled={savingInputPreference}
+                        onChange={(event) => {
+                          const candidate_tags = {
+                            ...settings.candidate_tags,
+                            [option.id]: event.currentTarget.checked,
+                          };
+                          void saveInputPreference(
+                            { type: "candidate_tags", candidate_tags },
+                            "候选标签设置已保存并生效",
+                          );
+                        }}
+                      />
+                      <span>{option.label}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
             <label className="setting-line" htmlFor="opencc-profile">
               <span><strong>输出字形</strong><small>候选显示与上屏使用所选字形；重启引擎后生效</small></span>
               <SettingsSelect

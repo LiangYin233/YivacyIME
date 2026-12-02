@@ -28,6 +28,12 @@
   "octagram": {
     "context_enabled": true
   },
+  "reranker": {
+    "enabled": true,
+    "min_chars": 4,
+    "min_code_len": 20,
+    "max_candidates": 12
+  },
   "learning": {
     "enabled": true
   },

@@ -18,6 +18,7 @@ use crate::recall::{
     abbreviation_candidates, exact_candidates_and_texts_with_analysis, prefix_candidates,
     prefix_unit_candidates_with_ranking, RecallOptions,
 };
+use crate::reranker::NeuralReranker;
 use crate::scoring::BeamScoringContext;
 use crate::timings::CandidateStageTimings;
 use std::sync::atomic::AtomicBool;
@@ -76,6 +77,7 @@ fn canonicalize_query_code(code: &str) -> String {
 struct RefreshServices<'a> {
     dictionary: &'a MemoryDictionary,
     octagram: Option<&'a OctagramModel>,
+    reranker: Option<&'a NeuralReranker>,
     learning: Option<&'a dyn LearningSink>,
     projection: &'a dyn CandidateTextProjection,
 }
@@ -84,6 +86,7 @@ struct RefreshServices<'a> {
 pub fn refresh(
     dictionary: &MemoryDictionary,
     octagram: Option<&OctagramModel>,
+    reranker: Option<&NeuralReranker>,
     learning: Option<&dyn LearningSink>,
     input: &CandidateInput<'_>,
     projection: &dyn CandidateTextProjection,
@@ -120,6 +123,7 @@ pub fn refresh(
     let services = RefreshServices {
         dictionary,
         octagram,
+        reranker,
         learning,
         projection,
     };
@@ -155,6 +159,7 @@ fn rank_candidates(
     let RefreshServices {
         dictionary,
         octagram,
+        reranker,
         learning,
         projection,
     } = services;
@@ -197,6 +202,7 @@ fn rank_candidates(
         analysis,
         &beam_model_settings,
         scoring,
+        reranker.map(|model| (model, input.parameters.reranker)),
         canonical_code,
         single_final_query,
     );

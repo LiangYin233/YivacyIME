@@ -290,6 +290,7 @@ impl Engine {
         let Some(output) = yivacy_model::refresh(
             self.dictionary.as_ref(),
             self.octagram_model.as_deref(),
+            self.reranker_model.as_deref(),
             self.learning_sink.as_deref(),
             &refresh_input,
             &projection,

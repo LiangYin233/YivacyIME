@@ -45,6 +45,7 @@ Source: "{#SourceDir}\yivacy-server.exe"; DestDir: "{app}"; BeforeInstall: Renam
 Source: "{#SourceDir}\yivacy-ui.exe"; DestDir: "{app}"; BeforeInstall: RenameLockedTarget; Flags: ignoreversion uninsrestartdelete
 Source: "{#SourceDir}\yivacy_tsf.dll"; DestDir: "{app}"; BeforeInstall: RenameLockedTarget; Flags: ignoreversion uninsrestartdelete
 Source: "{#SourceDir}\yivacy_tsf_x86.dll"; DestDir: "{app}"; BeforeInstall: RenameLockedTarget; Flags: ignoreversion uninsrestartdelete
+Source: "{#SourceDir}\onnxruntime.dll"; DestDir: "{app}"; BeforeInstall: RenameLockedTarget; Flags: ignoreversion uninsrestartdelete
 Source: "{#SourceDir}\config.default.json"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
 Source: "{#SourceDir}\manifest.json"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
 Source: "{#SourceDir}\assets\logo.ico"; DestDir: "{app}\assets"; Flags: ignoreversion uninsrestartdelete
@@ -53,6 +54,10 @@ Source: "{#SourceDir}\assets\yivacy-en.ico"; DestDir: "{app}\assets"; Flags: ign
 Source: "{#SourceDir}\assets\extensions\emoji.json"; DestDir: "{app}\assets\extensions"; Flags: ignoreversion uninsrestartdelete
 Source: "{#SourceDir}\assets\extensions\symbol.json"; DestDir: "{app}\assets\extensions"; Flags: ignoreversion uninsrestartdelete
 Source: "{#SourceDir}\assets\extensions\LICENSES"; DestDir: "{app}\assets\extensions"; Flags: ignoreversion uninsrestartdelete
+Source: "{#SourceDir}\assets\reranker\yivacyime_lm.int8.onnx"; DestDir: "{app}\assets\reranker"; Flags: ignoreversion uninsrestartdelete
+Source: "{#SourceDir}\assets\reranker\tokenizer.json"; DestDir: "{app}\assets\reranker"; Flags: ignoreversion uninsrestartdelete
+Source: "{#SourceDir}\assets\reranker\reranker.json"; DestDir: "{app}\assets\reranker"; Flags: ignoreversion uninsrestartdelete
+Source: "{#SourceDir}\assets\reranker\LICENSES"; DestDir: "{app}\assets\reranker"; Flags: ignoreversion uninsrestartdelete
 
 [Icons]
 Name: "{autoprograms}\Yivacy IME 设置"; Filename: "{app}\yivacy-ui.exe"; Parameters: "--settings"; IconFilename: "{app}\assets\logo.ico"

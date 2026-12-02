@@ -128,6 +128,30 @@ macro_rules! yivacy_tests {
                 .unwrap();
             assert!(!state.octagram_context_enabled);
 
+            assert!(initial.reranker_enabled);
+            let state = store
+                .apply(SettingsChange::Reranker { enabled: false })
+                .unwrap();
+            assert!(!state.reranker_enabled);
+
+            assert_eq!(
+                initial.candidate_tags,
+                crate::ui_preferences::CandidateTagConfig::DEFAULT
+            );
+            let custom_tags = crate::ui_preferences::CandidateTagConfig {
+                gram: false,
+                user: true,
+                onnx: false,
+                correction: true,
+            };
+            let state = store
+                .apply(SettingsChange::CandidateTags {
+                    candidate_tags: custom_tags,
+                })
+                .unwrap();
+            assert_eq!(state.candidate_tags, custom_tags);
+            assert_eq!(store.candidate_tags(), custom_tags);
+
             let state = store
                 .apply(SettingsChange::Abbreviation {
                     id: AbbreviationPreset::Retroflex,
@@ -138,10 +162,26 @@ macro_rules! yivacy_tests {
 
             let mut ui = store.candidate_ui();
             ui.candidates_per_page = 5;
-            store
+            let state = store
                 .apply(SettingsChange::CandidateUi { config: ui.clone() })
                 .unwrap();
             assert_eq!(store.candidate_ui().candidates_per_page, 5);
+            assert_eq!(state.candidate_tags, custom_tags);
+            assert_eq!(store.candidate_tags(), custom_tags);
+
+            let updated_tags = crate::ui_preferences::CandidateTagConfig {
+                gram: true,
+                user: false,
+                onnx: true,
+                correction: false,
+            };
+            let state = store
+                .apply(SettingsChange::CandidateTags {
+                    candidate_tags: updated_tags,
+                })
+                .unwrap();
+            assert_eq!(state.candidate_tags, updated_tags);
+            assert_eq!(state.candidate_ui.candidates_per_page, 5);
 
             ui.colors.accent = "bad".into();
             assert_eq!(
@@ -221,6 +261,10 @@ macro_rules! yivacy_tests {
             assert_eq!(
                 store.candidate_ui(),
                 crate::ui_preferences::UiPreferences::default().candidate_ui
+            );
+            assert_eq!(
+                store.candidate_tags(),
+                crate::ui_preferences::CandidateTagConfig::DEFAULT
             );
 
             let engine_restored = restore(&store, ConfigFile::Engine).unwrap();

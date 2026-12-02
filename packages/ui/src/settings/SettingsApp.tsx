@@ -29,7 +29,7 @@ const SECTIONS: Record<SidebarSection, {
   overview: { title: "输入配置", Icon: HomeOutlinedIcon, Page: OverviewPage },
   appearance: { title: "候选框外观", Icon: PaletteOutlinedIcon, Page: AppearancePage },
   dictionaries: { title: "词典管理", Icon: LibraryBooksOutlinedIcon, Page: DictionariesPage },
-  octagram: { title: "搭配模型", Icon: HubOutlinedIcon, Page: OctagramPage },
+  octagram: { title: "语言模型", Icon: HubOutlinedIcon, Page: OctagramPage },
   user: { title: "用户词典", Icon: PersonOutlinedIcon, Page: UserPage },
   system: { title: "系统设置", Icon: SettingsOutlinedIcon, Page: SystemPage },
 };

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use yivacy_ipc::validate_identifier;
 use yivacy_rules::{
     EngineParameters, ExtensionConfig, LearningParameters, OctagramParameters, PinyinParameters,
+    RerankerParameters,
 };
 
 /// The saved log level that enables verbose host diagnostics.
@@ -89,6 +90,7 @@ impl Default for ServerParameters {
 pub struct EngineConfig {
     pub pinyin: PinyinParameters,
     pub octagram: OctagramParameters,
+    pub reranker: RerankerParameters,
     pub learning: LearningParameters,
     pub server: ServerParameters,
 }
@@ -98,6 +100,7 @@ impl EngineConfig {
             EngineParameters {
                 pinyin: self.pinyin,
                 octagram: self.octagram,
+                reranker: self.reranker,
                 learning: self.learning,
             },
             self.server,
@@ -114,11 +117,16 @@ impl Validate for EngineConfig {
         parent: &mut dyn FnMut() -> garde::Path,
         report: &mut garde::Report,
     ) {
-        if let Err(message) =
-            EngineParameters::validate_parts(&self.pinyin, &self.octagram, &self.learning)
-        {
+        if let Err(message) = EngineParameters::validate_parts(
+            &self.pinyin,
+            &self.octagram,
+            &self.reranker,
+            &self.learning,
+        ) {
             let path = if message.starts_with("pinyin.") {
                 parent().join("pinyin")
+            } else if message.starts_with("reranker.") {
+                parent().join("reranker")
             } else {
                 parent()
             };

@@ -11,7 +11,7 @@ use yivacy_engine::CandidateStageTimings;
 use yivacy_engine::{
     load_image_file, Action, Candidate, CandidateSource, ContextScoreSnapshot, Engine,
     ExtensionConfig, LearningEvent, LearningSelectionSignal, LearningSink, LearningToken,
-    OctagramModel,
+    NeuralReranker, NeuralRerankerPaths, OctagramModel,
 };
 use yivacy_user::UserOverlay;
 
@@ -84,6 +84,8 @@ pub struct EvaluationReport {
     pub pack_read_ms: f64,
     pub grammar_load_ms: f64,
     pub grammar_enabled: bool,
+    pub reranker_load_ms: f64,
+    pub reranker_enabled: bool,
     pub incremental: bool,
     pub extensions: ExtensionConfig,
     pub total: usize,
@@ -118,6 +120,7 @@ pub struct StageTimingReport {
     pub decoded_merge: StageTimingSummary,
     pub learning_paths: StageTimingSummary,
     pub final_merge: StageTimingSummary,
+    pub rerank: StageTimingSummary,
     pub cleanup: StageTimingSummary,
     pub snapshot: StageTimingSummary,
     pub beam: BTreeMap<String, StageTimingSummary>,
@@ -138,7 +141,7 @@ pub struct WorkCountSummary {
 }
 
 #[cfg(feature = "benchmark-timings")]
-const STAGE_COUNT: usize = 12;
+const STAGE_COUNT: usize = 13;
 #[cfg(feature = "benchmark-timings")]
 const BEAM_STAGE_COUNT: usize = 7;
 #[cfg(feature = "benchmark-timings")]
@@ -187,6 +190,7 @@ impl StageTimingSamples {
             timings.decoded_merge_ns,
             timings.learning_paths_ns,
             timings.final_merge_ns,
+            timings.rerank_ns,
             timings.cleanup_ns,
             timings.snapshot_ns,
             timings.analysis_ns,
@@ -237,13 +241,14 @@ impl StageTimingSamples {
     }
 
     fn finish(self) -> StageTimingReport {
-        let [classification, decoded_merge, learning_paths, final_merge, cleanup, snapshot, analysis, exact_candidates, decode_beam, abbreviation, prefix_recall, prefix_unit_candidates] =
+        let [classification, decoded_merge, learning_paths, final_merge, rerank, cleanup, snapshot, analysis, exact_candidates, decode_beam, abbreviation, prefix_recall, prefix_unit_candidates] =
             self.stages.map(summarize_times);
         StageTimingReport {
             classification,
             decoded_merge,
             learning_paths,
             final_merge,
+            rerank,
             cleanup,
             snapshot,
             beam: BEAM_STAGE_NAMES
@@ -272,6 +277,7 @@ impl StageTimingSamples {
 pub fn evaluate_file_with_trace(
     dictionary: &Path,
     grammar: Option<&Path>,
+    reranker: Option<&NeuralRerankerPaths>,
     cases: &Path,
     incremental: bool,
     trace_path: Option<&Path>,
@@ -287,6 +293,11 @@ pub fn evaluate_file_with_trace(
         engine = engine.with_octagram_model(Arc::new(OctagramModel::open(path)?));
     }
     let grammar_load_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let start = Instant::now();
+    if let Some(paths) = reranker {
+        engine = engine.with_reranker_model(Arc::new(NeuralReranker::open(paths)?));
+    }
+    let reranker_load_ms = start.elapsed().as_secs_f64() * 1000.0;
     let mut trace = trace_path
         .map(std::fs::File::create)
         .transpose()?
@@ -303,6 +314,8 @@ pub fn evaluate_file_with_trace(
     report.pack_read_ms = pack_read_ms;
     report.grammar_load_ms = grammar_load_ms;
     report.grammar_enabled = grammar.is_some();
+    report.reranker_load_ms = reranker_load_ms;
+    report.reranker_enabled = reranker.is_some();
     Ok(report)
 }
 
@@ -471,6 +484,8 @@ fn evaluate_engine_inner(
         pack_read_ms: 0.0,
         grammar_load_ms: 0.0,
         grammar_enabled: false,
+        reranker_load_ms: 0.0,
+        reranker_enabled: false,
         incremental,
         extensions: engine.extension_config(),
         total: results.len(),

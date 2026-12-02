@@ -1028,6 +1028,7 @@ macro_rules! yivacy_tests {
                 &analysis,
                 &model_settings,
                 scoring,
+                None,
                 "re",
                 false,
             );
@@ -1210,6 +1211,7 @@ macro_rules! yivacy_tests {
                 &dict,
                 None,
                 None,
+                None,
                 &crate::refresh::CandidateInput {
                     code: "tangzhuangma",
                     context: &[],
@@ -1244,6 +1246,7 @@ macro_rules! yivacy_tests {
             let refreshed_gram = crate::refresh::refresh(
                 &dict,
                 Some(&model),
+                None,
                 None,
                 &crate::refresh::CandidateInput {
                     code: "tangzhuangma",
@@ -2187,6 +2190,7 @@ macro_rules! yivacy_tests {
             let out = refresh(
                 &dict,
                 None,
+                None,
                 Some(&sink),
                 &CandidateInput {
                     code: "nihao",
@@ -2211,6 +2215,7 @@ macro_rules! yivacy_tests {
                 &dict,
                 None,
                 None,
+                None,
                 &CandidateInput {
                     code: "zzz",
                     context: &[],
@@ -2231,6 +2236,7 @@ macro_rules! yivacy_tests {
             let cancelled = AtomicBool::new(true);
             assert!(refresh(
                 &dict,
+                None,
                 None,
                 None,
                 &CandidateInput {
@@ -2282,6 +2288,7 @@ macro_rules! yivacy_tests {
 
             let out = refresh(
                 &dict,
+                None,
                 None,
                 None,
                 &CandidateInput {
@@ -2336,6 +2343,7 @@ macro_rules! yivacy_tests {
                 &dict,
                 None,
                 None,
+                None,
                 &CandidateInput {
                     code: "ni",
                     context: &[],
@@ -2368,6 +2376,7 @@ macro_rules! yivacy_tests {
             ]);
             let exact_out = refresh(
                 &exact_dict,
+                None,
                 None,
                 None,
                 &CandidateInput {
@@ -2425,6 +2434,7 @@ macro_rules! yivacy_tests {
                 refresh(
                     &dict,
                     None,
+                None,
                     None,
                     &CandidateInput {
                         code,
@@ -2517,6 +2527,7 @@ macro_rules! yivacy_tests {
                 refresh(
                     &dict,
                     None,
+                None,
                     sink,
                     &CandidateInput {
                         code,
@@ -2686,6 +2697,7 @@ macro_rules! yivacy_tests {
                 let output = refresh(
                     &dict,
                     None,
+                None,
                     None,
                     &CandidateInput {
                         code,
@@ -2727,6 +2739,7 @@ macro_rules! yivacy_tests {
             let disabled = Arc::new(disabled);
             let output = refresh(
                 &dict,
+                None,
                 None,
                 None,
                 &CandidateInput {
@@ -2779,6 +2792,7 @@ macro_rules! yivacy_tests {
                 refresh(
                     &dict,
                     None,
+                None,
                     None,
                     &CandidateInput {
                         code,
@@ -2844,6 +2858,7 @@ macro_rules! yivacy_tests {
                 &cap_dict,
                 None,
                 None,
+                None,
                 &CandidateInput {
                     code: "basale",
                     context: &[],
@@ -2891,6 +2906,7 @@ macro_rules! yivacy_tests {
                 refresh(
                     &dict,
                     octagram,
+                None,
                     None,
                     &CandidateInput {
                         code: "minglingxing",
@@ -2957,6 +2973,7 @@ macro_rules! yivacy_tests {
                 &dict,
                 Some(&model),
                 None,
+                None,
                 &CandidateInput {
                     code: "wobaxide",
                     context: &[],
@@ -2977,6 +2994,7 @@ macro_rules! yivacy_tests {
             let start_out = refresh(
                 &dict,
                 Some(&model),
+                None,
                 None,
                 &CandidateInput {
                     code: "baxide",
@@ -3057,6 +3075,7 @@ macro_rules! yivacy_tests {
                 refresh(
                     &dict,
                     None,
+                None,
                     sink,
                     &CandidateInput {
                         code,
@@ -3197,6 +3216,7 @@ macro_rules! yivacy_tests {
                 &dict,
                 None,
                 None,
+                None,
                 &CandidateInput {
                     code: "luer",
                     context: &[],
@@ -3216,6 +3236,7 @@ macro_rules! yivacy_tests {
 
             let lueshi = refresh(
                 &dict,
+                None,
                 None,
                 None,
                 &CandidateInput {
@@ -3238,6 +3259,7 @@ macro_rules! yivacy_tests {
             // Cross-boundary transposition remains reachable even under accidental full_spelling_coverage.
             let bejiing = refresh(
                 &dict,
+                None,
                 None,
                 None,
                 &CandidateInput {
@@ -3265,6 +3287,7 @@ macro_rules! yivacy_tests {
             let fuzzy_params = Arc::new(fuzzy_raw);
             let fuzzy = refresh(
                 &dict,
+                None,
                 None,
                 None,
                 &CandidateInput {
@@ -3323,6 +3346,7 @@ macro_rules! yivacy_tests {
                 &dict,
                 None,
                 None,
+                None,
                 &CandidateInput {
                     code: "nihaomawomen",
                     context: &[],
@@ -3363,6 +3387,7 @@ macro_rules! yivacy_tests {
             ]);
             let full_vs_corr = refresh(
                 &corr_dict,
+                None,
                 None,
                 None,
                 &CandidateInput {
@@ -3415,6 +3440,7 @@ macro_rules! yivacy_tests {
             let typo_only = refresh(
                 &user_dict,
                 None,
+                None,
                 Some(&sink),
                 &CandidateInput {
                     code: "migntian",
@@ -3432,6 +3458,7 @@ macro_rules! yivacy_tests {
             .unwrap();
             let typo_no_user = refresh(
                 &user_dict,
+                None,
                 None,
                 None,
                 &CandidateInput {
@@ -3481,6 +3508,7 @@ macro_rules! yivacy_tests {
                 &dict,
                 None,
                 None,
+                None,
                 &CandidateInput {
                     code: "zhe",
                     context: &[],
@@ -3500,6 +3528,7 @@ macro_rules! yivacy_tests {
             // Multi-word transition `bai + zhe` rebates particle "着" against boundary penalty.
             let sentence = refresh(
                 &dict,
+                None,
                 None,
                 None,
                 &CandidateInput {
@@ -3552,6 +3581,7 @@ macro_rules! yivacy_tests {
                 let inc = refresh(
                     &dict,
                     None,
+                None,
                     Some(&sink),
                     &CandidateInput {
                         code: prefix,
@@ -3570,6 +3600,7 @@ macro_rules! yivacy_tests {
                 let fresh = refresh(
                     &dict,
                     None,
+                None,
                     Some(&sink),
                     &CandidateInput {
                         code: prefix,
@@ -3639,6 +3670,7 @@ macro_rules! yivacy_tests {
                 refresh(
                     &dict,
                     gram,
+                None,
                     None,
                     &CandidateInput {
                         code,
@@ -3684,6 +3716,7 @@ macro_rules! yivacy_tests {
             let wo_make = refresh(
                 &dict_gram,
                 Some(&gram),
+                None,
                 None,
                 &CandidateInput {
                     code: "wo'make",
@@ -3891,6 +3924,7 @@ macro_rules! yivacy_tests {
             let baseline = crate::refresh::refresh(
                 &dict,
                 Some(&model),
+                None,
                 Some(&sink),
                 &crate::refresh::CandidateInput {
                     code: "tianqi",
@@ -3911,6 +3945,7 @@ macro_rules! yivacy_tests {
             let reranked = crate::refresh::refresh(
                 &dict,
                 Some(&model),
+                None,
                 Some(&sink),
                 &crate::refresh::CandidateInput {
                     code: "tianqi",
@@ -3982,6 +4017,7 @@ macro_rules! yivacy_tests {
                     let inc = crate::refresh::refresh(
                         &dict,
                         octagram,
+                None,
                         None,
                         &crate::refresh::CandidateInput {
                             code: prefix,
@@ -4000,6 +4036,7 @@ macro_rules! yivacy_tests {
                     let fresh = crate::refresh::refresh(
                         &dict,
                         octagram,
+                None,
                         None,
                         &crate::refresh::CandidateInput {
                             code: prefix,
@@ -4027,6 +4064,7 @@ macro_rules! yivacy_tests {
                 let backspaced = crate::refresh::refresh(
                     &dict,
                     octagram,
+                None,
                     None,
                     &crate::refresh::CandidateInput {
                         code: "womenxiawuqutushugua",
@@ -4045,6 +4083,7 @@ macro_rules! yivacy_tests {
                 let fresh_back = crate::refresh::refresh(
                     &dict,
                     octagram,
+                None,
                     None,
                     &crate::refresh::CandidateInput {
                         code: "womenxiawuqutushugua",
@@ -4309,6 +4348,365 @@ macro_rules! yivacy_tests {
                 .edges
                 .iter()
                 .any(|e| e.code_str(&dict) == "word" && !e.penalize_embedded_ascii));
+        }
+    };
+    (reranker) => {
+        use super::*;
+        use std::path::{Path, PathBuf};
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+        use yivacy_dict::{DictionaryEntry, MemoryDictionary};
+        use yivacy_rules::EngineParameters;
+        use yivacy_types::{Candidate, CandidateAttribute, CandidateSource};
+
+        fn repo_root() -> PathBuf {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../..")
+                .canonicalize()
+                .expect("repo root should resolve")
+        }
+
+        fn reranker_test_paths() -> NeuralRerankerPaths {
+            let root = repo_root();
+            let dylib = std::env::var_os("ORT_DYLIB_PATH")
+                .map(PathBuf::from)
+                .filter(|path| path.is_file())
+                .or_else(|| {
+                    let staged = root.join("build/onnxruntime/onnxruntime.dll");
+                    staged.is_file().then_some(staged)
+                });
+            NeuralRerankerPaths::from_dir(root.join("assets/reranker"), dylib)
+        }
+
+        fn assert_close(actual: f32, expected: f32, tol: f32, label: &str) {
+            assert!(
+                (actual - expected).abs() <= tol,
+                "{label}: actual={actual} expected={expected} diff={}",
+                (actual - expected).abs()
+            );
+        }
+
+        #[test]
+        fn bpe_tokenizer_matches_python_golden_ids() {
+            let paths = reranker_test_paths();
+            let tok = BpeTokenizer::from_file(&paths.tokenizer_path).unwrap();
+            assert_eq!(tok.encode_raw("不好意思"), vec![7583]);
+            assert_eq!(tok.encode_raw("今天天气真好"), vec![6704, 7098, 7846]);
+            assert_eq!(
+                tok.encode_raw("人工智能的发展非常迅速"),
+                vec![457, 1868, 7626, 3904, 6784, 6839, 5696, 5749]
+            );
+            assert_eq!(
+                tok.encode_raw("Hello世界123!"),
+                vec![47, 76, 83, 83, 86, 6817, 7049, 26, 8]
+            );
+            assert_eq!(
+                tok.encode_raw("女士旅行攻略"),
+                vec![1517, 1462, 7925, 2558, 3804]
+            );
+        }
+
+        #[test]
+        fn features_and_linear_weights_match_python_golden_values() {
+            let paths = reranker_test_paths();
+            let weights = LinearRerankerWeights::from_file(&paths.weights_path).unwrap();
+
+            assert_eq!(
+                features::resolve_syllables_for_code("nvshilvxinggonglve", "女士旅行攻略"),
+                (
+                    vec![
+                        "nv".to_owned(),
+                        "shi".to_owned(),
+                        "lv".to_owned(),
+                        "xing".to_owned(),
+                        "gong".to_owned(),
+                        "lve".to_owned(),
+                    ],
+                    1.0,
+                    1.0,
+                )
+            );
+            assert_eq!(
+                features::resolve_syllables_for_code("jintiantianqizhenhao", "今天天气真好").1,
+                1.0
+            );
+            assert_eq!(
+                features::resolve_syllables_for_code("jttqzh", "今天天气真好"),
+                (
+                    vec![
+                        "jin".to_owned(),
+                        "tian".to_owned(),
+                        "tian".to_owned(),
+                        "qi".to_owned(),
+                        "zhen".to_owned(),
+                        "hao".to_owned(),
+                    ],
+                    1.0,
+                    0.0,
+                )
+            );
+
+            let cand_bad = Candidate {
+                id: 1,
+                text: "今天天气真豪".to_owned(),
+                consumed_code_len: 20,
+                code: "jintiantianqizhenhao".to_owned(),
+                source: CandidateSource::Dictionary,
+                score_q16: -100_000,
+                attributes: vec![CandidateAttribute::Gram],
+                annotation: None,
+            };
+            let cand_good = Candidate {
+                id: 2,
+                text: "今天天气真好".to_owned(),
+                consumed_code_len: 20,
+                code: "jintiantianqizhenhao".to_owned(),
+                source: CandidateSource::Dictionary,
+                score_q16: -110_000,
+                attributes: Vec::new(),
+                annotation: None,
+            };
+            let rows = features::build_feature_rows(
+                "jintiantianqizhenhao",
+                &[&cand_bad, &cand_good],
+                &[(5.000956, 25.004782), (3.463903, 13.855612)],
+            );
+            let golden0: [f32; 33] = [
+                -1.0, 0.0, -1.0, 1.0, 0.0, 5.000956, 25.004782, 1.0, 1.0, 1.0, 1.0, 1.0, 6.0,
+                1.9459101, 6.0, 14.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0,
+                0.0, 1.0, 0.0, 1.0, 1.0,
+            ];
+            let golden1: [f32; 33] = [
+                -2.0, 0.5, -1.1, -1.0, -0.1, 3.463903, 13.855612, -1.0, -1.0, 0.5, 1.0, 1.0, 6.0,
+                1.9459101, 6.0, 14.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0,
+                0.0, 0.0, 0.0, 2.0, -1.0,
+            ];
+            for i in 0..33 {
+                assert_close(rows[0][i], golden0[i], 1e-4, &format!("feat0[{i}]"));
+                assert_close(rows[1][i], golden1[i], 1e-4, &format!("feat1[{i}]"));
+            }
+            assert_close(weights.score(&rows[0]), 8.879189, 1e-3, "score0");
+            assert_close(weights.score(&rows[1]), 11.823915, 1e-3, "score1");
+
+            // Polyphonic characters (银行 hang, 长城 chang) must still resolve full_pinyin_match/seg_match = 1.0.
+            for (code, text) in [
+                ("zhongguorenminyinhang", "中国人民银行"),
+                ("zhoumoxiangqukanchangchengwenwuzhan", "周末想去看长城文物展"),
+            ] {
+                let cand = Candidate {
+                    id: 1,
+                    text: text.to_owned(),
+                    consumed_code_len: code.len() as u16,
+                    code: code.to_owned(),
+                    source: CandidateSource::Dictionary,
+                    score_q16: -100_000,
+                    attributes: Vec::new(),
+                    annotation: None,
+                };
+                let poly_rows = features::build_feature_rows(code, &[&cand], &[(4.0, 20.0)]);
+                assert_close(poly_rows[0][17], 1.0, 1e-6, "poly full_pinyin_match");
+                assert_close(poly_rows[0][22], 1.0, 1e-6, "poly seg_match");
+                assert_close(poly_rows[0][23], 1.0, 1e-6, "poly seg_full_ratio");
+            }
+        }
+
+        #[test]
+        fn permute_selected_in_place_handles_cycles_and_identity() {
+            let mut items = ["a", "b", "c", "d", "e", "f"];
+            // Indices 1, 2, 4, 5 undergo: two disjoint swaps / 3-cycle + fixed.
+            permute_selected_in_place(&mut items, &[1, 2, 4, 5], &[2, 0, 1, 3]);
+            assert_eq!(items, ["a", "e", "b", "d", "c", "f"]);
+
+            let mut identity = [10, 20, 30];
+            permute_selected_in_place(&mut identity, &[0, 2], &[0, 1]);
+            assert_eq!(identity, [10, 20, 30]);
+        }
+
+        #[test]
+        fn neural_reranker_scores_and_reranks_sentences_while_keeping_short_words() {
+            let paths = reranker_test_paths();
+            let reranker = NeuralReranker::open(&paths).expect("bundled reranker should open");
+
+            let cand_bad = Candidate {
+                id: 1,
+                text: "今天天气真豪".to_owned(),
+                consumed_code_len: 20,
+                code: "jintiantianqizhenhao".to_owned(),
+                source: CandidateSource::Dictionary,
+                score_q16: -100_000,
+                attributes: vec![CandidateAttribute::Gram],
+                annotation: None,
+            };
+            let cand_good = Candidate {
+                id: 2,
+                text: "今天天气真好".to_owned(),
+                consumed_code_len: 20,
+                code: "jintiantianqizhenhao".to_owned(),
+                source: CandidateSource::Dictionary,
+                score_q16: -110_000,
+                attributes: Vec::new(),
+                annotation: None,
+            };
+            let order = reranker
+                .rerank_order("jintiantianqizhenhao", &[&cand_bad, &cand_good], None)
+                .unwrap();
+            assert_eq!(order, vec![1, 0]);
+
+            let ai_bad = Candidate {
+                id: 3,
+                text: "人工只能的发展非常迅速".to_owned(),
+                consumed_code_len: 31,
+                code: "rengongzhinengdefazhanfeichangxunsu".to_owned(),
+                source: CandidateSource::Dictionary,
+                score_q16: -120_000,
+                attributes: Vec::new(),
+                annotation: None,
+            };
+            let ai_good = Candidate {
+                id: 4,
+                text: "人工智能的发展非常迅速".to_owned(),
+                consumed_code_len: 31,
+                code: "rengongzhinengdefazhanfeichangxunsu".to_owned(),
+                source: CandidateSource::Dictionary,
+                score_q16: -130_000,
+                attributes: Vec::new(),
+                annotation: None,
+            };
+            let order_ai = reranker
+                .rerank_order(
+                    "rengongzhinengdefazhanfeichangxunsu",
+                    &[&ai_bad, &ai_good],
+                    None,
+                )
+                .unwrap();
+            assert_eq!(order_ai, vec![1, 0]);
+
+            // Cancellation returns None before scoring.
+            let cancelled = AtomicBool::new(true);
+            assert!(reranker
+                .rerank_order("jintiantianqizhenhao", &[&cand_bad, &cand_good], Some(&cancelled))
+                .is_none());
+
+            // End-to-end refresh test: words with code_len < 20 stay in engine order; code_len >= 20 rerank.
+            struct IdentityProj;
+            impl crate::ranking::CandidateTextProjection for IdentityProj {
+                fn project(&self, text: &str) -> String {
+                    text.to_owned()
+                }
+                fn is_identity(&self) -> bool {
+                    true
+                }
+            }
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("今田", ["jin", "tian"], 100_000),
+                DictionaryEntry::from_syllables("今天", ["jin", "tian"], 95_000),
+                DictionaryEntry::from_syllables("天起", ["tian", "qi"], 100_000),
+                DictionaryEntry::from_syllables("天气", ["tian", "qi"], 95_000),
+                DictionaryEntry::from_syllables("真好", ["zhen", "hao"], 100_000),
+                DictionaryEntry::from_syllables("拟好", ["ni", "hao"], 40_000),
+                DictionaryEntry::from_syllables("你好", ["ni", "hao"], 10_000),
+                DictionaryEntry::from_syllables("天其", ["tian", "qi"], 90_000),
+                DictionaryEntry::from_syllables("今田天起", ["jin", "tian", "tian", "qi"], 120_000),
+                DictionaryEntry::from_syllables("今天天气", ["jin", "tian", "tian", "qi"], 100_000),
+            ]);
+            let params = Arc::new(EngineParameters::default());
+
+            let short_out = crate::refresh::refresh(
+                &dict,
+                None,
+                Some(&reranker),
+                None,
+                &crate::refresh::CandidateInput {
+                    code: "nihao",
+                    context: &[],
+                    octagram_context: "",
+                    prior_utf16_len: 0,
+                    parameters: &params,
+                    previous_analysis: None,
+                    previous_beam_cache: None,
+                    cancellation: None,
+                },
+                &IdentityProj,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(short_out.candidates[0].candidate.text, "拟好");
+            assert!(!short_out.candidates[0]
+                .candidate
+                .has_attribute(CandidateAttribute::Onnx));
+
+            // 4-char phrase with code_len = 14 (< 20) stays in engine order.
+            let phrase_out = crate::refresh::refresh(
+                &dict,
+                None,
+                Some(&reranker),
+                None,
+                &crate::refresh::CandidateInput {
+                    code: "jintiantianqi",
+                    context: &[],
+                    octagram_context: "",
+                    prior_utf16_len: 0,
+                    parameters: &params,
+                    previous_analysis: None,
+                    previous_beam_cache: None,
+                    cancellation: None,
+                },
+                &IdentityProj,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(phrase_out.candidates[0].candidate.text, "今田天起");
+            assert!(!phrase_out.candidates[0]
+                .candidate
+                .has_attribute(CandidateAttribute::Onnx));
+
+            let baseline_sent = crate::refresh::refresh(
+                &dict,
+                None,
+                None,
+                None,
+                &crate::refresh::CandidateInput {
+                    code: "jintiantianqizhenhao",
+                    context: &[],
+                    octagram_context: "",
+                    prior_utf16_len: 0,
+                    parameters: &params,
+                    previous_analysis: None,
+                    previous_beam_cache: None,
+                    cancellation: None,
+                },
+                &IdentityProj,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(baseline_sent.candidates[0].candidate.text, "今田天起真好");
+            assert!(!baseline_sent.candidates[0]
+                .candidate
+                .has_attribute(CandidateAttribute::Onnx));
+
+            let sent_out = crate::refresh::refresh(
+                &dict,
+                None,
+                Some(&reranker),
+                None,
+                &crate::refresh::CandidateInput {
+                    code: "jintiantianqizhenhao",
+                    context: &[],
+                    octagram_context: "",
+                    prior_utf16_len: 0,
+                    parameters: &params,
+                    previous_analysis: None,
+                    previous_beam_cache: None,
+                    cancellation: None,
+                },
+                &IdentityProj,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(sent_out.candidates[0].candidate.text, "今天天气真好");
+            assert!(sent_out.candidates[0]
+                .candidate
+                .has_attribute(CandidateAttribute::Onnx));
         }
     };
 }

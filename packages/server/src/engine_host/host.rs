@@ -10,7 +10,8 @@ use std::sync::Arc;
 use yivacy_engine::{
     Action, CandidateQuery, CandidateQueryResult, ConfigKeyMapping, Engine, EngineOpenOptions,
     EngineOpenStage, ErrorCode, ExtensionResources, KeyInputEvent, KeyRoutingContext,
-    KeyRoutingDecision, LearningSink, Session, Snapshot, SnapshotStatus, YivacyError,
+    KeyRoutingDecision, LearningSink, NeuralRerankerPaths, Session, Snapshot, SnapshotStatus,
+    YivacyError,
 };
 use yivacy_host::{DataRoot, DataTransaction, ExtensionConfig};
 use yivacy_ipc::engine::{
@@ -39,6 +40,7 @@ pub struct HostOptions {
     #[cfg(test)]
     pub data_dir: PathBuf,
     pub octagram_model_id: Option<String>,
+    pub reranker_paths: Option<NeuralRerankerPaths>,
     pub parameters: Arc<yivacy_engine::EngineParameters>,
     pub key_mappings: Vec<ConfigKeyMapping>,
     pub debug_logging: bool,
@@ -54,6 +56,7 @@ impl Default for HostOptions {
             #[cfg(test)]
             data_dir: PathBuf::new(),
             octagram_model_id: None,
+            reranker_paths: None,
             parameters: Arc::clone(yivacy_engine::default_engine_parameters()),
             key_mappings: Vec::new(),
             debug_logging: false,
@@ -82,6 +85,7 @@ pub enum HostError {
     DataLayout,
     Dictionary(u32),
     Octagram(u32),
+    Reranker(u32),
     EngineConfiguration(u32),
 }
 
@@ -94,6 +98,7 @@ impl fmt::Display for HostError {
             Self::DataLayout => write!(f, "the data directory layout could not be created"),
             Self::Dictionary(code) => write!(f, "dictionary load failed ({code})"),
             Self::Octagram(code) => write!(f, "Octagram model load failed ({code})"),
+            Self::Reranker(code) => write!(f, "neural reranker load failed ({code})"),
             Self::EngineConfiguration(code) => write!(f, "engine configuration failed ({code})"),
         }
     }
@@ -676,6 +681,7 @@ impl EngineHost {
         let mut open_options = EngineOpenOptions::new(dictionary_path);
         open_options.allow_missing_dictionary = allow_missing_dictionary;
         open_options.octagram_path = octagram_path;
+        open_options.reranker_paths = options.reranker_paths;
         open_options.parameters = Arc::clone(&options.parameters);
         open_options.extension_config = options.extensions;
         open_options.extension_resources = options.extension_resources;
@@ -689,6 +695,7 @@ impl EngineHost {
             match failure.stage {
                 EngineOpenStage::Dictionary => HostError::Dictionary(code),
                 EngineOpenStage::Octagram => HostError::Octagram(code),
+                EngineOpenStage::Reranker => HostError::Reranker(code),
                 EngineOpenStage::Parameters => HostError::EngineConfiguration(code),
             }
         })?;

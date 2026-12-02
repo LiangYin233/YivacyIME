@@ -25,7 +25,9 @@ pub use data_transaction::{DataTransaction, StagedResource};
 pub use installed_resources::{
     BuildManifest, DiagnosticSeverity, ImportDiagnostic, InstalledResources, SourceFile,
 };
-pub use yivacy_rules::{AbbreviationConfig, ExtensionConfig, FuzzyPinyinConfig, OpenCcProfile};
+pub use yivacy_rules::{
+    AbbreviationConfig, ExtensionConfig, FuzzyPinyinConfig, OpenCcProfile, RerankerParameters,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DataError {

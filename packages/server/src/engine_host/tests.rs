@@ -336,6 +336,7 @@ macro_rules! yivacy_tests {
                 .map(|&id| CandidateItem {
                     id,
                     text: id.to_string(),
+                    tags: Vec::new(),
                     annotation: None,
                 })
                 .collect();
@@ -1105,6 +1106,7 @@ macro_rules! yivacy_tests {
                         CandidateAttribute::Abbreviation,
                         CandidateAttribute::Correction,
                         CandidateAttribute::Gram,
+                        CandidateAttribute::Onnx,
                         CandidateAttribute::User,
                     ],
                     annotation: Some("hint".into()),
@@ -1125,9 +1127,15 @@ macro_rules! yivacy_tests {
 
             let items = candidate_items(&snapshot);
             assert_eq!(
-                items[0].annotation.as_deref(),
-                Some("纠错 · gram · user · hint")
+                items[0].tags,
+                vec![
+                    yivacy_ipc::CandidateTag::Correction,
+                    yivacy_ipc::CandidateTag::Gram,
+                    yivacy_ipc::CandidateTag::Onnx,
+                    yivacy_ipc::CandidateTag::User,
+                ]
             );
+            assert_eq!(items[0].annotation.as_deref(), Some("hint"));
             let host = host_candidates(&items, snapshot.generation, true);
             assert_eq!(host.candidates[0].text, "你好");
             assert_eq!(host.generation, 7);

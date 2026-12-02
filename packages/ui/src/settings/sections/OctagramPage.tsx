@@ -11,6 +11,7 @@ export function OctagramPage() {
   const busy = blocking !== null;
   const { accept, chooseOctagram, handlePreviewOctagram } = useOctagramImport(update, showToast);
   const models = settings.octagram_models;
+  const enabledCount = models.filter((item) => item.enabled).length;
 
   const setEnabled = async (item: OctagramModelItem, enabled: boolean) => {
     await update(
@@ -29,23 +30,50 @@ export function OctagramPage() {
 
   return (
     <div className="page-stack">
-      <section className="section-band compact-band">
-        <div className="section-copy">
-          <h2>Octagram 搭配模型</h2>
+      <section className="panel lm-card" aria-label="内置神经重排模型设置">
+        <div className="lm-card-row">
+          <div className="lm-card-copy">
+            <div className="lm-card-title">
+              <h2>神经重排模型</h2>
+              <span className="lm-badge">随包内置</span>
+            </div>
+            <p className="lm-card-desc">
+              YivacyIME-LM（INT8 ONNX），在长句完整输入上结合语言先验与拼音特征重排 ≥4 字候选；重启引擎后生效
+            </p>
+          </div>
+          <Toggle
+            id="reranker-enabled-toggle"
+            ariaLabel="启用内置神经重排模型"
+            checked={settings.reranker_enabled}
+            disabled={busy}
+            onChange={(enabled) => {
+              void update(
+                { type: "reranker", enabled },
+                enabled
+                  ? "内置神经重排模型已开启，重启引擎后生效"
+                  : "内置神经重排模型已关闭，重启引擎后生效",
+              );
+            }}
+          />
         </div>
-        <FileImportSection
-          label="导入模型"
-          inputId="octagram-file-input"
-          accept={accept}
-          disabled={busy}
-          onChoose={() => void chooseOctagram()}
-          onPreviewFileSelected={handlePreviewOctagram}
-        />
       </section>
 
       <section className="panel table-panel octagram-panel" aria-label="已安装 Octagram 模型">
-        <div className="table-toolbar">
-          <div className="table-summary"><strong>{models.length}</strong> 个模型 <span>·</span> {models.filter((item) => item.enabled).length} 个已启用</div>
+        <div className="lm-panel-header">
+          <div className="lm-panel-heading">
+            <h2>Octagram 搭配模型</h2>
+            <div className="table-summary">
+              <strong>{models.length}</strong> 个模型 <span>·</span> {enabledCount} 个已启用
+            </div>
+          </div>
+          <FileImportSection
+            label="导入模型"
+            inputId="octagram-file-input"
+            accept={accept}
+            disabled={busy}
+            onChoose={() => void chooseOctagram()}
+            onPreviewFileSelected={handlePreviewOctagram}
+          />
         </div>
         {models.length ? (
           <div className="octagram-list">
@@ -66,36 +94,34 @@ export function OctagramPage() {
             <span>导入 Rime::Grammar/1.0 `.gram` 文件后，可在这里切换当前模型。</span>
           </div>
         )}
-      </section>
-
-      <section className="panel settings-card octagram-context-card" aria-label="搭配上下文设置">
-        <div className="setting-list">
-          <div className="setting-line">
-            <span>
-              <strong>会话内连续上屏上下文</strong>
-              <small>保留同会话已上屏文字作搭配前文；重启引擎后生效</small>
-            </span>
-            <Toggle
-              id="octagram-context-toggle"
-              ariaLabel="会话内连续上屏上下文"
-              checked={settings.octagram_context_enabled}
-              disabled={busy}
-              onChange={(enabled) => {
-                void update(
-                  { type: "octagram_context", enabled },
-                  enabled
-                    ? "会话内连续上屏上下文已开启，重启引擎后生效"
-                    : "会话内连续上屏上下文已关闭，重启引擎后生效",
-                );
-              }}
-            />
+        <div className="lm-panel-footer">
+          <div className="lm-card-copy">
+            <strong>会话内连续上屏上下文</strong>
+            <p className="lm-card-desc">保留同会话已上屏文字作搭配前文；重启引擎后生效</p>
           </div>
+          <Toggle
+            id="octagram-context-toggle"
+            ariaLabel="会话内连续上屏上下文"
+            checked={settings.octagram_context_enabled}
+            disabled={busy}
+            onChange={(enabled) => {
+              void update(
+                { type: "octagram_context", enabled },
+                enabled
+                  ? "会话内连续上屏上下文已开启，重启引擎后生效"
+                  : "会话内连续上屏上下文已关闭，重启引擎后生效",
+              );
+            }}
+          />
         </div>
       </section>
 
       <section className="callout octagram-callout">
         <span className="callout-icon"><InfoOutlinedIcon fontSize="inherit" /></span>
-        <div><strong>Octagram 会帮你调整词组候选顺序</strong><p>输入一串拼音时，它会参考前面词语和候选词之间的搭配，把更连贯的组合排在前面。它只调整候选顺序，不会修改词典内容。切换模型后重启引擎使设置生效；删除模型时引擎会自动重启。</p></div>
+        <div>
+          <strong>语言模型协同改善长句候选顺序</strong>
+          <p>Octagram 在解码阶段根据词语搭配提升长句召回；随包内置的神经重排模型会在 ≥4 字完整输入上结合上下文概率进一步重排候选，两者都不修改词典内容。修改设置或切换模型后请重启引擎使之生效；删除 Octagram 模型时引擎会自动重启。</p>
+        </div>
       </section>
     </div>
   );

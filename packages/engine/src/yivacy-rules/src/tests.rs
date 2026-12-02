@@ -156,12 +156,17 @@ macro_rules! yivacy_tests {
                 br#"{
                     "learning": {"enabled": false},
                     "octagram": {"context_enabled": false},
+                    "reranker": {"enabled": false, "min_chars": 6, "min_code_len": 24, "max_candidates": 8},
                     "pinyin": {"max_correction_edits": 0}
                 }"#,
             )
             .unwrap();
             assert!(!partial.learning.enabled);
             assert!(!partial.octagram.context_enabled);
+            assert!(!partial.reranker.enabled);
+            assert_eq!(partial.reranker.min_chars, 6);
+            assert_eq!(partial.reranker.min_code_len, 24);
+            assert_eq!(partial.reranker.max_candidates, 8);
             assert_eq!(partial.pinyin.max_correction_edits, 0);
         }
 
@@ -169,6 +174,7 @@ macro_rules! yivacy_tests {
         fn strict_json_rejects_unknown_fields_and_trailing_bytes() {
             assert!(parse_engine_parameters_json(br#"{"unknown":1}"#).is_err());
             assert!(parse_engine_parameters_json(br#"{"pinyin":{"unknown":1}}"#).is_err());
+            assert!(parse_engine_parameters_json(br#"{"reranker":{"unknown":1}}"#).is_err());
             assert!(parse_engine_parameters_json(b"{} extra").is_err());
             assert!(
                 parse_engine_parameters_json(br#"{"pinyin":{"max_correction_edits":"wide"}}"#)
@@ -189,6 +195,22 @@ macro_rules! yivacy_tests {
             }];
             let err = bad_abbr.validate().unwrap_err();
             assert!(err.contains("pinyin.abbreviations"), "{err}");
+
+            let mut bad_reranker_chars = EngineParameters::default();
+            bad_reranker_chars.reranker.min_chars = 1;
+            let err = bad_reranker_chars.validate().unwrap_err();
+            assert!(err.contains("reranker.min_chars"), "{err}");
+
+            let mut bad_reranker_code_len = EngineParameters::default();
+            bad_reranker_code_len.reranker.min_code_len =
+                RerankerParameters::MIN_CODE_LEN_LIMIT + 1;
+            let err = bad_reranker_code_len.validate().unwrap_err();
+            assert!(err.contains("reranker.min_code_len"), "{err}");
+
+            let mut bad_reranker_cands = EngineParameters::default();
+            bad_reranker_cands.reranker.max_candidates = RerankerParameters::MAX_CANDIDATES_LIMIT + 1;
+            let err = bad_reranker_cands.validate().unwrap_err();
+            assert!(err.contains("reranker.max_candidates"), "{err}");
         }
     };
 }

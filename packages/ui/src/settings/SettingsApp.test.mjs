@@ -190,7 +190,7 @@ test("SettingsApp shows a single inert overlay for pause-engine updates and User
     try {
       await flushUi(4);
       const navButtons = () => Array.from(mounted.container.querySelectorAll(".settings-nav .nav-item"));
-      await clickElement(navButtons().find((btn) => btn.textContent?.includes("搭配模型")));
+      await clickElement(navButtons().find((btn) => btn.textContent?.includes("语言模型")));
       await clickElement(mounted.container.querySelector(".octagram-remove"));
 
       assert.equal(mounted.container.querySelectorAll(".dictionary-import-overlay").length, 1);

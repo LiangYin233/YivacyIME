@@ -1,7 +1,7 @@
 import type {
-  AbbreviationPresetId, CandidateUiConfig, ConfigIssue, EngineRuntimeStatus, ExtensionConfig,
-  FuzzyPinyinConfig, GuideExternalLink, PagingShortcutId, SettingsSection, SettingsState,
-  ToggleShortcutKeyId, UserDictionaryCounts, UserDictionaryLayer, UserDictionaryPage,
+  AbbreviationPresetId, CandidateTagConfig, CandidateUiConfig, ConfigIssue, EngineRuntimeStatus,
+  ExtensionConfig, FuzzyPinyinConfig, GuideExternalLink, PagingShortcutId, SettingsSection,
+  SettingsState, ToggleShortcutKeyId, UserDictionaryCounts, UserDictionaryLayer, UserDictionaryPage,
 } from "./types";
 
 type SettingsUpdate = Omit<SettingsState, "dictionaries" | "octagram_models">
@@ -12,6 +12,7 @@ export type SettingsChange =
   | { type: "candidate_ui"; config: CandidateUiConfig }
   | { type: "learning"; enabled: boolean }
   | { type: "extensions"; extensions: ExtensionConfig }
+  | { type: "candidate_tags"; candidate_tags: CandidateTagConfig }
   | { type: "log_level"; level: string }
   | { type: "toggle_shortcuts"; keys: ToggleShortcutKeyId[] }
   | { type: "paging_shortcut"; id: PagingShortcutId; enabled: boolean }
@@ -23,7 +24,8 @@ export type SettingsChange =
   | { type: "import_octagram_model"; path: string }
   | { type: "remove_octagram_model"; id: string }
   | { type: "octagram_model_enabled"; id: string; enabled: boolean }
-  | { type: "octagram_context"; enabled: boolean };
+  | { type: "octagram_context"; enabled: boolean }
+  | { type: "reranker"; enabled: boolean };
 
 export type SettingsCommands = {
   settings_get_state: Command<undefined, SettingsState>;
@@ -40,6 +42,7 @@ export type SettingsCommands = {
   settings_open_guide_link: Command<{ link: GuideExternalLink }, null>;
   settings_take_pending_section: Command<undefined, SettingsSection | null>;
   candidate_get_ui_config: Command<undefined, CandidateUiConfig>;
+  candidate_get_tags: Command<undefined, CandidateTagConfig>;
   settings_update: Command<{ change: SettingsChange }, SettingsUpdate>;
 };
 

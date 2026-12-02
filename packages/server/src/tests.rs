@@ -126,6 +126,7 @@ macro_rules! yivacy_tests {
                     .map(|id| CandidateItem {
                         id,
                         text: format!("候{id}"),
+                        tags: Vec::new(),
                         annotation: None,
                     })
                     .collect(),

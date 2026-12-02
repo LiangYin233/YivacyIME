@@ -229,6 +229,9 @@ fn run(options: Options) -> ExitCode {
             Ok(config) => config.into_parts(),
             Err(error) => return runtime_settings_error(error),
         };
+    if engine_parameters.reranker.enabled {
+        host_options.reranker_paths = resolve_bundled_reranker_paths();
+    }
     server_options.parameters = server_parameters;
     host_options.parameters = Arc::new(engine_parameters);
     let host = match EngineHost::open_with_transaction(host_options, &transaction) {
@@ -262,6 +265,27 @@ fn run(options: Options) -> ExitCode {
             ExitCode::from(EXIT_SERVER)
         }
     }
+}
+
+#[cfg(windows)]
+fn resolve_bundled_reranker_paths() -> Option<yivacy_engine::NeuralRerankerPaths> {
+    let exe = std::env::current_exe().ok()?;
+    let exe_dir = exe.parent()?;
+    let reranker_dir = exe_dir.join(yivacy_host::package::DEFAULT_RERANKER_DIR);
+    let paths =
+        yivacy_engine::NeuralRerankerPaths::from_dir(&reranker_dir, resolve_ort_dylib(exe_dir));
+    paths.onnx_path.is_file().then_some(paths)
+}
+
+#[cfg(windows)]
+fn resolve_ort_dylib(exe_dir: &Path) -> Option<PathBuf> {
+    let sibling = exe_dir.join(yivacy_host::package::ONNXRUNTIME_DLL_NAME);
+    if sibling.is_file() {
+        return Some(sibling);
+    }
+    std::env::var_os("ORT_DYLIB_PATH")
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
 }
 
 fn load_extension_resources(

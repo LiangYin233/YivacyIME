@@ -24,6 +24,8 @@ pub struct CandidateStageTimings {
     #[cfg(feature = "benchmark-timings")]
     pub final_merge_ns: u64,
     #[cfg(feature = "benchmark-timings")]
+    pub rerank_ns: u64,
+    #[cfg(feature = "benchmark-timings")]
     pub cleanup_ns: u64,
     #[cfg(feature = "benchmark-timings")]
     pub snapshot_ns: u64,

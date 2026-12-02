@@ -137,12 +137,14 @@ macro_rules! yivacy_tests {
                     CandidateItem {
                         id: 101,
                         text: "一".into(),
+                        tags: Vec::new(),
                         annotation: None,
                     },
                     CandidateItem {
                         id: 102,
                         text: "二".into(),
-                        annotation: Some("user".into()),
+                        tags: vec![yivacy_ipc::CandidateTag::User],
+                        annotation: None,
                     },
                 ],
             }
@@ -164,6 +166,7 @@ macro_rules! yivacy_tests {
                 .append_candidates(&[CandidateItem {
                     id: 103,
                     text: "三".into(),
+                    tags: Vec::new(),
                     annotation: None,
                 }])
                 .expect("tail append should succeed");
@@ -289,6 +292,7 @@ macro_rules! yivacy_tests {
                 candidates: vec![CandidateItem {
                     id: 1,
                     text: "测".into(),
+                    tags: Vec::new(),
                     annotation: None,
                 }],
             };
@@ -364,6 +368,23 @@ macro_rules! yivacy_tests {
         fn default_ui_preferences_are_valid_and_malformed_inputs_fail_validation() {
             let prefs = UiPreferences::default();
             assert!(prefs.validate().is_ok());
+            assert_eq!(prefs.candidate_tags, CandidateTagConfig::DEFAULT);
+
+            let partial_tags: UiPreferences =
+                serde_json::from_str(r#"{"candidate_tags":{"onnx":false}}"#).unwrap();
+            assert_eq!(
+                partial_tags.candidate_tags,
+                CandidateTagConfig {
+                    gram: true,
+                    user: true,
+                    onnx: false,
+                    correction: true,
+                }
+            );
+            assert!(serde_json::from_str::<UiPreferences>(
+                r#"{"candidate_tags":{"unknown":true}}"#
+            )
+            .is_err());
 
             // 8-digit RGBA hex is accepted alongside 6-digit RGB hex.
             let mut with_alpha = prefs.clone();

@@ -16,11 +16,23 @@ pub struct ScreenRect {
     pub bottom: i32,
 }
 
+/// Engine-emitted candidate provenance/model badge carried to the UI for display filtering.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateTag {
+    Correction,
+    Gram,
+    Onnx,
+    User,
+}
+
 /// One candidate row rendered by the candidate window.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CandidateItem {
     pub id: u32,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<CandidateTag>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub annotation: Option<String>,
 }

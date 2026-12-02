@@ -1,8 +1,8 @@
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 import { hasTauri, invokeSettings } from "../ipc";
-import type { CandidateUiConfig } from "../types";
-import { DEFAULT_CANDIDATE_UI } from "./appearance";
+import type { CandidateTagConfig, CandidateUiConfig } from "../types";
+import { DEFAULT_CANDIDATE_TAGS, DEFAULT_CANDIDATE_UI } from "./appearance";
 
 /**
  * Subscribes the candidate window to appearance changes.
@@ -30,4 +30,25 @@ export function useCandidateAppearance() {
     return () => { disposed = true; unlisten?.(); };
   }, []);
   return appearance;
+}
+
+export function useCandidateTags(): CandidateTagConfig {
+  const [tags, setTags] = useState<CandidateTagConfig>(DEFAULT_CANDIDATE_TAGS);
+  useEffect(() => {
+    if (!hasTauri) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    let receivedChange = false;
+    void listen<CandidateTagConfig>("candidate-tags-changed", (event) => {
+      receivedChange = true;
+      setTags(event.payload);
+    }).then(async (dispose) => {
+      if (disposed) { dispose(); return; }
+      unlisten = dispose;
+      const saved = await invokeSettings("candidate_get_tags", undefined);
+      if (saved && !disposed && !receivedChange) setTags(saved);
+    }).catch((error) => console.error("候选标签配置订阅失败", error));
+    return () => { disposed = true; unlisten?.(); };
+  }, []);
+  return tags;
 }

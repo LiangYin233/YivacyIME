@@ -4,7 +4,7 @@ use crate::error::UiError;
 use crate::settings::abbreviations::{self, AbbreviationPreset};
 use crate::settings::catalog::{discover_dictionaries, discover_octagram_models};
 use crate::settings::{dictionaries, octagram, SettingsChange, SettingsState};
-use crate::ui_preferences::{self, CandidateUiConfig, UiPreferences};
+use crate::ui_preferences::{self, CandidateTagConfig, CandidateUiConfig, UiPreferences};
 use yivacy_host::key_mappings::{PagingShortcut, ToggleShortcutKey};
 use yivacy_host::{
     ConfigError, DataRoot, DataTransaction, EngineConfig, ExtensionConfig,
@@ -32,7 +32,7 @@ pub(crate) fn ensure_layout(root: &DataRoot) -> Result<(), UiError> {
 #[derive(Clone)]
 pub(crate) struct SettingsStateStore {
     root: DataRoot,
-    candidate_ui: std::sync::Arc<std::sync::RwLock<CandidateUiConfig>>,
+    ui_preferences: std::sync::Arc<std::sync::RwLock<UiPreferences>>,
 }
 
 impl Default for SettingsStateStore {
@@ -45,12 +45,13 @@ impl SettingsStateStore {
     pub(crate) fn apply(&self, change: SettingsChange) -> Result<SettingsState, UiError> {
         use SettingsChange::*;
         match change {
-            CandidateUi { config } => self.update_ui_preferences(config),
+            CandidateUi { config } => self.update_candidate_ui(config),
             Learning { enabled } => self.update_engine_parameters(|engine| {
                 engine.learning.enabled = enabled;
                 Ok(())
             }),
             Extensions { extensions } => self.set_extensions(extensions),
+            CandidateTags { candidate_tags } => self.update_candidate_tags(candidate_tags),
             LogLevel { level } => self.update_runtime_config(|config| {
                 if !matches!(level.as_str(), "error" | "warn" | "info" | "debug") {
                     return Err(UiError::new("invalid_log_level"));
@@ -81,28 +82,42 @@ impl SettingsStateStore {
                 engine.octagram.context_enabled = enabled;
                 Ok(())
             }),
+            Reranker { enabled } => self.update_engine_parameters(|engine| {
+                engine.reranker.enabled = enabled;
+                Ok(())
+            }),
         }
     }
 
     pub(crate) fn for_root(root: DataRoot) -> Self {
-        let candidate_ui = std::sync::Arc::new(std::sync::RwLock::new(
-            ui_preferences::load(&root).candidate_ui,
-        ));
-        Self { root, candidate_ui }
+        let ui_preferences =
+            std::sync::Arc::new(std::sync::RwLock::new(ui_preferences::load(&root)));
+        Self {
+            root,
+            ui_preferences,
+        }
     }
 
-    pub(crate) fn candidate_ui(&self) -> CandidateUiConfig {
-        self.candidate_ui
+    pub(crate) fn ui_preferences(&self) -> UiPreferences {
+        self.ui_preferences
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
 
-    pub(crate) fn publish_candidate_ui(&self, config: CandidateUiConfig) {
+    pub(crate) fn candidate_ui(&self) -> CandidateUiConfig {
+        self.ui_preferences().candidate_ui
+    }
+
+    pub(crate) fn candidate_tags(&self) -> CandidateTagConfig {
+        self.ui_preferences().candidate_tags
+    }
+
+    pub(crate) fn publish_ui_preferences(&self, preferences: UiPreferences) {
         *self
-            .candidate_ui
+            .ui_preferences
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = config;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = preferences;
     }
 
     pub(crate) fn root(&self) -> &DataRoot {
@@ -128,7 +143,7 @@ impl SettingsStateStore {
     ) -> Result<SettingsState, UiError> {
         self.in_transaction(|transaction| {
             let config = read_runtime_config(transaction)?;
-            let candidate_ui = read_candidate_ui(transaction)?;
+            let ui_preferences = read_ui_preferences(transaction)?;
             let engine = transaction
                 .update_engine_parameters(|engine| update(engine).map_err(UpdateError::Change))
                 .map_err(|error| map_update_error(error, "engine_parameters"))?;
@@ -136,7 +151,7 @@ impl SettingsStateStore {
                 transaction,
                 &config,
                 &engine,
-                candidate_ui,
+                ui_preferences,
                 SettingsResources::None,
             ))
         })
@@ -165,17 +180,35 @@ impl SettingsStateStore {
         })
     }
 
-    pub(crate) fn update_ui_preferences(
+    pub(crate) fn update_candidate_ui(
         &self,
         candidate_ui: CandidateUiConfig,
     ) -> Result<SettingsState, UiError> {
-        let next = self.in_transaction(|transaction| {
+        self.update_ui_preferences(|preferences| {
+            preferences.candidate_ui = candidate_ui;
+        })
+    }
+
+    pub(crate) fn update_candidate_tags(
+        &self,
+        candidate_tags: CandidateTagConfig,
+    ) -> Result<SettingsState, UiError> {
+        self.update_ui_preferences(|preferences| {
+            preferences.candidate_tags = candidate_tags;
+        })
+    }
+
+    fn update_ui_preferences(
+        &self,
+        update: impl FnOnce(&mut UiPreferences),
+    ) -> Result<SettingsState, UiError> {
+        let (next, preferences) = self.in_transaction(|transaction| {
             let config = read_runtime_config(transaction)?;
             let engine = read_engine_parameters(transaction)?;
+            let mut preferences = read_ui_preferences(transaction)?;
+            update(&mut preferences);
             transaction
-                .write_ui_document(&UiPreferences {
-                    candidate_ui: candidate_ui.clone(),
-                })
+                .write_ui_document(&preferences)
                 .map_err(|error| {
                     if error.kind == yivacy_host::DataError::InvalidConfig {
                         UiError::new("invalid_candidate_ui")
@@ -183,15 +216,16 @@ impl SettingsStateStore {
                         UiError::new("ui_preferences_write_failed")
                     }
                 })?;
-            Ok(settings_from_parts(
+            let state = settings_from_parts(
                 transaction,
                 &config,
                 &engine,
-                candidate_ui.clone(),
+                preferences.clone(),
                 SettingsResources::None,
-            ))
+            );
+            Ok((state, preferences))
         })?;
-        self.publish_candidate_ui(candidate_ui);
+        self.publish_ui_preferences(preferences);
         Ok(next)
     }
 
@@ -261,13 +295,13 @@ pub(crate) fn project_runtime_change(
 ) -> Result<SettingsState, UiError> {
     ensure_layout(transaction)?;
     let engine = read_engine_parameters(transaction)?;
-    let candidate_ui = read_candidate_ui(transaction)?;
+    let ui_preferences = read_ui_preferences(transaction)?;
     let config = apply(transaction)?;
     Ok(settings_from_parts(
         transaction,
         &config,
         &engine,
-        candidate_ui,
+        ui_preferences,
         resources,
     ))
 }
@@ -278,12 +312,12 @@ fn project_state(
 ) -> Result<SettingsState, UiError> {
     let config = read_runtime_config(transaction)?;
     let engine = read_engine_parameters(transaction)?;
-    let candidate_ui = read_candidate_ui(transaction)?;
+    let ui_preferences = read_ui_preferences(transaction)?;
     Ok(settings_from_parts(
         transaction,
         &config,
         &engine,
-        candidate_ui,
+        ui_preferences,
         resources,
     ))
 }
@@ -302,26 +336,27 @@ fn read_engine_parameters(transaction: &DataTransaction<'_>) -> Result<EngineCon
         .map(Option::unwrap_or_default)
 }
 
-fn read_candidate_ui(transaction: &DataTransaction<'_>) -> Result<CandidateUiConfig, UiError> {
-    crate::ui_preferences::read(transaction)
-        .map(|preferences| preferences.unwrap_or_default().candidate_ui)
+fn read_ui_preferences(transaction: &DataTransaction<'_>) -> Result<UiPreferences, UiError> {
+    crate::ui_preferences::read(transaction).map(Option::unwrap_or_default)
 }
 
 fn settings_from_parts(
     root: &DataRoot,
     config: &StoredRuntimeConfig,
     engine: &EngineConfig,
-    candidate_ui: CandidateUiConfig,
+    ui_preferences: UiPreferences,
     resources: SettingsResources,
 ) -> SettingsState {
     let (first_letter_abbreviation, retroflex_abbreviation) =
         abbreviations::selection(&engine.pinyin.abbreviations);
     let mut settings = SettingsState {
         toggle_input_shortcuts: config.toggle_input_shortcuts.clone(),
-        candidate_ui,
+        candidate_ui: ui_preferences.candidate_ui,
         extensions: config.extensions,
+        candidate_tags: ui_preferences.candidate_tags,
         learning_enabled: engine.learning.enabled,
         octagram_context_enabled: engine.octagram.context_enabled,
+        reranker_enabled: engine.reranker.enabled,
         first_letter_abbreviation,
         retroflex_abbreviation,
         fuzzy_pinyin: engine.pinyin.fuzzy,

@@ -1,8 +1,12 @@
 import ChevronLeftRoundedIcon from "@mui/icons-material/ChevronLeftRounded";
 import ChevronRightRoundedIcon from "@mui/icons-material/ChevronRightRounded";
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef } from "react";
-import { candidateAppearanceStyle } from "./appearance";
-import { useCandidateAppearance } from "./useCandidateAppearance";
+import {
+  candidateAppearanceStyle,
+  candidateTagKey,
+  formatCandidateAnnotation,
+} from "./appearance";
+import { useCandidateAppearance, useCandidateTags } from "./useCandidateAppearance";
 import {
   hasTauri,
   finishCandidateExit,
@@ -50,6 +54,7 @@ import type {
   CandidateSnapshot,
   CandidateStateEvent,
   CandidateStateUpdate,
+  CandidateTagConfig,
   CandidateViewport,
   CandidateWindowLimits,
 } from "../types";
@@ -419,8 +424,9 @@ function candidateReducer(state: CandidateAppState, action: CandidateAction): Ca
 }
 
 /** Shared markup keeps the measured page identical to the displayed page. */
-function CandidateSurface({ presentation, selectable, onPageChange, animateHighlight = false }: {
+function CandidateSurface({ presentation, candidateTags, selectable, onPageChange, animateHighlight = false }: {
   presentation: CandidatePresentation;
+  candidateTags: CandidateTagConfig;
   selectable: boolean;
   onPageChange?: (delta: -1 | 1) => void;
   animateHighlight?: boolean;
@@ -457,23 +463,26 @@ function CandidateSurface({ presentation, selectable, onPageChange, animateHighl
         <div ref={listRef} className={`candidate-list-wrap${animateHighlight ? " is-animating-highlight" : ""}`}>
           <span ref={highlightRef} className="candidate-highlight" aria-hidden="true" />
           <ol className="candidate-list">
-            {page.map((item, index) => (
-              <li
-                key={item.id}
-                data-candidate-id={item.id}
-                className={`candidate-row${item.id === navigation.selectedId ? " selected" : ""}${selectable ? "" : " disabled"}`}
-                style={page.length === 1 ? { maxWidth: candidateListBudget(limits.maxWindowWidth) } : undefined}
-                aria-disabled={!selectable}
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  if (selectable) selectCandidate(item.id, snapshot.snapshot_revision);
-                }}
-              >
-                <span className="ordinal">{index + 1}.</span>
-                <span className="text" title={item.text}>{item.text}</span>
-                {item.annotation ? <span className="annotation">{item.annotation}</span> : null}
-              </li>
-            ))}
+            {page.map((item, index) => {
+              const annotation = formatCandidateAnnotation(item, candidateTags);
+              return (
+                <li
+                  key={item.id}
+                  data-candidate-id={item.id}
+                  className={`candidate-row${item.id === navigation.selectedId ? " selected" : ""}${selectable ? "" : " disabled"}`}
+                  style={page.length === 1 ? { maxWidth: candidateListBudget(limits.maxWindowWidth) } : undefined}
+                  aria-disabled={!selectable}
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    if (selectable) selectCandidate(item.id, snapshot.snapshot_revision);
+                  }}
+                >
+                  <span className="ordinal">{index + 1}.</span>
+                  <span className="text" title={item.text}>{item.text}</span>
+                  {annotation ? <span className="annotation">{annotation}</span> : null}
+                </li>
+              );
+            })}
           </ol>
         </div>
         <div className="candidate-page-controls" role="group" aria-label="候选分页">
@@ -508,6 +517,8 @@ function CandidateSurface({ presentation, selectable, onPageChange, animateHighl
 
 export function CandidateApp() {
   const appearance = useCandidateAppearance();
+  const candidateTags = useCandidateTags();
+  const tagsKey = candidateTagKey(candidateTags);
   useEffect(() => watchCandidateTiming(), []);
   const [state, dispatch] = useReducer(candidateReducer, undefined, initialCandidateState);
   const {
@@ -553,11 +564,13 @@ export function CandidateApp() {
   const showActivePresentation = activePresentation !== null && (snapshot.visible || exiting);
 
   const measurementRows = useMemo(() => {
-    const unique = new Map(snapshot.candidates.map((item) => [candidateRowKey(item), item]));
+    const unique = new Map(
+      snapshot.candidates.map((item) => [candidateRowKey(item, candidateTags), item]),
+    );
     return [...unique].filter(([key]) => !rowWidths.current.has(key));
     // Re-evaluate after display resets (`cacheRevision`) or layout fills `rowWidths`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [snapshot.candidates, cacheRevision, pageLayout]);
+  }, [snapshot.candidates, cacheRevision, pageLayout, candidateTags]);
 
   useEffect(() => {
     const unsubscribes = [
@@ -642,6 +655,7 @@ export function CandidateApp() {
       pageLayout?.candidates === candidates
       && pageLayout.limits === windowLimits
       && pageLayout.candidatesPerPage === candidatesPerPage
+      && pageLayout.tagsKey === tagsKey
     ) {
       return;
     }
@@ -649,7 +663,7 @@ export function CandidateApp() {
     const measured = measureRowWidths(measureRef.current);
     measurementRows.forEach(([key], index) => fresh.set(key, measured[index] ?? 0));
     const widthOf = (item: CandidateItem) => {
-      const key = candidateRowKey(item);
+      const key = candidateRowKey(item, candidateTags);
       return fresh.get(key) ?? rowWidths.current.get(key) ?? 0;
     };
 
@@ -657,7 +671,8 @@ export function CandidateApp() {
     const extendsPrevious = appendedFrom !== null
       && previous.candidates === appendedFrom
       && pageLayout?.candidates === appendedFrom
-      && pageLayout.candidatesPerPage === candidatesPerPage;
+      && pageLayout.candidatesPerPage === candidatesPerPage
+      && pageLayout.tagsKey === tagsKey;
     const kept = extendsPrevious ? previous.widths : [];
     const widths = kept.concat(candidates.slice(kept.length).map(widthOf));
     layoutWidths.current = { candidates, widths };
@@ -669,10 +684,10 @@ export function CandidateApp() {
       : computePageStarts(widths, budget, candidatesPerPage);
     dispatch({
       type: "layout_computed",
-      layout: { candidates, limits: windowLimits, candidatesPerPage, starts },
+      layout: { candidates, limits: windowLimits, candidatesPerPage, tagsKey, starts },
       preserve: preserveNavigation || pageLayout?.candidates === candidates,
     });
-  }, [snapshot.candidates, windowLimits, appearance.candidates_per_page, pageLayout, appendedFrom, preserveNavigation, measurementRows]);
+  }, [snapshot.candidates, windowLimits, appearance.candidates_per_page, pageLayout, appendedFrom, preserveNavigation, measurementRows, candidateTags, tagsKey]);
 
   // Invalidate cached native geometry when surface hides, resets, or moves anchor.
   useLayoutEffect(() => {
@@ -776,6 +791,7 @@ export function CandidateApp() {
         >
           <CandidateSurface
             presentation={activePresentation}
+            candidateTags={candidateTags}
             selectable={displayedSelectable}
             onPageChange={(delta) => dispatch({ type: "page_change", delta })}
             animateHighlight={presented && animatedHighlightNavigationId === activePresentation.navigation.navigationId}
@@ -796,18 +812,21 @@ export function CandidateApp() {
           }}
           aria-hidden="true"
         >
-          <CandidateSurface presentation={presentation} selectable={false} />
+          <CandidateSurface presentation={presentation} candidateTags={candidateTags} selectable={false} />
         </div>
       ) : null}
       {/* Off-screen measurement: identical rows give exact pixel widths. */}
       <div className="candidate-measure" aria-hidden="true" ref={measureRef}>
-        {measurementRows.map(([key, item]) => (
-          <span className="candidate-row" key={key}>
-            <span className="ordinal">7.</span>
-            <span className="text">{item.text}</span>
-            {item.annotation ? <span className="annotation">{item.annotation}</span> : null}
-          </span>
-        ))}
+        {measurementRows.map(([key, item]) => {
+          const annotation = formatCandidateAnnotation(item, candidateTags);
+          return (
+            <span className="candidate-row" key={key}>
+              <span className="ordinal">7.</span>
+              <span className="text">{item.text}</span>
+              {annotation ? <span className="annotation">{annotation}</span> : null}
+            </span>
+          );
+        })}
       </div>
     </>
   );

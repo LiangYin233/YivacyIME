@@ -2,9 +2,12 @@ export type ConfigIssue = { file: "runtime" | "engine" | "ui"; name: string; kin
 
 export type ScreenRect = { left: number; top: number; right: number; bottom: number };
 
+export type CandidateTag = "correction" | "gram" | "onnx" | "user";
+
 export type CandidateItem = {
   id: number;
   text: string;
+  tags?: CandidateTag[];
   annotation?: string | null;
 };
 
@@ -151,6 +154,13 @@ export type ExtensionConfig = {
   opencc_profile: OpenCcProfile;
 };
 
+export type CandidateTagConfig = {
+  gram: boolean;
+  user: boolean;
+  onnx: boolean;
+  correction: boolean;
+};
+
 export type ToggleShortcutKeyId = "left_shift" | "right_shift";
 export type PagingShortcutId = "page_up_down" | "minus_equals";
 export type AbbreviationPresetId = "first_letter" | "retroflex";
@@ -168,8 +178,10 @@ export type FuzzyPinyinConfig = {
 export type SettingsState = {
   candidate_ui: CandidateUiConfig;
   extensions: ExtensionConfig;
+  candidate_tags: CandidateTagConfig;
   learning_enabled: boolean;
   octagram_context_enabled: boolean;
+  reranker_enabled: boolean;
   first_letter_abbreviation: boolean;
   retroflex_abbreviation: boolean;
   fuzzy_pinyin: FuzzyPinyinConfig;

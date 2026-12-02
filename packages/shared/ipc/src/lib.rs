@@ -12,7 +12,7 @@ pub mod tsf_ids;
 
 pub use candidate::{
     CandidateIntent, CandidateItem, CandidateNav, CandidateSnapshot, CandidateStateUpdate,
-    CandidateViewport, HostCandidateBatch, HostCandidateItem, ScreenRect, UiPush,
+    CandidateTag, CandidateViewport, HostCandidateBatch, HostCandidateItem, ScreenRect, UiPush,
     CANDIDATES_PER_TRANSFER_PAGE, MAX_CANDIDATES,
 };
 

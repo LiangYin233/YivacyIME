@@ -68,8 +68,10 @@ const previewDataDirectory = typeof __YIVACY_PREVIEW_DATA_DIR__ === "undefined"
 const defaultSettings: SettingsState = {
   candidate_ui: DEFAULT_CANDIDATE_UI,
   extensions: { emoji_enabled: true, symbol_enabled: true, opencc_profile: "unchanged" },
+  candidate_tags: { gram: true, user: true, onnx: true, correction: true },
   learning_enabled: true,
   octagram_context_enabled: true,
+  reranker_enabled: true,
   first_letter_abbreviation: true,
   retroflex_abbreviation: true,
   fuzzy_pinyin: {
@@ -142,6 +144,9 @@ function applyPreviewChange(current: SettingsState, change: SettingsChange): Set
     case "extensions":
       draft.extensions = change.extensions;
       break;
+    case "candidate_tags":
+      draft.candidate_tags = change.candidate_tags;
+      break;
     case "log_level":
       draft.log_level = change.level;
       break;
@@ -197,6 +202,9 @@ function applyPreviewChange(current: SettingsState, change: SettingsChange): Set
     case "octagram_context":
       draft.octagram_context_enabled = change.enabled;
       break;
+    case "reranker":
+      draft.reranker_enabled = change.enabled;
+      break;
   }
   return draft;
 }
@@ -208,6 +216,8 @@ export function invokePreviewSettings<K extends SettingsCommand>(
   switch (command) {
     case "settings_get_state":
       return structuredClone(ensurePreviewSettings()) as CommandResult<K>;
+    case "candidate_get_tags":
+      return structuredClone(ensurePreviewSettings().candidate_tags) as CommandResult<K>;
     case "settings_get_engine_status":
       return null as CommandResult<K>;
     case "settings_get_user_dictionary_counts":

@@ -9,8 +9,8 @@ import {
   mountReact,
 } from "../test-support.mjs";
 
-test("OctagramPage dispatches typed octagram_context toggle change", async () => {
-  let state = createSampleSettings({ octagram_context_enabled: true });
+test("OctagramPage dispatches typed octagram_context and reranker toggle changes", async () => {
+  let state = createSampleSettings({ octagram_context_enabled: true, reranker_enabled: true });
 
   const dom = installUiDom({
     tauri: true,
@@ -21,6 +21,8 @@ test("OctagramPage dispatches typed octagram_context toggle change", async () =>
         const { change } = args;
         if (change.type === "octagram_context") {
           state = { ...state, octagram_context_enabled: change.enabled };
+        } else if (change.type === "reranker") {
+          state = { ...state, reranker_enabled: change.enabled };
         }
         return state;
       }
@@ -43,6 +45,13 @@ test("OctagramPage dispatches typed octagram_context toggle change", async () =>
 
     try {
       await flushUi(3);
+      const rerankerToggle = mounted.container.querySelector("#reranker-enabled-toggle");
+      assert.ok(rerankerToggle);
+      assert.equal(rerankerToggle.checked, true);
+
+      await clickElement(rerankerToggle);
+      await flushUi(2);
+
       const toggle = mounted.container.querySelector("#octagram-context-toggle");
       assert.ok(toggle);
       assert.equal(toggle.checked, true);
@@ -54,7 +63,11 @@ test("OctagramPage dispatches typed octagram_context toggle change", async () =>
         .filter((call) => call.cmd === "settings_update")
         .map((call) => call.args.change);
 
-      assert.deepEqual(updates, [{ type: "octagram_context", enabled: false }]);
+      assert.deepEqual(updates, [
+        { type: "reranker", enabled: false },
+        { type: "octagram_context", enabled: false },
+      ]);
+      assert.equal(rerankerToggle.checked, false);
       assert.equal(toggle.checked, false);
     } finally {
       await mounted.unmount();

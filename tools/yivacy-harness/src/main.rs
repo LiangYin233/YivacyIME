@@ -1,5 +1,5 @@
 use clap::Parser;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Runs a fixture script or evaluates cases against a dictionary image.
 #[derive(Parser)]
@@ -20,6 +20,10 @@ struct Args {
     dictionary: Option<PathBuf>,
     #[arg(long, value_name = "model.gram", requires = "evaluate")]
     gram: Option<PathBuf>,
+    #[arg(long, value_name = "reranker_dir", requires = "evaluate")]
+    reranker: Option<PathBuf>,
+    #[arg(long, value_name = "onnxruntime.dll", requires = "reranker")]
+    ort_dylib: Option<PathBuf>,
     #[arg(long, value_name = "report.json", requires = "evaluate")]
     report: Option<PathBuf>,
     #[arg(long, value_name = "refreshes.jsonl", requires = "evaluate")]
@@ -67,9 +71,14 @@ fn evaluate(args: Args) -> Result<(), (i32, String)> {
         extensions.symbol_enabled = false;
         extensions.opencc_profile = yivacy_engine::OpenCcProfile::Unchanged;
     }
+    let reranker_paths = args.reranker.as_deref().map(|dir| {
+        let resolved_dylib = resolve_ort_dylib(dir, args.ort_dylib.as_deref());
+        yivacy_engine::NeuralRerankerPaths::from_dir(dir, resolved_dylib)
+    });
     let report = yivacy_harness::evaluation::evaluate_file_with_trace(
         &dictionary,
         args.gram.as_deref(),
+        reranker_paths.as_ref(),
         &cases,
         args.incremental,
         args.trace.as_deref(),
@@ -103,10 +112,10 @@ fn evaluate(args: Args) -> Result<(), (i32, String)> {
                 stages.other.p95_ms,
             );
             println!(
-                "postprocess_p95_ms classification={:.3} decoded_merge={:.3} learning_paths={:.3} final_merge={:.3} cleanup={:.3} snapshot={:.3}",
+                "postprocess_p95_ms classification={:.3} decoded_merge={:.3} learning_paths={:.3} final_merge={:.3} rerank={:.3} cleanup={:.3} snapshot={:.3}",
                 stages.classification.p95_ms, stages.decoded_merge.p95_ms,
                 stages.learning_paths.p95_ms, stages.final_merge.p95_ms,
-                stages.cleanup.p95_ms, stages.snapshot.p95_ms,
+                stages.rerank.p95_ms, stages.cleanup.p95_ms, stages.snapshot.p95_ms,
             );
             println!(
                 "beam_p95_ms prepare={:.3} score={:.3} expand_prune={:.3} cleanup={:.3}",
@@ -120,4 +129,29 @@ fn evaluate(args: Args) -> Result<(), (i32, String)> {
         println!("{json}");
     }
     Ok(())
+}
+
+fn resolve_ort_dylib(reranker_dir: &Path, explicit: Option<&Path>) -> Option<PathBuf> {
+    if let Some(path) = explicit {
+        return Some(path.to_path_buf());
+    }
+    if let Some(path) = std::env::var_os("ORT_DYLIB_PATH")
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
+    {
+        return Some(path);
+    }
+    let in_reranker = reranker_dir.join("onnxruntime.dll");
+    if in_reranker.is_file() {
+        return Some(in_reranker);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(sibling) = exe.parent().map(|dir| dir.join("onnxruntime.dll")) {
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+        }
+    }
+    let staged = Path::new("build/onnxruntime/onnxruntime.dll");
+    staged.is_file().then(|| staged.to_path_buf())
 }

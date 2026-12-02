@@ -1,0 +1,19 @@
+### 1. ONNX Runtime (onnxruntime.dll)
+
+- Project: https://github.com/microsoft/onnxruntime
+- Copyright: Microsoft Corporation
+- License: MIT License
+
+### 2. YivacyIME-LM Training Corpora
+
+The bundled `yivacyime_lm.int8.onnx` language model was trained on the following open datasets:
+
+- **LCCC (Large-scale Cleaned Chinese Conversation)**
+  - Source: https://huggingface.co/datasets/silver/lccc
+  - License: MIT
+- **Fineweb-Edu-Chinese-V2.1**
+  - Source: https://huggingface.co/datasets/opencsg/Fineweb-Edu-Chinese-V2.1
+  - License: Apache-2.0
+- **SmolTalk-Chinese (everyday subset)**
+  - Source: https://huggingface.co/datasets/OpenCSG/SmolTalk-Chinese
+  - License: Apache-2.0

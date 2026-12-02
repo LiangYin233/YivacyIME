@@ -158,15 +158,40 @@
 .octagram-remove { padding: 7px 9px; border-radius: 6px; }
 .octagram-remove:hover:not(:disabled) { background: #fff3f0; }
 .octagram-empty, .dictionary-empty {
-  display: grid; justify-items: center; gap: 8px; padding: 38px 24px; color: tokens.$text-muted;
+  display: grid; justify-items: center; gap: 8px; padding: 30px 24px; color: tokens.$text-muted;
   > svg { margin-bottom: 2px; color: #8fb29c; }
   strong { color: tokens.$text-secondary; font-size: tokens.$text-md; }
   span { color: tokens.$text-muted; font-size: tokens.$text-xs; text-align: center; }
 }
-.octagram-context-card {
-  padding: 12px 22px;
-  .setting-list { margin-top: 0; }
-  .setting-line { min-height: unset; padding-block: 4px; }
+.lm-card { padding: 18px 22px; }
+.lm-card-row { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
+.lm-card-copy {
+  min-width: 0;
+  strong { display: block; color: tokens.$text-primary; font-size: tokens.$text-md; font-weight: 600; }
+}
+.lm-card-title {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  h2 { margin: 0; font-size: tokens.$text-lg; }
+}
+.lm-badge {
+  padding: 2px 8px; border: 1px solid #cfe9d9; border-radius: 999px;
+  color: tokens.$text-accent; background: #e8f6ee; font-size: tokens.$text-xs; font-weight: 600;
+}
+.lm-card-desc {
+  margin: 6px 0 0; color: tokens.$text-secondary; font-size: tokens.$text-xs; line-height: 1.55;
+  max-width: none; white-space: normal;
+}
+.lm-panel-header {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 16px 22px; border-bottom: 1px solid #e8f0eb;
+}
+.lm-panel-heading {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 14px; min-width: 0;
+  h2 { margin: 0; font-size: tokens.$text-lg; }
+}
+.lm-panel-footer {
+  display: flex; align-items: center; justify-content: space-between; gap: 20px;
+  padding: 16px 22px; border-top: 1px solid #e8f0eb; background: #f8fbf9;
 }
 .octagram-callout { align-items: flex-start; }
 .octagram-callout .callout-icon { margin-top: 1px; }
@@ -210,6 +235,20 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
 .shortcut-toggle-group { display: flex; align-items: center; flex: 0 1 auto; flex-wrap: wrap; gap: 8px 16px; min-width: 0; }
 .shortcut-toggle { display: inline-flex; align-items: center; gap: 7px; }
 .shortcut-toggle label { color: tokens.$text-secondary; font-size: tokens.$text-sm; white-space: nowrap; cursor: pointer; }
+.checkbox-group { display: flex; align-items: center; flex: 0 1 auto; flex-wrap: wrap; gap: 8px 10px; min-width: 0; }
+.checkbox-pill {
+  display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 4px 11px;
+  border: 1px solid tokens.$soft-border; border-radius: tokens.$control-radius; background: #fff;
+  color: tokens.$text-secondary; font-size: tokens.$text-sm; cursor: pointer; transition: border-color .15s, background .15s, color .15s;
+  &:hover { border-color: #9ecfb2; color: tokens.$text-primary; background: #f7fbf8; }
+  &:has(input:checked) { border-color: #9fd8b7; color: tokens.$text-accent; background: #eef9f2; }
+  &:has(input:focus-visible) { box-shadow: 0 0 0 3px tokens.$focus-ring; }
+  &:has(input:disabled) { opacity: .65; cursor: wait; }
+  input[type="checkbox"] {
+    width: 15px; height: 15px; margin: 0; accent-color: tokens.$brand-strong; cursor: inherit;
+    &:focus { box-shadow: none; }
+  }
+}
 .rail-panel { padding: 17px 18px; border: 1px solid tokens.$soft-border; border-radius: tokens.$panel-radius; background: tokens.$surface; box-shadow: 0 2px 8px rgba(36, 93, 65, .035); }
 .rail-heading {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; color: tokens.$text-primary; font-size: tokens.$text-md;
@@ -270,6 +309,7 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
 }
 
 @media (max-width: 760px) {
+  .lm-card-row, .lm-panel-header, .lm-panel-footer { flex-wrap: wrap; gap: 12px; }
   .octagram-row { flex-wrap: wrap; gap: 9px; }
   .octagram-main { min-width: calc(100% - 48px); }
   .octagram-status { margin-left: 43px; text-align: left; }

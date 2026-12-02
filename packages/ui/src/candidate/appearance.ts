@@ -5,7 +5,13 @@ import {
   DEFAULT_CANDIDATE_EXIT_MS,
   DEFAULT_CANDIDATE_HIGHLIGHT_MS,
 } from "../runtimeContracts";
-import type { CandidateColors, CandidateUiConfig } from "../types";
+import type {
+  CandidateColors,
+  CandidateItem,
+  CandidateTag,
+  CandidateTagConfig,
+  CandidateUiConfig,
+} from "../types";
 import { CANDIDATE_THEMES } from "../themes";
 
 export const DEFAULT_CANDIDATE_UI: CandidateUiConfig = {
@@ -15,6 +21,38 @@ export const DEFAULT_CANDIDATE_UI: CandidateUiConfig = {
   exit_ms: DEFAULT_CANDIDATE_EXIT_MS,
   highlight_ms: DEFAULT_CANDIDATE_HIGHLIGHT_MS,
 };
+
+export const DEFAULT_CANDIDATE_TAGS: CandidateTagConfig = {
+  gram: true,
+  user: true,
+  onnx: true,
+  correction: true,
+};
+
+const TAG_LABELS: Record<CandidateTag, string> = {
+  correction: "纠错",
+  gram: "gram",
+  onnx: "onnx",
+  user: "user",
+};
+
+export function candidateTagKey(tags: CandidateTagConfig): string {
+  return `${Number(tags.gram)}${Number(tags.user)}${Number(tags.onnx)}${Number(tags.correction)}`;
+}
+
+export function formatCandidateAnnotation(
+  item: CandidateItem,
+  tags: CandidateTagConfig,
+): string | null {
+  const parts: string[] = [];
+  if (item.tags) {
+    for (const tag of item.tags) {
+      if (tags[tag]) parts.push(TAG_LABELS[tag]);
+    }
+  }
+  if (item.annotation) parts.push(item.annotation);
+  return parts.length ? parts.join(" · ") : null;
+}
 
 export const CANDIDATE_COLOR_KEYS: readonly (keyof CandidateColors)[] = [
   "background",

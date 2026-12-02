@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 pub struct EngineParameters {
     pub pinyin: PinyinParameters,
     pub octagram: OctagramParameters,
+    pub reranker: RerankerParameters,
     pub learning: LearningParameters,
 }
 
@@ -115,6 +116,61 @@ impl Default for OctagramParameters {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct RerankerParameters {
+    pub enabled: bool,
+    pub min_chars: u8,
+    pub min_code_len: u8,
+    pub max_candidates: u8,
+}
+
+impl RerankerParameters {
+    pub const MIN_CHARS_LOWER: u8 = 2;
+    pub const MIN_CHARS_LIMIT: u8 = 32;
+    pub const MIN_CODE_LEN_LIMIT: u8 = 64;
+    pub const MAX_CANDIDATES_LOWER: u8 = 2;
+    pub const MAX_CANDIDATES_LIMIT: u8 = 50;
+
+    pub const DEFAULT: Self = Self {
+        enabled: true,
+        min_chars: 4,
+        min_code_len: 20,
+        max_candidates: 12,
+    };
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !(Self::MIN_CHARS_LOWER..=Self::MIN_CHARS_LIMIT).contains(&self.min_chars) {
+            return Err(format!(
+                "reranker.min_chars must be in {}..={}",
+                Self::MIN_CHARS_LOWER,
+                Self::MIN_CHARS_LIMIT
+            ));
+        }
+        if self.min_code_len > Self::MIN_CODE_LEN_LIMIT {
+            return Err(format!(
+                "reranker.min_code_len must be <= {}",
+                Self::MIN_CODE_LEN_LIMIT
+            ));
+        }
+        if !(Self::MAX_CANDIDATES_LOWER..=Self::MAX_CANDIDATES_LIMIT).contains(&self.max_candidates)
+        {
+            return Err(format!(
+                "reranker.max_candidates must be in {}..={}",
+                Self::MAX_CANDIDATES_LOWER,
+                Self::MAX_CANDIDATES_LIMIT
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Default for RerankerParameters {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct LearningParameters {
     pub enabled: bool,
 }
@@ -133,13 +189,15 @@ impl EngineParameters {
     pub fn validate_parts(
         pinyin: &PinyinParameters,
         _octagram: &OctagramParameters,
+        reranker: &RerankerParameters,
         _learning: &LearningParameters,
     ) -> Result<(), String> {
-        pinyin.validate()
+        pinyin.validate()?;
+        reranker.validate()
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        Self::validate_parts(&self.pinyin, &self.octagram, &self.learning)
+        Self::validate_parts(&self.pinyin, &self.octagram, &self.reranker, &self.learning)
     }
 }
 

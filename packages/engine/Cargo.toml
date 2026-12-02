@@ -40,7 +40,7 @@ members = [
 exclude = ["../shared/host", "../shared/ipc", "../shared/winpipe", "../shared/winres"]
 
 [workspace.package]
-version = "0.23.6"
+version = "0.24.0"
 edition = "2021"
 rust-version = "1.96"
 license = "MIT"
@@ -54,6 +54,8 @@ yivacy-extensions = { path = "src/yivacy-extensions" }
 yivacy-model = { path = "src/yivacy-model" }
 yivacy-user = { path = "src/yivacy-user" }
 opencc-fmmseg = "=0.13.0"
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-23"] }
+pinyin = { version = "0.11", features = ["with_tone", "heteronym"] }
 yivacy-engine = { path = "." }
 yivacy-host = { path = "../shared/host" }
 yivacy-ipc = { path = "../shared/ipc" }

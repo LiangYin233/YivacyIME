@@ -13,10 +13,12 @@ import type {
   CandidateItem,
   CandidateIntent,
   CandidateSnapshot,
+  CandidateTagConfig,
   CandidateViewport,
   CandidateWindowLimits,
   ScreenRect,
 } from "../types";
+import { DEFAULT_CANDIDATE_TAGS, formatCandidateAnnotation } from "./appearance";
 
 /** Maps a host-requested candidate id onto the measured page containing it. */
 export function initialCandidateNavigation(snapshot: CandidateSnapshot, starts: number[]): CandidateNavigationState {
@@ -102,8 +104,11 @@ export function sameCandidateViewport(left: CandidateViewport, right: CandidateV
     && left.page_starts.every((start, index) => start === right.page_starts[index]);
 }
 
-export function candidateRowKey(item: CandidateItem): string {
-  return JSON.stringify([item.text, item.annotation ?? ""]);
+export function candidateRowKey(
+  item: CandidateItem,
+  tags: CandidateTagConfig = DEFAULT_CANDIDATE_TAGS,
+): string {
+  return JSON.stringify([item.text, formatCandidateAnnotation(item, tags) ?? ""]);
 }
 
 /** Recently measured rows kept across candidate lists. */
@@ -162,6 +167,7 @@ export type CandidatePageLayout = {
   candidates: CandidateItem[];
   limits: CandidateWindowLimits;
   candidatesPerPage: number;
+  tagsKey: string;
   starts: number[];
 };
 

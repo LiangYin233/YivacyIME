@@ -6,8 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use yivacy_dict::{load_image_file, MemoryDictionary};
 use yivacy_extensions::ExtensionResources;
-pub use yivacy_model::CandidateStageTimings;
-use yivacy_model::OctagramModel;
+pub use yivacy_model::{CandidateStageTimings, NeuralReranker, NeuralRerankerPaths, OctagramModel};
 pub use yivacy_rules::{default_engine_parameters, EngineParameters, ExtensionConfig};
 use yivacy_types::{ErrorCode, KeyMapping as ConfigKeyMapping, LearningSink, YivacyError};
 
@@ -16,6 +15,7 @@ use yivacy_types::{ErrorCode, KeyMapping as ConfigKeyMapping, LearningSink, Yiva
 pub enum EngineOpenStage {
     Dictionary,
     Octagram,
+    Reranker,
     Parameters,
 }
 
@@ -31,6 +31,7 @@ impl fmt::Display for EngineOpenError {
         let stage = match self.stage {
             EngineOpenStage::Dictionary => "dictionary",
             EngineOpenStage::Octagram => "octagram",
+            EngineOpenStage::Reranker => "reranker",
             EngineOpenStage::Parameters => "parameters",
         };
         write!(formatter, "engine {stage} open failed ({})", self.error)
@@ -46,6 +47,7 @@ pub struct EngineOpenOptions {
     /// Uses an empty dictionary when `dictionary_path` does not exist on disk.
     pub allow_missing_dictionary: bool,
     pub octagram_path: Option<PathBuf>,
+    pub reranker_paths: Option<NeuralRerankerPaths>,
     pub parameters: Arc<EngineParameters>,
     pub extension_config: ExtensionConfig,
     pub extension_resources: Option<Arc<ExtensionResources>>,
@@ -60,6 +62,7 @@ impl EngineOpenOptions {
             dictionary_path: dictionary_path.into(),
             allow_missing_dictionary: false,
             octagram_path: None,
+            reranker_paths: None,
             parameters: Arc::clone(default_engine_parameters()),
             extension_config: ExtensionConfig::default(),
             extension_resources: None,
@@ -74,6 +77,7 @@ pub struct Engine {
     pub(super) dictionary: Arc<MemoryDictionary>,
     pub(super) parameters: Arc<EngineParameters>,
     pub(super) octagram_model: Option<Arc<OctagramModel>>,
+    pub(super) reranker_model: Option<Arc<NeuralReranker>>,
     pub(super) learning_sink: Option<Arc<dyn LearningSink>>,
     pub(super) extension_resources: Arc<ExtensionResources>,
     pub(super) extension_config: ExtensionConfig,
@@ -85,6 +89,7 @@ impl Engine {
             dictionary: Arc::new(dictionary),
             parameters,
             octagram_model: None,
+            reranker_model: None,
             learning_sink: None,
             extension_resources: Arc::new(ExtensionResources::builtin()),
             extension_config: ExtensionConfig::default(),
@@ -143,6 +148,20 @@ impl Engine {
                 error,
             })?
             .map(Arc::new);
+        let reranker_model = if options.parameters.reranker.enabled {
+            options
+                .reranker_paths
+                .as_ref()
+                .map(NeuralReranker::open)
+                .transpose()
+                .map_err(|error| EngineOpenError {
+                    stage: EngineOpenStage::Reranker,
+                    error,
+                })?
+                .map(Arc::new)
+        } else {
+            None
+        };
         let extension_resources = options
             .extension_resources
             .unwrap_or_else(|| Arc::new(ExtensionResources::builtin()));
@@ -150,6 +169,7 @@ impl Engine {
             dictionary: Arc::new(dictionary),
             parameters: options.parameters,
             octagram_model,
+            reranker_model,
             learning_sink: options.learning_sink,
             extension_resources,
             extension_config: options.extension_config,
@@ -194,6 +214,13 @@ impl Engine {
     #[must_use]
     pub fn with_octagram_model(mut self, model: Arc<OctagramModel>) -> Self {
         self.octagram_model = Some(model);
+        self
+    }
+
+    /// Attaches an immutable neural reranker used to rerank eligible multi-character candidates.
+    #[must_use]
+    pub fn with_reranker_model(mut self, model: Arc<NeuralReranker>) -> Self {
+        self.reranker_model = Some(model);
         self
     }
 

@@ -82,11 +82,38 @@ impl Default for CandidateUiConfig {
     }
 }
 
+/// Candidate attribute badges shown in the candidate window, all enabled by default.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CandidateTagConfig {
+    pub gram: bool,
+    pub user: bool,
+    pub onnx: bool,
+    pub correction: bool,
+}
+
+impl CandidateTagConfig {
+    pub const DEFAULT: Self = Self {
+        gram: true,
+        user: true,
+        onnx: true,
+        correction: true,
+    };
+}
+
+impl Default for CandidateTagConfig {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize, Validate)]
 #[serde(default, deny_unknown_fields)]
 pub struct UiPreferences {
     #[garde(dive)]
     pub candidate_ui: CandidateUiConfig,
+    #[garde(skip)]
+    pub candidate_tags: CandidateTagConfig,
 }
 
 fn valid_hex_color(value: &str, _: &()) -> garde::Result {

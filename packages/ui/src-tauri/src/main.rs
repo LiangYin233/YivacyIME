@@ -42,16 +42,19 @@ fn preview_snapshot() -> CandidateSnapshot {
             yivacy_ipc::CandidateItem {
                 id: 1,
                 text: "你好".to_owned(),
+                tags: Vec::new(),
                 annotation: Some("preview".to_owned()),
             },
             yivacy_ipc::CandidateItem {
                 id: 2,
                 text: "中国".to_owned(),
+                tags: Vec::new(),
                 annotation: Some("preview".to_owned()),
             },
             yivacy_ipc::CandidateItem {
                 id: 3,
                 text: "中".to_owned(),
+                tags: Vec::new(),
                 annotation: Some("preview".to_owned()),
             },
         ],
@@ -115,6 +118,7 @@ fn main() {
             settings::commands::settings_update,
             candidate_window::candidate_finish_exit,
             settings::commands::candidate_get_ui_config,
+            settings::commands::candidate_get_tags,
             settings::commands::settings_get_user_dictionary_page,
             settings::commands::settings_delete_user_entry,
             settings::commands::settings_clear_user_dictionary,

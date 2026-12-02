@@ -2,7 +2,7 @@
 
 use yivacy_engine::{Candidate, CandidateAttribute, KeyStroke, Snapshot, SnapshotStatus};
 use yivacy_ipc::engine::{KeyStrokeView, TeardownPolicy, TextEdit};
-use yivacy_ipc::{CandidateItem, HostCandidateBatch, HostCandidateItem};
+use yivacy_ipc::{CandidateItem, CandidateTag, HostCandidateBatch, HostCandidateItem};
 
 /// Minimal document edit projected from an engine snapshot.
 pub fn text_edit(snapshot: &Snapshot, teardown_policy: TeardownPolicy) -> TextEdit {
@@ -47,26 +47,24 @@ fn candidate_item(candidate: &Candidate) -> CandidateItem {
     CandidateItem {
         id: candidate.id,
         text: candidate.text.clone(),
-        annotation: display_annotation(candidate),
+        tags: display_tags(candidate),
+        annotation: candidate.annotation.clone(),
     }
 }
 
-/// Formats engine properties at the display boundary.
-fn display_annotation(candidate: &Candidate) -> Option<String> {
-    let mut labels: Vec<&str> = candidate
+/// Projects engine properties as structured tags for UI-layer filtering.
+fn display_tags(candidate: &Candidate) -> Vec<CandidateTag> {
+    candidate
         .attributes
         .iter()
         .filter_map(|attribute| match attribute {
             CandidateAttribute::Abbreviation => None,
-            CandidateAttribute::Correction => Some("纠错"),
-            CandidateAttribute::Gram => Some("gram"),
-            CandidateAttribute::User => Some("user"),
+            CandidateAttribute::Correction => Some(CandidateTag::Correction),
+            CandidateAttribute::Gram => Some(CandidateTag::Gram),
+            CandidateAttribute::Onnx => Some(CandidateTag::Onnx),
+            CandidateAttribute::User => Some(CandidateTag::User),
         })
-        .collect();
-    if let Some(annotation) = candidate.annotation.as_deref() {
-        labels.push(annotation);
-    }
-    (!labels.is_empty()).then(|| labels.join(" · "))
+        .collect()
 }
 
 pub(super) fn key_stroke(stroke: KeyStrokeView) -> KeyStroke {

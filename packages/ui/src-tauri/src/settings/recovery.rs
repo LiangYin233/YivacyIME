@@ -111,7 +111,7 @@ pub(crate) fn restore(
             transaction
                 .write_ui_document(&defaults)
                 .map_err(|_| UiError::new("config_restore_write_failed"))?;
-            store.publish_candidate_ui(defaults.candidate_ui);
+            store.publish_ui_preferences(defaults);
             Ok(backup_path)
         }
     }

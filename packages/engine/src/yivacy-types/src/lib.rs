@@ -223,6 +223,7 @@ pub enum CandidateSource {
 pub enum CandidateAttribute {
     Abbreviation,
     Gram,
+    Onnx,
     User,
     Correction,
 }

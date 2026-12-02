@@ -5,7 +5,8 @@ use super::{
 };
 use std::path::{Path, PathBuf};
 use yivacy_host::package::{
-    PackageFile, DEFAULT_RUNTIME_CONFIG_NAME, MANIFEST_FILE, PRODUCT_NAME, REQUIRED_FILES,
+    PackageFile, DEFAULT_RUNTIME_CONFIG_NAME, MANIFEST_FILE, ONNXRUNTIME_DLL_NAME, PRODUCT_NAME,
+    REQUIRED_FILES,
 };
 
 /// Folder that holds the built product. It is also the single runtime location:
@@ -384,6 +385,10 @@ fn write_default_runtime_config(root: &Path) -> Result<(), String> {
 fn packaged_artifacts(profile: &str) -> Vec<Artifact> {
     let target = Path::new("target").join(profile);
     let engine_target = Path::new(ENGINE_TARGET_DIR).join(profile);
+    let ort_dylib_source = std::env::var_os("ORT_DYLIB_PATH")
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from("build/onnxruntime").join(ONNXRUNTIME_DLL_NAME));
     REQUIRED_FILES
         .into_iter()
         .map(|name| {
@@ -405,6 +410,7 @@ fn packaged_artifacts(profile: &str) -> Vec<Artifact> {
                         .join(name),
                 ),
                 "yivacy.exe" => ("tool", target.join(name)),
+                ONNXRUNTIME_DLL_NAME => ("reranker", ort_dylib_source.clone()),
                 DEFAULT_RUNTIME_CONFIG_NAME => {
                     ("config", PathBuf::from(DEFAULT_RUNTIME_CONFIG_SOURCE))
                 }

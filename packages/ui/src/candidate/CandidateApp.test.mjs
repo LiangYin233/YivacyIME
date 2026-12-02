@@ -226,6 +226,36 @@ test("CandidateApp measures pages, navigates via intents, appends tail, and gate
       assert.deepEqual(visibleTexts(), ["乙"]);
       const sizeCallsAfterReopen = dom.bridge.invokeCalls.filter((c) => c.cmd === "candidate_content_size").length;
       assert.equal(sizeCallsAfterReopen, sizeCallsBeforeHidden + 1);
+
+      // UI-layer tag filtering hides disabled provenance/model tags immediately without hiding extensions.
+      await act(async () => {
+        dom.bridge.emit("candidate-snapshot", snapshotPayload({
+          native_revision: 10,
+          snapshot_revision: 10,
+          generation: 5,
+          selected_id: 41,
+          candidates: [
+            { id: 41, text: "丁", tags: ["correction", "gram", "onnx", "user"], annotation: "hint" },
+            { id: 42, text: "戊", tags: ["onnx"], annotation: null },
+          ],
+        }));
+      });
+      await flushUi(4);
+      const visibleAnnotations = () =>
+        Array.from(mounted.container.querySelectorAll(`${primarySurface} .candidate-row`))
+          .map((row) => row.querySelector(".annotation")?.textContent ?? null);
+      assert.deepEqual(visibleAnnotations(), ["纠错 · gram · onnx · user · hint", "onnx"]);
+
+      await act(async () => {
+        dom.bridge.emit("candidate-tags-changed", {
+          gram: false,
+          user: true,
+          onnx: false,
+          correction: false,
+        });
+      });
+      await flushUi(4);
+      assert.deepEqual(visibleAnnotations(), ["user · hint", null]);
     } finally {
       await mounted.unmount();
     }

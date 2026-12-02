@@ -1500,6 +1500,14 @@ macro_rules! yivacy_tests {
                 .expect("invalid octagram should fail");
             assert_eq!(gram_err.stage, EngineOpenStage::Octagram);
 
+            let mut reranker_opts = EngineOpenOptions::new(&dict_path);
+            reranker_opts.reranker_paths =
+                Some(NeuralRerankerPaths::from_dir(dir.0.join("missing-reranker"), None));
+            let reranker_err = Engine::open(reranker_opts)
+                .err()
+                .expect("missing reranker should fail when enabled");
+            assert_eq!(reranker_err.stage, EngineOpenStage::Reranker);
+
             let mut bad_params = (*default_engine_parameters()).as_ref().clone();
             bad_params.pinyin.max_correction_edits =
                 yivacy_rules::PinyinParameters::CORRECTION_EDIT_LIMIT + 1;

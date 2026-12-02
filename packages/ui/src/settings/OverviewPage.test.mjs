@@ -33,6 +33,7 @@ test("OverviewPage dispatches typed shortcut, abbreviation, extension, and learn
           state = { ...state, retroflex_abbreviation: change.enabled };
         }
         if (change.type === "fuzzy_pinyin") state = { ...state, fuzzy_pinyin: change.fuzzy_pinyin };
+        if (change.type === "candidate_tags") state = { ...state, candidate_tags: change.candidate_tags };
         if (change.type === "extensions") state = { ...state, extensions: change.extensions };
         if (change.type === "learning") state = { ...state, learning_enabled: change.enabled };
         return state;
@@ -62,6 +63,8 @@ test("OverviewPage dispatches typed shortcut, abbreviation, extension, and learn
       await clickElement(mounted.container.querySelector("#retroflex-abbreviation"));
       await clickElement(mounted.container.querySelector("#fuzzy-pinyin-zh_z"));
       await clickElement(mounted.container.querySelector("#learning-toggle"));
+      await clickElement(mounted.container.querySelector("#candidate-tag-onnx"));
+      await clickElement(mounted.container.querySelector("#candidate-tag-correction"));
       await setSelectValue(mounted.container.querySelector("#opencc-profile"), "s2t");
 
       const updates = dom.bridge.invokeCalls
@@ -86,6 +89,14 @@ test("OverviewPage dispatches typed shortcut, abbreviation, extension, and learn
           },
         },
         { type: "learning", enabled: false },
+        {
+          type: "candidate_tags",
+          candidate_tags: { gram: true, user: true, onnx: false, correction: true },
+        },
+        {
+          type: "candidate_tags",
+          candidate_tags: { gram: true, user: true, onnx: false, correction: false },
+        },
         { type: "extensions", extensions: { emoji_enabled: true, symbol_enabled: true, opencc_profile: "s2t" } },
       ]);
     } finally {

@@ -2,7 +2,7 @@
 
 use crate::error::UiError;
 use crate::settings::abbreviations::AbbreviationPreset;
-use crate::ui_preferences::CandidateUiConfig;
+use crate::ui_preferences::{CandidateTagConfig, CandidateUiConfig};
 use serde::{Deserialize, Serialize};
 use yivacy_host::key_mappings::{PagingShortcut, ToggleShortcutKey};
 use yivacy_host::{ExtensionConfig, FuzzyPinyinConfig};
@@ -87,6 +87,9 @@ pub(crate) enum SettingsChange {
     Extensions {
         extensions: ExtensionConfig,
     },
+    CandidateTags {
+        candidate_tags: CandidateTagConfig,
+    },
     LogLevel {
         level: String,
     },
@@ -124,14 +127,19 @@ pub(crate) enum SettingsChange {
     OctagramContext {
         enabled: bool,
     },
+    Reranker {
+        enabled: bool,
+    },
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct SettingsState {
     pub(crate) candidate_ui: CandidateUiConfig,
     extensions: ExtensionConfig,
+    candidate_tags: CandidateTagConfig,
     learning_enabled: bool,
     octagram_context_enabled: bool,
+    reranker_enabled: bool,
     first_letter_abbreviation: bool,
     retroflex_abbreviation: bool,
     fuzzy_pinyin: FuzzyPinyinConfig,

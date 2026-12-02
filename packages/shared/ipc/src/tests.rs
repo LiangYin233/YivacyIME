@@ -45,11 +45,13 @@ macro_rules! yivacy_tests {
                 CandidateItem {
                     id: 1,
                     text: "甲".into(),
+                    tags: Vec::new(),
                     annotation: None,
                 },
                 CandidateItem {
                     id: 2,
                     text: "乙".into(),
+                    tags: vec![CandidateTag::Onnx, CandidateTag::User],
                     annotation: Some("user".into()),
                 },
             ];

@@ -6,6 +6,7 @@ use crate::octagram::PreparedOctagramContext;
 use crate::recall::{
     candidate_order, retain_candidate_budget_by, PrefixScoreBounds, RecalledCandidate,
 };
+use crate::reranker::NeuralReranker;
 use crate::scoring::{
     score_dictionary_text_with_context, subtract_prefix_penalties, BeamModelSettings,
     BeamScoringContext, RootScoringPath, ScoredPathContext,
@@ -15,7 +16,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cmp::Ordering;
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::MemoryDictionary;
-use yivacy_rules::{decoder_defaults, ranking_defaults};
+use yivacy_rules::{decoder_defaults, ranking_defaults, RerankerParameters};
 use yivacy_types::{
     is_cancelled, Candidate, CandidateAttribute, CandidateSource, ContextScoreSnapshot,
     LearningToken, YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
@@ -47,8 +48,8 @@ pub trait CandidateTextProjection {
     }
 }
 
-struct RankedEntry {
-    candidate: Candidate,
+pub(crate) struct RankedEntry {
+    pub(crate) candidate: Candidate,
     key_id: Option<u32>,
     match_kind: CandidateMatchKind,
     lookup_code: Option<String>,
@@ -102,6 +103,7 @@ pub(crate) struct CandidateRanker<'a> {
     dictionary: &'a MemoryDictionary,
     model_settings: &'a BeamModelSettings,
     scoring: BeamScoringContext<'a>,
+    reranker: Option<(&'a NeuralReranker, RerankerParameters)>,
     root_path: RootScoringPath<'a>,
     root_octagram_context: Option<PreparedOctagramContext>,
     direct_texts: HashSet<String>,
@@ -121,6 +123,7 @@ impl<'a> CandidateRanker<'a> {
         analysis: &'a SegmentationAnalysis,
         model_settings: &'a BeamModelSettings,
         scoring: BeamScoringContext<'a>,
+        reranker: Option<(&'a NeuralReranker, RerankerParameters)>,
         canonical_code: &'a str,
         single_final_query: bool,
     ) -> Self {
@@ -139,6 +142,7 @@ impl<'a> CandidateRanker<'a> {
             dictionary,
             model_settings,
             scoring,
+            reranker,
             root_path,
             root_octagram_context,
             direct_texts: HashSet::default(),
@@ -367,7 +371,7 @@ impl<'a> CandidateRanker<'a> {
         timings: &mut CandidateStageTimings,
     ) -> Result<Option<Vec<RefreshedCandidate>>, YivacyError> {
         let code = self.analysis.code();
-        let ranked = yivacy_rules::measure_stage!(timings, final_merge_ns, {
+        let mut ranked = yivacy_rules::measure_stage!(timings, final_merge_ns, {
             let all_candidates = std::mem::take(&mut self.candidates);
             let full_spelling_best = self
                 .analysis
@@ -394,6 +398,39 @@ impl<'a> CandidateRanker<'a> {
             let tagged = self.apply_bucket_quotas(merged);
             self.arrange_candidate_sections(tagged)
         });
+        if let Some((reranker, reranker_params)) = self.reranker.filter(|(_, params)| {
+            params.enabled && self.flattened_code_len >= usize::from(params.min_code_len)
+        }) {
+            let min_chars = usize::from(reranker_params.min_chars);
+            let max_candidates = usize::from(reranker_params.max_candidates);
+            let eligible: Vec<usize> = ranked
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| {
+                    usize::from(entry.candidate.consumed_code_len) == self.input_code_len
+                        && entry.candidate.source == CandidateSource::Dictionary
+                        && !entry.candidate.is_correction()
+                        && !entry.uses_penalized_embedded_literal
+                        && entry.candidate.text.chars().count() >= min_chars
+                })
+                .map(|(index, _)| index)
+                .take(max_candidates)
+                .collect();
+            if eligible.len() >= 2 {
+                let completed = yivacy_rules::measure_stage!(timings, rerank_ns, {
+                    reranker.rerank_entries(code, &mut ranked, &eligible, cancellation)
+                });
+                if !completed {
+                    return Ok(None);
+                }
+                for &index in &eligible {
+                    append_attribute(
+                        &mut ranked[index].candidate.attributes,
+                        CandidateAttribute::Onnx,
+                    );
+                }
+            }
+        }
         let Some(ranked) = yivacy_rules::measure_stage!(timings, learning_paths_ns, {
             self.resolve_final_candidates(ranked, projection, prior_utf16_len, code, cancellation)
         }) else {

@@ -243,6 +243,7 @@ macro_rules! yivacy_tests {
             }
             let mut array = vec![0u32; 512];
             let mut used = std::collections::HashSet::<u32>::from([0u32]);
+            let mut used_bases = std::collections::HashSet::<u32>::new();
 
             fn place(
                 node: &Trie,
@@ -250,6 +251,7 @@ macro_rules! yivacy_tests {
                 label_bits: u32,
                 array: &mut Vec<u32>,
                 used: &mut std::collections::HashSet<u32>,
+                used_bases: &mut std::collections::HashSet<u32>,
             ) {
                 let has_leaf = node.value.is_some();
                 let mut base = 1u32;
@@ -257,15 +259,17 @@ macro_rules! yivacy_tests {
                     let off = node_idx ^ base;
                     let off_ok = off < 512 || (off & 0xff) == 0;
                     let leaf_ok = !has_leaf || !used.contains(&base);
+                    let base_ok = !used_bases.contains(&base);
                     let children_ok = node.children.keys().all(|&b| {
                         let target = base ^ u32::from(b);
                         target != 0 && !used.contains(&target) && !(has_leaf && target == base)
                     });
-                    if off_ok && leaf_ok && children_ok {
+                    if off_ok && leaf_ok && base_ok && children_ok {
                         break;
                     }
                     base += 1;
                 }
+                used_bases.insert(base);
                 if let Some(val) = node.value {
                     used.insert(base);
                     let needed_leaf = base as usize + 1;
@@ -286,7 +290,14 @@ macro_rules! yivacy_tests {
                 let leaf_flag = if has_leaf { 1 << 8 } else { 0 };
                 array[node_idx as usize] = off_bits | leaf_flag | label_bits;
                 for (&b, child) in &node.children {
-                    place(child, base ^ u32::from(b), u32::from(b), array, used);
+                    place(
+                        child,
+                        base ^ u32::from(b),
+                        u32::from(b),
+                        array,
+                        used,
+                        used_bases,
+                    );
                 }
             }
 
@@ -298,13 +309,21 @@ macro_rules! yivacy_tests {
                 }
                 root_base += 1;
             }
+            used_bases.insert(root_base);
             for &b in root.children.keys() {
                 used.insert(root_base ^ u32::from(b));
             }
             let off_bits = if root_base < 512 { root_base << 10 } else { ((root_base >> 8) << 10) | (1 << 9) };
             array[0] = off_bits;
             for (&b, child) in &root.children {
-                place(child, root_base ^ u32::from(b), u32::from(b), &mut array, &mut used);
+                place(
+                    child,
+                    root_base ^ u32::from(b),
+                    u32::from(b),
+                    &mut array,
+                    &mut used,
+                    &mut used_bases,
+                );
             }
             let len = (used.iter().copied().max().unwrap_or(1) as usize + 1).max(2);
             array.truncate(len);
@@ -1072,6 +1091,7 @@ macro_rules! yivacy_tests {
                 abbreviation_used: false,
                 ends_with_partial: false,
                 uses_penalized_embedded_literal: false,
+                has_reservable_embedded_ascii: false,
                 last_word_id,
                 previous_word_id,
             }
@@ -3573,6 +3593,137 @@ macro_rules! yivacy_tests {
                 prev_beam = inc.beam_cache;
             }
         }
+
+        #[test]
+        fn mixed_beam_reserve_octagram_relief_homophone_dedup_and_terminal_abbr_work() {
+            let mut entries = vec![
+                DictionaryEntry::from_syllables("我", ["wo"], 800_000),
+                DictionaryEntry::from_syllables("握", ["wo"], 200_000),
+                DictionaryEntry::from_syllables("沃", ["wo"], 180_000),
+                DictionaryEntry::from_syllables("卧", ["wo"], 170_000),
+                DictionaryEntry::from_syllables("喜", ["xi"], 100_000),
+                DictionaryEntry::from_syllables("欢", ["huan"], 100_000),
+                DictionaryEntry::from_syllables("喜欢", ["xi", "huan"], 600_000),
+                DictionaryEntry::from_syllables("看", ["kan"], 150_000),
+                DictionaryEntry::from_syllables("一下", ["yi", "xia"], 150_000),
+                DictionaryEntry::from_syllables("你", ["ni"], 150_000),
+                DictionaryEntry::from_syllables("好", ["hao"], 150_000),
+                DictionaryEntry::from_syllables("你好", ["ni", "hao"], 500_000),
+                DictionaryEntry::from_syllables("哦", ["o"], 10_000),
+                DictionaryEntry::from_syllables("买", ["mai"], 100_000),
+                DictionaryEntry::from_syllables("A股", ["a", "gu"], 0),
+                DictionaryEntry::from_syllables("爱国", ["ai", "guo"], 300_000),
+                DictionaryEntry::from_syllables("马", ["ma"], 50_000),
+                DictionaryEntry::from_syllables("科", ["ke"], 50_000),
+                DictionaryEntry::from_syllables("萌", ["meng"], 1_000),
+                DictionaryEntry::from_literal_code("make", "make", 100_000),
+                DictionaryEntry::from_literal_code("rust", "rust", 200_000),
+                DictionaryEntry::from_literal_code("Rust", "rust", 150_000),
+                DictionaryEntry::from_literal_code("word", "word", 200_000),
+                DictionaryEntry::from_literal_code("rd", "rd", 50_000),
+                DictionaryEntry::from_literal_code("hello", "hello", 200_000),
+                DictionaryEntry::from_literal_code("hell", "hell", 50_000),
+                DictionaryEntry::from_literal_code("go", "go", 100_000),
+            ];
+            for i in 0..32 {
+                entries.push(DictionaryEntry::from_syllables(
+                    format!("词{i:02}"),
+                    ["ma", "ke"],
+                    200_000 - i * 1_000,
+                ));
+            }
+            let dict = MemoryDictionary::new(entries);
+            let params = Arc::new(EngineParameters::default());
+
+            let run = |code: &str, gram: Option<&OctagramModel>| {
+                refresh(
+                    &dict,
+                    gram,
+                    None,
+                    &CandidateInput {
+                        code,
+                        context: &[],
+                        octagram_context: "",
+                        prior_utf16_len: 0,
+                        parameters: &params,
+                        previous_analysis: None,
+                        previous_beam_cache: None,
+                        cancellation: None,
+                    },
+                    &IdentityProjection,
+                )
+                .unwrap()
+                .unwrap()
+            };
+
+            // 1. Embedded ASCII word survives >32 Chinese competitors in beam while Chinese stays #1.
+            let woxihuanmake = run("woxihuanmake", None);
+            assert!(woxihuanmake.candidates[0].candidate.text.starts_with("我喜欢"));
+            assert!(woxihuanmake
+                .candidates
+                .iter()
+                .any(|c| c.candidate.text == "我喜欢make"));
+
+            // 2. Non-pinyin cross-boundary English word ("go" after "-eng") is rescued via reserve.
+            let woxihuango = run("woxihuango", None);
+            assert!(woxihuango
+                .candidates
+                .iter()
+                .any(|c| c.candidate.text == "我喜欢go"));
+
+            // 3. Octagram boundary penalty does not doubly penalize explicit Chinese->ASCII transition.
+            let mut key = crate::octagram::encode_unicode("我");
+            key.extend_from_slice(&crate::octagram::encode_unicode("马科"));
+            let gram_file = TempGram::write(&build_gram_bytes(&[(&key, 80_000)]));
+            let gram = OctagramModel::open(gram_file.path()).unwrap();
+            let dict_gram = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("我", ["wo"], 800_000),
+                DictionaryEntry::from_syllables("马科", ["ma", "ke"], 100_000),
+                DictionaryEntry::from_literal_code("make", "make", 100_000),
+            ]);
+            let wo_make = refresh(
+                &dict_gram,
+                Some(&gram),
+                None,
+                &CandidateInput {
+                    code: "wo'make",
+                    context: &[],
+                    octagram_context: "",
+                    prior_utf16_len: 0,
+                    parameters: &params,
+                    previous_analysis: None,
+                    previous_beam_cache: None,
+                    cancellation: None,
+                },
+                &IdentityProjection,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(wo_make.candidates[0].candidate.text, "我make");
+
+            // 4. Mixed-sentence homophone flooding ("握喜欢rust" etc.) is capped.
+            let rust_out = run("woxihuanrust", None);
+            let rust_texts: Vec<_> = rust_out
+                .candidates
+                .iter()
+                .filter(|c| c.candidate.text.to_ascii_lowercase().ends_with("rust"))
+                .map(|c| c.candidate.text.as_str())
+                .collect();
+            assert!(rust_texts.contains(&"我喜欢rust"));
+            assert!(
+                !rust_texts.contains(&"卧喜欢rust") && !rust_texts.contains(&"沃喜欢rust"),
+                "low-scoring Chinese homophones should not flood mixed candidates: {rust_texts:?}"
+            );
+
+            // 5. Sub-word fragments lose to whole English words.
+            assert_eq!(run("kanyixiaword", None).candidates[0].candidate.text, "看一下word");
+            assert_eq!(run("nihaohello", None).candidates[0].candidate.text, "你好hello");
+
+            // 6. Full-spelling "womaiagu" keeps "我买A股" ahead of terminal-partial abbreviation "爱国".
+            let agu_out = run("womaiagu", None);
+            assert!(agu_out.candidates.iter().any(|c| c.candidate.text == "我买A股"));
+            assert!(!agu_out.candidates.iter().any(|c| c.candidate.text == "我买爱国"));
+        }
     };
     (octagram) => {
         yivacy_tests!(support);
@@ -3964,6 +4115,67 @@ macro_rules! yivacy_tests {
             cache.trim_between_refreshes();
             assert!(cache.contexts.is_empty());
         }
+
+        #[test]
+        fn multi_char_context_ignores_single_char_prefix_on_multi_char_word() {
+            let mut key_single = encode_unicode("我们");
+            key_single.extend_from_slice(&encode_unicode("小"));
+            let mut key_two_prefix = encode_unicode("长城");
+            key_two_prefix.extend_from_slice(&encode_unicode("文物"));
+            let mut key_one_ctx_word = encode_unicode("吃");
+            key_one_ctx_word.extend_from_slice(&encode_unicode("宵夜"));
+            let mut key_one_char_word = encode_unicode("去吃");
+            key_one_char_word.extend_from_slice(&encode_unicode("饭"));
+
+            let bytes = build_gram_bytes(&[
+                (&key_single, 137_013),
+                (&key_two_prefix, 150_000),
+                (&key_one_ctx_word, 136_740),
+                (&key_one_char_word, 158_640),
+            ]);
+            let gram = TempGram::write(&bytes);
+            let model = OctagramModel::open(gram.path()).unwrap();
+
+            // 2-char context + 1st char of multi-char word should NOT grant collocation bonus.
+            let women_ctx = model.prepare_context_parts("", "我们");
+            let xiao_yinger = model.prepare_word("小婴儿");
+            let women_score = model.score_prepared_word(&women_ctx, &xiao_yinger, false);
+            assert!(
+                (women_score - yivacy_rules::octagram_defaults::NON_COLLOCATION_PENALTY).abs()
+                    < 1e-9,
+                "got={women_score}"
+            );
+
+            // 2-char context + 1-char whole word still scores full collocation.
+            let quchi_ctx = model.prepare_context_parts("", "去吃");
+            let fan_word = model.prepare_word("饭");
+            assert!(
+                (model.score_prepared_word(&quchi_ctx, &fan_word, false)
+                    - (15.864 + yivacy_rules::octagram_defaults::COLLOCATION_PENALTY))
+                    .abs()
+                    < 1e-9
+            );
+
+            // 2-char context + 2-char prefix of longer word ("文物展") still scores full collocation.
+            let changcheng_ctx = model.prepare_context_parts("", "长城");
+            let wenwuzhan = model.prepare_word("文物展");
+            assert!(
+                (model.score_prepared_word(&changcheng_ctx, &wenwuzhan, false)
+                    - (15.0 + yivacy_rules::octagram_defaults::COLLOCATION_PENALTY))
+                    .abs()
+                    < 1e-9
+            );
+
+            // 1-char context + 2-char word ("吃" + "宵夜") still scores full collocation.
+            let chi_ctx = model.prepare_context_parts("", "吃");
+            let xiaoye = model.prepare_word("宵夜");
+            assert!(
+                (model.score_prepared_word(&chi_ctx, &xiaoye, false)
+                    - (13.674 + yivacy_rules::octagram_defaults::COLLOCATION_PENALTY))
+                    .abs()
+                    < 1e-9
+            );
+        }
     };
     (analysis) => {
         yivacy_tests!(support);
@@ -4067,6 +4279,36 @@ macro_rules! yivacy_tests {
             assert!(long_analysis.full_spelling_coverage);
             assert!(long_analysis.correction_graph.is_none());
             assert!(long_analysis.correction_edges.is_empty());
+        }
+
+        #[test]
+        fn literal_ascii_edges_do_not_forge_full_spelling_and_mark_subword_fragments() {
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("看", ["kan"], 50_000),
+                DictionaryEntry::from_syllables("一下", ["yi", "xia"], 50_000),
+                DictionaryEntry::from_syllables("哦", ["o"], 50_000),
+                DictionaryEntry::from_syllables("中", ["zhong"], 50_000),
+                DictionaryEntry::from_syllables("终端窗口", ["zhong", "duan", "chuang", "kou"], 50_000),
+                DictionaryEntry::from_literal_code("dc", "dc", 1_000),
+                DictionaryEntry::from_literal_code("word", "word", 5_000),
+                DictionaryEntry::from_literal_code("rd", "rd", 1_000),
+            ]);
+            let params = Arc::new(EngineParameters::default());
+
+            // Short literal edge `dc` must not flip abbreviated Chinese query to full_spelling_coverage.
+            let abbr = SegmentationAnalysis::new_incremental(&dict, "zhongdckou", 1, None, Arc::clone(&params), None).unwrap();
+            assert!(!abbr.full_spelling_coverage);
+
+            // Sub-word literal fragment `rd` inside valid covering literal `word` gets penalized.
+            let subword = SegmentationAnalysis::new_incremental(&dict, "kanyixiaword", 0, None, params, None).unwrap();
+            assert!(subword
+                .edges
+                .iter()
+                .any(|e| e.code_str(&dict) == "rd" && e.penalize_embedded_ascii));
+            assert!(subword
+                .edges
+                .iter()
+                .any(|e| e.code_str(&dict) == "word" && !e.penalize_embedded_ascii));
         }
     };
 }

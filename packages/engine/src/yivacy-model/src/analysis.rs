@@ -469,7 +469,8 @@ fn has_zero_penalty_full_spelling_path(input_len: usize, edges: &[SegmentEdge]) 
     }
     let mut ends_by_start = vec![Vec::new(); input_len];
     for edge in edges {
-        if is_zero_penalty_full_spelling_edge(edge)
+        if edge.has_reading()
+            && is_zero_penalty_full_spelling_edge(edge)
             && edge.start < input_len
             && edge.end > edge.start
             && edge.end <= input_len
@@ -514,25 +515,47 @@ fn mark_embedded_literal_edges(chars: &[char], edges: &mut [SegmentEdge]) {
         return;
     }
     let mut pinyin_ends_by_start = vec![Vec::new(); input_len];
+    let mut exact_ends_by_start = vec![Vec::new(); input_len];
     let mut pinyin_spans = Vec::new();
     for edge in &*edges {
-        if edge.has_reading()
-            && is_zero_penalty_full_spelling_edge(edge)
+        if edge.kind == SegmentKind::Exact
             && edge.start < input_len
             && edge.end > edge.start
             && edge.end <= input_len
         {
-            pinyin_ends_by_start[edge.start].push(edge.end);
-            pinyin_spans.push((edge.start, edge.end));
+            exact_ends_by_start[edge.start].push(edge.end);
+            if edge.has_reading() && is_zero_penalty_full_spelling_edge(edge) {
+                pinyin_ends_by_start[edge.start].push(edge.end);
+                pinyin_spans.push((edge.start, edge.end));
+            }
         }
     }
     let pinyin_full_spelling_coverage =
         reachable_from_start(input_len, &pinyin_ends_by_start, |end| end, |_| true)[input_len];
-    let mut reachable = if pinyin_full_spelling_coverage {
-        Vec::new()
-    } else {
-        vec![false; input_len + 1]
-    };
+    let mut reachable = Vec::new();
+    let mut covering_literal_spans = Vec::new();
+    if !pinyin_full_spelling_coverage {
+        reachable.resize(input_len + 1, false);
+        let exact_from_start =
+            reachable_from_start(input_len, &exact_ends_by_start, |end| end, |_| true);
+        let exact_to_end = can_reach_end(input_len, &exact_ends_by_start, |end| end, |_| true);
+        for edge in &*edges {
+            if edge.kind == SegmentKind::Exact
+                && !edge.has_reading()
+                && edge.end > edge.start + 1
+                && exact_from_start[edge.start]
+                && exact_to_end[edge.end]
+                && !span_covered_by_pinyin(
+                    &pinyin_ends_by_start,
+                    edge.start,
+                    edge.end,
+                    &mut reachable,
+                )
+            {
+                covering_literal_spans.push((edge.start, edge.end));
+            }
+        }
+    }
     for edge in edges {
         if edge.kind != SegmentKind::Exact
             || edge.has_reading()
@@ -546,7 +569,10 @@ fn mark_embedded_literal_edges(chars: &[char], edges: &mut [SegmentEdge]) {
             || (edge.end == edge.start + 1
                 && pinyin_spans
                     .iter()
-                    .any(|&(start, end)| start <= edge.start && edge.end <= end));
+                    .any(|&(start, end)| start <= edge.start && edge.end <= end))
+            || covering_literal_spans.iter().any(|&(start, end)| {
+                start <= edge.start && edge.end <= end && (start < edge.start || edge.end < end)
+            });
     }
 }
 

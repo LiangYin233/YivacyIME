@@ -17,8 +17,8 @@ use super::scoring::{
     PreparedEntryCache, PreparedEntryMetadata,
 };
 use path::{
-    candidate_has_permanent_user_entry, prune_paths, BeamPathReserve, EdgeTokenRef, PartialPath,
-    PathArena, PathScoringContext, PruneScratch,
+    candidate_has_permanent_user_entry, embedded_ascii_reserve_slots, prune_paths, BeamPathReserve,
+    EdgeTokenRef, PartialPath, PathArena, PathScoringContext, PruneScratch,
 };
 use ranking::{rank_edge_entries, BeamRankCache, EdgeRankRequest, RankEdgeScratch};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -356,6 +356,7 @@ pub(super) struct BeamLattice {
     pending_prune: Vec<bool>,
     retained_exact_score_floors: Vec<Option<i64>>,
     retained_correction_score_floors: Vec<Option<i64>>,
+    retained_embedded_ascii_score_floors: Vec<Option<i64>>,
     prune_scratch: PruneScratch,
     search: BeamSearchSettings,
     max_correction_edits: u8,
@@ -384,6 +385,7 @@ impl BeamLattice {
             pending_prune: vec![false; code_len + 1],
             retained_exact_score_floors: vec![None; code_len + 1],
             retained_correction_score_floors: vec![None; code_len + 1],
+            retained_embedded_ascii_score_floors: vec![None; code_len + 1],
             prune_scratch: PruneScratch::default(),
             search,
             max_correction_edits: analysis.max_sentence_correction_edits,
@@ -441,9 +443,23 @@ impl BeamLattice {
         }
     }
 
-    fn accepts_score(&self, position: usize, score_q16: i64, is_correction: bool) -> bool {
+    fn accepts_score(
+        &self,
+        position: usize,
+        score_q16: i64,
+        is_correction: bool,
+        is_embedded_ascii: bool,
+    ) -> bool {
         let floor = if is_correction {
             self.retained_correction_score_floors[position]
+        } else if is_embedded_ascii {
+            match (
+                self.retained_exact_score_floors[position],
+                self.retained_embedded_ascii_score_floors[position],
+            ) {
+                (Some(exact), Some(embedded)) => Some(exact.min(embedded)),
+                _ => None,
+            }
         } else {
             self.retained_exact_score_floors[position]
         };
@@ -469,23 +485,46 @@ impl BeamLattice {
             );
             self.pending_prune[end] = false;
             if target.len() == beam_width {
-                let (exact_floor, correction_floor) = match reserve {
-                    BeamPathReserve::None => {
-                        let overall_floor = target.last().map(|item| item.score_q16);
-                        (overall_floor, overall_floor)
+                let embedded_reserve = embedded_ascii_reserve_slots(beam_width);
+                let mut embedded_count = 0usize;
+                let mut embedded_floor = None;
+                let mut regular_floor = None;
+                for item in target.iter() {
+                    if item.is_reservable_embedded_ascii() {
+                        embedded_count += 1;
+                        embedded_floor = Some(item.score_q16);
+                    } else {
+                        regular_floor = Some(item.score_q16);
                     }
-                    BeamPathReserve::Correction(reserve) => {
-                        let (correction_floor, exact_floor) =
+                }
+                self.retained_embedded_ascii_score_floors[end] = (embedded_reserve > 0
+                    && embedded_count >= embedded_reserve)
+                    .then_some(embedded_floor)
+                    .flatten();
+                let regular_target_len = target.len().saturating_sub(embedded_count);
+                let effective_beam =
+                    beam_width.saturating_sub(embedded_count.min(embedded_reserve));
+                let (exact_floor, correction_floor) = if regular_target_len < effective_beam {
+                    (None, None)
+                } else {
+                    let (raw_exact_floor, correction_floor) = match reserve {
+                        BeamPathReserve::None => (regular_floor, regular_floor),
+                        BeamPathReserve::Correction(reserve) => {
+                            let (correction_floor, exact_floor) =
+                                class_floors(target, beam_width, reserve, |item| {
+                                    item.correction_edits > 0
+                                });
+                            (exact_floor, correction_floor)
+                        }
+                        BeamPathReserve::Exact(reserve) => {
                             class_floors(target, beam_width, reserve, |item| {
-                                item.correction_edits > 0
-                            });
-                        (exact_floor, correction_floor)
-                    }
-                    BeamPathReserve::Exact(reserve) => {
-                        class_floors(target, beam_width, reserve, |item| {
-                            item.correction_edits == 0
-                        })
-                    }
+                                item.correction_edits == 0
+                            })
+                        }
+                    };
+                    let exact_floor =
+                        raw_exact_floor.map(|floor| regular_floor.map_or(floor, |r| floor.max(r)));
+                    (exact_floor, correction_floor)
                 };
                 self.retained_exact_score_floors[end] = exact_floor;
                 self.retained_correction_score_floors[end] = correction_floor;
@@ -997,11 +1036,21 @@ impl BeamLattice {
         yivacy_rules::measure_stage!(timings, expand_prune_ns, {
             let end = edge.end;
             let is_correction = path.correction_edits > 0 || edge.correction_edits > 0;
+            let edge_allows_embedded_reserve =
+                edge.penalize_embedded_ascii && edge.end.saturating_sub(edge.start) >= 2;
+            let can_early_break =
+                !edge_allows_embedded_reserve && !path.has_reservable_embedded_ascii;
             for scored in rank_scratch.drain_ranked() {
+                let is_embedded_ascii = !is_correction
+                    && (path.has_reservable_embedded_ascii
+                        || (edge_allows_embedded_reserve && scored.entry.text().is_ascii()));
                 // A full destination beam already has enough eligible
                 // paths ahead of this entry and the rest of this edge.
-                if !self.accepts_score(end, scored.scores.0, is_correction) {
-                    break;
+                if !self.accepts_score(end, scored.scores.0, is_correction, is_embedded_ascii) {
+                    if can_early_break || is_embedded_ascii || is_correction {
+                        break;
+                    }
+                    continue;
                 }
                 #[cfg(feature = "benchmark-timings")]
                 {
@@ -1038,23 +1087,33 @@ impl BeamLattice {
             BeamPathReserve::Exact(_) => correction_limit.min(candidate_limit.saturating_sub(1)),
             BeamPathReserve::None | BeamPathReserve::Correction(_) => correction_limit,
         };
+        let embedded_reserve_cap = embedded_ascii_reserve_slots(candidate_limit);
+        let mut reserved_embedded = Vec::with_capacity(embedded_reserve_cap);
         let mut heap = BinaryHeap::with_capacity(complete.len());
         for path in complete {
+            let is_reservable_embedded = path.is_reservable_embedded_ascii();
             let nodes = self.arena.collect_chain(path.node);
             let branch_limit = nodes.len();
-            heap.push(KBestDecodedItem {
+            let item = KBestDecodedItem {
                 score_q16: path.score_q16,
                 octagram_score_q16: path.octagram_score_q16,
                 correction_edits: path.correction_edits,
                 abbreviation_used: path.abbreviation_used,
                 ends_with_partial: path.ends_with_partial,
                 uses_penalized_embedded_literal: path.uses_penalized_embedded_literal,
+                has_reservable_embedded_ascii: path.has_reservable_embedded_ascii,
                 nodes,
                 branch_limit,
-            });
+            };
+            if is_reservable_embedded && reserved_embedded.len() < embedded_reserve_cap {
+                reserved_embedded.push(item.clone());
+            }
+            heap.push(item);
         }
+        let regular_limit = candidate_limit.saturating_sub(reserved_embedded.len());
         let mut seen_texts = HashSet::with_capacity_and_hasher(candidate_limit, Default::default());
         let mut correction_words = 0usize;
+        let mut embedded_emitted = 0usize;
         let max_pops = (candidate_limit * 16).max(64);
         let mut pops = 0usize;
         let consumed_code_len = u16::try_from(code.chars().count()).unwrap_or(u16::MAX);
@@ -1084,6 +1143,7 @@ impl BeamLattice {
                         abbreviation_used: item.abbreviation_used,
                         ends_with_partial: item.ends_with_partial,
                         uses_penalized_embedded_literal: item.uses_penalized_embedded_literal,
+                        has_reservable_embedded_ascii: item.has_reservable_embedded_ascii,
                         nodes: child_nodes,
                         branch_limit,
                     });
@@ -1098,63 +1158,110 @@ impl BeamLattice {
                 continue;
             }
             correction_words += usize::from(is_correction_word);
-            let token_path =
-                self.arena
-                    .chain_learning_tokens(&item.nodes, dictionary, edges_by_start);
-            let permanent_user_entry = item.correction_edits == 0
-                && candidate_has_permanent_user_entry(
-                    scoring.user_context,
-                    code,
-                    &text,
-                    &token_path,
-                );
-            let match_kind = if item.ends_with_partial {
-                CandidateMatchKind::PrefixCompletion
-            } else if item.abbreviation_used {
-                CandidateMatchKind::Abbreviation
-            } else {
-                CandidateMatchKind::FullSpelling
-            };
-            let annotation = self.arena.chain_first_annotation(&item.nodes);
-            candidates.push(DecodedCandidate {
-                candidate: Candidate {
-                    id: (candidates.len() as u32).saturating_add(1),
-                    text,
-                    consumed_code_len,
-                    code: code.to_owned(),
-                    source: CandidateSource::Dictionary,
-                    score_q16: item
-                        .score_q16
-                        .clamp(i64::from(i32::MIN), i64::from(i32::MAX))
-                        as i32,
-                    attributes: {
-                        let mut attributes = candidate_attributes(
-                            item.octagram_score_q16
-                                .clamp(i64::from(i32::MIN), i64::from(i32::MAX))
-                                as i32,
-                            permanent_user_entry,
-                            item.abbreviation_used,
-                        );
-                        if item.correction_edits > 0 {
-                            attributes.insert(0, CandidateAttribute::Correction);
-                        }
-                        attributes
-                    },
-                    annotation,
-                },
-                match_kind,
-                token_path,
-                uses_penalized_embedded_literal: item.uses_penalized_embedded_literal,
-            });
-            if candidates.len() >= candidate_limit {
+            let counts_toward_embedded = item.has_reservable_embedded_ascii
+                && item.correction_edits == 0
+                && embedded_emitted < reserved_embedded.len();
+            embedded_emitted += usize::from(counts_toward_embedded);
+            candidates.push(self.build_decoded_candidate(
+                &item,
+                text,
+                candidates.len(),
+                consumed_code_len,
+                code,
+                dictionary,
+                edges_by_start,
+                scoring,
+            ));
+            if candidates.len().saturating_sub(embedded_emitted) >= regular_limit
+                || candidates.len() >= candidate_limit
+            {
                 break;
             }
         }
+        for item in reserved_embedded {
+            if is_cancelled(cancellation) {
+                return None;
+            }
+            if candidates.len() >= candidate_limit {
+                break;
+            }
+            let text = self.arena.chain_full_text(&item.nodes);
+            if !seen_texts.insert(text.clone()) {
+                continue;
+            }
+            candidates.push(self.build_decoded_candidate(
+                &item,
+                text,
+                candidates.len(),
+                consumed_code_len,
+                code,
+                dictionary,
+                edges_by_start,
+                scoring,
+            ));
+        }
         Some(candidates)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_decoded_candidate(
+        &self,
+        item: &KBestDecodedItem,
+        text: String,
+        index: usize,
+        consumed_code_len: u16,
+        code: &str,
+        dictionary: &MemoryDictionary,
+        edges_by_start: &[Vec<BeamEdge<'_>>],
+        scoring: &BeamScoringContext<'_>,
+    ) -> DecodedCandidate {
+        let token_path = self
+            .arena
+            .chain_learning_tokens(&item.nodes, dictionary, edges_by_start);
+        let permanent_user_entry = item.correction_edits == 0
+            && candidate_has_permanent_user_entry(scoring.user_context, code, &text, &token_path);
+        let match_kind = if item.ends_with_partial {
+            CandidateMatchKind::PrefixCompletion
+        } else if item.abbreviation_used {
+            CandidateMatchKind::Abbreviation
+        } else {
+            CandidateMatchKind::FullSpelling
+        };
+        let annotation = self.arena.chain_first_annotation(&item.nodes);
+        DecodedCandidate {
+            candidate: Candidate {
+                id: (index as u32).saturating_add(1),
+                text,
+                consumed_code_len,
+                code: code.to_owned(),
+                source: CandidateSource::Dictionary,
+                score_q16: item
+                    .score_q16
+                    .clamp(i64::from(i32::MIN), i64::from(i32::MAX))
+                    as i32,
+                attributes: {
+                    let mut attributes = candidate_attributes(
+                        item.octagram_score_q16
+                            .clamp(i64::from(i32::MIN), i64::from(i32::MAX))
+                            as i32,
+                        permanent_user_entry,
+                        item.abbreviation_used,
+                    );
+                    if item.correction_edits > 0 {
+                        attributes.insert(0, CandidateAttribute::Correction);
+                    }
+                    attributes
+                },
+                annotation,
+            },
+            match_kind,
+            token_path,
+            uses_penalized_embedded_literal: item.uses_penalized_embedded_literal,
+        }
     }
 }
 
-#[derive(Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 struct KBestDecodedItem {
     score_q16: i64,
     octagram_score_q16: i64,
@@ -1162,6 +1269,7 @@ struct KBestDecodedItem {
     abbreviation_used: bool,
     ends_with_partial: bool,
     uses_penalized_embedded_literal: bool,
+    has_reservable_embedded_ascii: bool,
     nodes: Vec<u32>,
     branch_limit: usize,
 }
@@ -1233,7 +1341,7 @@ fn build_beam_edges<'user>(
         }
         if full_spelling_coverage
             && !is_zero_penalty_full_spelling_edge(&edge)
-            && !edge.ends_input_with_reading(code_len)
+            && (!edge.ends_input_with_reading(code_len) || edge.is_abbreviation)
         {
             continue;
         }

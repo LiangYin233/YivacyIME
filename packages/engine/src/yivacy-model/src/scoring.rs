@@ -816,8 +816,22 @@ impl<'model> BeamScoringContext<'model> {
                 0
             };
         let raw_boundary = segment_boundary_penalty_q16(path.edge_count(), settings);
-        let function_word_bonus = if input.has_prior_edge {
-            function_word_bonus_q16(input.entry.text(), input.entry.code()).min(raw_boundary)
+        let boundary_relief = if input.has_prior_edge {
+            let function_word_bonus =
+                function_word_bonus_q16(input.entry.text(), input.entry.code());
+            let ascii_boundary_relief = if octagram_score == 0
+                && settings.boundary_penalty_units > ranking_defaults::BOUNDARY_PENALTY_UNITS
+                && (path.last_word().is_ascii() || input.entry.text().is_ascii())
+            {
+                let base_boundary = i32::from(ranking_defaults::BOUNDARY_PENALTY_UNITS)
+                    .saturating_mul(ranking_defaults::SEGMENT_BOUNDARY_Q16_PER_UNIT);
+                raw_boundary.saturating_sub(base_boundary)
+            } else {
+                0
+            };
+            function_word_bonus
+                .max(ascii_boundary_relief)
+                .min(raw_boundary)
         } else {
             0
         };
@@ -825,8 +839,8 @@ impl<'model> BeamScoringContext<'model> {
             base: input.prepared_entry.score_q16.saturating_sub(ascii_penalty),
             user: user_score_q16,
             octagram: octagram_score,
-            function_word_bonus,
-            boundary_penalty: raw_boundary.saturating_sub(function_word_bonus),
+            boundary_relief,
+            boundary_penalty: raw_boundary.saturating_sub(boundary_relief),
             edge_penalty: input.edge_penalty_q16,
         }
     }
@@ -837,7 +851,7 @@ pub(super) struct EntryScoreParts {
     pub(super) base: i32,
     pub(super) user: i32,
     pub(super) octagram: i32,
-    pub(super) function_word_bonus: i32,
+    pub(super) boundary_relief: i32,
     pub(super) boundary_penalty: i32,
     pub(super) edge_penalty: i32,
 }
@@ -861,12 +875,12 @@ impl EntryScoreParts {
         i64::from(self.base)
             + i64::from(self.user)
             + i64::from(self.octagram)
-            + i64::from(self.function_word_bonus)
+            + i64::from(self.boundary_relief)
     }
 
     pub(super) fn with_penalties(self, boundary_penalty: i32, edge_penalty: i32) -> Self {
         let effective_boundary =
-            boundary_penalty.saturating_sub(self.function_word_bonus.min(boundary_penalty));
+            boundary_penalty.saturating_sub(self.boundary_relief.min(boundary_penalty));
         Self {
             boundary_penalty: effective_boundary,
             edge_penalty,

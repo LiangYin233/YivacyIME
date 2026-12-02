@@ -11,7 +11,7 @@ use crate::scoring::{
     BeamScoringContext, RootScoringPath, ScoredPathContext,
 };
 use crate::timings::CandidateStageTimings;
-use rustc_hash::FxHashSet as HashSet;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cmp::Ordering;
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::MemoryDictionary;
@@ -22,6 +22,9 @@ use yivacy_types::{
 };
 
 const MAX_RESERVED_FRONT_ASCII_WORDS: usize = 2;
+const MAX_MIXED_CASE_VARIANTS: usize = 2;
+const MAX_MIXED_TAIL_STEM_VARIANTS: usize = 2;
+const MIXED_TAIL_HOMOPHONE_MARGIN_Q16: i32 = 24_576;
 const SINGLE_SYLLABLE_LEADING_EXACT: usize = 5;
 const SINGLE_SYLLABLE_INTERLEAVED_ABBREVIATIONS: usize = 2;
 
@@ -595,51 +598,119 @@ impl<'a> CandidateRanker<'a> {
             })
             .map(|(entry, _)| entry.candidate.score_q16)
             .max();
+        let best_non_penalized_sentence_score = tagged
+            .iter()
+            .filter(|(entry, role)| {
+                *role == CandidateRole::ComposedSentence
+                    && !entry.uses_penalized_embedded_literal
+                    && !entry.candidate.is_correction()
+            })
+            .map(|(entry, _)| entry.candidate.score_q16)
+            .max();
+        let best_complete_score = best_exact_full_word_score
+            .into_iter()
+            .chain(best_non_penalized_sentence_score)
+            .max();
         let sentence_limit = sentence_bucket_limit(&tagged);
         let mut counts = BucketCounts::default();
         let mut seen_sentence_prefixes: Vec<(usize, String)> = Vec::new();
+        let mut mixed_dedup = MixedSentenceDedup::default();
         let mut retained = Vec::with_capacity(tagged.len());
         for (entry, role) in tagged {
             let is_ascii_reserved =
                 is_full_ascii_sentence(&entry.candidate, role, self.input_code_len);
-            if role == CandidateRole::ComposedSentence && !is_ascii_reserved {
-                if best_exact_full_word_score.is_some_and(|best_word| {
-                    entry.candidate.score_q16
-                        < best_word.saturating_sub(ranking_defaults::JUNK_SENTENCE_MARGIN_Q16)
-                }) {
-                    continue;
-                }
-                if let Some((char_count, prefix)) = sentence_stem_prefix(&entry.candidate.text) {
-                    if seen_sentence_prefixes
-                        .iter()
-                        .any(|(c, p)| *c == char_count && p == prefix)
-                    {
+            let mut mixed_key = None;
+            if role == CandidateRole::ComposedSentence {
+                if is_ascii_reserved {
+                    let effective_score = if entry.uses_penalized_embedded_literal {
+                        entry
+                            .candidate
+                            .score_q16
+                            .saturating_add(ranking_defaults::EMBEDDED_LITERAL_PENALTY_Q16)
+                    } else {
+                        entry.candidate.score_q16
+                    };
+                    if best_complete_score.is_some_and(|best| {
+                        effective_score
+                            < best.saturating_sub(ranking_defaults::JUNK_SENTENCE_MARGIN_Q16)
+                    }) {
                         continue;
+                    }
+                    let key = MixedSentenceKey::from_text(&entry.candidate.text);
+                    if !mixed_dedup.allows(&key, entry.candidate.score_q16) {
+                        continue;
+                    }
+                    mixed_key = Some(key);
+                } else {
+                    if best_exact_full_word_score.is_some_and(|best_word| {
+                        entry.candidate.score_q16
+                            < best_word.saturating_sub(ranking_defaults::JUNK_SENTENCE_MARGIN_Q16)
+                    }) {
+                        continue;
+                    }
+                    if let Some((char_count, prefix)) = sentence_stem_prefix(&entry.candidate.text)
+                    {
+                        if seen_sentence_prefixes
+                            .iter()
+                            .any(|(c, p)| *c == char_count && p == prefix)
+                        {
+                            continue;
+                        }
                     }
                 }
             }
-            if counts.accept(role, sentence_limit, prefix_limit) {
+            let accepted = counts.accept(role, sentence_limit, prefix_limit)
+                || (is_ascii_reserved
+                    && counts.reserved_sentence_ascii < MAX_RESERVED_FRONT_ASCII_WORDS
+                    && {
+                        counts.reserved_sentence_ascii += 1;
+                        true
+                    });
+            if accepted {
                 if role == CandidateRole::ComposedSentence {
-                    if let Some((char_count, prefix)) = sentence_stem_prefix(&entry.candidate.text)
+                    if let Some(key) = mixed_key {
+                        mixed_dedup.record(key, entry.candidate.score_q16);
+                    } else if let Some((char_count, prefix)) =
+                        sentence_stem_prefix(&entry.candidate.text)
                     {
                         seen_sentence_prefixes.push((char_count, prefix.to_owned()));
                     }
                 }
-                retained.push((entry, role));
-                continue;
-            }
-            if is_ascii_reserved && counts.reserved_sentence_ascii < MAX_RESERVED_FRONT_ASCII_WORDS
-            {
-                counts.reserved_sentence_ascii += 1;
                 retained.push((entry, role));
             }
         }
         retained
     }
 
-    fn display_tier(&self, entry: &RankedEntry, role: CandidateRole) -> u8 {
+    fn has_complete_exact_non_abbr(&self, tagged: &[(RankedEntry, CandidateRole)]) -> bool {
+        tagged.iter().any(|(entry, role)| {
+            matches!(
+                role,
+                CandidateRole::ExactWord | CandidateRole::ComposedSentence
+            ) && !entry.candidate.is_abbreviation()
+                && !entry.candidate.is_correction()
+                && !entry.uses_penalized_embedded_literal
+                && usize::from(entry.candidate.consumed_code_len) == self.input_code_len
+        })
+    }
+
+    fn display_tier(
+        &self,
+        entry: &RankedEntry,
+        role: CandidateRole,
+        has_complete_exact_non_abbr: bool,
+    ) -> u8 {
         match role {
-            CandidateRole::ExactWord | CandidateRole::ComposedSentence => 0,
+            CandidateRole::ExactWord | CandidateRole::ComposedSentence => {
+                if role == CandidateRole::ComposedSentence
+                    && entry.uses_penalized_embedded_literal
+                    && has_complete_exact_non_abbr
+                {
+                    1
+                } else {
+                    0
+                }
+            }
             CandidateRole::PrefixCompletion => {
                 let learned = !self.single_syllable_query
                     && candidate_has_learning_preference(
@@ -648,20 +719,20 @@ impl<'a> CandidateRanker<'a> {
                         self.scoring.user_context,
                     );
                 if learned {
-                    1
-                } else {
                     2
+                } else {
+                    3
                 }
             }
             CandidateRole::Correction => {
-                if self.analysis.full_spelling_coverage {
-                    3
+                if self.analysis.full_spelling_coverage || has_complete_exact_non_abbr {
+                    4
                 } else {
                     0
                 }
             }
-            CandidateRole::PartialWord => 4,
-            CandidateRole::SingleChar => 5,
+            CandidateRole::PartialWord => 5,
+            CandidateRole::SingleChar => 6,
         }
     }
 
@@ -716,7 +787,10 @@ impl<'a> CandidateRanker<'a> {
         } else if self.single_syllable_query {
             tagged
         } else {
-            tagged.sort_by_key(|(entry, role)| self.display_tier(entry, *role));
+            let has_complete_exact_non_abbr = self.has_complete_exact_non_abbr(&tagged);
+            tagged.sort_by_key(|(entry, role)| {
+                self.display_tier(entry, *role, has_complete_exact_non_abbr)
+            });
             tagged
         };
         if self.input_code_len >= 2 {
@@ -822,6 +896,71 @@ fn sentence_stem_prefix(text: &str) -> Option<(usize, &str)> {
     }
     let (last_idx, _) = text.char_indices().next_back()?;
     Some((char_count, &text[..last_idx]))
+}
+
+fn mixed_trailing_ascii_tail(text: &str) -> Option<String> {
+    let trimmed = text.trim_end();
+    let tail_len = trimmed
+        .bytes()
+        .rev()
+        .take_while(|byte| byte.is_ascii_alphanumeric())
+        .count();
+    if tail_len == 0 || tail_len == trimmed.len() {
+        return None;
+    }
+    let prefix = &trimmed[..trimmed.len() - tail_len];
+    if prefix.is_ascii() {
+        return None;
+    }
+    Some(trimmed[trimmed.len() - tail_len..].to_ascii_lowercase())
+}
+
+struct MixedSentenceKey {
+    folded: String,
+    tail: Option<String>,
+}
+
+impl MixedSentenceKey {
+    fn from_text(text: &str) -> Self {
+        Self {
+            folded: text.to_ascii_lowercase(),
+            tail: mixed_trailing_ascii_tail(text),
+        }
+    }
+}
+
+#[derive(Default)]
+struct MixedSentenceDedup {
+    case_counts: HashMap<String, usize>,
+    tails: HashMap<String, (i32, HashSet<String>)>,
+}
+
+impl MixedSentenceDedup {
+    fn allows(&self, key: &MixedSentenceKey, score_q16: i32) -> bool {
+        if self.case_counts.get(&key.folded).copied().unwrap_or(0) >= MAX_MIXED_CASE_VARIANTS {
+            return false;
+        }
+        let Some(tail) = key.tail.as_ref() else {
+            return true;
+        };
+        let Some((best_tail_score, stems)) = self.tails.get(tail) else {
+            return true;
+        };
+        stems.contains(&key.folded)
+            || (stems.len() < MAX_MIXED_TAIL_STEM_VARIANTS
+                && score_q16 >= best_tail_score.saturating_sub(MIXED_TAIL_HOMOPHONE_MARGIN_Q16))
+    }
+
+    fn record(&mut self, key: MixedSentenceKey, score_q16: i32) {
+        *self.case_counts.entry(key.folded.clone()).or_default() += 1;
+        if let Some(tail) = key.tail {
+            let (_, stems) = self
+                .tails
+                .entry(tail)
+                .or_insert_with(|| (score_q16, HashSet::default()));
+            stems.insert(key.folded);
+        }
+    }
 }
 
 fn is_full_ascii_dictionary_candidate(candidate: &Candidate, input_code_len: usize) -> bool {

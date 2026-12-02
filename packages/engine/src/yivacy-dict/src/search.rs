@@ -179,7 +179,7 @@ struct IndexedGraphEdge {
 }
 
 type GraphSearchState = (usize, TrieCursor, u8);
-type GraphMatchMap = FastHashMap<(usize, usize, bool), (i32, u8, u8, bool, bool)>;
+type GraphMatchMap = FastHashMap<(usize, usize), (i32, bool, u8, u8, bool, bool)>;
 
 #[derive(Default)]
 struct PinyinGraphSearchScratch {
@@ -292,7 +292,7 @@ impl PinyinGraphSearchScratch {
     ) -> Option<()> {
         self.graph_edge_offsets.clear();
         self.graph_edges.clear();
-        let has_non_pinyin = include_abbreviations && dictionary.syllable_index.max_token_len > 0;
+        let has_non_pinyin = dictionary.syllable_index.max_token_len > 0;
         let input = graph.input();
         let mut char_positions = input.char_indices();
         for position in 0..=graph.input_len() {
@@ -442,10 +442,11 @@ fn retain_graph_match(
     is_fuzzy: bool,
 ) {
     matches
-        .entry((end, key_id, is_partial))
+        .entry((end, key_id))
         .and_modify(|best| {
             *best = (*best).min((
                 match_penalty,
+                is_partial,
                 correction_edits,
                 correction_syllables,
                 is_abbreviation,
@@ -454,6 +455,7 @@ fn retain_graph_match(
         })
         .or_insert((
             match_penalty,
+            is_partial,
             correction_edits,
             correction_syllables,
             is_abbreviation,
@@ -982,9 +984,10 @@ impl MemoryDictionary {
             .drain()
             .map(
                 |(
-                    (end, key_id, is_partial),
+                    (end, key_id),
                     (
                         match_penalty,
+                        is_partial,
                         correction_edits,
                         correction_syllables,
                         is_abbreviation,

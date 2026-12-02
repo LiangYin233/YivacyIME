@@ -13,6 +13,15 @@ use yivacy_types::{ContextScoreSnapshot, LearningToken, SegmentKind};
 pub(in super::super) const ROOT_NODE: u32 = u32::MAX;
 const MAX_RECOMBINED_ALTERNATIVES: usize = 4;
 const RECOMBINATION_MARGIN_Q16: i64 = 163_840;
+const EMBEDDED_ASCII_BEAM_RESERVE: usize = 2;
+
+pub(in super::super) fn embedded_ascii_reserve_slots(beam_width: usize) -> usize {
+    if beam_width >= 8 {
+        EMBEDDED_ASCII_BEAM_RESERVE
+    } else {
+        0
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(in super::super) struct RecombinedArc {
@@ -35,11 +44,16 @@ pub(in super::super) struct PartialPath {
     pub(in super::super) abbreviation_used: bool,
     pub(in super::super) ends_with_partial: bool,
     pub(in super::super) uses_penalized_embedded_literal: bool,
+    pub(in super::super) has_reservable_embedded_ascii: bool,
     pub(in super::super) last_word_id: u32,
     pub(in super::super) previous_word_id: u32,
 }
 
 impl PartialPath {
+    pub(in super::super) fn is_reservable_embedded_ascii(&self) -> bool {
+        self.has_reservable_embedded_ascii && self.correction_edits == 0
+    }
+
     pub(in super::super) fn root(
         initial_context: &[LearningToken],
         octagram_context: &str,
@@ -62,6 +76,7 @@ impl PartialPath {
             abbreviation_used: false,
             ends_with_partial: false,
             uses_penalized_embedded_literal: false,
+            has_reservable_embedded_ascii: false,
             last_word_id,
             previous_word_id,
         }
@@ -83,6 +98,7 @@ impl PartialPath {
         let text_len = self.text_len.saturating_add(word.len());
         let node = arena.extend(self.node, word_id, annotation, Some(token_ref));
         let (score_q16, octagram_score_q16, user_score_q16) = scored.scores;
+        let is_penalized_embedded_ascii = edge.penalize_embedded_ascii && word.is_ascii();
         Self {
             node,
             token_count: self.token_count + 1,
@@ -96,7 +112,9 @@ impl PartialPath {
             abbreviation_used: self.abbreviation_used || edge.is_abbreviation,
             ends_with_partial: edge.kind == SegmentKind::Partial,
             uses_penalized_embedded_literal: self.uses_penalized_embedded_literal
-                || (edge.penalize_embedded_ascii && word.is_ascii()),
+                || is_penalized_embedded_ascii,
+            has_reservable_embedded_ascii: self.has_reservable_embedded_ascii
+                || (is_penalized_embedded_ascii && edge.end.saturating_sub(edge.start) >= 2),
             last_word_id: word_id,
             previous_word_id: self.last_word_id,
         }
@@ -763,12 +781,21 @@ pub(in super::super) fn prune_paths(
     scratch.recombined_pending.clear();
     let reserve_slots = reserve.slots();
     let has_protected = reserve_slots > 0 && paths.iter().any(|path| reserve.protects(path));
+    let embedded_reserve = embedded_ascii_reserve_slots(beam_width);
+    let embedded_slots =
+        if embedded_reserve > 0 && paths.iter().any(PartialPath::is_reservable_embedded_ascii) {
+            embedded_reserve
+        } else {
+            0
+        };
+    let effective_beam = beam_width.saturating_sub(embedded_slots);
     let unprotected_cap = if has_protected {
-        beam_width.saturating_sub(reserve_slots)
+        effective_beam.saturating_sub(reserve_slots.min(effective_beam))
     } else {
-        beam_width
+        effective_beam
     };
-    let mut selected_protected = 0usize;
+    let mut selected_unprotected = 0usize;
+    let mut selected_embedded = 0usize;
     let mut min_selected_score = i64::MAX;
     for (index, path) in paths.iter().enumerate() {
         if scratch.selected.len() == beam_width {
@@ -780,8 +807,15 @@ pub(in super::super) fn prune_paths(
             try_recombine_into_existing(arena, index, path, paths, scratch);
             continue;
         }
+        let takes_embedded_slot = embedded_slots > 0
+            && path.is_reservable_embedded_ascii()
+            && selected_embedded < embedded_slots;
         let is_protected = reserve_slots > 0 && reserve.protects(path);
-        if !is_protected && scratch.selected.len() - selected_protected >= unprotected_cap {
+        let regular_selected = scratch.selected.len().saturating_sub(selected_embedded);
+        let exceeds_regular_cap = !takes_embedded_slot
+            && (regular_selected >= effective_beam
+                || (!is_protected && selected_unprotected >= unprotected_cap));
+        if exceeds_regular_cap {
             if !(recombine && try_recombine_into_existing(arena, index, path, paths, scratch)) {
                 scratch.deferred.push(index);
             }
@@ -797,8 +831,10 @@ pub(in super::super) fn prune_paths(
             scratch,
         ) {
             min_selected_score = min_selected_score.min(path.score_q16);
-            if is_protected {
-                selected_protected += 1;
+            if takes_embedded_slot {
+                selected_embedded += 1;
+            } else if !is_protected {
+                selected_unprotected += 1;
             }
             if !recombine && scratch.selected.len() == beam_width {
                 break;

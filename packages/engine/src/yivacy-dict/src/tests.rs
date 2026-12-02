@@ -640,5 +640,36 @@ macro_rules! yivacy_tests {
                 }
             }
         }
+
+        #[test]
+        fn graph_search_deduplicates_end_key_and_enables_non_pinyin_corrections() {
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("宵夜", ["xiao", "ye"], 2_000),
+                DictionaryEntry::from_syllables("效应", ["xiao", "ying"], 20_000),
+                DictionaryEntry::from_syllables("AD钙奶", ["ad", "gai", "nai"], 5_000),
+            ]);
+            let graph = PinyinGraph::new("xiaoy", 0);
+            let (matches, _) = dict
+                .codes_matching_pinyin_graph(&graph, 0, 128, 32, None, None)
+                .unwrap();
+            let xiaoye_edges: Vec<_> = matches
+                .iter()
+                .filter(|m| dict.key_code(m.key_id) == "xiaoye" && m.start == 0 && m.end == 5)
+                .collect();
+            assert_eq!(xiaoye_edges.len(), 1, "expected deduplicated edge, got {xiaoye_edges:?}");
+            assert!(xiaoye_edges[0].is_abbreviation);
+            assert!(!xiaoye_edges[0].is_partial);
+
+            let corr_graph = PinyinGraph::new("adgianai", 1);
+            let (corr_matches, _) = dict
+                .correction_codes_matching_pinyin_graph(&corr_graph, 1, 128, 32, None, None)
+                .unwrap();
+            assert!(
+                corr_matches
+                    .iter()
+                    .any(|m| dict.key_code(m.key_id) == "adgainai" && m.correction_edits == 1),
+                "mixed entry should participate in correction graph search: {corr_matches:?}"
+            );
+        }
     };
 }

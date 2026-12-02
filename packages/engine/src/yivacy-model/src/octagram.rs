@@ -421,8 +421,14 @@ impl OctagramModel {
                     else {
                         return;
                     };
-                    let matches_whole_query =
-                        suffix.is_full_context && matched_bytes == word_query.len();
+                    let matches_whole_word = matched_bytes == word_query.len();
+                    if matched_length == 1
+                        && !matches_whole_word
+                        && usize::from(suffix.suffix_length) >= 2
+                    {
+                        return;
+                    }
+                    let matches_whole_query = suffix.is_full_context && matches_whole_word;
                     let penalty = if usize::from(suffix.suffix_length)
                         .saturating_add(matched_length)
                         >= octagram_defaults::COLLOCATION_MIN_LENGTH

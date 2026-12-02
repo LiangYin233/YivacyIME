@@ -26,6 +26,7 @@ pub(in super::super) struct BeamRankCacheKey {
     learned_bucket_identity: Option<usize>,
     ends_input: bool,
     has_prior_edge: bool,
+    prior_word_is_ascii: bool,
     is_correction_edge: bool,
     penalize_embedded_ascii: bool,
     octagram_suffix: Option<OctagramScoringContextKey>,
@@ -247,6 +248,7 @@ pub(in super::super) fn beam_rank_cache_key(
         learned_bucket_identity: edge.learned_bucket_identity(),
         ends_input,
         has_prior_edge: path.edge_count() > 0,
+        prior_word_is_ascii: path.edge_count() > 0 && path.last_word().is_ascii(),
         is_correction_edge: edge.edge().correction_edits > 0,
         penalize_embedded_ascii: edge.edge().penalize_embedded_ascii,
         octagram_suffix: prepared_context.map(PreparedOctagramContext::scoring_suffix_key),
@@ -307,6 +309,9 @@ impl EdgeRankParams {
             && edge.beam_edge.learned_bucket.is_none()
             && edge.dictionary_sorted_by_static_score()
             && embedded_literal_penalty_q16 == 0
+            && (edge.edge().has_reading()
+                || settings.boundary_penalty_units <= ranking_defaults::BOUNDARY_PENALTY_UNITS
+                || (path.edge_count() > 0 && path.last_word().is_ascii()))
             && edge.row_count() > max_entries;
         Self {
             edge_penalty,

@@ -30,6 +30,12 @@ windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Graphics
 [features]
 custom-protocol = ["tauri/custom-protocol"]
 
+[profile.dev]
+debug = 1
+
+[profile.test]
+debug = 1
+
 [profile.release]
 lto = "thin"
 codegen-units = 16

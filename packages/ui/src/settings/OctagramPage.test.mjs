@@ -10,7 +10,7 @@ import {
 } from "../test-support.mjs";
 
 test("OctagramPage dispatches typed octagram_context and reranker toggle changes", async () => {
-  let state = createSampleSettings({ octagram_context_enabled: true, reranker_enabled: true });
+  let state = createSampleSettings();
 
   const dom = installUiDom({
     tauri: true,
@@ -54,7 +54,7 @@ test("OctagramPage dispatches typed octagram_context and reranker toggle changes
 
       const toggle = mounted.container.querySelector("#octagram-context-toggle");
       assert.ok(toggle);
-      assert.equal(toggle.checked, true);
+      assert.equal(toggle.checked, false);
 
       await clickElement(toggle);
       await flushUi(2);
@@ -65,10 +65,10 @@ test("OctagramPage dispatches typed octagram_context and reranker toggle changes
 
       assert.deepEqual(updates, [
         { type: "reranker", enabled: false },
-        { type: "octagram_context", enabled: false },
+        { type: "octagram_context", enabled: true },
       ]);
       assert.equal(rerankerToggle.checked, false);
-      assert.equal(toggle.checked, false);
+      assert.equal(toggle.checked, true);
     } finally {
       await mounted.unmount();
     }

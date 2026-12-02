@@ -167,15 +167,8 @@
 .lm-card-row { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
 .lm-card-copy {
   min-width: 0;
-  strong { display: block; color: tokens.$text-primary; font-size: tokens.$text-md; font-weight: 600; }
-}
-.lm-card-title {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
   h2 { margin: 0; font-size: tokens.$text-lg; }
-}
-.lm-badge {
-  padding: 2px 8px; border: 1px solid #cfe9d9; border-radius: 999px;
-  color: tokens.$text-accent; background: #e8f6ee; font-size: tokens.$text-xs; font-weight: 600;
+  strong { display: block; color: tokens.$text-primary; font-size: tokens.$text-md; font-weight: 600; }
 }
 .lm-card-desc {
   margin: 6px 0 0; color: tokens.$text-secondary; font-size: tokens.$text-xs; line-height: 1.55;

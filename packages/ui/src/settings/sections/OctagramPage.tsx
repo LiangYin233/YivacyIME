@@ -30,28 +30,25 @@ export function OctagramPage() {
 
   return (
     <div className="page-stack">
-      <section className="panel lm-card" aria-label="内置神经重排模型设置">
+      <section className="panel lm-card" aria-label="YivacyIME-LM 神经重排设置">
         <div className="lm-card-row">
           <div className="lm-card-copy">
-            <div className="lm-card-title">
-              <h2>神经重排模型</h2>
-              <span className="lm-badge">随包内置</span>
-            </div>
+            <h2>YivacyIME-LM 神经重排</h2>
             <p className="lm-card-desc">
-              YivacyIME-LM（INT8 ONNX），在长句完整输入上结合语言先验与拼音特征重排 ≥4 字候选；重启引擎后生效
+              本地 INT8 量化语言模型，融合上下文语义与拼音特征对长句候选端侧精排；重启引擎后生效
             </p>
           </div>
           <Toggle
             id="reranker-enabled-toggle"
-            ariaLabel="启用内置神经重排模型"
+            ariaLabel="启用 YivacyIME-LM 神经重排"
             checked={settings.reranker_enabled}
             disabled={busy}
             onChange={(enabled) => {
               void update(
                 { type: "reranker", enabled },
                 enabled
-                  ? "内置神经重排模型已开启，重启引擎后生效"
-                  : "内置神经重排模型已关闭，重启引擎后生效",
+                  ? "YivacyIME-LM 神经重排已开启，重启引擎后生效"
+                  : "YivacyIME-LM 神经重排已关闭，重启引擎后生效",
               );
             }}
           />
@@ -119,8 +116,8 @@ export function OctagramPage() {
       <section className="callout octagram-callout">
         <span className="callout-icon"><InfoOutlinedIcon fontSize="inherit" /></span>
         <div>
-          <strong>语言模型协同改善长句候选顺序</strong>
-          <p>Octagram 在解码阶段根据词语搭配提升长句召回；随包内置的神经重排模型会在 ≥4 字完整输入上结合上下文概率进一步重排候选，两者都不修改词典内容。修改设置或切换模型后请重启引擎使之生效；删除 Octagram 模型时引擎会自动重启。</p>
+          <strong>双模型协同精排长句</strong>
+          <p>Octagram 在解码期按词语搭配提升长句召回，YivacyIME-LM 在候选阶段进行端侧语义精排，两者均不修改词典内容。修改设置或切换模型后请重启引擎生效；删除 Octagram 模型时引擎会自动重启。</p>
         </div>
       </section>
     </div>

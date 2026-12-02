@@ -53,7 +53,11 @@ macro_rules! yivacy_tests {
             }
         }
 
-        fn make_engine<S: LearningSink + 'static>(sink: Arc<S>, config: ExtensionConfig) -> Engine {
+        fn make_engine_with_parameters<S: LearningSink + 'static>(
+            sink: Arc<S>,
+            config: ExtensionConfig,
+            parameters: EngineParameters,
+        ) -> Engine {
             let dict = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("你", ["ni"], 1_000),
                 DictionaryEntry::from_syllables("好", ["hao"], 1_000),
@@ -73,10 +77,14 @@ macro_rules! yivacy_tests {
                 utc_offset_minutes: 480,
                 unix_seconds: 1_776_216_600,
             }));
-            Engine::from_parameters(dict, EngineParameters::default())
+            Engine::from_parameters(dict, parameters)
                 .unwrap()
                 .with_extension_resources(resources, config)
                 .with_learning_sink(sink)
+        }
+
+        fn make_engine<S: LearningSink + 'static>(sink: Arc<S>, config: ExtensionConfig) -> Engine {
+            make_engine_with_parameters(sink, config, EngineParameters::default())
         }
 
         #[test]
@@ -466,13 +474,16 @@ macro_rules! yivacy_tests {
         #[test]
         fn committed_gram_context_tracks_text_filters_non_text_and_respects_toggle() {
             let sink = Arc::new(RecordingSink::default());
-            let engine = make_engine(
+            let mut enabled_params = EngineParameters::default();
+            enabled_params.octagram.context_enabled = true;
+            let engine = make_engine_with_parameters(
                 Arc::clone(&sink),
                 ExtensionConfig {
                     emoji_enabled: true,
                     symbol_enabled: true,
                     opencc_profile: OpenCcProfile::S2t,
                 },
+                enabled_params,
             );
             let mut session = engine.new_session();
             assert_eq!(session.gram_context(), "");
@@ -585,9 +596,9 @@ macro_rules! yivacy_tests {
             session.handle(Action::Reset).unwrap();
             assert_eq!(session.gram_context(), "");
 
-            // Disabling octagram.context_enabled turns off committed context propagation.
-            let mut disabled_params = EngineParameters::default();
-            disabled_params.octagram.context_enabled = false;
+            // Default parameters keep octagram.context_enabled off and avoid committed context propagation.
+            let disabled_params = EngineParameters::default();
+            assert!(!disabled_params.octagram.context_enabled);
             let disabled_engine = Engine::from_parameters(
                 MemoryDictionary::new([DictionaryEntry::from_syllables("你好", ["ni", "hao"], 1_000)]),
                 disabled_params,

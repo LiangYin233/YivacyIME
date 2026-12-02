@@ -104,7 +104,7 @@ pub struct OctagramParameters {
 
 impl OctagramParameters {
     pub const DEFAULT: Self = Self {
-        context_enabled: true,
+        context_enabled: false,
     };
 }
 
@@ -221,7 +221,7 @@ pub mod decoder_defaults {
     pub const MAX_PREFIX_CODES: usize = 64;
     pub const MAX_BEAM_CANDIDATES: usize = 32;
     pub const LONG_SENTENCE_MIN_SYLLABLES: usize = 6;
-    pub const MAX_LONG_SENTENCE_CANDIDATES: usize = 6;
+    pub const MAX_LONG_SENTENCE_CANDIDATES: usize = 3;
     pub const MAX_SHORT_SENTENCE_CANDIDATES: usize = 4;
     pub const MAX_PARTIAL_WORD_CANDIDATES: usize = 10;
     pub const MAX_PREFIX_CANDIDATES: usize = 8;

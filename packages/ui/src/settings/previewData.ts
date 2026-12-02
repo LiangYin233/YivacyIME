@@ -70,7 +70,7 @@ const defaultSettings: SettingsState = {
   extensions: { emoji_enabled: true, symbol_enabled: true, opencc_profile: "unchanged" },
   candidate_tags: { gram: true, user: true, onnx: true, correction: true },
   learning_enabled: true,
-  octagram_context_enabled: true,
+  octagram_context_enabled: false,
   reranker_enabled: true,
   first_letter_abbreviation: true,
   retroflex_abbreviation: true,

@@ -6,13 +6,14 @@ use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
 use ort::value::Tensor;
 use rustc_hash::FxHashMap as HashMap;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, OnceLock};
 use yivacy_types::{is_cancelled, ErrorCode, YivacyError};
 
 const MAX_SEQ_LEN: usize = 128;
-const MAX_NLL_CACHE_ENTRIES: usize = 2048;
+pub(super) const MAX_NLL_CACHE_ENTRIES: usize = 2048;
 
 pub const RERANKER_ONNX_FILE: &str = "yivacyime_lm.int8.onnx";
 pub const RERANKER_TOKENIZER_FILE: &str = "tokenizer.json";
@@ -54,19 +55,27 @@ fn ort_environment(dylib_path: Option<&Path>) -> Result<&'static Environment, Yi
 }
 
 #[derive(Default)]
-struct LmScoreCache {
+pub(super) struct LmScoreCache {
     entries: HashMap<String, (f32, f32)>,
+    order: VecDeque<String>,
 }
 
 impl LmScoreCache {
-    fn get(&self, text: &str) -> Option<(f32, f32)> {
+    pub(super) fn get(&self, text: &str) -> Option<(f32, f32)> {
         self.entries.get(text).copied()
     }
 
-    fn insert(&mut self, text: String, score: (f32, f32)) {
-        if self.entries.len() >= MAX_NLL_CACHE_ENTRIES {
-            self.entries.clear();
+    pub(super) fn insert(&mut self, text: String, score: (f32, f32)) {
+        if let Some(existing) = self.entries.get_mut(&text) {
+            *existing = score;
+            return;
         }
+        if self.entries.len() >= MAX_NLL_CACHE_ENTRIES {
+            if let Some(evicted) = self.order.pop_front() {
+                self.entries.remove(&evicted);
+            }
+        }
+        self.order.push_back(text.clone());
         self.entries.insert(text, score);
     }
 }

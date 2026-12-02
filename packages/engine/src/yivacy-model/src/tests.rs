@@ -2209,7 +2209,29 @@ macro_rules! yivacy_tests {
 
             assert!(out.candidates.iter().any(|c| c.candidate.text == "你好" && !c.token_path.is_empty()));
             assert!(out.candidates.iter().any(|c| c.candidate.text == "泥嚎"));
-            assert!(out.candidates.iter().any(|c| c.candidate.text == "你好吗"));
+            assert!(!out.candidates.iter().any(|c| c.candidate.text == "你好吗"));
+
+            let incomplete_out = refresh(
+                &dict,
+                None,
+                None,
+                Some(&sink),
+                &CandidateInput {
+                    code: "nihaom",
+                    context: &[],
+                    octagram_context: "",
+                    prior_utf16_len: 0,
+                    parameters: &params,
+                    previous_analysis: None,
+                    previous_beam_cache: None,
+                    cancellation: None,
+                },
+                &IdentityProjection,
+            )
+            .unwrap()
+            .unwrap();
+            assert!(incomplete_out.candidates.iter().any(|c| c.candidate.text == "你好吗"));
+            assert!(incomplete_out.candidates.iter().any(|c| c.candidate.text == "拟好"));
 
             let fallback = refresh(
                 &dict,
@@ -2253,6 +2275,78 @@ macro_rules! yivacy_tests {
             )
             .unwrap()
             .is_none());
+        }
+
+        #[test]
+        fn refresh_skips_noise_prefixes_and_broken_partial_words_for_suibao() {
+            let dict = make_dict(&[
+                ("sui", "随", 9_000, &["sui"]),
+                ("bao", "报", 9_000, &["bao"]),
+                ("suibao", "随报", 15_000, &["sui", "bao"]),
+                ("suibaosuixue", "随报随学", 20_000, &["sui", "bao", "sui", "xue"]),
+                ("suiba", "隧巴", 12_000, &["sui", "ba"]),
+                ("suibian", "随便", 25_000, &["sui", "bian"]),
+                ("suibiana", "随便啊", 18_000, &["sui", "bian", "a"]),
+            ]);
+            let params = Arc::new(EngineParameters::default());
+
+            let full = refresh(
+                &dict,
+                None,
+                None,
+                None,
+                &CandidateInput {
+                    code: "suibao",
+                    context: &[],
+                    octagram_context: "",
+                    prior_utf16_len: 0,
+                    parameters: &params,
+                    previous_analysis: None,
+                    previous_beam_cache: None,
+                    cancellation: None,
+                },
+                &IdentityProjection,
+            )
+            .unwrap()
+            .unwrap();
+            let full_texts: Vec<_> = full
+                .candidates
+                .iter()
+                .map(|c| c.candidate.text.as_str())
+                .collect();
+            assert!(full_texts.contains(&"随报"), "got {full_texts:?}");
+            assert!(full_texts.contains(&"随"), "clean boundary partial char kept: {full_texts:?}");
+            assert!(!full_texts.contains(&"随报随学"), "no prefix completion on full multi-syllable spelling: {full_texts:?}");
+            assert!(!full_texts.contains(&"隧巴"), "no broken ambiguous-seam partial word: {full_texts:?}");
+            assert!(!full_texts.contains(&"随便"), "no abbreviation partial word: {full_texts:?}");
+            assert!(!full_texts.contains(&"随便啊"), "no abbreviation partial word: {full_texts:?}");
+
+            let incomplete = refresh(
+                &dict,
+                None,
+                None,
+                None,
+                &CandidateInput {
+                    code: "suib",
+                    context: &[],
+                    octagram_context: "",
+                    prior_utf16_len: 0,
+                    parameters: &params,
+                    previous_analysis: None,
+                    previous_beam_cache: None,
+                    cancellation: None,
+                },
+                &IdentityProjection,
+            )
+            .unwrap()
+            .unwrap();
+            let incomplete_texts: Vec<_> = incomplete
+                .candidates
+                .iter()
+                .map(|c| c.candidate.text.as_str())
+                .collect();
+            assert!(incomplete_texts.contains(&"随报"), "got {incomplete_texts:?}");
+            assert!(incomplete_texts.contains(&"随便"), "got {incomplete_texts:?}");
         }
 
         #[test]
@@ -2336,7 +2430,7 @@ macro_rules! yivacy_tests {
                 texts[multi_count..].iter().all(|t| t.chars().count() == 1),
                 "got {texts:?}"
             );
-            assert_eq!(texts.len(), multi_count + 14);
+            assert_eq!(texts.len(), multi_count + 7);
 
             // Single-syllable queries keep exact single characters leading in score order.
             let single_syllable = refresh(
@@ -2850,11 +2944,14 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_syllables("吧", ["ba"], 1),
                 DictionaryEntry::from_syllables("萨", ["sa"], 1),
                 DictionaryEntry::from_syllables("了", ["le"], 1),
+                DictionaryEntry::from_syllables("吗", ["ma"], 1),
                 DictionaryEntry::from_literal_code("sale", "sale", 1_000_000_000),
                 DictionaryEntry::from_syllables("吧萨了哦", ["ba", "sa", "le", "o"], 500_000_000),
+                DictionaryEntry::from_syllables("吧萨了吗哦", ["ba", "sa", "le", "ma", "o"], 500_000_000),
             ]);
             let cap_params = Arc::new(EngineParameters::default());
-            let capped = refresh(
+            // Multi-syllable full spelling (`basale`) skips whole-word prefix completion ("吧萨了哦").
+            let full_basale = refresh(
                 &cap_dict,
                 None,
                 None,
@@ -2873,15 +2970,39 @@ macro_rules! yivacy_tests {
             )
             .unwrap()
             .unwrap();
+            assert_eq!(full_basale.candidates[0].candidate.text, "吧萨了");
+            assert!(!full_basale.candidates.iter().any(|c| c.candidate.text == "吧萨了哦"));
+
+            // Incomplete multi-syllable spelling (`basalem`) keeps prefix completion below the full-pinyin sentence
+            // even when a penalized embedded-literal path scores higher.
+            let capped = refresh(
+                &cap_dict,
+                None,
+                None,
+                None,
+                &CandidateInput {
+                    code: "basalem",
+                    context: &[],
+                    octagram_context: "",
+                    prior_utf16_len: 0,
+                    parameters: &cap_params,
+                    previous_analysis: None,
+                    previous_beam_cache: None,
+                    cancellation: None,
+                },
+                &IdentityProjection,
+            )
+            .unwrap()
+            .unwrap();
             let pos_exact = capped
                 .candidates
                 .iter()
-                .position(|c| c.candidate.text == "吧萨了")
+                .position(|c| c.candidate.text == "吧萨了吗")
                 .unwrap();
             let pos_prefix = capped
                 .candidates
                 .iter()
-                .position(|c| c.candidate.text == "吧萨了哦")
+                .position(|c| c.candidate.text == "吧萨了吗哦")
                 .unwrap();
             assert!(
                 pos_exact < pos_prefix,
@@ -4707,6 +4828,164 @@ macro_rules! yivacy_tests {
             assert!(sent_out.candidates[0]
                 .candidate
                 .has_attribute(CandidateAttribute::Onnx));
+        }
+
+        #[test]
+        fn neural_reranker_gates_incomplete_spelling_promotes_beyond_cap_and_evicts_fifo() {
+            let paths = reranker_test_paths();
+            let reranker = NeuralReranker::open(&paths).expect("bundled reranker should open");
+            struct IdentityProj;
+            impl crate::ranking::CandidateTextProjection for IdentityProj {
+                fn project(&self, text: &str) -> String {
+                    text.to_owned()
+                }
+                fn is_identity(&self) -> bool {
+                    true
+                }
+            }
+            // Give 今天/天气 lower weight than homophones (distinct stems so sentence_stem_prefix
+            // keeps them) so beam places "今天天气真好" outside top 3 before ONNX reranking, while
+            // reranking promotes it into the final top-3 cap and excludes User-tagged candidates.
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("今田", ["jin", "tian"], 120_000),
+                DictionaryEntry::from_syllables("金田", ["jin", "tian"], 115_000),
+                DictionaryEntry::from_syllables("今天", ["jin", "tian"], 90_000),
+                DictionaryEntry::from_syllables("天起", ["tian", "qi"], 120_000),
+                DictionaryEntry::from_syllables("天其", ["tian", "qi"], 115_000),
+                DictionaryEntry::from_syllables("天气", ["tian", "qi"], 90_000),
+                DictionaryEntry::from_syllables("真好", ["zhen", "hao"], 100_000),
+            ]);
+            let params = Arc::new(EngineParameters::default());
+
+            let full_out = crate::refresh::refresh(
+                &dict,
+                None,
+                Some(&reranker),
+                None,
+                &crate::refresh::CandidateInput {
+                    code: "jintiantianqizhenhao",
+                    context: &[],
+                    octagram_context: "",
+                    prior_utf16_len: 0,
+                    parameters: &params,
+                    previous_analysis: None,
+                    previous_beam_cache: None,
+                    cancellation: None,
+                },
+                &IdentityProj,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(full_out.candidates[0].candidate.text, "今天天气真好");
+            assert!(full_out.candidates[0]
+                .candidate
+                .has_attribute(CandidateAttribute::Onnx));
+            let composed_sentences: Vec<_> = full_out
+                .candidates
+                .iter()
+                .filter(|c| {
+                    c.candidate.consumed_code_len == 20 && c.candidate.text.chars().count() == 6
+                })
+                .collect();
+            assert!(
+                composed_sentences.len() <= yivacy_rules::decoder_defaults::MAX_LONG_SENTENCE_CANDIDATES,
+                "expected at most 3 final composed sentences, got {composed_sentences:?}"
+            );
+
+            // User-attributed candidates must be skipped by ONNX reranking and retain their user slot.
+            struct TestUserSink(Arc<dyn yivacy_types::ContextScoreSnapshot>);
+            impl yivacy_types::LearningSink for TestUserSink {
+                fn record(&self, _event: yivacy_types::LearningEvent) -> bool {
+                    true
+                }
+                fn context_score_snapshot(&self) -> Option<Arc<dyn yivacy_types::ContextScoreSnapshot>> {
+                    Some(Arc::clone(&self.0))
+                }
+            }
+            struct UserPhraseContext;
+            impl yivacy_types::ContextScoreSnapshot for UserPhraseContext {
+                fn has_ranking_data(&self) -> bool {
+                    true
+                }
+                fn word_preference_q16(&self, _word: &str) -> i32 {
+                    0
+                }
+                fn phrase_bonus_q16(&self, code: &str, text: &str) -> i32 {
+                    if code == "jintiantianqizhenhao" && text == "今田天起真好" {
+                        80_000
+                    } else {
+                        0
+                    }
+                }
+                fn score_q16(&self, _prev_word: &str, _word: &str) -> i32 {
+                    0
+                }
+                fn is_permanent_phrase(&self, code: &str, text: &str) -> bool {
+                    code == "jintiantianqizhenhao" && text == "今田天起真好"
+                }
+            }
+            let user_sink = TestUserSink(Arc::new(UserPhraseContext));
+            let user_out = crate::refresh::refresh(
+                &dict,
+                None,
+                Some(&reranker),
+                Some(&user_sink),
+                &crate::refresh::CandidateInput {
+                    code: "jintiantianqizhenhao",
+                    context: &[],
+                    octagram_context: "",
+                    prior_utf16_len: 0,
+                    parameters: &params,
+                    previous_analysis: None,
+                    previous_beam_cache: None,
+                    cancellation: None,
+                },
+                &IdentityProj,
+            )
+            .unwrap()
+            .unwrap();
+            let user_entry = user_out
+                .candidates
+                .iter()
+                .find(|c| c.candidate.text == "今田天起真好")
+                .expect("user phrase should remain in output");
+            assert!(user_entry.candidate.has_attribute(CandidateAttribute::User));
+            assert!(!user_entry.candidate.has_attribute(CandidateAttribute::Onnx));
+
+            // Incomplete spelling (>= 20 chars) must not trigger ONNX reranker.
+            let incomplete_out = crate::refresh::refresh(
+                &dict,
+                None,
+                Some(&reranker),
+                None,
+                &crate::refresh::CandidateInput {
+                    code: "jintiantianqizhenhaom",
+                    context: &[],
+                    octagram_context: "",
+                    prior_utf16_len: 0,
+                    parameters: &params,
+                    previous_analysis: None,
+                    previous_beam_cache: None,
+                    cancellation: None,
+                },
+                &IdentityProj,
+            )
+            .unwrap()
+            .unwrap();
+            assert!(!incomplete_out
+                .candidates
+                .iter()
+                .any(|c| c.candidate.has_attribute(CandidateAttribute::Onnx)));
+
+            // Bounded FIFO eviction in LmScoreCache drops only oldest entries instead of clearing all.
+            let mut cache = ort_backend::LmScoreCache::default();
+            for i in 0..(ort_backend::MAX_NLL_CACHE_ENTRIES + 2) {
+                cache.insert(format!("s{i}"), (i as f32, i as f32));
+            }
+            assert!(cache.get("s0").is_none());
+            assert!(cache.get("s1").is_none());
+            assert!(cache.get("s2").is_some());
+            assert!(cache.get(&format!("s{}", ort_backend::MAX_NLL_CACHE_ENTRIES + 1)).is_some());
         }
     };
 }

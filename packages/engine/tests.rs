@@ -186,6 +186,115 @@ macro_rules! yivacy_tests {
 
             let again = session.handle(Action::InsertText("nihao".into())).unwrap();
             assert_eq!(again.snapshot.candidates[0].text, "泥嚎");
+            session.handle(Action::Cancel).unwrap();
+            assert_eq!(
+                store
+                    .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8)
+                    .unwrap()
+                    .total_count,
+                1
+            );
+            assert_eq!(
+                store
+                    .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8)
+                    .unwrap()
+                    .total_count,
+                0
+            );
+
+            // One-shot commit of a non-dictionary composed sentence ("你好汉语") does not enter Frequency or Permanent.
+            let composed = session.handle(Action::InsertText("nihaohanyu".into())).unwrap();
+            let composed_id = composed
+                .snapshot
+                .candidates
+                .iter()
+                .find(|c| c.text == "你好汉语")
+                .expect("nihaohanyu composes 你好汉语")
+                .id;
+            session.commit_candidate(composed_id).unwrap();
+            store.flush().unwrap();
+            assert_eq!(
+                store
+                    .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8)
+                    .unwrap()
+                    .total_count,
+                1
+            );
+            assert_eq!(
+                store
+                    .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8)
+                    .unwrap()
+                    .total_count,
+                0
+            );
+
+            // Partial-selection commit ("你好" + "开心" + "汉语" = 6 chars, and even longer phrases)
+            // enters Permanent immediately on first commit without polluting Frequency.
+            let long_partial = session
+                .handle(Action::InsertText("nihaokaixinhanyu".into()))
+                .unwrap();
+            let nihao_id = long_partial
+                .snapshot
+                .candidates
+                .iter()
+                .find(|c| c.text == "你好")
+                .unwrap()
+                .id;
+            let step1 = session.commit_candidate(nihao_id).unwrap();
+            let kaixin_id = step1
+                .snapshot
+                .candidates
+                .iter()
+                .find(|c| c.text == "开心")
+                .unwrap()
+                .id;
+            let step2 = session.commit_candidate(kaixin_id).unwrap();
+            let hanyu_id = step2
+                .snapshot
+                .candidates
+                .iter()
+                .find(|c| c.text == "汉语")
+                .unwrap()
+                .id;
+            let committed_perm = session.commit_candidate(hanyu_id).unwrap();
+            assert_eq!(committed_perm.committed.unwrap().text, "你好开心汉语");
+            store.flush().unwrap();
+            let freq_page = store
+                .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8)
+                .unwrap();
+            assert_eq!(freq_page.total_count, 1);
+            assert_eq!(freq_page.entries[0].text, "泥嚎");
+            let perm_page = store
+                .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8)
+                .unwrap();
+            assert_eq!(perm_page.total_count, 1);
+            assert_eq!(perm_page.entries[0].text, "你好开心汉语");
+            assert_eq!(perm_page.entries[0].frequency, Some(1));
+
+            // Follow-up one-shot commit of the already-permanent phrase increments Permanent frequency.
+            let again_perm = session
+                .handle(Action::InsertText("nihaokaixinhanyu".into()))
+                .unwrap();
+            let perm_id = again_perm
+                .snapshot
+                .candidates
+                .iter()
+                .find(|c| c.text == "你好开心汉语")
+                .expect("permanent phrase recalled")
+                .id;
+            session.commit_candidate(perm_id).unwrap();
+            store.flush().unwrap();
+            let perm_after = store
+                .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8)
+                .unwrap();
+            assert_eq!(perm_after.entries[0].frequency, Some(2));
+            assert_eq!(
+                store
+                    .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8)
+                    .unwrap()
+                    .total_count,
+                1
+            );
         }
 
         #[test]
@@ -1068,8 +1177,7 @@ macro_rules! yivacy_tests {
                 .expect("kx links to kaixin emoji 😊");
             assert_eq!(happy_emoji.annotation.as_deref(), Some("開心"));
 
-            // Committing a presentation candidate outside extension mode records non-permanent
-            // learning and promotes that emoji ahead of other emojis on the next query.
+            // Committing a presentation candidate outside extension mode never records user learning.
             let second_emoji_id = kx
                 .snapshot
                 .candidates
@@ -1089,16 +1197,20 @@ macro_rules! yivacy_tests {
             session.commit_candidate(second_id).unwrap();
             assert_eq!(session.gram_context(), "");
             store.flush().unwrap();
-
-            let kx_after = session.handle(Action::InsertText("kx".into())).unwrap();
-            let top_emoji_after = kx_after
-                .snapshot
-                .candidates
-                .iter()
-                .find(|c| c.source == CandidateSource::Generated)
-                .unwrap();
-            assert_eq!(top_emoji_after.text, second_emoji_id);
-            session.handle(Action::Cancel).unwrap();
+            assert_eq!(
+                store
+                    .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8)
+                    .unwrap()
+                    .total_count,
+                0
+            );
+            assert_eq!(
+                store
+                    .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8)
+                    .unwrap()
+                    .total_count,
+                0
+            );
 
             // `num\` mode accepts numpad digits, decimal, and minus, while main-row `1` selects candidate #1.
             let num_mappings = vec![

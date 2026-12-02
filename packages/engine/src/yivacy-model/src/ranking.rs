@@ -371,7 +371,10 @@ impl<'a> CandidateRanker<'a> {
         timings: &mut CandidateStageTimings,
     ) -> Result<Option<Vec<RefreshedCandidate>>, YivacyError> {
         let code = self.analysis.code();
-        let mut ranked = yivacy_rules::measure_stage!(timings, final_merge_ns, {
+        let active_reranker = self.active_reranker();
+        let pre_rerank_sentence_limit =
+            active_reranker.map(|(_, params)| usize::from(params.max_candidates));
+        let (mut ranked, sentence_limit) = yivacy_rules::measure_stage!(timings, final_merge_ns, {
             let all_candidates = std::mem::take(&mut self.candidates);
             let full_spelling_best = self
                 .analysis
@@ -395,12 +398,11 @@ impl<'a> CandidateRanker<'a> {
                 self.analysis.correction_edit_penalty_q16(),
                 full_spelling_best,
             );
-            let tagged = self.apply_bucket_quotas(merged);
-            self.arrange_candidate_sections(tagged)
+            let (tagged, sentence_limit) =
+                self.apply_bucket_quotas(merged, pre_rerank_sentence_limit);
+            (self.arrange_candidate_sections(tagged), sentence_limit)
         });
-        if let Some((reranker, reranker_params)) = self.reranker.filter(|(_, params)| {
-            params.enabled && self.flattened_code_len >= usize::from(params.min_code_len)
-        }) {
+        if let Some((reranker, reranker_params)) = active_reranker {
             let min_chars = usize::from(reranker_params.min_chars);
             let max_candidates = usize::from(reranker_params.max_candidates);
             let eligible: Vec<usize> = ranked
@@ -410,7 +412,10 @@ impl<'a> CandidateRanker<'a> {
                     usize::from(entry.candidate.consumed_code_len) == self.input_code_len
                         && entry.candidate.source == CandidateSource::Dictionary
                         && !entry.candidate.is_correction()
+                        && !entry.candidate.is_abbreviation()
+                        && !entry.is_prefix_completion
                         && !entry.uses_penalized_embedded_literal
+                        && !entry.candidate.has_attribute(CandidateAttribute::User)
                         && entry.candidate.text.chars().count() >= min_chars
                 })
                 .map(|(index, _)| index)
@@ -429,6 +434,9 @@ impl<'a> CandidateRanker<'a> {
                         CandidateAttribute::Onnx,
                     );
                 }
+            }
+            if pre_rerank_sentence_limit.is_some_and(|limit| limit > sentence_limit) {
+                self.trim_reranked_sentences(&mut ranked, sentence_limit);
             }
         }
         let Some(ranked) = yivacy_rules::measure_stage!(timings, learning_paths_ns, {
@@ -599,11 +607,44 @@ impl<'a> CandidateRanker<'a> {
         CandidateRole::ExactWord
     }
 
+    fn active_reranker(&self) -> Option<(&'a NeuralReranker, RerankerParameters)> {
+        self.reranker.filter(|(_, params)| {
+            params.enabled
+                && self.analysis.full_spelling_coverage
+                && self.flattened_code_len >= usize::from(params.min_code_len)
+        })
+    }
+
+    fn trim_reranked_sentences(&self, ranked: &mut Vec<RankedEntry>, sentence_limit: usize) {
+        let mut kept_sentences = 0usize;
+        let mut reserved_ascii = 0usize;
+        ranked.retain(|entry| {
+            if self.classify_candidate(entry) != CandidateRole::ComposedSentence {
+                return true;
+            }
+            if kept_sentences < sentence_limit {
+                kept_sentences += 1;
+                return true;
+            }
+            if is_full_ascii_sentence(
+                &entry.candidate,
+                CandidateRole::ComposedSentence,
+                self.input_code_len,
+            ) && reserved_ascii < MAX_RESERVED_FRONT_ASCII_WORDS
+            {
+                reserved_ascii += 1;
+                return true;
+            }
+            false
+        });
+    }
+
     /// Classifies candidates once and retains each role within its own quota.
     fn apply_bucket_quotas(
         &self,
         candidates: Vec<RankedEntry>,
-    ) -> Vec<(RankedEntry, CandidateRole)> {
+        min_sentence_limit: Option<usize>,
+    ) -> (Vec<(RankedEntry, CandidateRole)>, usize) {
         let tagged: Vec<_> = candidates
             .into_iter()
             .map(|entry| {
@@ -649,6 +690,8 @@ impl<'a> CandidateRanker<'a> {
             .chain(best_non_penalized_sentence_score)
             .max();
         let sentence_limit = sentence_bucket_limit(&tagged);
+        let effective_sentence_limit =
+            min_sentence_limit.map_or(sentence_limit, |min_limit| sentence_limit.max(min_limit));
         let mut counts = BucketCounts::default();
         let mut seen_sentence_prefixes: Vec<(usize, String)> = Vec::new();
         let mut mixed_dedup = MixedSentenceDedup::default();
@@ -696,7 +739,7 @@ impl<'a> CandidateRanker<'a> {
                     }
                 }
             }
-            let accepted = counts.accept(role, sentence_limit, prefix_limit)
+            let accepted = counts.accept(role, effective_sentence_limit, prefix_limit)
                 || (is_ascii_reserved
                     && counts.reserved_sentence_ascii < MAX_RESERVED_FRONT_ASCII_WORDS
                     && {
@@ -716,7 +759,7 @@ impl<'a> CandidateRanker<'a> {
                 retained.push((entry, role));
             }
         }
-        retained
+        (retained, sentence_limit)
     }
 
     fn has_complete_exact_non_abbr(&self, tagged: &[(RankedEntry, CandidateRole)]) -> bool {

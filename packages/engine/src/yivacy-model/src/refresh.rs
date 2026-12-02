@@ -279,30 +279,32 @@ fn rank_candidates(
             ranker.record_abbreviations(abbreviations);
         }
 
-        let Some(prefixes) = yivacy_rules::measure_stage!(&mut *timings, prefix_recall_ns, {
-            let bounds = ranker.prefix_score_bounds();
-            prefix_candidates(
-                dictionary,
-                analysis.code(),
-                RecallOptions {
-                    limit: decoder_defaults::MAX_PREFIX_ENTRIES,
-                    excluded_texts: Some(ranker.direct_texts()),
-                    has_context: has_ranking_context,
-                    cancellation,
-                },
-                bounds,
-                |candidate| {
-                    #[cfg(feature = "benchmark-timings")]
-                    {
-                        timings.prefix_rows_scored += 1;
-                    }
-                    ranker.score_prefix_candidate(candidate, cancellation);
-                },
-            )
-        }) else {
-            return Ok(None);
-        };
-        ranker.record_prefixes(prefixes);
+        if !analysis.full_spelling_coverage || ranker.is_single_syllable_query() {
+            let Some(prefixes) = yivacy_rules::measure_stage!(&mut *timings, prefix_recall_ns, {
+                let bounds = ranker.prefix_score_bounds();
+                prefix_candidates(
+                    dictionary,
+                    analysis.code(),
+                    RecallOptions {
+                        limit: decoder_defaults::MAX_PREFIX_ENTRIES,
+                        excluded_texts: Some(ranker.direct_texts()),
+                        has_context: has_ranking_context,
+                        cancellation,
+                    },
+                    bounds,
+                    |candidate| {
+                        #[cfg(feature = "benchmark-timings")]
+                        {
+                            timings.prefix_rows_scored += 1;
+                        }
+                        ranker.score_prefix_candidate(candidate, cancellation);
+                    },
+                )
+            }) else {
+                return Ok(None);
+            };
+            ranker.record_prefixes(prefixes);
+        }
     }
     ranker.finish_supplemental_candidates();
 

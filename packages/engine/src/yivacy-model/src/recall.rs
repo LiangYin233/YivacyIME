@@ -699,6 +699,21 @@ impl PartialEq for PendingPrefix<'_> {
 
 impl Eq for PendingPrefix<'_> {}
 
+fn is_broken_syllable_boundary(analysis: &SegmentationAnalysis, boundary: usize) -> bool {
+    let next_edges = analysis.pinyin_graph.edges_from(boundary);
+    let has_ambiguous_seam = next_edges.iter().any(|edge| edge.is_ambiguous_seam);
+    if !has_ambiguous_seam {
+        return false;
+    }
+    !next_edges.iter().any(|edge| {
+        edge.syllable.is_some()
+            && edge.correction_edits == 0
+            && !edge.is_partial
+            && !edge.is_fuzzy
+            && !edge.is_ambiguous_seam
+    })
+}
+
 /// Scores leading choices from the refresh's shared analysis before pruning.
 pub(crate) fn prefix_unit_candidates_with_ranking(
     dictionary: &MemoryDictionary,
@@ -721,10 +736,13 @@ pub(crate) fn prefix_unit_candidates_with_ranking(
     let weight_scale = DictionaryWeightScale::new(dictionary);
     let mut selection = RecallSelection::new(limit);
     let edges = &analysis.edges;
-    for edge in edges
-        .iter()
-        .filter(|edge| edge.start == 0 && edge.end < code_len && edge.kind == SegmentKind::Exact)
-    {
+    for edge in edges.iter().filter(|edge| {
+        edge.start == 0
+            && edge.end < code_len
+            && edge.kind == SegmentKind::Exact
+            && !(analysis.full_spelling_coverage && edge.is_abbreviation)
+            && !is_broken_syllable_boundary(analysis, edge.end)
+    }) {
         if is_cancelled(cancellation) {
             return None;
         }

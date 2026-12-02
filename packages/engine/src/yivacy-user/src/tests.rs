@@ -78,37 +78,42 @@ macro_rules! yivacy_tests {
             assert_eq!(overlay.frequency("shu", "数"), 3);
             assert!((overlay.ranked_frequency("shu", "数") - 4.0).abs() < 1e-12);
 
-            // Partial-selection commits enter the frequency layer first and promote to
-            // permanent once frequency reaches 2 (for phrases <= 6 chars).
+            // Partial-selection commits enter the permanent layer immediately regardless of length.
             let mut perm = path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]);
             perm.permanent = true;
             overlay.increment(&perm);
             assert_eq!(overlay.frequency("jiayi", "甲乙"), 1);
             let state = &overlay.phrases["jiayi"]["甲乙"];
-            assert!(state.frequency.is_some());
-            assert!(state.permanent.is_none());
-
-            overlay.increment(&perm);
-            assert_eq!(overlay.frequency("jiayi", "甲乙"), 2);
-            let state = &overlay.phrases["jiayi"]["甲乙"];
             assert!(state.frequency.is_none());
             assert!(state.permanent.is_some());
 
-            // Longer partial-selection phrases (> 6 chars) stay in frequency layer.
+            // Pre-existing frequency entries promote to permanent immediately on a permanent commit.
+            let mut promote_source = path_event("js", "晋升", &[]);
+            overlay.increment(&promote_source);
+            assert!(overlay.phrases["js"]["晋升"].frequency.is_some());
+            assert!(overlay.phrases["js"]["晋升"].permanent.is_none());
+            promote_source.permanent = true;
+            overlay.increment(&promote_source);
+            assert_eq!(overlay.frequency("js", "晋升"), 2);
+            assert!(overlay.phrases["js"]["晋升"].frequency.is_none());
+            assert!(overlay.phrases["js"]["晋升"].permanent.is_some());
+
+            // Longer partial-selection phrases (> 6 chars) also enter the permanent layer immediately.
             let mut long_perm = path_event("cjm", "七个字以上长句", &[]);
             long_perm.permanent = true;
             overlay.increment(&long_perm);
-            overlay.increment(&long_perm);
-            assert_eq!(overlay.frequency("cjm", "七个字以上长句"), 2);
+            assert_eq!(overlay.frequency("cjm", "七个字以上长句"), 1);
             let long_state = &overlay.phrases["cjm"]["七个字以上长句"];
-            assert!(long_state.frequency.is_some());
-            assert!(long_state.permanent.is_none());
+            assert!(long_state.frequency.is_none());
+            assert!(long_state.permanent.is_some());
 
             let mut follow_up = path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]);
             follow_up.permanent = false;
             overlay.increment(&follow_up);
+            overlay.increment(&follow_up);
             assert_eq!(overlay.frequency("jiayi", "甲乙"), 3);
             assert!(overlay.phrases["jiayi"]["甲乙"].frequency.is_none());
+            assert!(overlay.phrases["jiayi"]["甲乙"].permanent.is_some());
 
             // Zero-effective permanent entries still honor permanent_preference_q16 floor.
             overlay.insert_loaded_phrase(

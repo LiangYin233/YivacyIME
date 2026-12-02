@@ -4,7 +4,6 @@ use super::data::valid_entry;
 use super::learned_index::LearnedWordIndex;
 use super::policy::{
     context_score_q16_from_counts, preference_q16, ContextKey, Counters, EventPlan, StoreLimits,
-    AUTO_PERMANENT_MAX_CHARS, AUTO_PERMANENT_MIN_FREQUENCY,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
@@ -167,20 +166,26 @@ impl UserOverlay {
                 .as_ref()
                 .map_or(Counters::default(), |entry| entry.counters)
                 .advanced(&self.limits, plan.weight);
-            if plan.permanent
-                && plan.text.chars().count() <= AUTO_PERMANENT_MAX_CHARS
-                && counters.frequency >= AUTO_PERMANENT_MIN_FREQUENCY
-            {
-                state.frequency = None;
+            if plan.permanent {
+                let had_frequency = state.frequency.take().is_some();
                 state.permanent = Some(LayerEntry {
                     counters,
                     reading: plan.reading.clone(),
                 });
-                PhraseMutation::Promote {
-                    code: plan.code.clone(),
-                    text: plan.text.to_owned(),
-                    counters,
-                    reading: plan.reading.clone(),
+                if had_frequency {
+                    PhraseMutation::Promote {
+                        code: plan.code.clone(),
+                        text: plan.text.to_owned(),
+                        counters,
+                        reading: plan.reading.clone(),
+                    }
+                } else {
+                    PhraseMutation::UpsertPermanent {
+                        code: plan.code.clone(),
+                        text: plan.text.to_owned(),
+                        counters,
+                        reading: plan.reading.clone(),
+                    }
                 }
             } else {
                 let entry = state.frequency.get_or_insert_with(LayerEntry::default);

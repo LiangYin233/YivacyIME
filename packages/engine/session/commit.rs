@@ -28,6 +28,19 @@ fn is_correction_candidate(candidate: &Candidate) -> bool {
     candidate.source == CandidateSource::Dictionary && candidate.is_correction()
 }
 
+fn canonical_phrase_code(raw_code: &str, token_path: &[LearningToken]) -> String {
+    if !token_path.is_empty() && token_path.iter().all(|token| !token.reading.is_empty()) {
+        let reading_code: String = token_path
+            .iter()
+            .flat_map(|token| token.reading.iter().map(String::as_str))
+            .collect();
+        if !reading_code.is_empty() {
+            return reading_code;
+        }
+    }
+    raw_code.to_owned()
+}
+
 impl Session {
     pub(super) fn commit_default_candidate(
         &mut self,
@@ -128,24 +141,17 @@ impl Session {
         let mut skip_learning = selection_history.iter().any(|step| !step.learnable);
         let mut is_correction = selection_history.iter().any(|step| step.is_correction);
         let mut trailing_tokens: &[LearningToken] = &[];
-        let mut permanent_learning = !selection_history.is_empty();
+        let permanent_learning = !selection_history.is_empty();
         let commit = match selection {
             CommitSelection::Candidate(candidate) => {
                 let (metadata, signal) =
                     learning.selection_learning(candidates, candidate.id, input.len())?;
                 selection_signals.push(signal);
-                match metadata {
+                match metadata.filter(|_| candidate.source == CandidateSource::Dictionary) {
                     Some(metadata) => {
                         canonical_text.push_str(&metadata.canonical_text);
                         is_correction |= is_correction_candidate(candidate);
                         trailing_tokens = &metadata.token_path;
-                    }
-                    None if candidate.source == CandidateSource::Generated
-                        && !self.mode.is_extension()
-                        && selection_history.is_empty() =>
-                    {
-                        canonical_text.push_str(&candidate.text);
-                        permanent_learning = false;
                     }
                     None => skip_learning = true,
                 }
@@ -166,6 +172,7 @@ impl Session {
                 }
             }
             CommitSelection::RawInput => {
+                skip_learning = true;
                 let code = input.as_string();
                 canonical_text.push_str(&code);
                 CommitResult {
@@ -175,9 +182,13 @@ impl Session {
                 }
             }
         };
-        let learning_event =
-            if !skip_learning && !is_correction && self.engine.learning_sink.is_some() {
-                let token_path = selection_history
+        let learning_event = self
+            .engine
+            .learning_sink
+            .as_deref()
+            .filter(|_| !skip_learning && !is_correction)
+            .and_then(|sink| {
+                let token_path: Vec<LearningToken> = selection_history
                     .iter()
                     .flat_map(|step| step.token_path.iter().cloned())
                     .chain(trailing_tokens.iter().cloned())
@@ -185,7 +196,23 @@ impl Session {
                 let mut code = collect_selected_code(selection_history);
                 code.push_str(&input.as_string());
                 code.make_ascii_lowercase();
-                Some(LearningEvent {
+                let should_record = if permanent_learning {
+                    true
+                } else {
+                    let phrase_code = canonical_phrase_code(&code, &token_path);
+                    let in_dictionary = self
+                        .engine
+                        .dictionary
+                        .lookup(&phrase_code, usize::MAX)
+                        .any(|entry| entry.text() == canonical_text);
+                    let already_permanent = sink.context_score_snapshot().is_some_and(|snapshot| {
+                        snapshot.is_permanent_phrase(&phrase_code, &canonical_text)
+                            || (phrase_code != code
+                                && snapshot.is_permanent_phrase(&code, &canonical_text))
+                    });
+                    in_dictionary || already_permanent
+                };
+                should_record.then(|| LearningEvent {
                     code,
                     text: canonical_text.clone(),
                     source: commit.source,
@@ -193,9 +220,7 @@ impl Session {
                     selection_signals,
                     permanent: permanent_learning,
                 })
-            } else {
-                None
-            };
+            });
         let gram_text = if commit.source == CandidateSource::Dictionary {
             canonical_text
         } else {
@@ -328,10 +353,11 @@ impl Session {
             return Err(YivacyError::new(ErrorCode::ResourceLimit));
         }
         let mut selection_history = self.selection_history.clone();
-        let (canonical_text, token_path, learnable) = match candidate_metadata {
-            Some(meta) => (meta.canonical_text.clone(), meta.token_path.clone(), true),
-            None => (candidate.text.clone(), Vec::new(), false),
-        };
+        let (canonical_text, token_path, learnable) =
+            match candidate_metadata.filter(|_| candidate.source == CandidateSource::Dictionary) {
+                Some(meta) => (meta.canonical_text.clone(), meta.token_path.clone(), true),
+                None => (candidate.text.clone(), Vec::new(), false),
+            };
         selection_history.push(PartialSelection {
             canonical_text,
             rendered_text: candidate.text.clone(),

@@ -4,9 +4,6 @@ use super::data::{valid_entry, valid_entry_code, valid_reading};
 use yivacy_rules::learning_defaults;
 use yivacy_types::{CandidateSource, LearningEvent, LearningToken};
 
-pub(super) const AUTO_PERMANENT_MAX_CHARS: usize = 6;
-pub(super) const AUTO_PERMANENT_MIN_FREQUENCY: i64 = 2;
-
 /// Internal learning storage and queue bounds, defaulting to [`learning_defaults`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct StoreLimits {

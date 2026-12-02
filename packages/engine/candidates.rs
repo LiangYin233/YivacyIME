@@ -427,22 +427,6 @@ impl Engine {
             return Ok(true);
         }
 
-        if let Some(snapshot) = self
-            .learning_sink
-            .as_deref()
-            .and_then(|sink| sink.context_score_snapshot())
-        {
-            presentation.sort_by(|left, right| {
-                let right_pref = snapshot
-                    .phrase_bonus_q16(&right.code, &right.text)
-                    .max(snapshot.word_preference_q16(&right.text));
-                let left_pref = snapshot
-                    .phrase_bonus_q16(&left.code, &left.text)
-                    .max(snapshot.word_preference_q16(&left.text));
-                right_pref.cmp(&left_pref)
-            });
-        }
-
         if is_multi_syllable {
             let front_count = presentation.len().min(2);
             let mut rest = presentation.split_off(front_count);

@@ -1324,7 +1324,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-dict"
-version = "0.24.2"
+version = "0.24.3"
 dependencies = [
  "memmap2",
  "rustc-hash",
@@ -1334,7 +1334,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-engine"
-version = "0.24.2"
+version = "0.24.3"
 dependencies = [
  "yivacy-dict",
  "yivacy-extensions",
@@ -1346,7 +1346,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-extensions"
-version = "0.24.2"
+version = "0.24.3"
 dependencies = [
  "opencc-fmmseg",
  "serde",
@@ -1395,7 +1395,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-model"
-version = "0.24.2"
+version = "0.24.3"
 dependencies = [
  "memmap2",
  "ort",
@@ -1411,7 +1411,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-pinyin"
-version = "0.24.2"
+version = "0.24.3"
 dependencies = [
  "yivacy-rules",
 ]
@@ -1432,7 +1432,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-rules"
-version = "0.24.2"
+version = "0.24.3"
 dependencies = [
  "serde",
 ]
@@ -1453,7 +1453,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-types"
-version = "0.24.2"
+version = "0.24.3"
 dependencies = [
  "serde",
  "yivacy-rules",
@@ -1461,7 +1461,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-user"
-version = "0.24.2"
+version = "0.24.3"
 dependencies = [
  "rusqlite",
  "serde",

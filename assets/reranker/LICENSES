@@ -17,3 +17,6 @@ The bundled `yivacyime_lm.int8.onnx` language model was trained on the following
 - **SmolTalk-Chinese (everyday subset)**
   - Source: https://huggingface.co/datasets/OpenCSG/SmolTalk-Chinese
   - License: Apache-2.0
+- **Chinese Wikipedia (20231101.zh)**
+  - Source: https://huggingface.co/datasets/wikimedia/wikipedia
+  - License: CC BY-SA 3.0

@@ -20,7 +20,7 @@ pub use refresh::{
     refresh, CandidateInput, CandidateOutput, CandidateTextProjection, RefreshedCandidate,
 };
 pub use reranker::{
-    NeuralReranker, NeuralRerankerPaths, RERANKER_ONNX_FILE, RERANKER_TOKENIZER_FILE,
-    RERANKER_WEIGHTS_FILE,
+    NeuralReranker, NeuralRerankerPaths, RERANKER_CONTEXT_CHARS, RERANKER_ONNX_FILE,
+    RERANKER_TOKENIZER_FILE, RERANKER_WEIGHTS_FILE,
 };
 pub use timings::CandidateStageTimings;

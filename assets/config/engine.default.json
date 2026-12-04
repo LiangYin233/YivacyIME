@@ -30,6 +30,7 @@
   },
   "reranker": {
     "enabled": true,
+    "context_enabled": false,
     "min_chars": 4,
     "min_code_len": 20,
     "max_candidates": 12

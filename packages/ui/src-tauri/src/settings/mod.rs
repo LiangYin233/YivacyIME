@@ -130,6 +130,9 @@ pub(crate) enum SettingsChange {
     Reranker {
         enabled: bool,
     },
+    RerankerContext {
+        enabled: bool,
+    },
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -140,6 +143,7 @@ pub(crate) struct SettingsState {
     learning_enabled: bool,
     octagram_context_enabled: bool,
     reranker_enabled: bool,
+    reranker_context_enabled: bool,
     first_letter_abbreviation: bool,
     retroflex_abbreviation: bool,
     fuzzy_pinyin: FuzzyPinyinConfig,

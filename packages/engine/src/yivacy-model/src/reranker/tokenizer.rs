@@ -98,21 +98,39 @@ impl BpeTokenizer {
         ids
     }
 
-    /// Encodes `text` wrapped with `<s>` and `</s>`, truncated to `max_seq_len`.
-    pub(crate) fn encode_with_specials(&self, text: &str, max_seq_len: usize) -> Vec<i64> {
+    /// Encodes `[BOS, ...left_context_tail, ...candidate, EOS]`, keeping the
+    /// candidate whole and truncating the context from its left.
+    ///
+    /// Returns the token ids and the index where the candidate starts.
+    pub(crate) fn encode_with_context(
+        &self,
+        left_context: &str,
+        candidate: &str,
+        max_seq_len: usize,
+    ) -> (Vec<i64>, usize) {
         if max_seq_len == 0 {
-            return Vec::new();
+            return (Vec::new(), 0);
         }
-        let raw = self.encode_raw(text);
-        let mut ids = Vec::with_capacity((raw.len() + 2).min(max_seq_len));
+        let candidate_ids = self.encode_raw(candidate);
+        let (context_ids, candidate_budget) = if left_context.is_empty() {
+            (Vec::new(), max_seq_len.saturating_sub(1))
+        } else {
+            (self.encode_raw(left_context), max_seq_len.saturating_sub(2))
+        };
+        let candidate_len = candidate_ids.len().min(candidate_budget);
+        let context_budget = max_seq_len
+            .saturating_sub(2 + candidate_len)
+            .min(super::RERANKER_CONTEXT_CHARS);
+        let context_len = context_ids.len().min(context_budget);
+        let candidate_start = 1 + context_len;
+        let mut ids = Vec::with_capacity((2 + context_len + candidate_len).min(max_seq_len));
         ids.push(self.bos_id);
-        let available = max_seq_len.saturating_sub(1);
-        let body_len = raw.len().min(available);
-        ids.extend_from_slice(&raw[..body_len]);
+        ids.extend_from_slice(&context_ids[context_ids.len() - context_len..]);
+        ids.extend_from_slice(&candidate_ids[..candidate_len]);
         if ids.len() < max_seq_len {
             ids.push(self.eos_id);
         }
-        ids
+        (ids, candidate_start)
     }
 
     fn encode_segment(&self, segment: &str, out: &mut Vec<i64>) {

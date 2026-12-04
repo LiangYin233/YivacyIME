@@ -182,6 +182,7 @@ export type SettingsState = {
   learning_enabled: boolean;
   octagram_context_enabled: boolean;
   reranker_enabled: boolean;
+  reranker_context_enabled: boolean;
   first_letter_abbreviation: boolean;
   retroflex_abbreviation: boolean;
   fuzzy_pinyin: FuzzyPinyinConfig;

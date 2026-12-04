@@ -250,6 +250,7 @@ impl Session {
         self.mode = CompositionMode::Normal;
         self.input_changed();
         self.record_committed_gram_context(prepared.commit.source, &prepared.gram_text, suffix);
+        self.record_committed_reranker_context(prepared.commit.source, &prepared.gram_text, suffix);
         let result = self.publish_cleared(
             Some(prepared.next_candidate_id),
             true,

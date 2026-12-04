@@ -24,6 +24,9 @@ pub struct EvaluationCase {
     pub tag: String,
     #[serde(default)]
     pub learning_events: Vec<EvaluationLearningEvent>,
+    /// Pinyin codes committed before `code` to seed the session's left context.
+    #[serde(default)]
+    pub prior_commits: Vec<String>,
 }
 
 /// A committed phrase used to build an isolated user-learning snapshot for one case.
@@ -272,23 +275,44 @@ impl StageTimingSamples {
     }
 }
 
+/// Everything one evaluation run reads.
+pub struct EvaluationInputs<'a> {
+    pub dictionary: &'a Path,
+    pub grammar: Option<&'a Path>,
+    pub reranker: Option<&'a NeuralRerankerPaths>,
+    pub cases: &'a Path,
+    pub incremental: bool,
+    pub trace: Option<&'a Path>,
+    pub extensions: ExtensionConfig,
+    /// Overrides `reranker.context_enabled` for left-context conditioning.
+    pub reranker_context: bool,
+}
+
 /// Evaluates a dictionary image and optionally streams every refresh's
 /// candidates as JSONL.
 pub fn evaluate_file_with_trace(
-    dictionary: &Path,
-    grammar: Option<&Path>,
-    reranker: Option<&NeuralRerankerPaths>,
-    cases: &Path,
-    incremental: bool,
-    trace_path: Option<&Path>,
-    extensions: ExtensionConfig,
+    inputs: &EvaluationInputs<'_>,
 ) -> Result<EvaluationReport, Box<dyn std::error::Error>> {
+    let EvaluationInputs {
+        dictionary,
+        grammar,
+        reranker,
+        cases,
+        incremental,
+        trace: trace_path,
+        extensions,
+        reranker_context,
+    } = *inputs;
     let cases: Vec<EvaluationCase> = serde_json::from_slice(&std::fs::read(cases)?)?;
     let start = Instant::now();
     let dictionary = load_image_file(dictionary)?;
     let pack_read_ms = start.elapsed().as_secs_f64() * 1000.0;
     let start = Instant::now();
-    let mut engine = Engine::with_dictionary(dictionary).with_extension_config(extensions);
+    let mut parameters = yivacy_engine::EngineParameters::default();
+    parameters.reranker.context_enabled = reranker_context;
+    let mut engine = Engine::from_parameters(dictionary, parameters)
+        .map_err(|error| format!("invalid engine parameters: {error}"))?;
+    engine = engine.with_extension_config(extensions);
     if let Some(path) = grammar {
         engine = engine.with_octagram_model(Arc::new(OctagramModel::open(path)?));
     }
@@ -408,6 +432,12 @@ fn evaluate_engine_inner(
                 )))
         };
         let mut session = case_engine.new_session();
+        // Seed committed left context by committing each prior code in sequence.
+        for code in &case.prior_commits {
+            session.edit(Action::InsertText(code.clone()))?;
+            session.refresh_candidates()?;
+            session.handle(Action::Commit)?;
+        }
         let case_start = Instant::now();
         let mut refresh_max_ms = 0.0_f64;
         let step_count = if incremental {

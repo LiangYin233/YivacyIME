@@ -6,7 +6,9 @@ use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
 use ort::value::Tensor;
 use rustc_hash::FxHashMap as HashMap;
+use std::borrow::Borrow;
 use std::collections::VecDeque;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, OnceLock};
@@ -54,19 +56,56 @@ fn ort_environment(dylib_path: Option<&Path>) -> Result<&'static Environment, Yi
     result.as_ref().map_err(|&code| YivacyError::new(code))
 }
 
+trait CacheKey {
+    fn as_pair(&self) -> (&str, &str);
+}
+
+impl CacheKey for (String, String) {
+    fn as_pair(&self) -> (&str, &str) {
+        (&self.0, &self.1)
+    }
+}
+
+impl CacheKey for (&str, &str) {
+    fn as_pair(&self) -> (&str, &str) {
+        *self
+    }
+}
+
+impl<'a> Borrow<dyn CacheKey + 'a> for (String, String) {
+    fn borrow(&self) -> &(dyn CacheKey + 'a) {
+        self
+    }
+}
+
+impl PartialEq for dyn CacheKey + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_pair() == other.as_pair()
+    }
+}
+
+impl Eq for dyn CacheKey + '_ {}
+
+impl Hash for dyn CacheKey + '_ {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_pair().hash(state);
+    }
+}
+
 #[derive(Default)]
 pub(super) struct LmScoreCache {
-    entries: HashMap<String, (f32, f32)>,
-    order: VecDeque<String>,
+    entries: HashMap<(String, String), (f32, f32)>,
+    order: VecDeque<(String, String)>,
 }
 
 impl LmScoreCache {
-    pub(super) fn get(&self, text: &str) -> Option<(f32, f32)> {
-        self.entries.get(text).copied()
+    pub(super) fn get(&self, left_context: &str, text: &str) -> Option<(f32, f32)> {
+        let lookup = (left_context, text);
+        self.entries.get(&lookup as &dyn CacheKey).copied()
     }
 
-    pub(super) fn insert(&mut self, text: String, score: (f32, f32)) {
-        if let Some(existing) = self.entries.get_mut(&text) {
+    pub(super) fn insert(&mut self, key: (String, String), score: (f32, f32)) {
+        if let Some(existing) = self.entries.get_mut(&key) {
             *existing = score;
             return;
         }
@@ -75,8 +114,8 @@ impl LmScoreCache {
                 self.entries.remove(&evicted);
             }
         }
-        self.order.push_back(text.clone());
-        self.entries.insert(text, score);
+        self.order.push_back(key.clone());
+        self.entries.insert(key, score);
     }
 }
 
@@ -123,6 +162,7 @@ impl OrtLmScorer {
 
     pub(crate) fn score_texts(
         &self,
+        left_context: &str,
         texts: &[&str],
         cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<(f32, f32)>> {
@@ -140,7 +180,7 @@ impl OrtLmScorer {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             for (index, &text) in texts.iter().enumerate() {
-                if let Some(cached) = cache.get(text) {
+                if let Some(cached) = cache.get(left_context, text) {
                     results[index] = cached;
                 } else {
                     if !uncached_map.contains_key(text) {
@@ -157,14 +197,14 @@ impl OrtLmScorer {
             return Some(results);
         }
 
-        let computed = self.score_uncached_batch(&uncached_texts, cancellation)?;
+        let computed = self.score_uncached_batch(left_context, &uncached_texts, cancellation)?;
         {
             let mut cache = self
                 .cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             for (&text, &score) in uncached_texts.iter().zip(&computed) {
-                cache.insert(text.to_owned(), score);
+                cache.insert((left_context.to_owned(), text.to_owned()), score);
             }
         }
         for index in uncached_indices {
@@ -176,21 +216,29 @@ impl OrtLmScorer {
 
     fn score_uncached_batch(
         &self,
+        left_context: &str,
         texts: &[&str],
         cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<(f32, f32)>> {
         if is_cancelled(cancellation) {
             return None;
         }
-        let encoded: Vec<Vec<i64>> = texts
+        let encoded: Vec<(Vec<i64>, usize)> = texts
             .iter()
-            .map(|text| self.tokenizer.encode_with_specials(text, MAX_SEQ_LEN))
+            .map(|text| {
+                self.tokenizer
+                    .encode_with_context(left_context, text, MAX_SEQ_LEN)
+            })
             .collect();
-        let max_len = encoded.iter().map(Vec::len).max().unwrap_or(2);
+        let max_len = encoded
+            .iter()
+            .map(|(tokens, _)| tokens.len())
+            .max()
+            .unwrap_or(2);
         let seq_len = max_len.clamp(2, MAX_SEQ_LEN);
         let batch_size = encoded.len();
         let mut input_data = vec![self.tokenizer.pad_id; batch_size * seq_len];
-        for (row, tokens) in encoded.iter().enumerate() {
+        for (row, (tokens, _)) in encoded.iter().enumerate() {
             let copy_len = tokens.len().min(seq_len);
             let offset = row * seq_len;
             input_data[offset..offset + copy_len].copy_from_slice(&tokens[..copy_len]);
@@ -221,15 +269,17 @@ impl OrtLmScorer {
             return None;
         }
         let mut scores = Vec::with_capacity(batch_size);
-        for (row, tokens) in encoded.iter().enumerate() {
+        for (row, (tokens, candidate_start_pos)) in encoded.iter().enumerate() {
             let active_len = tokens.len().min(seq_len);
-            if active_len < 2 {
+            let start = (*candidate_start_pos).min(active_len);
+            if active_len < 2 || start == 0 || start >= active_len {
                 scores.push((0.0, 0.0));
                 continue;
             }
             let mut sum_nll = 0.0f64;
-            for pos in 0..(active_len - 1) {
-                let target_id = usize::try_from(tokens[pos + 1]).ok()?;
+            for (target_pos, &target) in tokens.iter().enumerate().take(active_len).skip(start) {
+                let pos = target_pos - 1;
+                let target_id = usize::try_from(target).ok()?;
                 if target_id >= out_vocab {
                     return None;
                 }
@@ -237,7 +287,7 @@ impl OrtLmScorer {
                 let slice = &logits[row_start..row_start + out_vocab];
                 sum_nll += token_nll(slice, target_id);
             }
-            let mean_nll = sum_nll / (active_len - 1) as f64;
+            let mean_nll = sum_nll / (active_len - start) as f64;
             scores.push((mean_nll as f32, sum_nll as f32));
         }
         Some(scores)

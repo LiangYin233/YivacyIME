@@ -66,6 +66,7 @@ macro_rules! yivacy_tests {
                         repeat: 3,
                         changed_default: true,
                     }],
+                    prior_commits: Vec::new(),
                 },
                 EvaluationCase {
                     id: "baseline-clean".into(),
@@ -73,6 +74,7 @@ macro_rules! yivacy_tests {
                     expected: "北京".into(),
                     tag: "base".into(),
                     learning_events: Vec::new(),
+                    prior_commits: Vec::new(),
                 },
             ];
 
@@ -87,6 +89,23 @@ macro_rules! yivacy_tests {
             let full_key_report = evaluate_engine(&engine, &cases, false).unwrap();
             assert!(report.refresh_count > full_key_report.refresh_count);
             assert_eq!(full_key_report.top1, 2);
+        }
+
+        #[test]
+        fn prior_commits_seed_the_session_before_the_case_input() {
+            let engine = eval_engine();
+            let cases = vec![EvaluationCase {
+                id: "seeded".into(),
+                code: "xian".into(),
+                expected: "西安".into(),
+                tag: "context".into(),
+                learning_events: Vec::new(),
+                prior_commits: vec!["beijing".into()],
+            }];
+
+            let report = evaluate_engine(&engine, &cases, true).unwrap();
+            assert_eq!(report.total, 1);
+            assert_eq!(report.results[0].expected_rank, Some(1));
         }
     };
 }

@@ -169,7 +169,7 @@ impl Session {
             && event.phase == KeyEventPhase::Down
             && !is_non_editing_key(event.stroke.virtual_key)
         {
-            self.clear_committed_gram_context();
+            self.clear_committed_contexts();
         }
         Ok(decision)
     }

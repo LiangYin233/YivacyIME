@@ -720,6 +720,97 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn reranker_context_tracks_commits_and_clears_on_breaks_reset_and_fallback() {
+            let sink = Arc::new(RecordingSink::default());
+            let mut parameters = EngineParameters::default();
+            parameters.reranker.context_enabled = true;
+            let engine =
+                make_engine_with_parameters(Arc::clone(&sink), ExtensionConfig::default(), parameters);
+            let mut session = engine.new_session();
+
+            session.handle(Action::InsertText("hanyu".into())).unwrap();
+            session.handle(Action::Commit).unwrap();
+            assert_eq!(session.committed_reranker_context, "汉语");
+
+            session.handle(Action::InsertText("nihao".into())).unwrap();
+            session.handle(Action::Commit).unwrap();
+            assert_eq!(session.committed_reranker_context, "汉语你好");
+            assert_eq!(session.reranker_context(&[]), "汉语你好");
+            // The conditioned context never exceeds its documented window.
+            for _ in 0..12 {
+                session.handle(Action::InsertText("nihao".into())).unwrap();
+                session.handle(Action::Commit).unwrap();
+            }
+            assert_eq!(
+                session.reranker_context(&[]).chars().count(),
+                yivacy_model::RERANKER_CONTEXT_CHARS
+            );
+            session.handle(Action::Reset).unwrap();
+            // Octagram context stays off; the reranker context is independent of it.
+            assert_eq!(session.gram_context(), "");
+
+            // A strong sentence terminator drops everything committed before it.
+            session.handle(Action::InsertText("hanyu".into())).unwrap();
+            let id = session.snapshot().candidates[0].id;
+            session.commit_candidate_with_suffix(id, "。").unwrap();
+            assert_eq!(session.committed_reranker_context, "");
+
+            // In-sentence punctuation keeps the clause context.
+            session.handle(Action::InsertText("hanyu".into())).unwrap();
+            let id = session.snapshot().candidates[0].id;
+            session.commit_candidate_with_suffix(id, "，").unwrap();
+            assert_eq!(session.committed_reranker_context, "汉语，");
+
+            // A pass-through editing key while idle (e.g. Backspace) clears context.
+            let routing_ctx = KeyRoutingContext {
+                input_mode: InputMode::Chinese,
+                ..KeyRoutingContext::default()
+            };
+            let back_res = session
+                .route_key_event(
+                    KeyInputEvent {
+                        phase: KeyEventPhase::Down,
+                        stroke: KeyStroke {
+                            virtual_key: key_codes::VK_BACK,
+                            ..KeyStroke::default()
+                        },
+                    },
+                    &routing_ctx,
+                )
+                .unwrap();
+            assert_eq!(back_res.disposition, KeyDisposition::PassThrough);
+            assert_eq!(session.committed_reranker_context, "");
+
+            // Literal commits are fallback-sourced and clear the context.
+            session.handle(Action::InsertText("hanyu".into())).unwrap();
+            session.handle(Action::Commit).unwrap();
+            assert_eq!(session.committed_reranker_context, "汉语");
+            session.handle(Action::CommitText("abc".into())).unwrap();
+            assert_eq!(session.committed_reranker_context, "");
+
+            // With the switch off nothing is recorded at all.
+            let disabled = EngineParameters::default();
+            assert!(!disabled.reranker.context_enabled);
+            let mut disabled_session = make_engine_with_parameters(
+                Arc::new(RecordingSink::default()),
+                ExtensionConfig::default(),
+                disabled,
+            )
+            .new_session();
+            disabled_session
+                .handle(Action::InsertText("hanyu".into()))
+                .unwrap();
+            disabled_session.handle(Action::Commit).unwrap();
+            assert_eq!(disabled_session.committed_reranker_context, "");
+
+            let mut long = "一二三四五六七八九十".repeat(3);
+            truncate_trailing_chars(&mut long, yivacy_model::RERANKER_CONTEXT_CHARS);
+            assert_eq!(long.chars().count(), yivacy_model::RERANKER_CONTEXT_CHARS);
+            assert!(!is_reranker_context_break('，'));
+            assert!(is_reranker_context_break('！'));
+        }
+
+        #[test]
         fn mixed_input_session_supports_case_insensitive_typing_idle_shift_passthrough_and_learning() {
             let db = TempDb::new("mixed-session");
             let store = Arc::new(LearningStore::open(db.path()).unwrap());

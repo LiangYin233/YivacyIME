@@ -32,6 +32,9 @@ struct Args {
     incremental: bool,
     #[arg(long, requires = "evaluate")]
     no_extensions: bool,
+    /// Overrides `reranker.context_enabled` for left-context conditioning.
+    #[arg(long, value_name = "bool", num_args = 1, requires = "evaluate")]
+    reranker_context: Option<bool>,
 }
 
 fn main() {
@@ -76,13 +79,20 @@ fn evaluate(args: Args) -> Result<(), (i32, String)> {
         yivacy_engine::NeuralRerankerPaths::from_dir(dir, resolved_dylib)
     });
     let report = yivacy_harness::evaluation::evaluate_file_with_trace(
-        &dictionary,
-        args.gram.as_deref(),
-        reranker_paths.as_ref(),
-        &cases,
-        args.incremental,
-        args.trace.as_deref(),
-        extensions,
+        &yivacy_harness::evaluation::EvaluationInputs {
+            dictionary: &dictionary,
+            grammar: args.gram.as_deref(),
+            reranker: reranker_paths.as_ref(),
+            cases: &cases,
+            incremental: args.incremental,
+            trace: args.trace.as_deref(),
+            extensions,
+            reranker_context: args.reranker_context.unwrap_or(
+                yivacy_engine::EngineParameters::default()
+                    .reranker
+                    .context_enabled,
+            ),
+        },
     )
     .map_err(|error| (3, format!("evaluation failed: {error}")))?;
     let json = serde_json::to_string_pretty(&report)

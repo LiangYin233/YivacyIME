@@ -35,6 +35,8 @@ pub struct CandidateInput<'a> {
     pub context: &'a [LearningToken],
     /// Trailing committed text from earlier commits in this session, fed only to Octagram.
     pub octagram_context: &'a str,
+    /// Trailing committed text used to condition neural reranking on the left context.
+    pub reranker_context: &'a str,
     /// Display width already consumed by committed selections, in UTF-16 units.
     pub prior_utf16_len: usize,
     pub parameters: &'a Arc<EngineParameters>,
@@ -202,7 +204,11 @@ fn rank_candidates(
         analysis,
         &beam_model_settings,
         scoring,
-        reranker.map(|model| (model, input.parameters.reranker)),
+        reranker.map(|model| crate::ranking::RerankerBinding {
+            model,
+            params: input.parameters.reranker,
+            context: input.reranker_context,
+        }),
         canonical_code,
         single_final_query,
     );

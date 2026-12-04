@@ -72,6 +72,7 @@ const defaultSettings: SettingsState = {
   learning_enabled: true,
   octagram_context_enabled: false,
   reranker_enabled: true,
+  reranker_context_enabled: false,
   first_letter_abbreviation: true,
   retroflex_abbreviation: true,
   fuzzy_pinyin: {
@@ -204,6 +205,9 @@ function applyPreviewChange(current: SettingsState, change: SettingsChange): Set
       break;
     case "reranker":
       draft.reranker_enabled = change.enabled;
+      break;
+    case "reranker_context":
+      draft.reranker_context_enabled = change.enabled;
       break;
   }
   return draft;

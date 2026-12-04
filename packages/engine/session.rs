@@ -55,6 +55,7 @@ pub struct Session {
     input: InputBuffer,
     selection_history: Vec<PartialSelection>,
     committed_gram_context: String,
+    committed_reranker_context: String,
     candidate_learning: CandidateLearning,
     analysis_cache: Option<Arc<yivacy_model::SegmentationAnalysis>>,
     beam_cache: Option<Arc<yivacy_model::BeamPrefixCache>>,
@@ -85,6 +86,42 @@ struct PartialSelection {
     learnable: bool,
     selection_signal: LearningSelectionSignal,
     is_correction: bool,
+}
+
+/// Whether `ch` ends a sentence for reranker-context purposes.
+fn is_reranker_context_break(ch: char) -> bool {
+    matches!(ch, '。' | '！' | '？' | '!' | '?' | '\n')
+}
+
+/// Keeps at most `max_chars` trailing characters in `text`.
+fn truncate_trailing_chars(text: &mut String, max_chars: usize) {
+    if let Some((start_byte, _)) = text.char_indices().rev().nth(max_chars - 1) {
+        if start_byte > 0 {
+            text.drain(..start_byte);
+        }
+    }
+}
+
+/// Appends `text` onto a rolling context buffer, clearing everything before the
+/// last break character and retaining at most `max_chars` trailing characters.
+fn push_context_text(
+    buffer: &mut String,
+    text: &str,
+    max_chars: usize,
+    is_break: impl Fn(char) -> bool,
+) {
+    let tail = match text.char_indices().rfind(|(_, ch)| is_break(*ch)) {
+        Some((idx, ch)) => {
+            buffer.clear();
+            &text[idx + ch.len_utf8()..]
+        }
+        None => text,
+    };
+    if tail.is_empty() {
+        return;
+    }
+    buffer.push_str(tail);
+    truncate_trailing_chars(buffer, max_chars);
 }
 
 fn collect_selected_text(selections: &[PartialSelection]) -> String {
@@ -183,6 +220,7 @@ impl Session {
             input: InputBuffer::with_limit(max_code_length),
             selection_history: Vec::new(),
             committed_gram_context: String::new(),
+            committed_reranker_context: String::new(),
             candidate_learning: CandidateLearning::new(1),
             analysis_cache: None,
             beam_cache: None,
@@ -407,8 +445,46 @@ impl Session {
         &self.committed_gram_context
     }
 
-    pub(super) fn clear_committed_gram_context(&mut self) {
+    pub(super) fn clear_committed_contexts(&mut self) {
         self.committed_gram_context.clear();
+        self.committed_reranker_context.clear();
+    }
+
+    fn reranker_context_enabled(&self) -> bool {
+        self.engine.parameters.reranker.enabled && self.engine.parameters.reranker.context_enabled
+    }
+
+    /// Keeps the trailing committed text the neural reranker conditions on.
+    ///
+    /// Strong sentence terminators drop everything before them so a new topic
+    /// does not inherit the previous one's context.
+    pub(super) fn record_committed_reranker_context(
+        &mut self,
+        source: CandidateSource,
+        canonical_text: &str,
+        suffix: &str,
+    ) {
+        if !self.reranker_context_enabled()
+            || matches!(
+                source,
+                CandidateSource::Fallback | CandidateSource::Generated
+            )
+        {
+            self.committed_reranker_context.clear();
+            return;
+        }
+        push_context_text(
+            &mut self.committed_reranker_context,
+            canonical_text,
+            yivacy_model::RERANKER_CONTEXT_CHARS,
+            is_reranker_context_break,
+        );
+        push_context_text(
+            &mut self.committed_reranker_context,
+            suffix,
+            yivacy_model::RERANKER_CONTEXT_CHARS,
+            is_reranker_context_break,
+        );
     }
 
     pub(super) fn record_committed_gram_context(
@@ -426,32 +502,18 @@ impl Session {
             self.committed_gram_context.clear();
             return;
         }
-        self.push_gram_context_text(canonical_text);
-        self.push_gram_context_text(suffix);
-    }
-
-    fn push_gram_context_text(&mut self, text: &str) {
-        let tail = match text.char_indices().rfind(|(_, ch)| !ch.is_alphanumeric()) {
-            Some((idx, ch)) => {
-                self.committed_gram_context.clear();
-                &text[idx + ch.len_utf8()..]
-            }
-            None => text,
-        };
-        if tail.is_empty() {
-            return;
-        }
-        self.committed_gram_context.push_str(tail);
-        if let Some((start_byte, _)) = self
-            .committed_gram_context
-            .char_indices()
-            .rev()
-            .nth(yivacy_model::OCTAGRAM_CONTEXT_CHARS - 1)
-        {
-            if start_byte > 0 {
-                self.committed_gram_context.drain(..start_byte);
-            }
-        }
+        push_context_text(
+            &mut self.committed_gram_context,
+            canonical_text,
+            yivacy_model::OCTAGRAM_CONTEXT_CHARS,
+            |ch| !ch.is_alphanumeric(),
+        );
+        push_context_text(
+            &mut self.committed_gram_context,
+            suffix,
+            yivacy_model::OCTAGRAM_CONTEXT_CHARS,
+            |ch| !ch.is_alphanumeric(),
+        );
     }
 
     fn candidate_input(
@@ -463,11 +525,24 @@ impl Session {
             code,
             context: selected_token_context(selection_history),
             octagram_context: self.gram_context().to_owned(),
+            reranker_context: self.reranker_context(selection_history),
             prior_utf16_len: selected_utf16_len(selection_history),
             analysis_cache: self.analysis_cache.clone(),
             beam_cache: self.beam_cache.clone(),
             next_candidate_id: self.candidate_learning.next_id(),
         }
+    }
+
+    fn reranker_context(&self, selection_history: &[PartialSelection]) -> String {
+        if !self.reranker_context_enabled() {
+            return String::new();
+        }
+        let mut context = self.committed_reranker_context.clone();
+        for selection in selection_history {
+            context.push_str(&selection.canonical_text);
+        }
+        truncate_trailing_chars(&mut context, yivacy_model::RERANKER_CONTEXT_CHARS);
+        context
     }
 
     /// Captures the current revision into a cancellable candidate query.
@@ -696,7 +771,7 @@ impl Session {
         self.mode = next_mode;
         self.input_changed();
         if resets_session {
-            self.clear_committed_gram_context();
+            self.clear_committed_contexts();
         }
         let result = match plan {
             PlannedPublish::Computed(result) => {

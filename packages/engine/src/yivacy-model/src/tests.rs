@@ -1216,6 +1216,7 @@ macro_rules! yivacy_tests {
                     code: "tangzhuangma",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -1252,6 +1253,7 @@ macro_rules! yivacy_tests {
                     code: "tangzhuangma",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -2196,6 +2198,7 @@ macro_rules! yivacy_tests {
                     code: "nihao",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -2220,6 +2223,7 @@ macro_rules! yivacy_tests {
                     code: "nihaom",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -2242,6 +2246,7 @@ macro_rules! yivacy_tests {
                     code: "zzz",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: Some(&out.analysis),
@@ -2265,6 +2270,7 @@ macro_rules! yivacy_tests {
                     code: "nihao",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -2299,6 +2305,7 @@ macro_rules! yivacy_tests {
                     code: "suibao",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -2330,6 +2337,7 @@ macro_rules! yivacy_tests {
                     code: "suib",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -2389,6 +2397,7 @@ macro_rules! yivacy_tests {
                     code: "nihaoma",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -2442,6 +2451,7 @@ macro_rules! yivacy_tests {
                     code: "ni",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -2477,6 +2487,7 @@ macro_rules! yivacy_tests {
                     code: "nihaoma",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -2534,6 +2545,7 @@ macro_rules! yivacy_tests {
                         code,
                         context: &[],
                         octagram_context: "",
+                        reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: &params,
                         previous_analysis: None,
@@ -2627,6 +2639,7 @@ macro_rules! yivacy_tests {
                         code,
                         context: &[],
                         octagram_context: "",
+                        reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: &params,
                         previous_analysis: None,
@@ -2797,6 +2810,7 @@ macro_rules! yivacy_tests {
                         code,
                         context: &[],
                         octagram_context: "",
+                        reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: &params,
                         previous_analysis: None,
@@ -2840,6 +2854,7 @@ macro_rules! yivacy_tests {
                     code: "zehhsigejuicuo",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &disabled,
                     previous_analysis: None,
@@ -2892,6 +2907,7 @@ macro_rules! yivacy_tests {
                         code,
                         context: &[],
                         octagram_context: "",
+                        reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: custom_params,
                         previous_analysis: None,
@@ -2960,6 +2976,7 @@ macro_rules! yivacy_tests {
                     code: "basale",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &cap_params,
                     previous_analysis: None,
@@ -2984,6 +3001,7 @@ macro_rules! yivacy_tests {
                     code: "basalem",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &cap_params,
                     previous_analysis: None,
@@ -3033,6 +3051,7 @@ macro_rules! yivacy_tests {
                         code: "minglingxing",
                         context: &[],
                         octagram_context: "",
+                        reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: params,
                         previous_analysis: None,
@@ -3099,6 +3118,7 @@ macro_rules! yivacy_tests {
                     code: "wobaxide",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -3121,6 +3141,7 @@ macro_rules! yivacy_tests {
                     code: "baxide",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -3202,6 +3223,7 @@ macro_rules! yivacy_tests {
                         code,
                         context: &[],
                         octagram_context: "",
+                        reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: &params,
                         previous_analysis: None,
@@ -3342,6 +3364,7 @@ macro_rules! yivacy_tests {
                     code: "luer",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -3364,6 +3387,7 @@ macro_rules! yivacy_tests {
                     code: "lueshi",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -3387,6 +3411,7 @@ macro_rules! yivacy_tests {
                     code: "bejiing",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -3415,6 +3440,7 @@ macro_rules! yivacy_tests {
                     code: "zidao",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &fuzzy_params,
                     previous_analysis: None,
@@ -3472,6 +3498,7 @@ macro_rules! yivacy_tests {
                     code: "nihaomawomen",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -3515,6 +3542,7 @@ macro_rules! yivacy_tests {
                     code: "baoxiuhuanxin",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -3567,6 +3595,7 @@ macro_rules! yivacy_tests {
                     code: "migntian",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -3586,6 +3615,7 @@ macro_rules! yivacy_tests {
                     code: "migntian",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -3634,6 +3664,7 @@ macro_rules! yivacy_tests {
                     code: "zhe",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -3656,6 +3687,7 @@ macro_rules! yivacy_tests {
                     code: "baizhe",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -3708,6 +3740,7 @@ macro_rules! yivacy_tests {
                         code: prefix,
                         context: &[],
                         octagram_context: "",
+                        reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: &params,
                         previous_analysis: prev_analysis.as_ref(),
@@ -3727,6 +3760,7 @@ macro_rules! yivacy_tests {
                         code: prefix,
                         context: &[],
                         octagram_context: "",
+                        reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: &params,
                         previous_analysis: None,
@@ -3797,6 +3831,7 @@ macro_rules! yivacy_tests {
                         code,
                         context: &[],
                         octagram_context: "",
+                        reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: &params,
                         previous_analysis: None,
@@ -3843,6 +3878,7 @@ macro_rules! yivacy_tests {
                     code: "wo'make",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -4051,6 +4087,7 @@ macro_rules! yivacy_tests {
                     code: "tianqi",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -4072,6 +4109,7 @@ macro_rules! yivacy_tests {
                     code: "tianqi",
                     context: &[],
                     octagram_context: "今天",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -4144,6 +4182,7 @@ macro_rules! yivacy_tests {
                             code: prefix,
                             context: &[],
                             octagram_context: "",
+                            reranker_context: "",
                             prior_utf16_len: 0,
                             parameters: &params,
                             previous_analysis: prev_analysis.as_ref(),
@@ -4163,6 +4202,7 @@ macro_rules! yivacy_tests {
                             code: prefix,
                             context: &[],
                             octagram_context: "",
+                            reranker_context: "",
                             prior_utf16_len: 0,
                             parameters: &params,
                             previous_analysis: None,
@@ -4191,6 +4231,7 @@ macro_rules! yivacy_tests {
                         code: "womenxiawuqutushugua",
                         context: &[],
                         octagram_context: "",
+                        reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: &params,
                         previous_analysis: prev_analysis.as_ref(),
@@ -4210,6 +4251,7 @@ macro_rules! yivacy_tests {
                         code: "womenxiawuqutushugua",
                         context: &[],
                         octagram_context: "",
+                        reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: &params,
                         previous_analysis: None,
@@ -4507,23 +4549,291 @@ macro_rules! yivacy_tests {
             );
         }
 
+        struct IdentityProj;
+        impl crate::ranking::CandidateTextProjection for IdentityProj {
+            fn project(&self, text: &str) -> String {
+                text.to_owned()
+            }
+            fn is_identity(&self) -> bool {
+                true
+            }
+        }
+
+        #[test]
+        fn encode_with_context_matches_plain_encoding_without_context() {
+            let tok = BpeTokenizer::from_file(&reranker_test_paths().tokenizer_path).unwrap();
+            assert_eq!(tok.encode_with_context("", "你好", 0), (Vec::new(), 0));
+            assert_eq!(tok.encode_with_context("上文", "你好", 0), (Vec::new(), 0));
+            for text in ["今天天气真好", "你好", ""] {
+                let (ids, start) = tok.encode_with_context("", text, 128);
+                let mut expected = vec![tok.bos_id];
+                expected.extend(tok.encode_raw(text));
+                expected.push(tok.eos_id);
+                assert_eq!(ids, expected);
+                assert_eq!(start, 1);
+            }
+
+            let context = "我们下午去了图书馆然后";
+            let candidate = "看书";
+            let (ids, start) = tok.encode_with_context(context, candidate, 128);
+            assert_eq!(ids[0], tok.bos_id);
+            assert_eq!(ids.last().copied(), Some(tok.eos_id));
+            let candidate_ids = tok.encode_raw(candidate);
+            assert_eq!(start, 1 + context.chars().count());
+            assert_eq!(
+                &ids[start..start + candidate_ids.len()],
+                candidate_ids.as_slice()
+            );
+
+            // A tight window keeps the candidate whole and only trims the context tail.
+            let (tight, tight_start) = tok.encode_with_context(context, candidate, 8);
+            assert_eq!(tight.len(), 8);
+            assert_eq!(tight_start, 5);
+            assert_eq!(
+                &tight[tight_start..tight_start + candidate_ids.len()],
+                candidate_ids.as_slice()
+            );
+        }
+
+        #[test]
+        fn neural_reranker_conditions_scores_on_left_context() {
+            let reranker = NeuralReranker::open(&reranker_test_paths())
+                .expect("bundled reranker should open");
+            let score = |context: &str| {
+                reranker
+                    .inner
+                    .scorer
+                    .score_texts(context, &["她"], None)
+                    .expect("scoring should succeed")
+            };
+            let plain = score("");
+            let female = score("小红对小明说");
+            let male = score("小明对小红说");
+            assert_ne!(plain, female, "left context must change conditional NLL");
+            assert_ne!(female, male, "different left contexts must not share a cache entry");
+        }
+
+        #[test]
+        fn reranker_reranks_stem_variants_before_deduplicating() {
+            let reranker = NeuralReranker::open(&reranker_test_paths())
+                .expect("bundled reranker should open");
+            // "真豪" outweighs "真好" in the dictionary, so the engine prefers the
+            // wrong tail character. Only ONNX can flip the pair, and only if the
+            // stem-prefix dedup waits until after reranking.
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("今天", ["jin", "tian"], 90_000),
+                DictionaryEntry::from_syllables("天气", ["tian", "qi"], 90_000),
+                DictionaryEntry::from_syllables("真豪", ["zhen", "hao"], 120_000),
+                DictionaryEntry::from_syllables("真好", ["zhen", "hao"], 90_000),
+            ]);
+            let run = |reranker: Option<&NeuralReranker>, params: &Arc<EngineParameters>| {
+                crate::refresh::refresh(
+                    &dict,
+                    None,
+                    reranker,
+                    None,
+                    &crate::refresh::CandidateInput {
+                        code: "jintiantianqizhenhao",
+                        context: &[],
+                        octagram_context: "",
+                        reranker_context: "",
+                        prior_utf16_len: 0,
+                        parameters: params,
+                        previous_analysis: None,
+                        previous_beam_cache: None,
+                        cancellation: None,
+                    },
+                    &IdentityProj,
+                )
+                .unwrap()
+                .unwrap()
+            };
+
+            let default_params = Arc::new(EngineParameters::default());
+            let baseline = run(None, &default_params);
+            assert_eq!(baseline.candidates[0].candidate.text, "今天天气真豪");
+
+            // Check both the default cap and a tight cap (max_candidates <= sentence_limit)
+            // so post-rerank stem deduplication runs regardless of max_candidates.
+            let mut tight = EngineParameters::default();
+            tight.reranker.max_candidates = 2;
+            for params in [default_params, Arc::new(tight)] {
+                let reranked = run(Some(&reranker), &params);
+                assert_eq!(reranked.candidates[0].candidate.text, "今天天气真好");
+                assert!(reranked.candidates[0]
+                    .candidate
+                    .has_attribute(CandidateAttribute::Onnx));
+
+                let sentences: Vec<&str> = reranked
+                    .candidates
+                    .iter()
+                    .filter(|entry| {
+                        entry.candidate.consumed_code_len == 20
+                            && entry.candidate.text.chars().count() == 6
+                    })
+                    .map(|entry| entry.candidate.text.as_str())
+                    .collect();
+                assert!(
+                    sentences.len()
+                        <= yivacy_rules::decoder_defaults::MAX_LONG_SENTENCE_CANDIDATES,
+                    "expected at most 3 composed sentences, got {sentences:?}"
+                );
+                let stems: Vec<String> = sentences
+                    .iter()
+                    .map(|text| text.chars().take(5).collect())
+                    .collect();
+                let mut unique = stems.clone();
+                unique.sort();
+                unique.dedup();
+                assert_eq!(
+                    unique.len(),
+                    stems.len(),
+                    "stems not deduplicated: {stems:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn short_channel_requires_left_context() {
+            let reranker = NeuralReranker::open(&reranker_test_paths())
+                .expect("bundled reranker should open");
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("今田", ["jin", "tian"], 100_000),
+                DictionaryEntry::from_syllables("今天", ["jin", "tian"], 95_000),
+                DictionaryEntry::from_syllables("天起", ["tian", "qi"], 100_000),
+                DictionaryEntry::from_syllables("天气", ["tian", "qi"], 95_000),
+            ]);
+            let mut parameters = EngineParameters::default();
+            parameters.reranker.context_enabled = true;
+            let params = Arc::new(parameters);
+            let run = |context: &str| {
+                crate::refresh::refresh(
+                    &dict,
+                    None,
+                    Some(&reranker),
+                    None,
+                    &crate::refresh::CandidateInput {
+                        code: "jintiantianqi",
+                        context: &[],
+                        octagram_context: "",
+                        reranker_context: context,
+                        prior_utf16_len: 0,
+                        parameters: &params,
+                        previous_analysis: None,
+                        previous_beam_cache: None,
+                        cancellation: None,
+                    },
+                    &IdentityProj,
+                )
+                .unwrap()
+                .unwrap()
+            };
+
+            // Without a left context the mid/short channel stays closed.
+            let plain = run("");
+            assert!(!plain
+                .candidates
+                .iter()
+                .any(|entry| entry.candidate.has_attribute(CandidateAttribute::Onnx)));
+
+            // With one, the ambiguous phrase is reranked.
+            let conditioned = run("我们刚才在讨论");
+            assert!(conditioned
+                .candidates
+                .iter()
+                .any(|entry| entry.candidate.has_attribute(CandidateAttribute::Onnx)));
+        }
+
+        #[test]
+        fn short_channel_skips_rerank_when_the_engine_is_confident() {
+            let reranker = NeuralReranker::open(&reranker_test_paths())
+                .expect("bundled reranker should open");
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("今田", ["jin", "tian"], 400_000),
+                DictionaryEntry::from_syllables("天起", ["tian", "qi"], 400_000),
+                DictionaryEntry::from_syllables("今天", ["jin", "tian"], 1_000),
+                DictionaryEntry::from_syllables("天气", ["tian", "qi"], 1_000),
+            ]);
+            let mut parameters = EngineParameters::default();
+            parameters.reranker.context_enabled = true;
+            let params = Arc::new(parameters);
+            let out = crate::refresh::refresh(
+                &dict,
+                None,
+                Some(&reranker),
+                None,
+                &crate::refresh::CandidateInput {
+                    code: "jintiantianqi",
+                    context: &[],
+                    octagram_context: "",
+                    reranker_context: "我们刚才在讨论",
+                    prior_utf16_len: 0,
+                    parameters: &params,
+                    previous_analysis: None,
+                    previous_beam_cache: None,
+                    cancellation: None,
+                },
+                &IdentityProj,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(out.candidates[0].candidate.text, "今田天起");
+            assert!(!out
+                .candidates
+                .iter()
+                .any(|entry| entry.candidate.has_attribute(CandidateAttribute::Onnx)));
+        }
+
+        #[test]
+        fn left_context_changes_the_reranked_top_choice() {
+            let reranker = NeuralReranker::open(&reranker_test_paths())
+                .expect("bundled reranker should open");
+            let candidates: Vec<Candidate> = ["事实", "实施", "试试"]
+                .iter()
+                .enumerate()
+                .map(|(index, text)| Candidate {
+                    id: index as u32 + 1,
+                    text: (*text).to_owned(),
+                    consumed_code_len: 6,
+                    code: "shishi".to_owned(),
+                    source: CandidateSource::Dictionary,
+                    score_q16: -100_000,
+                    attributes: Vec::new(),
+                    annotation: None,
+                })
+                .collect();
+            let refs: Vec<&Candidate> = candidates.iter().collect();
+            let top = |context: &str| {
+                let order = reranker
+                    .rerank_order("shishi", context, &refs, None)
+                    .expect("rerank should succeed");
+                candidates[order[0]].text.clone()
+            };
+            assert_eq!(top(""), "试试");
+            assert_eq!(top("小红对小明说"), "事实");
+            // Repeating a conditional query must be served consistently.
+            assert_eq!(top("小红对小明说"), top("小红对小明说"));
+        }
+
         #[test]
         fn bpe_tokenizer_matches_python_golden_ids() {
             let paths = reranker_test_paths();
             let tok = BpeTokenizer::from_file(&paths.tokenizer_path).unwrap();
-            assert_eq!(tok.encode_raw("不好意思"), vec![7583]);
-            assert_eq!(tok.encode_raw("今天天气真好"), vec![6704, 7098, 7846]);
+            // The bundled character-level vocabulary ships without BPE merges, so
+            // every segment maps one token per character.
+            assert_eq!(tok.encode_raw("不好意思"), vec![7, 15, 115, 359]);
+            assert_eq!(tok.encode_raw("今天天气真好"), vec![215, 40, 40, 217, 117, 15]);
             assert_eq!(
                 tok.encode_raw("人工智能的发展非常迅速"),
-                vec![457, 1868, 7626, 3904, 6784, 6839, 5696, 5749]
+                vec![12, 79, 752, 34, 4, 62, 282, 376, 185, 1731, 617]
             );
             assert_eq!(
                 tok.encode_raw("Hello世界123!"),
-                vec![47, 76, 83, 83, 86, 6817, 7049, 26, 8]
+                vec![7301, 7272, 7279, 7279, 7282, 310, 432, 7259, 7260, 7261, 7226]
             );
             assert_eq!(
                 tok.encode_raw("女士旅行攻略"),
-                vec![1517, 1462, 7925, 2558, 3804]
+                vec![211, 450, 739, 63, 1081, 938]
             );
         }
 
@@ -4606,8 +4916,8 @@ macro_rules! yivacy_tests {
                 assert_close(rows[0][i], golden0[i], 1e-4, &format!("feat0[{i}]"));
                 assert_close(rows[1][i], golden1[i], 1e-4, &format!("feat1[{i}]"));
             }
-            assert_close(weights.score(&rows[0]), 8.879189, 1e-3, "score0");
-            assert_close(weights.score(&rows[1]), 11.823915, 1e-3, "score1");
+            assert_close(weights.score(&rows[0]), 17.8902, 1e-3, "score0");
+            assert_close(weights.score(&rows[1]), 24.8678, 1e-3, "score1");
 
             // Polyphonic characters (银行 hang, 长城 chang) must still resolve full_pinyin_match/seg_match = 1.0.
             for (code, text) in [
@@ -4669,7 +4979,7 @@ macro_rules! yivacy_tests {
                 annotation: None,
             };
             let order = reranker
-                .rerank_order("jintiantianqizhenhao", &[&cand_bad, &cand_good], None)
+                .rerank_order("jintiantianqizhenhao", "", &[&cand_bad, &cand_good], None)
                 .unwrap();
             assert_eq!(order, vec![1, 0]);
 
@@ -4696,6 +5006,7 @@ macro_rules! yivacy_tests {
             let order_ai = reranker
                 .rerank_order(
                     "rengongzhinengdefazhanfeichangxunsu",
+                    "",
                     &[&ai_bad, &ai_good],
                     None,
                 )
@@ -4705,19 +5016,11 @@ macro_rules! yivacy_tests {
             // Cancellation returns None before scoring.
             let cancelled = AtomicBool::new(true);
             assert!(reranker
-                .rerank_order("jintiantianqizhenhao", &[&cand_bad, &cand_good], Some(&cancelled))
+                .rerank_order("jintiantianqizhenhao", "", &[&cand_bad, &cand_good], Some(&cancelled))
                 .is_none());
 
-            // End-to-end refresh test: words with code_len < 20 stay in engine order; code_len >= 20 rerank.
-            struct IdentityProj;
-            impl crate::ranking::CandidateTextProjection for IdentityProj {
-                fn project(&self, text: &str) -> String {
-                    text.to_owned()
-                }
-                fn is_identity(&self) -> bool {
-                    true
-                }
-            }
+            // End-to-end refresh test: without left context, inputs below the long
+            // threshold stay in engine order while long sentences rerank.
             let dict = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("今田", ["jin", "tian"], 100_000),
                 DictionaryEntry::from_syllables("今天", ["jin", "tian"], 95_000),
@@ -4741,6 +5044,7 @@ macro_rules! yivacy_tests {
                     code: "nihao",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -4756,7 +5060,8 @@ macro_rules! yivacy_tests {
                 .candidate
                 .has_attribute(CandidateAttribute::Onnx));
 
-            // 4-char phrase with code_len = 14 (< 20) stays in engine order.
+            // A 4-char phrase (code_len = 14) only reranks when a left context is
+            // available; without one the engine order stands.
             let phrase_out = crate::refresh::refresh(
                 &dict,
                 None,
@@ -4766,6 +5071,7 @@ macro_rules! yivacy_tests {
                     code: "jintiantianqi",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -4790,6 +5096,7 @@ macro_rules! yivacy_tests {
                     code: "jintiantianqizhenhao",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -4814,6 +5121,7 @@ macro_rules! yivacy_tests {
                     code: "jintiantianqizhenhao",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -4834,15 +5142,6 @@ macro_rules! yivacy_tests {
         fn neural_reranker_gates_incomplete_spelling_promotes_beyond_cap_and_evicts_fifo() {
             let paths = reranker_test_paths();
             let reranker = NeuralReranker::open(&paths).expect("bundled reranker should open");
-            struct IdentityProj;
-            impl crate::ranking::CandidateTextProjection for IdentityProj {
-                fn project(&self, text: &str) -> String {
-                    text.to_owned()
-                }
-                fn is_identity(&self) -> bool {
-                    true
-                }
-            }
             // Give 今天/天气 lower weight than homophones (distinct stems so sentence_stem_prefix
             // keeps them) so beam places "今天天气真好" outside top 3 before ONNX reranking, while
             // reranking promotes it into the final top-3 cap and excludes User-tagged candidates.
@@ -4866,6 +5165,7 @@ macro_rules! yivacy_tests {
                     code: "jintiantianqizhenhao",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -4934,6 +5234,7 @@ macro_rules! yivacy_tests {
                     code: "jintiantianqizhenhao",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -4962,6 +5263,7 @@ macro_rules! yivacy_tests {
                     code: "jintiantianqizhenhaom",
                     context: &[],
                     octagram_context: "",
+                    reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
                     previous_analysis: None,
@@ -4980,12 +5282,20 @@ macro_rules! yivacy_tests {
             // Bounded FIFO eviction in LmScoreCache drops only oldest entries instead of clearing all.
             let mut cache = ort_backend::LmScoreCache::default();
             for i in 0..(ort_backend::MAX_NLL_CACHE_ENTRIES + 2) {
-                cache.insert(format!("s{i}"), (i as f32, i as f32));
+                cache.insert((String::new(), format!("s{i}")), (i as f32, i as f32));
             }
-            assert!(cache.get("s0").is_none());
-            assert!(cache.get("s1").is_none());
-            assert!(cache.get("s2").is_some());
-            assert!(cache.get(&format!("s{}", ort_backend::MAX_NLL_CACHE_ENTRIES + 1)).is_some());
+            assert!(cache.get("", "s0").is_none());
+            assert!(cache.get("", "s1").is_none());
+            assert!(cache.get("", "s2").is_some());
+            assert!(cache
+                .get("", &format!("s{}", ort_backend::MAX_NLL_CACHE_ENTRIES + 1))
+                .is_some());
+
+            // The same candidate under different left contexts must not share a cache entry.
+            cache.insert(("上文".to_owned(), "候选".to_owned()), (1.0, 2.0));
+            cache.insert(("另一段".to_owned(), "候选".to_owned()), (3.0, 4.0));
+            assert_eq!(cache.get("上文", "候选"), Some((1.0, 2.0)));
+            assert_eq!(cache.get("另一段", "候选"), Some((3.0, 4.0)));
         }
     };
 }

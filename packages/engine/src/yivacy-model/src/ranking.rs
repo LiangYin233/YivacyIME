@@ -97,13 +97,21 @@ impl RankedEntry {
     }
 }
 
+/// The reranker handle plus the parameters and left context for this refresh.
+#[derive(Clone, Copy)]
+pub(crate) struct RerankerBinding<'a> {
+    pub(crate) model: &'a NeuralReranker,
+    pub(crate) params: RerankerParameters,
+    pub(crate) context: &'a str,
+}
+
 /// Coordinates candidate scoring, supplemental capping, and final merging for one refresh.
 pub(crate) struct CandidateRanker<'a> {
     analysis: &'a SegmentationAnalysis,
     dictionary: &'a MemoryDictionary,
     model_settings: &'a BeamModelSettings,
     scoring: BeamScoringContext<'a>,
-    reranker: Option<(&'a NeuralReranker, RerankerParameters)>,
+    reranker: Option<RerankerBinding<'a>>,
     root_path: RootScoringPath<'a>,
     root_octagram_context: Option<PreparedOctagramContext>,
     direct_texts: HashSet<String>,
@@ -123,7 +131,7 @@ impl<'a> CandidateRanker<'a> {
         analysis: &'a SegmentationAnalysis,
         model_settings: &'a BeamModelSettings,
         scoring: BeamScoringContext<'a>,
-        reranker: Option<(&'a NeuralReranker, RerankerParameters)>,
+        reranker: Option<RerankerBinding<'a>>,
         canonical_code: &'a str,
         single_final_query: bool,
     ) -> Self {
@@ -371,9 +379,13 @@ impl<'a> CandidateRanker<'a> {
         timings: &mut CandidateStageTimings,
     ) -> Result<Option<Vec<RefreshedCandidate>>, YivacyError> {
         let code = self.analysis.code();
-        let active_reranker = self.active_reranker();
-        let pre_rerank_sentence_limit =
-            active_reranker.map(|(_, params)| usize::from(params.max_candidates));
+        let rerank_channel = self.rerank_channel();
+        let pre_rerank_sentence_limit = match rerank_channel {
+            Some((binding, RerankChannel::Long)) => {
+                Some(usize::from(binding.params.max_candidates))
+            }
+            _ => None,
+        };
         let (mut ranked, sentence_limit) = yivacy_rules::measure_stage!(timings, final_merge_ns, {
             let all_candidates = std::mem::take(&mut self.candidates);
             let full_spelling_best = self
@@ -402,10 +414,13 @@ impl<'a> CandidateRanker<'a> {
                 self.apply_bucket_quotas(merged, pre_rerank_sentence_limit);
             (self.arrange_candidate_sections(tagged), sentence_limit)
         });
-        if let Some((reranker, reranker_params)) = active_reranker {
-            let min_chars = usize::from(reranker_params.min_chars);
-            let max_candidates = usize::from(reranker_params.max_candidates);
-            let eligible: Vec<usize> = ranked
+        if let Some((binding, channel)) = rerank_channel {
+            let max_candidates = usize::from(binding.params.max_candidates);
+            let min_chars = match channel {
+                RerankChannel::Long => usize::from(binding.params.min_chars),
+                RerankChannel::Short => decoder_defaults::SHORT_RERANK_MIN_CHARS,
+            };
+            let mut selected: Vec<usize> = ranked
                 .iter()
                 .enumerate()
                 .filter(|(_, entry)| {
@@ -419,23 +434,37 @@ impl<'a> CandidateRanker<'a> {
                         && entry.candidate.text.chars().count() >= min_chars
                 })
                 .map(|(index, _)| index)
-                .take(max_candidates)
                 .collect();
-            if eligible.len() >= 2 {
+            match channel {
+                RerankChannel::Long => selected.truncate(max_candidates),
+                RerankChannel::Short => select_short_channel(&ranked, &mut selected),
+            }
+            if selected.len() >= 2 {
+                let context = if binding.params.context_enabled {
+                    binding.context
+                } else {
+                    ""
+                };
                 let completed = yivacy_rules::measure_stage!(timings, rerank_ns, {
-                    reranker.rerank_entries(code, &mut ranked, &eligible, cancellation)
+                    binding.model.rerank_entries(
+                        code,
+                        context,
+                        &mut ranked,
+                        &selected,
+                        cancellation,
+                    )
                 });
                 if !completed {
                     return Ok(None);
                 }
-                for &index in &eligible {
+                for &index in &selected {
                     append_attribute(
                         &mut ranked[index].candidate.attributes,
                         CandidateAttribute::Onnx,
                     );
                 }
             }
-            if pre_rerank_sentence_limit.is_some_and(|limit| limit > sentence_limit) {
+            if pre_rerank_sentence_limit.is_some() {
                 self.trim_reranked_sentences(&mut ranked, sentence_limit);
             }
         }
@@ -607,31 +636,61 @@ impl<'a> CandidateRanker<'a> {
         CandidateRole::ExactWord
     }
 
-    fn active_reranker(&self) -> Option<(&'a NeuralReranker, RerankerParameters)> {
-        self.reranker.filter(|(_, params)| {
-            params.enabled
-                && self.analysis.full_spelling_coverage
-                && self.flattened_code_len >= usize::from(params.min_code_len)
-        })
+    fn rerank_channel(&self) -> Option<(RerankerBinding<'a>, RerankChannel)> {
+        let binding = self.reranker?;
+        let params = binding.params;
+        if !params.enabled || !self.analysis.full_spelling_coverage {
+            return None;
+        }
+        let min_code_len = usize::from(params.min_code_len);
+        let channel = if self.flattened_code_len >= min_code_len {
+            RerankChannel::Long
+        } else if params.context_enabled
+            && !binding.context.is_empty()
+            && self.flattened_code_len >= decoder_defaults::SHORT_RERANK_MIN_CODE_LEN
+        {
+            // Mid/short linear weights require a left context to stay in
+            // distribution and avoid extra incremental-typing latency.
+            RerankChannel::Short
+        } else {
+            return None;
+        };
+        Some((binding, channel))
     }
 
     fn trim_reranked_sentences(&self, ranked: &mut Vec<RankedEntry>, sentence_limit: usize) {
         let mut kept_sentences = 0usize;
         let mut reserved_ascii = 0usize;
+        let mut seen_stems: Vec<(usize, String)> = Vec::new();
         ranked.retain(|entry| {
             if self.classify_candidate(entry) != CandidateRole::ComposedSentence {
                 return true;
             }
-            if kept_sentences < sentence_limit {
-                kept_sentences += 1;
-                return true;
-            }
-            if is_full_ascii_sentence(
+            let ascii_reserved = is_full_ascii_sentence(
                 &entry.candidate,
                 CandidateRole::ComposedSentence,
                 self.input_code_len,
-            ) && reserved_ascii < MAX_RESERVED_FRONT_ASCII_WORDS
-            {
+            );
+            let mut stem = None;
+            if !ascii_reserved {
+                if let Some((char_count, prefix)) = sentence_stem_prefix(&entry.candidate.text) {
+                    if seen_stems
+                        .iter()
+                        .any(|(count, seen)| *count == char_count && seen == prefix)
+                    {
+                        return false;
+                    }
+                    stem = Some((char_count, prefix.to_owned()));
+                }
+            }
+            if kept_sentences < sentence_limit {
+                kept_sentences += 1;
+                if let Some(stem) = stem {
+                    seen_stems.push(stem);
+                }
+                return true;
+            }
+            if ascii_reserved && reserved_ascii < MAX_RESERVED_FRONT_ASCII_WORDS {
                 reserved_ascii += 1;
                 return true;
             }
@@ -693,6 +752,9 @@ impl<'a> CandidateRanker<'a> {
         let effective_sentence_limit =
             min_sentence_limit.map_or(sentence_limit, |min_limit| sentence_limit.max(min_limit));
         let mut counts = BucketCounts::default();
+        // With the reranker active the stem-prefix dedup moves after reranking so
+        // ONNX sees every tail-character variant before one is discarded.
+        let defer_stem_dedup = min_sentence_limit.is_some();
         let mut seen_sentence_prefixes: Vec<(usize, String)> = Vec::new();
         let mut mixed_dedup = MixedSentenceDedup::default();
         let mut retained = Vec::with_capacity(tagged.len());
@@ -700,6 +762,10 @@ impl<'a> CandidateRanker<'a> {
             let is_ascii_reserved =
                 is_full_ascii_sentence(&entry.candidate, role, self.input_code_len);
             let mut mixed_key = None;
+            // A tail variant of a stem already admitted: when dedup is deferred it
+            // joins the rerank batch without consuming the distinct-stem budget.
+            let mut duplicate_stem = false;
+            let mut pending_stem: Option<(usize, String)> = None;
             if role == CandidateRole::ComposedSentence {
                 if is_ascii_reserved {
                     let effective_score = if entry.uses_penalized_embedded_literal {
@@ -730,30 +796,38 @@ impl<'a> CandidateRanker<'a> {
                     }
                     if let Some((char_count, prefix)) = sentence_stem_prefix(&entry.candidate.text)
                     {
-                        if seen_sentence_prefixes
+                        duplicate_stem = seen_sentence_prefixes
                             .iter()
-                            .any(|(c, p)| *c == char_count && p == prefix)
-                        {
-                            continue;
+                            .any(|(c, p)| *c == char_count && p == prefix);
+                        if duplicate_stem {
+                            if !defer_stem_dedup {
+                                continue;
+                            }
+                        } else {
+                            pending_stem = Some((char_count, prefix.to_owned()));
                         }
                     }
                 }
             }
-            let accepted = counts.accept(role, effective_sentence_limit, prefix_limit)
-                || (is_ascii_reserved
-                    && counts.reserved_sentence_ascii < MAX_RESERVED_FRONT_ASCII_WORDS
-                    && {
-                        counts.reserved_sentence_ascii += 1;
-                        true
-                    });
+            let accepted = if defer_stem_dedup && duplicate_stem {
+                true
+            } else {
+                counts.accept(role, effective_sentence_limit, prefix_limit)
+                    || (is_ascii_reserved
+                        && counts.reserved_sentence_ascii < MAX_RESERVED_FRONT_ASCII_WORDS
+                        && {
+                            counts.reserved_sentence_ascii += 1;
+                            true
+                        })
+            };
             if accepted {
                 if role == CandidateRole::ComposedSentence {
                     if let Some(key) = mixed_key {
                         mixed_dedup.record(key, entry.candidate.score_q16);
-                    } else if let Some((char_count, prefix)) =
-                        sentence_stem_prefix(&entry.candidate.text)
-                    {
-                        seen_sentence_prefixes.push((char_count, prefix.to_owned()));
+                    } else if !duplicate_stem {
+                        if let Some(stem) = pending_stem {
+                            seen_sentence_prefixes.push(stem);
+                        }
                     }
                 }
                 retained.push((entry, role));
@@ -903,6 +977,32 @@ fn retain_non_direct(
         usize::from(entry.candidate.consumed_code_len) != input_code_len
             || !direct_texts.contains(entry.candidate.text.as_str())
     });
+}
+
+/// Keeps the mid/short rerank batch only when the engine's top two scores are
+/// close enough that ranking is genuinely ambiguous.
+fn select_short_channel(ranked: &[RankedEntry], eligible: &mut Vec<usize>) {
+    let (Some(&first), Some(&second)) = (eligible.first(), eligible.get(1)) else {
+        eligible.clear();
+        return;
+    };
+    let gap = ranked[first]
+        .candidate
+        .score_q16
+        .saturating_sub(ranked[second].candidate.score_q16);
+    if gap > ranking_defaults::SHORT_RERANK_MARGIN_Q16 {
+        eligible.clear();
+    } else {
+        eligible.truncate(decoder_defaults::SHORT_RERANK_MAX_CANDIDATES);
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RerankChannel {
+    /// Full-length sentences: every qualifying candidate is reranked.
+    Long,
+    /// Mid/short phrases: reranked only when the engine's top two scores are close.
+    Short,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

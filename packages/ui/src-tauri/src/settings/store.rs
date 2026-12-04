@@ -86,6 +86,10 @@ impl SettingsStateStore {
                 engine.reranker.enabled = enabled;
                 Ok(())
             }),
+            RerankerContext { enabled } => self.update_engine_parameters(|engine| {
+                engine.reranker.context_enabled = enabled;
+                Ok(())
+            }),
         }
     }
 
@@ -357,6 +361,7 @@ fn settings_from_parts(
         learning_enabled: engine.learning.enabled,
         octagram_context_enabled: engine.octagram.context_enabled,
         reranker_enabled: engine.reranker.enabled,
+        reranker_context_enabled: engine.reranker.context_enabled,
         first_letter_abbreviation,
         retroflex_abbreviation,
         fuzzy_pinyin: engine.pinyin.fuzzy,

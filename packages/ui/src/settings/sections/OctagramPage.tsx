@@ -53,6 +53,28 @@ export function OctagramPage() {
             }}
           />
         </div>
+        <div className="lm-card-row lm-card-subrow">
+          <div className="lm-card-copy">
+            <strong>会话内连续上屏上下文</strong>
+            <p className="lm-card-desc">
+              结合同会话最近已上屏文字做端侧条件重排；重启引擎后生效
+            </p>
+          </div>
+          <Toggle
+            id="reranker-context-toggle"
+            ariaLabel="神经重排会话内连续上屏上下文"
+            checked={settings.reranker_context_enabled}
+            disabled={busy || !settings.reranker_enabled}
+            onChange={(enabled) => {
+              void update(
+                { type: "reranker_context", enabled },
+                enabled
+                  ? "神经重排连续上屏上下文已开启，重启引擎后生效"
+                  : "神经重排连续上屏上下文已关闭，重启引擎后生效",
+              );
+            }}
+          />
+        </div>
       </section>
 
       <section className="panel table-panel octagram-panel" aria-label="已安装 Octagram 模型">

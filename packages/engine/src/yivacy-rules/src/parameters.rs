@@ -118,6 +118,8 @@ impl Default for OctagramParameters {
 #[serde(default, deny_unknown_fields)]
 pub struct RerankerParameters {
     pub enabled: bool,
+    /// Conditions candidate scoring on the session's recently committed text.
+    pub context_enabled: bool,
     pub min_chars: u8,
     pub min_code_len: u8,
     pub max_candidates: u8,
@@ -132,6 +134,7 @@ impl RerankerParameters {
 
     pub const DEFAULT: Self = Self {
         enabled: true,
+        context_enabled: false,
         min_chars: 4,
         min_code_len: 20,
         max_candidates: 12,
@@ -240,6 +243,12 @@ pub mod decoder_defaults {
     pub const LEARNED_MATCHES_PER_START: usize = 1;
     pub const FULL_SPELLING_CORRECTION_MAX_LEN: usize = 10;
     pub const MAX_FULL_SPELLING_ABBREVIATION_LEN: usize = 12;
+    /// Lower bound of the margin-gated mid/short rerank channel.
+    pub const SHORT_RERANK_MIN_CODE_LEN: usize = 10;
+    /// Candidate cap for the margin-gated mid/short rerank channel.
+    pub const SHORT_RERANK_MAX_CANDIDATES: usize = 5;
+    /// Minimum display length for candidates reranked in the mid/short channel.
+    pub const SHORT_RERANK_MIN_CHARS: usize = 3;
 }
 
 /// Internal Q16 scoring weights and penalties.
@@ -263,6 +272,8 @@ pub mod ranking_defaults {
     pub const MAX_USER_CONTEXT_WEIGHT_PERCENT: u8 = 50;
     pub const MAX_BOUNDARY_PENALTY_UNITS: u8 = 64;
     pub const JUNK_SENTENCE_MARGIN_Q16: i32 = 65_536;
+    /// Top-2 engine score gap at or below which the mid/short channel reranks.
+    pub const SHORT_RERANK_MARGIN_Q16: i32 = 8_192;
     pub const AMBIGUOUS_SEAM_PENALTY_Q16: i32 = 2_048;
     pub const FUNCTION_WORD_BONUS_Q16: i32 = 8_192;
 }

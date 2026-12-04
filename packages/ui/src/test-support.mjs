@@ -49,6 +49,7 @@ export function createSampleSettings(overrides = {}) {
     learning_enabled: true,
     octagram_context_enabled: false,
     reranker_enabled: true,
+    reranker_context_enabled: false,
     first_letter_abbreviation: true,
     retroflex_abbreviation: true,
     fuzzy_pinyin: {

@@ -17,6 +17,9 @@ pub use ort_backend::{
     NeuralRerankerPaths, RERANKER_ONNX_FILE, RERANKER_TOKENIZER_FILE, RERANKER_WEIGHTS_FILE,
 };
 
+/// Trailing committed characters conditioned on by the neural reranker.
+pub const RERANKER_CONTEXT_CHARS: usize = 24;
+
 pub(super) fn is_unified_cjk(ch: char) -> bool {
     ('\u{4e00}'..='\u{9fff}').contains(&ch)
 }
@@ -74,6 +77,7 @@ impl NeuralReranker {
     pub(crate) fn rerank_order(
         &self,
         code: &str,
+        left_context: &str,
         candidates: &[&Candidate],
         cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<usize>> {
@@ -81,7 +85,10 @@ impl NeuralReranker {
             return Some((0..candidates.len()).collect());
         }
         let texts: Vec<&str> = candidates.iter().map(|c| c.text.as_str()).collect();
-        let lm_scores = self.inner.scorer.score_texts(&texts, cancellation)?;
+        let lm_scores = self
+            .inner
+            .scorer
+            .score_texts(left_context, &texts, cancellation)?;
         let feature_rows = build_feature_rows(code, candidates, &lm_scores);
         let linear_scores: Vec<f32> = feature_rows
             .iter()
@@ -96,6 +103,7 @@ impl NeuralReranker {
     pub(crate) fn rerank_entries(
         &self,
         code: &str,
+        left_context: &str,
         entries: &mut [RankedEntry],
         indices: &[usize],
         cancellation: Option<&AtomicBool>,
@@ -105,7 +113,7 @@ impl NeuralReranker {
         }
         let selected: Vec<&Candidate> =
             indices.iter().map(|&idx| &entries[idx].candidate).collect();
-        let Some(order) = self.rerank_order(code, &selected, cancellation) else {
+        let Some(order) = self.rerank_order(code, left_context, &selected, cancellation) else {
             return false;
         };
         if order.iter().enumerate().any(|(pos, &orig)| pos != orig) {

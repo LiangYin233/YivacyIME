@@ -743,7 +743,7 @@ macro_rules! yivacy_tests {
             }
             assert_eq!(
                 session.reranker_context(&[]).chars().count(),
-                yivacy_model::RERANKER_CONTEXT_CHARS
+                yivacy_lm::RERANKER_CONTEXT_CHARS
             );
             session.handle(Action::Reset).unwrap();
             // Octagram context stays off; the reranker context is independent of it.
@@ -804,8 +804,8 @@ macro_rules! yivacy_tests {
             assert_eq!(disabled_session.committed_reranker_context, "");
 
             let mut long = "一二三四五六七八九十".repeat(3);
-            truncate_trailing_chars(&mut long, yivacy_model::RERANKER_CONTEXT_CHARS);
-            assert_eq!(long.chars().count(), yivacy_model::RERANKER_CONTEXT_CHARS);
+            truncate_trailing_chars(&mut long, yivacy_lm::RERANKER_CONTEXT_CHARS);
+            assert_eq!(long.chars().count(), yivacy_lm::RERANKER_CONTEXT_CHARS);
             assert!(!is_reranker_context_break('，'));
             assert!(is_reranker_context_break('！'));
         }

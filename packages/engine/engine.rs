@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use yivacy_dict::{load_image_file, MemoryDictionary};
 use yivacy_extensions::ExtensionResources;
-pub use yivacy_model::{CandidateStageTimings, NeuralReranker, NeuralRerankerPaths, OctagramModel};
+pub use yivacy_lm::{NeuralReranker, NeuralRerankerPaths, OctagramModel};
+pub use yivacy_model::CandidateStageTimings;
 pub use yivacy_rules::{default_engine_parameters, EngineParameters, ExtensionConfig};
 use yivacy_types::{ErrorCode, KeyMapping as ConfigKeyMapping, LearningSink, YivacyError};
 

@@ -4,7 +4,6 @@ mod features;
 mod ort_backend;
 mod tokenizer;
 
-use crate::ranking::RankedEntry;
 use features::{build_feature_rows, LinearRerankerWeights};
 use ort_backend::OrtLmScorer;
 use std::fmt;
@@ -22,25 +21,6 @@ pub const RERANKER_CONTEXT_CHARS: usize = 24;
 
 pub(super) fn is_unified_cjk(ch: char) -> bool {
     ('\u{4e00}'..='\u{9fff}').contains(&ch)
-}
-
-fn permute_selected_in_place<T>(entries: &mut [T], indices: &[usize], order: &[usize]) {
-    let mut visited = vec![false; order.len()];
-    for start in 0..order.len() {
-        if visited[start] || order[start] == start {
-            visited[start] = true;
-            continue;
-        }
-        let mut curr = start;
-        while !visited[curr] {
-            visited[curr] = true;
-            let next = order[curr];
-            if !visited[next] {
-                entries.swap(indices[curr], indices[next]);
-            }
-            curr = next;
-        }
-    }
 }
 
 struct RerankerInner {
@@ -73,8 +53,11 @@ impl NeuralReranker {
         })
     }
 
-    /// Computes reranked index order for `candidates` (returns `None` if cancelled).
-    pub(crate) fn rerank_order(
+    /// Computes the reranked order of `candidates` (returns `None` if cancelled).
+    ///
+    /// `order[i]` is the input position that belongs in slot `i`; the caller
+    /// owns the candidates and applies the permutation.
+    pub fn rerank_order(
         &self,
         code: &str,
         left_context: &str,
@@ -96,35 +79,10 @@ impl NeuralReranker {
             .collect();
         Some(features::stable_rank_indices(&linear_scores))
     }
-
-    /// Reranks the candidates at `indices` inside `entries` in-place.
-    ///
-    /// Returns `false` if aborted by `cancellation`.
-    pub(crate) fn rerank_entries(
-        &self,
-        code: &str,
-        left_context: &str,
-        entries: &mut [RankedEntry],
-        indices: &[usize],
-        cancellation: Option<&AtomicBool>,
-    ) -> bool {
-        if indices.len() < 2 {
-            return true;
-        }
-        let selected: Vec<&Candidate> =
-            indices.iter().map(|&idx| &entries[idx].candidate).collect();
-        let Some(order) = self.rerank_order(code, left_context, &selected, cancellation) else {
-            return false;
-        };
-        if order.iter().enumerate().any(|(pos, &orig)| pos != orig) {
-            permute_selected_in_place(entries, indices, &order);
-        }
-        true
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    include!("tests.rs");
+    include!("reranker/tests.rs");
     yivacy_tests!(reranker);
 }

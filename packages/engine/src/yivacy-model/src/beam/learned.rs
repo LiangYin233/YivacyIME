@@ -1,7 +1,7 @@
 //! User-learned word edges merged into the decoding graph.
 
-use super::analysis::{EdgePayload, SegmentEdge, SegmentationAnalysis};
-use super::scoring::{BeamEntry, PreparedBeamBucket, PreparedEntryMetadata};
+use crate::analysis::{EdgePayload, SegmentEdge, SegmentationAnalysis};
+use crate::scoring::{BeamEntry, PreparedBeamBucket, PreparedEntryMetadata};
 use rustc_hash::FxHashMap as HashMap;
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;

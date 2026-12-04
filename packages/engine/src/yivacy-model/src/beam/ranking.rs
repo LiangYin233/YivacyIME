@@ -1,27 +1,27 @@
 //! Ranked dictionary buckets and bounded beam-entry selection.
 
-use super::super::learned::BeamEdgeView;
-use super::super::octagram::{OctagramScoringContextKey, PreparedOctagramContext};
-use super::super::scoring::{
+use super::learned::BeamEdgeView;
+use super::path::{PathScoringContext, ScoredBeamEntry};
+use crate::scoring::{
     segment_boundary_penalty_q16, BeamEntry, BeamModelSettings, BeamScoreCache, BeamScoringContext,
     EntryScoreParts, ExtensionScoreInput, HistoryRankKey, ScoredPathContext,
 };
-use super::path::PathScoringContext;
 use rustc_hash::FxHashMap as HashMap;
 use std::cmp::Ordering;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use yivacy_lm::{OctagramScoringContextKey, PreparedOctagramContext};
 use yivacy_rules::{cache_defaults, decoder_defaults, ranking_defaults};
 use yivacy_types::{is_cancelled, retain_top_sorted};
 
 #[derive(Clone, Copy)]
-pub(in super::super) struct RelativeScoredBeamEntry<'a> {
-    pub(in super::super) entry: BeamEntry<'a>,
-    pub(in super::super) parts: EntryScoreParts,
+pub(super) struct RelativeScoredBeamEntry<'a> {
+    pub(super) entry: BeamEntry<'a>,
+    pub(super) parts: EntryScoreParts,
 }
 
 #[derive(Hash, Eq, PartialEq)]
-pub(in super::super) struct BeamRankCacheKey {
+pub(super) struct BeamRankCacheKey {
     dictionary_bucket_identity: usize,
     learned_bucket_identity: Option<usize>,
     ends_input: bool,
@@ -46,21 +46,21 @@ struct UserBucketCacheKey {
 }
 
 #[derive(Default)]
-pub(in super::super) struct BeamRankCache<'a> {
+pub(super) struct BeamRankCache<'a> {
     buckets: HashMap<BeamRankCacheKey, CachedBucketRank<'a>>,
     text_groups: HashMap<(usize, Option<usize>), PreparedTextGroups>,
     user_buckets: HashMap<UserBucketCacheKey, Arc<[i32]>>,
-    pub(in super::super) user_bucket_rows: usize,
+    pub(super) user_bucket_rows: usize,
 }
 
 impl BeamRankCache<'_> {
-    pub(in super::super) fn begin_position(&mut self) {
+    pub(super) fn begin_position(&mut self) {
         self.buckets.clear();
         self.user_buckets.clear();
         self.user_bucket_rows = 0;
     }
 
-    pub(in super::super) fn user_bucket_scores<'data, 'dictionary, 'user>(
+    pub(super) fn user_bucket_scores<'data, 'dictionary, 'user>(
         &mut self,
         scoring: &BeamScoringContext<'_>,
         path: &PathScoringContext<'_>,
@@ -125,13 +125,13 @@ impl BeamRankCache<'_> {
     }
 }
 
-pub(in super::super) struct PreparedTextGroups {
-    pub(in super::super) unique_rows: Vec<usize>,
-    pub(in super::super) duplicates: Vec<(usize, usize)>,
+pub(super) struct PreparedTextGroups {
+    pub(super) unique_rows: Vec<usize>,
+    pub(super) duplicates: Vec<(usize, usize)>,
 }
 
 impl PreparedTextGroups {
-    pub(in super::super) fn new<'a>(
+    pub(super) fn new<'a>(
         rows: &[RelativeScoredBeamEntry<'a>],
         text_indices: &mut HashMap<&'a str, usize>,
     ) -> Self {
@@ -151,7 +151,7 @@ impl PreparedTextGroups {
         groups
     }
 
-    pub(in super::super) fn select_relative<'a>(
+    pub(super) fn select_relative<'a>(
         &self,
         rows: &[RelativeScoredBeamEntry<'a>],
         selected: &mut Vec<RelativeScoredBeamEntry<'a>>,
@@ -167,12 +167,7 @@ impl PreparedTextGroups {
     }
 }
 
-pub(in super::super) struct ScoredBeamEntry<'a> {
-    pub(in super::super) entry: BeamEntry<'a>,
-    pub(in super::super) scores: (i64, i64, i64),
-}
-
-pub(in super::super) struct RankEdgeScratch<'edge> {
+pub(super) struct RankEdgeScratch<'edge> {
     ranked_entries: Vec<ScoredBeamEntry<'edge>>,
     all_parts: Vec<RelativeScoredBeamEntry<'edge>>,
     relative_entries: Vec<RelativeScoredBeamEntry<'edge>>,
@@ -180,7 +175,7 @@ pub(in super::super) struct RankEdgeScratch<'edge> {
 }
 
 impl<'edge> RankEdgeScratch<'edge> {
-    pub(in super::super) fn new() -> Self {
+    pub(super) fn new() -> Self {
         let max_entries = decoder_defaults::MAX_EDGE_ENTRIES;
         Self {
             ranked_entries: Vec::with_capacity(max_entries),
@@ -195,18 +190,18 @@ impl<'edge> RankEdgeScratch<'edge> {
     }
 
     #[cfg(test)]
-    pub(in super::super) fn ranked_entries(&self) -> &[ScoredBeamEntry<'edge>] {
+    pub(super) fn ranked_entries(&self) -> &[ScoredBeamEntry<'edge>] {
         &self.ranked_entries
     }
 }
 
-pub(in super::super) struct EdgeRankRequest<'a, 'edge, 'dictionary, 'user> {
-    pub(in super::super) scoring: &'a BeamScoringContext<'a>,
-    pub(in super::super) path: &'a PathScoringContext<'a>,
-    pub(in super::super) edge: BeamEdgeView<'edge, 'dictionary, 'user>,
-    pub(in super::super) ends_input: bool,
-    pub(in super::super) settings: &'a BeamModelSettings,
-    pub(in super::super) prepared_context: Option<&'a PreparedOctagramContext>,
+pub(super) struct EdgeRankRequest<'a, 'edge, 'dictionary, 'user> {
+    pub(super) scoring: &'a BeamScoringContext<'a>,
+    pub(super) path: &'a PathScoringContext<'a>,
+    pub(super) edge: BeamEdgeView<'edge, 'dictionary, 'user>,
+    pub(super) ends_input: bool,
+    pub(super) settings: &'a BeamModelSettings,
+    pub(super) prepared_context: Option<&'a PreparedOctagramContext>,
 }
 
 fn extend_ranked_entries_from_cache<'edge>(
@@ -229,7 +224,7 @@ fn extend_ranked_entries_from_cache<'edge>(
     }));
 }
 
-pub(in super::super) fn beam_rank_cache_key(
+pub(super) fn beam_rank_cache_key(
     scoring: &BeamScoringContext<'_>,
     path: &PathScoringContext<'_>,
     edge: BeamEdgeView<'_, '_, '_>,
@@ -269,11 +264,11 @@ fn relative_scored_entry_order(
 }
 
 #[derive(Clone, Copy, Default)]
-pub(in super::super) struct BucketRankStatus {
+pub(super) struct BucketRankStatus {
     #[cfg(test)]
-    pub(in super::super) cache_eligible: bool,
-    pub(in super::super) cache_hit: bool,
-    pub(in super::super) scanned_rows: usize,
+    pub(super) cache_eligible: bool,
+    pub(super) cache_hit: bool,
+    pub(super) scanned_rows: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -442,7 +437,7 @@ fn finalize_ranked_entries<'data>(
     }));
 }
 
-pub(in super::super) fn rank_edge_entries<'data, 'dictionary, 'user>(
+pub(super) fn rank_edge_entries<'data, 'dictionary, 'user>(
     request: &EdgeRankRequest<'_, '_, 'dictionary, 'user>,
     score_cache: &mut BeamScoreCache<'data>,
     rank_cache: &mut BeamRankCache<'data>,

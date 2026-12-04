@@ -1,7 +1,7 @@
 use clap::Subcommand;
 use std::path::PathBuf;
 use yivacy_host::DataRoot;
-use yivacy_model::validate_octagram_file;
+use yivacy_lm::validate_octagram_file;
 use yivacy_types::ErrorCode;
 
 /// Octagram model commands.

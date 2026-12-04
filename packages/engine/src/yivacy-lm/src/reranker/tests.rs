@@ -1,0 +1,266 @@
+macro_rules! yivacy_tests {
+    (reranker) => {
+        use super::*;
+        use std::path::{Path, PathBuf};
+        use yivacy_types::{Candidate, CandidateAttribute, CandidateSource};
+
+        fn repo_root() -> PathBuf {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../..")
+                .canonicalize()
+                .expect("repo root should resolve")
+        }
+
+        fn reranker_test_paths() -> NeuralRerankerPaths {
+            let root = repo_root();
+            let dylib = std::env::var_os("ORT_DYLIB_PATH")
+                .map(PathBuf::from)
+                .filter(|path| path.is_file())
+                .or_else(|| {
+                    let staged = root.join("build/onnxruntime/onnxruntime.dll");
+                    staged.is_file().then_some(staged)
+                });
+            NeuralRerankerPaths::from_dir(root.join("assets/reranker"), dylib)
+        }
+
+        fn assert_close(actual: f32, expected: f32, tol: f32, label: &str) {
+            assert!(
+                (actual - expected).abs() <= tol,
+                "{label}: actual={actual} expected={expected} diff={}",
+                (actual - expected).abs()
+            );
+        }
+
+        #[test]
+        fn encode_with_context_matches_plain_encoding_without_context() {
+            let tok = BpeTokenizer::from_file(&reranker_test_paths().tokenizer_path).unwrap();
+            assert_eq!(tok.encode_with_context("", "你好", 0), (Vec::new(), 0));
+            assert_eq!(tok.encode_with_context("上文", "你好", 0), (Vec::new(), 0));
+            for text in ["今天天气真好", "你好", ""] {
+                let (ids, start) = tok.encode_with_context("", text, 128);
+                let mut expected = vec![tok.bos_id];
+                expected.extend(tok.encode_raw(text));
+                expected.push(tok.eos_id);
+                assert_eq!(ids, expected);
+                assert_eq!(start, 1);
+            }
+
+            let context = "我们下午去了图书馆然后";
+            let candidate = "看书";
+            let (ids, start) = tok.encode_with_context(context, candidate, 128);
+            assert_eq!(ids[0], tok.bos_id);
+            assert_eq!(ids.last().copied(), Some(tok.eos_id));
+            let candidate_ids = tok.encode_raw(candidate);
+            assert_eq!(start, 1 + context.chars().count());
+            assert_eq!(
+                &ids[start..start + candidate_ids.len()],
+                candidate_ids.as_slice()
+            );
+
+            // A tight window keeps the candidate whole and only trims the context tail.
+            let (tight, tight_start) = tok.encode_with_context(context, candidate, 8);
+            assert_eq!(tight.len(), 8);
+            assert_eq!(tight_start, 5);
+            assert_eq!(
+                &tight[tight_start..tight_start + candidate_ids.len()],
+                candidate_ids.as_slice()
+            );
+        }
+
+        #[test]
+        fn neural_reranker_conditions_scores_on_left_context() {
+            let reranker = NeuralReranker::open(&reranker_test_paths())
+                .expect("bundled reranker should open");
+            let score = |context: &str| {
+                reranker
+                    .inner
+                    .scorer
+                    .score_texts(context, &["她"], None)
+                    .expect("scoring should succeed")
+            };
+            let plain = score("");
+            let female = score("小红对小明说");
+            let male = score("小明对小红说");
+            assert_ne!(plain, female, "left context must change conditional NLL");
+            assert_ne!(female, male, "different left contexts must not share a cache entry");
+        }
+
+        #[test]
+        fn left_context_changes_the_reranked_top_choice() {
+            let reranker = NeuralReranker::open(&reranker_test_paths())
+                .expect("bundled reranker should open");
+            let candidates: Vec<Candidate> = ["事实", "实施", "试试"]
+                .iter()
+                .enumerate()
+                .map(|(index, text)| Candidate {
+                    id: index as u32 + 1,
+                    text: (*text).to_owned(),
+                    consumed_code_len: 6,
+                    code: "shishi".to_owned(),
+                    source: CandidateSource::Dictionary,
+                    score_q16: -100_000,
+                    attributes: Vec::new(),
+                    annotation: None,
+                })
+                .collect();
+            let refs: Vec<&Candidate> = candidates.iter().collect();
+            let top = |context: &str| {
+                let order = reranker
+                    .rerank_order("shishi", context, &refs, None)
+                    .expect("rerank should succeed");
+                candidates[order[0]].text.clone()
+            };
+            assert_eq!(top(""), "试试");
+            assert_eq!(top("小红对小明说"), "事实");
+            // Repeating a conditional query must be served consistently.
+            assert_eq!(top("小红对小明说"), top("小红对小明说"));
+        }
+
+        #[test]
+        fn bpe_tokenizer_matches_python_golden_ids() {
+            let paths = reranker_test_paths();
+            let tok = BpeTokenizer::from_file(&paths.tokenizer_path).unwrap();
+            // The bundled character-level vocabulary ships without BPE merges, so
+            // every segment maps one token per character.
+            assert_eq!(tok.encode_raw("不好意思"), vec![7, 15, 115, 359]);
+            assert_eq!(tok.encode_raw("今天天气真好"), vec![215, 40, 40, 217, 117, 15]);
+            assert_eq!(
+                tok.encode_raw("人工智能的发展非常迅速"),
+                vec![12, 79, 752, 34, 4, 62, 282, 376, 185, 1731, 617]
+            );
+            assert_eq!(
+                tok.encode_raw("Hello世界123!"),
+                vec![7301, 7272, 7279, 7279, 7282, 310, 432, 7259, 7260, 7261, 7226]
+            );
+            assert_eq!(
+                tok.encode_raw("女士旅行攻略"),
+                vec![211, 450, 739, 63, 1081, 938]
+            );
+        }
+
+        #[test]
+        fn features_and_linear_weights_match_python_golden_values() {
+            let paths = reranker_test_paths();
+            let weights = LinearRerankerWeights::from_file(&paths.weights_path).unwrap();
+
+            assert_eq!(
+                features::resolve_syllables_for_code("nvshilvxinggonglve", "女士旅行攻略"),
+                (
+                    vec![
+                        "nv".to_owned(),
+                        "shi".to_owned(),
+                        "lv".to_owned(),
+                        "xing".to_owned(),
+                        "gong".to_owned(),
+                        "lve".to_owned(),
+                    ],
+                    1.0,
+                    1.0,
+                )
+            );
+            assert_eq!(
+                features::resolve_syllables_for_code("jintiantianqizhenhao", "今天天气真好").1,
+                1.0
+            );
+            assert_eq!(
+                features::resolve_syllables_for_code("jttqzh", "今天天气真好"),
+                (
+                    vec![
+                        "jin".to_owned(),
+                        "tian".to_owned(),
+                        "tian".to_owned(),
+                        "qi".to_owned(),
+                        "zhen".to_owned(),
+                        "hao".to_owned(),
+                    ],
+                    1.0,
+                    0.0,
+                )
+            );
+
+            let cand_bad = Candidate {
+                id: 1,
+                text: "今天天气真豪".to_owned(),
+                consumed_code_len: 20,
+                code: "jintiantianqizhenhao".to_owned(),
+                source: CandidateSource::Dictionary,
+                score_q16: -100_000,
+                attributes: vec![CandidateAttribute::Gram],
+                annotation: None,
+            };
+            let cand_good = Candidate {
+                id: 2,
+                text: "今天天气真好".to_owned(),
+                consumed_code_len: 20,
+                code: "jintiantianqizhenhao".to_owned(),
+                source: CandidateSource::Dictionary,
+                score_q16: -110_000,
+                attributes: Vec::new(),
+                annotation: None,
+            };
+            let rows = features::build_feature_rows(
+                "jintiantianqizhenhao",
+                &[&cand_bad, &cand_good],
+                &[(5.000956, 25.004782), (3.463903, 13.855612)],
+            );
+            let golden0: [f32; 33] = [
+                -1.0, 0.0, -1.0, 1.0, 0.0, 5.000956, 25.004782, 1.0, 1.0, 1.0, 1.0, 1.0, 6.0,
+                1.9459101, 6.0, 14.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0,
+                0.0, 1.0, 0.0, 1.0, 1.0,
+            ];
+            let golden1: [f32; 33] = [
+                -2.0, 0.5, -1.1, -1.0, -0.1, 3.463903, 13.855612, -1.0, -1.0, 0.5, 1.0, 1.0, 6.0,
+                1.9459101, 6.0, 14.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0,
+                0.0, 0.0, 0.0, 2.0, -1.0,
+            ];
+            for i in 0..33 {
+                assert_close(rows[0][i], golden0[i], 1e-4, &format!("feat0[{i}]"));
+                assert_close(rows[1][i], golden1[i], 1e-4, &format!("feat1[{i}]"));
+            }
+            assert_close(weights.score(&rows[0]), 17.8902, 1e-3, "score0");
+            assert_close(weights.score(&rows[1]), 24.8678, 1e-3, "score1");
+
+            // Polyphonic characters (银行 hang, 长城 chang) must still resolve full_pinyin_match/seg_match = 1.0.
+            for (code, text) in [
+                ("zhongguorenminyinhang", "中国人民银行"),
+                ("zhoumoxiangqukanchangchengwenwuzhan", "周末想去看长城文物展"),
+            ] {
+                let cand = Candidate {
+                    id: 1,
+                    text: text.to_owned(),
+                    consumed_code_len: code.len() as u16,
+                    code: code.to_owned(),
+                    source: CandidateSource::Dictionary,
+                    score_q16: -100_000,
+                    attributes: Vec::new(),
+                    annotation: None,
+                };
+                let poly_rows = features::build_feature_rows(code, &[&cand], &[(4.0, 20.0)]);
+                assert_close(poly_rows[0][17], 1.0, 1e-6, "poly full_pinyin_match");
+                assert_close(poly_rows[0][22], 1.0, 1e-6, "poly seg_match");
+                assert_close(poly_rows[0][23], 1.0, 1e-6, "poly seg_full_ratio");
+            }
+        }
+
+        #[test]
+        fn lm_score_cache_evicts_oldest_entries_and_keys_on_context() {
+            // Bounded FIFO eviction in LmScoreCache drops only oldest entries instead of clearing all.
+            let mut cache = ort_backend::LmScoreCache::default();
+            for i in 0..(ort_backend::MAX_NLL_CACHE_ENTRIES + 2) {
+                cache.insert((String::new(), format!("s{i}")), (i as f32, i as f32));
+            }
+            assert!(cache.get("", "s0").is_none());
+            assert!(cache.get("", "s1").is_none());
+            assert!(cache.get("", "s2").is_some());
+            assert!(cache
+                .get("", &format!("s{}", ort_backend::MAX_NLL_CACHE_ENTRIES + 1))
+                .is_some());
+
+            // The same candidate under different left contexts must not share a cache entry.
+            cache.insert(("上文".to_owned(), "候选".to_owned()), (1.0, 2.0));
+            cache.insert(("另一段".to_owned(), "候选".to_owned()), (3.0, 4.0));
+            assert_eq!(cache.get("上文", "候选"), Some((1.0, 2.0)));
+            assert_eq!(cache.get("另一段", "候选"), Some((3.0, 4.0)));
+        }
+    };
+}

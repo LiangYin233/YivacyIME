@@ -1051,7 +1051,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-dict"
-version = "0.25.0"
+version = "0.25.1"
 dependencies = [
  "memmap2",
  "rustc-hash",
@@ -1062,10 +1062,11 @@ dependencies = [
 
 [[package]]
 name = "yivacy-engine"
-version = "0.25.0"
+version = "0.25.1"
 dependencies = [
  "yivacy-dict",
  "yivacy-extensions",
+ "yivacy-lm",
  "yivacy-model",
  "yivacy-pinyin",
  "yivacy-rules",
@@ -1075,7 +1076,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-extensions"
-version = "0.25.0"
+version = "0.25.1"
 dependencies = [
  "opencc-fmmseg",
  "serde",
@@ -1087,7 +1088,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-host"
-version = "0.28.0"
+version = "0.28.1"
 dependencies = [
  "chrono",
  "garde",
@@ -1103,7 +1104,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-ipc"
-version = "0.28.0"
+version = "0.28.1"
 dependencies = [
  "rmp-serde",
  "serde",
@@ -1111,8 +1112,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "yivacy-model"
-version = "0.25.0"
+name = "yivacy-lm"
+version = "0.25.1"
 dependencies = [
  "memmap2",
  "ort",
@@ -1120,7 +1121,17 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
+ "yivacy-rules",
+ "yivacy-types",
+]
+
+[[package]]
+name = "yivacy-model"
+version = "0.25.1"
+dependencies = [
+ "rustc-hash",
  "yivacy-dict",
+ "yivacy-lm",
  "yivacy-pinyin",
  "yivacy-rules",
  "yivacy-types",
@@ -1128,14 +1139,14 @@ dependencies = [
 
 [[package]]
 name = "yivacy-pinyin"
-version = "0.25.0"
+version = "0.25.1"
 dependencies = [
  "yivacy-rules",
 ]
 
 [[package]]
 name = "yivacy-rules"
-version = "0.25.0"
+version = "0.25.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1143,7 +1154,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-server"
-version = "0.25.0"
+version = "0.25.1"
 dependencies = [
  "yivacy-dict",
  "yivacy-engine",
@@ -1156,7 +1167,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-types"
-version = "0.25.0"
+version = "0.25.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1165,7 +1176,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-user"
-version = "0.25.0"
+version = "0.25.1"
 dependencies = [
  "rusqlite",
  "serde",
@@ -1177,7 +1188,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-winpipe"
-version = "0.28.0"
+version = "0.28.1"
 dependencies = [
  "windows",
  "yivacy-ipc",
@@ -1185,7 +1196,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-winres"
-version = "0.28.0"
+version = "0.28.1"
 
 [[package]]
 name = "zmij"

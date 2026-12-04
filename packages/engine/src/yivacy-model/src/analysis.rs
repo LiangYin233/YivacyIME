@@ -1,6 +1,6 @@
 //! Pinyin segmentation graph construction and candidate match classification.
 
-use super::weights::DictionaryWeightScale;
+use crate::scoring::DictionaryWeightScale;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cmp::Ordering;
 use std::sync::atomic::AtomicBool;
@@ -1035,6 +1035,5 @@ pub(super) fn edge_order(
 
 #[cfg(test)]
 mod tests {
-    include!("tests.rs");
-    yivacy_tests!(analysis);
+    crate::tests::yivacy_tests!(analysis);
 }

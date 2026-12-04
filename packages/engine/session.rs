@@ -476,13 +476,13 @@ impl Session {
         push_context_text(
             &mut self.committed_reranker_context,
             canonical_text,
-            yivacy_model::RERANKER_CONTEXT_CHARS,
+            yivacy_lm::RERANKER_CONTEXT_CHARS,
             is_reranker_context_break,
         );
         push_context_text(
             &mut self.committed_reranker_context,
             suffix,
-            yivacy_model::RERANKER_CONTEXT_CHARS,
+            yivacy_lm::RERANKER_CONTEXT_CHARS,
             is_reranker_context_break,
         );
     }
@@ -505,13 +505,13 @@ impl Session {
         push_context_text(
             &mut self.committed_gram_context,
             canonical_text,
-            yivacy_model::OCTAGRAM_CONTEXT_CHARS,
+            yivacy_lm::OCTAGRAM_CONTEXT_CHARS,
             |ch| !ch.is_alphanumeric(),
         );
         push_context_text(
             &mut self.committed_gram_context,
             suffix,
-            yivacy_model::OCTAGRAM_CONTEXT_CHARS,
+            yivacy_lm::OCTAGRAM_CONTEXT_CHARS,
             |ch| !ch.is_alphanumeric(),
         );
     }
@@ -541,7 +541,7 @@ impl Session {
         for selection in selection_history {
             context.push_str(&selection.canonical_text);
         }
-        truncate_trailing_chars(&mut context, yivacy_model::RERANKER_CONTEXT_CHARS);
+        truncate_trailing_chars(&mut context, yivacy_lm::RERANKER_CONTEXT_CHARS);
         context
     }
 

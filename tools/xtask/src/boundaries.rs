@@ -42,6 +42,7 @@ const BRIDGE_FORBIDDEN: &[&str] = &[
     "yivacy-types",
     "yivacy-dict",
     "yivacy-extensions",
+    "yivacy-lm",
     "yivacy-model",
     "yivacy-pinyin",
     "yivacy-user",
@@ -70,6 +71,7 @@ const SERVER_BUILD_ALLOWED: &[&str] = &["yivacy-winres"];
 const CORE_ALLOWED: &[&str] = &[
     "yivacy-dict",
     "yivacy-extensions",
+    "yivacy-lm",
     "yivacy-model",
     "yivacy-pinyin",
     "yivacy-rules",
@@ -83,6 +85,22 @@ const EXTENSIONS_ALLOWED: &[&str] = &[
     "serde",
     "serde_json",
     "yivacy-pinyin",
+    "yivacy-rules",
+    "yivacy-types",
+];
+
+/// Language-model crate manifest and its allowed dependencies.
+///
+/// `yivacy-lm` reads models that are trained outside this repository. It must
+/// stay below the decoder: no dictionary, pinyin, user or model crate.
+const LM_MANIFEST: &str = "packages/engine/src/yivacy-lm/Cargo.toml";
+const LM_ALLOWED: &[&str] = &[
+    "memmap2",
+    "ort",
+    "pinyin",
+    "rustc-hash",
+    "serde",
+    "serde_json",
     "yivacy-rules",
     "yivacy-types",
 ];
@@ -141,6 +159,13 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
         .map_err(|error| format!("could not parse {ENGINE_MANIFEST}: {error}"))?;
     check_engine_manifest_neutral(&library_manifest, Path::new(ENGINE_MANIFEST))?;
     check_manifest_dependencies(&library_manifest, CORE_ALLOWED, &[], "the engine facade")?;
+    let lm_manifest = read_manifest(root, LM_MANIFEST)?;
+    check_manifest_dependencies(
+        &lm_manifest,
+        LM_ALLOWED,
+        &[],
+        "the engine language models crate",
+    )?;
     let extensions_manifest = read_manifest(root, EXTENSIONS_MANIFEST)?;
     check_manifest_dependencies(
         &extensions_manifest,

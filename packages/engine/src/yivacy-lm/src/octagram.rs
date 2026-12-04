@@ -161,7 +161,7 @@ impl EncodedUnicodePrefix {
 /// Stable identity key for caches that depend only on Octagram's canonical
 /// live context suffix.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct OctagramScoringContextKey {
+pub struct OctagramScoringContextKey {
     live_suffix: CompactUnicodeKey,
     first_live_is_full_context: bool,
 }
@@ -183,18 +183,18 @@ impl LiveContextSuffix {
 
 /// Context-side work shared while scoring every entry reached by one beam path.
 #[derive(Clone, Copy)]
-pub(crate) struct PreparedOctagramContext {
+pub struct PreparedOctagramContext {
     scoring_key: OctagramScoringContextKey,
     live_suffixes: [LiveContextSuffix; MAX_CONTEXT_CHARS],
     live_count: u8,
 }
 
 impl PreparedOctagramContext {
-    pub(crate) fn scoring_suffix_key(&self) -> OctagramScoringContextKey {
+    pub fn scoring_suffix_key(&self) -> OctagramScoringContextKey {
         self.scoring_key
     }
 
-    pub(crate) fn constant_score(&self, is_rear: bool) -> Option<f64> {
+    pub fn constant_score(&self, is_rear: bool) -> Option<f64> {
         if !is_rear && self.live_count == 0 {
             Some(octagram_defaults::NON_COLLOCATION_PENALTY)
         } else {
@@ -203,7 +203,7 @@ impl PreparedOctagramContext {
     }
 }
 
-pub(crate) struct PreparedOctagramWord {
+pub struct PreparedOctagramWord {
     encoded_prefix: EncodedUnicodePrefix,
     prefix_covers_word: bool,
     rear_value: OnceLock<Option<u32>>,
@@ -211,28 +211,28 @@ pub(crate) struct PreparedOctagramWord {
 
 /// Bounded memoization for prepared Octagram contexts across beam refreshes.
 #[derive(Clone, Default)]
-pub(crate) struct OctagramContextCache {
+pub struct OctagramContextCache {
     max_entries: usize,
     contexts: HashMap<CompactUnicodeKey, PreparedOctagramContext>,
 }
 
 impl OctagramContextCache {
-    pub(crate) fn new(max_entries: usize) -> Self {
+    pub fn new(max_entries: usize) -> Self {
         Self {
             max_entries,
             contexts: HashMap::default(),
         }
     }
 
-    pub(crate) fn with_default_limit() -> Self {
+    pub fn with_default_limit() -> Self {
         Self::new(cache_defaults::MAX_OCTAGRAM_CONTEXTS)
     }
 
-    pub(crate) fn has_capacity(&self) -> bool {
+    pub fn has_capacity(&self) -> bool {
         self.max_entries > 0
     }
 
-    pub(crate) fn trim_between_refreshes(&mut self) {
+    pub fn trim_between_refreshes(&mut self) {
         if self.contexts.len() > (self.max_entries * 3) / 4 {
             self.contexts.clear();
         }
@@ -240,7 +240,7 @@ impl OctagramContextCache {
 
     /// Prepares one context suffix through the bounded cache and returns a copy
     /// that callers can reuse across all candidate words for the same path.
-    pub(crate) fn prepare_parts_cached(
+    pub fn prepare_parts_cached(
         &mut self,
         model: &OctagramModel,
         previous_word: &str,
@@ -317,7 +317,7 @@ impl OctagramModel {
         })
     }
 
-    pub(crate) fn max_context_score_q16(
+    pub fn max_context_score_q16(
         &self,
         context: &PreparedOctagramContext,
         q16_per_score_point: f64,
@@ -340,7 +340,7 @@ impl OctagramModel {
         }
     }
 
-    pub(crate) fn prepare_context_parts(
+    pub fn prepare_context_parts(
         &self,
         previous_word: &str,
         last_word: &str,
@@ -393,7 +393,7 @@ impl OctagramModel {
         }
     }
 
-    pub(crate) fn prepare_word(&self, word: &str) -> PreparedOctagramWord {
+    pub fn prepare_word(&self, word: &str) -> PreparedOctagramWord {
         let (prefix, prefix_covers_word) = CompactUnicodeKey::from_prefix(word);
         let encoded_prefix = prefix.encode();
         PreparedOctagramWord {
@@ -403,7 +403,7 @@ impl OctagramModel {
         }
     }
 
-    pub(crate) fn score_prepared_word(
+    pub fn score_prepared_word(
         &self,
         context: &PreparedOctagramContext,
         word: &PreparedOctagramWord,
@@ -649,8 +649,11 @@ fn darts_value(unit: u32) -> u32 {
     unit & ((1 << 31) - 1)
 }
 
-#[cfg(test)]
-pub(super) fn encode_unicode(text: &str) -> Vec<u8> {
+/// Encodes `text` into the byte form Octagram grammar keys are stored in.
+///
+/// Grammar files are produced outside this repository, so tests that build a
+/// `.gram` fixture need the same key encoding the reader decodes.
+pub fn encode_unicode(text: &str) -> Vec<u8> {
     let mut encoded = Vec::with_capacity(text.len().saturating_mul(2));
     for character in text.chars() {
         let (bytes, byte_count) = encode_unicode_character(character);

@@ -14,6 +14,7 @@ benchmark-timings = ["yivacy-model/benchmark-timings"]
 [dependencies]
 yivacy-dict.workspace = true
 yivacy-extensions.workspace = true
+yivacy-lm.workspace = true
 yivacy-model.workspace = true
 yivacy-pinyin.workspace = true
 yivacy-rules.workspace = true
@@ -34,13 +35,14 @@ members = [
     "src/yivacy-pinyin",
     "src/yivacy-dict",
     "src/yivacy-extensions",
+    "src/yivacy-lm",
     "src/yivacy-model",
     "../server",
 ]
 exclude = ["../shared/host", "../shared/ipc", "../shared/winpipe", "../shared/winres"]
 
 [workspace.package]
-version = "0.25.0"
+version = "0.25.1"
 edition = "2021"
 rust-version = "1.96"
 license = "MIT"
@@ -51,6 +53,7 @@ yivacy-rules = { path = "src/yivacy-rules" }
 yivacy-pinyin = { path = "src/yivacy-pinyin" }
 yivacy-dict = { path = "src/yivacy-dict" }
 yivacy-extensions = { path = "src/yivacy-extensions" }
+yivacy-lm = { path = "src/yivacy-lm" }
 yivacy-model = { path = "src/yivacy-model" }
 yivacy-user = { path = "src/yivacy-user" }
 opencc-fmmseg = "=0.13.0"

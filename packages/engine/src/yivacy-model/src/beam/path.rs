@@ -1,21 +1,22 @@
 //! Arena-backed beam paths, text history, and path pruning.
 
-use super::super::learned::BeamEdge;
-use super::super::scoring::{resolve_initial_octagram_words, HistorySnapshot, ScoredPathContext};
-use super::ranking::ScoredBeamEntry;
+use super::learned::BeamEdge;
 use crate::analysis::SegmentEdge;
+use crate::scoring::{
+    resolve_initial_octagram_words, BeamEntry, HistorySnapshot, ScoredPathContext,
+};
 use rustc_hash::FxHashMap as HashMap;
 use std::cmp::Ordering;
 use std::sync::Arc;
 use yivacy_dict::MemoryDictionary;
 use yivacy_types::{ContextScoreSnapshot, LearningToken, SegmentKind};
 
-pub(in super::super) const ROOT_NODE: u32 = u32::MAX;
+pub(super) const ROOT_NODE: u32 = u32::MAX;
 const MAX_RECOMBINED_ALTERNATIVES: usize = 4;
 const RECOMBINATION_MARGIN_Q16: i64 = 163_840;
 const EMBEDDED_ASCII_BEAM_RESERVE: usize = 2;
 
-pub(in super::super) fn embedded_ascii_reserve_slots(beam_width: usize) -> usize {
+pub(super) fn embedded_ascii_reserve_slots(beam_width: usize) -> usize {
     if beam_width >= 8 {
         EMBEDDED_ASCII_BEAM_RESERVE
     } else {
@@ -24,37 +25,37 @@ pub(in super::super) fn embedded_ascii_reserve_slots(beam_width: usize) -> usize
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(in super::super) struct RecombinedArc {
-    pub(in super::super) alt_node: u32,
-    pub(in super::super) score_gap: i64,
-    pub(in super::super) octagram_gap: i64,
+pub(super) struct RecombinedArc {
+    pub(super) alt_node: u32,
+    pub(super) score_gap: i64,
+    pub(super) octagram_gap: i64,
 }
 
 #[derive(Clone, Debug)]
-pub(in super::super) struct PartialPath {
-    pub(in super::super) node: u32,
-    pub(in super::super) token_count: usize,
-    pub(in super::super) text_hash: u64,
-    pub(in super::super) text_len: usize,
-    pub(in super::super) score_q16: i64,
-    pub(in super::super) octagram_score_q16: i64,
-    pub(in super::super) user_score_q16: i64,
-    pub(in super::super) edge_count: u16,
-    pub(in super::super) correction_edits: u8,
-    pub(in super::super) abbreviation_used: bool,
-    pub(in super::super) ends_with_partial: bool,
-    pub(in super::super) uses_penalized_embedded_literal: bool,
-    pub(in super::super) has_reservable_embedded_ascii: bool,
-    pub(in super::super) last_word_id: u32,
-    pub(in super::super) previous_word_id: u32,
+pub(super) struct PartialPath {
+    pub(super) node: u32,
+    pub(super) token_count: usize,
+    pub(super) text_hash: u64,
+    pub(super) text_len: usize,
+    pub(super) score_q16: i64,
+    pub(super) octagram_score_q16: i64,
+    pub(super) user_score_q16: i64,
+    pub(super) edge_count: u16,
+    pub(super) correction_edits: u8,
+    pub(super) abbreviation_used: bool,
+    pub(super) ends_with_partial: bool,
+    pub(super) uses_penalized_embedded_literal: bool,
+    pub(super) has_reservable_embedded_ascii: bool,
+    pub(super) last_word_id: u32,
+    pub(super) previous_word_id: u32,
 }
 
 impl PartialPath {
-    pub(in super::super) fn is_reservable_embedded_ascii(&self) -> bool {
+    pub(super) fn is_reservable_embedded_ascii(&self) -> bool {
         self.has_reservable_embedded_ascii && self.correction_edits == 0
     }
 
-    pub(in super::super) fn root(
+    pub(super) fn root(
         initial_context: &[LearningToken],
         octagram_context: &str,
         arena: &mut PathArena,
@@ -121,10 +122,16 @@ impl PartialPath {
     }
 }
 
-pub(in super::super) struct PathScoringContext<'a> {
-    pub(in super::super) arena: &'a PathArena,
-    pub(in super::super) path: &'a PartialPath,
-    pub(in super::super) history: Option<&'a HistorySnapshot>,
+/// One scored dictionary or learned entry, ready to become a path edge.
+pub(super) struct ScoredBeamEntry<'a> {
+    pub(super) entry: BeamEntry<'a>,
+    pub(super) scores: (i64, i64, i64),
+}
+
+pub(super) struct PathScoringContext<'a> {
+    pub(super) arena: &'a PathArena,
+    pub(super) path: &'a PartialPath,
+    pub(super) history: Option<&'a HistorySnapshot>,
 }
 
 impl ScoredPathContext for PathScoringContext<'_> {
@@ -220,19 +227,19 @@ struct PathNode {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(in super::super) struct PathArena {
+pub(super) struct PathArena {
     nodes: Vec<PathNode>,
     word_pool: WordPool,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(in super::super) struct EdgeTokenRef {
-    pub(in super::super) position: u16,
-    pub(in super::super) edge_index: u16,
+pub(super) struct EdgeTokenRef {
+    pub(super) position: u16,
+    pub(super) edge_index: u16,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(in super::super) enum BeamPathReserve {
+pub(super) enum BeamPathReserve {
     #[default]
     None,
     Correction(usize),
@@ -240,14 +247,14 @@ pub(in super::super) enum BeamPathReserve {
 }
 
 impl BeamPathReserve {
-    pub(in super::super) fn slots(self) -> usize {
+    pub(super) fn slots(self) -> usize {
         match self {
             Self::None => 0,
             Self::Correction(slots) | Self::Exact(slots) => slots,
         }
     }
 
-    pub(in super::super) fn protects(self, path: &PartialPath) -> bool {
+    pub(super) fn protects(self, path: &PartialPath) -> bool {
         match self {
             Self::None => false,
             Self::Correction(_) => path.correction_edits > 0,
@@ -257,7 +264,7 @@ impl BeamPathReserve {
 }
 
 #[derive(Default)]
-pub(in super::super) struct PruneScratch {
+pub(super) struct PruneScratch {
     context_counts: HashMap<(u32, u32, u8, bool, bool), PruneContext>,
     text_indices: Vec<(usize, Option<usize>)>,
     selected: Vec<usize>,
@@ -274,24 +281,24 @@ struct PruneContext {
 }
 
 impl PathArena {
-    pub(in super::super) fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         self.nodes.len()
     }
 
-    pub(in super::super) fn word_pool_len(&self) -> usize {
+    pub(super) fn word_pool_len(&self) -> usize {
         self.word_pool.len()
     }
 
-    pub(in super::super) fn intern_word(&mut self, text: &str) -> u32 {
+    pub(super) fn intern_word(&mut self, text: &str) -> u32 {
         self.word_pool.intern(text)
     }
 
     #[inline(always)]
-    pub(in super::super) fn word(&self, id: u32) -> &str {
+    pub(super) fn word(&self, id: u32) -> &str {
         self.word_pool.get(id)
     }
 
-    pub(in super::super) fn clone_prefix(&self, node_len: usize, word_pool_len: usize) -> Self {
+    pub(super) fn clone_prefix(&self, node_len: usize, word_pool_len: usize) -> Self {
         let node_len = node_len.min(self.nodes.len());
         Self {
             nodes: self.nodes[..node_len].to_vec(),
@@ -299,7 +306,7 @@ impl PathArena {
         }
     }
 
-    pub(in super::super) fn extend(
+    pub(super) fn extend(
         &mut self,
         parent: u32,
         word_id: u32,
@@ -317,7 +324,7 @@ impl PathArena {
         id
     }
 
-    pub(in super::super) fn add_recombined(&mut self, winner_node: u32, arc: RecombinedArc) {
+    pub(super) fn add_recombined(&mut self, winner_node: u32, arc: RecombinedArc) {
         if let Some(node) = (winner_node != ROOT_NODE)
             .then(|| self.nodes.get_mut(winner_node as usize))
             .flatten()
@@ -335,13 +342,13 @@ impl PathArena {
         }
     }
 
-    pub(in super::super) fn recombined(&self, node: u32) -> &[RecombinedArc] {
+    pub(super) fn recombined(&self, node: u32) -> &[RecombinedArc] {
         self.get(node)
             .and_then(|item| item.recombined.as_deref())
             .map_or(&[], Vec::as_slice)
     }
 
-    pub(in super::super) fn collect_chain(&self, node: u32) -> Vec<u32> {
+    pub(super) fn collect_chain(&self, node: u32) -> Vec<u32> {
         let mut chain = Vec::new();
         let mut current = node;
         while let Some(item) = self.get(current) {
@@ -352,7 +359,7 @@ impl PathArena {
         chain
     }
 
-    pub(in super::super) fn chain_full_text(&self, chain: &[u32]) -> String {
+    pub(super) fn chain_full_text(&self, chain: &[u32]) -> String {
         let total_len: usize = chain
             .iter()
             .filter_map(|&node| self.get(node))
@@ -367,7 +374,7 @@ impl PathArena {
         text
     }
 
-    pub(in super::super) fn chain_learning_tokens(
+    pub(super) fn chain_learning_tokens(
         &self,
         chain: &[u32],
         dictionary: &MemoryDictionary,
@@ -396,7 +403,7 @@ impl PathArena {
             .collect()
     }
 
-    pub(in super::super) fn chain_first_annotation(&self, chain: &[u32]) -> Option<String> {
+    pub(super) fn chain_first_annotation(&self, chain: &[u32]) -> Option<String> {
         if chain.len() != 1 {
             return None;
         }
@@ -435,7 +442,7 @@ impl PathArena {
     }
 
     #[cfg(test)]
-    pub(in super::super) fn full_text(&self, node: u32) -> String {
+    pub(super) fn full_text(&self, node: u32) -> String {
         self.with_forward_words(node, |words| {
             let total_len: usize = words.iter().map(|word| word.len()).sum();
             let mut text = String::with_capacity(total_len);
@@ -446,7 +453,7 @@ impl PathArena {
         })
     }
 
-    pub(in super::super) fn eq_full_text(&self, left: u32, right: u32) -> bool {
+    pub(super) fn eq_full_text(&self, left: u32, right: u32) -> bool {
         if left == right {
             return true;
         }
@@ -481,7 +488,7 @@ impl PathArena {
         }
     }
 
-    pub(in super::super) fn cmp_full_text(&self, left: u32, right: u32) -> Ordering {
+    pub(super) fn cmp_full_text(&self, left: u32, right: u32) -> Ordering {
         if left == right {
             return Ordering::Equal;
         }
@@ -540,7 +547,7 @@ impl PathArena {
         nodes
     }
 
-    pub(in super::super) fn history_snapshot(
+    pub(super) fn history_snapshot(
         &self,
         node: u32,
         token_count: usize,
@@ -759,7 +766,7 @@ fn try_select_path(
     true
 }
 
-pub(in super::super) fn prune_paths(
+pub(super) fn prune_paths(
     arena: &mut PathArena,
     paths: &mut Vec<PartialPath>,
     beam_width: usize,

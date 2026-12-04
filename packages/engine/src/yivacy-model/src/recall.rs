@@ -1,8 +1,7 @@
 //! Exact, abbreviation, and prefix candidate recall.
 
-use super::analysis::{lookup_edge_entries, CandidateMatchKind, SegmentationAnalysis};
-use super::scoring::subtract_prefix_penalties;
-use super::weights::DictionaryWeightScale;
+use crate::analysis::{lookup_edge_entries, CandidateMatchKind, SegmentationAnalysis};
+use crate::scoring::{subtract_prefix_penalties, DictionaryWeightScale};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
@@ -976,6 +975,5 @@ pub(crate) fn candidate_order(left: &Candidate, right: &Candidate) -> Ordering {
 
 #[cfg(test)]
 mod tests {
-    include!("tests.rs");
-    yivacy_tests!(recall);
+    crate::tests::yivacy_tests!(recall);
 }

@@ -11,19 +11,18 @@ use crate::analysis::SegmentationAnalysis;
 use crate::beam::{
     BeamDecodeEnv, BeamLattice, BeamPrefixCache, BeamSearchSettings, BeamStageTimings,
 };
-use crate::octagram::OctagramModel;
 use crate::ranking::CandidateRanker;
 pub use crate::ranking::{CandidateTextProjection, RefreshedCandidate};
 use crate::recall::{
     abbreviation_candidates, exact_candidates_and_texts_with_analysis, prefix_candidates,
     prefix_unit_candidates_with_ranking, RecallOptions,
 };
-use crate::reranker::NeuralReranker;
 use crate::scoring::BeamScoringContext;
 use crate::timings::CandidateStageTimings;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_dict::MemoryDictionary;
+use yivacy_lm::{NeuralReranker, OctagramModel};
 use yivacy_pinyin::{can_split_pinyin, canonicalize_code, is_single_vowel_syllable};
 use yivacy_rules::{decoder_defaults, ranking_defaults, EngineParameters, PinyinParameters};
 use yivacy_types::{is_cancelled, LearningSink, LearningToken, YivacyError};
@@ -345,6 +344,5 @@ fn rank_candidates(
 
 #[cfg(test)]
 mod tests {
-    include!("tests.rs");
-    yivacy_tests!(refresh);
+    crate::tests::yivacy_tests!(refresh);
 }

@@ -1,4 +1,4 @@
-//! Neural sentence reranker combining TinyLM NLL scores with 33 code-aware features.
+//! TinyLM reranking for sentence and lexical candidates.
 
 mod features;
 mod ort_backend;
@@ -10,6 +10,7 @@ use std::fmt;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use tokenizer::BpeTokenizer;
+use yivacy_rules::ranking_defaults::Q16_SCORE_UNIT;
 use yivacy_types::{Candidate, YivacyError};
 
 pub use ort_backend::NeuralRerankerPaths;
@@ -76,6 +77,36 @@ impl NeuralReranker {
             .map(|row| self.inner.weights.score(row))
             .collect();
         Some(features::stable_rank_indices(&linear_scores))
+    }
+
+    /// Whether every character is Han text covered by the bundled vocabulary.
+    #[must_use]
+    pub fn supports_lexical_text(&self, text: &str) -> bool {
+        text.chars()
+            .all(|ch| is_unified_cjk(ch) && self.inner.scorer.knows_char(ch))
+    }
+
+    /// Ranks single-character candidates using one prediction after the shared left context.
+    ///
+    /// Candidates must each consist of one vocabulary character. Returns `None`
+    /// if inference fails or the refresh is cancelled.
+    pub fn rerank_characters(
+        &self,
+        left_context: &str,
+        candidates: &[&Candidate],
+        cancellation: Option<&AtomicBool>,
+    ) -> Option<Vec<usize>> {
+        let texts = candidates.iter().map(|candidate| candidate.text.as_str());
+        let logits = self
+            .inner
+            .scorer
+            .score_next_characters(left_context, texts, cancellation)?;
+        let scores: Vec<f32> = candidates
+            .iter()
+            .zip(logits)
+            .map(|(candidate, logit)| candidate.score_q16 as f32 / Q16_SCORE_UNIT as f32 + logit)
+            .collect();
+        Some(features::stable_rank_indices(&scores))
     }
 }
 

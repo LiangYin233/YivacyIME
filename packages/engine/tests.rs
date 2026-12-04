@@ -10,9 +10,10 @@ macro_rules! yivacy_tests {
             KeyModifiers, KeyOutput, KeyPattern, CandidateNav,
         };
         use yivacy_types::{
-            Action, CandidateSource, ErrorCode, KeyCandidateViewport, KeyDisposition, KeyEffect,
-            KeyEventPhase, KeyInputEvent, KeyRoutingContext, KeyRoutingDecision, KeyStroke,
-            LearningEvent, LearningSink, SnapshotStatus, MAX_PREEDIT_UTF16,
+            Action, CandidateAttribute, CandidateSource, ErrorCode, KeyCandidateViewport,
+            KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent, KeyRoutingContext,
+            KeyRoutingDecision, KeyStroke, LearningEvent, LearningSink, SnapshotStatus,
+            MAX_PREEDIT_UTF16,
         };
         use yivacy_user::LearningStore;
 
@@ -808,6 +809,60 @@ macro_rules! yivacy_tests {
             assert_eq!(long.chars().count(), yivacy_lm::RERANKER_CONTEXT_CHARS);
             assert!(!is_reranker_context_break('，'));
             assert!(is_reranker_context_break('！'));
+        }
+
+        #[test]
+        fn neural_reranking_uses_committed_text_for_characters_and_short_words() {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let dylib = std::env::var_os("ORT_DYLIB_PATH")
+                .map(std::path::PathBuf::from)
+                .filter(|path| path.is_file())
+                .or_else(|| {
+                    let staged = root.join("build/onnxruntime/onnxruntime.dll");
+                    staged.is_file().then_some(staged)
+                });
+            let paths = yivacy_lm::NeuralRerankerPaths::from_dir(root.join("assets/reranker"), dylib);
+            let reranker = yivacy_lm::NeuralReranker::open(&paths).unwrap();
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables(
+                    "这条河里有很多",
+                    ["zhe", "tiao", "he", "li", "you", "hen", "duo"],
+                    100_000,
+                ),
+                DictionaryEntry::from_syllables(
+                    "这份新方案下月正式",
+                    ["zhe", "fen", "xin", "fang", "an", "xia", "yue", "zheng", "shi"],
+                    100_000,
+                ),
+                DictionaryEntry::from_syllables("雨", ["yu"], 100_000),
+                DictionaryEntry::from_syllables("鱼", ["yu"], 90_000),
+                DictionaryEntry::from_syllables("试试", ["shi", "shi"], 100_000),
+                DictionaryEntry::from_syllables("实施", ["shi", "shi"], 90_000),
+            ]);
+            let mut parameters = EngineParameters::default();
+            parameters.reranker.context_enabled = true;
+            let engine = Engine::from_parameters(dict, parameters)
+                .unwrap()
+                .with_reranker_model(Arc::new(reranker));
+
+            for (prior_code, code, default, contextual) in [
+                ("zhetiaoheliyouhenduo", "yu", "雨", "鱼"),
+                ("zhefenxinfanganxiayuezhengshi", "shishi", "试试", "实施"),
+            ] {
+                let mut plain = engine.new_session();
+                plain.handle(Action::InsertText(code.into())).unwrap();
+                let before = &plain.snapshot().candidates[0];
+                assert_eq!(before.text, default);
+                assert!(!before.has_attribute(CandidateAttribute::Onnx));
+
+                let mut session = engine.new_session();
+                session.handle(Action::InsertText(prior_code.into())).unwrap();
+                session.handle(Action::Commit).unwrap();
+                session.handle(Action::InsertText(code.into())).unwrap();
+                let after = &session.snapshot().candidates[0];
+                assert_eq!(after.text, contextual);
+                assert!(after.has_attribute(CandidateAttribute::Onnx));
+            }
         }
 
         #[test]

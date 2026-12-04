@@ -78,6 +78,10 @@ impl BpeTokenizer {
         self.vocab.len()
     }
 
+    pub(crate) fn token_id(&self, token: &str) -> Option<usize> {
+        usize::try_from(*self.vocab.get(token)?).ok()
+    }
+
     /// Encodes `text` without special tokens, matching the training tokenizer's pre-tokenizer.
     pub(crate) fn encode_raw(&self, text: &str) -> Vec<i64> {
         let mut ids = Vec::with_capacity(text.chars().count());

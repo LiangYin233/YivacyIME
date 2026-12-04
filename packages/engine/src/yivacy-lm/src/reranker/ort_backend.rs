@@ -160,6 +160,31 @@ impl OrtLmScorer {
         })
     }
 
+    pub(super) fn knows_char(&self, ch: char) -> bool {
+        self.tokenizer
+            .token_id(ch.encode_utf8(&mut [0; 4]))
+            .is_some()
+    }
+
+    pub(super) fn score_next_characters<'a>(
+        &self,
+        left_context: &str,
+        texts: impl Iterator<Item = &'a str>,
+        cancellation: Option<&AtomicBool>,
+    ) -> Option<Vec<f32>> {
+        let (mut prefix, prefix_len) =
+            self.tokenizer
+                .encode_with_context(left_context, "", MAX_SEQ_LEN);
+        prefix.truncate(prefix_len);
+        self.with_logits(prefix, 1, prefix_len, cancellation, |logits, vocab_size| {
+            let last_position = &logits[(prefix_len - 1) * vocab_size..];
+            // All candidates share the softmax denominator at this position.
+            texts
+                .map(|text| last_position.get(self.tokenizer.token_id(text)?).copied())
+                .collect()
+        })
+    }
+
     pub(crate) fn score_texts(
         &self,
         left_context: &str,
@@ -230,20 +255,51 @@ impl OrtLmScorer {
                     .encode_with_context(left_context, text, MAX_SEQ_LEN)
             })
             .collect();
-        let max_len = encoded
-            .iter()
-            .map(|(tokens, _)| tokens.len())
-            .max()
-            .unwrap_or(2);
-        let seq_len = max_len.clamp(2, MAX_SEQ_LEN);
+        let seq_len = encoded.iter().map(|(tokens, _)| tokens.len()).max()?;
         let batch_size = encoded.len();
         let mut input_data = vec![self.tokenizer.pad_id; batch_size * seq_len];
         for (row, (tokens, _)) in encoded.iter().enumerate() {
-            let copy_len = tokens.len().min(seq_len);
             let offset = row * seq_len;
-            input_data[offset..offset + copy_len].copy_from_slice(&tokens[..copy_len]);
+            input_data[offset..offset + tokens.len()].copy_from_slice(tokens);
         }
 
+        self.with_logits(
+            input_data,
+            batch_size,
+            seq_len,
+            cancellation,
+            |logits, out_vocab| {
+                let mut scores = Vec::with_capacity(batch_size);
+                for (row, (tokens, start)) in encoded.iter().enumerate() {
+                    // The encoder includes BOS and at least one scoring target.
+                    let targets = &tokens[*start..];
+                    let first_prediction = row * seq_len + start - 1;
+                    let mut sum_nll = 0.0f64;
+                    for (offset, &target) in targets.iter().enumerate() {
+                        let target_id = usize::try_from(target).ok()?;
+                        if target_id >= out_vocab {
+                            return None;
+                        }
+                        let row_start = (first_prediction + offset) * out_vocab;
+                        let slice = &logits[row_start..row_start + out_vocab];
+                        sum_nll += token_nll(slice, target_id);
+                    }
+                    let mean_nll = sum_nll / targets.len() as f64;
+                    scores.push((mean_nll as f32, sum_nll as f32));
+                }
+                Some(scores)
+            },
+        )
+    }
+
+    fn with_logits<T>(
+        &self,
+        input_data: Vec<i64>,
+        batch_size: usize,
+        seq_len: usize,
+        cancellation: Option<&AtomicBool>,
+        score: impl FnOnce(&[f32], usize) -> Option<T>,
+    ) -> Option<T> {
         if is_cancelled(cancellation) {
             return None;
         }
@@ -252,6 +308,9 @@ impl OrtLmScorer {
             .session
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if is_cancelled(cancellation) {
+            return None;
+        }
         let outputs = session.run(ort::inputs![input_tensor]).ok()?;
         let (shape, logits) = outputs[0].try_extract_tensor::<f32>().ok()?;
         let dims: &[i64] = shape;
@@ -268,29 +327,7 @@ impl OrtLmScorer {
         if is_cancelled(cancellation) {
             return None;
         }
-        let mut scores = Vec::with_capacity(batch_size);
-        for (row, (tokens, candidate_start_pos)) in encoded.iter().enumerate() {
-            let active_len = tokens.len().min(seq_len);
-            let start = (*candidate_start_pos).min(active_len);
-            if active_len < 2 || start == 0 || start >= active_len {
-                scores.push((0.0, 0.0));
-                continue;
-            }
-            let mut sum_nll = 0.0f64;
-            for (target_pos, &target) in tokens.iter().enumerate().take(active_len).skip(start) {
-                let pos = target_pos - 1;
-                let target_id = usize::try_from(target).ok()?;
-                if target_id >= out_vocab {
-                    return None;
-                }
-                let row_start = (row * out_seq + pos) * out_vocab;
-                let slice = &logits[row_start..row_start + out_vocab];
-                sum_nll += token_nll(slice, target_id);
-            }
-            let mean_nll = sum_nll / (active_len - start) as f64;
-            scores.push((mean_nll as f32, sum_nll as f32));
-        }
-        Some(scores)
+        score(logits, out_vocab)
     }
 }
 

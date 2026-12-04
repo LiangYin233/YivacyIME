@@ -434,7 +434,6 @@ impl<'a> CandidateRanker<'a> {
             rerank_channel,
             &mut ranked,
             sentence_limit,
-            pre_rerank_sentence_limit.is_some(),
             cancellation,
             timings,
         ) {

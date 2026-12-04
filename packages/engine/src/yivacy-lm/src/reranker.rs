@@ -12,9 +12,7 @@ use std::sync::Arc;
 use tokenizer::BpeTokenizer;
 use yivacy_types::{Candidate, YivacyError};
 
-pub use ort_backend::{
-    NeuralRerankerPaths, RERANKER_ONNX_FILE, RERANKER_TOKENIZER_FILE, RERANKER_WEIGHTS_FILE,
-};
+pub use ort_backend::NeuralRerankerPaths;
 
 /// Trailing committed characters conditioned on by the neural reranker.
 pub const RERANKER_CONTEXT_CHARS: usize = 24;

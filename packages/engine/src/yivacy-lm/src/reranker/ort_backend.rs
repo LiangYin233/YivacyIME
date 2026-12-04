@@ -17,9 +17,9 @@ use yivacy_types::{is_cancelled, ErrorCode, YivacyError};
 const MAX_SEQ_LEN: usize = 128;
 pub(super) const MAX_NLL_CACHE_ENTRIES: usize = 2048;
 
-pub const RERANKER_ONNX_FILE: &str = "yivacyime_lm.int8.onnx";
-pub const RERANKER_TOKENIZER_FILE: &str = "tokenizer.json";
-pub const RERANKER_WEIGHTS_FILE: &str = "reranker.json";
+const RERANKER_ONNX_FILE: &str = "yivacyime_lm_v2.int8.onnx";
+const RERANKER_TOKENIZER_FILE: &str = "tokenizer.json";
+const RERANKER_WEIGHTS_FILE: &str = "reranker.json";
 
 /// File paths required to open [`super::NeuralReranker`].
 #[derive(Clone, Debug, Eq, PartialEq)]

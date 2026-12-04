@@ -14,7 +14,7 @@ use yivacy_host::package::{
 /// here, so the registered path never depends on a cargo target directory.
 const ARTIFACTS_DIR: &str = "artifacts";
 /// Files removed from an existing artifact folder when it is repackaged.
-const RETIRED_ARTIFACTS: [&str; 7] = [
+const RETIRED_ARTIFACTS: [&str; 8] = [
     "install.ps1",
     "uninstall.ps1",
     "installer.exe",
@@ -22,6 +22,7 @@ const RETIRED_ARTIFACTS: [&str; 7] = [
     "LICENSES",
     "assets/dictionary/yivacyime.yvp",
     "assets/dictionary/metadata.json",
+    "assets/reranker/yivacyime_lm.int8.onnx",
 ];
 /// Directories removed from an existing artifact folder when it is repackaged.
 const RETIRED_ARTIFACT_DIRS: [&str; 2] = ["assets/dictionaries", "assets/dictionary"];

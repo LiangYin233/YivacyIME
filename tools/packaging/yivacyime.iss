@@ -54,7 +54,7 @@ Source: "{#SourceDir}\assets\yivacy-en.ico"; DestDir: "{app}\assets"; Flags: ign
 Source: "{#SourceDir}\assets\extensions\emoji.json"; DestDir: "{app}\assets\extensions"; Flags: ignoreversion uninsrestartdelete
 Source: "{#SourceDir}\assets\extensions\symbol.json"; DestDir: "{app}\assets\extensions"; Flags: ignoreversion uninsrestartdelete
 Source: "{#SourceDir}\assets\extensions\LICENSES"; DestDir: "{app}\assets\extensions"; Flags: ignoreversion uninsrestartdelete
-Source: "{#SourceDir}\assets\reranker\yivacyime_lm.int8.onnx"; DestDir: "{app}\assets\reranker"; Flags: ignoreversion uninsrestartdelete
+Source: "{#SourceDir}\assets\reranker\yivacyime_lm_v2.int8.onnx"; DestDir: "{app}\assets\reranker"; Flags: ignoreversion uninsrestartdelete
 Source: "{#SourceDir}\assets\reranker\tokenizer.json"; DestDir: "{app}\assets\reranker"; Flags: ignoreversion uninsrestartdelete
 Source: "{#SourceDir}\assets\reranker\reranker.json"; DestDir: "{app}\assets\reranker"; Flags: ignoreversion uninsrestartdelete
 Source: "{#SourceDir}\assets\reranker\LICENSES"; DestDir: "{app}\assets\reranker"; Flags: ignoreversion uninsrestartdelete

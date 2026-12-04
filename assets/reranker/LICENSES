@@ -6,7 +6,7 @@
 
 ### 2. YivacyIME-LM Training Corpora
 
-The bundled `yivacyime_lm.int8.onnx` language model was trained on the following open datasets:
+The bundled `yivacyime_lm_v2.int8.onnx` language model was trained on the following open datasets:
 
 - **LCCC (Large-scale Cleaned Chinese Conversation)**
   - Source: https://huggingface.co/datasets/silver/lccc

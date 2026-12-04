@@ -86,6 +86,15 @@ test("SettingsApp handles navigation, inert restart blocking, and corrupt-config
       assert.ok(navButtons.length >= 2);
       assert.match(mounted.container.textContent, /运行中/);
 
+      const privacyCard = 'section[aria-labelledby="privacy-heading"]';
+      assert.equal(mounted.container.querySelector(privacyCard), null);
+      const systemNav = navButtons.find((btn) => btn.textContent?.includes("系统设置"));
+      await clickElement(systemNav);
+      const privacy = mounted.container.querySelector(privacyCard);
+      assert.match(privacy?.textContent ?? "", /隐私边界/);
+      await clickElement(privacy.querySelector("button"));
+      assert.match(mounted.container.querySelector("h1")?.textContent ?? "", /用户词典/);
+
       const appearanceNav = navButtons.find((btn) => btn.textContent?.includes("候选框外观"));
       await clickElement(appearanceNav);
       assert.equal(appearanceNav.getAttribute("aria-current"), "page");

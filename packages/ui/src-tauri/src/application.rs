@@ -7,21 +7,8 @@ use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 #[cfg(windows)]
 pub(crate) fn configure_settings_backdrop(window: &WebviewWindow) {
-    use windows::Wdk::System::SystemServices::RtlGetVersion;
-    use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
-
-    let mut version = OSVERSIONINFOW {
-        dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32,
-        ..Default::default()
-    };
-    let status = unsafe { RtlGetVersion(&mut version) };
-    let effect = if status.0 == 0 && version.dwBuildNumber >= 22_000 {
-        Effect::Mica
-    } else {
-        Effect::Acrylic
-    };
-
-    if let Err(error) = window.set_effects(EffectsBuilder::new().effect(effect).build()) {
+    let effects = EffectsBuilder::new().effect(Effect::Acrylic).build();
+    if let Err(error) = window.set_effects(effects) {
         ui_debug(&format!("settings backdrop could not be applied: {error}"));
     }
 }

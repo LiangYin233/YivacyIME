@@ -243,12 +243,11 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
     &:focus { box-shadow: none; }
   }
 }
-.rail-panel { padding: 17px 18px; border: 1px solid tokens.$soft-border; border-radius: tokens.$panel-radius; background: tokens.$surface; box-shadow: 0 2px 8px rgba(36, 93, 65, .035); }
-.rail-heading {
+.privacy-heading {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; color: tokens.$text-primary; font-size: tokens.$text-md;
   > span { padding: 4px 8px; border-radius: 9px; color: #fff; background: tokens.$brand-strong; font-size: tokens.$text-xs; white-space: nowrap; }
 }
-.rail-copy { margin: 10px 0 12px; color: tokens.$text-secondary; font-size: tokens.$text-sm; line-height: 1.65; }
+.privacy-copy { margin: 10px 0 12px; color: tokens.$text-secondary; font-size: tokens.$text-sm; line-height: 1.65; }
 .privacy-heading-title { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .privacy-heading-icon { display: grid; place-items: center; color: tokens.$brand-strong; font-size: 18px; }
 .privacy-list { display: grid; gap: 10px; margin: 0 0 13px; padding: 0; list-style: none; }
@@ -271,7 +270,6 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
 .privacy-state-dot { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: tokens.$brand; }
 .privacy-state.is-paused .privacy-state-dot { background: #7f9a8a; }
 .privacy-actions {
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px;
   padding-top: 11px; border-top: 1px solid #eaf2ed;
 }
 .privacy-actions .text-button { display: inline-flex; align-items: center; gap: 4px; }

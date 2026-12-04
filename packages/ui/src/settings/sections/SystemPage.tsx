@@ -1,13 +1,30 @@
+import ArrowForwardOutlinedIcon from "@mui/icons-material/ArrowForwardOutlined";
+import DeleteSweepOutlinedIcon from "@mui/icons-material/DeleteSweepOutlined";
 import FolderOpenOutlinedIcon from "@mui/icons-material/FolderOpenOutlined";
 import HistoryOutlinedIcon from "@mui/icons-material/HistoryOutlined";
 import MemoryOutlinedIcon from "@mui/icons-material/MemoryOutlined";
 import MenuBookOutlinedIcon from "@mui/icons-material/MenuBookOutlined";
+import VerifiedUserOutlinedIcon from "@mui/icons-material/VerifiedUserOutlined";
+import WifiOffOutlinedIcon from "@mui/icons-material/WifiOffOutlined";
 import { hasTauri, invokeSettings } from "../../ipc";
 import { useSettings } from "../store";
 import { SettingsSelect } from "../components/SettingsSelect";
 
+const PRIVACY_GUARANTEES = [
+  {
+    Icon: WifiOffOutlinedIcon,
+    title: "零联网通信",
+    detail: "不包含联网或遥测模块，仅通过本机命名管道与本地引擎通信。",
+  },
+  {
+    Icon: DeleteSweepOutlinedIcon,
+    title: "学习与数据完全可控",
+    detail: "仅记录本地词频与自造词，可随时关闭学习或导出、清空用户词典。",
+  },
+] as const;
+
 export function SystemPage() {
-  const { settings, engineStatus, update, showToast } = useSettings();
+  const { settings, engineStatus, update, showToast, setActiveSection } = useSettings();
   const openDataDirectory = async () => {
     if (!hasTauri) {
       showToast("请在桌面应用中打开数据目录", "error");
@@ -49,6 +66,32 @@ export function SystemPage() {
           <div className="status-item"><span className="status-icon blue"><MemoryOutlinedIcon fontSize="inherit" /></span><div><span>引擎版本</span><strong>{engineStatus?.engine_version ?? "—"}</strong></div></div>
           <div className="status-item"><span className="status-icon blue"><MenuBookOutlinedIcon fontSize="inherit" /></span><div><span>已加载词条</span><strong>{engineStatus?.dictionary_size.toLocaleString() ?? "—"}</strong></div></div>
           <div className="status-item"><span className="status-icon blue"><HistoryOutlinedIcon fontSize="inherit" /></span><div><span>APP 版本</span><strong>{__APP_VERSION__}</strong></div></div>
+        </div>
+      </section>
+      <section className="panel privacy-panel" aria-labelledby="privacy-heading">
+        <div className="privacy-heading">
+          <div className="privacy-heading-title">
+            <span className="privacy-heading-icon" aria-hidden="true"><VerifiedUserOutlinedIcon fontSize="inherit" /></span>
+            <strong id="privacy-heading">隐私边界</strong>
+          </div>
+          <span>完全离线</span>
+        </div>
+        <p className="privacy-copy">所有输入解码与词频学习均在你的电脑本地完成，绝不上传任何键入内容。</p>
+        <ul className="privacy-list">
+          {PRIVACY_GUARANTEES.map(({ Icon, title, detail }) => (
+            <li className="privacy-item" key={title}>
+              <span className="privacy-item-icon" aria-hidden="true"><Icon fontSize="inherit" /></span>
+              <div className="privacy-item-copy">
+                <strong>{title}</strong>
+                <span>{detail}</span>
+              </div>
+            </li>
+          ))}
+        </ul>
+        <div className="privacy-actions">
+          <button className="text-button" onClick={() => setActiveSection("user")}>
+            查看 / 清空词典 <ArrowForwardOutlinedIcon fontSize="inherit" />
+          </button>
         </div>
       </section>
     </div>

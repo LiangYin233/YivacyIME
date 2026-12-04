@@ -278,9 +278,9 @@ export function GuidePage() {
           {step === "octagram" ? (
             <section className="guide-step-view" aria-label="第二步：安装 Octagram 搭配模型">
               <header className="guide-step-header">
-                <span className="guide-kicker">STEP 02 · 推荐</span>
+                <span className="guide-kicker">STEP 02 · 可选</span>
                 <h1>安装 Octagram 搭配模型</h1>
-                <p>根据上下文词语搭配重排候选，提升长句准确率；导入后引擎自动重启生效。</p>
+                <p>这是可选步骤，当前默认的 YivacyIME-LM 已有较好的效果。根据上下文词语搭配重排候选，提升长句准确率；导入后引擎自动重启生效。</p>
               </header>
 
               <div className={`guide-action-card ${enabledModel ? "is-selected" : ""}`}>

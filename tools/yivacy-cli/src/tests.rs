@@ -91,10 +91,10 @@ macro_rules! yivacy_tests {
                 ]),
                 0
             );
-            assert!(out.join(IMAGE_FILE).is_file());
-            assert!(out.join(MANIFEST_FILE).is_file());
+            assert!(out.join(DataRoot::DICTIONARY_CACHE).is_file());
+            assert!(out.join(DataRoot::DICTIONARY_MANIFEST).is_file());
             let image =
-                MemoryDictionary::from_bytes(std::fs::read(out.join(IMAGE_FILE)).unwrap()).unwrap();
+                MemoryDictionary::from_bytes(std::fs::read(out.join(DataRoot::DICTIONARY_CACHE)).unwrap()).unwrap();
             assert_eq!(image.lookup("nihao", 5).next().unwrap().text(), "你好");
 
             // Invalid weight or unsupported-char code warns and skips, failing only under --strict; empty code fails with exit code 3.
@@ -129,6 +129,16 @@ macro_rules! yivacy_tests {
             let broken = dir.0.join("broken.dict.yaml");
             std::fs::write(&broken, "---\nname: broken\n...\n坏码\t\t10\n").unwrap();
             assert_eq!(run_args(&["dict", "check", broken.to_str().unwrap()]), 3);
+            std::fs::rename(broken, src.join("broken.dict.yaml")).unwrap();
+            let failed_out = dir.0.join("failed");
+            assert_eq!(
+                run_args(&[
+                    "dict", "build", "--source", src.to_str().unwrap(),
+                    "--out", failed_out.to_str().unwrap(),
+                ]),
+                3
+            );
+            assert!(!failed_out.exists());
         }
     };
 

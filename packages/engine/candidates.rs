@@ -20,15 +20,13 @@ pub(super) struct CandidateInput {
     pub(super) octagram_context: String,
     pub(super) reranker_context: String,
     pub(super) prior_utf16_len: usize,
-    pub(super) analysis_cache: Option<Arc<yivacy_model::SegmentationAnalysis>>,
-    pub(super) beam_cache: Option<Arc<yivacy_model::BeamPrefixCache>>,
+    pub(super) refresh_cache: Option<Arc<yivacy_model::RefreshCache>>,
     pub(super) next_candidate_id: u32,
 }
 
 pub(super) struct CandidateComputation {
     pub(super) batch: CandidateBatch,
-    pub(super) analysis_cache: Option<Arc<yivacy_model::SegmentationAnalysis>>,
-    pub(super) beam_cache: Option<Arc<yivacy_model::BeamPrefixCache>>,
+    pub(super) refresh_cache: Option<Arc<yivacy_model::RefreshCache>>,
 }
 
 /// Isolated candidate work prepared by the session owner and run by its caller.
@@ -253,8 +251,7 @@ impl Engine {
                     candidates: Vec::new(),
                     learning: CandidateLearning::new(input.next_candidate_id),
                 },
-                analysis_cache: None,
-                beam_cache: None,
+                refresh_cache: None,
             }));
         }
         let lookup_code = input.code.to_ascii_lowercase();
@@ -270,8 +267,7 @@ impl Engine {
             };
             return Ok(Some(CandidateComputation {
                 batch,
-                analysis_cache: None,
-                beam_cache: None,
+                refresh_cache: None,
             }));
         }
         let projection = OpenCcProjection {
@@ -285,8 +281,7 @@ impl Engine {
             reranker_context: &input.reranker_context,
             prior_utf16_len: input.prior_utf16_len,
             parameters: &self.parameters,
-            previous_analysis: input.analysis_cache.as_deref(),
-            previous_beam_cache: input.beam_cache.as_deref(),
+            previous_cache: input.refresh_cache.as_deref(),
             cancellation,
         };
         let Some(output) = yivacy_model::refresh(
@@ -346,8 +341,7 @@ impl Engine {
                 candidates,
                 learning,
             },
-            analysis_cache: Some(Arc::new(output.analysis)),
-            beam_cache: output.beam_cache.map(Arc::new),
+            refresh_cache: Some(Arc::new(output.cache)),
         }))
     }
 

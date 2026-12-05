@@ -66,10 +66,14 @@ impl SettingsStateStore {
                 engine.pinyin.fuzzy = fuzzy_pinyin;
                 Ok(())
             }),
-            ImportDictionary { paths } => {
-                dictionaries::import_dictionary_from_paths(self.root(), &paths)
+            ImportDictionary { paths } => dictionaries::import_dictionary_from_paths(
+                self.root(),
+                &paths,
+                dictionaries::run_builder,
+            ),
+            RemoveDictionary { file } => {
+                dictionaries::remove_dictionary(self.root(), &file, dictionaries::run_builder)
             }
-            RemoveDictionary { file } => dictionaries::remove_dictionary(self.root(), &file),
             RebuildDictionary => dictionaries::rebuild_dictionary(self.root()),
             ImportOctagramModel { path } => {
                 octagram::import_octagram_model_from_path(self.root(), std::path::Path::new(&path))

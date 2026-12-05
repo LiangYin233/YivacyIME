@@ -609,6 +609,7 @@ macro_rules! yivacy_tests {
     };
     (recall) => {
         use super::*;
+        use crate::analysis::SegmentationAnalysis;
         use crate::tests::make_dict;
         use std::sync::atomic::AtomicBool;
         use yivacy_dict::DictionaryEntry;
@@ -819,8 +820,7 @@ macro_rules! yivacy_tests {
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
-                    previous_analysis: None,
-                    previous_beam_cache: None,
+                    previous_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -844,8 +844,7 @@ macro_rules! yivacy_tests {
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
-                    previous_analysis: None,
-                    previous_beam_cache: None,
+                    previous_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -867,8 +866,7 @@ macro_rules! yivacy_tests {
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
-                    previous_analysis: Some(&out.analysis),
-                    previous_beam_cache: out.beam_cache.as_ref(),
+                    previous_cache: Some(&out.cache),
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -891,8 +889,7 @@ macro_rules! yivacy_tests {
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
-                    previous_analysis: None,
-                    previous_beam_cache: None,
+                    previous_cache: None,
                     cancellation: Some(&cancelled),
                 },
                 &IdentityProjection,
@@ -926,8 +923,7 @@ macro_rules! yivacy_tests {
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
-                    previous_analysis: None,
-                    previous_beam_cache: None,
+                    previous_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -958,8 +954,7 @@ macro_rules! yivacy_tests {
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
-                    previous_analysis: None,
-                    previous_beam_cache: None,
+                    previous_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -1018,8 +1013,7 @@ macro_rules! yivacy_tests {
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
-                    previous_analysis: None,
-                    previous_beam_cache: None,
+                    previous_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -1072,8 +1066,7 @@ macro_rules! yivacy_tests {
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
-                    previous_analysis: None,
-                    previous_beam_cache: None,
+                    previous_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -1108,8 +1101,7 @@ macro_rules! yivacy_tests {
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
-                    previous_analysis: None,
-                    previous_beam_cache: None,
+                    previous_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -1166,8 +1158,7 @@ macro_rules! yivacy_tests {
                         reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: &params,
-                        previous_analysis: None,
-                    previous_beam_cache: None,
+                        previous_cache: None,
                         cancellation: None,
                     },
                     &IdentityProjection,
@@ -1260,8 +1251,7 @@ macro_rules! yivacy_tests {
                         reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: &params,
-                        previous_analysis: None,
-                    previous_beam_cache: None,
+                        previous_cache: None,
                         cancellation: None,
                     },
                     &IdentityProjection,
@@ -1431,8 +1421,7 @@ macro_rules! yivacy_tests {
                         reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: &params,
-                        previous_analysis: None,
-                    previous_beam_cache: None,
+                        previous_cache: None,
                         cancellation: None,
                     },
                     &IdentityProjection,
@@ -1475,8 +1464,7 @@ macro_rules! yivacy_tests {
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &disabled,
-                    previous_analysis: None,
-                    previous_beam_cache: None,
+                    previous_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -1528,8 +1516,7 @@ macro_rules! yivacy_tests {
                         reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: custom_params,
-                        previous_analysis: None,
-                    previous_beam_cache: None,
+                        previous_cache: None,
                         cancellation: None,
                     },
                     &IdentityProjection,
@@ -1546,7 +1533,7 @@ macro_rules! yivacy_tests {
             // The embedded literal edge ("sale") is flagged for embedded ASCII penalty.
             let basale = run("basale", &params);
             assert!(basale
-                .analysis
+                .cache.analysis
                 .edges
                 .iter()
                 .any(|edge| edge.code_str(&dict) == "sale" && edge.penalize_embedded_ascii));
@@ -1560,7 +1547,7 @@ macro_rules! yivacy_tests {
             let mixed_blue = run("woxiangblue", &params);
             assert_eq!(mixed_blue.candidates[0].candidate.text, "我想blue");
             assert!(mixed_blue
-                .analysis
+                .cache.analysis
                 .edges
                 .iter()
                 .any(|edge| edge.code_str(&dict) == "blue" && !edge.penalize_embedded_ascii));
@@ -1597,8 +1584,7 @@ macro_rules! yivacy_tests {
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &cap_params,
-                    previous_analysis: None,
-                    previous_beam_cache: None,
+                    previous_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -1622,8 +1608,7 @@ macro_rules! yivacy_tests {
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &cap_params,
-                    previous_analysis: None,
-                    previous_beam_cache: None,
+                    previous_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -1672,8 +1657,7 @@ macro_rules! yivacy_tests {
                         reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: params,
-                        previous_analysis: None,
-                    previous_beam_cache: None,
+                        previous_cache: None,
                         cancellation: None,
                     },
                     &IdentityProjection,
@@ -1688,7 +1672,7 @@ macro_rules! yivacy_tests {
 
             let high_boundary = beam_candidates_with_analysis(
                 &dict,
-                &run(Some(&model), &defaults).analysis,
+                &run(Some(&model), &defaults).cache.analysis,
                 BeamSearchSettings::new(
                     yivacy_rules::decoder_defaults::BEAM_WIDTH,
                     yivacy_rules::decoder_defaults::MAX_BEAM_CANDIDATES,
@@ -1739,8 +1723,7 @@ macro_rules! yivacy_tests {
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
-                    previous_analysis: None,
-                    previous_beam_cache: None,
+                    previous_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -1762,8 +1745,7 @@ macro_rules! yivacy_tests {
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
-                    previous_analysis: None,
-                    previous_beam_cache: None,
+                    previous_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -1844,8 +1826,7 @@ macro_rules! yivacy_tests {
                         reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: &params,
-                        previous_analysis: None,
-                    previous_beam_cache: None,
+                        previous_cache: None,
                         cancellation: None,
                     },
                     &IdentityProjection,
@@ -1985,8 +1966,7 @@ macro_rules! yivacy_tests {
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
-                    previous_analysis: None,
-                    previous_beam_cache: None,
+                    previous_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2008,8 +1988,7 @@ macro_rules! yivacy_tests {
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
-                    previous_analysis: None,
-                    previous_beam_cache: None,
+                    previous_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2032,8 +2011,7 @@ macro_rules! yivacy_tests {
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
-                    previous_analysis: None,
-                    previous_beam_cache: None,
+                    previous_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2061,8 +2039,7 @@ macro_rules! yivacy_tests {
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &fuzzy_params,
-                    previous_analysis: None,
-                    previous_beam_cache: None,
+                    previous_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2119,8 +2096,7 @@ macro_rules! yivacy_tests {
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
-                    previous_analysis: None,
-                    previous_beam_cache: None,
+                    previous_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2163,8 +2139,7 @@ macro_rules! yivacy_tests {
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
-                    previous_analysis: None,
-                    previous_beam_cache: None,
+                    previous_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2216,8 +2191,7 @@ macro_rules! yivacy_tests {
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
-                    previous_analysis: None,
-                    previous_beam_cache: None,
+                    previous_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2236,8 +2210,7 @@ macro_rules! yivacy_tests {
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
-                    previous_analysis: None,
-                    previous_beam_cache: None,
+                    previous_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2285,8 +2258,7 @@ macro_rules! yivacy_tests {
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
-                    previous_analysis: None,
-                    previous_beam_cache: None,
+                    previous_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2308,8 +2280,7 @@ macro_rules! yivacy_tests {
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
-                    previous_analysis: None,
-                    previous_beam_cache: None,
+                    previous_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -2344,8 +2315,7 @@ macro_rules! yivacy_tests {
             });
             let sink = TestLearningSink(learned_ctx);
 
-            let mut prev_analysis = None;
-            let mut prev_beam = None;
+            let mut previous_cache = None;
             let full_input = "womenxiawuqu";
             for end in 1..=full_input.len() {
                 let prefix = &full_input[..end];
@@ -2361,8 +2331,7 @@ macro_rules! yivacy_tests {
                         reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: &params,
-                        previous_analysis: prev_analysis.as_ref(),
-                        previous_beam_cache: prev_beam.as_ref(),
+                        previous_cache: previous_cache.as_ref(),
                         cancellation: None,
                     },
                     &IdentityProjection,
@@ -2381,8 +2350,7 @@ macro_rules! yivacy_tests {
                         reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: &params,
-                        previous_analysis: None,
-                        previous_beam_cache: None,
+                        previous_cache: None,
                         cancellation: None,
                     },
                     &IdentityProjection,
@@ -2393,8 +2361,7 @@ macro_rules! yivacy_tests {
                     inc.candidates, fresh.candidates,
                     "learned-edge incremental refresh must match fresh on prefix={prefix}"
                 );
-                prev_analysis = Some(inc.analysis);
-                prev_beam = inc.beam_cache;
+                previous_cache = Some(inc.cache);
             }
         }
 
@@ -2452,8 +2419,7 @@ macro_rules! yivacy_tests {
                         reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: &params,
-                        previous_analysis: None,
-                        previous_beam_cache: None,
+                        previous_cache: None,
                         cancellation: None,
                     },
                     &IdentityProjection,
@@ -2499,8 +2465,7 @@ macro_rules! yivacy_tests {
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
-                    previous_analysis: None,
-                    previous_beam_cache: None,
+                    previous_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,

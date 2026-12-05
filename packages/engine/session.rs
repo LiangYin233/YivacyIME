@@ -57,8 +57,7 @@ pub struct Session {
     committed_gram_context: String,
     committed_reranker_context: String,
     candidate_learning: CandidateLearning,
-    analysis_cache: Option<Arc<yivacy_model::SegmentationAnalysis>>,
-    beam_cache: Option<Arc<yivacy_model::BeamPrefixCache>>,
+    refresh_cache: Option<Arc<yivacy_model::RefreshCache>>,
     candidates_current: bool,
     mode: CompositionMode,
     #[cfg(feature = "benchmark-timings")]
@@ -222,8 +221,7 @@ impl Session {
             committed_gram_context: String::new(),
             committed_reranker_context: String::new(),
             candidate_learning: CandidateLearning::new(1),
-            analysis_cache: None,
-            beam_cache: None,
+            refresh_cache: None,
             candidates_current: true,
             mode: CompositionMode::Normal,
             #[cfg(feature = "benchmark-timings")]
@@ -324,8 +322,7 @@ impl Session {
         &mut self,
         CandidateComputation {
             batch,
-            analysis_cache,
-            beam_cache,
+            refresh_cache,
         }: CandidateComputation,
         status: Option<SnapshotStatus>,
     ) -> HandleResult {
@@ -341,8 +338,7 @@ impl Session {
             self.last_candidate_timings = batch.timings;
         }
         self.candidate_learning = batch.learning;
-        self.analysis_cache = analysis_cache;
-        self.beam_cache = beam_cache;
+        self.refresh_cache = refresh_cache;
         self.candidates_current = true;
         let generation = self.snapshot.generation.wrapping_add(1);
         let snapshot = Arc::new(yivacy_rules::measure_stage!(
@@ -370,7 +366,7 @@ impl Session {
         &mut self,
         next_candidate_id: Option<u32>,
         candidates_current: bool,
-        clear_analysis_cache: bool,
+        clear_refresh_cache: bool,
         status: Option<SnapshotStatus>,
         committed: Option<CommitResult>,
     ) -> HandleResult {
@@ -378,9 +374,8 @@ impl Session {
             Some(next_id) => self.candidate_learning = CandidateLearning::new(next_id),
             None => self.candidate_learning.clear(),
         }
-        if clear_analysis_cache {
-            self.analysis_cache = None;
-            self.beam_cache = None;
+        if clear_refresh_cache {
+            self.refresh_cache = None;
         }
         self.candidates_current = candidates_current;
         let generation = self.snapshot.generation.wrapping_add(1);
@@ -409,11 +404,10 @@ impl Session {
     fn publish_retained(
         &mut self,
         candidates_current: bool,
-        clear_analysis_cache: bool,
+        clear_refresh_cache: bool,
     ) -> HandleResult {
-        if clear_analysis_cache {
-            self.analysis_cache = None;
-            self.beam_cache = None;
+        if clear_refresh_cache {
+            self.refresh_cache = None;
         }
         self.candidates_current = candidates_current;
         let (preedit, cursor_utf16) = preedit_and_cursor(&self.selection_history, &self.input);
@@ -527,8 +521,7 @@ impl Session {
             octagram_context: self.gram_context().to_owned(),
             reranker_context: self.reranker_context(selection_history),
             prior_utf16_len: selected_utf16_len(selection_history),
-            analysis_cache: self.analysis_cache.clone(),
-            beam_cache: self.beam_cache.clone(),
+            refresh_cache: self.refresh_cache.clone(),
             next_candidate_id: self.candidate_learning.next_id(),
         }
     }
@@ -725,7 +718,7 @@ impl Session {
         let next_mode =
             self.resolve_next_mode(&code, &raw_input, cursor_only, exits_extension_mode);
         let is_extension = next_mode.is_extension();
-        let clear_analysis_cache = exits_extension_mode
+        let clear_refresh_cache = exits_extension_mode
             || (refresh == CandidateRefresh::Immediate && (code.is_empty() || is_extension));
         let composing = !code.is_empty() || effective_history_len > 0;
 
@@ -778,10 +771,10 @@ impl Session {
                 return Ok((self.publish_computation(*result, None), true));
             }
             PlannedPublish::Clear { candidates_current } => {
-                self.publish_cleared(None, candidates_current, clear_analysis_cache, None, None)
+                self.publish_cleared(None, candidates_current, clear_refresh_cache, None, None)
             }
             PlannedPublish::Retain { candidates_current } => {
-                self.publish_retained(candidates_current, clear_analysis_cache)
+                self.publish_retained(candidates_current, clear_refresh_cache)
             }
         };
         let candidates_changed =

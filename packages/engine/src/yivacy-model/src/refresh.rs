@@ -39,15 +39,19 @@ pub struct CandidateInput<'a> {
     /// Display width already consumed by committed selections, in UTF-16 units.
     pub prior_utf16_len: usize,
     pub parameters: &'a Arc<EngineParameters>,
-    pub previous_analysis: Option<&'a SegmentationAnalysis>,
-    pub previous_beam_cache: Option<&'a BeamPrefixCache>,
+    pub previous_cache: Option<&'a RefreshCache>,
     pub cancellation: Option<&'a AtomicBool>,
+}
+
+/// Incremental analysis and decoding state from a completed refresh.
+pub struct RefreshCache {
+    pub(super) analysis: SegmentationAnalysis,
+    beam: Option<BeamPrefixCache>,
 }
 
 /// A finished refresh.
 pub struct CandidateOutput {
-    pub analysis: SegmentationAnalysis,
-    pub beam_cache: Option<BeamPrefixCache>,
+    pub cache: RefreshCache,
     pub candidates: Vec<RefreshedCandidate>,
     pub timings: CandidateStageTimings,
 }
@@ -114,7 +118,7 @@ pub fn refresh(
             dictionary,
             code,
             correction_edits,
-            input.previous_analysis,
+            input.previous_cache.map(|cache| &cache.analysis),
             Arc::clone(input.parameters),
             input.cancellation,
         )
@@ -140,8 +144,10 @@ pub fn refresh(
         return Ok(None);
     };
     Ok(Some(CandidateOutput {
-        analysis,
-        beam_cache,
+        cache: RefreshCache {
+            analysis,
+            beam: beam_cache,
+        },
         candidates,
         timings,
     }))
@@ -239,7 +245,7 @@ fn rank_candidates(
             },
             analysis,
             beam_settings,
-            input.previous_beam_cache,
+            input.previous_cache.and_then(|cache| cache.beam.as_ref()),
             &mut beam_timings,
         )
     });

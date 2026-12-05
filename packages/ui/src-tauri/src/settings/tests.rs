@@ -68,10 +68,12 @@ macro_rules! yivacy_tests {
             assert_eq!(items.len(), 1);
             assert!(items[0].stale);
 
-            let built = crate::settings::dictionaries::build_from_directory(&root.dictionary_dir())
-                .unwrap();
+            let report = yivacy_rime_import::build_directory(&root.dictionary_dir()).unwrap();
             root.transaction()
-                .write_dictionary_build(&built.image, &built.manifest)
+                .write_dictionary_build(
+                    report.dictionary.to_image_bytes(),
+                    &serde_json::to_vec(&report.manifest).unwrap(),
+                )
                 .unwrap();
             let fresh = discover_dictionaries(&root);
             assert!(!fresh[0].stale);
@@ -85,6 +87,97 @@ macro_rules! yivacy_tests {
             .unwrap();
             let drifted = discover_dictionaries(&root);
             assert!(drifted[0].stale);
+        }
+    };
+
+    (dictionaries) => {
+        use super::*;
+        use crate::settings::catalog::discover_dictionaries;
+        use crate::settings::tests::TempDir;
+        use std::fs;
+
+        #[test]
+        fn source_edits_remain_private_when_building_fails() {
+            let temp = TempDir::new("dictionary-build-failure");
+            let root = DataRoot::from_path(temp.0.join("data")).unwrap();
+            root.ensure_layout().unwrap();
+            let original = "original.dict.yaml";
+            let original_path = root.dictionary_source_path(original).unwrap();
+            fs::write(&original_path, b"original").unwrap();
+            let inputs = [temp.0.join("one.dict.yaml"), temp.0.join("two.dict.yaml")];
+            for path in &inputs {
+                fs::write(path, b"import").unwrap();
+            }
+            root.transaction()
+                .write_dictionary_build(b"old image", b"old manifest")
+                .unwrap();
+
+            let imported = import_dictionary_from_paths(&root, &inputs, |source, _| {
+                assert!(source.join(original).is_file());
+                assert!(source.join("one.dict.yaml").is_file());
+                assert!(source.join("two.dict.yaml").is_file());
+                Err(UiError::new("invalid_dictionary_source"))
+            });
+            assert_eq!(imported.err().unwrap().code, "invalid_dictionary_source");
+
+            let removed = remove_dictionary(&root, original, |source, _| {
+                assert!(!source.join(original).exists());
+                assert_eq!(fs::read(&original_path).unwrap(), b"original");
+                Err(UiError::new("dictionary_build_failed"))
+            });
+            assert_eq!(removed.err().unwrap().code, "dictionary_build_failed");
+            assert_eq!(fs::read(&original_path).unwrap(), b"original");
+            assert_eq!(
+                discover_dictionary_sources(&root.dictionary_dir())
+                    .unwrap()
+                    .len(),
+                1
+            );
+            assert_eq!(fs::read(root.dictionary_cache()).unwrap(), b"old image");
+            assert_eq!(
+                fs::read(root.dictionary_manifest()).unwrap(),
+                b"old manifest"
+            );
+        }
+
+        #[test]
+        fn published_manifest_matches_kept_and_imported_source_metadata() {
+            let temp = TempDir::new("dictionary-build-freshness");
+            let root = DataRoot::from_path(temp.0.join("data")).unwrap();
+            root.ensure_layout().unwrap();
+            let kept = "kept.dict.yaml";
+            fs::write(
+                root.dictionary_source_path(kept).unwrap(),
+                "---\nname: kept\n...\n你\tni\t10\n",
+            )
+            .unwrap();
+
+            let stage = stage_sources(&root, None).unwrap();
+            let imported = String::from("added.dict.yaml");
+            fs::write(
+                stage.directory().join(&imported),
+                "---\nname: added\n...\n好\thao\t10\n",
+            )
+            .unwrap();
+            let report = yivacy_rime_import::build_directory(stage.directory()).unwrap();
+            assert!(report.diagnostics.is_empty());
+            fs::write(
+                stage.directory().join(DataRoot::DICTIONARY_CACHE),
+                report.dictionary.to_image_bytes(),
+            )
+            .unwrap();
+            fs::write(
+                stage.directory().join(DataRoot::DICTIONARY_MANIFEST),
+                serde_json::to_vec(&report.manifest).unwrap(),
+            )
+            .unwrap();
+
+            root.transaction()
+                .publish_dictionary(&stage, DictionaryEdit::Import(&[imported]))
+                .unwrap();
+            let items = discover_dictionaries(&root);
+            assert_eq!(items.len(), 2);
+            assert!(items.iter().all(|item| !item.stale && item.rows == Some(1)));
         }
     };
 

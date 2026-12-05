@@ -1,11 +1,47 @@
 //! Candidate presentation types shared between engine server, UI, and TSF UIless hosts.
 
 use serde::{Deserialize, Serialize};
+use yivacy_rules::KeyCandidateViewport;
 
 /// Maximum number of candidate seats in one viewport.
 pub const MAX_CANDIDATES: usize = 64;
 /// Candidate rows carried by the initial preview batch.
 pub const CANDIDATES_PER_TRANSFER_PAGE: usize = 64;
+
+/// Checks that page starts partition a nonempty list into supported page sizes.
+pub fn valid_page_starts(pages: &[u32], candidate_count: usize) -> bool {
+    pages.first() == Some(&0)
+        && pages
+            .array_windows::<2>()
+            .all(|&[start, end]| start < end && (end - start) as usize <= MAX_CANDIDATES)
+        && pages.last().is_some_and(|&last| {
+            let last = last as usize;
+            last < candidate_count && candidate_count - last <= MAX_CANDIDATES
+        })
+}
+
+/// Projects a page and absolute selection into the viewport for key routing.
+pub fn key_candidate_viewport(
+    pages: &[u32],
+    candidate_count: usize,
+    generation: u64,
+    page: usize,
+    selection: Option<usize>,
+) -> Option<KeyCandidateViewport> {
+    let &page_start = pages.get(page)?;
+    let count = u32::try_from(candidate_count).ok()?;
+    let end = pages.get(page + 1).copied().unwrap_or(count);
+    let page_len = u16::try_from(end.checked_sub(page_start)?).ok()?;
+    let selected_index = selection
+        .filter(|&index| (page_start as usize..end as usize).contains(&index))
+        .map(|index| index as u32 - page_start);
+    Some(KeyCandidateViewport {
+        generation,
+        page_start,
+        page_len,
+        selected_index,
+    })
+}
 
 /// Screen-space anchor supplied by the TSF bridge to the engine server / UI.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]

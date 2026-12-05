@@ -12,9 +12,9 @@ mod timings;
 #[cfg(test)]
 pub(crate) mod tests;
 
-pub use analysis::SegmentationAnalysis;
-pub use beam::{BeamPrefixCache, BeamStageTimings};
+pub use beam::BeamStageTimings;
 pub use refresh::{
-    refresh, CandidateInput, CandidateOutput, CandidateTextProjection, RefreshedCandidate,
+    refresh, CandidateInput, CandidateOutput, CandidateTextProjection, RefreshCache,
+    RefreshedCandidate,
 };
 pub use timings::CandidateStageTimings;

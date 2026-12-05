@@ -1,185 +1,149 @@
-//! Flat `dictionary/*.dict.yaml` import, rebuild, and removal.
+//! Flat dictionary imports, removals, and rebuilds.
 //!
-//! Every source file is merged into one cached image. Compilation runs while the
-//! engine keeps serving; only publishing the cache stops it, because the running
-//! engine maps the previous image on Windows.
+//! The CLI builds a private source snapshot while the engine serves the old image.
+//! The engine is paused only for publication because it maps the image on Windows.
 
 use crate::error::UiError;
 use crate::settings::lifecycle::with_engine_paused;
 use crate::settings::store;
 use crate::settings::SettingsState;
-use std::io::Read;
+use std::fs::File;
+use std::io::{self, Read, Write};
 use std::path::Path;
-#[cfg(not(test))]
-use std::sync::atomic::{AtomicU64, Ordering};
+use yivacy_host::files::discover_dictionary_sources;
 use yivacy_host::ui_contracts::MAX_DICTIONARY_SOURCE_BYTES;
-use yivacy_host::DataRoot;
-
-/// Compiled bytes ready to publish under the data-root transaction.
-pub(crate) struct BuiltDictionary {
-    pub(crate) image: Vec<u8>,
-    pub(crate) manifest: Vec<u8>,
-}
+use yivacy_host::{DataRoot, DictionaryEdit, StagedResource};
 
 pub(crate) fn import_dictionary_from_paths<P: AsRef<Path>>(
     root: &DataRoot,
     source_paths: &[P],
+    build: impl FnOnce(&Path, &Path) -> Result<(), UiError>,
 ) -> Result<SettingsState, UiError> {
     if source_paths.is_empty() {
         return Err(UiError::new("invalid_dictionary_file"));
     }
-    let mut staged = Vec::with_capacity(source_paths.len());
-    let mut seen_files = std::collections::HashSet::with_capacity(source_paths.len());
+    let stage = stage_sources(root, None)?;
+    let mut files = Vec::with_capacity(source_paths.len());
     for source_path in source_paths {
         let source_path = source_path.as_ref();
-        let file = source_file_name(source_path)?;
-        if !seen_files.insert(file.clone()) {
-            return Err(UiError::new("dictionary_already_exists"));
-        }
-        let target = root
-            .dictionary_source_path(&file)
+        let name = source_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| *name == name.trim())
+            .ok_or_else(|| UiError::new("invalid_dictionary_file"))?;
+        root.dictionary_source_path(name)
             .map_err(|_| UiError::new("invalid_dictionary_file"))?;
-        if target.is_file() {
-            return Err(UiError::new("dictionary_already_exists"));
-        }
-        let contents = read_source(source_path)?;
-        staged.push((file, contents));
-    }
-    {
-        let mut transaction = root.transaction();
-        for (file, contents) in &staged {
-            transaction
-                .write_dictionary_source(file, contents)
-                .map_err(|_| UiError::new("dictionary_write_failed"))?;
-        }
-    }
-    match compile(root) {
-        Ok(built) => publish(root, &built),
-        Err(error) => {
-            let mut transaction = root.transaction();
-            for (file, _) in &staged {
-                let _ = transaction.remove_dictionary_source(file);
+        let mut file = File::create_new(stage.directory().join(name)).map_err(|error| {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                UiError::new("dictionary_already_exists")
+            } else {
+                dictionary_write_failed(error)
             }
-            Err(error)
-        }
+        })?;
+        file.write_all(&read_source(source_path)?)
+            .map_err(dictionary_write_failed)?;
+        file.sync_all().map_err(dictionary_write_failed)?;
+        files.push(name.to_owned());
     }
+    build_and_publish(root, &stage, DictionaryEdit::Import(&files), build)
 }
 
-pub(crate) fn remove_dictionary(root: &DataRoot, file: &str) -> Result<SettingsState, UiError> {
-    let source = root
-        .dictionary_source_path(file)
+pub(crate) fn remove_dictionary(
+    root: &DataRoot,
+    file: &str,
+    build: impl FnOnce(&Path, &Path) -> Result<(), UiError>,
+) -> Result<SettingsState, UiError> {
+    root.dictionary_source_path(file)
         .map_err(|_| UiError::new("invalid_dictionary_file"))?;
-    if !source.is_file() {
-        return Err(UiError::new("dictionary_not_found"));
-    }
-    {
-        let mut transaction = root.transaction();
-        transaction
-            .remove_dictionary_source(file)
-            .map_err(|_| UiError::new("dictionary_write_failed"))?;
-    }
-    let built = compile(root)?;
-    publish(root, &built)
+    let stage = stage_sources(root, Some(file))?;
+    build_and_publish(root, &stage, DictionaryEdit::Remove(file), build)
 }
 
 pub(crate) fn rebuild_dictionary(root: &DataRoot) -> Result<SettingsState, UiError> {
-    let built = compile(root)?;
-    publish(root, &built)
+    publish(root, &compile_dictionary(root)?, DictionaryEdit::Rebuild)
 }
 
-/// Compiles one source directory through the packaged CLI.
-///
-/// The candidate window must not link the YAML parser, so the settings app
-/// runs the CLI and publishes its output. Compilation writes only a temporary
-/// directory; the engine is paused only while the cache is replaced.
-#[cfg(not(test))]
-pub(crate) fn build_from_directory(source: &Path) -> Result<BuiltDictionary, UiError> {
-    static NEXT_BUILD: AtomicU64 = AtomicU64::new(1);
-    let cli = crate::settings::lifecycle::cli_path()?;
-    let directory = std::env::temp_dir().join(format!(
-        "yivacy-dictionary-build-{}-{}",
-        std::process::id(),
-        NEXT_BUILD.fetch_add(1, Ordering::Relaxed)
-    ));
-    let status = yivacy_host::process::hidden_command(&cli)
-        .args(["dict", "build"])
-        .arg("--source")
-        .arg(source)
-        .arg("--out")
-        .arg(&directory)
-        .status()
-        .map_err(|_| {
-            let _ = std::fs::remove_dir_all(&directory);
-            UiError::new("dictionary_builder_unavailable")
-        })?;
-    if !status.success() {
-        let _ = std::fs::remove_dir_all(&directory);
-        return Err(if status.code() == Some(3) {
-            UiError::new("invalid_dictionary_source")
-        } else {
-            UiError::new("dictionary_build_failed")
-        });
+pub(crate) fn compile_dictionary(root: &DataRoot) -> Result<StagedResource, UiError> {
+    let stage = root.stage_resource().map_err(dictionary_write_failed)?;
+    run_builder(&root.dictionary_dir(), stage.directory())?;
+    Ok(stage)
+}
+
+fn stage_sources(root: &DataRoot, removed: Option<&str>) -> Result<StagedResource, UiError> {
+    let stage = root.stage_resource().map_err(dictionary_write_failed)?;
+    let sources =
+        discover_dictionary_sources(&root.dictionary_dir()).map_err(dictionary_write_failed)?;
+    if let Some(file) = removed {
+        if !sources.iter().any(|source| source.file == file) {
+            return Err(UiError::new("dictionary_not_found"));
+        }
     }
-    let built = (|| {
-        let image = std::fs::read(directory.join("dictionary.bin"))
-            .map_err(|_| UiError::new("dictionary_build_failed"))?;
-        let manifest = std::fs::read(directory.join("manifest.json"))
-            .map_err(|_| UiError::new("dictionary_build_failed"))?;
-        Ok(BuiltDictionary { image, manifest })
-    })();
-    let _ = std::fs::remove_dir_all(&directory);
-    built
-}
-
-/// Test builds run in process so the suite does not need a packaged CLI.
-#[cfg(test)]
-pub(crate) fn build_from_directory(source: &Path) -> Result<BuiltDictionary, UiError> {
-    use yivacy_rime_import::DiagnosticSeverity;
-
-    let report = yivacy_rime_import::build_directory(source)
-        .map_err(|_| UiError::new("dictionary_build_failed"))?;
-    if report
-        .diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
+    for source in sources
+        .into_iter()
+        .filter(|source| Some(source.file.as_str()) != removed)
     {
-        return Err(UiError::new("invalid_dictionary_source"));
+        let mut input = File::open(source.path).map_err(dictionary_write_failed)?;
+        let mut copy = File::create_new(stage.directory().join(source.file))
+            .map_err(dictionary_write_failed)?;
+        io::copy(&mut input, &mut copy).map_err(dictionary_write_failed)?;
+        // The settings manifest also describes the existing files that stay in place.
+        let modified = input
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .map_err(dictionary_write_failed)?;
+        copy.set_modified(modified)
+            .map_err(dictionary_write_failed)?;
     }
-    let manifest = serde_json::to_vec_pretty(&report.manifest)
-        .map_err(|_| UiError::new("dictionary_build_failed"))?;
-    Ok(BuiltDictionary {
-        image: report.dictionary.to_image_bytes().to_vec(),
-        manifest,
-    })
+    Ok(stage)
 }
 
-fn compile(root: &DataRoot) -> Result<BuiltDictionary, UiError> {
-    build_from_directory(&root.dictionary_dir())
+fn build_and_publish(
+    root: &DataRoot,
+    stage: &StagedResource,
+    edit: DictionaryEdit<'_>,
+    build: impl FnOnce(&Path, &Path) -> Result<(), UiError>,
+) -> Result<SettingsState, UiError> {
+    build(stage.directory(), stage.directory())?;
+    publish(root, stage, edit)
 }
 
-/// Publishes the image before its manifest, then reports the refreshed state.
-fn publish(root: &DataRoot, built: &BuiltDictionary) -> Result<SettingsState, UiError> {
+fn publish(
+    root: &DataRoot,
+    stage: &StagedResource,
+    edit: DictionaryEdit<'_>,
+) -> Result<SettingsState, UiError> {
     with_engine_paused(root, true, |transaction| {
         transaction
-            .write_dictionary_build(&built.image, &built.manifest)
+            .publish_dictionary(stage, edit)
             .map_err(|_| UiError::new("dictionary_write_failed"))?;
         store::settings_for_transaction(transaction, store::SettingsResources::Dictionaries)
     })
 }
 
-/// Keeps only the flat file name of a `.dict.yaml` source.
-fn source_file_name(path: &Path) -> Result<String, UiError> {
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| UiError::new("invalid_dictionary_file"))?;
-    let stem = name
-        .strip_suffix(DataRoot::DICTIONARY_SOURCE_SUFFIX)
-        .ok_or_else(|| UiError::new("invalid_dictionary_file"))?;
-    if stem.is_empty() || name.contains('/') || name.contains('\\') || name.trim() != name {
-        return Err(UiError::new("invalid_dictionary_file"));
+/// Compiles through the packaged CLI, which owns Rime YAML parsing.
+pub(super) fn run_builder(source: &Path, out: &Path) -> Result<(), UiError> {
+    let cli = crate::settings::lifecycle::cli_path()?;
+    let status = yivacy_host::process::hidden_command(&cli)
+        .args(["dict", "build", "--source"])
+        .arg(source)
+        .arg("--out")
+        .arg(out)
+        .status()
+        .map_err(|_| UiError::new("dictionary_builder_unavailable"))?;
+    if status.code() == Some(3) {
+        return Err(UiError::new("invalid_dictionary_source"));
     }
-    Ok(name.to_owned())
+    if !status.success()
+        || !out.join(DataRoot::DICTIONARY_CACHE).is_file()
+        || !out.join(DataRoot::DICTIONARY_MANIFEST).is_file()
+    {
+        return Err(UiError::new("dictionary_build_failed"));
+    }
+    Ok(())
+}
+
+fn dictionary_write_failed(_error: io::Error) -> UiError {
+    UiError::new("dictionary_write_failed")
 }
 
 fn read_source(path: &Path) -> Result<Vec<u8>, UiError> {
@@ -198,4 +162,9 @@ fn read_source(path: &Path) -> Result<Vec<u8>, UiError> {
         return Err(UiError::new("dictionary_file_too_large"));
     }
     Ok(contents)
+}
+
+#[cfg(test)]
+mod tests {
+    crate::settings::tests::yivacy_tests!(dictionaries);
 }

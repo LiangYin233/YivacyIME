@@ -14,6 +14,7 @@ use yivacy_engine::{
     YivacyError,
 };
 use yivacy_host::{DataRoot, DataTransaction, ExtensionConfig};
+use yivacy_ipc::candidate::{key_candidate_viewport, valid_page_starts};
 use yivacy_ipc::engine::{
     error_code, ClientRole, EngineHello, EngineRequest, EngineResponse, EngineStatus, InputMode,
     KeyCandidateViewport, KeyDecisionResponse, KeyEffect, KeyPreflightRule, KeyRouteRequest,
@@ -22,7 +23,7 @@ use yivacy_ipc::engine::{
 use yivacy_ipc::{
     validate_identifier, CandidateIntent, CandidateItem, CandidateNav, CandidateSnapshot,
     CandidateStateUpdate, CandidateViewport, HostCandidateBatch, ProtocolErrorCode, ScreenRect,
-    UiPush, MAX_CANDIDATES,
+    UiPush,
 };
 use yivacy_user::LearningStore;
 
@@ -207,7 +208,6 @@ struct CandidateProjection {
     page: usize,
     selection: Option<usize>,
     navigation_id: u32,
-    viewport: Option<CandidateViewport>,
 }
 
 impl CandidateProjection {
@@ -222,7 +222,6 @@ impl CandidateProjection {
             .step_by(DEFAULT_PAGE_SIZE)
             .collect();
         self.page = self.selection.map_or(0, |index| self.page_for(index));
-        self.viewport = (!self.candidates.is_empty()).then(|| self.page_viewport());
     }
 
     fn page_for(&self, index: usize) -> usize {
@@ -240,7 +239,6 @@ impl CandidateProjection {
         self.page = 0;
         self.selection = None;
         self.navigation_id = 0;
-        self.viewport = None;
     }
 
     fn apply_snapshot(
@@ -295,30 +293,6 @@ impl CandidateProjection {
         self.candidates.iter().any(|item| item.id == id)
     }
 
-    fn page_span(&self) -> (usize, usize) {
-        let start = self.pages.get(self.page).copied().unwrap_or(0) as usize;
-        let end = self
-            .pages
-            .get(self.page + 1)
-            .copied()
-            .map_or(self.candidates.len(), |end| end as usize);
-        (start, end.max(start))
-    }
-
-    fn page_viewport(&self) -> CandidateViewport {
-        let (start, end) = self.page_span();
-        CandidateViewport {
-            page_starts: self.pages.clone(),
-            navigation_id: self.navigation_id,
-            page_index: u16::try_from(self.page).unwrap_or(u16::MAX),
-            generation: self.generation,
-            selected_index: self
-                .selection
-                .filter(|index| *index >= start && *index < end)
-                .and_then(|index| u32::try_from(index - start).ok()),
-        }
-    }
-
     fn project_navigation(&mut self, nav: CandidateNav) -> Option<CandidateIntent> {
         if self.candidates.is_empty() || !nav.is_valid() {
             return None;
@@ -350,7 +324,6 @@ impl CandidateProjection {
             }
         }
         self.navigation_id = navigation_id;
-        self.viewport = Some(self.page_viewport());
         Some(CandidateIntent::new(navigation_id, nav))
     }
 
@@ -359,7 +332,7 @@ impl CandidateProjection {
             return false;
         }
         let count = self.candidates.len();
-        if count == 0 {
+        if !valid_page_starts(&viewport.page_starts, count) {
             return false;
         }
         let page = usize::from(viewport.page_index);
@@ -369,45 +342,18 @@ impl CandidateProjection {
         let end = viewport
             .page_starts
             .get(page + 1)
-            .copied()
-            .unwrap_or(u32::try_from(count).unwrap_or(u32::MAX));
-        let page_len = end.saturating_sub(start);
-        if end as usize > count
-            || page_len == 0
-            || page_len as usize > MAX_CANDIDATES
-            || viewport
-                .selected_index
-                .is_some_and(|index| index >= page_len)
+            .map_or(count, |&next| next as usize);
+        if viewport
+            .selected_index
+            .is_some_and(|index| index as usize >= end - start as usize)
         {
             return false;
         }
-        let starts_at_zero = viewport.page_starts.first() == Some(&0);
-        let strictly_increasing = viewport.page_starts.windows(2).all(|w| w[0] < w[1]);
-        let last_in_bounds = viewport
-            .page_starts
-            .last()
-            .is_some_and(|last| (*last as usize) < count);
-        let spans_valid = viewport
-            .page_starts
-            .iter()
-            .enumerate()
-            .all(|(idx, &page_start)| {
-                let s = page_start as usize;
-                let e = viewport
-                    .page_starts
-                    .get(idx + 1)
-                    .map_or(count, |&next| next as usize);
-                e.saturating_sub(s) <= MAX_CANDIDATES
-            });
-        if !(starts_at_zero && strictly_increasing && last_in_bounds && spans_valid) {
-            return false;
-        }
-        self.pages = viewport.page_starts.clone();
+        self.pages = viewport.page_starts;
         self.page = page;
         self.selection = viewport
             .selected_index
             .map(|index| (start + index) as usize);
-        self.viewport = Some(viewport);
         true
     }
 
@@ -419,18 +365,13 @@ impl CandidateProjection {
         if snapshot.preedit.is_empty() || !candidates_current || !self.selectable {
             return None;
         }
-        let viewport = self.viewport.as_ref()?;
-        let page = usize::from(viewport.page_index);
-        let &page_start = viewport.page_starts.get(page)?;
-        let count = u32::try_from(self.candidates.len()).unwrap_or(u32::MAX);
-        let end = viewport.page_starts.get(page + 1).copied().unwrap_or(count);
-        let page_len = u16::try_from(end.checked_sub(page_start)?).ok()?;
-        Some(KeyCandidateViewport {
-            generation: viewport.generation,
-            page_start,
-            page_len,
-            selected_index: viewport.selected_index,
-        })
+        key_candidate_viewport(
+            &self.pages,
+            self.candidates.len(),
+            self.generation,
+            self.page,
+            self.selection,
+        )
     }
 }
 

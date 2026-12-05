@@ -1,8 +1,9 @@
 //! Minimal candidate list state for UIless native `ITfCandidateListUIElement` hosts.
 
 use windows::Win32::Foundation::E_INVALIDARG;
+use yivacy_ipc::candidate::{key_candidate_viewport, valid_page_starts};
 use yivacy_ipc::engine::KeyCandidateViewport;
-use yivacy_ipc::{CandidateNav, HostCandidateBatch, HostCandidateItem, MAX_CANDIDATES};
+use yivacy_ipc::{CandidateNav, HostCandidateBatch, HostCandidateItem};
 
 #[derive(Default)]
 pub(super) struct HostCandidateList {
@@ -73,15 +74,7 @@ impl HostCandidateList {
     }
 
     pub(super) fn set_pages(&mut self, pages: &[u32]) -> windows::core::Result<()> {
-        let count = self.candidates.len();
-        let valid = pages.first() == Some(&0)
-            && pages.array_windows::<2>().all(|pair| pair[0] < pair[1])
-            && pages.last().is_some_and(|last| (*last as usize) < count)
-            && pages.iter().enumerate().all(|(i, &start)| {
-                let end = pages.get(i + 1).map_or(count, |&next| next as usize);
-                end.saturating_sub(start as usize) <= MAX_CANDIDATES
-            });
-        if !valid {
+        if !valid_page_starts(pages, self.candidates.len()) {
             return Err(E_INVALIDARG.into());
         }
         self.pages = pages.to_vec();
@@ -126,20 +119,13 @@ impl HostCandidateList {
         if !composing || !self.selectable || self.candidates.is_empty() {
             return None;
         }
-        let &page_start = self.pages.get(self.page)?;
-        let count = u32::try_from(self.candidates.len()).unwrap_or(u32::MAX);
-        let end = self.pages.get(self.page + 1).copied().unwrap_or(count);
-        let page_len = u16::try_from(end.checked_sub(page_start)?).ok()?;
-        let selected_index = self
-            .selection
-            .filter(|&i| i >= page_start as usize && i < end as usize)
-            .and_then(|i| u32::try_from(i - page_start as usize).ok());
-        Some(KeyCandidateViewport {
-            generation: self.generation,
-            page_start,
-            page_len,
-            selected_index,
-        })
+        key_candidate_viewport(
+            &self.pages,
+            self.candidates.len(),
+            self.generation,
+            self.page,
+            self.selection,
+        )
     }
 }
 

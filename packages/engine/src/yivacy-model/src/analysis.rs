@@ -295,7 +295,8 @@ fn effective_correction_edit_penalty_q16(full_spelling_coverage: bool) -> i32 {
 
 impl SegmentationAnalysis {
     /// Builds one bounded analysis using default engine parameters.
-    pub fn new(dictionary: &MemoryDictionary, code: &str, max_correction_edits: u8) -> Self {
+    #[cfg(test)]
+    pub(crate) fn new(dictionary: &MemoryDictionary, code: &str, max_correction_edits: u8) -> Self {
         Self::new_incremental(
             dictionary,
             code,

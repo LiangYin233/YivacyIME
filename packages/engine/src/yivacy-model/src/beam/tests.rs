@@ -186,8 +186,7 @@ macro_rules! yivacy_tests {
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
-                    previous_analysis: None,
-                    previous_beam_cache: None,
+                    previous_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -223,8 +222,7 @@ macro_rules! yivacy_tests {
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
-                    previous_analysis: None,
-                    previous_beam_cache: None,
+                    previous_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -1155,8 +1153,7 @@ macro_rules! yivacy_tests {
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
-                    previous_analysis: None,
-                    previous_beam_cache: None,
+                    previous_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -1177,8 +1174,7 @@ macro_rules! yivacy_tests {
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
-                    previous_analysis: None,
-                    previous_beam_cache: None,
+                    previous_cache: None,
                     cancellation: None,
                 },
                 &IdentityProjection,
@@ -1233,8 +1229,7 @@ macro_rules! yivacy_tests {
 
             for use_gram in [false, true] {
                 let octagram = use_gram.then_some(&model);
-                let mut prev_analysis = None;
-                let mut prev_beam = None;
+                let mut previous_cache = None;
                 let full_input = "womenxiawuqutushuguan";
                 for end in 1..=full_input.len() {
                     let prefix = &full_input[..end];
@@ -1250,8 +1245,7 @@ macro_rules! yivacy_tests {
                             reranker_context: "",
                             prior_utf16_len: 0,
                             parameters: &params,
-                            previous_analysis: prev_analysis.as_ref(),
-                            previous_beam_cache: prev_beam.as_ref(),
+                            previous_cache: previous_cache.as_ref(),
                             cancellation: None,
                         },
                         &LocalIdentityProjection,
@@ -1270,8 +1264,7 @@ macro_rules! yivacy_tests {
                             reranker_context: "",
                             prior_utf16_len: 0,
                             parameters: &params,
-                            previous_analysis: None,
-                            previous_beam_cache: None,
+                            previous_cache: None,
                             cancellation: None,
                         },
                         &LocalIdentityProjection,
@@ -1282,8 +1275,7 @@ macro_rules! yivacy_tests {
                         inc.candidates, fresh.candidates,
                         "mismatch on prefix={prefix} use_gram={use_gram}"
                     );
-                    prev_analysis = Some(inc.analysis);
-                    prev_beam = inc.beam_cache;
+                    previous_cache = Some(inc.cache);
                 }
 
                 // Also verify backspace transition matches fresh decode.
@@ -1299,8 +1291,7 @@ macro_rules! yivacy_tests {
                         reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: &params,
-                        previous_analysis: prev_analysis.as_ref(),
-                        previous_beam_cache: prev_beam.as_ref(),
+                        previous_cache: previous_cache.as_ref(),
                         cancellation: None,
                     },
                     &LocalIdentityProjection,
@@ -1319,8 +1310,7 @@ macro_rules! yivacy_tests {
                         reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: &params,
-                        previous_analysis: None,
-                        previous_beam_cache: None,
+                        previous_cache: None,
                         cancellation: None,
                     },
                     &LocalIdentityProjection,

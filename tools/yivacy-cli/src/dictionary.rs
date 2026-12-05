@@ -4,10 +4,7 @@ use std::path::{Path, PathBuf};
 use yivacy_rime_import::{build_directory, build_file, BuildReport, DiagnosticSeverity};
 use yivacy_types::ErrorCode;
 
-/// Compiled dictionary image written by `dict build`.
-const IMAGE_FILE: &str = "dictionary.bin";
-/// Build manifest written next to the compiled image.
-const MANIFEST_FILE: &str = "manifest.json";
+use yivacy_host::DataRoot;
 
 /// Dictionary source commands.
 #[derive(Subcommand)]
@@ -96,11 +93,16 @@ fn build(source: &Path, out: &Path) -> i32 {
             return 3;
         }
     };
-    if host_file::write_atomic(&out.join(IMAGE_FILE), report.dictionary.to_image_bytes()).is_err() {
+    if host_file::write_atomic(
+        &out.join(DataRoot::DICTIONARY_CACHE),
+        report.dictionary.to_image_bytes(),
+    )
+    .is_err()
+    {
         eprintln!("dictionary image write failed");
         return 4;
     }
-    if host_file::write_atomic(&out.join(MANIFEST_FILE), &manifest).is_err() {
+    if host_file::write_atomic(&out.join(DataRoot::DICTIONARY_MANIFEST), &manifest).is_err() {
         eprintln!("dictionary manifest write failed");
         return 4;
     }

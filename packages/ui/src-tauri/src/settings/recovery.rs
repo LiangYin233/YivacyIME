@@ -117,7 +117,7 @@ pub(crate) fn restore(
     }
 }
 
-/// Reads the bundled dictionary source and emoji defaults.
+/// Loads bundled extension defaults.
 pub(crate) fn bundled_resources(
     program_dir: &std::path::Path,
 ) -> Result<yivacy_host::InstalledResources, UiError> {
@@ -132,13 +132,14 @@ pub(crate) fn restore_runtime(
     resources: &yivacy_host::InstalledResources,
 ) -> Result<Option<String>, UiError> {
     with_engine_paused(root, false, |transaction| {
+        super::ensure_layout(transaction)?;
+        let stage = super::dictionaries::compile_dictionary(transaction)?;
         let backup_path = backup_config(transaction, file)?;
         resources
             .restore(transaction)
             .map_err(|_| UiError::new("config_restore_resources_failed"))?;
-        let built = super::dictionaries::build_from_directory(&root.dictionary_dir())?;
         transaction
-            .write_dictionary_build(&built.image, &built.manifest)
+            .publish_dictionary(&stage, yivacy_host::DictionaryEdit::Rebuild)
             .map_err(|_| UiError::new("config_restore_resources_failed"))?;
         Ok(backup_path)
     })

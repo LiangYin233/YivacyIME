@@ -290,6 +290,33 @@ macro_rules! yivacy_tests {
         use super::*;
 
         #[test]
+        fn failed_dictionary_publication_reverses_source_moves_before_image_replacement() {
+            let dir = TempDir::new("dictionary-publish");
+            let root = DataRoot::from_path(dir.path().join("data")).unwrap();
+            root.ensure_layout().unwrap();
+            let mut tx = root.transaction();
+            tx.write_dictionary_build(b"old image", b"old manifest").unwrap();
+
+            let stage = root.stage_resource().unwrap();
+            let first = "first.dict.yaml".to_owned();
+            let missing = "missing.dict.yaml".to_owned();
+            fs::write(stage.directory().join(&first), b"first").unwrap();
+            fs::write(stage.directory().join(DataRoot::DICTIONARY_CACHE), b"new image").unwrap();
+            assert!(tx.publish_dictionary(&stage, DictionaryEdit::Import(&[first.clone(), missing])).is_err());
+            assert!(!root.dictionary_source_path(&first).unwrap().exists());
+            assert_eq!(fs::read(stage.directory().join(&first)).unwrap(), b"first");
+
+            let original = "original.dict.yaml";
+            let original_path = root.dictionary_source_path(original).unwrap();
+            fs::write(&original_path, b"original").unwrap();
+            let failed = root.stage_resource().unwrap();
+            assert!(tx.publish_dictionary(&failed, DictionaryEdit::Remove(original)).is_err());
+            assert_eq!(fs::read(original_path).unwrap(), b"original");
+            assert_eq!(fs::read(root.dictionary_cache()).unwrap(), b"old image");
+            assert_eq!(fs::read(root.dictionary_manifest()).unwrap(), b"old manifest");
+        }
+
+        #[test]
         fn data_root_paths_and_atomic_staging_transactions_maintain_crash_invariants() {
             let dir = TempDir::new("tx");
             let root = DataRoot::from_path(dir.path()).unwrap();

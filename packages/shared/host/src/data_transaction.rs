@@ -7,7 +7,7 @@ use crate::{
 use garde::Validate;
 use serde::Serialize;
 use std::{
-    fs::File,
+    fs::{self, File},
     io::{self, Read, Write},
     ops::Deref,
     path::{Path, PathBuf},
@@ -15,7 +15,7 @@ use std::{
 };
 use yivacy_ipc::validate_identifier;
 
-/// A private Octagram model directory staged on the same volume as its data root.
+/// A private resource directory staged beside its data root.
 /// Dropping an unpublished stage removes only this directory.
 #[derive(Debug)]
 pub struct StagedResource {
@@ -23,6 +23,11 @@ pub struct StagedResource {
 }
 
 impl StagedResource {
+    /// The private directory available to the resource builder.
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
     pub fn payload_path(&self) -> PathBuf {
         self.directory.join(DataRoot::OCTAGRAM_PAYLOAD)
     }
@@ -32,6 +37,14 @@ impl Drop for StagedResource {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.directory);
     }
+}
+
+/// Source changes included in a staged dictionary build.
+#[derive(Clone, Copy, Debug)]
+pub enum DictionaryEdit<'a> {
+    Import(&'a [String]),
+    Remove(&'a str),
+    Rebuild,
 }
 
 /// Serializes every writer in this process for the transaction's lifetime.
@@ -83,25 +96,60 @@ impl DataTransaction<'_> {
         Ok(parameters)
     }
 
-    /// Writes one flat `*.dict.yaml` source, replacing any previous content.
-    pub fn write_dictionary_source(
+    /// Publishes staged source changes, then replaces the image and its manifest.
+    /// On failure before image replacement, attempts to restore every moved source.
+    /// The manifest is published last and the engine reads only the image.
+    pub fn publish_dictionary(
         &mut self,
-        file: &str,
-        bytes: &[u8],
-    ) -> Result<PathBuf, ConfigError> {
-        let path = self.dictionary_source(file)?;
-        files::write_atomic(&path, bytes)
-            .map_err(|error| ConfigError::new(&path, DataError::Io, error))?;
-        Ok(path)
+        stage: &StagedResource,
+        edit: DictionaryEdit<'_>,
+    ) -> Result<(), ConfigError> {
+        let dir = stage.directory();
+        let moves = match edit {
+            DictionaryEdit::Import(files) => files
+                .iter()
+                .map(|file| Ok((dir.join(file), self.dictionary_source(file)?)))
+                .collect::<Result<Vec<_>, ConfigError>>()?,
+            DictionaryEdit::Remove(file) => {
+                vec![(self.dictionary_source(file)?, dir.join(file))]
+            }
+            DictionaryEdit::Rebuild => Vec::new(),
+        };
+        // A source move must never overwrite an existing entry.
+        for (_, target) in &moves {
+            let error = match fs::symlink_metadata(target) {
+                Ok(_) => io::ErrorKind::AlreadyExists.into(),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => error,
+            };
+            return Err(ConfigError::new(target, DataError::Io, error));
+        }
+
+        let cache = self.dictionary_cache();
+        let mut applied_count = 0;
+        let replaced = (|| {
+            for (source, target) in &moves {
+                rename_dictionary_file(source, target)?;
+                applied_count += 1;
+            }
+            rename_dictionary_file(&dir.join(DataRoot::DICTIONARY_CACHE), &cache)
+        })();
+        if let Err(error) = replaced {
+            let mut rollback_error = None;
+            for (source, target) in moves[..applied_count].iter().rev() {
+                if let Err(error) = rename_dictionary_file(target, source) {
+                    rollback_error.get_or_insert(error);
+                }
+            }
+            return Err(rollback_error.unwrap_or(error));
+        }
+        rename_dictionary_file(
+            &dir.join(DataRoot::DICTIONARY_MANIFEST),
+            &self.dictionary_manifest(),
+        )
     }
 
-    pub fn remove_dictionary_source(&mut self, file: &str) -> Result<(), ConfigError> {
-        let path = self.dictionary_source(file)?;
-        std::fs::remove_file(&path).map_err(|error| ConfigError::new(&path, DataError::Io, error))
-    }
-
-    /// Publishes a compiled image before its manifest so a partially written
-    /// build never pairs a new image with a stale manifest.
+    /// Replaces the engine image before publishing the settings manifest.
     pub fn write_dictionary_build(
         &mut self,
         image: &[u8],
@@ -273,6 +321,10 @@ impl DataTransaction<'_> {
     }
 }
 
+fn rename_dictionary_file(source: &Path, target: &Path) -> Result<(), ConfigError> {
+    fs::rename(source, target).map_err(|error| ConfigError::new(target, DataError::Io, error))
+}
+
 static NEXT_STAGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Serializes the writers that share this process. Cross-process exclusion is
@@ -302,7 +354,7 @@ impl DataRoot {
         mut source: impl Read,
         metadata: &impl Serialize,
     ) -> io::Result<StagedResource> {
-        let staged = self.create_staged_octagram_model()?;
+        let staged = self.stage_resource()?;
         let mut payload = File::create_new(staged.payload_path())?;
         io::copy(&mut source, &mut payload)?;
         payload.sync_all()?;
@@ -313,7 +365,8 @@ impl DataRoot {
         Ok(staged)
     }
 
-    fn create_staged_octagram_model(&self) -> io::Result<StagedResource> {
+    /// Creates an unreferenced directory for a resource on the data root's volume.
+    pub fn stage_resource(&self) -> io::Result<StagedResource> {
         let staging = staging_parent(self)?;
         std::fs::create_dir_all(&staging)?;
         loop {

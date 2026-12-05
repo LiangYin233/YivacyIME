@@ -25,7 +25,6 @@ pub(crate) fn engine_server_path() -> Result<std::path::PathBuf, UiError> {
 }
 
 /// The packaged CLI that compiles dictionary sources into the cache.
-#[cfg(not(test))]
 pub(crate) fn cli_path() -> Result<std::path::PathBuf, UiError> {
     let current =
         std::env::current_exe().map_err(|_| UiError::new("dictionary_builder_unavailable"))?;

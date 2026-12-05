@@ -1291,7 +1291,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.28.4"
+version = "0.29.0"
 dependencies = [
  "chrono",
  "semver",
@@ -1306,7 +1306,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-cli"
-version = "0.28.4"
+version = "0.29.0"
 dependencies = [
  "clap",
  "serde_json",
@@ -1359,18 +1359,19 @@ dependencies = [
 
 [[package]]
 name = "yivacy-harness"
-version = "0.28.4"
+version = "0.29.0"
 dependencies = [
  "clap",
  "serde",
  "serde_json",
  "yivacy-engine",
+ "yivacy-host",
  "yivacy-user",
 ]
 
 [[package]]
 name = "yivacy-host"
-version = "0.28.4"
+version = "0.29.0"
 dependencies = [
  "chrono",
  "garde",
@@ -1386,7 +1387,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-ipc"
-version = "0.28.4"
+version = "0.29.0"
 dependencies = [
  "rmp-serde",
  "serde",
@@ -1429,7 +1430,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-rime-import"
-version = "0.28.4"
+version = "0.29.0"
 dependencies = [
  "opencc-fmmseg",
  "pinyin",
@@ -1450,7 +1451,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-tsf"
-version = "0.28.4"
+version = "0.29.0"
 dependencies = [
  "parking_lot",
  "serde_json",
@@ -1484,7 +1485,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-winpipe"
-version = "0.28.4"
+version = "0.29.0"
 dependencies = [
  "windows",
  "yivacy-ipc",
@@ -1492,7 +1493,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-winres"
-version = "0.28.4"
+version = "0.29.0"
 
 [[package]]
 name = "zmij"

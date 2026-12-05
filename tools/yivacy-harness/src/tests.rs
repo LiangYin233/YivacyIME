@@ -66,7 +66,8 @@ macro_rules! yivacy_tests {
                         repeat: 3,
                         changed_default: true,
                     }],
-                    prior_commits: Vec::new(),
+                    before: Vec::new(),
+                    pair: None,
                 },
                 EvaluationCase {
                     id: "baseline-clean".into(),
@@ -74,7 +75,8 @@ macro_rules! yivacy_tests {
                     expected: "北京".into(),
                     tag: "base".into(),
                     learning_events: Vec::new(),
-                    prior_commits: Vec::new(),
+                    before: Vec::new(),
+                    pair: None,
                 },
             ];
 
@@ -92,7 +94,28 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn prior_commits_seed_the_session_before_the_case_input() {
+        fn semantic_fixtures_have_valid_pairs_and_disjoint_targets() {
+            let regression: Vec<EvaluationCase> = serde_json::from_str(include_str!(
+                "../../../tests/fixtures/semantic-regression.json"
+            ))
+            .unwrap();
+            let calibration: Vec<EvaluationCase> = serde_json::from_str(include_str!(
+                "../../../tests/fixtures/semantic-calibration.json"
+            ))
+            .unwrap();
+
+            validate_cases(&regression).unwrap();
+            validate_cases(&calibration).unwrap();
+
+            let regression_targets: std::collections::BTreeSet<_> =
+                regression.iter().map(|case| &case.expected).collect();
+            assert!(calibration
+                .iter()
+                .all(|case| !regression_targets.contains(&case.expected)));
+        }
+
+        #[test]
+        fn replay_selects_the_intended_non_default_context() {
             let engine = eval_engine();
             let cases = vec![EvaluationCase {
                 id: "seeded".into(),
@@ -100,12 +123,24 @@ macro_rules! yivacy_tests {
                 expected: "西安".into(),
                 tag: "context".into(),
                 learning_events: Vec::new(),
-                prior_commits: vec!["beijing".into()],
+                before: vec![
+                    ReplayStep::Type {
+                        code: "beijing".into(),
+                    },
+                    ReplayStep::Select {
+                        text: "背景".into(),
+                        expected: Some("背景".into()),
+                    },
+                ],
+                pair: None,
             }];
 
             let report = evaluate_engine(&engine, &cases, true).unwrap();
             assert_eq!(report.total, 1);
-            assert_eq!(report.results[0].expected_rank, Some(1));
+            let result = &report.results[0];
+            assert!(result.replay_passed);
+            assert_eq!(result.replay[0].actual_commit.as_deref(), Some("背景"));
+            assert_eq!(result.expected_rank, Some(1));
         }
     };
 }

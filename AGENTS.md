@@ -77,7 +77,7 @@ To release, commit release changes first and run `cargo xtask release <engine|ap
 
 - `cargo xtask check`: Runs formatting, clippy, dependency boundary checks, and `version check` across all three workspaces.
 - `cargo xtask verify`: Runs `check` plus tests (including UI tests), packaged UI build, and harness fixtures.
-- `decoder-1000`: Run **only** when changing engine algorithms (candidate recall, segmentation, decoding, scoring, ranking, correction, abbreviation); ENGINE workspace edits alone do not qualify. For behavior-preserving refactors, display/UI/TSF/IPC/packaging/doc/test changes, validate with focused unit tests, integration tests, or golden snapshots instead.
+- Semantic Bench (`tests/fixtures/semantic-regression.json`): Run when changing candidate recall, segmentation, decoding, scoring, ranking, correction, or abbreviation, and when changing the Bench itself. Use `semantic-calibration.json` for tuning. For behavior-preserving refactors and display/UI/TSF/IPC/packaging/doc/test changes, use focused checks or golden snapshots.
 
 ### Packaging & runtime resources
 

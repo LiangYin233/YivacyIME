@@ -3,15 +3,15 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{BufWriter, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 #[cfg(feature = "benchmark-timings")]
 use yivacy_engine::CandidateStageTimings;
 use yivacy_engine::{
-    load_image_file, Action, Candidate, CandidateSource, ContextScoreSnapshot, Engine,
-    ExtensionConfig, LearningEvent, LearningSelectionSignal, LearningSink, LearningToken,
-    NeuralReranker, NeuralRerankerPaths, OctagramModel,
+    load_image_file, Action, Candidate, CandidateAttribute, CandidateSource, ContextScoreSnapshot,
+    Engine, ExtensionConfig, LearningEvent, LearningSelectionSignal, LearningSink, LearningToken,
+    NeuralReranker, NeuralRerankerPaths, OctagramModel, Session, SnapshotStatus,
 };
 use yivacy_user::UserOverlay;
 
@@ -24,9 +24,43 @@ pub struct EvaluationCase {
     pub tag: String,
     #[serde(default)]
     pub learning_events: Vec<EvaluationLearningEvent>,
-    /// Pinyin codes committed before `code` to seed the session's left context.
     #[serde(default)]
-    pub prior_commits: Vec<String>,
+    pub before: Vec<ReplayStep>,
+    pub pair: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ReplayStep {
+    Type {
+        code: String,
+    },
+    Backspace,
+    Commit {
+        expected: String,
+    },
+    Select {
+        text: String,
+        expected: Option<String>,
+    },
+    Literal {
+        text: String,
+    },
+    Reset,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ReplayCheck {
+    pub step: usize,
+    pub expected_commit: Option<String>,
+    pub actual_commit: Option<String>,
+    pub missing_candidate: Option<String>,
+}
+
+impl ReplayCheck {
+    fn passed(&self) -> bool {
+        self.missing_candidate.is_none() && self.actual_commit == self.expected_commit
+    }
 }
 
 /// A committed phrase used to build an isolated user-learning snapshot for one case.
@@ -73,12 +107,47 @@ pub struct CaseResult {
     pub code: String,
     pub expected: String,
     pub expected_rank: Option<usize>,
-    pub candidates: Vec<Candidate>,
+    pub expected_marked_onnx: bool,
+    pub pair: Option<String>,
+    pub replay: Vec<ReplayCheck>,
+    pub replay_passed: bool,
+    pub final_idle: bool,
     pub refreshes: usize,
     pub elapsed_ms: f64,
     pub refresh_max_ms: f64,
     pub committed: Option<String>,
-    pub commit_result: Option<yivacy_engine::CommitResult>,
+}
+
+impl CaseResult {
+    fn committed_correctly(&self) -> bool {
+        self.replay_passed && self.final_idle && self.committed.as_deref() == Some(&self.expected)
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct EvaluationSlice {
+    pub total: usize,
+    pub replay_passed: usize,
+    pub top1: usize,
+    pub top3: usize,
+    pub top5: usize,
+    pub recalled: usize,
+    pub correct_commits: usize,
+    pub expected_marked_onnx: usize,
+    pub case_refresh_max_p95_ms: Option<f64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PairSummary {
+    pub total: usize,
+    pub replay_passed: usize,
+    pub both_top1: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct EvaluationArtifact {
+    pub path: PathBuf,
+    pub sha256: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -89,6 +158,8 @@ pub struct EvaluationReport {
     pub grammar_enabled: bool,
     pub reranker_load_ms: f64,
     pub reranker_enabled: bool,
+    pub reranker_context: bool,
+    pub inputs: BTreeMap<&'static str, EvaluationArtifact>,
     pub incremental: bool,
     pub extensions: ExtensionConfig,
     pub total: usize,
@@ -104,6 +175,8 @@ pub struct EvaluationReport {
     pub refresh_max_ms: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stage_timings: Option<StageTimingReport>,
+    pub slices: BTreeMap<String, EvaluationSlice>,
+    pub pairs: PairSummary,
     pub results: Vec<CaseResult>,
 }
 
@@ -297,13 +370,46 @@ pub fn evaluate_file_with_trace(
         dictionary,
         grammar,
         reranker,
-        cases,
+        cases: cases_path,
         incremental,
         trace: trace_path,
         extensions,
         reranker_context,
     } = *inputs;
-    let cases: Vec<EvaluationCase> = serde_json::from_slice(&std::fs::read(cases)?)?;
+    let case_bytes = std::fs::read(cases_path)?;
+    let cases: Vec<EvaluationCase> = serde_json::from_slice(&case_bytes)?;
+    validate_cases(&cases)?;
+    let mut artifacts = BTreeMap::from([(
+        "cases",
+        EvaluationArtifact {
+            path: cases_path.to_owned(),
+            sha256: yivacy_host::files::sha256_bytes(&case_bytes),
+        },
+    )]);
+    let model_paths = reranker.into_iter().flat_map(|paths| {
+        [
+            ("onnx", Some(paths.onnx_path.as_path())),
+            ("tokenizer", Some(paths.tokenizer_path.as_path())),
+            ("weights", Some(paths.weights_path.as_path())),
+            ("onnx_runtime", paths.dylib_path.as_deref()),
+        ]
+    });
+    for (name, path) in [("dictionary", Some(dictionary)), ("grammar", grammar)]
+        .into_iter()
+        .chain(model_paths)
+    {
+        if let Some(path) = path {
+            let sha256 = yivacy_host::files::sha256_file(path)
+                .map_err(|error| format!("cannot hash {}: {error}", path.display()))?;
+            artifacts.insert(
+                name,
+                EvaluationArtifact {
+                    path: path.to_owned(),
+                    sha256,
+                },
+            );
+        }
+    }
     let start = Instant::now();
     let dictionary = load_image_file(dictionary)?;
     let pack_read_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -340,6 +446,8 @@ pub fn evaluate_file_with_trace(
     report.grammar_enabled = grammar.is_some();
     report.reranker_load_ms = reranker_load_ms;
     report.reranker_enabled = reranker.is_some();
+    report.reranker_context = reranker_context;
+    report.inputs = artifacts;
     Ok(report)
 }
 
@@ -379,23 +487,175 @@ fn write_refresh_trace(
     Ok(())
 }
 
+fn validate_cases(cases: &[EvaluationCase]) -> Result<(), String> {
+    use std::collections::BTreeSet;
+
+    if cases.is_empty() {
+        return Err("evaluation requires at least one case".into());
+    }
+    let mut ids = BTreeSet::new();
+    let mut pairs: BTreeMap<&str, Vec<&EvaluationCase>> = BTreeMap::new();
+    for case in cases {
+        if case.code.is_empty() || case.expected.is_empty() || case.id.is_empty() {
+            return Err(format!(
+                "case {} requires an ID, input and expected text",
+                case.id
+            ));
+        }
+        if !ids.insert(&case.id) {
+            return Err(format!("duplicate case ID {}", case.id));
+        }
+        if let Some(pair) = &case.pair {
+            pairs.entry(pair).or_default().push(case);
+        }
+    }
+    for (pair, members) in pairs {
+        let [left, right] = members.as_slice() else {
+            return Err(format!("pair {pair} must have two cases"));
+        };
+        if left.code != right.code
+            || left.expected == right.expected
+            || left.before.is_empty()
+            || right.before.is_empty()
+        {
+            return Err(format!(
+                "pair {pair} requires the same code, different targets and context"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn replay_before(
+    session: &mut Session,
+    steps: &[ReplayStep],
+    incremental: bool,
+) -> Result<Vec<ReplayCheck>, yivacy_engine::YivacyError> {
+    let mut checks = Vec::new();
+    for (index, step) in steps.iter().enumerate() {
+        let (expected, result) = match step {
+            ReplayStep::Type { code } => {
+                if incremental {
+                    for key in code.chars() {
+                        session.handle(Action::InsertText(key.to_string()))?;
+                    }
+                } else {
+                    session.handle(Action::InsertText(code.clone()))?;
+                }
+                continue;
+            }
+            ReplayStep::Backspace => {
+                session.handle(Action::Backspace)?;
+                continue;
+            }
+            ReplayStep::Reset => {
+                session.handle(Action::Reset)?;
+                continue;
+            }
+            ReplayStep::Commit { expected } => {
+                (Some(expected.clone()), session.handle(Action::Commit)?)
+            }
+            ReplayStep::Literal { text } => (
+                Some(text.clone()),
+                session.handle(Action::CommitText(text.clone()))?,
+            ),
+            ReplayStep::Select { text, expected } => {
+                let Some(candidate) = session
+                    .snapshot()
+                    .candidates
+                    .iter()
+                    .find(|candidate| candidate.text == *text)
+                else {
+                    checks.push(ReplayCheck {
+                        step: index + 1,
+                        expected_commit: expected.clone(),
+                        actual_commit: None,
+                        missing_candidate: Some(text.clone()),
+                    });
+                    break;
+                };
+                (expected.clone(), session.commit_candidate(candidate.id)?)
+            }
+        };
+        let actual = result.committed.map(|commit| commit.text);
+        checks.push(ReplayCheck {
+            step: index + 1,
+            expected_commit: expected,
+            actual_commit: actual,
+            missing_candidate: None,
+        });
+    }
+    Ok(checks)
+}
+
+fn summarize_cases(cases: &[&CaseResult]) -> EvaluationSlice {
+    let top = |limit| {
+        cases
+            .iter()
+            .filter(|result| {
+                result.replay_passed && result.expected_rank.is_some_and(|rank| rank <= limit)
+            })
+            .count()
+    };
+    let mut times: Vec<_> = cases
+        .iter()
+        .filter(|result| result.refreshes > 0)
+        .map(|result| result.refresh_max_ms)
+        .collect();
+    times.sort_by(f64::total_cmp);
+    EvaluationSlice {
+        total: cases.len(),
+        replay_passed: cases.iter().filter(|result| result.replay_passed).count(),
+        top1: top(1),
+        top3: top(3),
+        top5: top(5),
+        recalled: top(usize::MAX),
+        correct_commits: cases
+            .iter()
+            .filter(|result| result.committed_correctly())
+            .count(),
+        expected_marked_onnx: cases
+            .iter()
+            .filter(|result| result.replay_passed && result.expected_marked_onnx)
+            .count(),
+        case_refresh_max_p95_ms: (!times.is_empty()).then(|| percentile(&times, 0.95)),
+    }
+}
+
+fn summarize_pairs(results: &[CaseResult]) -> PairSummary {
+    let mut pairs: BTreeMap<&str, Vec<&CaseResult>> = BTreeMap::new();
+    for result in results {
+        if let Some(pair) = &result.pair {
+            pairs.entry(pair).or_default().push(result);
+        }
+    }
+    PairSummary {
+        total: pairs.len(),
+        replay_passed: pairs
+            .values()
+            .filter(|pair| pair.iter().all(|case| case.replay_passed))
+            .count(),
+        both_top1: pairs
+            .values()
+            .filter(|pair| {
+                pair.iter()
+                    .all(|case| case.replay_passed && case.expected_rank == Some(1))
+            })
+            .count(),
+    }
+}
+
 fn evaluate_engine_inner(
     engine: &Engine,
     cases: &[EvaluationCase],
     incremental: bool,
     mut trace: Option<&mut dyn Write>,
 ) -> Result<EvaluationReport, Box<dyn std::error::Error>> {
-    if cases.is_empty() {
-        return Err("evaluation requires at least one case".into());
-    }
     let mut results = Vec::with_capacity(cases.len());
     let mut refresh_times = Vec::new();
     #[cfg(feature = "benchmark-timings")]
     let mut stage_samples = StageTimingSamples::default();
     for case in cases {
-        if case.code.is_empty() || case.expected.is_empty() {
-            return Err(format!("case {} has empty input or expected text", case.id).into());
-        }
         let case_engine = if case.learning_events.is_empty() {
             engine.clone()
         } else {
@@ -432,19 +692,14 @@ fn evaluate_engine_inner(
                 )))
         };
         let mut session = case_engine.new_session();
-        // Seed committed left context by committing each prior code in sequence.
-        for code in &case.prior_commits {
-            session.edit(Action::InsertText(code.clone()))?;
-            session.refresh_candidates()?;
-            session.handle(Action::Commit)?;
-        }
+        let replay = replay_before(&mut session, &case.before, incremental)
+            .map_err(|error| format!("replay for {}: {error}", case.id))?;
+        let ready = replay.iter().all(|check| check.missing_candidate.is_none())
+            && session.snapshot().status == SnapshotStatus::Idle;
+        let replay_passed = ready && replay.iter().all(ReplayCheck::passed);
         let case_start = Instant::now();
         let mut refresh_max_ms = 0.0_f64;
-        let step_count = if incremental {
-            case.code.chars().count()
-        } else {
-            1
-        };
+        let mut step_count = 0;
         let mut char_buf = [0u8; 4];
         let mut run_step =
             |step_index: usize, text: &str| -> Result<(), Box<dyn std::error::Error>> {
@@ -455,6 +710,7 @@ fn evaluate_engine_inner(
                 let elapsed_ms = elapsed.as_secs_f64() * 1000.0;
                 refresh_max_ms = refresh_max_ms.max(elapsed_ms);
                 refresh_times.push(elapsed_ms);
+                step_count += 1;
                 #[cfg(feature = "benchmark-timings")]
                 stage_samples.record(session.take_candidate_stage_timings(), elapsed.as_nanos());
                 write_refresh_trace(
@@ -465,37 +721,57 @@ fn evaluate_engine_inner(
                 )?;
                 Ok(())
             };
-        if incremental {
-            for (index, letter) in case.code.chars().enumerate() {
-                run_step(index + 1, letter.encode_utf8(&mut char_buf))?;
+        let (expected_rank, expected_marked_onnx, committed, final_idle) = if ready {
+            if incremental {
+                for (index, letter) in case.code.chars().enumerate() {
+                    run_step(index + 1, letter.encode_utf8(&mut char_buf))?;
+                }
+            } else {
+                run_step(1, &case.code)?;
             }
+            let input_length = case.code.chars().count();
+            let matched =
+                session
+                    .snapshot()
+                    .candidates
+                    .iter()
+                    .enumerate()
+                    .find(|(_, candidate)| {
+                        candidate.text == case.expected
+                            && usize::from(candidate.consumed_code_len) == input_length
+                    });
+            let rank = matched.map(|(index, _)| index + 1);
+            let onnx = matched
+                .is_some_and(|(_, candidate)| candidate.has_attribute(CandidateAttribute::Onnx));
+            let committed = session
+                .handle(Action::Commit)?
+                .committed
+                .map(|commit| commit.text);
+            (
+                rank,
+                onnx,
+                committed,
+                session.snapshot().status == SnapshotStatus::Idle,
+            )
         } else {
-            run_step(1, &case.code)?;
-        }
+            (None, false, None, false)
+        };
         let elapsed_ms = case_start.elapsed().as_secs_f64() * 1000.0;
-        let candidates = session.snapshot().candidates.clone();
-        let input_length = case.code.chars().count();
-        let expected_rank = candidates
-            .iter()
-            .position(|candidate| {
-                candidate.text == case.expected
-                    && usize::from(candidate.consumed_code_len) == input_length
-            })
-            .map(|index| index + 1);
-        let commit_result = session.handle(Action::Commit)?.committed;
-        let committed = commit_result.as_ref().map(|commit| commit.text.clone());
         results.push(CaseResult {
             id: case.id.clone(),
             tag: case.tag.clone(),
             code: case.code.clone(),
             expected: case.expected.clone(),
             expected_rank,
-            candidates,
+            expected_marked_onnx,
+            pair: case.pair.clone(),
+            replay,
+            replay_passed,
+            final_idle,
             refreshes: step_count,
             elapsed_ms,
             refresh_max_ms,
             committed,
-            commit_result,
         });
     }
     refresh_times.sort_by(f64::total_cmp);
@@ -503,12 +779,19 @@ fn evaluate_engine_inner(
     let stage_timings = Some(stage_samples.finish());
     #[cfg(not(feature = "benchmark-timings"))]
     let stage_timings = None;
-    let top = |limit| {
-        results
-            .iter()
-            .filter(|result| result.expected_rank.is_some_and(|rank| rank <= limit))
-            .count()
-    };
+    let mut cases_by_tag: BTreeMap<String, Vec<&CaseResult>> = BTreeMap::new();
+    for result in &results {
+        cases_by_tag
+            .entry(result.tag.clone())
+            .or_default()
+            .push(result);
+    }
+    let slices = cases_by_tag
+        .into_iter()
+        .map(|(tag, cases)| (tag, summarize_cases(&cases)))
+        .collect();
+    let total = summarize_cases(&results.iter().collect::<Vec<_>>());
+    let pairs = summarize_pairs(&results);
     Ok(EvaluationReport {
         dictionary_rows: engine.dictionary_size(),
         pack_read_ms: 0.0,
@@ -516,29 +799,31 @@ fn evaluate_engine_inner(
         grammar_enabled: false,
         reranker_load_ms: 0.0,
         reranker_enabled: false,
+        reranker_context: false,
+        inputs: BTreeMap::new(),
         incremental,
         extensions: engine.extension_config(),
-        total: results.len(),
-        top1: top(1),
-        top3: top(3),
-        top5: top(5),
-        recalled: top(usize::MAX),
-        correct_commits: results
-            .iter()
-            .filter(|result| result.committed.as_deref() == Some(result.expected.as_str()))
-            .count(),
+        total: total.total,
+        top1: total.top1,
+        top3: total.top3,
+        top5: total.top5,
+        recalled: total.recalled,
+        correct_commits: total.correct_commits,
         refresh_count: refresh_times.len(),
         refresh_p50_ms: percentile(&refresh_times, 0.50),
         refresh_p95_ms: percentile(&refresh_times, 0.95),
         refresh_p99_ms: percentile(&refresh_times, 0.99),
         refresh_max_ms: *refresh_times.last().unwrap_or(&0.0),
         stage_timings,
+        slices,
+        pairs,
         results,
     })
 }
 
 fn percentile(sorted: &[f64], quantile: f64) -> f64 {
-    sorted[((sorted.len() as f64 * quantile).ceil() as usize).saturating_sub(1)]
+    let index = ((sorted.len() as f64 * quantile).ceil() as usize).saturating_sub(1);
+    sorted.get(index).copied().unwrap_or_default()
 }
 
 #[cfg(feature = "benchmark-timings")]

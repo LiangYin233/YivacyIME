@@ -728,47 +728,63 @@ fn parse_rime_row<'a>(
     ws_tokens: &mut Vec<&'a str>,
 ) -> Option<ParsedRow<'a>> {
     if line.contains('\t') {
-        tab_parts.clear();
-        tab_parts.extend(line.split('\t').map(str::trim));
-        if layout.allow_omitted_code
-            && layout.code.is_some()
-            && tab_parts.len() == 2
-            && token_looks_like_weight(tab_parts[1])
-        {
-            return Some(ParsedRow {
-                text: Cow::Borrowed(tab_parts[0]),
-                code: None,
-                weight: Some(tab_parts[1]),
-                annotation: None,
-            });
-        }
-        let missing = layout.len.saturating_sub(tab_parts.len());
-        match (missing, layout.weight, layout.trailing_annotation) {
-            (1, _, true) => tab_parts.push(""),
-            (1, Some(weight_index), false) => tab_parts.insert(weight_index, ""),
-            (2, Some(weight_index), true) => {
-                tab_parts.insert(weight_index, "");
-                tab_parts.push("");
-            }
-            _ => {}
-        }
-        if tab_parts.len() < layout.len {
-            return None;
-        }
+        parse_tab_row(line, layout, tab_parts)
+    } else {
+        parse_whitespace_row(line, layout, ws_tokens)
+    }
+}
+
+fn parse_tab_row<'a>(
+    line: &'a str,
+    layout: &ColumnLayout,
+    tab_parts: &mut Vec<&'a str>,
+) -> Option<ParsedRow<'a>> {
+    tab_parts.clear();
+    tab_parts.extend(line.split('\t').map(str::trim));
+    if layout.allow_omitted_code
+        && layout.code.is_some()
+        && tab_parts.len() == 2
+        && token_looks_like_weight(tab_parts[1])
+    {
         return Some(ParsedRow {
-            text: Cow::Borrowed(tab_parts[layout.text]),
-            code: layout
-                .code
-                .map(|code_index| Cow::Borrowed(tab_parts[code_index])),
-            weight: layout.weight.and_then(|i| tab_parts.get(i).copied()),
-            annotation: layout
-                .annotation
-                .or_else(|| (layout.len < tab_parts.len()).then_some(layout.len))
-                .and_then(|i| tab_parts.get(i).copied())
-                .filter(|value| !value.is_empty()),
+            text: Cow::Borrowed(tab_parts[0]),
+            code: None,
+            weight: Some(tab_parts[1]),
+            annotation: None,
         });
     }
+    let missing = layout.len.saturating_sub(tab_parts.len());
+    match (missing, layout.weight, layout.trailing_annotation) {
+        (1, _, true) => tab_parts.push(""),
+        (1, Some(weight_index), false) => tab_parts.insert(weight_index, ""),
+        (2, Some(weight_index), true) => {
+            tab_parts.insert(weight_index, "");
+            tab_parts.push("");
+        }
+        _ => {}
+    }
+    if tab_parts.len() < layout.len {
+        return None;
+    }
+    Some(ParsedRow {
+        text: Cow::Borrowed(tab_parts[layout.text]),
+        code: layout
+            .code
+            .map(|code_index| Cow::Borrowed(tab_parts[code_index])),
+        weight: layout.weight.and_then(|i| tab_parts.get(i).copied()),
+        annotation: layout
+            .annotation
+            .or_else(|| (layout.len < tab_parts.len()).then_some(layout.len))
+            .and_then(|i| tab_parts.get(i).copied())
+            .filter(|value| !value.is_empty()),
+    })
+}
 
+fn parse_whitespace_row<'a>(
+    line: &'a str,
+    layout: &ColumnLayout,
+    ws_tokens: &mut Vec<&'a str>,
+) -> Option<ParsedRow<'a>> {
     ws_tokens.clear();
     ws_tokens.extend(line.split_whitespace());
     let anchor_index = layout.code.unwrap_or(layout.text);

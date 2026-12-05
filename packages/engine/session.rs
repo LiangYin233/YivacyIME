@@ -720,8 +720,6 @@ impl Session {
         let is_extension = next_mode.is_extension();
         let clear_refresh_cache = exits_extension_mode
             || (refresh == CandidateRefresh::Immediate && (code.is_empty() || is_extension));
-        let composing = !code.is_empty() || effective_history_len > 0;
-
         enum PlannedPublish {
             Clear { candidates_current: bool },
             Retain { candidates_current: bool },
@@ -732,7 +730,7 @@ impl Session {
             PlannedPublish::Clear {
                 candidates_current: false,
             }
-        } else if !composing || code.is_empty() {
+        } else if code.is_empty() {
             PlannedPublish::Clear {
                 candidates_current: true,
             }

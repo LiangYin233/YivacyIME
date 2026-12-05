@@ -588,6 +588,43 @@ fn replay_before(
     Ok(checks)
 }
 
+fn engine_for_case(engine: &Engine, learning_events: &[EvaluationLearningEvent]) -> Engine {
+    if learning_events.is_empty() {
+        return engine.clone();
+    }
+    let mut overlay = UserOverlay::default();
+    for event in learning_events {
+        let token_path = event
+            .token_path
+            .iter()
+            .map(|token| LearningToken {
+                code: token.code.clone(),
+                text: token.text.clone(),
+                reading: token.reading.clone(),
+            })
+            .collect();
+        let learning_event = LearningEvent {
+            code: event.code.clone(),
+            text: event.text.clone(),
+            source: CandidateSource::Dictionary,
+            token_path,
+            selection_signals: vec![LearningSelectionSignal {
+                rank: if event.changed_default { 2 } else { 1 },
+                changed_default: event.changed_default,
+            }],
+            permanent: false,
+        };
+        for _ in 0..event.repeat {
+            overlay.increment(&learning_event);
+        }
+    }
+    engine
+        .clone()
+        .with_learning_sink(Arc::new(EvaluationLearningSink(
+            overlay.context_score_snapshot(),
+        )))
+}
+
 fn summarize_cases(cases: &[&CaseResult]) -> EvaluationSlice {
     let top = |limit| {
         cases
@@ -645,6 +682,56 @@ fn summarize_pairs(results: &[CaseResult]) -> PairSummary {
     }
 }
 
+fn build_evaluation_report(
+    engine: &Engine,
+    cases: Vec<CaseResult>,
+    mut refresh_times: Vec<f64>,
+    incremental: bool,
+    stage_timings: Option<StageTimingReport>,
+) -> EvaluationReport {
+    refresh_times.sort_by(f64::total_cmp);
+    let mut cases_by_tag: BTreeMap<String, Vec<&CaseResult>> = BTreeMap::new();
+    for result in &cases {
+        cases_by_tag
+            .entry(result.tag.clone())
+            .or_default()
+            .push(result);
+    }
+    let slices = cases_by_tag
+        .into_iter()
+        .map(|(tag, cases)| (tag, summarize_cases(&cases)))
+        .collect();
+    let total = summarize_cases(&cases.iter().collect::<Vec<_>>());
+    let pairs = summarize_pairs(&cases);
+    EvaluationReport {
+        dictionary_rows: engine.dictionary_size(),
+        pack_read_ms: 0.0,
+        grammar_load_ms: 0.0,
+        grammar_enabled: false,
+        reranker_load_ms: 0.0,
+        reranker_enabled: false,
+        reranker_context: false,
+        inputs: BTreeMap::new(),
+        incremental,
+        extensions: engine.extension_config(),
+        total: total.total,
+        top1: total.top1,
+        top3: total.top3,
+        top5: total.top5,
+        recalled: total.recalled,
+        correct_commits: total.correct_commits,
+        refresh_count: refresh_times.len(),
+        refresh_p50_ms: percentile(&refresh_times, 0.50),
+        refresh_p95_ms: percentile(&refresh_times, 0.95),
+        refresh_p99_ms: percentile(&refresh_times, 0.99),
+        refresh_max_ms: *refresh_times.last().unwrap_or(&0.0),
+        stage_timings,
+        slices,
+        pairs,
+        results: cases,
+    }
+}
+
 fn evaluate_engine_inner(
     engine: &Engine,
     cases: &[EvaluationCase],
@@ -656,41 +743,7 @@ fn evaluate_engine_inner(
     #[cfg(feature = "benchmark-timings")]
     let mut stage_samples = StageTimingSamples::default();
     for case in cases {
-        let case_engine = if case.learning_events.is_empty() {
-            engine.clone()
-        } else {
-            let mut overlay = UserOverlay::default();
-            for event in &case.learning_events {
-                let token_path = event
-                    .token_path
-                    .iter()
-                    .map(|token| LearningToken {
-                        code: token.code.clone(),
-                        text: token.text.clone(),
-                        reading: token.reading.clone(),
-                    })
-                    .collect();
-                let learning_event = LearningEvent {
-                    code: event.code.clone(),
-                    text: event.text.clone(),
-                    source: CandidateSource::Dictionary,
-                    token_path,
-                    selection_signals: vec![LearningSelectionSignal {
-                        rank: if event.changed_default { 2 } else { 1 },
-                        changed_default: event.changed_default,
-                    }],
-                    permanent: false,
-                };
-                for _ in 0..event.repeat {
-                    overlay.increment(&learning_event);
-                }
-            }
-            engine
-                .clone()
-                .with_learning_sink(Arc::new(EvaluationLearningSink(
-                    overlay.context_score_snapshot(),
-                )))
-        };
+        let case_engine = engine_for_case(engine, &case.learning_events);
         let mut session = case_engine.new_session();
         let replay = replay_before(&mut session, &case.before, incremental)
             .map_err(|error| format!("replay for {}: {error}", case.id))?;
@@ -774,51 +827,17 @@ fn evaluate_engine_inner(
             committed,
         });
     }
-    refresh_times.sort_by(f64::total_cmp);
     #[cfg(feature = "benchmark-timings")]
     let stage_timings = Some(stage_samples.finish());
     #[cfg(not(feature = "benchmark-timings"))]
     let stage_timings = None;
-    let mut cases_by_tag: BTreeMap<String, Vec<&CaseResult>> = BTreeMap::new();
-    for result in &results {
-        cases_by_tag
-            .entry(result.tag.clone())
-            .or_default()
-            .push(result);
-    }
-    let slices = cases_by_tag
-        .into_iter()
-        .map(|(tag, cases)| (tag, summarize_cases(&cases)))
-        .collect();
-    let total = summarize_cases(&results.iter().collect::<Vec<_>>());
-    let pairs = summarize_pairs(&results);
-    Ok(EvaluationReport {
-        dictionary_rows: engine.dictionary_size(),
-        pack_read_ms: 0.0,
-        grammar_load_ms: 0.0,
-        grammar_enabled: false,
-        reranker_load_ms: 0.0,
-        reranker_enabled: false,
-        reranker_context: false,
-        inputs: BTreeMap::new(),
-        incremental,
-        extensions: engine.extension_config(),
-        total: total.total,
-        top1: total.top1,
-        top3: total.top3,
-        top5: total.top5,
-        recalled: total.recalled,
-        correct_commits: total.correct_commits,
-        refresh_count: refresh_times.len(),
-        refresh_p50_ms: percentile(&refresh_times, 0.50),
-        refresh_p95_ms: percentile(&refresh_times, 0.95),
-        refresh_p99_ms: percentile(&refresh_times, 0.99),
-        refresh_max_ms: *refresh_times.last().unwrap_or(&0.0),
-        stage_timings,
-        slices,
-        pairs,
+    Ok(build_evaluation_report(
+        engine,
         results,
-    })
+        refresh_times,
+        incremental,
+        stage_timings,
+    ))
 }
 
 fn percentile(sorted: &[f64], quantile: f64) -> f64 {

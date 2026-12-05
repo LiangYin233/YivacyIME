@@ -240,6 +240,21 @@ fn inline_limits(
     Some(limits)
 }
 
+fn candidate_visibility_options(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    state: &CandidateState,
+    should_hide: bool,
+    anchor: ScreenRect,
+) -> (Option<CandidateWindowLimits>, Option<u64>) {
+    if should_hide {
+        (None, Some(arm_hide_fallback(app, state)))
+    } else {
+        state.visibility_generation.fetch_add(1, Ordering::SeqCst);
+        (inline_limits(window, state, anchor), None)
+    }
+}
+
 #[cfg(windows)]
 pub(crate) fn start_candidate_client(app: AppHandle, state: CandidateState) {
     if let Err(error) = candidate_pipe::start_client(move |event| {
@@ -322,12 +337,13 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                     let Ok(window) = candidate_window(&target) else {
                         return;
                     };
-                    let (limits, hide_generation) = if should_hide {
-                        (None, Some(arm_hide_fallback(&target, &current)))
-                    } else {
-                        current.visibility_generation.fetch_add(1, Ordering::SeqCst);
-                        (inline_limits(&window, &current, state.anchor), None)
-                    };
+                    let (limits, hide_generation) = candidate_visibility_options(
+                        &target,
+                        &window,
+                        &current,
+                        should_hide,
+                        state.anchor,
+                    );
                     let _ = window.emit(
                         "candidate-state",
                         CandidateStateEvent {
@@ -506,12 +522,8 @@ fn render_candidate_snapshot(
     let window = candidate_window(app)?;
     let was_visible = window.is_visible().ok();
     let should_hide = !snapshot.visible || (snapshot.selectable && snapshot.candidates.is_empty());
-    let (limits, hide_generation) = if should_hide {
-        (None, Some(arm_hide_fallback(app, state)))
-    } else {
-        state.visibility_generation.fetch_add(1, Ordering::SeqCst);
-        (inline_limits(&window, state, snapshot.anchor), None)
-    };
+    let (limits, hide_generation) =
+        candidate_visibility_options(app, &window, state, should_hide, snapshot.anchor);
     let emit_result = window.emit(
         "candidate-snapshot",
         CandidateView {

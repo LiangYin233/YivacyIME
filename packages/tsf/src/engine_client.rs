@@ -471,23 +471,18 @@ fn read_connection(shared: &Arc<Shared>, stream: &mut PipeStream) {
             break;
         };
         if envelope.request_id == 0 {
-            match envelope.response {
-                EngineResponse::PushEdit(edit) => {
-                    if let Ok(mut queue) = shared.pushes.lock() {
-                        queue.push_back(TsfPush::Edit(edit));
-                    }
-                    shared.wake();
-                }
-                EngineResponse::PushHostCandidates(batch) => {
-                    if let Ok(mut queue) = shared.pushes.lock() {
-                        queue.push_back(TsfPush::HostCandidates(batch));
-                    }
-                    shared.wake();
-                }
+            let push = match envelope.response {
+                EngineResponse::PushEdit(edit) => TsfPush::Edit(edit),
+                EngineResponse::PushHostCandidates(batch) => TsfPush::HostCandidates(batch),
                 _ => {
                     debug::debug_log!("engine", "ignored unexpected push response");
+                    continue;
                 }
+            };
+            if let Ok(mut queue) = shared.pushes.lock() {
+                queue.push_back(push);
             }
+            shared.wake();
             continue;
         }
         let _ = shared

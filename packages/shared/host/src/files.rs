@@ -4,7 +4,7 @@ use crate::DataError;
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use tempfile::{NamedTempFile, PersistError};
+use tempfile::NamedTempFile;
 
 /// Computes a lowercase hex SHA-256 digest from an active hasher.
 pub fn sha256_hex(digest: sha2::Sha256) -> String {
@@ -127,24 +127,12 @@ pub fn stage_temp_file(target: &Path, bytes: &[u8]) -> io::Result<NamedTempFile>
     Ok(file)
 }
 
-/// Atomically replaces `target` with the staged file. On failure the file is
-/// handed back in `staged` so the caller can retry.
-pub fn persist_staged(staged: &mut Option<NamedTempFile>, target: &Path) -> io::Result<()> {
-    let file = staged
-        .take()
-        .expect("a staged file is present until it is persisted");
-    file.persist(target)
-        .map(drop)
-        .map_err(|PersistError { error, file }| {
-            *staged = Some(file);
-            error
-        })
-}
-
 /// Atomically writes host-owned files through a same-directory temporary file.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut staged = Some(stage_temp_file(path, bytes)?);
-    persist_staged(&mut staged, path)
+    stage_temp_file(path, bytes)?
+        .persist(path)
+        .map(drop)
+        .map_err(|error| error.error)
 }
 
 /// Publishes prepared bytes only if a regular destination file is absent.

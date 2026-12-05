@@ -18,7 +18,7 @@ use yivacy_ipc::candidate::{key_candidate_viewport, valid_page_starts};
 use yivacy_ipc::engine::{
     error_code, ClientRole, EngineHello, EngineRequest, EngineResponse, EngineStatus, InputMode,
     KeyCandidateViewport, KeyDecisionResponse, KeyEffect, KeyPreflightRule, KeyRouteRequest,
-    UserDataExportRequest, UserDictionaryPageResponse,
+    TextEdit, UserDataExportRequest, UserDictionaryPageResponse,
 };
 use yivacy_ipc::{
     validate_identifier, CandidateIntent, CandidateItem, CandidateNav, CandidateSnapshot,
@@ -402,6 +402,21 @@ impl ActiveSession {
 
     fn custom_ui(&self) -> bool {
         self.presentation.is_none_or(|pres| pres.custom_ui)
+    }
+
+    fn apply_text_update(
+        &mut self,
+        snapshot: &Snapshot,
+        next_snapshot_revision: &mut u64,
+    ) -> (TextEdit, bool) {
+        let edit = view::text_edit(snapshot, self.session.teardown_policy());
+        let composition_ended = self.projection.apply_snapshot(
+            snapshot,
+            true,
+            self.session.candidates_current(),
+            next_snapshot_revision,
+        );
+        (edit, composition_ended)
     }
 
     fn hide_ui_if_delivered(
@@ -1176,13 +1191,8 @@ impl EngineHost {
             }
         };
         let mut step = HostStep::default();
-        let edit = view::text_edit(&result.snapshot, active.session.teardown_policy());
-        let composition_ended = active.projection.apply_snapshot(
-            &result.snapshot,
-            true,
-            active.session.candidates_current(),
-            &mut self.next_snapshot_revision,
-        );
+        let (edit, composition_ended) =
+            active.apply_text_update(&result.snapshot, &mut self.next_snapshot_revision);
         self.reconcile_after_snapshot(composition_ended, &mut step);
         step.replies
             .push((request_id, EngineResponse::Update(edit)));
@@ -1209,14 +1219,8 @@ impl EngineHost {
             }
         };
         let mut step = HostStep::default();
-        let edit = view::text_edit(&result.snapshot, active.session.teardown_policy());
-        let candidates_current = active.session.candidates_current();
-        let composition_ended = active.projection.apply_snapshot(
-            &result.snapshot,
-            true,
-            candidates_current,
-            &mut self.next_snapshot_revision,
-        );
+        let (edit, composition_ended) =
+            active.apply_text_update(&result.snapshot, &mut self.next_snapshot_revision);
         self.reconcile_after_snapshot(composition_ended, &mut step);
         step.replies
             .push((request_id, EngineResponse::Update(edit)));
@@ -1289,14 +1293,8 @@ impl EngineHost {
         let Ok(result) = active.session.select_candidate_deferred(candidate_id) else {
             return step;
         };
-        let edit = view::text_edit(&result.snapshot, active.session.teardown_policy());
-        let candidates_current = active.session.candidates_current();
-        let composition_ended = active.projection.apply_snapshot(
-            &result.snapshot,
-            true,
-            candidates_current,
-            &mut self.next_snapshot_revision,
-        );
+        let (edit, composition_ended) =
+            active.apply_text_update(&result.snapshot, &mut self.next_snapshot_revision);
         step.pushes.push(HostPush::Tsf {
             connection: active.owner,
             response: EngineResponse::PushEdit(edit),

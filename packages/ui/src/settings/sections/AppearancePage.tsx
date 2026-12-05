@@ -6,13 +6,14 @@ import {
   MAX_CANDIDATE_HIGHLIGHT_MS,
   MIN_CANDIDATES_PER_PAGE,
 } from "../../runtimeContracts";
-import type { CandidateColors, CandidateLayout, CandidateTagConfig, CandidateUiConfig } from "../../types";
+import type { CandidateLayout, CandidateTagConfig, CandidateUiConfig } from "../../types";
 import {
   CANDIDATE_COLOR_KEYS,
   candidateAppearanceStyle,
   candidateThemeForColors,
   candidateThemeStyle,
   DEFAULT_CANDIDATE_UI,
+  type CandidateColorMode,
 } from "../../candidate/appearance";
 import { CANDIDATE_THEMES } from "../../themes";
 import { SettingsSelect } from "../components/SettingsSelect";
@@ -38,7 +39,8 @@ function sameCandidateUi(left: CandidateUiConfig, right: CandidateUiConfig): boo
     && left.enter_ms === right.enter_ms
     && left.exit_ms === right.exit_ms
     && left.highlight_ms === right.highlight_ms
-    && CANDIDATE_COLOR_KEYS.every((key) => left.colors[key] === right.colors[key]);
+    && CANDIDATE_COLOR_KEYS.every((key) => left.colors[key] === right.colors[key]
+      && left.dark_colors[key] === right.dark_colors[key]);
 }
 
 export function AppearancePage() {
@@ -50,7 +52,11 @@ export function AppearancePage() {
   const setDraft = (next: CandidateUiConfig) => setEdits(sameCandidateUi(next, saved) ? null : next);
   const [saving, runPending] = usePendingAction();
   const [previewKey, setPreviewKey] = useState(0);
-  const selectedTheme = candidateThemeForColors(draft.colors);
+  const [colorMode, setColorMode] = useState<CandidateColorMode>("light");
+  const colorKey = colorMode === "dark" ? "dark_colors" : "colors";
+  const lightTheme = candidateThemeForColors(draft.colors);
+  const darkTheme = candidateThemeForColors(draft.dark_colors);
+  const selectedTheme = colorMode === "dark" ? darkTheme : lightTheme;
   const customColors = selectedTheme === undefined;
   const save = () => runPending(async () => {
     if (await update({ type: "candidate_ui", config: draft }, "候选框外观已保存并生效")) {
@@ -62,15 +68,23 @@ export function AppearancePage() {
       <div className="panel-heading"><div><h2>候选显示与外观</h2></div>
         <button className="text-button" disabled={saving} onClick={() => setDraft({
           ...DEFAULT_CANDIDATE_UI,
-          colors: customColors ? draft.colors : DEFAULT_CANDIDATE_UI.colors,
-        })}>{customColors ? "恢复其他默认项" : "恢复默认值"}</button>
+          colors: lightTheme ? DEFAULT_CANDIDATE_UI.colors : draft.colors,
+          dark_colors: darkTheme ? DEFAULT_CANDIDATE_UI.dark_colors : draft.dark_colors,
+        })}>{lightTheme && darkTheme ? "恢复默认值" : "恢复其他默认项"}</button>
       </div>
       <fieldset className="appearance-fields" disabled={saving}>
         <legend className="sr-only">候选框外观配置</legend>
         <div className="theme-field">
           <div className="theme-heading">
-            <strong id="candidate-theme-heading">配色方案</strong>
-            <small>候选窗口背景、文字与高亮颜色</small>
+            <span>
+              <strong id="candidate-theme-heading">配色方案</strong>
+              <small>候选框跟随系统明暗模式，可分别配置主题</small>
+            </span>
+            <SettingsSelect id="candidate-color-mode" aria-label="主题适用模式" width="compact" value={colorMode}
+              onChange={(event) => setColorMode(event.currentTarget.value as CandidateColorMode)}>
+              <option value="light">浅色模式</option>
+              <option value="dark">深色模式</option>
+            </SettingsSelect>
           </div>
           <div className={`theme-picker${customColors ? " is-locked" : ""}`}>
             <div className="theme-grid" role="radiogroup" aria-labelledby="candidate-theme-heading" aria-disabled={customColors}>
@@ -79,7 +93,7 @@ export function AppearancePage() {
                 return <label className={`theme-card${selected ? " selected" : ""}`} key={theme.id}
                   style={candidateThemeStyle(theme)}>
                   <input type="radio" name="candidate-theme" value={theme.id} checked={selected} disabled={customColors}
-                    onChange={() => setDraft({ ...draft, colors: theme.colors })} />
+                    onChange={() => setDraft({ ...draft, [colorKey]: theme.colors })} />
                   <span className="theme-band" aria-hidden="true"><span /><span /><span /></span>
                   <span className="theme-card-footer">
                     <span className="theme-card-label">
@@ -93,7 +107,7 @@ export function AppearancePage() {
             </div>
             {customColors ? <div className="theme-picker-overlay" role="note">
               <strong>当前使用自定义配色</strong>
-              <span>主题切换已锁定。编辑数据目录 ui.json 中的 candidate_ui.colors 并重启 YivacyIME 后生效。</span>
+              <span>主题切换已锁定。编辑数据目录 ui.json 中的 candidate_ui.{colorKey} 并重启 YivacyIME 后生效。</span>
             </div> : null}
           </div>
         </div>
@@ -159,7 +173,7 @@ export function AppearancePage() {
     </section>
     <section className="panel">
       <div className="panel-heading"><div><h2>候选框预览</h2></div><button className="text-button" onClick={() => setPreviewKey((key) => key + 1)}>重播入场动画</button></div>
-      <div className="appearance-preview" style={candidateAppearanceStyle(draft)}>
+      <div className="appearance-preview" style={candidateAppearanceStyle(draft, colorMode)}>
         <div className="candidate-frame candidate-entering" key={previewKey}>
           <section className="candidate-surface" data-layout={draft.layout} aria-label="候选框外观预览"><div className="candidate-toolbar">
             <ol className="candidate-list">{["你好", "您好", "你"].slice(0, draft.candidates_per_page).map((text, index) => <li className={`candidate-row${index === 0 ? " selected" : ""}`} key={text}>

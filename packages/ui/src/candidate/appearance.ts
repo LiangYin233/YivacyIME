@@ -18,6 +18,7 @@ export const DEFAULT_CANDIDATE_UI: CandidateUiConfig = {
   layout: "horizontal",
   candidates_per_page: DEFAULT_CANDIDATES_PER_PAGE,
   colors: CANDIDATE_THEMES.find((theme) => theme.id === "green")!.colors,
+  dark_colors: CANDIDATE_THEMES.find((theme) => theme.id === "dark")!.colors,
   enter_ms: DEFAULT_CANDIDATE_ENTER_MS,
   exit_ms: DEFAULT_CANDIDATE_EXIT_MS,
   highlight_ms: DEFAULT_CANDIDATE_HIGHLIGHT_MS,
@@ -64,7 +65,10 @@ export const CANDIDATE_COLOR_KEYS: readonly (keyof CandidateColors)[] = [
   "muted",
 ];
 
-function colorStyle(colors: CandidateColors) {
+export type CandidateColorMode = "light" | "dark";
+
+export function candidateAppearanceStyle(config: CandidateUiConfig, mode: CandidateColorMode): CSSProperties {
+  const colors = mode === "dark" ? config.dark_colors : config.colors;
   return {
     "--candidate-bg": colors.background,
     "--candidate-fg": colors.foreground,
@@ -72,12 +76,6 @@ function colorStyle(colors: CandidateColors) {
     "--candidate-accent": colors.accent,
     "--candidate-selection": colors.selection,
     "--candidate-muted": colors.muted,
-  };
-}
-
-export function candidateAppearanceStyle(config: CandidateUiConfig): CSSProperties {
-  return {
-    ...colorStyle(config.colors),
     "--candidate-enter": `${config.enter_ms}ms`,
     "--candidate-exit": `${config.exit_ms}ms`,
     "--candidate-highlight": `${config.highlight_ms}ms`,

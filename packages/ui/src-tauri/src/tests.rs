@@ -89,7 +89,8 @@ macro_rules! yivacy_tests {
             assert_eq!(limits.max_window_height, 720);
 
             let too_small = candidate_physical_size(1, 1, disp);
-            assert!(too_small.width >= CANDIDATE_WINDOW_MIN_WIDTH_PX);
+            assert_eq!(too_small.width, 300);
+            assert_eq!(candidate_physical_size(240, 120, disp).width, 360);
             assert!(too_small.height >= CANDIDATE_WINDOW_MIN_HEIGHT_PX);
 
             let oversized = candidate_physical_size(5000, 5000, disp);
@@ -372,6 +373,7 @@ macro_rules! yivacy_tests {
                 serde_json::from_str(r#"{"candidate_ui":{"candidates_per_page":5}}"#).unwrap();
             assert_eq!(existing.candidate_ui.layout, CandidateLayout::Horizontal);
             assert_eq!(existing.candidate_ui.candidates_per_page, 5);
+            assert_eq!(existing.candidate_ui.dark_colors.background, "#20262C");
 
             let vertical: UiPreferences =
                 serde_json::from_str(r#"{"candidate_ui":{"layout":"vertical"}}"#).unwrap();
@@ -409,6 +411,7 @@ macro_rules! yivacy_tests {
             // 8-digit RGBA hex is accepted alongside 6-digit RGB hex.
             let mut with_alpha = prefs.clone();
             with_alpha.candidate_ui.colors.background = "#102030ee".into();
+            with_alpha.candidate_ui.dark_colors.background = "#102030ee".into();
             assert!(with_alpha.validate().is_ok());
 
             for bad_color in ["102030", "#12345", "#1234567", "#zzzzzz"] {
@@ -419,6 +422,10 @@ macro_rules! yivacy_tests {
                     "{bad_color} should be rejected"
                 );
             }
+
+            let mut invalid_dark = prefs.clone();
+            invalid_dark.candidate_ui.dark_colors.accent = "invalid".into();
+            assert!(invalid_dark.validate().is_err());
 
             let mut out_of_range = prefs;
             out_of_range.candidate_ui.candidates_per_page = 0;

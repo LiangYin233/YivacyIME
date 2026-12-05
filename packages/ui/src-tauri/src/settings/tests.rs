@@ -227,12 +227,12 @@ macro_rules! yivacy_tests {
                 .unwrap();
             assert!(!state.reranker_enabled);
 
-            assert!(!initial.reranker_context_enabled);
+            assert!(initial.reranker_context_enabled);
             let state = store
-                .apply(SettingsChange::RerankerContext { enabled: true })
+                .apply(SettingsChange::RerankerContext { enabled: false })
                 .unwrap();
-            assert!(state.reranker_context_enabled);
-            assert!(store.get().unwrap().reranker_context_enabled);
+            assert!(!state.reranker_context_enabled);
+            assert!(!store.get().unwrap().reranker_context_enabled);
 
             assert_eq!(
                 initial.candidate_tags,

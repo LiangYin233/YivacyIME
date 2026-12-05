@@ -134,7 +134,7 @@ impl RerankerParameters {
 
     pub const DEFAULT: Self = Self {
         enabled: true,
-        context_enabled: false,
+        context_enabled: true,
         min_chars: 4,
         min_code_len: 20,
         max_candidates: 12,

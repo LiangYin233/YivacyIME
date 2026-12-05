@@ -41,13 +41,15 @@ test("generated themes.ts matches candidate-themes.json with valid palettes", as
     }
 
     assert.equal(candidateThemeForColors(DEFAULT_CANDIDATE_UI.colors)?.id, "green");
+    assert.equal(candidateThemeForColors(DEFAULT_CANDIDATE_UI.dark_colors)?.id, "dark");
     assert.equal(
       candidateThemeForColors({ ...DEFAULT_CANDIDATE_UI.colors, accent: "#123456" }),
       undefined,
     );
 
-    const style = candidateAppearanceStyle(DEFAULT_CANDIDATE_UI);
+    const style = candidateAppearanceStyle(DEFAULT_CANDIDATE_UI, "light");
     assert.equal(style["--candidate-accent"], DEFAULT_CANDIDATE_UI.colors.accent);
+    assert.equal(candidateAppearanceStyle(DEFAULT_CANDIDATE_UI, "dark")["--candidate-accent"], DEFAULT_CANDIDATE_UI.dark_colors.accent);
     assert.equal(style["--candidate-enter"], `${DEFAULT_CANDIDATE_UI.enter_ms}ms`);
   } finally {
     await dom.cleanup();

@@ -138,6 +138,7 @@ export type CandidateUiConfig = {
   layout: CandidateLayout;
   candidates_per_page: number;
   colors: CandidateColors;
+  dark_colors: CandidateColors;
   enter_ms: number;
   exit_ms: number;
   highlight_ms: number;

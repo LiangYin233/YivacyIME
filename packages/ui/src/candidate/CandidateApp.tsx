@@ -7,7 +7,7 @@ import {
   DEFAULT_CANDIDATE_UI,
   formatCandidateAnnotation,
 } from "./appearance";
-import { useCandidateAppearance, useCandidateTags } from "./useCandidateAppearance";
+import { useCandidateAppearance, useCandidateTags, useSystemColorMode } from "./useCandidateAppearance";
 import {
   hasTauri,
   finishCandidateExit,
@@ -47,6 +47,7 @@ import {
 import {
   CANDIDATE_METRICS,
   CANDIDATE_SURFACE_MIN_WIDTH_PX,
+  CANDIDATE_VERTICAL_SURFACE_MIN_WIDTH_PX,
   CANDIDATE_WINDOW_MAX_HEIGHT_PX,
 } from "../runtimeContracts";
 import type {
@@ -436,6 +437,7 @@ function CandidateSurface({ presentation, candidateTags, selectable, onPageChang
   const { snapshot, starts, navigation, limits, direction } = presentation;
   const page = snapshot.candidates.slice(...pageRange(starts, navigation.pageIndex));
   const maxWidth = Math.max(1, limits.maxWindowWidth - CANDIDATE_METRICS.framePaddingX);
+  const minWidth = direction === "vertical" ? CANDIDATE_VERTICAL_SURFACE_MIN_WIDTH_PX : CANDIDATE_SURFACE_MIN_WIDTH_PX;
   const listRef = useRef<HTMLDivElement>(null);
   const highlightRef = useRef<HTMLSpanElement>(null);
 
@@ -460,7 +462,7 @@ function CandidateSurface({ presentation, candidateTags, selectable, onPageChang
   }, [presentation, navigation.selectedId]);
 
   return (
-    <section className="candidate-surface" data-layout={direction} aria-label="候选窗口" style={{ minWidth: Math.min(CANDIDATE_SURFACE_MIN_WIDTH_PX, maxWidth), maxWidth }}>
+    <section className="candidate-surface" data-layout={direction} aria-label="候选窗口" style={{ minWidth: Math.min(minWidth, maxWidth), maxWidth }}>
       <div className="candidate-toolbar">
         <div ref={listRef} className={`candidate-list-wrap${animateHighlight ? " is-animating-highlight" : ""}`}>
           <span ref={highlightRef} className="candidate-highlight" aria-hidden="true" />
@@ -520,6 +522,7 @@ function CandidateSurface({ presentation, candidateTags, selectable, onPageChang
 export function CandidateApp() {
   const loadedAppearance = useCandidateAppearance();
   const appearance = loadedAppearance ?? DEFAULT_CANDIDATE_UI;
+  const appearanceStyle = candidateAppearanceStyle(appearance, useSystemColorMode());
   const direction = loadedAppearance?.layout;
   const candidateTags = useCandidateTags();
   const tagsKey = candidateTagKey(candidateTags);
@@ -790,7 +793,7 @@ export function CandidateApp() {
     <>
       {showActivePresentation ? (
         <div
-          style={candidateAppearanceStyle(appearance)}
+          style={appearanceStyle}
           className={`candidate-frame${surfaceShown && entering ? " candidate-entering" : ""}${exiting ? " candidate-exiting" : ""}`}
           onAnimationEnd={(event) => {
             if (event.animationName === "candidate-frame-enter") {
@@ -816,7 +819,7 @@ export function CandidateApp() {
           ref={stageRef}
           className="candidate-frame candidate-stage"
           style={{
-            ...candidateAppearanceStyle(appearance),
+            ...appearanceStyle,
             position: "fixed",
             left: -10000,
             top: 0,

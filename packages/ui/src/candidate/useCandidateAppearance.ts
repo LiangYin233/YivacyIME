@@ -1,8 +1,24 @@
 import { listen } from "@tauri-apps/api/event";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { hasTauri, invokeSettings } from "../ipc";
 import type { CandidateTagConfig, CandidateUiConfig } from "../types";
-import { DEFAULT_CANDIDATE_TAGS, DEFAULT_CANDIDATE_UI } from "./appearance";
+import { DEFAULT_CANDIDATE_TAGS, DEFAULT_CANDIDATE_UI, type CandidateColorMode } from "./appearance";
+
+const colorScheme = "(prefers-color-scheme: dark)";
+
+function subscribeColorMode(onChange: () => void) {
+  const media = window.matchMedia(colorScheme);
+  media.addEventListener("change", onChange);
+  return () => media.removeEventListener("change", onChange);
+}
+
+function systemColorMode(): CandidateColorMode {
+  return window.matchMedia(colorScheme).matches ? "dark" : "light";
+}
+
+export function useSystemColorMode(): CandidateColorMode {
+  return useSyncExternalStore(subscribeColorMode, systemColorMode);
+}
 
 const readAppearance = () => invokeSettings("candidate_get_ui_config", undefined);
 const readTags = () => invokeSettings("candidate_get_tags", undefined);

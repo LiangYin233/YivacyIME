@@ -44,12 +44,12 @@ pub struct CandidateColors {
     pub muted: String,
 }
 
-impl Default for CandidateColors {
-    fn default() -> Self {
+impl CandidateColors {
+    fn preset(id: &str) -> Self {
         CANDIDATE_THEMES
             .iter()
-            .find(|theme| theme.id == "green")
-            .expect("candidate theme catalogue should contain green")
+            .find(|theme| theme.id == id)
+            .unwrap_or_else(|| panic!("candidate theme catalogue should contain {id}"))
             .colors
             .clone()
     }
@@ -75,6 +75,8 @@ pub struct CandidateUiConfig {
     pub candidates_per_page: u8,
     #[garde(dive)]
     pub colors: CandidateColors,
+    #[garde(dive)]
+    pub dark_colors: CandidateColors,
     #[garde(range(max = MAX_CANDIDATE_ANIMATION_MS))]
     pub enter_ms: u16,
     #[garde(range(max = MAX_CANDIDATE_ANIMATION_MS))]
@@ -88,7 +90,8 @@ impl Default for CandidateUiConfig {
         Self {
             layout: CandidateLayout::default(),
             candidates_per_page: DEFAULT_CANDIDATES_PER_PAGE,
-            colors: CandidateColors::default(),
+            colors: CandidateColors::preset("green"),
+            dark_colors: CandidateColors::preset("dark"),
             enter_ms: DEFAULT_CANDIDATE_ENTER_MS,
             exit_ms: DEFAULT_CANDIDATE_EXIT_MS,
             highlight_ms: DEFAULT_CANDIDATE_HIGHLIGHT_MS,

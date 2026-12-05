@@ -723,10 +723,8 @@ macro_rules! yivacy_tests {
         #[test]
         fn reranker_context_tracks_commits_and_clears_on_breaks_reset_and_fallback() {
             let sink = Arc::new(RecordingSink::default());
-            let mut parameters = EngineParameters::default();
-            parameters.reranker.context_enabled = true;
             let engine =
-                make_engine_with_parameters(Arc::clone(&sink), ExtensionConfig::default(), parameters);
+                make_engine_with_parameters(Arc::clone(&sink), ExtensionConfig::default(), EngineParameters::default());
             let mut session = engine.new_session();
 
             session.handle(Action::InsertText("hanyu".into())).unwrap();
@@ -790,8 +788,8 @@ macro_rules! yivacy_tests {
             assert_eq!(session.committed_reranker_context, "");
 
             // With the switch off nothing is recorded at all.
-            let disabled = EngineParameters::default();
-            assert!(!disabled.reranker.context_enabled);
+            let mut disabled = EngineParameters::default();
+            disabled.reranker.context_enabled = false;
             let mut disabled_session = make_engine_with_parameters(
                 Arc::new(RecordingSink::default()),
                 ExtensionConfig::default(),

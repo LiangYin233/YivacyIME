@@ -321,6 +321,7 @@ test("CandidateApp starts in the saved layout and keeps the highlight across rep
       await act(async () => savedAppearance.resolve(vertical));
       await flushUi(4);
       assert.equal(primary()?.dataset.layout, "vertical");
+      assert.equal(primary()?.style.minWidth, "160px");
       assert.equal(selected(), 18);
       assert.deepEqual(viewports().at(-1)?.args.viewport, {
         page_starts: [0, 8], page_index: 0, selected_index: 7, generation: 1, navigation_id: 0,
@@ -341,10 +342,53 @@ test("CandidateApp starts in the saved layout and keeps the highlight across rep
       delayedResize = null;
       await changeLayout(horizontal);
       assert.equal(primary()?.dataset.layout, "horizontal");
+      assert.equal(primary()?.style.minWidth, "280px");
       assert.equal(selected(), 18);
       assert.deepEqual(viewports().at(-1)?.args.viewport, {
         page_starts: [0, 2, 4, 6, 8], page_index: 3, selected_index: 1, generation: 1, navigation_id: 0,
       });
+    } finally {
+      await mounted.unmount();
+    }
+  } finally {
+    await dom.cleanup();
+  }
+});
+
+test("CandidateApp follows system color mode while the candidate window stays open", async () => {
+  const appearance = createDefaultCandidateUi();
+  const dom = installUiDom({
+    tauri: true,
+    invokeHandler: async (cmd) => {
+      if (cmd === "candidate_get_ui_config") return appearance;
+      if (cmd === "candidate_content_size") return true;
+      return undefined;
+    },
+  });
+  try {
+    const media = Object.assign(new dom.window.EventTarget(), { matches: false });
+    dom.window.matchMedia = () => media;
+    dom.window.Element.prototype.getBoundingClientRect = function mockRect() {
+      return { width: 280, height: 45 };
+    };
+    const React = await import("react");
+    const { CandidateApp } = await loadUiModule("src/candidate/CandidateApp.tsx");
+    const mounted = await mountReact(React.createElement(CandidateApp));
+    try {
+      await act(async () => dom.bridge.emit("candidate-snapshot", snapshotPayload()));
+      await flushUi(4);
+      const color = () => mounted.container.querySelector(".candidate-frame:not(.candidate-stage)").style.getPropertyValue("--candidate-bg");
+      assert.equal(color(), appearance.colors.background);
+      await act(async () => {
+        media.matches = true;
+        media.dispatchEvent(new dom.window.Event("change"));
+      });
+      assert.equal(color(), appearance.dark_colors.background);
+      await act(async () => {
+        media.matches = false;
+        media.dispatchEvent(new dom.window.Event("change"));
+      });
+      assert.equal(color(), appearance.colors.background);
     } finally {
       await mounted.unmount();
     }

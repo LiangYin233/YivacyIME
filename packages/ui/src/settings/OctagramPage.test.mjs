@@ -53,7 +53,7 @@ test("OctagramPage dispatches typed octagram_context and reranker toggle changes
 
       const contextToggle = mounted.container.querySelector("#reranker-context-toggle");
       assert.ok(contextToggle);
-      assert.equal(contextToggle.checked, false);
+      assert.equal(contextToggle.checked, true);
       assert.equal(contextToggle.disabled, false);
 
       await clickElement(contextToggle);
@@ -78,14 +78,14 @@ test("OctagramPage dispatches typed octagram_context and reranker toggle changes
         .map((call) => call.args.change);
 
       assert.deepEqual(updates, [
-        { type: "reranker_context", enabled: true },
+        { type: "reranker_context", enabled: false },
         { type: "reranker", enabled: false },
         { type: "octagram_context", enabled: true },
       ]);
       assert.equal(rerankerToggle.checked, false);
       assert.equal(toggle.checked, true);
       // The context switch keeps its stored value but is inert without the main switch.
-      assert.equal(contextToggle.checked, true);
+      assert.equal(contextToggle.checked, false);
       assert.equal(contextToggle.disabled, true);
     } finally {
       await mounted.unmount();

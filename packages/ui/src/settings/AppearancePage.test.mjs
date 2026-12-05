@@ -67,6 +67,16 @@ test("AppearancePage saves theme/page size changes and locks theme cards for cus
       assert.equal(previewLayout(), "vertical");
       const blueRadio = first.container.querySelector('input[type="radio"][value="blue"]');
       await clickElement(blueRadio);
+      const modeSelect = first.container.querySelector("#candidate-color-mode");
+      const previewColor = () => first.container.querySelector(".appearance-preview").style.getPropertyValue("--candidate-bg");
+      assert.equal(previewColor(), "#FFFFFF");
+      await setSelectValue(modeSelect, "dark");
+      assert.equal(first.container.querySelector('input[value="dark"]').checked, true);
+      await clickElement(first.container.querySelector('input[value="ocean"]'));
+      const oceanTheme = CANDIDATE_THEMES.find((theme) => theme.id === "ocean");
+      assert.equal(previewColor(), oceanTheme.colors.background);
+      await setSelectValue(modeSelect, "light");
+      assert.equal(blueRadio.checked, true);
       await setSelectValue(first.container.querySelector("#candidates-per-page"), 5);
       assert.equal(saveBtn().disabled, false);
 
@@ -79,6 +89,7 @@ test("AppearancePage saves theme/page size changes and locks theme cards for cus
           ...state.candidate_ui,
           layout: "vertical",
           colors: blueTheme.colors,
+          dark_colors: oceanTheme.colors,
           candidates_per_page: 5,
         },
       });
@@ -89,6 +100,8 @@ test("AppearancePage saves theme/page size changes and locks theme cards for cus
       await clickElement(first.container.querySelector(".panel-heading .text-button"));
       assert.equal(saveBtn().disabled, false);
       assert.equal(previewLayout(), "horizontal");
+      await setSelectValue(modeSelect, "dark");
+      assert.equal(first.container.querySelector('input[value="dark"]').checked, true);
       assert.equal(first.container.querySelector(".panel-meta")?.textContent, "有未保存的更改");
       await clickElement(saveBtn());
       assert.equal(saveBtn().disabled, true);
@@ -119,6 +132,8 @@ test("AppearancePage saves theme/page size changes and locks theme cards for cus
         true,
       );
       assert.match(customMount.container.textContent, /恢复其他默认项/);
+      await setSelectValue(customMount.container.querySelector("#candidate-color-mode"), "dark");
+      assert.equal(customMount.container.querySelector(".theme-picker.is-locked"), null);
     } finally {
       await customMount.unmount();
     }

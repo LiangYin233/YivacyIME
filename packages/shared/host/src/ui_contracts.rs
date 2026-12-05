@@ -7,8 +7,10 @@ pub const CANDIDATE_SHADOW_PADDING_X_PX: u32 = 20;
 pub const CANDIDATE_SHADOW_PADDING_TOP_PX: u32 = 18;
 /// Bottom transparent frame shadow padding of `.candidate-frame`, in CSS px.
 pub const CANDIDATE_SHADOW_PADDING_BOTTOM_PX: u32 = 28;
-/// Narrowest candidate surface width, in CSS px.
+/// Narrowest horizontal candidate surface width, in CSS px.
 pub const CANDIDATE_SURFACE_MIN_WIDTH_PX: u32 = 280;
+/// Narrowest vertical candidate surface width, in CSS px.
+pub const CANDIDATE_VERTICAL_SURFACE_MIN_WIDTH_PX: u32 = 160;
 /// Minimum candidate surface height, in CSS px.
 pub const CANDIDATE_SURFACE_MIN_HEIGHT_PX: u32 = 45;
 /// Top padding inside `.candidate-surface`, in CSS px.

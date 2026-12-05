@@ -317,6 +317,7 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
 /* Palette picker uses the shared catalogue's inline swatch properties. */
 .theme-field { padding-bottom: 16px; border-bottom: 1px solid #eaf2ed; }
 .theme-heading {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
   strong, small { display: block; }
   strong { color: tokens.$text-primary; font-size: tokens.$text-md; font-weight: 600; }
   small { margin-top: 5px; color: tokens.$text-secondary; font-size: tokens.$text-xs; }

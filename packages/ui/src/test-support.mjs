@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { act } from "react";
@@ -8,6 +9,7 @@ import { Window } from "happy-dom";
 
 const uiRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(import.meta.url);
+const candidateThemes = JSON.parse(readFileSync(new URL("../candidate-themes.json", import.meta.url), "utf8"));
 
 const REACT_EXTERNALS = new Map(
   ["react", "react-dom", "react-dom/client", "react/jsx-runtime"].map((specifier) => [
@@ -28,14 +30,8 @@ export function createDefaultCandidateUi() {
   return {
     layout: "horizontal",
     candidates_per_page: 7,
-    colors: {
-      background: "#FFFFFF",
-      foreground: "#263F35",
-      border: "#B1D7C1CC",
-      accent: "#087744",
-      selection: "#DCF4E5",
-      muted: "#89968F",
-    },
+    colors: { ...candidateThemes.find((theme) => theme.id === "green").colors },
+    dark_colors: { ...candidateThemes.find((theme) => theme.id === "dark").colors },
     enter_ms: 100,
     exit_ms: 100,
     highlight_ms: 140,
@@ -50,7 +46,7 @@ export function createSampleSettings(overrides = {}) {
     learning_enabled: true,
     octagram_context_enabled: false,
     reranker_enabled: true,
-    reranker_context_enabled: false,
+    reranker_context_enabled: true,
     first_letter_abbreviation: true,
     retroflex_abbreviation: true,
     fuzzy_pinyin: {

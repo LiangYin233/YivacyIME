@@ -23,8 +23,12 @@ pub const CANDIDATE_SURFACE_BORDER_PX: u32 = 1;
 pub const CANDIDATE_TOOLBAR_GAP_PX: u32 = 7;
 /// Reserved width of `.candidate-page-controls` (two 20px buttons + 32px indicator), in CSS px.
 pub const CANDIDATE_PAGE_CONTROLS_RESERVE_PX: u32 = 72;
-/// Horizontal margin between adjacent `.candidate-row` items, in CSS px.
+/// Gap between adjacent candidate items along the layout axis, in CSS px.
 pub const CANDIDATE_ROW_GAP_PX: u32 = 2;
+/// Height of a single candidate row in the vertical layout, in CSS px.
+pub const CANDIDATE_ROW_HEIGHT_PX: u32 = 32;
+/// Height of the candidate paging controls, in CSS px.
+pub const CANDIDATE_PAGE_CONTROLS_HEIGHT_PX: u32 = 24;
 /// Maximum candidate window height in CSS px.
 pub const CANDIDATE_WINDOW_MAX_HEIGHT_PX: u32 = 360;
 pub const MIN_CANDIDATES_PER_PAGE: u8 = 1;

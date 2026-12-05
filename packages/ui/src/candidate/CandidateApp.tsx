@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useReducer, useRef } from "react";
 import {
   candidateAppearanceStyle,
   candidateTagKey,
+  DEFAULT_CANDIDATE_UI,
   formatCandidateAnnotation,
 } from "./appearance";
 import { useCandidateAppearance, useCandidateTags } from "./useCandidateAppearance";
@@ -29,6 +30,7 @@ import {
   candidateRowKey,
   candidatePresentation,
   computePageStarts,
+  computeVerticalPageStarts,
   DEFAULT_WINDOW_MAX_WIDTH,
   extendPageStarts,
   measureRowWidths,
@@ -431,7 +433,7 @@ function CandidateSurface({ presentation, candidateTags, selectable, onPageChang
   onPageChange?: (delta: -1 | 1) => void;
   animateHighlight?: boolean;
 }) {
-  const { snapshot, starts, navigation, limits } = presentation;
+  const { snapshot, starts, navigation, limits, direction } = presentation;
   const page = snapshot.candidates.slice(...pageRange(starts, navigation.pageIndex));
   const maxWidth = Math.max(1, limits.maxWindowWidth - CANDIDATE_METRICS.framePaddingX);
   const listRef = useRef<HTMLDivElement>(null);
@@ -458,7 +460,7 @@ function CandidateSurface({ presentation, candidateTags, selectable, onPageChang
   }, [presentation, navigation.selectedId]);
 
   return (
-    <section className="candidate-surface" aria-label="候选窗口" style={{ minWidth: Math.min(CANDIDATE_SURFACE_MIN_WIDTH_PX, maxWidth), maxWidth }}>
+    <section className="candidate-surface" data-layout={direction} aria-label="候选窗口" style={{ minWidth: Math.min(CANDIDATE_SURFACE_MIN_WIDTH_PX, maxWidth), maxWidth }}>
       <div className="candidate-toolbar">
         <div ref={listRef} className={`candidate-list-wrap${animateHighlight ? " is-animating-highlight" : ""}`}>
           <span ref={highlightRef} className="candidate-highlight" aria-hidden="true" />
@@ -470,7 +472,7 @@ function CandidateSurface({ presentation, candidateTags, selectable, onPageChang
                   key={item.id}
                   data-candidate-id={item.id}
                   className={`candidate-row${item.id === navigation.selectedId ? " selected" : ""}${selectable ? "" : " disabled"}`}
-                  style={page.length === 1 ? { maxWidth: candidateListBudget(limits.maxWindowWidth) } : undefined}
+                  style={direction === "horizontal" && page.length === 1 ? { maxWidth: candidateListBudget(limits.maxWindowWidth) } : undefined}
                   aria-disabled={!selectable}
                   onMouseDown={(event) => {
                     event.preventDefault();
@@ -516,7 +518,9 @@ function CandidateSurface({ presentation, candidateTags, selectable, onPageChang
 }
 
 export function CandidateApp() {
-  const appearance = useCandidateAppearance();
+  const loadedAppearance = useCandidateAppearance();
+  const appearance = loadedAppearance ?? DEFAULT_CANDIDATE_UI;
+  const direction = loadedAppearance?.layout;
   const candidateTags = useCandidateTags();
   const tagsKey = candidateTagKey(candidateTags);
   useEffect(() => watchCandidateTiming(), []);
@@ -547,14 +551,14 @@ export function CandidateApp() {
   const lastViewport = useRef<CandidateViewport | null>(null);
   const lastAppliedResetEpoch = useRef(0);
   const geometrySync = useRef<{
-    pending: { geometry: CandidateWindowGeometry; presentation: CandidatePresentation } | null;
+    pending: { geometry: CandidateWindowGeometry; presentation: CandidatePresentation | null } | null;
     applied: CandidateWindowGeometry | null;
   }>({ pending: null, applied: null });
 
-  const pageStarts = pageLayout?.candidates === snapshot.candidates ? pageLayout.starts : [];
   const presentation = useMemo(
-    () => candidatePresentation(snapshot, pageLayout, windowLimits, navigation),
-    [snapshot, pageLayout, windowLimits, navigation],
+    () => pageLayout?.direction === direction
+      ? candidatePresentation(snapshot, pageLayout, windowLimits, navigation) : null,
+    [snapshot, pageLayout, windowLimits, navigation, direction],
   );
   const surfaceShown = phase !== "hidden";
   const entering = phase === "entering";
@@ -564,13 +568,14 @@ export function CandidateApp() {
   const showActivePresentation = activePresentation !== null && (snapshot.visible || exiting);
 
   const measurementRows = useMemo(() => {
+    if (direction !== "horizontal") return [];
     const unique = new Map(
       snapshot.candidates.map((item) => [candidateRowKey(item, candidateTags), item]),
     );
     return [...unique].filter(([key]) => !rowWidths.current.has(key));
     // Re-evaluate after display resets (`cacheRevision`) or layout fills `rowWidths`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [snapshot.candidates, cacheRevision, pageLayout, candidateTags]);
+  }, [snapshot.candidates, cacheRevision, pageLayout, candidateTags, direction]);
 
   useEffect(() => {
     const unsubscribes = [
@@ -645,6 +650,7 @@ export function CandidateApp() {
 
   // Measure uncached rows and paginate to fit the display work area.
   useLayoutEffect(() => {
+    if (!direction) return;
     const candidates = snapshot.candidates;
     if (candidates.length === 0) {
       layoutWidths.current = { candidates: null, widths: [] };
@@ -654,50 +660,56 @@ export function CandidateApp() {
     if (
       pageLayout?.candidates === candidates
       && pageLayout.limits === windowLimits
+      && pageLayout.direction === direction
       && pageLayout.candidatesPerPage === candidatesPerPage
       && pageLayout.tagsKey === tagsKey
     ) {
       return;
     }
-    const fresh = new Map<string, number>();
-    const measured = measureRowWidths(measureRef.current);
-    measurementRows.forEach(([key], index) => fresh.set(key, measured[index] ?? 0));
-    const widthOf = (item: CandidateItem) => {
-      const key = candidateRowKey(item, candidateTags);
-      return fresh.get(key) ?? rowWidths.current.get(key) ?? 0;
-    };
+    let starts: number[];
+    if (direction === "vertical") {
+      starts = computeVerticalPageStarts(candidates.length, windowLimits.maxWindowHeight, candidatesPerPage);
+    } else {
+      const fresh = new Map<string, number>();
+      const measured = measureRowWidths(measureRef.current);
+      measurementRows.forEach(([key], index) => fresh.set(key, measured[index] ?? 0));
+      const widthOf = (item: CandidateItem) => {
+        const key = candidateRowKey(item, candidateTags);
+        return fresh.get(key) ?? rowWidths.current.get(key) ?? 0;
+      };
 
-    const previous = layoutWidths.current;
-    const extendsPrevious = appendedFrom !== null
-      && previous.candidates === appendedFrom
-      && pageLayout?.candidates === appendedFrom
-      && pageLayout.candidatesPerPage === candidatesPerPage
-      && pageLayout.tagsKey === tagsKey;
-    const kept = extendsPrevious ? previous.widths : [];
-    const widths = kept.concat(candidates.slice(kept.length).map(widthOf));
-    layoutWidths.current = { candidates, widths };
-    for (const [key, width] of fresh) rowWidths.current.set(key, width);
+      const previous = layoutWidths.current;
+      const extendsPrevious = appendedFrom !== null
+        && previous.candidates === appendedFrom
+        && pageLayout?.candidates === appendedFrom
+        && pageLayout.direction === "horizontal"
+        && pageLayout.candidatesPerPage === candidatesPerPage
+        && pageLayout.tagsKey === tagsKey;
+      const kept = extendsPrevious ? previous.widths : [];
+      const widths = kept.concat(candidates.slice(kept.length).map(widthOf));
+      layoutWidths.current = { candidates, widths };
+      for (const [key, width] of fresh) rowWidths.current.set(key, width);
 
-    const budget = candidateListBudget(windowLimits.maxWindowWidth);
-    const starts = extendsPrevious && pageLayout && pageLayout.limits === windowLimits
-      ? extendPageStarts(pageLayout.starts, widths, budget, candidatesPerPage)
-      : computePageStarts(widths, budget, candidatesPerPage);
+      const budget = candidateListBudget(windowLimits.maxWindowWidth);
+      starts = extendsPrevious && pageLayout.limits === windowLimits
+        ? extendPageStarts(pageLayout.starts, widths, budget, candidatesPerPage)
+        : computePageStarts(widths, budget, candidatesPerPage);
+    }
     dispatch({
       type: "layout_computed",
-      layout: { candidates, limits: windowLimits, candidatesPerPage, tagsKey, starts },
+      layout: { candidates, limits: windowLimits, direction, candidatesPerPage, tagsKey, starts },
       preserve: preserveNavigation || pageLayout?.candidates === candidates,
     });
-  }, [snapshot.candidates, windowLimits, appearance.candidates_per_page, pageLayout, appendedFrom, preserveNavigation, measurementRows, candidateTags, tagsKey]);
+  }, [snapshot.candidates, windowLimits, appearance.candidates_per_page, pageLayout, appendedFrom, preserveNavigation, measurementRows, candidateTags, tagsKey, direction]);
 
   // Invalidate cached native geometry when surface hides, resets, or moves anchor.
   useLayoutEffect(() => {
     if (geometryEpoch === 0) return;
     const resetApplied = appliedGeometryResetEpoch !== lastAppliedResetEpoch.current;
     lastAppliedResetEpoch.current = appliedGeometryResetEpoch;
-    geometrySync.current = {
-      pending: null,
-      applied: resetApplied ? null : geometrySync.current.applied,
-    };
+    const current = geometrySync.current;
+    if (current.pending) current.pending.presentation = null;
+    if (resetApplied) current.applied = null;
   }, [geometryEpoch, appliedGeometryResetEpoch]);
 
   const syncGeometry = useRef(() => {});
@@ -712,24 +724,33 @@ export function CandidateApp() {
       limits: windowLimits,
     };
     const current = geometrySync.current;
-    if (current.pending === null && sameCandidateWindowGeometry(current.applied, geometry)) {
+    // Keep the request in flight even when its presentation is superseded.
+    // All resize calls mutate the same native window.
+    if (current.pending) {
+      current.pending.presentation = current.pending.presentation
+        && sameCandidateWindowGeometry(current.pending.geometry, geometry) ? presentation : null;
+      return;
+    }
+    if (sameCandidateWindowGeometry(current.applied, geometry)) {
       if (activePresentation !== presentation) dispatch({ type: "surface_applied", presentation });
       return;
     }
-    if (current.pending !== null && sameCandidateWindowGeometry(current.pending.geometry, geometry)) {
-      current.pending.presentation = presentation;
-      return;
-    }
-    const request = { geometry, presentation };
-    geometrySync.current = { ...current, pending: request };
+    current.pending = { geometry, presentation };
+    const request = current.pending;
     const result = hasTauri
       ? syncCandidateContentSize(geometry.width, geometry.height, snapshot)
       : Promise.resolve(true);
     void result.then((applied) => {
-      const latest = geometrySync.current;
-      if (latest.pending !== request) return;
-      geometrySync.current = { pending: null, applied: applied ? geometry : latest.applied };
-      if (applied) dispatch({ type: "surface_applied", presentation: request.presentation });
+      current.pending = null;
+      if (request.presentation === null) {
+        if (applied) current.applied = null;
+        syncGeometry.current();
+        return;
+      }
+      if (applied) {
+        current.applied = geometry;
+        dispatch({ type: "surface_applied", presentation: request.presentation });
+      }
     });
   };
 
@@ -746,32 +767,24 @@ export function CandidateApp() {
     if (presentation) syncGeometry.current();
   }, [snapshot, presentation, windowLimits]);
 
-  const pageCount = Math.max(pageStarts.length - 1, 0);
-  const [pageStart, pageEnd] = pageRange(pageStarts, navigation.pageIndex);
-
   // Report the viewport so the bridge can resolve numbered and Enter commits.
   useEffect(() => {
-    if (!hasTauri || !snapshot.selectable || !presentation || !presented || pageCount === 0) return;
-    const pageCandidates = snapshot.candidates.slice(pageStart, pageEnd);
-    const selectedIndex =
-      navigation.selectedId === null
-        ? null
-        : pageCandidates.findIndex((item) => item.id === navigation.selectedId);
+    if (!hasTauri || !presented || !presentation?.snapshot.selectable) return;
+    const { snapshot, starts, navigation } = presentation;
+    const pageCandidates = snapshot.candidates.slice(...pageRange(starts, navigation.pageIndex));
+    const selectedIndex = pageCandidates.findIndex((item) => item.id === navigation.selectedId);
     const viewport: CandidateViewport = {
-      page_starts: pageStarts.slice(0, -1),
+      page_starts: starts.slice(0, -1),
       navigation_id: navigation.navigationId,
       page_index: navigation.pageIndex,
       generation: snapshot.generation,
-      selected_index: selectedIndex === null || selectedIndex < 0 ? null : selectedIndex,
+      selected_index: selectedIndex < 0 ? null : selectedIndex,
     };
     const previous = lastViewport.current;
     if (previous && sameCandidateViewport(previous, viewport)) return;
     lastViewport.current = viewport;
     sendViewport(viewport);
-    // The page span is derived from `pageStarts`, and the highlight from
-    // `navigation.selectedId`, so both are listed through those values.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [snapshot, surfaceShown, activePresentation, presentation, navigation, pageCount, pageStart, pageEnd, pageStarts]);
+  }, [presentation, presented]);
 
   return (
     <>

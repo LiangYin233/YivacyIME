@@ -272,3 +272,83 @@ test("CandidateApp measures pages, navigates via intents, appends tail, and gate
     await dom.cleanup();
   }
 });
+
+test("CandidateApp starts in the saved layout and keeps the highlight across repagination", async () => {
+  const savedAppearance = Promise.withResolvers();
+  const vertical = { ...createDefaultCandidateUi(), layout: "vertical", candidates_per_page: 9 };
+  const horizontal = { ...vertical, layout: "horizontal" };
+  let delayedResize;
+  const dom = installUiDom({
+    tauri: true,
+    invokeHandler: async (cmd, args) => {
+      if (cmd === "candidate_get_ui_config") return savedAppearance.promise;
+      if (cmd === "candidate_content_size") return args.height === 91 && delayedResize ? delayedResize.promise : true;
+      return undefined;
+    },
+  });
+
+  try {
+    dom.window.Element.prototype.getBoundingClientRect = function mockRect() {
+      if (this.classList.contains("candidate-row")) return { width: 90, height: 32 };
+      const layout = this.firstElementChild?.dataset.layout;
+      return { width: 320, height: layout === "vertical" ? 360 : 91 };
+    };
+
+    const React = await import("react");
+    const { CandidateApp } = await loadUiModule("src/candidate/CandidateApp.tsx");
+    const mounted = await mountReact(React.createElement(CandidateApp));
+    try {
+      const primary = () => mounted.container.querySelector(".candidate-frame:not(.candidate-stage) > .candidate-surface");
+      const selected = () => Number(primary()?.querySelector(".candidate-row.selected")?.dataset.candidateId);
+      const sizeCalls = () => dom.bridge.invokeCalls.filter(({ cmd }) => cmd === "candidate_content_size");
+      const viewports = () => dom.bridge.invokeCalls.filter(({ cmd }) => cmd === "candidate_viewport");
+      const changeLayout = async (config) => {
+        await act(async () => dom.bridge.emit("candidate-ui-changed", config));
+        await flushUi(4);
+      };
+
+      await act(async () => {
+        dom.bridge.emit("candidate-snapshot", snapshotPayload({
+          limits: { ...snapshotPayload().limits, maxWindowWidth: 400 },
+          selected_id: 18,
+          candidates: Array.from({ length: 9 }, (_, index) => ({ id: 11 + index, text: String(index), annotation: null })),
+        }));
+      });
+      await flushUi(4);
+      assert.equal(primary(), null);
+      assert.equal(sizeCalls().length, 0);
+
+      await act(async () => savedAppearance.resolve(vertical));
+      await flushUi(4);
+      assert.equal(primary()?.dataset.layout, "vertical");
+      assert.equal(selected(), 18);
+      assert.deepEqual(viewports().at(-1)?.args.viewport, {
+        page_starts: [0, 8], page_index: 0, selected_index: 7, generation: 1, navigation_id: 0,
+      });
+
+      delayedResize = Promise.withResolvers();
+      await changeLayout(horizontal);
+      assert.equal(primary()?.dataset.layout, "vertical");
+      assert.equal(sizeCalls().at(-1)?.args.height, 91);
+      await changeLayout(vertical);
+      assert.equal(sizeCalls().length, 2, "the latest resize waits for the outstanding native call");
+      await act(async () => delayedResize.resolve(true));
+      await flushUi(4);
+      assert.equal(sizeCalls().at(-1)?.args.height, 360);
+      assert.equal(sizeCalls().length, 3);
+      assert.equal(viewports().length, 1, "the superseded horizontal viewport is never published");
+
+      delayedResize = null;
+      await changeLayout(horizontal);
+      assert.equal(primary()?.dataset.layout, "horizontal");
+      assert.equal(selected(), 18);
+      assert.deepEqual(viewports().at(-1)?.args.viewport, {
+        page_starts: [0, 2, 4, 6, 8], page_index: 3, selected_index: 1, generation: 1, navigation_id: 0,
+      });
+    } finally {
+      await mounted.unmount();
+    }
+  } finally {
+    await dom.cleanup();
+  }
+});

@@ -1,16 +1,15 @@
 /**
- * Candidate row measurement and greedy page breaking.
- *
- * The window owns pagination: it measures each rendered row and breaks the row
- * into pages that never exceed the surface's maximum width.
+ * Candidate pagination by measured width or fixed row height.
  */
 import {
   CANDIDATE_METRICS,
   CANDIDATE_SURFACE_MAX_WIDTH_PX,
+  CANDIDATE_WINDOW_MAX_HEIGHT_PX,
   DEFAULT_CANDIDATES_PER_PAGE,
 } from "../runtimeContracts";
 import type {
   CandidateItem,
+  CandidateLayout,
   CandidateIntent,
   CandidateSnapshot,
   CandidateTagConfig,
@@ -166,6 +165,7 @@ export type CandidateNavigationState = {
 export type CandidatePageLayout = {
   candidates: CandidateItem[];
   limits: CandidateWindowLimits;
+  direction: CandidateLayout;
   candidatesPerPage: number;
   tagsKey: string;
   starts: number[];
@@ -232,6 +232,24 @@ export function candidateListBudget(maxWindowWidth: number): number {
 
 export const DEFAULT_WINDOW_MAX_WIDTH = CANDIDATE_SURFACE_MAX_WIDTH_PX + CANDIDATE_METRICS.framePaddingX;
 const LIST_BUDGET = candidateListBudget(DEFAULT_WINDOW_MAX_WIDTH);
+
+/** Page breaks for a single column of fixed-height candidate rows. */
+export function computeVerticalPageStarts(
+  candidateCount: number,
+  maxWindowHeight: number,
+  candidatesPerPage: number,
+): number[] {
+  if (candidateCount === 0) return [];
+  const { framePaddingY, surfacePaddingY, surfaceBorderX, toolbarGap, pageControlsHeight, rowHeight, rowGap } =
+    CANDIDATE_METRICS;
+  const windowHeight = Math.min(maxWindowHeight, CANDIDATE_WINDOW_MAX_HEIGHT_PX);
+  const listHeight = windowHeight - framePaddingY - surfacePaddingY - surfaceBorderX - toolbarGap - pageControlsHeight;
+  const rowsThatFit = Math.floor((listHeight + rowGap) / (rowHeight + rowGap));
+  const pageSize = Math.max(1, Math.min(candidatesPerPage, rowsThatFit));
+  const starts = Array.from({ length: Math.ceil(candidateCount / pageSize) }, (_, page) => page * pageSize);
+  starts.push(candidateCount);
+  return starts;
+}
 
 /**
  * Breaks rows into pages of at most `candidatesPerPage` and `budget` width,

@@ -365,6 +365,26 @@ macro_rules! yivacy_tests {
         use super::*;
 
         #[test]
+        fn candidate_layout_defaults_to_horizontal_and_round_trips_vertical() {
+            use crate::ui_preferences::CandidateLayout;
+
+            let existing: UiPreferences =
+                serde_json::from_str(r#"{"candidate_ui":{"candidates_per_page":5}}"#).unwrap();
+            assert_eq!(existing.candidate_ui.layout, CandidateLayout::Horizontal);
+            assert_eq!(existing.candidate_ui.candidates_per_page, 5);
+
+            let vertical: UiPreferences =
+                serde_json::from_str(r#"{"candidate_ui":{"layout":"vertical"}}"#).unwrap();
+            assert_eq!(vertical.candidate_ui.layout, CandidateLayout::Vertical);
+            let saved = serde_json::to_value(&vertical).unwrap();
+            assert_eq!(saved["candidate_ui"]["layout"], "vertical");
+            assert!(serde_json::from_str::<UiPreferences>(
+                r#"{"candidate_ui":{"layout":"diagonal"}}"#
+            )
+            .is_err());
+        }
+
+        #[test]
         fn default_ui_preferences_are_valid_and_malformed_inputs_fail_validation() {
             let prefs = UiPreferences::default();
             assert!(prefs.validate().is_ok());

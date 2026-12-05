@@ -29,7 +29,7 @@
   display: grid;
   flex: 0 0 20px;
   place-items: center;
-  height: 24px;
+  height: contracts.$candidate-page-controls-height;
   padding: 0;
   border: 0;
   border-radius: tokens.$control-radius;
@@ -63,7 +63,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-height: 32px;
+  min-height: contracts.$candidate-row-height;
   padding: 3px 9px;
   border-radius: tokens.$control-radius;
   color: var(--candidate-fg, #202d28);
@@ -84,6 +84,28 @@
 .annotation { color: var(--candidate-muted, #89a096); font-size: 10px; }
 /* The controls group has the fixed width reserved by layout.ts. */
 .page-indicator { display: flex; align-items: center; justify-content: center; flex: 0 0 32px; padding: 0; color: var(--candidate-muted, #8aa095); font-size: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.candidate-surface[data-layout="vertical"] {
+  .candidate-toolbar { flex-direction: column; align-items: stretch; }
+  .candidate-list { flex-direction: column; gap: contracts.$candidate-row-gap; }
+  .candidate-row {
+    flex: 0 0 contracts.$candidate-row-height;
+    height: contracts.$candidate-row-height;
+    min-width: 0;
+    & + .candidate-row { margin-left: 0; }
+  }
+  .ordinal { flex-shrink: 0; }
+  .annotation {
+    max-width: 45%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .candidate-page-controls,
+  .candidate-toolbar > .page-indicator {
+    flex: 0 0 contracts.$candidate-page-controls-height;
+    align-self: center;
+  }
+}
 /* Off-screen row measurement. The rows carry the real candidate classes so the
    measured widths match what the surface renders; the page-break computation
    adds the inter-row gap itself, so the measure rows keep no margin. */

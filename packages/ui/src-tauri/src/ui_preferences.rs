@@ -55,9 +55,22 @@ impl Default for CandidateColors {
     }
 }
 
+/// Direction in which the candidate window arranges its items.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateLayout {
+    /// Arrange candidates side by side.
+    #[default]
+    Horizontal,
+    /// Arrange candidates in a single column.
+    Vertical,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Validate)]
 #[serde(default, deny_unknown_fields)]
 pub struct CandidateUiConfig {
+    #[garde(skip)]
+    pub layout: CandidateLayout,
     #[garde(range(min = MIN_CANDIDATES_PER_PAGE, max = MAX_CANDIDATES_PER_PAGE))]
     pub candidates_per_page: u8,
     #[garde(dive)]
@@ -73,6 +86,7 @@ pub struct CandidateUiConfig {
 impl Default for CandidateUiConfig {
     fn default() -> Self {
         Self {
+            layout: CandidateLayout::default(),
             candidates_per_page: DEFAULT_CANDIDATES_PER_PAGE,
             colors: CandidateColors::default(),
             enter_ms: DEFAULT_CANDIDATE_ENTER_MS,

@@ -14,18 +14,19 @@ const readTags = () => invokeSettings("candidate_get_tags", undefined);
  * preview data imports `DEFAULT_CANDIDATE_UI`, and importing IPC here would
  * close a module cycle through the preview bridge.
  */
-export function useCandidateAppearance(): CandidateUiConfig {
-  return useCandidateSetting(DEFAULT_CANDIDATE_UI, "candidate-ui-changed", readAppearance, "候选框外观订阅失败");
+export function useCandidateAppearance(): CandidateUiConfig | null {
+  return useCandidateSetting(DEFAULT_CANDIDATE_UI, "candidate-ui-changed", readAppearance, "候选框外观订阅失败", hasTauri);
 }
 
 export function useCandidateTags(): CandidateTagConfig {
-  return useCandidateSetting(DEFAULT_CANDIDATE_TAGS, "candidate-tags-changed", readTags, "候选标签配置订阅失败");
+  return useCandidateSetting(DEFAULT_CANDIDATE_TAGS, "candidate-tags-changed", readTags, "候选标签配置订阅失败") ?? DEFAULT_CANDIDATE_TAGS;
 }
 
 function useCandidateSetting<T extends object>(
   initialValue: T, eventName: string, read: () => Promise<T | undefined>, errorMessage: string,
-): T {
-  const [value, setValue] = useState(initialValue);
+  waitForInitialRead = false,
+): T | null {
+  const [value, setValue] = useState<T | null>(waitForInitialRead ? null : initialValue);
   useEffect(() => {
     if (!hasTauri) return;
     let disposed = false;
@@ -38,9 +39,12 @@ function useCandidateSetting<T extends object>(
       if (disposed) { dispose(); return; }
       unlisten = dispose;
       const saved = await read();
-      if (saved && !disposed && !receivedChange) setValue(saved);
-    }).catch((error) => console.error(errorMessage, error));
+      if (!disposed && !receivedChange) setValue(saved ?? initialValue);
+    }).catch((error) => {
+      console.error(errorMessage, error);
+      if (!disposed && !receivedChange) setValue(initialValue);
+    });
     return () => { disposed = true; unlisten?.(); };
-  }, [eventName, read, errorMessage]);
+  }, [eventName, read, errorMessage, initialValue]);
   return value;
 }

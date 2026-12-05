@@ -15,11 +15,15 @@ fn runtime_contracts_typescript() -> String {
         export const MAX_USER_DICTIONARY_PAGE_SIZE = {max_page_size};\n\n\
         export const CANDIDATE_METRICS = {{\n\
         \x20 framePaddingX: {frame_padding_x},\n\
+        \x20 framePaddingY: {frame_padding_y},\n\
         \x20 surfacePaddingX: {surface_padding_x},\n\
+        \x20 surfacePaddingY: {surface_padding_y},\n\
         \x20 surfaceBorderX: {surface_border_x},\n\
         \x20 toolbarGap: {toolbar_gap},\n\
         \x20 pageControlsReserve: {page_controls_reserve},\n\
+        \x20 pageControlsHeight: {page_controls_height},\n\
         \x20 rowGap: {row_gap},\n\
+        \x20 rowHeight: {row_height},\n\
         }} as const;\n\n\
         export const CANDIDATE_SURFACE_MIN_WIDTH_PX = {min_surface_width};\n\
         export const CANDIDATE_SURFACE_MAX_WIDTH_PX = {max_surface_width};\n\
@@ -35,9 +39,15 @@ fn runtime_contracts_typescript() -> String {
         export const MAX_DICTIONARY_SOURCE_MIB = {max_dict_mib};\n\
         export const MAX_DICTIONARY_SOURCE_BYTES = {max_dict_bytes};\n",
         max_page_size = engine::MAX_USER_DICTIONARY_PAGE_SIZE,
+        frame_padding_y = ui_contracts::CANDIDATE_SHADOW_PADDING_TOP_PX
+            + ui_contracts::CANDIDATE_SHADOW_PADDING_BOTTOM_PX,
+        surface_padding_y = ui_contracts::CANDIDATE_SURFACE_PADDING_TOP_PX
+            + ui_contracts::CANDIDATE_SURFACE_PADDING_BOTTOM_PX,
         toolbar_gap = ui_contracts::CANDIDATE_TOOLBAR_GAP_PX,
         page_controls_reserve = ui_contracts::CANDIDATE_PAGE_CONTROLS_RESERVE_PX,
+        page_controls_height = ui_contracts::CANDIDATE_PAGE_CONTROLS_HEIGHT_PX,
         row_gap = ui_contracts::CANDIDATE_ROW_GAP_PX,
+        row_height = ui_contracts::CANDIDATE_ROW_HEIGHT_PX,
         min_surface_width = ui_contracts::CANDIDATE_SURFACE_MIN_WIDTH_PX,
         max_surface_width = ui_contracts::CANDIDATE_SURFACE_MAX_WIDTH_PX,
         max_window_height = ui_contracts::CANDIDATE_WINDOW_MAX_HEIGHT_PX,
@@ -67,7 +77,9 @@ fn candidate_styles_scss() -> String {
         $candidate-surface-border: {surface_border}px;\n\
         $candidate-toolbar-gap: {toolbar_gap}px;\n\
         $candidate-page-controls-reserve: {page_controls_reserve}px;\n\
-        $candidate-row-gap: {row_gap}px;\n",
+        $candidate-page-controls-height: {page_controls_height}px;\n\
+        $candidate-row-gap: {row_gap}px;\n\
+        $candidate-row-height: {row_height}px;\n",
         shadow_top = ui_contracts::CANDIDATE_SHADOW_PADDING_TOP_PX,
         shadow_x = ui_contracts::CANDIDATE_SHADOW_PADDING_X_PX,
         shadow_bottom = ui_contracts::CANDIDATE_SHADOW_PADDING_BOTTOM_PX,
@@ -78,7 +90,9 @@ fn candidate_styles_scss() -> String {
         surface_border = ui_contracts::CANDIDATE_SURFACE_BORDER_PX,
         toolbar_gap = ui_contracts::CANDIDATE_TOOLBAR_GAP_PX,
         page_controls_reserve = ui_contracts::CANDIDATE_PAGE_CONTROLS_RESERVE_PX,
+        page_controls_height = ui_contracts::CANDIDATE_PAGE_CONTROLS_HEIGHT_PX,
         row_gap = ui_contracts::CANDIDATE_ROW_GAP_PX,
+        row_height = ui_contracts::CANDIDATE_ROW_HEIGHT_PX,
     )
 }
 

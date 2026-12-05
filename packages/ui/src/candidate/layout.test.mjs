@@ -61,6 +61,13 @@ test("page breaking, tail extension, re-paging, and LRU row width cache", async 
     const startsByCount = layout.computePageStarts([20, 20, 20, 20, 20], 500, 2);
     assert.deepEqual(startsByCount, [0, 2, 4, 5]);
 
+    assert.deepEqual(layout.computeVerticalPageStarts(0, 360, 9), []);
+    assert.deepEqual(layout.computeVerticalPageStarts(9, 720, 9), [0, 8, 9], "respects the native height cap");
+    assert.deepEqual(layout.computeVerticalPageStarts(9, 359, 9), [0, 7, 9]);
+    assert.deepEqual(layout.computeVerticalPageStarts(9, 300, 9), [0, 6, 9]);
+    assert.deepEqual(layout.computeVerticalPageStarts(9, 360, 7), [0, 7, 9]);
+    assert.deepEqual(layout.computeVerticalPageStarts(3, 360, 1), [0, 1, 2, 3]);
+
     // Extending appended rows keeps prior page breaks unchanged and extends only the tail.
     const extended = layout.extendPageStarts([0, 2, 3], [20, 20, 20, 20, 20], 500, 2);
     assert.deepEqual(extended, [0, 2, 4, 5]);

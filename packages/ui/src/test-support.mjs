@@ -26,6 +26,7 @@ class FallbackResizeObserver {
 
 export function createDefaultCandidateUi() {
   return {
+    layout: "horizontal",
     candidates_per_page: 7,
     colors: {
       background: "#FFFFFF",

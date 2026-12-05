@@ -4,11 +4,15 @@ export const MAX_USER_DICTIONARY_PAGE_SIZE = 8;
 
 export const CANDIDATE_METRICS = {
   framePaddingX: 40,
+  framePaddingY: 46,
   surfacePaddingX: 16,
+  surfacePaddingY: 11,
   surfaceBorderX: 2,
   toolbarGap: 7,
   pageControlsReserve: 72,
+  pageControlsHeight: 24,
   rowGap: 2,
+  rowHeight: 32,
 } as const;
 
 export const CANDIDATE_SURFACE_MIN_WIDTH_PX = 280;

@@ -17,7 +17,12 @@ test("AppearancePage saves theme/page size changes and locks theme cards for cus
     invokeHandler: async (cmd, args) => {
       if (cmd === "settings_get_state") return structuredClone(state);
       if (cmd === "settings_update") {
-        state = { ...state, candidate_ui: structuredClone(args.change.config) };
+        const { change } = args;
+        if (change.type === "candidate_tags") {
+          state = { ...state, candidate_tags: change.candidate_tags };
+        } else {
+          state = { ...state, candidate_ui: change.config };
+        }
         return structuredClone(state);
       }
       return undefined;
@@ -43,8 +48,23 @@ test("AppearancePage saves theme/page size changes and locks theme cards for cus
     try {
       await flushUi(3);
       const saveBtn = () => first.container.querySelector(".primary-button");
+      const previewLayout = () => first.container.querySelector(".appearance-preview .candidate-surface").dataset.layout;
       assert.equal(saveBtn().disabled, true);
+      assert.equal(previewLayout(), "horizontal");
 
+      await setSelectValue(first.container.querySelector("#candidate-layout"), "vertical");
+      assert.equal(previewLayout(), "vertical");
+      assert.equal(saveBtn().disabled, false);
+      const onnxTag = first.container.querySelector("#candidate-tag-onnx");
+      const correctionTag = first.container.querySelector("#candidate-tag-correction");
+      await clickElement(onnxTag);
+      await clickElement(correctionTag);
+      const tagUpdates = dom.bridge.invokeCalls.filter((call) => call.args?.change?.type === "candidate_tags");
+      assert.deepEqual(tagUpdates.map((call) => call.args.change.candidate_tags), [
+        { gram: true, user: true, onnx: false, correction: true },
+        { gram: true, user: true, onnx: false, correction: false },
+      ]);
+      assert.equal(previewLayout(), "vertical");
       const blueRadio = first.container.querySelector('input[type="radio"][value="blue"]');
       await clickElement(blueRadio);
       await setSelectValue(first.container.querySelector("#candidates-per-page"), 5);
@@ -52,11 +72,12 @@ test("AppearancePage saves theme/page size changes and locks theme cards for cus
 
       await clickElement(saveBtn());
       const blueTheme = CANDIDATE_THEMES.find((theme) => theme.id === "blue");
-      const update = dom.bridge.invokeCalls.find((call) => call.cmd === "settings_update");
+      const update = dom.bridge.invokeCalls.find((call) => call.args?.change?.type === "candidate_ui");
       assert.deepEqual(update?.args.change, {
         type: "candidate_ui",
         config: {
           ...state.candidate_ui,
+          layout: "vertical",
           colors: blueTheme.colors,
           candidates_per_page: 5,
         },
@@ -67,6 +88,7 @@ test("AppearancePage saves theme/page size changes and locks theme cards for cus
       // Restoring defaults with cloned IPC payload also settles back to saved state.
       await clickElement(first.container.querySelector(".panel-heading .text-button"));
       assert.equal(saveBtn().disabled, false);
+      assert.equal(previewLayout(), "horizontal");
       assert.equal(first.container.querySelector(".panel-meta")?.textContent, "有未保存的更改");
       await clickElement(saveBtn());
       assert.equal(saveBtn().disabled, true);

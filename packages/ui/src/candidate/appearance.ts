@@ -15,6 +15,7 @@ import type {
 import { CANDIDATE_THEMES } from "../themes";
 
 export const DEFAULT_CANDIDATE_UI: CandidateUiConfig = {
+  layout: "horizontal",
   candidates_per_page: DEFAULT_CANDIDATES_PER_PAGE,
   colors: CANDIDATE_THEMES.find((theme) => theme.id === "green")!.colors,
   enter_ms: DEFAULT_CANDIDATE_ENTER_MS,

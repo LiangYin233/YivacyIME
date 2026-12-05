@@ -132,7 +132,10 @@ export type CandidateColors = {
   muted: string;
 };
 
+export type CandidateLayout = "horizontal" | "vertical";
+
 export type CandidateUiConfig = {
+  layout: CandidateLayout;
   candidates_per_page: number;
   colors: CandidateColors;
   enter_ms: number;

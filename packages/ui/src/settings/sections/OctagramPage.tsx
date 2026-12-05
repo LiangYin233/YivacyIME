@@ -53,28 +53,14 @@ export function OctagramPage() {
             }}
           />
         </div>
-        <div className="lm-card-row lm-card-subrow">
-          <div className="lm-card-copy">
-            <strong>会话内连续上屏上下文</strong>
-            <p className="lm-card-desc">
-              结合同会话最近已上屏文字做端侧条件重排；重启引擎后生效
-            </p>
-          </div>
-          <Toggle
-            id="reranker-context-toggle"
-            ariaLabel="神经重排会话内连续上屏上下文"
-            checked={settings.reranker_context_enabled}
-            disabled={busy || !settings.reranker_enabled}
-            onChange={(enabled) => {
-              void update(
-                { type: "reranker_context", enabled },
-                enabled
-                  ? "神经重排连续上屏上下文已开启，重启引擎后生效"
-                  : "神经重排连续上屏上下文已关闭，重启引擎后生效",
-              );
-            }}
-          />
-        </div>
+        <ContextSetting
+          type="reranker_context"
+          id="reranker-context-toggle"
+          model="神经重排"
+          description="结合同会话最近已上屏文字做端侧条件重排"
+          checked={settings.reranker_context_enabled}
+          disabled={busy || !settings.reranker_enabled}
+        />
       </section>
 
       <section className="panel table-panel octagram-panel" aria-label="已安装 Octagram 模型">
@@ -113,26 +99,14 @@ export function OctagramPage() {
             <span>导入 Rime::Grammar/1.0 `.gram` 文件后，可在这里切换当前模型。</span>
           </div>
         )}
-        <div className="lm-panel-footer">
-          <div className="lm-card-copy">
-            <strong>会话内连续上屏上下文</strong>
-            <p className="lm-card-desc">保留同会话已上屏文字作搭配前文；重启引擎后生效</p>
-          </div>
-          <Toggle
-            id="octagram-context-toggle"
-            ariaLabel="会话内连续上屏上下文"
-            checked={settings.octagram_context_enabled}
-            disabled={busy}
-            onChange={(enabled) => {
-              void update(
-                { type: "octagram_context", enabled },
-                enabled
-                  ? "会话内连续上屏上下文已开启，重启引擎后生效"
-                  : "会话内连续上屏上下文已关闭，重启引擎后生效",
-              );
-            }}
-          />
-        </div>
+        <ContextSetting
+          type="octagram_context"
+          id="octagram-context-toggle"
+          model="Octagram"
+          description="保留同会话已上屏文字作搭配前文"
+          checked={settings.octagram_context_enabled}
+          disabled={busy}
+        />
       </section>
 
       <section className="callout octagram-callout">
@@ -142,6 +116,36 @@ export function OctagramPage() {
           <p>Octagram 在解码期按词语搭配提升长句召回，YivacyIME-LM 在候选阶段进行端侧语义精排，两者均不修改词典内容。修改设置或切换模型后请重启引擎生效；删除 Octagram 模型时引擎会自动重启。</p>
         </div>
       </section>
+    </div>
+  );
+}
+
+function ContextSetting({ type, id, model, description, checked, disabled }: {
+  type: "reranker_context" | "octagram_context";
+  id: string;
+  model: string;
+  description: string;
+  checked: boolean;
+  disabled: boolean;
+}) {
+  const { update } = useSettings();
+  const label = "会话内连续上屏上下文";
+  return (
+    <div className="lm-panel-footer">
+      <div className="lm-card-copy">
+        <strong>{label}</strong>
+        <p className="lm-card-desc">{description}，重启引擎后生效</p>
+      </div>
+      <Toggle
+        id={id}
+        ariaLabel={`${model} ${label}`}
+        checked={checked}
+        disabled={disabled}
+        onChange={(enabled) => void update(
+          { type, enabled },
+          `${model} ${label}已${enabled ? "开启" : "关闭"}，重启引擎后生效`,
+        )}
+      />
     </div>
   );
 }

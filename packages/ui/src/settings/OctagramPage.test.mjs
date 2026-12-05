@@ -65,6 +65,10 @@ test("OctagramPage dispatches typed octagram_context and reranker toggle changes
       const toggle = mounted.container.querySelector("#octagram-context-toggle");
       assert.ok(toggle);
       assert.equal(toggle.checked, false);
+      const contextRows = mounted.container.querySelectorAll(".lm-panel-footer");
+      assert.equal(contextRows.length, 2);
+      assert.equal(contextToggle.closest(".lm-panel-footer"), contextRows[0]);
+      assert.equal(toggle.closest(".lm-panel-footer"), contextRows[1]);
 
       await clickElement(toggle);
       await flushUi(2);

@@ -163,9 +163,8 @@
   strong { color: tokens.$text-secondary; font-size: tokens.$text-md; }
   span { color: tokens.$text-muted; font-size: tokens.$text-xs; text-align: center; }
 }
-.lm-card { padding: 18px 22px; }
-.lm-card-row { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
-.lm-card-subrow { margin-top: 14px; padding-top: 14px; border-top: 1px solid #e8f0eb; }
+.lm-card { padding: 0; overflow: hidden; }
+.lm-card-row { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 18px 22px; }
 .lm-card-copy {
   min-width: 0;
   h2 { margin: 0; font-size: tokens.$text-lg; }

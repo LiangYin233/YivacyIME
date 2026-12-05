@@ -6,7 +6,7 @@ import {
   MAX_CANDIDATE_HIGHLIGHT_MS,
   MIN_CANDIDATES_PER_PAGE,
 } from "../../runtimeContracts";
-import type { CandidateColors, CandidateUiConfig } from "../../types";
+import type { CandidateColors, CandidateLayout, CandidateTagConfig, CandidateUiConfig } from "../../types";
 import {
   CANDIDATE_COLOR_KEYS,
   candidateAppearanceStyle,
@@ -19,6 +19,13 @@ import { SettingsSelect } from "../components/SettingsSelect";
 import { useSettings } from "../store";
 import { usePendingAction } from "../usePendingAction";
 
+const CANDIDATE_TAG_OPTIONS: { id: keyof CandidateTagConfig; label: string }[] = [
+  { id: "gram", label: "gram" },
+  { id: "user", label: "user" },
+  { id: "onnx", label: "onnx" },
+  { id: "correction", label: "纠错" },
+];
+
 const durations = [
   { key: "enter_ms", label: "入场动画", max: MAX_CANDIDATE_ANIMATION_MS },
   { key: "exit_ms", label: "退场动画", max: MAX_CANDIDATE_ANIMATION_MS },
@@ -26,7 +33,8 @@ const durations = [
 ] as const;
 
 function sameCandidateUi(left: CandidateUiConfig, right: CandidateUiConfig): boolean {
-  return left.candidates_per_page === right.candidates_per_page
+  return left.layout === right.layout
+    && left.candidates_per_page === right.candidates_per_page
     && left.enter_ms === right.enter_ms
     && left.exit_ms === right.exit_ms
     && left.highlight_ms === right.highlight_ms
@@ -90,8 +98,16 @@ export function AppearancePage() {
           </div>
         </div>
         <div className="setting-list">
+          <label className="setting-line" htmlFor="candidate-layout">
+            <span><strong>候选排列</strong></span>
+            <SettingsSelect id="candidate-layout" width="compact" value={draft.layout}
+              onChange={(event) => setDraft({ ...draft, layout: event.currentTarget.value as CandidateLayout })}>
+              <option value="horizontal">横排</option>
+              <option value="vertical">竖排</option>
+            </SettingsSelect>
+          </label>
           <label className="setting-line" htmlFor="candidates-per-page">
-            <span><strong>每页候选上限</strong><small>窗口宽度不足时提前分页；保存后即时生效</small></span>
+            <span><strong>每页候选上限</strong><small>窗口空间不足时提前分页</small></span>
             <SettingsSelect id="candidates-per-page" width="compact" value={draft.candidates_per_page}
               onChange={(event) => setDraft({ ...draft, candidates_per_page: Number(event.currentTarget.value) })}>
               {Array.from(
@@ -100,6 +116,34 @@ export function AppearancePage() {
               ).map((count) => <option key={count} value={count}>{count} 个</option>)}
             </SettingsSelect>
           </label>
+          <div className="setting-line shortcut-setting">
+            <span><strong>候选标签显示</strong><small>选择要显示的来源、模型与纠错标签，勾选后即时保存</small></span>
+            <div className="checkbox-group" role="group" aria-label="候选标签显示">
+              {CANDIDATE_TAG_OPTIONS.map((option) => {
+                const id = `candidate-tag-${option.id}`;
+                return (
+                  <label className="checkbox-pill" htmlFor={id} key={option.id}>
+                    <input
+                      id={id}
+                      type="checkbox"
+                      checked={settings.candidate_tags[option.id]}
+                      onChange={(event) => {
+                        const candidate_tags = {
+                          ...settings.candidate_tags,
+                          [option.id]: event.currentTarget.checked,
+                        };
+                        void runPending(() => update(
+                          { type: "candidate_tags", candidate_tags },
+                          "候选标签设置已保存并生效",
+                        ));
+                      }}
+                    />
+                    <span>{option.label}</span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
           {durations.map(({ key, label, max }) => <label className="setting-line" key={key}>
             <span><strong>{label}</strong><small>0–{max} 毫秒</small></span>
             <span className="appearance-duration"><input type="number" min={0} max={max} step={1} value={draft[key]}
@@ -117,7 +161,7 @@ export function AppearancePage() {
       <div className="panel-heading"><div><h2>候选框预览</h2></div><button className="text-button" onClick={() => setPreviewKey((key) => key + 1)}>重播入场动画</button></div>
       <div className="appearance-preview" style={candidateAppearanceStyle(draft)}>
         <div className="candidate-frame candidate-entering" key={previewKey}>
-          <section className="candidate-surface" aria-label="候选框外观预览"><div className="candidate-toolbar">
+          <section className="candidate-surface" data-layout={draft.layout} aria-label="候选框外观预览"><div className="candidate-toolbar">
             <ol className="candidate-list">{["你好", "您好", "你"].slice(0, draft.candidates_per_page).map((text, index) => <li className={`candidate-row${index === 0 ? " selected" : ""}`} key={text}>
               <span className="ordinal">{index + 1}.</span><span className="text">{text}</span>
             </li>)}</ol><span className="page-indicator">1 / {Math.ceil(3 / draft.candidates_per_page)}</span>

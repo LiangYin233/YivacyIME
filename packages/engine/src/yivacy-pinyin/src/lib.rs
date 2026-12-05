@@ -108,6 +108,14 @@ fn split_from(
 
 /// Returns whether one normalized full-Pinyin code can split into valid syllables.
 pub fn can_split_pinyin(code: &str) -> bool {
+    can_split(code, false)
+}
+
+fn can_split_with_terminal_prefix(code: &str) -> bool {
+    can_split(code, true)
+}
+
+fn can_split(code: &str, allow_terminal_prefix: bool) -> bool {
     if code.is_empty() || !code.bytes().all(|byte| byte.is_ascii_lowercase()) {
         return false;
     }
@@ -119,7 +127,12 @@ pub fn can_split_pinyin(code: &str) -> bool {
         }
         let max_end = (start + MAX_PINYIN_SYLLABLE_LENGTH).min(code.len());
         for end in start + 1..=max_end {
-            if PINYIN_SYLLABLES.contains(&code[start..end]) {
+            let syllable = &code[start..end];
+            if PINYIN_SYLLABLES.contains(syllable)
+                || (allow_terminal_prefix
+                    && end == code.len()
+                    && PINYIN_STRICT_PREFIXES.contains_key(syllable))
+            {
                 reachable[end] = true;
             }
         }
@@ -213,29 +226,6 @@ pub fn infer_reading(text: &str, code: &str) -> Option<Vec<String>> {
         .find(|path| path.len() == text.chars().count())
         .cloned()
         .or_else(|| paths.into_iter().next())
-}
-
-fn can_split_with_terminal_prefix(code: &str) -> bool {
-    if code.is_empty() || !code.bytes().all(|byte| byte.is_ascii_lowercase()) {
-        return false;
-    }
-    let mut reachable = vec![false; code.len() + 1];
-    reachable[0] = true;
-    for start in 0..code.len() {
-        if !reachable[start] {
-            continue;
-        }
-        let max_end = (start + MAX_PINYIN_SYLLABLE_LENGTH).min(code.len());
-        for end in start + 1..=max_end {
-            let slice = &code[start..end];
-            if PINYIN_SYLLABLES.contains(slice)
-                || (end == code.len() && PINYIN_STRICT_PREFIXES.contains_key(slice))
-            {
-                reachable[end] = true;
-            }
-        }
-    }
-    reachable[code.len()]
 }
 
 fn rewrite_pinyin_aliases(code: &str) -> String {

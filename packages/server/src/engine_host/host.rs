@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use yivacy_engine::{
     Action, CandidateQuery, CandidateQueryResult, ConfigKeyMapping, Engine, EngineOpenOptions,
-    EngineOpenStage, ErrorCode, ExtensionResources, KeyInputEvent, KeyRoutingContext,
+    EngineOpenStage, ErrorCode, ExtensionResources, HandleResult, KeyInputEvent, KeyRoutingContext,
     KeyRoutingDecision, LearningSink, NeuralRerankerPaths, Session, Snapshot, SnapshotStatus,
     YivacyError,
 };
@@ -763,9 +763,13 @@ impl EngineHost {
         match request {
             EngineRequest::Attach => self.attach(request_id, connection),
             EngineRequest::Detach => self.detach(request_id, connection),
-            EngineRequest::Cancel => self.cancel(request_id, connection),
+            EngineRequest::Cancel => self.update_session_text(request_id, connection, |session| {
+                session.handle(Action::Cancel)
+            }),
             EngineRequest::CommitCandidate { candidate_id } => {
-                self.commit_candidate(request_id, connection, candidate_id)
+                self.update_session_text(request_id, connection, |session| {
+                    session.select_candidate_deferred(candidate_id)
+                })
             }
             EngineRequest::RouteKeyEvent(route) => {
                 self.start_route_key(request_id, connection, route)
@@ -1122,7 +1126,8 @@ impl EngineHost {
                     return HostStep::reply(request_id, error_response(failure.code().as_u32()));
                 }
             };
-            let edit = view::text_edit(&cancelled.snapshot, active.session.teardown_policy());
+            let (edit, composition_ended) =
+                active.apply_text_update(&cancelled.snapshot, &mut self.next_snapshot_revision);
             step.replies.push((
                 request_id,
                 EngineResponse::KeyDecision(KeyDecisionResponse {
@@ -1133,12 +1138,6 @@ impl EngineHost {
                     guide_triggered: true,
                 }),
             ));
-            let composition_ended = active.projection.apply_snapshot(
-                &cancelled.snapshot,
-                true,
-                active.session.candidates_current(),
-                &mut self.next_snapshot_revision,
-            );
             self.reconcile_after_snapshot(composition_ended, &mut step);
             self.queue_open_ui(UiOpenTarget::Guide, &mut step);
             return step;
@@ -1176,34 +1175,11 @@ impl EngineHost {
         step
     }
 
-    fn cancel(&mut self, request_id: RequestId, connection: ConnectionId) -> HostStep {
-        let Some(active) = self
-            .session
-            .as_mut()
-            .filter(|active| active.owner == connection)
-        else {
-            return HostStep::reply(request_id, error_response(error_code::NO_ACTIVE_SESSION));
-        };
-        let result = match active.session.handle(Action::Cancel) {
-            Ok(result) => result,
-            Err(failure) => {
-                return HostStep::reply(request_id, error_response(failure.code().as_u32()));
-            }
-        };
-        let mut step = HostStep::default();
-        let (edit, composition_ended) =
-            active.apply_text_update(&result.snapshot, &mut self.next_snapshot_revision);
-        self.reconcile_after_snapshot(composition_ended, &mut step);
-        step.replies
-            .push((request_id, EngineResponse::Update(edit)));
-        step
-    }
-
-    fn commit_candidate(
+    fn update_session_text(
         &mut self,
         request_id: RequestId,
         connection: ConnectionId,
-        candidate_id: u32,
+        operation: impl FnOnce(&mut Session) -> Result<HandleResult, YivacyError>,
     ) -> HostStep {
         let Some(active) = self
             .session
@@ -1212,18 +1188,16 @@ impl EngineHost {
         else {
             return HostStep::reply(request_id, error_response(error_code::NO_ACTIVE_SESSION));
         };
-        let result = match active.session.select_candidate_deferred(candidate_id) {
+        let result = match operation(&mut active.session) {
             Ok(result) => result,
             Err(failure) => {
                 return HostStep::reply(request_id, error_response(failure.code().as_u32()));
             }
         };
-        let mut step = HostStep::default();
         let (edit, composition_ended) =
             active.apply_text_update(&result.snapshot, &mut self.next_snapshot_revision);
+        let mut step = HostStep::reply(request_id, EngineResponse::Update(edit));
         self.reconcile_after_snapshot(composition_ended, &mut step);
-        step.replies
-            .push((request_id, EngineResponse::Update(edit)));
         step
     }
 

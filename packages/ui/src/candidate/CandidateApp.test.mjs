@@ -33,12 +33,14 @@ function snapshotPayload(overrides = {}) {
 }
 
 test("CandidateApp measures pages, navigates via intents, appends tail, and gates selection", async () => {
+  const initialTags = Promise.withResolvers();
   const dom = installUiDom({
     tauri: true,
     invokeHandler: async (cmd) => {
       if (cmd === "candidate_get_ui_config") {
         return { ...createDefaultCandidateUi(), candidates_per_page: 2, enter_ms: 0, exit_ms: 10 };
       }
+      if (cmd === "candidate_get_tags") return initialTags.promise;
       if (cmd === "candidate_content_size") return true;
       if (cmd === "candidate_timing_enabled") return false;
       if (cmd === "get_candidate_snapshot") return null;
@@ -246,6 +248,7 @@ test("CandidateApp measures pages, navigates via intents, appends tail, and gate
           .map((row) => row.querySelector(".annotation")?.textContent ?? null);
       assert.deepEqual(visibleAnnotations(), ["纠错 · gram · onnx · user · hint", "onnx"]);
 
+      assert.ok(dom.bridge.invokeCalls.some((call) => call.cmd === "candidate_get_tags"));
       await act(async () => {
         dom.bridge.emit("candidate-tags-changed", {
           gram: false,
@@ -256,6 +259,12 @@ test("CandidateApp measures pages, navigates via intents, appends tail, and gate
       });
       await flushUi(4);
       assert.deepEqual(visibleAnnotations(), ["user · hint", null]);
+
+      await act(async () => {
+        initialTags.resolve({ gram: true, user: true, onnx: true, correction: true });
+      });
+      await flushUi(4);
+      assert.deepEqual(visibleAnnotations(), ["user · hint", null], "live tags take precedence over the initial read");
     } finally {
       await mounted.unmount();
     }

@@ -4,38 +4,33 @@ use crate::engine_client::{is_engine_offline, query_engine_status, request_engin
 use crate::error::UiError;
 use crate::settings::catalog::validate_octagram_file;
 use crate::settings::{default_data_root, ensure_layout};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::time::{Duration, Instant};
 use yivacy_host::DataRoot;
 use yivacy_ipc::engine::EngineStatus;
 
-pub(crate) fn engine_server_path() -> Result<std::path::PathBuf, UiError> {
-    let current =
-        std::env::current_exe().map_err(|_| UiError::new("engine_restart_path_unavailable"))?;
-    let sibling = current
-        .parent()
-        .map(|directory| directory.join("yivacy-server.exe"));
-    let development =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../artifacts/yivacy-server.exe");
-    sibling
-        .filter(|path| path.is_file())
-        .or_else(|| development.is_file().then_some(development))
-        .ok_or_else(|| UiError::new("engine_server_missing"))
+pub(crate) fn engine_server_path() -> Result<PathBuf, UiError> {
+    executable_path(
+        "yivacy-server.exe",
+        "engine_restart_path_unavailable",
+        "engine_server_missing",
+    )
 }
 
 /// The packaged CLI that compiles dictionary sources into the cache.
-pub(crate) fn cli_path() -> Result<std::path::PathBuf, UiError> {
-    let current =
-        std::env::current_exe().map_err(|_| UiError::new("dictionary_builder_unavailable"))?;
-    let sibling = current
-        .parent()
-        .map(|directory| directory.join("yivacy.exe"));
-    let development = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../artifacts/yivacy.exe");
-    sibling
-        .filter(|path| path.is_file())
-        .or_else(|| development.is_file().then_some(development))
-        .ok_or_else(|| UiError::new("dictionary_builder_unavailable"))
+pub(crate) fn cli_path() -> Result<PathBuf, UiError> {
+    let unavailable = "dictionary_builder_unavailable";
+    executable_path("yivacy.exe", unavailable, unavailable)
+}
+
+fn executable_path(name: &str, path_error: &str, missing_error: &str) -> Result<PathBuf, UiError> {
+    let current = std::env::current_exe().map_err(|_| UiError::new(path_error))?;
+    let development = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../artifacts"));
+    [current.with_file_name(name), development.join(name)]
+        .into_iter()
+        .find(|path| path.is_file())
+        .ok_or_else(|| UiError::new(missing_error))
 }
 
 fn spawn_engine_server(server_path: &Path, root: &DataRoot) -> Result<Child, UiError> {

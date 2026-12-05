@@ -127,8 +127,30 @@ macro_rules! yivacy_tests {
 
     (package) => {
         use super::*;
-        use crate::versions;
+        use crate::{tests::TempDir, versions};
         use semver::Version;
+
+        #[test]
+        fn preparing_artifacts_clears_old_outputs_and_keeps_gitignore() {
+            let root = TempDir::new("package");
+            let output = root.0.join(ARTIFACTS_DIR);
+            assert_eq!(prepare_artifacts_dir(&root.0).unwrap(), output);
+
+            fs::create_dir(output.join("assets")).unwrap();
+            fs::write(output.join("assets/old.bin"), b"old asset").unwrap();
+            fs::write(output.join("old-installer.exe"), b"old installer").unwrap();
+            fs::write(output.join(".gitignore"), b"*\n!.gitignore\n").unwrap();
+            fs::write(root.0.join("outside.bin"), b"outside").unwrap();
+
+            prepare_artifacts_dir(&root.0).unwrap();
+
+            assert_eq!(fs::read_dir(&output).unwrap().count(), 1);
+            assert_eq!(
+                fs::read(output.join(".gitignore")).unwrap(),
+                b"*\n!.gitignore\n"
+            );
+            assert_eq!(fs::read(root.0.join("outside.bin")).unwrap(), b"outside");
+        }
 
         #[test]
         fn utc_timestamp_and_manifest_record_independent_versions_and_files() {

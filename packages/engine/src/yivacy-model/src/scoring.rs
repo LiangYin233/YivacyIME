@@ -595,26 +595,17 @@ fn prepare_bucket_entries(
     } else {
         None
     };
-    let Some(limit) = limit else {
-        let entries = dictionary
-            .lookup_key(key_id, usize::MAX)
-            .map(|entry| PreparedBeamEntry {
-                key_id,
-                row_id: entry.row_id(),
-                metadata: PreparedEntryMetadata::new(BeamEntry::Image(entry), settings, octagram),
-            })
-            .collect();
-        return (entries, false);
-    };
-
     let mut entries: Vec<_> = dictionary
-        .lookup_key(key_id, limit)
+        .lookup_key(key_id, limit.unwrap_or(usize::MAX))
         .map(|entry| PreparedBeamEntry {
             key_id,
             row_id: entry.row_id(),
             metadata: PreparedEntryMetadata::new(BeamEntry::Image(entry), settings, octagram),
         })
         .collect();
+    if limit.is_none() {
+        return (entries, false);
+    }
     entries.sort_by(|left, right| {
         static_entry_order(
             (

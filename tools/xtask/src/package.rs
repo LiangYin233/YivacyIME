@@ -4,6 +4,7 @@ use super::{
     X86_WINDOWS_TARGET,
 };
 use std::path::{Path, PathBuf};
+use std::{fs, io};
 use yivacy_host::package::{
     PackageFile, DEFAULT_RUNTIME_CONFIG_NAME, MANIFEST_FILE, ONNXRUNTIME_DLL_NAME, PRODUCT_NAME,
     REQUIRED_FILES,
@@ -13,19 +14,6 @@ use yivacy_host::package::{
 /// the registered bridge DLL, the server process, and the window all run from
 /// here, so the registered path never depends on a cargo target directory.
 const ARTIFACTS_DIR: &str = "artifacts";
-/// Files removed from an existing artifact folder when it is repackaged.
-const RETIRED_ARTIFACTS: [&str; 8] = [
-    "install.ps1",
-    "uninstall.ps1",
-    "installer.exe",
-    "yivacyime.yvp",
-    "LICENSES",
-    "assets/dictionary/yivacyime.yvp",
-    "assets/dictionary/metadata.json",
-    "assets/reranker/yivacyime_lm.int8.onnx",
-];
-/// Directories removed from an existing artifact folder when it is repackaged.
-const RETIRED_ARTIFACT_DIRS: [&str; 2] = ["assets/dictionaries", "assets/dictionary"];
 const DEFAULT_RUNTIME_CONFIG_SOURCE: &str = "target/xtask/config.default.json";
 /// One built file copied into [`ARTIFACTS_DIR`].
 struct Artifact {
@@ -132,6 +120,8 @@ pub(super) fn package_with_versions(
                 .to_owned(),
         );
     }
+    let output_dir = prepare_artifacts_dir(root)
+        .map_err(|error| format!("could not prepare {ARTIFACTS_DIR}/: {error}"))?;
     let profile = if debug { "debug" } else { "release" };
     let code = build_components(root, debug, build_frontend_assets)?;
     if code != 0 {
@@ -141,13 +131,10 @@ pub(super) fn package_with_versions(
 
     let artifacts = packaged_artifacts(profile);
 
-    let output_dir = root.join(ARTIFACTS_DIR);
-    std::fs::create_dir_all(&output_dir)
-        .map_err(|error| format!("could not create {ARTIFACTS_DIR}/: {error}"))?;
     let mut entries = Vec::with_capacity(artifacts.len());
     for artifact in &artifacts {
         let source = root.join(&artifact.source);
-        let bytes = std::fs::metadata(&source)
+        let bytes = fs::metadata(&source)
             .map_err(|error| {
                 format!(
                     "{} is missing ({error}); the build did not produce it",
@@ -157,10 +144,10 @@ pub(super) fn package_with_versions(
             .len();
         let destination = output_dir.join(artifact.name);
         if let Some(parent) = destination.parent() {
-            std::fs::create_dir_all(parent)
+            fs::create_dir_all(parent)
                 .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
         }
-        std::fs::copy(&source, &destination).map_err(|error| {
+        fs::copy(&source, &destination).map_err(|error| {
             format!(
                 "could not write {} ({error}); stop the process that is running it and retry",
                 destination.display()
@@ -182,8 +169,6 @@ pub(super) fn package_with_versions(
         });
     }
 
-    remove_retired_artifacts(&output_dir)?;
-
     let (git_head, git_dirty) = git_state(root);
     let built_ms = now_ms();
     let built_utc = utc_timestamp(built_ms);
@@ -198,7 +183,7 @@ pub(super) fn package_with_versions(
         git_dirty,
     );
     let manifest_path = output_dir.join(MANIFEST_FILE);
-    std::fs::write(
+    fs::write(
         &manifest_path,
         serde_json::to_vec_pretty(&manifest)
             .map_err(|error| format!("could not serialize the manifest: {error}"))?,
@@ -208,34 +193,36 @@ pub(super) fn package_with_versions(
     Ok(0)
 }
 
-fn remove_retired_artifacts(output_dir: &Path) -> Result<(), String> {
-    for name in RETIRED_ARTIFACTS {
-        let path = output_dir.join(name);
-        match std::fs::remove_file(&path) {
-            Ok(()) => println!("removed retired package file {}", path.display()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(format!(
-                    "could not remove retired package file {}: {error}",
-                    path.display()
-                ));
-            }
+fn prepare_artifacts_dir(root: &Path) -> io::Result<PathBuf> {
+    #[cfg(windows)]
+    use std::os::windows::fs::FileTypeExt;
+
+    let output_dir = root.join(ARTIFACTS_DIR);
+    fs::create_dir_all(&output_dir)?;
+    if output_dir.canonicalize()? != root.canonicalize()?.join(ARTIFACTS_DIR) {
+        return Err(io::Error::other(
+            "artifacts resolves to a different directory",
+        ));
+    }
+    for entry in fs::read_dir(&output_dir)? {
+        let entry = entry?;
+        if entry.file_name() == ".gitignore" {
+            continue;
+        }
+        let path = entry.path();
+        let file_type = entry.file_type()?;
+        #[cfg(windows)]
+        if file_type.is_symlink_dir() {
+            fs::remove_dir(path)?;
+            continue;
+        }
+        if file_type.is_dir() {
+            fs::remove_dir_all(path)?;
+        } else {
+            fs::remove_file(path)?;
         }
     }
-    for name in RETIRED_ARTIFACT_DIRS {
-        let path = output_dir.join(name);
-        match std::fs::remove_dir_all(&path) {
-            Ok(()) => println!("removed retired package directory {}", path.display()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(format!(
-                    "could not remove retired package directory {}: {error}",
-                    path.display()
-                ));
-            }
-        }
-    }
-    Ok(())
+    Ok(output_dir)
 }
 
 fn build_components(root: &Path, debug: bool, build_frontend_assets: bool) -> Result<i32, String> {
@@ -332,10 +319,7 @@ fn build_frontend(
 }
 
 /// Preserve the mtimes Cargo tracks for unchanged embedded frontend assets.
-fn sync_frontend_dist(source: &Path, destination: &Path) -> std::io::Result<()> {
-    use std::fs;
-    use std::io::ErrorKind;
-
+fn sync_frontend_dist(source: &Path, destination: &Path) -> io::Result<()> {
     fs::create_dir_all(destination)?;
     for entry in fs::read_dir(source)? {
         let entry = entry?;
@@ -346,7 +330,7 @@ fn sync_frontend_dist(source: &Path, destination: &Path) -> std::io::Result<()> 
             let contents = fs::read(entry.path())?;
             let unchanged = match fs::read(&target) {
                 Ok(previous) => previous == contents,
-                Err(error) if error.kind() == ErrorKind::NotFound => false,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => false,
                 Err(error) => return Err(error),
             };
             if !unchanged {
@@ -370,13 +354,13 @@ fn sync_frontend_dist(source: &Path, destination: &Path) -> std::io::Result<()> 
 fn write_default_runtime_config(root: &Path) -> Result<(), String> {
     let path = root.join(DEFAULT_RUNTIME_CONFIG_SOURCE);
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
+        fs::create_dir_all(parent)
             .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
     }
     let config = yivacy_host::RuntimeConfig::default();
     let contents = serde_json::to_vec_pretty(&config)
         .map_err(|error| format!("could not serialize the default runtime config: {error}"))?;
-    std::fs::write(&path, contents)
+    fs::write(&path, contents)
         .map_err(|error| format!("could not write {}: {error}", path.display()))
 }
 

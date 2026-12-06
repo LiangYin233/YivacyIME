@@ -3,7 +3,6 @@
  */
 import {
   CANDIDATE_METRICS,
-  CANDIDATE_SURFACE_MAX_WIDTH_PX,
   CANDIDATE_WINDOW_MAX_HEIGHT_PX,
   DEFAULT_CANDIDATES_PER_PAGE,
 } from "../runtimeContracts";
@@ -64,7 +63,7 @@ export function updateCandidateWindowLimits(
   if (
     current.maxWindowWidth === resolved.maxWindowWidth
     && current.maxWindowHeight === resolved.maxWindowHeight
-    && (current.displayBounds === resolved.displayBounds || (current.displayBounds && resolved.displayBounds && sameCandidateAnchor(current.displayBounds, resolved.displayBounds)))
+    && sameCandidateDisplayBounds(current.displayBounds, resolved.displayBounds)
   ) return current;
   return resolved;
 }
@@ -86,7 +85,12 @@ export function sameCandidateWindowGeometry(
     && left.height === right.height
     && sameCandidateAnchor(left.anchor, right.anchor)
     && left.limits.maxWindowWidth === right.limits.maxWindowWidth
-    && left.limits.maxWindowHeight === right.limits.maxWindowHeight;
+    && left.limits.maxWindowHeight === right.limits.maxWindowHeight
+    && sameCandidateDisplayBounds(left.limits.displayBounds, right.limits.displayBounds);
+}
+
+function sameCandidateDisplayBounds(left: ScreenRect | undefined, right: ScreenRect | undefined): boolean {
+  return left === right || (left !== undefined && right !== undefined && sameCandidateAnchor(left, right));
 }
 
 export function sameCandidateAnchor(left: ScreenRect, right: ScreenRect): boolean {
@@ -230,9 +234,6 @@ export function candidateListBudget(maxWindowWidth: number): number {
   return Math.max(1, surfaceWidth - surfacePaddingX - surfaceBorderX - toolbarGap - pageControlsReserve);
 }
 
-export const DEFAULT_WINDOW_MAX_WIDTH = CANDIDATE_SURFACE_MAX_WIDTH_PX + CANDIDATE_METRICS.framePaddingX;
-const LIST_BUDGET = candidateListBudget(DEFAULT_WINDOW_MAX_WIDTH);
-
 /** Page breaks for a single column of fixed-height candidate rows. */
 export function computeVerticalPageStarts(
   candidateCount: number,
@@ -286,7 +287,7 @@ function breakPages(
 /** Greedy page breaks over every measured row width. Empty input has no pages. */
 export function computePageStarts(
   rowWidths: number[],
-  budget = LIST_BUDGET,
+  budget = Number.POSITIVE_INFINITY,
   candidatesPerPage = DEFAULT_CANDIDATES_PER_PAGE,
 ): number[] {
   if (rowWidths.length === 0) return [];
@@ -312,7 +313,7 @@ export function measureRowWidths(container: HTMLElement | null): number[] {
 export function extendPageStarts(
   previousStarts: number[],
   rowWidths: number[],
-  budget = LIST_BUDGET,
+  budget = Number.POSITIVE_INFINITY,
   candidatesPerPage = DEFAULT_CANDIDATES_PER_PAGE,
 ): number[] {
   if (previousStarts.length < 2) return computePageStarts(rowWidths, budget, candidatesPerPage);

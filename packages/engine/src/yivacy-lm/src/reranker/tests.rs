@@ -2,7 +2,7 @@ macro_rules! yivacy_tests {
     (reranker) => {
         use super::*;
         use std::path::{Path, PathBuf};
-        use yivacy_types::{Candidate, CandidateAttribute, CandidateSource};
+        use yivacy_types::{Candidate, CandidateAttribute, CandidateSource, ErrorCode};
 
         fn repo_root() -> PathBuf {
             Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -58,10 +58,12 @@ macro_rules! yivacy_tests {
         #[test]
         fn encode_with_context_matches_plain_encoding_without_context() {
             let tok = BpeTokenizer::from_bytes(&reranker_test_assets().tokenizer_bytes).unwrap();
-            assert_eq!(tok.encode_with_context("", "你好", 0), (Vec::new(), 0));
-            assert_eq!(tok.encode_with_context("上文", "你好", 0), (Vec::new(), 0));
+            assert_eq!(tok.encode_with_context("", "你好", 0), None);
+            assert_eq!(tok.encode_with_context("上文", "你好", 0), None);
             for text in ["今天天气真好", "你好", ""] {
-                let (ids, start) = tok.encode_with_context("", text, 128);
+                let (ids, start) = tok
+                    .encode_with_context("", text, 128)
+                    .expect("candidate should fit");
                 let mut expected = vec![tok.bos_id];
                 expected.extend(tok.encode_raw(text));
                 expected.push(tok.eos_id);
@@ -71,7 +73,9 @@ macro_rules! yivacy_tests {
 
             let context = "我们下午去了图书馆然后";
             let candidate = "看书";
-            let (ids, start) = tok.encode_with_context(context, candidate, 128);
+            let (ids, start) = tok
+                .encode_with_context(context, candidate, 128)
+                .expect("candidate should fit");
             assert_eq!(ids[0], tok.bos_id);
             assert_eq!(ids.last().copied(), Some(tok.eos_id));
             let candidate_ids = tok.encode_raw(candidate);
@@ -82,7 +86,9 @@ macro_rules! yivacy_tests {
             );
 
             // A tight window keeps the candidate whole and only trims the context tail.
-            let (tight, tight_start) = tok.encode_with_context(context, candidate, 8);
+            let (tight, tight_start) = tok
+                .encode_with_context(context, candidate, 8)
+                .expect("candidate should fit");
             assert_eq!(tight.len(), 8);
             assert_eq!(tight_start, 5);
             assert_eq!(
@@ -239,8 +245,18 @@ macro_rules! yivacy_tests {
                 assert_close(rows[0][i], golden0[i], 1e-4, &format!("feat0[{i}]"));
                 assert_close(rows[1][i], golden1[i], 1e-4, &format!("feat1[{i}]"));
             }
-            assert_close(weights.score(&rows[0]), 17.8902, 1e-3, "score0");
-            assert_close(weights.score(&rows[1]), 24.8678, 1e-3, "score1");
+            assert_close(
+                weights.score(&rows[0]).expect("finite features should score"),
+                17.8902,
+                1e-3,
+                "score0",
+            );
+            assert_close(
+                weights.score(&rows[1]).expect("finite features should score"),
+                24.8678,
+                1e-3,
+                "score1",
+            );
 
             // Polyphonic characters (银行 hang, 长城 chang) must still resolve full_pinyin_match/seg_match = 1.0.
             for (code, text) in [
@@ -283,6 +299,96 @@ macro_rules! yivacy_tests {
             cache.insert(("另一段".to_owned(), "候选".to_owned()), (3.0, 4.0));
             assert_eq!(cache.get("上文", "候选"), Some((1.0, 2.0)));
             assert_eq!(cache.get("另一段", "候选"), Some((3.0, 4.0)));
+        }
+
+        fn tokenizer_bytes(vocab: &[(&str, i64)]) -> Vec<u8> {
+            let vocab = vocab
+                .iter()
+                .map(|(token, id)| ((*token).to_owned(), *id))
+                .collect::<std::collections::BTreeMap<_, _>>();
+            serde_json::to_vec(&serde_json::json!({
+                "model": {
+                    "vocab": vocab,
+                    "merges": [],
+                },
+            }))
+            .expect("test tokenizer should serialize")
+        }
+
+        #[test]
+        fn tokenizer_validates_ids_and_reports_sparse_vocab_bound() {
+            let sparse = BpeTokenizer::from_bytes(&tokenizer_bytes(&[
+                ("<pad>", 0),
+                ("<unk>", 1),
+                ("<s>", 2),
+                ("</s>", 4),
+                ("a", 7),
+            ]))
+            .expect("sparse nonnegative ids should be representable");
+            assert_eq!(sparse.min_vocab_size(), 8);
+            assert_eq!(sparse.token_id("a"), Some(7));
+
+            let negative = BpeTokenizer::from_bytes(&tokenizer_bytes(&[
+                ("<pad>", -1),
+                ("<unk>", 1),
+                ("<s>", 2),
+                ("</s>", 3),
+            ]))
+            .err()
+            .expect("negative ids should be rejected");
+            assert_eq!(negative.code(), ErrorCode::CorruptPack);
+
+            let duplicate = BpeTokenizer::from_bytes(&tokenizer_bytes(&[
+                ("<pad>", 0),
+                ("<unk>", 0),
+                ("<s>", 2),
+                ("</s>", 3),
+            ]))
+            .err()
+            .expect("duplicate ids should be rejected");
+            assert_eq!(duplicate.code(), ErrorCode::CorruptPack);
+
+            let out_of_range = BpeTokenizer::from_bytes(&tokenizer_bytes(&[
+                ("<pad>", 0),
+                ("<unk>", 1),
+                ("<s>", 2),
+                ("</s>", 3),
+                ("huge", i64::MAX),
+            ]))
+            .err()
+            .expect("out-of-range ids should be rejected");
+            assert_eq!(out_of_range.code(), ErrorCode::CorruptPack);
+        }
+
+        #[test]
+        fn tokenizer_rejects_candidates_that_do_not_fit() {
+            let tok = BpeTokenizer::from_bytes(&reranker_test_assets().tokenizer_bytes).unwrap();
+            assert!(tok.encode_with_context("", "你好", 2).is_none());
+            assert!(tok.encode_with_context("上文", "你好", 3).is_none());
+            assert!(tok.encode_with_context("上文", "你", 3).is_some());
+        }
+
+        #[test]
+        fn nonfinite_scores_are_rejected_before_ranking() {
+            let assets = reranker_test_assets();
+            let weights = LinearRerankerWeights::from_bytes(&assets.weights_bytes).unwrap();
+            let finite = [0.0f32; features::FEATURE_COUNT];
+            assert!(weights.score(&finite).is_some());
+
+            let mut nan_features = finite;
+            nan_features[0] = f32::NAN;
+            assert!(weights.score(&nan_features).is_none());
+            let mut infinite_features = finite;
+            infinite_features[0] = f32::INFINITY;
+            assert!(weights.score(&infinite_features).is_none());
+
+            assert_eq!(features::stable_rank_indices(&[2.0, 2.0, 1.0]), Some(vec![0, 1, 2]));
+            assert!(features::stable_rank_indices(&[1.0, f32::NAN]).is_none());
+            assert!(features::stable_rank_indices(&[1.0, f32::INFINITY]).is_none());
+
+            assert!(ort_backend::token_nll(&[0.0, f32::NAN], 0).is_none());
+            assert!(ort_backend::token_nll(&[0.0, f32::INFINITY], 0).is_none());
+            assert!(ort_backend::token_nll(&[0.0], 1).is_none());
         }
     };
     (reranker_disabled) => {

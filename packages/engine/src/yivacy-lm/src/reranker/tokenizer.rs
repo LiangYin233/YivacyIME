@@ -1,6 +1,6 @@
 //! Pure-Rust character-level BPE tokenizer reading HuggingFace `tokenizer.json`.
 
-use rustc_hash::FxHashMap as HashMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::Deserialize;
 use yivacy_types::{ErrorCode, YivacyError};
 
@@ -24,6 +24,7 @@ struct RawBpeModel {
 pub(crate) struct BpeTokenizer {
     vocab: HashMap<String, i64>,
     merges: HashMap<(String, String), usize>,
+    min_vocab_size: usize,
     pub(crate) pad_id: i64,
     pub(crate) unk_id: i64,
     pub(crate) bos_id: i64,
@@ -55,6 +56,24 @@ impl BpeTokenizer {
             .get(EOS_TOKEN)
             .ok_or_else(|| YivacyError::new(ErrorCode::CorruptPack))?;
 
+        let mut token_ids =
+            HashSet::with_capacity_and_hasher(raw.model.vocab.len(), Default::default());
+        let mut max_token_id = 0usize;
+        for &token_id in raw.model.vocab.values() {
+            let token_id =
+                usize::try_from(token_id).map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?;
+            if !token_ids.insert(token_id) {
+                return Err(YivacyError::new(ErrorCode::CorruptPack));
+            }
+            max_token_id = max_token_id.max(token_id);
+        }
+        let min_vocab_size = max_token_id
+            .checked_add(1)
+            .ok_or_else(|| YivacyError::new(ErrorCode::CorruptPack))?;
+        if i64::try_from(min_vocab_size).is_err() {
+            return Err(YivacyError::new(ErrorCode::CorruptPack));
+        }
+
         let mut merges =
             HashMap::with_capacity_and_hasher(raw.model.merges.len(), Default::default());
         for (rank, [left, right]) in raw.model.merges.into_iter().enumerate() {
@@ -64,6 +83,7 @@ impl BpeTokenizer {
         Ok(Self {
             vocab: raw.model.vocab,
             merges,
+            min_vocab_size,
             pad_id,
             unk_id,
             bos_id,
@@ -71,8 +91,8 @@ impl BpeTokenizer {
         })
     }
 
-    pub(crate) fn vocab_size(&self) -> usize {
-        self.vocab.len()
+    pub(crate) fn min_vocab_size(&self) -> usize {
+        self.min_vocab_size
     }
 
     pub(crate) fn token_id(&self, token: &str) -> Option<usize> {
@@ -108,9 +128,9 @@ impl BpeTokenizer {
         left_context: &str,
         candidate: &str,
         max_seq_len: usize,
-    ) -> (Vec<i64>, usize) {
+    ) -> Option<(Vec<i64>, usize)> {
         if max_seq_len == 0 {
-            return (Vec::new(), 0);
+            return None;
         }
         let candidate_ids = self.encode_raw(candidate);
         let (context_ids, candidate_budget) = if left_context.is_empty() {
@@ -118,7 +138,10 @@ impl BpeTokenizer {
         } else {
             (self.encode_raw(left_context), max_seq_len.saturating_sub(2))
         };
-        let candidate_len = candidate_ids.len().min(candidate_budget);
+        if candidate_ids.len() > candidate_budget {
+            return None;
+        }
+        let candidate_len = candidate_ids.len();
         let context_budget = max_seq_len
             .saturating_sub(2 + candidate_len)
             .min(super::RERANKER_CONTEXT_CHARS);
@@ -127,11 +150,11 @@ impl BpeTokenizer {
         let mut ids = Vec::with_capacity((2 + context_len + candidate_len).min(max_seq_len));
         ids.push(self.bos_id);
         ids.extend_from_slice(&context_ids[context_ids.len() - context_len..]);
-        ids.extend_from_slice(&candidate_ids[..candidate_len]);
+        ids.extend_from_slice(&candidate_ids);
         if ids.len() < max_seq_len {
             ids.push(self.eos_id);
         }
-        (ids, candidate_start)
+        Some((ids, candidate_start))
     }
 
     fn encode_segment(&self, segment: &str, out: &mut Vec<i64>) {

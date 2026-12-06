@@ -31,7 +31,6 @@ import {
   candidatePresentation,
   computePageStarts,
   computeVerticalPageStarts,
-  DEFAULT_WINDOW_MAX_WIDTH,
   extendPageStarts,
   measureRowWidths,
   pageRange,
@@ -73,7 +72,10 @@ const INITIAL_SNAPSHOT: CandidateSnapshot = {
   candidates: [],
 };
 const DEFAULT_WINDOW_LIMITS: CandidateWindowLimits = {
-  maxWindowWidth: DEFAULT_WINDOW_MAX_WIDTH,
+  maxWindowWidth: Math.max(
+    window.screen.availWidth,
+    window.innerWidth,
+  ) || Number.POSITIVE_INFINITY,
   maxWindowHeight: CANDIDATE_WINDOW_MAX_HEIGHT_PX,
 };
 // A compact fallback keeps the initial page usable when native display
@@ -438,6 +440,13 @@ function CandidateSurface({ presentation, candidateTags, selectable, onPageChang
   const page = snapshot.candidates.slice(...pageRange(starts, navigation.pageIndex));
   const maxWidth = Math.max(1, limits.maxWindowWidth - CANDIDATE_METRICS.framePaddingX);
   const minWidth = direction === "vertical" ? CANDIDATE_VERTICAL_SURFACE_MIN_WIDTH_PX : CANDIDATE_SURFACE_MIN_WIDTH_PX;
+  const surfaceStyle = Number.isFinite(maxWidth)
+    ? { minWidth: Math.min(minWidth, maxWidth), maxWidth }
+    : { minWidth };
+  const singleRowBudget = direction === "horizontal" && page.length === 1
+    ? candidateListBudget(limits.maxWindowWidth)
+    : Number.POSITIVE_INFINITY;
+  const singleRowStyle = Number.isFinite(singleRowBudget) ? { maxWidth: singleRowBudget } : undefined;
   const listRef = useRef<HTMLDivElement>(null);
   const highlightRef = useRef<HTMLSpanElement>(null);
 
@@ -462,7 +471,7 @@ function CandidateSurface({ presentation, candidateTags, selectable, onPageChang
   }, [presentation, navigation.selectedId]);
 
   return (
-    <section className="candidate-surface" data-layout={direction} aria-label="候选窗口" style={{ minWidth: Math.min(minWidth, maxWidth), maxWidth }}>
+    <section className="candidate-surface" data-layout={direction} aria-label="候选窗口" style={surfaceStyle}>
       <div className="candidate-toolbar">
         <div ref={listRef} className={`candidate-list-wrap${animateHighlight ? " is-animating-highlight" : ""}`}>
           <span ref={highlightRef} className="candidate-highlight" aria-hidden="true" />
@@ -474,7 +483,7 @@ function CandidateSurface({ presentation, candidateTags, selectable, onPageChang
                   key={item.id}
                   data-candidate-id={item.id}
                   className={`candidate-row${item.id === navigation.selectedId ? " selected" : ""}${selectable ? "" : " disabled"}`}
-                  style={direction === "horizontal" && page.length === 1 ? { maxWidth: candidateListBudget(limits.maxWindowWidth) } : undefined}
+                  style={singleRowStyle}
                   aria-disabled={!selectable}
                   onMouseDown={(event) => {
                     event.preventDefault();

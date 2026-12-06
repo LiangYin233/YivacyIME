@@ -435,17 +435,62 @@ impl ImageLayout {
 
     fn validate_keys_rows_and_annotations(&self, bytes: &[u8]) -> Result<(), YivacyError> {
         let uniform_bytes = self.section_bytes(bytes, section::KEY_UNIFORM_UNIT_LEN);
+        let mut prev_key: Option<(&str, Range<usize>)> = None;
         for key in 0..self.key_count {
             let rows = self.table_range(bytes, table::KEY_ROWS, key);
-            if rows.is_empty() || self.table_bytes(bytes, table::KEY_CODES, key).is_empty() {
+            let code = self.table_str(bytes, table::KEY_CODES, key);
+            if rows.is_empty() || code.is_empty() || code.chars().count() > u16::MAX as usize {
                 return Err(corrupt());
             }
+            let syl_range = self.table_range(bytes, table::KEY_SYLLABLES, key);
+            if !syl_range.is_empty() {
+                let mut rest = code.as_bytes();
+                for pos in syl_range.clone() {
+                    let syl_id = usize::from(self.u16_at(bytes, section::KEY_SYLLABLE_IDS, pos));
+                    if syl_id >= self.syllable_count {
+                        return Err(corrupt());
+                    }
+                    let syl = self.table_bytes(bytes, table::SYLLABLES, syl_id);
+                    let Some(tail) = rest.strip_prefix(syl) else {
+                        return Err(corrupt());
+                    };
+                    rest = tail;
+                }
+                if !rest.is_empty() {
+                    return Err(corrupt());
+                }
+            }
+            if let Some((prev_code, prev_syl)) = prev_key {
+                let order = prev_code.cmp(code).then_with(|| {
+                    let left = prev_syl
+                        .clone()
+                        .map(|pos| self.u16_at(bytes, section::KEY_SYLLABLE_IDS, pos));
+                    let right = syl_range
+                        .clone()
+                        .map(|pos| self.u16_at(bytes, section::KEY_SYLLABLE_IDS, pos));
+                    left.cmp(right)
+                });
+                if order != std::cmp::Ordering::Less {
+                    return Err(corrupt());
+                }
+            }
+            prev_key = Some((code, syl_range));
+
             let first_len =
                 yivacy_types::text_unit_len(self.table_str(bytes, table::ROW_TEXTS, rows.start));
-            let expected_uniform = rows.clone().all(|row| {
-                yivacy_types::text_unit_len(self.table_str(bytes, table::ROW_TEXTS, row))
-                    == first_len
-            });
+            let mut expected_uniform = true;
+            let mut prev_row: Option<(i32, &[u8])> = None;
+            for row in rows {
+                let weight = self.i32_at(bytes, section::ROW_WEIGHTS, row);
+                let text = self.table_str(bytes, table::ROW_TEXTS, row);
+                expected_uniform &= yivacy_types::text_unit_len(text) == first_len;
+                if let Some(prev) = prev_row {
+                    if row_order(prev, (weight, text.as_bytes())) != std::cmp::Ordering::Less {
+                        return Err(corrupt());
+                    }
+                }
+                prev_row = Some((weight, text.as_bytes()));
+            }
             if self.key_has_uniform_unit_len(bytes, key) != expected_uniform {
                 return Err(corrupt());
             }
@@ -551,6 +596,18 @@ impl ImageLayout {
                     return Err(corrupt());
                 }
             }
+            let mut prev_child_symbol: Option<u16> = None;
+            for child_idx in node.child_start..child_end {
+                let child = self.node_unchecked(bytes, child_idx);
+                if child.label_len == 0 || child.label_start >= self.label_count {
+                    return Err(corrupt());
+                }
+                let first_symbol = self.u16_at(bytes, section::SPELLING_LABELS, child.label_start);
+                if prev_child_symbol.is_some_and(|prev| prev >= first_symbol) {
+                    return Err(corrupt());
+                }
+                prev_child_symbol = Some(first_symbol);
+            }
         }
         if next_child != self.spelling_node_count {
             return Err(corrupt());
@@ -580,6 +637,7 @@ impl ImageLayout {
                 if left_node.key_start != node.key_start
                     || right_node.key_end != node.key_end
                     || left_node.key_end < right_node.key_start
+                    || left_node.key_end > right_node.key_start + 1
                     || left_node.summary.merge(right_node.summary) != node.summary
                 {
                     return Err(corrupt());
@@ -630,7 +688,13 @@ impl ImageLayout {
                     return Err(corrupt());
                 }
                 expected_row = last_row_end;
-                expected_key_min = (node.key_end as usize).saturating_sub(1);
+                let last_key_rows =
+                    self.table_range(bytes, table::KEY_ROWS, node.key_end as usize - 1);
+                expected_key_min = if last_row_end < last_key_rows.end {
+                    node.key_end as usize - 1
+                } else {
+                    node.key_end as usize
+                };
             }
         }
         if expected_row != self.candidate_count {

@@ -229,6 +229,9 @@ struct SharedState {
     /// the host dispatches from inside a key callback cannot start a second
     /// edit session.
     busy: Cell<bool>,
+    /// Set when input is disabled during a callback and consumed as soon as
+    /// the outermost callback returns.
+    pending_disabled_cancellation: Cell<bool>,
     /// Local key-down preflight answering whether the engine consumes a key.
     preflight: RefCell<KeyPreflight>,
     /// True while the backend reports no dictionary sources and has not shown the guide yet.
@@ -254,8 +257,13 @@ struct CallbackGuard<'a> {
 impl Drop for CallbackGuard<'_> {
     fn drop(&mut self) {
         self.state.busy.set(self.was_busy);
-        if !self.was_busy && self.state.wake_pending.replace(false) {
-            self.state.wake_candidate_actions();
+        if !self.was_busy {
+            if self.state.pending_disabled_cancellation.replace(false) {
+                self.state.cancel_disabled_input();
+            }
+            if self.state.wake_pending.replace(false) {
+                self.state.wake_candidate_actions();
+            }
         }
     }
 }
@@ -319,6 +327,7 @@ impl SharedState {
             observed_mode_generation: Cell::new(0),
             language_bar: RefCell::new(None),
             busy: Cell::new(false),
+            pending_disabled_cancellation: Cell::new(false),
             preflight: RefCell::new(KeyPreflight::default()),
             needs_dictionary_guide: Cell::new(false),
             prepared_key: Cell::new(None),
@@ -338,6 +347,7 @@ impl SharedState {
         }
         let is_plain_digit = !composing
             && stroke.modifiers.0 == 0
+            && matches!(stroke.unicode, Some(ch) if ch.is_ascii_digit())
             && matches!(
                 stroke.virtual_key,
                 yivacy_ipc::engine::key_codes::VK_0..=yivacy_ipc::engine::key_codes::VK_9

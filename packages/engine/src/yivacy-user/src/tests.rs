@@ -418,7 +418,7 @@ macro_rules! yivacy_tests {
             perm_entry.frequency = 7;
             perm_entry.effective_frequency = 9.0;
 
-            let report = merge_export(&mut conn, backup.clone(), &limits).unwrap();
+            let (report, _) = merge_export(&mut conn, backup.clone(), &limits).unwrap();
             assert_eq!(report.frequency.updated, 1);
             assert_eq!(report.permanent.updated, 1);
             assert_eq!(report.reading_conflicts, 1);
@@ -440,7 +440,7 @@ macro_rules! yivacy_tests {
 
             // Idempotent re-merge reports unchanged.
             let current_export = parse_user_export(&export_json(&conn, &limits).unwrap()).unwrap();
-            let second = merge_export(&mut conn, current_export, &limits).unwrap();
+            let (second, _) = merge_export(&mut conn, current_export, &limits).unwrap();
             assert_eq!(second.frequency.unchanged, 1);
             assert_eq!(second.frequency.updated, 0);
             assert_eq!(second.permanent.unchanged, 1);

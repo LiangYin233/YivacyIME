@@ -3,7 +3,6 @@
 use pinyin::{ToPinyin, ToPinyinMulti};
 use rustc_hash::FxHashMap as HashMap;
 use serde::Deserialize;
-use std::cmp::Ordering;
 use yivacy_types::{Candidate, CandidateAttribute, CandidateSource, ErrorCode, YivacyError};
 
 pub(crate) const FEATURE_COUNT: usize = 33;
@@ -94,7 +93,10 @@ impl LinearRerankerWeights {
         })
     }
 
-    pub(crate) fn score(&self, features: &[f32; FEATURE_COUNT]) -> f32 {
+    pub(crate) fn score(&self, features: &[f32; FEATURE_COUNT]) -> Option<f32> {
+        if features.iter().any(|feature| !feature.is_finite()) {
+            return None;
+        }
         let mut total = self.bias;
         for (((&feature, &mean), &std), &weight) in features
             .iter()
@@ -103,9 +105,15 @@ impl LinearRerankerWeights {
             .zip(&self.weights)
         {
             let normalized = (feature - mean) / std;
+            if !normalized.is_finite() {
+                return None;
+            }
             total += normalized * weight;
+            if !total.is_finite() {
+                return None;
+            }
         }
-        total
+        Some(total)
     }
 }
 
@@ -342,13 +350,11 @@ pub(crate) fn build_feature_rows(
     rows
 }
 
-pub(crate) fn stable_rank_indices(scores: &[f32]) -> Vec<usize> {
+pub(crate) fn stable_rank_indices(scores: &[f32]) -> Option<Vec<usize>> {
+    if scores.iter().any(|score| !score.is_finite()) {
+        return None;
+    }
     let mut order: Vec<usize> = (0..scores.len()).collect();
-    order.sort_by(|&a, &b| {
-        scores[b]
-            .partial_cmp(&scores[a])
-            .unwrap_or(Ordering::Equal)
-            .then_with(|| a.cmp(&b))
-    });
-    order
+    order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]).then_with(|| a.cmp(&b)));
+    Some(order)
 }

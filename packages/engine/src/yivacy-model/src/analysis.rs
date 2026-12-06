@@ -770,6 +770,12 @@ pub(super) fn prune_mixed_segment_edges(
     limit: usize,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<SegmentEdge>> {
+    if is_cancelled(cancellation) {
+        return None;
+    }
+    if limit == 0 {
+        return Some(Vec::new());
+    }
     let mut by_start = vec![Vec::new(); input_len];
     let mut scores = Vec::with_capacity(edges.len());
     let weight_scale = DictionaryWeightScale::new(dictionary);
@@ -824,7 +830,7 @@ pub(super) fn prune_mixed_segment_edges(
     let mut selected = HashSet::default();
     if can_complete[0] {
         let mut position = 0;
-        while position < input_len {
+        while position < input_len && selected.len() < limit {
             let index = *by_start[position]
                 .first()
                 .expect("a completable position has an outgoing edge");

@@ -141,8 +141,7 @@ impl PinyinGraph {
             old.max_correction_edits == max_correction_edits
                 && max_correction_edits <= rules.correction_edit_limit
         }) {
-            common_prefix
-                .saturating_sub(MAX_PINYIN_SYLLABLE_LENGTH + usize::from(max_correction_edits > 0))
+            common_prefix.saturating_sub(max_syllable_slice_len(max_correction_edits))
         } else {
             0
         };
@@ -274,12 +273,12 @@ impl PinyinGraph {
             raw[ascii_len] = self.input_chars[start + ascii_len] as u8;
             ascii_len += 1;
         }
-        if ascii_len < 4 {
+        if ascii_len < 2 {
             return results;
         }
         let mut swapped = [0u8; MAX_PINYIN_SYLLABLE_LENGTH * 2];
-        for len in 4..=ascii_len {
-            for swap_pos in 1..len.saturating_sub(2) {
+        for len in 2..=ascii_len {
+            for swap_pos in 0..len - 1 {
                 if raw[swap_pos] == raw[swap_pos + 1] {
                     continue;
                 }
@@ -542,6 +541,10 @@ fn match_literal_token(chars: &[char], position: usize, token: &str) -> LiteralT
     LiteralTokenMatch::Complete(cursor)
 }
 
+fn max_syllable_slice_len(max_correction_edits: u8) -> usize {
+    MAX_PINYIN_SYLLABLE_LENGTH + usize::from(max_correction_edits)
+}
+
 fn build_graph_edges_for_start(
     chars: &[char],
     start: usize,
@@ -566,7 +569,7 @@ fn build_graph_edges_for_start(
         return (edges, abbreviation_edges);
     }
 
-    let max_slice_len = MAX_PINYIN_SYLLABLE_LENGTH + usize::from(max_correction_edits > 0);
+    let max_slice_len = max_syllable_slice_len(max_correction_edits);
     let mut end = start;
     let mut typed = String::new();
     let mut normalized_buf = String::new();

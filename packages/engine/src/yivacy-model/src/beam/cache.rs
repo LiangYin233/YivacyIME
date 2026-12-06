@@ -29,8 +29,8 @@ pub(super) fn learned_bucket_word_ptrs(
 #[derive(Clone)]
 pub(super) struct BeamPrefixSnapshot {
     pub(super) dictionary_owner_id: u64,
-    pub(super) octagram_ptr: Option<usize>,
-    pub(super) user_context_ptr: Option<usize>,
+    pub(super) octagram_owner_id: Option<u64>,
+    pub(super) user_context_owner_id: Option<u64>,
     pub(super) initial_context: Vec<LearningToken>,
     pub(super) octagram_context: String,
     pub(super) search: BeamSearchSettings,
@@ -51,20 +51,20 @@ pub(super) struct BeamPrefixSnapshot {
 /// Reusable dual-slot prefix beam state and cross-keystroke Octagram/bucket caches.
 #[derive(Clone)]
 pub struct BeamPrefixCache {
-    pub(super) octagram_ptr: Option<usize>,
+    pub(super) octagram_owner_id: Option<u64>,
     pub(super) octagram_contexts: Arc<Mutex<OctagramContextCache>>,
     pub(super) prepared_entries: Arc<Mutex<PreparedEntryCache>>,
     pub(super) slots: [Option<Arc<BeamPrefixSnapshot>>; 2],
 }
 
-pub(super) fn octagram_identity(octagram: Option<&OctagramModel>) -> Option<usize> {
-    octagram.map(|model| std::ptr::from_ref(model) as usize)
+pub(super) fn octagram_identity(octagram: Option<&OctagramModel>) -> Option<u64> {
+    octagram.map(OctagramModel::owner_id)
 }
 
 pub(super) fn user_context_identity(
     user_context: Option<&dyn yivacy_types::ContextScoreSnapshot>,
-) -> Option<usize> {
-    user_context.map(|snapshot| std::ptr::from_ref(snapshot) as *const () as usize)
+) -> Option<u64> {
+    user_context.map(yivacy_types::ContextScoreSnapshot::owner_id)
 }
 
 pub(super) fn compute_reusable_horizon(
@@ -80,8 +80,8 @@ pub(super) fn compute_reusable_horizon(
         return 0;
     };
     if prev.dictionary_owner_id != env.dictionary.owner_id()
-        || prev.octagram_ptr != octagram_identity(env.scoring.octagram)
-        || prev.user_context_ptr != user_context_identity(env.scoring.user_context)
+        || prev.octagram_owner_id != octagram_identity(env.scoring.octagram)
+        || prev.user_context_owner_id != user_context_identity(env.scoring.user_context)
         || prev.initial_context != env.scoring.initial_context
         || prev.octagram_context != env.scoring.octagram_context
         || prev.search != search

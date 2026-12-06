@@ -309,6 +309,28 @@ fn corrections_cover_keyboard_neighbors_doubled_i_rimes_and_edit_budgets() {
 }
 
 #[test]
+fn two_edit_corrections_scan_two_extra_letters() {
+    let typed = "zhuanggg";
+    assert_eq!(typed.len(), MAX_PINYIN_SYLLABLE_LENGTH + 2);
+    assert!(PinyinGraph::new(typed, 2).edges_from(0).iter().any(|edge| {
+        edge.end == typed.len() && edge.syllable == Some("zhuang") && edge.correction_edits == 2
+    }));
+}
+
+#[test]
+fn cross_boundary_transpositions_support_short_syllables() {
+    assert!(PinyinGraph::new("ea", 1)
+        .cross_boundary_transpositions(0)
+        .contains(&(2, ["a", "e"])));
+    assert!(PinyinGraph::new("eai", 1)
+        .cross_boundary_transpositions(0)
+        .contains(&(3, ["a", "ei"])));
+    assert!(PinyinGraph::new("aei", 1)
+        .cross_boundary_transpositions(0)
+        .contains(&(3, ["ai", "e"])));
+}
+
+#[test]
 fn covering_starts_retains_earlier_positions_under_tight_per_start_cap() {
     let input = "nihao".repeat(5);
     let graph = PinyinGraph::new(&input, 0);

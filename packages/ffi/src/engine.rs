@@ -677,11 +677,14 @@ fn build_extension_resources(
     let mode_registry = match clock_fn {
         Some(callback) => {
             // Store the opaque host context pointer as an integer across `Send + Sync`
-            // closure bounds; the host guarantees thread-safety when async queries run.
+            // closure bounds. The host owns the callback code and user data until
+            // `yivacy_engine_close` returns; a null user-data pointer is passed through
+            // unchanged for callbacks that use it as an optional context.
             let user_data_addr = clock_user_data as usize;
             ModeRegistry::builtin_with_clock(move || {
                 let mut time = YivacyLocalDateTime::default();
-                // SAFETY: Host provided a valid `YivacyClockFn` and matching `user_data`.
+                // SAFETY: `callback` and `user_data_addr` were provided by the host and
+                // remain valid and thread-safe for the lifetime of the opened engine.
                 let ok = unsafe { callback(user_data_addr as *mut c_void, &mut time) };
                 if ok {
                     LocalDateTime::from(time)
@@ -690,7 +693,10 @@ fn build_extension_resources(
                 }
             })
         }
-        None => ModeRegistry::builtin(),
+        None => {
+            // A null callback is the disabled form; its user-data pointer is ignored.
+            ModeRegistry::builtin()
+        }
     };
     Ok(ExtensionResources::new(
         emoji_table,

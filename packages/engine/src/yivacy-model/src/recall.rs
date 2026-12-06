@@ -877,6 +877,16 @@ fn sort_and_dedup_candidates(candidates: &mut Vec<RecalledCandidate>) {
             {
                 deduped[kept_idx].match_kind = CandidateMatchKind::FullSpelling;
             }
+            let kept = &mut deduped[kept_idx];
+            kept.candidate
+                .attributes
+                .retain(|attribute| *attribute != CandidateAttribute::Abbreviation);
+            if kept.match_kind == CandidateMatchKind::Abbreviation {
+                kept.candidate
+                    .attributes
+                    .push(CandidateAttribute::Abbreviation);
+                kept.candidate.attributes.sort_unstable();
+            }
         } else {
             identities.insert(key, deduped.len());
             deduped.push(item);

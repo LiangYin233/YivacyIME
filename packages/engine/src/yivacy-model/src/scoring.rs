@@ -371,8 +371,8 @@ enum BucketCacheKey {
 #[derive(Default)]
 pub(super) struct PreparedEntryCache {
     dictionary_owner_id: u64,
-    octagram_ptr: Option<usize>,
-    user_context_ptr: Option<usize>,
+    octagram_owner_id: Option<u64>,
+    user_context_owner_id: Option<u64>,
     budget_signature: (usize, usize, usize),
     buckets: HashMap<BucketCacheKey, PreparedBeamBucket>,
     #[cfg(feature = "benchmark-timings")]
@@ -450,8 +450,8 @@ impl PreparedEntryCache {
     pub(super) fn prepare_for_decode(
         &mut self,
         dictionary_owner_id: u64,
-        octagram_ptr: Option<usize>,
-        user_context_ptr: Option<usize>,
+        octagram_owner_id: Option<u64>,
+        user_context_owner_id: Option<u64>,
         settings: &BeamModelSettings,
     ) {
         let budget_signature = (
@@ -460,14 +460,14 @@ impl PreparedEntryCache {
             settings.max_octagram_multi_syllable_entries,
         );
         if self.dictionary_owner_id != dictionary_owner_id
-            || self.octagram_ptr != octagram_ptr
-            || self.user_context_ptr != user_context_ptr
+            || self.octagram_owner_id != octagram_owner_id
+            || self.user_context_owner_id != user_context_owner_id
             || self.budget_signature != budget_signature
         {
             self.buckets.clear();
             self.dictionary_owner_id = dictionary_owner_id;
-            self.octagram_ptr = octagram_ptr;
-            self.user_context_ptr = user_context_ptr;
+            self.octagram_owner_id = octagram_owner_id;
+            self.user_context_owner_id = user_context_owner_id;
             self.budget_signature = budget_signature;
         } else if self.buckets.len() > (cache_defaults::MAX_PREPARED_BUCKETS * 3) / 4 {
             self.buckets.clear();

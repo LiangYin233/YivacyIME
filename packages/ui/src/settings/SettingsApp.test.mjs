@@ -128,6 +128,61 @@ test("SettingsApp handles navigation, inert restart blocking, and corrupt-config
   }
 });
 
+test("SettingsProvider keeps restart status when an older poll resolves later", async () => {
+  const staleStatus = { engine_version: "stale", engine_commit: "old", dictionary_size: 1, session_count: 1, learning_available: true, learning_accepted: 0, learning_persisted: 0, learning_pending: 0 };
+  const restartedStatus = { engine_version: "restarted", engine_commit: "new", dictionary_size: 2, session_count: 1, learning_available: true, learning_accepted: 0, learning_persisted: 0, learning_pending: 0 };
+  const pendingStatus = Promise.withResolvers();
+  let statusCalls = 0;
+  const dom = installUiDom({
+    tauri: true,
+    invokeHandler: async (cmd) => {
+      if (cmd === "settings_get_state") return createSampleSettings();
+      if (cmd === "settings_get_engine_status") {
+        statusCalls += 1;
+        return statusCalls === 1 ? pendingStatus.promise : staleStatus;
+      }
+      if (cmd === "settings_restart_engine") return restartedStatus;
+      return undefined;
+    },
+  });
+
+  try {
+    const React = await import("react");
+    const {
+      store: { SettingsProvider, useSettings },
+    } = await loadUiModules({ store: "src/settings/store.tsx" });
+    function Probe() {
+      const { engineStatus, refreshEngineStatus, restartEngine } = useSettings();
+      return React.createElement(
+        "div",
+        { "data-engine-version": engineStatus?.engine_version ?? "none" },
+        React.createElement("button", { id: "poll", onClick: () => void refreshEngineStatus() }, "poll"),
+        React.createElement("button", { id: "restart", onClick: () => void restartEngine() }, "restart"),
+      );
+    }
+
+    const mounted = await mountReact(
+      React.createElement(SettingsProvider, null, React.createElement(Probe)),
+    );
+    try {
+      await flushUi(4);
+      await clickElement(mounted.container.querySelector("#poll"));
+      assert.equal(statusCalls, 1);
+
+      await clickElement(mounted.container.querySelector("#restart"));
+      assert.equal(mounted.container.firstElementChild?.getAttribute("data-engine-version"), "restarted");
+
+      await act(async () => { pendingStatus.resolve(staleStatus); });
+      await flushUi(3);
+      assert.equal(mounted.container.firstElementChild?.getAttribute("data-engine-version"), "restarted");
+    } finally {
+      await mounted.unmount();
+    }
+  } finally {
+    await dom.cleanup();
+  }
+});
+
 test("SettingsApp shows a single inert overlay for pause-engine updates and UserPage scopes deletes per layer", async () => {
   let resolveRemove;
   let permanentEntries = Array.from({ length: 9 }, (_, index) => ({

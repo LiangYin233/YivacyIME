@@ -52,6 +52,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const toastTimer = useRef<number | undefined>(undefined);
   const settingsQueue = useRef(Promise.resolve());
   const statusInFlight = useRef(false);
+  const statusEpoch = useRef(0);
   const restartInFlight = useRef(false);
   const [blocking, setBlocking] = useState<BlockingOperation | null>(null);
 
@@ -97,14 +98,17 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
 
   const refreshEngineStatus = useCallback(async () => {
     if (statusInFlight.current || restartInFlight.current) return;
+    const requestEpoch = statusEpoch.current;
     statusInFlight.current = true;
     try {
       const remote = await invokeSettings(
         "settings_get_engine_status",
         undefined,
-        (message) => showToast(message, "error"),
+        (message) => {
+          if (requestEpoch === statusEpoch.current) showToast(message, "error");
+        },
       );
-      if (remote !== undefined) setEngineStatus(remote);
+      if (requestEpoch === statusEpoch.current && remote !== undefined) setEngineStatus(remote);
     } finally {
       statusInFlight.current = false;
     }
@@ -116,6 +120,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       return;
     }
     if (restartInFlight.current) return;
+    statusEpoch.current += 1;
     restartInFlight.current = true;
     try {
       await enqueueSettings(async () => {

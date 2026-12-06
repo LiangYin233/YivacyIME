@@ -3,10 +3,11 @@
 use super::data::{
     UserContextBigram, UserContextUnigram, UserDataEntry, UserDataExport, UserDictionaryLayer,
 };
+use super::overlay::UserOverlay;
 use super::policy::{Counters, StoreLimits};
 use super::storage::{
-    decode_reading, encode_reading, map_io, source_value, UPSERT_CONTEXT_BIGRAM_SQL,
-    UPSERT_CONTEXT_UNIGRAM_SQL, UPSERT_PERMANENT_OVERWRITE_SQL,
+    commit_with_overlay, decode_reading, encode_reading, map_io, source_value,
+    UPSERT_CONTEXT_BIGRAM_SQL, UPSERT_CONTEXT_UNIGRAM_SQL, UPSERT_PERMANENT_OVERWRITE_SQL,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -230,7 +231,7 @@ pub(super) fn merge_export(
     connection: &mut Connection,
     backup: UserDataExport,
     limits: &StoreLimits,
-) -> Result<UserDataMergeReport, YivacyError> {
+) -> Result<(UserDataMergeReport, UserOverlay), YivacyError> {
     let transaction = connection.transaction().map_err(map_io)?;
     let mut report = UserDataMergeReport::default();
 
@@ -325,8 +326,8 @@ pub(super) fn merge_export(
         )?;
     }
 
-    transaction.commit().map_err(map_io)?;
-    Ok(report)
+    let overlay = commit_with_overlay(transaction, *limits)?;
+    Ok((report, overlay))
 }
 
 #[cfg(test)]

@@ -109,7 +109,15 @@ impl SharedState {
             entry.watch.apply_refresh(values);
             entry.is_disabled()
         };
-        if now_disabled && !self.busy.get() {
+        if now_disabled {
+            self.request_disabled_input_cancellation();
+        }
+    }
+
+    pub(super) fn request_disabled_input_cancellation(&self) {
+        if self.busy.get() {
+            self.pending_disabled_cancellation.set(true);
+        } else {
             self.cancel_disabled_input();
         }
     }

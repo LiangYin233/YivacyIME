@@ -1,6 +1,5 @@
 //! Shared candidate UI metrics, limits, and dictionary upload bounds.
 
-pub const CANDIDATE_SURFACE_MAX_WIDTH_PX: u16 = 1024;
 /// Horizontal transparent frame shadow padding on each side of `.candidate-frame`, in CSS px.
 pub const CANDIDATE_SHADOW_PADDING_X_PX: u32 = 20;
 /// Top transparent frame shadow padding of `.candidate-frame`, in CSS px.

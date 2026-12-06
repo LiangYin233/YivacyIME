@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import AddOutlinedIcon from "@mui/icons-material/AddOutlined";
 import ArrowBackOutlinedIcon from "@mui/icons-material/ArrowBackOutlined";
@@ -34,14 +34,19 @@ export function UserPage() {
   const { engineGeneration, runUserDictionaryTransfer, showToast } = useSettings();
   const [counts, setCounts] = useState<UserDictionaryCounts | null>(null);
   const [refreshEpoch, setRefreshEpoch] = useState(0);
+  const countsRequestGeneration = useRef(0);
 
   const refreshCounts = useCallback(async () => {
+    const requestGeneration = countsRequestGeneration.current + 1;
+    countsRequestGeneration.current = requestGeneration;
     const remote = await invokeSettings(
       "settings_get_user_dictionary_counts",
       undefined,
-      (message) => showToast(message, "error"),
+      (message) => {
+        if (requestGeneration === countsRequestGeneration.current) showToast(message, "error");
+      },
     );
-    if (remote !== undefined) {
+    if (requestGeneration === countsRequestGeneration.current && remote !== undefined) {
       setCounts(remote);
       setRefreshEpoch((epoch) => epoch + 1);
     }

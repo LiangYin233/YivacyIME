@@ -6,12 +6,19 @@ use super::policy::{
     ContextKey, Counters, EventPlan, StoreLimits,
 };
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use yivacy_rules::learning_defaults;
 use yivacy_types::{
     CandidateSource, ContextScoreSnapshot, LearnedWord, LearnedWordLayer, LearningEvent,
     PhraseLearningMode,
 };
+
+static NEXT_USER_OVERLAY_OWNER_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_user_overlay_owner_id() -> u64 {
+    NEXT_USER_OVERLAY_OWNER_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct LayerEntry {
@@ -119,8 +126,9 @@ pub(super) enum ContextMutation {
 ///
 /// Serves both live decoding (via immutable `Arc<UserOverlay>` snapshots) and
 /// in-memory harness evaluation.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct UserOverlay {
+    pub(super) owner_id: u64,
     pub(super) limits: StoreLimits,
     pub(super) phrases: BTreeMap<String, BTreeMap<String, PhraseState>>,
     pub(super) unigrams: BTreeMap<String, UnigramState>,
@@ -129,6 +137,22 @@ pub struct UserOverlay {
     pub(super) outgoing: BTreeMap<String, OutgoingContext>,
     pub(super) bigram_count: usize,
     pub(super) learned_word_index: LearnedWordIndex,
+}
+
+impl Default for UserOverlay {
+    fn default() -> Self {
+        Self {
+            owner_id: next_user_overlay_owner_id(),
+            limits: StoreLimits::default(),
+            phrases: BTreeMap::new(),
+            unigrams: BTreeMap::new(),
+            total_unigrams: 0.0,
+            max_word_preference_q16: 0,
+            outgoing: BTreeMap::new(),
+            bigram_count: 0,
+            learned_word_index: LearnedWordIndex::default(),
+        }
+    }
 }
 
 pub(super) type PublishedIndex = Arc<RwLock<Arc<UserOverlay>>>;
@@ -278,6 +302,7 @@ impl UserOverlay {
             }
         }
 
+        self.owner_id = next_user_overlay_owner_id();
         Some(EventMutation { phrase, contexts })
     }
 
@@ -381,11 +406,16 @@ impl UserOverlay {
         self.max_word_preference_q16 = 0;
         self.outgoing.clear();
         self.bigram_count = 0;
+        self.owner_id = next_user_overlay_owner_id();
         self.learned_word_index = LearnedWordIndex::default();
     }
 }
 
 impl ContextScoreSnapshot for UserOverlay {
+    fn owner_id(&self) -> u64 {
+        self.owner_id
+    }
+
     fn has_ranking_data(&self) -> bool {
         !self.unigrams.is_empty() || !self.outgoing.is_empty() || !self.phrases.is_empty()
     }

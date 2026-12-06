@@ -2,13 +2,11 @@
 
 use super::data::{UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryPage};
 use super::merge::merge_export;
-use super::overlay::PublishedIndex;
-#[cfg(test)]
-use super::overlay::UserOverlay;
+use super::overlay::{PublishedIndex, UserOverlay};
 use super::policy::StoreLimits;
 use super::storage::{
     clear_user_rows, delete_dictionary_entry, export_json, import_permanent_dictionary,
-    load_overlay, parse_user_export, read_dictionary_page, read_permanent_dictionary,
+    parse_user_export, read_dictionary_page, read_permanent_dictionary,
 };
 use super::writer::{
     enqueue_learning_event, replace_published, writer_loop, WriterMessage, WriterSync,
@@ -180,13 +178,16 @@ impl LearningStore {
         text: String,
     ) -> Result<(), YivacyError> {
         self.sync_and_reload(ErrorCode::Internal, move |sync| {
-            delete_dictionary_entry(sync.connection, layer, &code, &text)
+            let reloaded =
+                delete_dictionary_entry(sync.connection, sync.limits, layer, &code, &text)?;
+            Ok(((), reloaded))
         })
     }
 
     pub fn clear_dictionary(&self, scope: UserDictionaryClearScope) -> Result<(), YivacyError> {
         self.sync_and_reload(ErrorCode::Internal, move |sync| {
-            clear_user_rows(sync.connection, scope)
+            let reloaded = clear_user_rows(sync.connection, sync.limits, scope)?;
+            Ok(((), reloaded))
         })
     }
 
@@ -228,11 +229,10 @@ impl LearningStore {
     fn sync_and_reload<T: Send + 'static>(
         &self,
         disconnected_code: ErrorCode,
-        op: impl FnOnce(&mut WriterSync<'_>) -> Result<T, YivacyError> + Send + 'static,
+        op: impl FnOnce(&mut WriterSync<'_>) -> Result<(T, UserOverlay), YivacyError> + Send + 'static,
     ) -> Result<T, YivacyError> {
         self.sync(disconnected_code, move |mut sync| {
-            let value = op(&mut sync)?;
-            let reloaded = load_overlay(sync.connection, sync.limits)?;
+            let (value, reloaded) = op(&mut sync)?;
             drop(replace_published(sync.published, Arc::new(reloaded)));
             Ok(value)
         })

@@ -4,6 +4,7 @@
 //! probabilities and should only be used as a bounded candidate reranker.
 
 use rustc_hash::FxHashMap as HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use yivacy_rules::{cache_defaults, octagram_defaults};
 use yivacy_types::{ErrorCode, YivacyError};
@@ -25,6 +26,12 @@ const MAX_CONTEXT_CHARS: usize = if MAX_ENCODED_UNICODE < COLLOCATION_MAX_LENGTH
 /// Maximum trailing Unicode scalars read from preceding context by Octagram.
 pub const OCTAGRAM_CONTEXT_CHARS: usize = MAX_CONTEXT_CHARS;
 const STORED_VALUE_SCALE: f64 = 10_000.0;
+
+static NEXT_OCTAGRAM_OWNER_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_octagram_owner_id() -> u64 {
+    NEXT_OCTAGRAM_OWNER_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 /// A canonical, allocation-free representation of up to five Unicode scalars.
 ///
@@ -230,7 +237,10 @@ impl OctagramContextCache {
     }
 
     pub fn trim_between_refreshes(&mut self) {
-        if self.contexts.len() > (self.max_entries * 3) / 4 {
+        let Some(trim_limit) = self.max_entries.checked_mul(3) else {
+            return;
+        };
+        if self.contexts.len() > trim_limit / 4 {
             self.contexts.clear();
         }
     }
@@ -280,6 +290,7 @@ pub struct OctagramModel {
     backing: Arc<OctagramBacking>,
     array_offset: usize,
     array_units: usize,
+    owner_id: u64,
     max_leaf_value: Arc<OnceLock<u32>>,
 }
 
@@ -288,6 +299,7 @@ impl std::fmt::Debug for OctagramModel {
         formatter
             .debug_struct("OctagramModel")
             .field("array_units", &self.array_units)
+            .field("owner_id", &self.owner_id)
             .finish_non_exhaustive()
     }
 }
@@ -309,8 +321,14 @@ impl OctagramModel {
             backing,
             array_offset,
             array_units,
+            owner_id: next_octagram_owner_id(),
             max_leaf_value: Arc::new(OnceLock::new()),
         })
+    }
+
+    /// Returns the stable identity shared by clones of this model backing.
+    pub fn owner_id(&self) -> u64 {
+        self.owner_id
     }
 
     #[inline(always)]

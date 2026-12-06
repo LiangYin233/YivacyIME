@@ -777,6 +777,9 @@ macro_rules! yivacy_tests {
             }
             struct UserPhraseContext;
             impl yivacy_types::ContextScoreSnapshot for UserPhraseContext {
+                fn owner_id(&self) -> u64 {
+                    std::ptr::from_ref(self) as u64
+                }
                 fn has_ranking_data(&self) -> bool {
                     true
                 }

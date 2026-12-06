@@ -292,6 +292,24 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn octagram_owner_id_is_monotonic_and_clone_stable() {
+            let key = encode_unicode("甲");
+            let first = OctagramModel::from_bytes(build_gram_bytes(&[(&key, 1)])).unwrap();
+            let first_id = first.owner_id();
+            assert_eq!(first_id, first.clone().owner_id());
+
+            let second = OctagramModel::from_bytes(build_gram_bytes(&[(&key, 2)])).unwrap();
+            assert!(second.owner_id() > first_id);
+        }
+
+        #[test]
+        fn octagram_cache_trim_does_not_overflow_capacity_math() {
+            let mut cache = OctagramContextCache::new(usize::MAX);
+            cache.trim_between_refreshes();
+            assert!(cache.contexts.is_empty());
+        }
+
+        #[test]
         fn multi_char_context_ignores_single_char_prefix_on_multi_char_word() {
             let mut key_single = encode_unicode("我们");
             key_single.extend_from_slice(&encode_unicode("小"));

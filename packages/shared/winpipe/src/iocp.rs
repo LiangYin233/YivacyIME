@@ -22,7 +22,7 @@ mod imp {
         frame_length_from_header, own, pipe_io_error, win32_code, FRAME_HEADER_BYTES,
         PIPE_BUFFER_BYTES,
     };
-    use std::collections::{HashMap, VecDeque};
+    use std::collections::{HashMap, HashSet, VecDeque};
     use std::io;
     use std::os::windows::io::{AsRawHandle, OwnedHandle};
     use std::sync::{Arc, Mutex};
@@ -49,6 +49,16 @@ mod imp {
     const WAKE_KEY: usize = usize::MAX;
     const READ_CHUNK_BYTES: usize = 8 * 1024;
     const MAX_POOLED_OPS: usize = 32;
+    /// Maximum unsent bytes retained for one connection before it is closed.
+    const MAX_CONNECTION_PENDING_WRITE_BYTES: usize = crate::MAX_FRAME_BYTES * 4;
+    /// Maximum time spent draining cancelled overlapped operations during shutdown.
+    const IOCP_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+    fn next_pending_write_bytes(current: usize, additional: usize) -> Option<usize> {
+        current
+            .checked_add(additional)
+            .filter(|&total| total <= MAX_CONNECTION_PENDING_WRITE_BYTES)
+    }
 
     struct IocpPort {
         handle: Mutex<Option<OwnedHandle>>,
@@ -113,6 +123,7 @@ mod imp {
         kind: OpKind,
         buf: Vec<u8>,
         write_len: usize,
+        write_offset: usize,
     }
 
     impl IoOperation {
@@ -122,7 +133,21 @@ mod imp {
                 kind,
                 buf: Vec::new(),
                 write_len: 0,
+                write_offset: 0,
             })
+        }
+
+        fn advance_write(&mut self, bytes: usize) -> bool {
+            let remaining = self.write_len.saturating_sub(self.write_offset);
+            if bytes == 0 || bytes > remaining {
+                return false;
+            }
+            self.write_offset += bytes;
+            true
+        }
+
+        fn write_complete(&self) -> bool {
+            self.write_offset == self.write_len
         }
     }
 
@@ -146,6 +171,7 @@ mod imp {
                 op.overlapped = OVERLAPPED::default();
                 op.kind = kind;
                 op.write_len = 0;
+                op.write_offset = 0;
                 op
             } else {
                 IoOperation::new(kind)
@@ -156,6 +182,7 @@ mod imp {
             if self.free.len() < MAX_POOLED_OPS {
                 op.overlapped = OVERLAPPED::default();
                 op.write_len = 0;
+                op.write_offset = 0;
                 if op.buf.capacity() > 64 * 1024 {
                     op.buf = Vec::new();
                 } else {
@@ -172,6 +199,7 @@ mod imp {
         first_frame: bool,
         read_deadline: Option<Instant>,
         write_pending: Vec<u8>,
+        pending_write_bytes: usize,
         write_deadline: Option<Instant>,
         read_in_flight: bool,
         write_in_flight: bool,
@@ -195,7 +223,7 @@ mod imp {
         port: Arc<IocpPort>,
         port_raw: HANDLE,
         ops: OpPool,
-        in_flight: usize,
+        in_flight_ops: HashSet<*mut OVERLAPPED>,
         next_connection: u64,
         first_instance_pending: bool,
         pending_accept: Option<PendingAccept>,
@@ -228,7 +256,14 @@ mod imp {
             if conn.closing {
                 return false;
             }
+            let Some(total) =
+                next_pending_write_bytes(conn.pending_write_bytes, framed_bytes.len())
+            else {
+                self.core.begin_close(connection);
+                return false;
+            };
             conn.write_pending.extend_from_slice(framed_bytes);
+            conn.pending_write_bytes = total;
             if !conn.write_in_flight {
                 self.core.start_write(connection);
             }
@@ -335,7 +370,7 @@ mod imp {
                 port,
                 port_raw,
                 ops: OpPool::new(),
-                in_flight: 0,
+                in_flight_ops: HashSet::new(),
                 next_connection: 1,
                 pending_accept: None,
                 accept_retry_at: None,
@@ -400,7 +435,7 @@ mod imp {
                     continue;
                 }
 
-                core.in_flight = core.in_flight.saturating_sub(1);
+                core.complete_in_flight(overlapped_ptr);
                 // SAFETY: `IoOperation` has `#[repr(C)]` with `overlapped` at offset 0 and was
                 // boxed before being submitted to Win32 overlapped I/O.
                 let op = unsafe { Box::from_raw(overlapped_ptr.cast::<IoOperation>()) };
@@ -413,6 +448,19 @@ mod imp {
     }
 
     impl ReactorCore {
+        fn register_in_flight(&mut self, op_ptr: *mut IoOperation) {
+            let inserted = self.in_flight_ops.insert(op_ptr.cast::<OVERLAPPED>());
+            debug_assert!(inserted, "overlapped operation submitted twice");
+        }
+
+        fn complete_in_flight(&mut self, overlapped_ptr: *mut OVERLAPPED) {
+            let removed = self.in_flight_ops.remove(&overlapped_ptr);
+            debug_assert!(
+                removed,
+                "completion received for unknown overlapped operation"
+            );
+        }
+
         fn should_exit(&self) -> bool {
             if !self.stopping {
                 return false;
@@ -430,7 +478,7 @@ mod imp {
                 }
                 return true;
             }
-            self.connections.is_empty() && self.draining.is_empty() && self.in_flight == 0
+            self.connections.is_empty() && self.draining.is_empty() && self.in_flight_ops.is_empty()
         }
 
         fn next_wait_millis(&self) -> u32 {
@@ -537,7 +585,7 @@ mod imp {
                 };
                 match connect_result {
                     Err(error) if win32_code(&error) == ERROR_IO_PENDING.0 => {
-                        self.in_flight += 1;
+                        self.register_in_flight(op_ptr.cast::<IoOperation>());
                         self.pending_accept = Some(PendingAccept { raw: owned_pipe });
                     }
                     Err(error) if win32_code(&error) != ERROR_PIPE_CONNECTED.0 => {
@@ -581,6 +629,7 @@ mod imp {
                     first_frame: true,
                     read_deadline,
                     write_pending: Vec::new(),
+                    pending_write_bytes: 0,
                     write_deadline: None,
                     read_in_flight: false,
                     write_in_flight: false,
@@ -603,13 +652,13 @@ mod imp {
         }
 
         fn start_read(&mut self, connection_id: u64) {
-            let Some(conn) = self.connections.get_mut(&connection_id) else {
+            let Some(handle) = self
+                .connections
+                .get(&connection_id)
+                .and_then(|conn| (!conn.closing && !conn.read_in_flight).then(|| conn.handle()))
+            else {
                 return;
             };
-            if conn.closing || conn.read_in_flight {
-                return;
-            }
-            let handle = conn.handle();
             let mut op = self.ops.take(OpKind::Read(connection_id));
             op.buf.resize(READ_CHUNK_BYTES, 0);
             let buf_ptr = op.buf.as_mut_ptr();
@@ -629,31 +678,54 @@ mod imp {
                     self.begin_close(connection_id);
                 }
                 Ok(()) | Err(_) => {
-                    self.in_flight += 1;
-                    conn.read_in_flight = true;
+                    self.register_in_flight(op_ptr);
+                    if let Some(conn) = self.connections.get_mut(&connection_id) {
+                        conn.read_in_flight = true;
+                    }
                 }
             }
         }
 
         fn start_write(&mut self, connection_id: u64) {
-            let Some(conn) = self.connections.get_mut(&connection_id) else {
-                return;
-            };
-            if conn.closing || conn.write_in_flight || conn.write_pending.is_empty() {
+            let should_start = self.connections.get(&connection_id).is_some_and(|conn| {
+                !conn.closing && !conn.write_in_flight && !conn.write_pending.is_empty()
+            });
+            if !should_start {
                 return;
             }
-            let handle = conn.handle();
             let mut op = self.ops.take(OpKind::Write(connection_id));
-            std::mem::swap(&mut conn.write_pending, &mut op.buf);
-            op.write_len = op.buf.len();
-            let buf_ptr = op.buf.as_ptr();
+            {
+                let conn = self
+                    .connections
+                    .get_mut(&connection_id)
+                    .expect("connection remains present while starting a write");
+                std::mem::swap(&mut conn.write_pending, &mut op.buf);
+                op.write_len = op.buf.len();
+                op.write_offset = 0;
+            }
+            self.submit_write(connection_id, op);
+        }
+
+        fn submit_write(&mut self, connection_id: u64, op: Box<IoOperation>) {
+            let Some(handle) = self
+                .connections
+                .get(&connection_id)
+                .and_then(|conn| (!conn.closing).then(|| conn.handle()))
+            else {
+                self.ops.recycle(op);
+                return;
+            };
+            debug_assert!(op.write_offset < op.write_len);
+            debug_assert!(op.write_len <= op.buf.len());
+            let write_offset = op.write_offset;
             let write_len = op.write_len;
             let op_ptr = Box::into_raw(op);
-            // SAFETY: `handle` is bound to our IOCP and `op_ptr.buf` stays pinned until
-            // completion arrives on the IOCP.
+            // SAFETY: `handle` is bound to our IOCP. The boxed operation and its buffer remain
+            // pinned until its completion packet is consumed or all owning handles are closed.
             let result = unsafe {
-                let slice = std::slice::from_raw_parts(buf_ptr, write_len);
-                WriteFile(handle, Some(slice), None, Some(&mut (*op_ptr).overlapped))
+                let op_ref = &mut *op_ptr;
+                let slice = &op_ref.buf[write_offset..write_len];
+                WriteFile(handle, Some(slice), None, Some(&mut op_ref.overlapped))
             };
             match result {
                 Err(error) if win32_code(&error) != ERROR_IO_PENDING.0 => {
@@ -663,16 +735,18 @@ mod imp {
                     self.begin_close(connection_id);
                 }
                 Ok(()) | Err(_) => {
-                    self.in_flight += 1;
-                    conn.write_in_flight = true;
-                    conn.write_deadline = Some(Instant::now() + self.config.write_timeout);
+                    self.register_in_flight(op_ptr);
+                    if let Some(conn) = self.connections.get_mut(&connection_id) {
+                        conn.write_in_flight = true;
+                        conn.write_deadline = Some(Instant::now() + self.config.write_timeout);
+                    }
                 }
             }
         }
 
         fn handle_completion(
             &mut self,
-            op: Box<IoOperation>,
+            mut op: Box<IoOperation>,
             bytes: usize,
             status: windows::core::Result<()>,
             handler: &mut impl ReactorHandler,
@@ -740,17 +814,30 @@ mod imp {
                     };
                     conn.write_in_flight = false;
                     conn.write_deadline = None;
-                    let ok = status.is_ok() && bytes == op.write_len;
-                    self.ops.recycle(op);
-                    if !ok {
+                    if status.is_err() || !op.advance_write(bytes) {
+                        self.ops.recycle(op);
                         self.begin_close(connection_id);
                         self.flush_disconnects(handler);
                         return;
                     }
-                    if !conn.write_pending.is_empty() && !conn.closing {
-                        self.start_write(connection_id);
-                    } else if conn.close_after_write {
-                        self.begin_close(connection_id);
+                    debug_assert!(conn.pending_write_bytes >= bytes);
+                    conn.pending_write_bytes -= bytes;
+                    let complete = op.write_complete();
+                    let continue_write = !complete && !conn.closing;
+                    let start_next = complete && !conn.write_pending.is_empty() && !conn.closing;
+                    let close_after_write =
+                        complete && conn.close_after_write && conn.write_pending.is_empty();
+                    if continue_write {
+                        self.submit_write(connection_id, op);
+                    } else {
+                        self.ops.recycle(op);
+                        if !complete {
+                            self.begin_close(connection_id);
+                        } else if start_next {
+                            self.start_write(connection_id);
+                        } else if close_after_write {
+                            self.begin_close(connection_id);
+                        }
                     }
                     self.flush_disconnects(handler);
                 }
@@ -880,28 +967,39 @@ mod imp {
                 self.begin_close(id);
             }
             self.pending_disconnects.clear();
-            while self.in_flight > 0 {
+            let deadline = Instant::now() + IOCP_DRAIN_TIMEOUT;
+            while !self.in_flight_ops.is_empty() {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
                 let mut bytes = 0u32;
                 let mut key = 0usize;
                 let mut overlapped_ptr: *mut OVERLAPPED = std::ptr::null_mut();
+                let wait_ms = remaining
+                    .as_millis()
+                    .min(u128::from(u32::MAX - 1))
+                    .try_into()
+                    .unwrap_or(u32::MAX - 1);
                 // SAFETY: `self.port_raw` remains open until `self.port.close()` below.
-                let status = unsafe {
+                let _status = unsafe {
                     GetQueuedCompletionStatus(
                         self.port_raw,
                         &mut bytes,
                         &mut key,
                         &mut overlapped_ptr,
-                        windows::Win32::System::Threading::INFINITE,
+                        wait_ms,
                     )
                 };
                 if overlapped_ptr.is_null() {
-                    if status.is_err() {
-                        break;
-                    }
+                    // A null-overlapped error identifies no operation. Keep polling until the
+                    // deadline so every submitted operation is either completed or reclaimed
+                    // after its owning handle and the completion port are closed below.
                     continue;
                 }
-                self.in_flight = self.in_flight.saturating_sub(1);
-                // SAFETY: `op` was boxed before being queued to Win32 overlapped I/O.
+                self.complete_in_flight(overlapped_ptr);
+                // SAFETY: `op` was boxed before being queued to Win32 overlapped I/O, and this
+                // completion packet is the unique owner handoff back to the reactor.
                 let op = unsafe { Box::from_raw(overlapped_ptr.cast::<IoOperation>()) };
                 match op.kind {
                     OpKind::Accept => {
@@ -922,10 +1020,27 @@ mod imp {
                 }
                 self.ops.recycle(op);
             }
+
+            let active_ops = std::mem::take(&mut self.in_flight_ops);
             self.pending_accept.take();
+            self.connections.clear();
             self.draining.clear();
             self.port.close();
+            for overlapped_ptr in active_ops {
+                // SAFETY: every outstanding operation's owning pipe handle has been dropped and
+                // the IOCP handle is closed, so Windows cannot access these OVERLAPPED records.
+                // Each pointer was inserted exactly once when its operation was submitted and
+                // was not removed by a completion packet during the bounded drain.
+                let op = unsafe { Box::from_raw(overlapped_ptr.cast::<IoOperation>()) };
+                self.ops.recycle(op);
+            }
         }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        include!("tests.rs");
+        yivacy_tests!(iocp);
     }
 }
 

@@ -497,10 +497,10 @@ impl BeamLattice {
         } else {
             PathArena::default()
         };
-        let octagram_ptr = octagram_identity(env.scoring.octagram);
-        let user_context_ptr = user_context_identity(env.scoring.user_context);
+        let octagram_owner_id = octagram_identity(env.scoring.octagram);
+        let user_context_owner_id = user_context_identity(env.scoring.user_context);
         let shared_octagram_contexts = previous_beam_cache
-            .filter(|prev| prev.octagram_ptr == octagram_ptr)
+            .filter(|prev| prev.octagram_owner_id == octagram_owner_id)
             .map(|prev| Arc::clone(&prev.octagram_contexts));
         let mut initial_octagram_contexts = shared_octagram_contexts
             .as_ref()
@@ -527,8 +527,8 @@ impl BeamLattice {
             .unwrap_or_default();
         prepared_entries.prepare_for_decode(
             env.dictionary.owner_id(),
-            octagram_ptr,
-            user_context_ptr,
+            octagram_owner_id,
+            user_context_owner_id,
             env.settings,
         );
 
@@ -576,8 +576,8 @@ impl BeamLattice {
         }
         let snapshot = Arc::new(BeamPrefixSnapshot {
             dictionary_owner_id: env.dictionary.owner_id(),
-            octagram_ptr,
-            user_context_ptr,
+            octagram_owner_id,
+            user_context_owner_id,
             initial_context: env.scoring.initial_context.to_vec(),
             octagram_context: env.scoring.octagram_context.to_owned(),
             search,
@@ -637,7 +637,7 @@ impl BeamLattice {
             None => Arc::new(Mutex::new(prepared_entries)),
         };
         let cache = BeamPrefixCache {
-            octagram_ptr,
+            octagram_owner_id,
             octagram_contexts,
             prepared_entries,
             slots,
@@ -1003,7 +1003,7 @@ impl BeamLattice {
         let mut seen_texts = HashSet::with_capacity_and_hasher(candidate_limit, Default::default());
         let mut correction_words = 0usize;
         let mut embedded_emitted = 0usize;
-        let max_pops = (candidate_limit * 16).max(64);
+        let max_pops = candidate_limit.saturating_mul(16).max(64);
         let mut pops = 0usize;
         let consumed_code_len = u16::try_from(code.chars().count()).unwrap_or(u16::MAX);
         while let Some(item) = heap.pop() {

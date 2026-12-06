@@ -701,6 +701,115 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn beam_edge_rank_cache_keeps_prior_edge_count_in_cache_key() {
+            let dict = make_dict(&[
+                ("yi", "һ", 5_000, &["yi"]),
+                ("yi", "��", 100, &["yi"]),
+            ]);
+            let analysis = SegmentationAnalysis::new(&dict, "yi", 0);
+            let seg_edge = analysis.edges[0].clone();
+            let beam_edge = super::learned::BeamEdge {
+                edge: seg_edge.clone(),
+                learned_bucket: None,
+            };
+            let settings = BeamModelSettings::default_test();
+            let mut prepared_cache = PreparedEntryCache::default();
+            let dict_bucket =
+                prepared_cache.get_or_prepare_bucket(&dict, &seg_edge, &settings, None, true);
+            let edge_view = BeamEdgeView {
+                beam_edge: &beam_edge,
+                dictionary: &dict,
+                dictionary_entries: &dict_bucket,
+                learned_metadata: &[],
+            };
+            let scoring = BeamScoringContext {
+                octagram: None,
+                initial_context: &[],
+                octagram_context: "",
+                user_context: None,
+            };
+            let mut score_cache = BeamScoreCache::default();
+            let mut rank_cache = BeamRankCache::default();
+            let mut scratch = RankEdgeScratch::new();
+            let mut arena = PathArena::default();
+            let first_path = test_path(&mut arena, &["ǰ"], "", "ǰ", 1_000);
+            let mut second_path = first_path.clone();
+            second_path.edge_count = first_path.edge_count.saturating_add(1);
+            let first_context = PathScoringContext {
+                arena: &arena,
+                path: &first_path,
+                history: None,
+            };
+            let second_context = PathScoringContext {
+                arena: &arena,
+                path: &second_path,
+                history: None,
+            };
+            let first = rank_edge_entries(
+                &EdgeRankRequest {
+                    scoring: &scoring,
+                    path: &first_context,
+                    edge: edge_view,
+                    ends_input: true,
+                    settings: &settings,
+                    prepared_context: None,
+                },
+                &mut score_cache,
+                &mut rank_cache,
+                &mut scratch,
+                None,
+            )
+            .expect("first rank should complete");
+            assert!(!first.cache_hit);
+
+            let second = rank_edge_entries(
+                &EdgeRankRequest {
+                    scoring: &scoring,
+                    path: &second_context,
+                    edge: edge_view,
+                    ends_input: true,
+                    settings: &settings,
+                    prepared_context: None,
+                },
+                &mut score_cache,
+                &mut rank_cache,
+                &mut scratch,
+                None,
+            )
+            .expect("second rank should complete");
+            assert!(!second.cache_hit);
+        }
+
+        #[test]
+        fn beam_path_recombination_keeps_terminal_classification_metadata() {
+            for (ends_with_partial, has_reservable_embedded_ascii) in
+                [(true, false), (false, true)]
+            {
+                let mut arena = PathArena::default();
+                let winner = test_path(&mut arena, &["ǰ"], "", "ǰ", 1_000);
+                let winner_node = winner.node;
+                let mut alternative = test_path(&mut arena, &["ǰ"], "", "ǰ", 900);
+                alternative.ends_with_partial = ends_with_partial;
+                alternative.has_reservable_embedded_ascii = has_reservable_embedded_ascii;
+                let mut paths = vec![winner, alternative];
+                let mut scratch = PruneScratch::default();
+                prune_paths(
+                    &mut arena,
+                    &mut paths,
+                    1,
+                    1,
+                    BeamPathReserve::None,
+                    true,
+                    &mut scratch,
+                );
+                assert!(
+                    arena.recombined(winner_node).is_empty(),
+                    "terminal flags must keep alternatives out of the same recombination group"
+                );
+            }
+        }
+
+        #[test]
         fn incremental_analysis_and_beam_decode_fuse_learned_words_and_honor_cancellation() {
             let dict = make_dict(&[
                 ("ni", "你", 800, &["ni"]),

@@ -264,9 +264,20 @@ impl BeamPathReserve {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct PruneContextKey {
+    previous_word_id: u32,
+    last_word_id: u32,
+    correction_edits: u8,
+    abbreviation_used: bool,
+    uses_penalized_embedded_literal: bool,
+    ends_with_partial: bool,
+    has_reservable_embedded_ascii: bool,
+}
+
 #[derive(Default)]
 pub(super) struct PruneScratch {
-    context_counts: HashMap<(u32, u32, u8, bool, bool), PruneContext>,
+    context_counts: HashMap<PruneContextKey, PruneContext>,
     text_indices: Vec<(usize, Option<usize>)>,
     selected: Vec<usize>,
     deferred: Vec<usize>,
@@ -618,14 +629,16 @@ pub(super) fn path_order(arena: &PathArena, left: &PartialPath, right: &PartialP
         })
 }
 
-fn context_key(path: &PartialPath) -> (u32, u32, u8, bool, bool) {
-    (
-        path.previous_word_id,
-        path.last_word_id,
-        path.correction_edits,
-        path.abbreviation_used,
-        path.uses_penalized_embedded_literal,
-    )
+fn context_key(path: &PartialPath) -> PruneContextKey {
+    PruneContextKey {
+        previous_word_id: path.previous_word_id,
+        last_word_id: path.last_word_id,
+        correction_edits: path.correction_edits,
+        abbreviation_used: path.abbreviation_used,
+        uses_penalized_embedded_literal: path.uses_penalized_embedded_literal,
+        ends_with_partial: path.ends_with_partial,
+        has_reservable_embedded_ascii: path.has_reservable_embedded_ascii,
+    }
 }
 
 fn group_contains_full_text(

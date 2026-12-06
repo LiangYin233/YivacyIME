@@ -27,7 +27,6 @@ fn runtime_contracts_typescript() -> String {
         }} as const;\n\n\
         export const CANDIDATE_SURFACE_MIN_WIDTH_PX = {min_surface_width};\n\
         export const CANDIDATE_VERTICAL_SURFACE_MIN_WIDTH_PX = {min_vertical_surface_width};\n\
-        export const CANDIDATE_SURFACE_MAX_WIDTH_PX = {max_surface_width};\n\
         export const CANDIDATE_WINDOW_MAX_HEIGHT_PX = {max_window_height};\n\n\
         export const MIN_CANDIDATES_PER_PAGE = {min_per_page};\n\
         export const MAX_CANDIDATES_PER_PAGE = {max_per_page};\n\
@@ -51,7 +50,6 @@ fn runtime_contracts_typescript() -> String {
         row_height = ui_contracts::CANDIDATE_ROW_HEIGHT_PX,
         min_surface_width = ui_contracts::CANDIDATE_SURFACE_MIN_WIDTH_PX,
         min_vertical_surface_width = ui_contracts::CANDIDATE_VERTICAL_SURFACE_MIN_WIDTH_PX,
-        max_surface_width = ui_contracts::CANDIDATE_SURFACE_MAX_WIDTH_PX,
         max_window_height = ui_contracts::CANDIDATE_WINDOW_MAX_HEIGHT_PX,
         min_per_page = ui_contracts::MIN_CANDIDATES_PER_PAGE,
         max_per_page = ui_contracts::MAX_CANDIDATES_PER_PAGE,

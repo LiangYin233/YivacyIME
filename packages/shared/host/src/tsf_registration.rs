@@ -1,6 +1,7 @@
 //! Windows TSF COM class, language-profile, and category registration helpers.
 
 use std::ffi::OsString;
+use std::mem::size_of;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use windows::core::{s, w, Error, Result, BOOL, GUID, HRESULT, PCWSTR};
@@ -176,14 +177,28 @@ fn registered_dll_for_view(view: REG_SAM_FLAGS) -> Result<Option<PathBuf>> {
         )
     }
     .ok()?;
-    let length = value
-        .iter()
-        .position(|unit| *unit == 0)
-        .expect("RegGetValueW terminates REG_SZ values");
+    if !(byte_count as usize).is_multiple_of(size_of::<u16>()) {
+        return Err(Error::from_hresult(E_INVALIDARG));
+    }
+    let value_len = (byte_count as usize) / size_of::<u16>();
+    let value = value
+        .get(..value_len)
+        .ok_or_else(|| Error::from_hresult(E_INVALIDARG))?;
+    let value = parse_reg_sz(value)?;
+    Ok(Some(PathBuf::from(OsString::from_wide(value))))
+}
+
+fn parse_reg_sz(value: &[u16]) -> Result<&[u16]> {
+    let Some(length) = value.iter().position(|unit| *unit == 0) else {
+        return Err(Error::from_hresult(E_INVALIDARG));
+    };
     if length == 0 {
         return Err(Error::from_hresult(E_POINTER));
     }
-    Ok(Some(PathBuf::from(OsString::from_wide(&value[..length]))))
+    if value[length + 1..].iter().any(|unit| *unit != 0) {
+        return Err(Error::from_hresult(E_INVALIDARG));
+    }
+    Ok(&value[..length])
 }
 
 /// Removes the TSF language profile, categories, and machine COM class keys.

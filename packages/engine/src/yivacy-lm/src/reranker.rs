@@ -98,8 +98,8 @@ impl NeuralReranker {
         let linear_scores: Vec<f32> = feature_rows
             .iter()
             .map(|row| self.inner.weights.score(row))
-            .collect();
-        Some(features::stable_rank_indices(&linear_scores))
+            .collect::<Option<Vec<_>>>()?;
+        features::stable_rank_indices(&linear_scores)
     }
 
     /// Whether every character is Han text covered by the bundled vocabulary.
@@ -129,7 +129,7 @@ impl NeuralReranker {
             .zip(logits)
             .map(|(candidate, logit)| candidate.score_q16 as f32 / Q16_SCORE_UNIT as f32 + logit)
             .collect();
-        Some(features::stable_rank_indices(&scores))
+        features::stable_rank_indices(&scores)
     }
 }
 

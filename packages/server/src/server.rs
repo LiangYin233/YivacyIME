@@ -304,6 +304,12 @@ impl ServerCore {
         id
     }
 
+    fn join_dictionary_transfer(&mut self) {
+        if let Some(transfer) = self.dictionary_transfer.take() {
+            let _ = transfer.worker.join();
+        }
+    }
+
     fn send_response(
         &mut self,
         connection: ConnectionId,
@@ -384,9 +390,6 @@ impl ServerCore {
         control: &mut ReactorControl<'_>,
     ) {
         if step.shutdown_requested {
-            if let Some(transfer) = self.dictionary_transfer.take() {
-                let _ = transfer.worker.join();
-            }
             if let Some(host) = self.host.take() {
                 let teardown = host.shutdown();
                 self.logger.log(
@@ -619,8 +622,8 @@ impl ReactorHandler for ServerCore {
             .map(|response| (transfer.request_id, response))
         });
         if let Some((request_id, response)) = ready {
-            self.dictionary_transfer.take();
             self.reply_to_transfer(request_id, response, control);
+            self.join_dictionary_transfer();
         }
     }
 
@@ -650,6 +653,8 @@ pub fn serve(host: EngineHost, options: ServerOptions) -> Result<(), ServerError
     };
     let mut core = ServerCore::new(options.parameters, options.logs_dir, host, logger.clone())?;
     let result = PipeReactor::run(config, &mut core);
+    // The reactor has completed its bounded flush and shutdown before this wait.
+    core.join_dictionary_transfer();
     if let Err(error) = result {
         if let Some(host) = core.host.take() {
             let teardown = host.shutdown();

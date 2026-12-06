@@ -83,6 +83,9 @@ impl IEnumTfDisplayAttributeInfo_Impl for CompositionAttributeEnumerator_Impl {
             if count == 0 {
                 return Ok(());
             }
+            if count > 1 && fetched.is_null() {
+                return Err(E_POINTER.into());
+            }
             if values.is_null() {
                 return Err(E_POINTER.into());
             }

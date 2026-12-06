@@ -41,6 +41,15 @@ macro_rules! yivacy_tests {
                     let mut cloned_slot = [None];
                     assert!(cloned.Next(&mut cloned_slot, &mut cloned_fetched).is_ok());
                     assert_eq!(cloned_fetched, 1);
+
+                    let mut invalid_slots = [None, None];
+                    assert_eq!(
+                        enum_info
+                            .Next(&mut invalid_slots, std::ptr::null_mut())
+                            .unwrap_err()
+                            .code(),
+                        E_POINTER
+                    );
                 }
             }
             assert_eq!(LIVE_COM_OBJECTS.load(Ordering::SeqCst), before);
@@ -316,36 +325,69 @@ macro_rules! yivacy_tests {
             assert!(!state.should_run_async_edit(0x1234, &slot, 0, true));
             assert!(state.should_run_async_edit(0x1234, &slot, 1, true));
 
-            let key_stroke = |vk: u16, modifiers: u16| yivacy_ipc::engine::KeyStrokeView {
+            let key_stroke =
+                |vk: u16, modifiers: u16, unicode: Option<char>| yivacy_ipc::engine::KeyStrokeView {
                 virtual_key: vk,
                 modifiers: yivacy_ipc::engine::KeyModifiers(modifiers),
+                unicode,
                 ..Default::default()
             };
-            state.note_unclaimed_key_down(&key_stroke(yivacy_ipc::engine::key_codes::VK_3, 0), false);
+            state.note_unclaimed_key_down(
+                &key_stroke(yivacy_ipc::engine::key_codes::VK_3, 0, Some('3')),
+                false,
+            );
             assert!(state.last_key_was_digit.get());
             // Modifier keys leave `last_key_was_digit` intact (e.g. Shift before `:`).
             state.note_unclaimed_key_down(
                 &key_stroke(
                     yivacy_ipc::engine::key_codes::VK_SHIFT,
                     yivacy_ipc::engine::KeyModifiers::SHIFT,
+                    None,
                 ),
                 false,
             );
             assert!(state.last_key_was_digit.get());
-            // Numpad digits while idle also arm `last_key_was_digit`; composing/non-digit/teardown clears it.
+            // NumLock-on numpad digits arm `last_key_was_digit`, while navigation
+            // keys with no translated character do not.
             state.note_unclaimed_key_down(
-                &key_stroke(yivacy_ipc::engine::key_codes::VK_NUMPAD7, 0),
+                &key_stroke(yivacy_ipc::engine::key_codes::VK_NUMPAD7, 0, Some('7')),
                 false,
             );
             assert!(state.last_key_was_digit.get());
-            state.note_unclaimed_key_down(&key_stroke(yivacy_ipc::engine::key_codes::VK_A, 0), false);
+            state.note_unclaimed_key_down(
+                &key_stroke(yivacy_ipc::engine::key_codes::VK_NUMPAD7, 0, None),
+                false,
+            );
             assert!(!state.last_key_was_digit.get());
-            state.note_unclaimed_key_down(&key_stroke(yivacy_ipc::engine::key_codes::VK_3, 0), true);
+            state.note_unclaimed_key_down(
+                &key_stroke(yivacy_ipc::engine::key_codes::VK_A, 0, Some('a')),
+                false,
+            );
             assert!(!state.last_key_was_digit.get());
-            state.note_unclaimed_key_down(&key_stroke(yivacy_ipc::engine::key_codes::VK_3, 0), false);
+            state.note_unclaimed_key_down(
+                &key_stroke(yivacy_ipc::engine::key_codes::VK_3, 0, Some('3')),
+                true,
+            );
+            assert!(!state.last_key_was_digit.get());
+            state.note_unclaimed_key_down(
+                &key_stroke(yivacy_ipc::engine::key_codes::VK_3, 0, Some('3')),
+                false,
+            );
             assert!(state.last_key_was_digit.get());
             state.end_session(None, EndSessionDisposition::TeardownCached, false, "reset");
             assert!(!state.last_key_was_digit.get());
+
+            state.tap_release.set(Some(TapRelease::Engine {
+                identity: a_id,
+                chorded: false,
+            }));
+            {
+                let _callback = state.enter_callback();
+                state.request_disabled_input_cancellation();
+                assert!(state.pending_disabled_cancellation.get());
+            }
+            assert!(!state.pending_disabled_cancellation.get());
+            assert!(state.tap_release.get().is_none());
         }
     };
     (composition) => {
@@ -576,7 +618,7 @@ macro_rules! yivacy_tests {
             KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
         };
         use yivacy_ipc::engine::key_codes::{
-            VK_0, VK_1, VK_A, VK_BACK, VK_OEM_COMMA, VK_RETURN, VK_SHIFT, VK_SPACE,
+            VK_0, VK_1, VK_A, VK_BACK, VK_NUMPAD7, VK_OEM_COMMA, VK_RETURN, VK_SHIFT, VK_SPACE,
         };
 
         fn preflight_from(mappings: Vec<KeyMapping>) -> KeyPreflight {
@@ -758,7 +800,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn tap_toggle_stays_non_eating_and_extension_mode_claims_other_keys() {
+        fn tap_toggle_stays_non_eating_and_extension_mode_only_claims_mapped_keys() {
             let preflight = preflight_from(vec![
                 mapping(
                     pattern(VK_SHIFT, KeyModifiers::SHIFT, None, None, None),
@@ -802,8 +844,41 @@ macro_rules! yivacy_tests {
                 preflight.classify(&stroke(VK_0, Some('0'), 0), InputMode::Chinese, false, false),
                 KeyPreflightAction::Consume
             );
-            // Unmapped keys still reach the engine to cancel an extension mode.
-            assert!(preflight.eats(&stroke(VK_A, Some('a'), 0), InputMode::Chinese, false, true));
+            // Unmapped text keys and modifier shortcuts pass through without a false claim.
+            assert_eq!(
+                preflight.classify(
+                    &stroke(VK_A, Some('a'), 0),
+                    InputMode::Chinese,
+                    false,
+                    true
+                ),
+                KeyPreflightAction::PassThrough
+            );
+            assert!(!preflight.eats(
+                &stroke(VK_A, Some('a'), KeyModifiers::CONTROL),
+                InputMode::Chinese,
+                false,
+                true
+            ));
+            assert!(!preflight.eats(
+                &stroke(VK_A, Some('a'), KeyModifiers::ALT),
+                InputMode::Chinese,
+                false,
+                true
+            ));
+            assert_eq!(
+                preflight.classify(&stroke(VK_NUMPAD7, None, 0), InputMode::Chinese, true, true),
+                KeyPreflightAction::Consume
+            );
+            assert_eq!(
+                preflight.classify(
+                    &stroke(VK_NUMPAD7, None, KeyModifiers::CONTROL),
+                    InputMode::Chinese,
+                    true,
+                    true
+                ),
+                KeyPreflightAction::PassThrough
+            );
         }
 
         #[test]

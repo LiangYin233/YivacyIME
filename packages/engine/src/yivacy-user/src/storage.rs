@@ -494,10 +494,20 @@ fn clear_tables(transaction: &Transaction<'_>, tables: &[&str]) -> Result<(), Yi
     Ok(())
 }
 
+pub(super) fn commit_with_overlay(
+    transaction: rusqlite::Transaction<'_>,
+    limits: StoreLimits,
+) -> Result<UserOverlay, YivacyError> {
+    let overlay = load_overlay(&transaction, limits)?;
+    transaction.commit().map_err(map_io)?;
+    Ok(overlay)
+}
+
 pub(super) fn clear_user_rows(
     connection: &mut Connection,
+    limits: StoreLimits,
     scope: UserDictionaryClearScope,
-) -> Result<(), YivacyError> {
+) -> Result<UserOverlay, YivacyError> {
     let transaction = connection.transaction().map_err(map_io)?;
     let tables: &[&str] = match scope {
         UserDictionaryClearScope::Frequency => &FREQUENCY_TABLES,
@@ -505,7 +515,7 @@ pub(super) fn clear_user_rows(
         UserDictionaryClearScope::All => &ALL_TABLES,
     };
     clear_tables(&transaction, tables)?;
-    transaction.commit().map_err(map_io)
+    commit_with_overlay(transaction, limits)
 }
 
 fn layer_table(layer: UserDictionaryLayer) -> &'static str {
@@ -560,10 +570,11 @@ pub(super) fn read_dictionary_page(
 
 pub(super) fn delete_dictionary_entry(
     connection: &mut Connection,
+    limits: StoreLimits,
     layer: UserDictionaryLayer,
     code: &str,
     text: &str,
-) -> Result<(), YivacyError> {
+) -> Result<UserOverlay, YivacyError> {
     let table = layer_table(layer);
     let transaction = connection.transaction().map_err(map_io)?;
     transaction
@@ -572,7 +583,7 @@ pub(super) fn delete_dictionary_entry(
             params![code, text],
         )
         .map_err(map_io)?;
-    transaction.commit().map_err(map_io)
+    commit_with_overlay(transaction, limits)
 }
 
 pub(super) fn source_value(source: CandidateSource) -> i64 {

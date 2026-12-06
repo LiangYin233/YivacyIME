@@ -100,6 +100,10 @@ pub(crate) struct TestUserContext {
 }
 
 impl ContextScoreSnapshot for TestUserContext {
+    fn owner_id(&self) -> u64 {
+        std::ptr::from_ref(self) as u64
+    }
+
     fn has_ranking_data(&self) -> bool {
         self.active
     }
@@ -608,6 +612,75 @@ macro_rules! yivacy_tests {
             assert_eq!(all_hits[0].candidate.text, "西安");
             assert_eq!(all_hits[1].candidate.text, "先贤");
             assert_eq!(all_hits[2].candidate.text, "闲仙");
+        }
+
+        #[test]
+        fn recall_dedup_reconciles_abbreviation_attribute_with_match_kind() {
+            let candidate =
+                |score_q16, attributes, match_kind| RecalledCandidate {
+                    candidate: Candidate {
+                        id: 0,
+                        text: "same".to_owned(),
+                        consumed_code_len: 4,
+                        code: "same".to_owned(),
+                        source: CandidateSource::Dictionary,
+                        score_q16,
+                        attributes,
+                        annotation: None,
+                    },
+                    key_id: None,
+                    match_kind,
+                };
+
+            let mut abbreviation_first = vec![
+                candidate(
+                    2_000,
+                    vec![CandidateAttribute::Abbreviation],
+                    CandidateMatchKind::Abbreviation,
+                ),
+                candidate(1_000, Vec::new(), CandidateMatchKind::FullSpelling),
+            ];
+            sort_and_dedup_candidates(&mut abbreviation_first);
+            assert_eq!(abbreviation_first.len(), 1);
+            assert_eq!(
+                abbreviation_first[0].match_kind,
+                CandidateMatchKind::FullSpelling
+            );
+            assert!(!abbreviation_first[0]
+                .candidate
+                .has_attribute(CandidateAttribute::Abbreviation));
+
+            let mut full_with_stale_attribute = vec![
+                candidate(
+                    2_000,
+                    vec![CandidateAttribute::Abbreviation],
+                    CandidateMatchKind::FullSpelling,
+                ),
+                candidate(
+                    1_000,
+                    vec![CandidateAttribute::Abbreviation],
+                    CandidateMatchKind::Abbreviation,
+                ),
+            ];
+            sort_and_dedup_candidates(&mut full_with_stale_attribute);
+            assert_eq!(full_with_stale_attribute.len(), 1);
+            assert_eq!(
+                full_with_stale_attribute[0].match_kind,
+                CandidateMatchKind::FullSpelling
+            );
+            assert!(!full_with_stale_attribute[0]
+                .candidate
+                .has_attribute(CandidateAttribute::Abbreviation));
+
+            let mut abbreviation_without_attribute = vec![
+                candidate(2_000, Vec::new(), CandidateMatchKind::Abbreviation),
+                candidate(1_000, Vec::new(), CandidateMatchKind::Abbreviation),
+            ];
+            sort_and_dedup_candidates(&mut abbreviation_without_attribute);
+            assert_eq!(abbreviation_without_attribute.len(), 1);
+            assert!(abbreviation_without_attribute[0]
+                .candidate
+                .has_attribute(CandidateAttribute::Abbreviation));
         }
 
         #[test]
@@ -2635,6 +2708,37 @@ macro_rules! yivacy_tests {
                     .any(|edge| edge.start == 11 && edge.end == 13 && edge.code_str(&dict) == "yi"),
                 "high-weight trailing exact edge should survive budget pruning"
             );
+        }
+
+        #[test]
+        fn mixed_segment_pruning_enforces_zero_and_complete_route_limits() {
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_literal_code("a", "a", 1),
+                DictionaryEntry::from_literal_code("b", "b", 1),
+            ]);
+            let edges = vec![
+                SegmentEdge::dictionary_literal(
+                    0,
+                    1,
+                    dict.resolve_edge_key_id("a", None)
+                        .expect("literal edge key should exist"),
+                ),
+                SegmentEdge::dictionary_literal(
+                    1,
+                    2,
+                    dict.resolve_edge_key_id("b", None)
+                        .expect("literal edge key should exist"),
+                ),
+            ];
+
+            assert!(
+                prune_mixed_segment_edges(&dict, edges.clone(), 2, 0, None)
+                    .expect("uncancelled pruning should complete")
+                    .is_empty()
+            );
+            let limited = prune_mixed_segment_edges(&dict, edges, 2, 1, None)
+                .expect("uncancelled pruning should complete");
+            assert_eq!(limited.len(), 1);
         }
 
         #[test]

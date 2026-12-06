@@ -96,7 +96,7 @@ impl LmScoreCache {
 pub(crate) struct OrtLmScorer {
     session: Mutex<Session>,
     tokenizer: BpeTokenizer,
-    vocab_size: usize,
+    min_vocab_size: usize,
     cache: Mutex<LmScoreCache>,
 }
 
@@ -125,11 +125,11 @@ impl OrtLmScorer {
             .map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?;
 
         validate_input_shape(&session)?;
-        let vocab_size = tokenizer.vocab_size();
+        let min_vocab_size = tokenizer.min_vocab_size();
         Ok(Self {
             session: Mutex::new(session),
             tokenizer,
-            vocab_size,
+            min_vocab_size,
             cache: Mutex::new(LmScoreCache::default()),
         })
     }
@@ -148,7 +148,7 @@ impl OrtLmScorer {
     ) -> Option<Vec<f32>> {
         let (mut prefix, prefix_len) =
             self.tokenizer
-                .encode_with_context(left_context, "", MAX_SEQ_LEN);
+                .encode_with_context(left_context, "", MAX_SEQ_LEN)?;
         prefix.truncate(prefix_len);
         self.with_logits(prefix, 1, prefix_len, cancellation, |logits, vocab_size| {
             let last_position = &logits[(prefix_len - 1) * vocab_size..];
@@ -228,7 +228,7 @@ impl OrtLmScorer {
                 self.tokenizer
                     .encode_with_context(left_context, text, MAX_SEQ_LEN)
             })
-            .collect();
+            .collect::<Option<Vec<_>>>()?;
         let seq_len = encoded.iter().map(|(tokens, _)| tokens.len()).max()?;
         let batch_size = encoded.len();
         let mut input_data = vec![self.tokenizer.pad_id; batch_size * seq_len];
@@ -247,6 +247,9 @@ impl OrtLmScorer {
                 for (row, (tokens, start)) in encoded.iter().enumerate() {
                     // The encoder includes BOS and at least one scoring target.
                     let targets = &tokens[*start..];
+                    if targets.is_empty() {
+                        return None;
+                    }
                     let first_prediction = row * seq_len + start - 1;
                     let mut sum_nll = 0.0f64;
                     for (offset, &target) in targets.iter().enumerate() {
@@ -256,10 +259,18 @@ impl OrtLmScorer {
                         }
                         let row_start = (first_prediction + offset) * out_vocab;
                         let slice = &logits[row_start..row_start + out_vocab];
-                        sum_nll += token_nll(slice, target_id);
+                        sum_nll += token_nll(slice, target_id)?;
+                        if !sum_nll.is_finite() {
+                            return None;
+                        }
                     }
                     let mean_nll = sum_nll / targets.len() as f64;
-                    scores.push((mean_nll as f32, sum_nll as f32));
+                    let mean_nll = mean_nll as f32;
+                    let sum_nll = sum_nll as f32;
+                    if !mean_nll.is_finite() || !sum_nll.is_finite() {
+                        return None;
+                    }
+                    scores.push((mean_nll, sum_nll));
                 }
                 Some(scores)
             },
@@ -286,7 +297,8 @@ impl OrtLmScorer {
             return None;
         }
         let outputs = session.run(ort::inputs![input_tensor]).ok()?;
-        let (shape, logits) = outputs[0].try_extract_tensor::<f32>().ok()?;
+        let output = outputs.values().next()?;
+        let (shape, logits) = output.try_extract_tensor::<f32>().ok()?;
         let dims: &[i64] = shape;
         if dims.len() != 3 {
             return None;
@@ -294,7 +306,11 @@ impl OrtLmScorer {
         let out_batch = usize::try_from(dims[0]).ok()?;
         let out_seq = usize::try_from(dims[1]).ok()?;
         let out_vocab = usize::try_from(dims[2]).ok()?;
-        if out_batch != batch_size || out_seq != seq_len || out_vocab < self.vocab_size {
+        if out_batch != batch_size || out_seq != seq_len || out_vocab < self.min_vocab_size {
+            return None;
+        }
+        let expected_len = out_batch.checked_mul(out_seq)?.checked_mul(out_vocab)?;
+        if logits.len() != expected_len || logits.iter().any(|value| !value.is_finite()) {
             return None;
         }
 
@@ -319,9 +335,15 @@ fn validate_input_shape(session: &Session) -> Result<(), YivacyError> {
     Ok(())
 }
 
-fn token_nll(logits: &[f32], target_id: usize) -> f64 {
+pub(super) fn token_nll(logits: &[f32], target_id: usize) -> Option<f64> {
+    if target_id >= logits.len() {
+        return None;
+    }
     let mut peak = f64::NEG_INFINITY;
     for &value in logits {
+        if !value.is_finite() {
+            return None;
+        }
         let v = f64::from(value);
         if v > peak {
             peak = v;
@@ -331,6 +353,10 @@ fn token_nll(logits: &[f32], target_id: usize) -> f64 {
     for &value in logits {
         exp_sum += (f64::from(value) - peak).exp();
     }
+    if !exp_sum.is_finite() {
+        return None;
+    }
     let logsumexp = peak + exp_sum.ln();
-    logsumexp - f64::from(logits[target_id])
+    let nll = logsumexp - f64::from(logits[target_id]);
+    nll.is_finite().then_some(nll)
 }

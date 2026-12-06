@@ -93,6 +93,9 @@ impl DictionaryBuilder {
             if code.is_empty() || is_erased_spelling(&code) {
                 return Ok(DictionaryInsertOutcome::Skipped);
             }
+            if code.chars().count() > u16::MAX as usize {
+                return Err(YivacyError::new(ErrorCode::Parse));
+            }
             Ok(record_row_max(
                 self.literals.entry(code).or_default(),
                 entry.text,
@@ -199,6 +202,9 @@ impl DictionaryBuilder {
 
             append_pool_bytes(&mut code_pool, &mut key_code_offsets, key.code.as_bytes())?;
             let code_len = key.code.chars().count();
+            if code_len > u16::MAX as usize {
+                return Err(corrupt());
+            }
 
             let mut first_unit_len = None;
             let mut uniform_len = true;

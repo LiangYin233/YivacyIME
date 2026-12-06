@@ -97,3 +97,34 @@ test("page breaking, tail extension, re-paging, and LRU row width cache", async 
     await dom.cleanup();
   }
 });
+
+test("candidate geometry changes when the display work-area origin changes", async () => {
+  const dom = installUiDom({ tauri: false });
+  try {
+    const layout = await loadUiModule("src/candidate/layout.ts");
+    const geometry = {
+      width: 320,
+      height: 91,
+      anchor: { left: 100, top: 200, right: 120, bottom: 224 },
+      limits: {
+        displayBounds: { left: 0, top: 0, right: 1920, bottom: 1080 },
+        maxWindowWidth: 1920,
+        maxWindowHeight: 1080,
+      },
+    };
+
+    assert.equal(layout.sameCandidateWindowGeometry(geometry, geometry), true);
+    assert.equal(
+      layout.sameCandidateWindowGeometry(geometry, {
+        ...geometry,
+        limits: {
+          ...geometry.limits,
+          displayBounds: { left: 1920, top: 0, right: 3840, bottom: 1080 },
+        },
+      }),
+      false,
+    );
+  } finally {
+    await dom.cleanup();
+  }
+});

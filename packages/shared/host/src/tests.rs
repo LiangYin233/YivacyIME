@@ -405,5 +405,17 @@ macro_rules! yivacy_tests {
             let formatted = guid_registry_text(&CLSID_YIVACY_IME);
             assert_eq!(formatted, "{81071AD1-BCF4-4EE4-A598-93CC8954DC01}");
         }
+
+        #[test]
+        fn parse_reg_sz_rejects_empty_malformed_and_unterminated_values() {
+            assert_eq!(parse_reg_sz(&[b'C' as u16, 0]).unwrap(), &[b'C' as u16]);
+            assert_eq!(parse_reg_sz(&[]).unwrap_err().code(), E_INVALIDARG);
+            assert_eq!(parse_reg_sz(&[0]).unwrap_err().code(), E_POINTER);
+            assert_eq!(
+                parse_reg_sz(&[b'C' as u16, 0, b'R' as u16]).unwrap_err().code(),
+                E_INVALIDARG
+            );
+            assert_eq!(parse_reg_sz(&[b'C' as u16]).unwrap_err().code(), E_INVALIDARG);
+        }
     };
 }

@@ -219,6 +219,35 @@ macro_rules! yivacy_tests {
             assert!(woken.load(std::sync::atomic::Ordering::Acquire));
         }
     };
+    (iocp) => {
+        use super::*;
+
+        #[test]
+        fn short_write_advances_and_continues_from_the_unwritten_suffix() {
+            let mut op = IoOperation::new(OpKind::Write(7));
+            op.buf = b"abcdef".to_vec();
+            op.write_len = op.buf.len();
+
+            assert!(op.advance_write(2));
+            assert_eq!(op.write_offset, 2);
+            assert!(!op.write_complete());
+            assert_eq!(&op.buf[op.write_offset..op.write_len], b"cdef");
+
+            assert!(op.advance_write(4));
+            assert!(op.write_complete());
+            assert!(!op.advance_write(0));
+        }
+
+        #[test]
+        fn pending_write_bytes_are_bounded_per_connection() {
+            assert_eq!(
+                next_pending_write_bytes(0, MAX_CONNECTION_PENDING_WRITE_BYTES),
+                Some(MAX_CONNECTION_PENDING_WRITE_BYTES)
+            );
+            assert_eq!(next_pending_write_bytes(MAX_CONNECTION_PENDING_WRITE_BYTES, 1), None);
+            assert_eq!(next_pending_write_bytes(usize::MAX, 1), None);
+        }
+    };
     (engine) => {
         use super::*;
         use crate::{read_frame_timeout, write_preframed_timeout};

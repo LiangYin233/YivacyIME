@@ -16,6 +16,7 @@ use yivacy_types::{Candidate, CandidateAttribute, CandidateSource};
 const MAX_RERANK_WORD_CHARS: usize = 4;
 const MAX_RERANK_CHARACTERS: usize = 8;
 const MAX_RERANK_WORDS: usize = 5;
+const RERANKER_MAX_SEQUENCE_LENGTH: usize = 128;
 
 /// The reranker handle plus the parameters and left context for this refresh.
 #[derive(Clone, Copy)]
@@ -111,7 +112,7 @@ impl<'a> CandidateRanker<'a> {
         Some((binding, channel))
     }
 
-    fn is_rerank_eligible(&self, entry: &RankedEntry) -> bool {
+    fn is_rerank_eligible(&self, entry: &RankedEntry, max_candidate_chars: usize) -> bool {
         usize::from(entry.candidate.consumed_code_len) == self.input_code_len
             && entry.candidate.source == CandidateSource::Dictionary
             && !entry.candidate.is_correction()
@@ -119,6 +120,16 @@ impl<'a> CandidateRanker<'a> {
             && !entry.is_prefix_completion
             && !entry.uses_penalized_embedded_literal
             && !entry.candidate.has_attribute(CandidateAttribute::User)
+            && entry.candidate.text.chars().count() <= max_candidate_chars
+    }
+
+    fn max_rerank_candidate_chars(binding: RerankerBinding<'_>) -> usize {
+        let special_tokens = if binding.params.context_enabled && !binding.context.is_empty() {
+            2
+        } else {
+            1
+        };
+        RERANKER_MAX_SEQUENCE_LENGTH.saturating_sub(special_tokens)
     }
 
     fn lexical_batch(
@@ -141,8 +152,9 @@ impl<'a> CandidateRanker<'a> {
             ),
             _ => return None,
         };
+        let max_candidate_chars = Self::max_rerank_candidate_chars(binding);
         let matches = |entry: &RankedEntry| {
-            self.is_rerank_eligible(entry)
+            self.is_rerank_eligible(entry, max_candidate_chars)
                 && entry.match_kind == CandidateMatchKind::FullSpelling
                 && entry.candidate.text.chars().count() == char_count
                 && self.classify_candidate(entry) == role
@@ -186,11 +198,13 @@ impl<'a> CandidateRanker<'a> {
                 )
             }
         };
+        let max_candidate_chars = Self::max_rerank_candidate_chars(binding);
         let selected: Vec<_> = ranked
             .iter()
             .enumerate()
             .filter(|(_, entry)| {
-                self.is_rerank_eligible(entry) && entry.candidate.text.chars().count() >= min_chars
+                self.is_rerank_eligible(entry, max_candidate_chars)
+                    && entry.candidate.text.chars().count() >= min_chars
             })
             .map(|(index, _)| index)
             .take(limit)

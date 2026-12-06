@@ -398,6 +398,9 @@ pub trait LearnedWordLayer: Send + Sync {
 
 /// Immutable user-context scorer acquired once before a beam search.
 pub trait ContextScoreSnapshot: Send + Sync {
+    /// Returns a monotonic identity that changes when this snapshot's contents change.
+    fn owner_id(&self) -> u64;
+
     /// Whether this snapshot contains data that can affect ranking or recall.
     ///
     /// Custom scorers default to active so their existing scoring semantics are

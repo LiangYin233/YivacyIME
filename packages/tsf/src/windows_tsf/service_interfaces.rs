@@ -119,21 +119,23 @@ impl SharedState {
 
     /// The key-down half of the engine decision, answered without IPC.
     fn classify_key_for_engine(&self, key: usize, stroke: &KeyStrokeView) -> KeyPreflightAction {
-        let (composing, extension_mode) = self
+        let (composing, num_extension_mode) = self
             .active_context
             .borrow()
             .as_ref()
             .filter(|state| state.key == key)
             .and_then(|state| state.session.as_ref())
             .map_or((false, false), |edit| {
-                (
-                    edit.composing,
-                    edit.teardown_policy == TeardownPolicy::CancelComposition,
-                )
+                let num_extension_mode = edit.teardown_policy == TeardownPolicy::CancelComposition
+                    && edit
+                        .preedit
+                        .split_once('\\')
+                        .is_some_and(|(command, _)| command.eq_ignore_ascii_case("num"));
+                (edit.composing, num_extension_mode)
             });
         self.preflight
             .borrow()
-            .classify(stroke, self.mode.mode(), composing, extension_mode)
+            .classify(stroke, self.mode.mode(), composing, num_extension_mode)
     }
 
     fn route_key_release(
@@ -185,6 +187,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             self.generation.set(0);
             self.thread_id.set(thread_id);
             self.busy.set(false);
+            self.pending_disabled_cancellation.set(false);
             self.thread_manager_event_cookie.set(None);
             self.thread_focus_cookie.set(None);
             runtime::schedule_runtime_start()
@@ -199,22 +202,22 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                 ));
                 tsf_error("language bar AddItem", &error);
             }
-            let key_sink: ITfKeyEventSink = self.to_interface();
-            let keystroke_manager: ITfKeystrokeMgr =
-                tsf_result("QueryInterface(ITfKeystrokeMgr)", manager.cast())?;
-            let event_sink: IUnknown = key_sink.cast()?;
-            tsf_result("AdviseKeyEventSink", unsafe {
-                keystroke_manager.AdviseKeyEventSink(thread_id, &key_sink, true)
-            })?;
-            let focus_cookie = match unsafe {
-                event_source.AdviseSink(&ITfThreadMgrEventSink::IID, &event_sink)
-            } {
-                Ok(cookie) => cookie,
-                Err(error) => {
-                    let _ = unsafe { keystroke_manager.UnadviseKeyEventSink(thread_id) };
-                    return Err(error);
-                }
-            };
+            let (event_sink, focus_cookie) = (|| -> windows::core::Result<_> {
+                let key_sink: ITfKeyEventSink = self.to_interface();
+                let keystroke_manager: ITfKeystrokeMgr =
+                    tsf_result("QueryInterface(ITfKeystrokeMgr)", manager.cast())?;
+                let event_sink: IUnknown = key_sink.cast()?;
+                tsf_result("AdviseKeyEventSink", unsafe {
+                    keystroke_manager.AdviseKeyEventSink(thread_id, &key_sink, true)
+                })?;
+                let focus_cookie =
+                    unsafe { event_source.AdviseSink(&ITfThreadMgrEventSink::IID, &event_sink) }
+                        .inspect_err(|_| {
+                            let _ = unsafe { keystroke_manager.UnadviseKeyEventSink(thread_id) };
+                        })?;
+                Ok((event_sink, focus_cookie))
+            })()
+            .inspect_err(|_| self.remove_language_bar())?;
             self.thread_manager_event_cookie.set(Some(focus_cookie));
             if let Ok(thread_focus_cookie) =
                 unsafe { event_source.AdviseSink(&ITfThreadFocusSink::IID, &event_sink) }
@@ -253,6 +256,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             clear_slot(&self.notifier);
             self.set_action_waker(None);
             self.busy.set(false);
+            self.pending_disabled_cancellation.set(false);
             self.prepared_key.set(None);
             self.last_key_was_digit.set(false);
             self.detach_all();

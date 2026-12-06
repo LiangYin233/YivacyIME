@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
+import { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import ArrowBackOutlinedIcon from "@mui/icons-material/ArrowBackOutlined";
 import ArrowForwardOutlinedIcon from "@mui/icons-material/ArrowForwardOutlined";
 import CloseOutlinedIcon from "@mui/icons-material/CloseOutlined";
@@ -30,7 +30,7 @@ const LAYER_META: Record<UserDictionaryLayer, {
 };
 
 export function UserPage() {
-  const { engineGeneration, showToast } = useSettings();
+  const { engineGeneration, runUserDictionaryTransfer, showToast } = useSettings();
   const [counts, setCounts] = useState<UserDictionaryCounts | null>(null);
   const [refreshEpoch, setRefreshEpoch] = useState(0);
 
@@ -65,6 +65,42 @@ export function UserPage() {
     showToast("用户词典已清空");
   };
 
+  const importDictionary = async () => {
+    try {
+      const path = await openFileDialog({
+        title: "导入词典",
+        filters: [{ name: "词典文件", extensions: ["yaml"] }],
+      });
+      if (typeof path !== "string") return;
+      await runUserDictionaryTransfer("正在导入词典", async () => {
+        const report = await invokeSettings("settings_import_user_dictionary", { path }, (message) => showToast(message, "error"));
+        if (!report) return;
+        await refreshCounts();
+        showToast(`新增 ${report.added} 条，跳过重复 ${report.duplicates} 条、不支持 ${report.unsupported} 条`);
+      });
+    } catch (error) {
+      showToast(`无法导入词典：${String(error)}`, "error");
+    }
+  };
+
+  const exportDictionary = async () => {
+    try {
+      const path = await saveFileDialog({
+        title: "导出词典",
+        defaultPath: "yivacy-user.dict.yaml",
+        filters: [{ name: "词典文件", extensions: ["yaml"] }],
+      });
+      if (!path) return;
+      await runUserDictionaryTransfer("正在导出词典", async () => {
+        const skipped = await invokeSettings("settings_export_user_dictionary", { path }, (message) => showToast(message, "error"));
+        if (skipped === undefined) return;
+        showToast(skipped ? `词典已导出，跳过不支持的词条 ${skipped} 条` : "词典已导出");
+      });
+    } catch (error) {
+      showToast(`无法导出词典：${String(error)}`, "error");
+    }
+  };
+
   const exportUserData = async () => {
     try {
       const path = await saveFileDialog({
@@ -86,10 +122,12 @@ export function UserPage() {
 
   return (
     <div className="page-stack">
-      <section className="section-band compact-band">
+      <section className="section-band compact-band user-dictionary-band">
         <div className="section-copy"><h2>用户词典</h2></div>
         <div className="button-row user-dictionary-actions">
-          <button className="primary-button" id="user-export" disabled={!counts} onClick={() => void exportUserData()}>导出所有</button>
+          <button className="primary-button" id="user-dictionary-import" disabled={!counts} onClick={() => void importDictionary()}>导入词典</button>
+          <button className="text-button" id="user-dictionary-export" disabled={!counts} onClick={() => void exportDictionary()}>导出词典</button>
+          <button className="text-button" id="user-export" disabled={!counts} onClick={() => void exportUserData()}>备份用户数据</button>
           <button className="text-danger" id="user-clear" disabled={!counts} onClick={() => void clearUserDictionary()}>清空所有</button>
         </div>
       </section>

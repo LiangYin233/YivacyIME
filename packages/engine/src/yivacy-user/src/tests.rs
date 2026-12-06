@@ -460,6 +460,37 @@ macro_rules! yivacy_tests {
             path_event(code, text, &[])
         }
 
+        #[test]
+        fn dictionary_import_rolls_back_rows_and_snapshot_on_database_failure() {
+            use yivacy_rules::{UserDictionaryImportBatch, UserDictionaryTransferRow};
+
+            let db = TempDb::new("import-rollback");
+            let store = LearningStore::open(db.path()).unwrap();
+            let connection = crate::storage::open_connection(&StoreLimits::DEFAULT, db.path()).unwrap();
+            connection.execute_batch(
+                "CREATE TRIGGER reject_phrase BEFORE INSERT ON user_permanent_entry \
+                 WHEN NEW.text = '失败' BEGIN SELECT RAISE(ABORT, 'test failure'); END;",
+            ).unwrap();
+            let row = |text: &str, code: &str, reading: &[&str]| UserDictionaryTransferRow {
+                text: text.into(),
+                code: code.into(),
+                reading: reading.iter().map(|token| (*token).into()).collect(),
+                weight: 5,
+            };
+            let batch = UserDictionaryImportBatch {
+                entries: vec![row("成功", "chenggong", &["cheng", "gong"]), row("失败", "shibai", &["shi", "bai"])],
+                unsupported: 0,
+            };
+            let bytes = serde_json::to_vec(&batch).unwrap();
+            assert!(store.import_permanent_dictionary(&bytes, |_, _| false).is_err());
+            assert_eq!(store.export_permanent_dictionary().unwrap(), b"[]");
+            assert!(!store.context_score_snapshot().unwrap().is_permanent_phrase("chenggong", "成功"));
+
+            connection.execute_batch("DROP TRIGGER reject_phrase;").unwrap();
+            assert_eq!(store.import_permanent_dictionary(&bytes, |_, _| false).unwrap().added, 2);
+            assert!(store.context_score_snapshot().unwrap().is_permanent_phrase("chenggong", "成功"));
+        }
+
         fn fast_retry_limits() -> StoreLimits {
             StoreLimits {
                 retry_initial_ms: 5,

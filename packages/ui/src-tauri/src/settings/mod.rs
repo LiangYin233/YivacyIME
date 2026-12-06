@@ -15,6 +15,7 @@ pub(crate) mod lifecycle;
 pub(crate) mod octagram;
 pub(crate) mod recovery;
 pub(crate) mod store;
+pub(crate) mod user_dictionary;
 
 #[cfg(test)]
 mod tests;

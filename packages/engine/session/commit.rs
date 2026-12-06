@@ -202,9 +202,7 @@ impl Session {
                     let phrase_code = canonical_phrase_code(&code, &token_path);
                     let in_dictionary = self
                         .engine
-                        .dictionary
-                        .lookup(&phrase_code, usize::MAX)
-                        .any(|entry| entry.text() == canonical_text);
+                        .has_dictionary_entry(&phrase_code, &canonical_text);
                     let already_permanent = sink.context_score_snapshot().is_some_and(|snapshot| {
                         snapshot.is_permanent_phrase(&phrase_code, &canonical_text)
                             || (phrase_code != code

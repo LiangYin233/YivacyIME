@@ -15,6 +15,9 @@ use std::{
 };
 use yivacy_ipc::validate_identifier;
 
+/// Staging file carrying permanent dictionary rows between local components.
+pub const USER_DICTIONARY_TRANSFER_FILE: &str = "user-dictionary.json";
+
 /// A private resource directory staged beside its data root.
 /// Dropping an unpublished stage removes only this directory.
 #[derive(Debug)]
@@ -377,6 +380,21 @@ impl DataRoot {
                 Err(error) => return Err(error),
             }
         }
+    }
+
+    /// Resolves a dictionary transfer created by the requesting process for this data root.
+    pub fn user_dictionary_transfer_path(&self, stage: &str, pid: u32) -> io::Result<PathBuf> {
+        let serial = stage
+            .strip_prefix("stage-")
+            .and_then(|name| name.split_once('-'))
+            .filter(|(owner, _)| owner.parse() == Ok(pid))
+            .and_then(|(_, serial)| serial.parse::<u64>().ok())
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+        let directory = staging_parent(self)?.join(format!("stage-{pid}-{serial}"));
+        if !std::fs::symlink_metadata(&directory)?.file_type().is_dir() {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+        Ok(directory.join(USER_DICTIONARY_TRANSFER_FILE))
     }
 
     /// Removes staging directories whose owning process is gone.

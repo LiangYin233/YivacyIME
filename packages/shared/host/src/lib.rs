@@ -21,7 +21,9 @@ pub mod ui_contracts;
 pub use config::{is_debug_log_level, EngineConfig, RuntimeConfig, ServerParameters};
 pub use config_file::ConfigError;
 pub use data_root::{database_identity, default_data_dir, DataRoot};
-pub use data_transaction::{DataTransaction, DictionaryEdit, StagedResource};
+pub use data_transaction::{
+    DataTransaction, DictionaryEdit, StagedResource, USER_DICTIONARY_TRANSFER_FILE,
+};
 pub use installed_resources::{
     BuildManifest, DiagnosticSeverity, ImportDiagnostic, InstalledResources, SourceFile,
 };

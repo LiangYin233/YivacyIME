@@ -164,8 +164,48 @@ pub(crate) struct HostStep {
     pub(crate) pushes: Vec<HostPush>,
     pub(crate) close_connections: Vec<ConnectionId>,
     pub(crate) work: Option<HostWork>,
+    pub(crate) dictionary_transfer: Option<HostDictionaryTransfer>,
     pub(crate) shutdown_requested: bool,
     pub(crate) spawn_ui: Option<UiOpenTarget>,
+}
+
+pub(crate) struct HostDictionaryTransfer {
+    root: DataRoot,
+    stage: String,
+    process_id: u32,
+    store: Arc<LearningStore>,
+    import_engine: Option<Engine>,
+}
+
+impl HostDictionaryTransfer {
+    pub(crate) fn run(self) -> EngineResponse {
+        let Ok(path) = self
+            .root
+            .user_dictionary_transfer_path(&self.stage, self.process_id)
+        else {
+            return error_response(ProtocolErrorCode::InvalidPayload.as_u32());
+        };
+        if let Some(engine) = self.import_engine {
+            let Ok(bytes) = std::fs::read(path) else {
+                return error_response(error_code::INTERNAL);
+            };
+            return self
+                .store
+                .import_permanent_dictionary(&bytes, move |code, text| {
+                    engine.has_dictionary_entry(code, text)
+                })
+                .map_or_else(
+                    |error| error_response(error.code().as_u32()),
+                    EngineResponse::UserDictionaryImported,
+                );
+        }
+        match self.store.export_permanent_dictionary() {
+            Ok(bytes) if yivacy_host::files::write_atomic(&path, &bytes).is_ok() => {
+                EngineResponse::Ack
+            }
+            _ => error_response(error_code::INTERNAL),
+        }
+    }
 }
 
 impl HostStep {
@@ -540,6 +580,7 @@ struct Client {
 /// Single-threaded owner of the engine, active session, UI state, learning store, and query lifecycle.
 pub struct EngineHost {
     engine: Engine,
+    data_root: Option<DataRoot>,
     pack_id: Option<String>,
     engine_commit: String,
     session: Option<ActiveSession>,
@@ -562,6 +603,7 @@ impl EngineHost {
     pub fn new(engine: Engine, pack_id: Option<String>, engine_commit: impl Into<String>) -> Self {
         Self {
             engine,
+            data_root: None,
             pack_id,
             engine_commit: engine_commit.into(),
             session: None,
@@ -662,6 +704,7 @@ impl EngineHost {
             .collect();
         Ok(Self {
             engine,
+            data_root: Some(DataRoot::clone(transaction)),
             pack_id,
             engine_commit: options.engine_commit,
             session: None,
@@ -728,6 +771,9 @@ impl EngineHost {
         let shutdown = step.shutdown_requested;
         loop {
             if step.work.is_none() {
+                if let Some(transfer) = step.dictionary_transfer.take() {
+                    step.replies.push((1, transfer.run()));
+                }
                 step.pushes = all_pushes;
                 step.close_connections = all_closes;
                 step.spawn_ui = spawn_ui;
@@ -760,6 +806,7 @@ impl EngineHost {
             return HostStep::reply(request_id, error_response(error_code::HELLO_REQUIRED));
         };
 
+        let imports_dictionary = matches!(request, EngineRequest::UserDictionaryImport { .. });
         match request {
             EngineRequest::Attach => self.attach(request_id, connection),
             EngineRequest::Detach => self.detach(request_id, connection),
@@ -812,6 +859,33 @@ impl EngineHost {
             ),
             EngineRequest::UserDataExport(export) => {
                 HostStep::reply(request_id, self.export_user_data(export))
+            }
+            EngineRequest::UserDictionaryImport { stage }
+            | EngineRequest::UserDictionaryExport { stage } => {
+                if role != ClientRole::Control
+                    || !matches!(
+                        yivacy_winpipe::is_process_app_container(process_id),
+                        Ok(false)
+                    )
+                {
+                    return HostStep::reply(
+                        request_id,
+                        error_response(ProtocolErrorCode::InvalidPayload.as_u32()),
+                    );
+                }
+                let (Some(root), Some(store)) = (&self.data_root, &self.learning) else {
+                    return HostStep::reply(request_id, error_response(error_code::INTERNAL));
+                };
+                HostStep {
+                    dictionary_transfer: Some(HostDictionaryTransfer {
+                        root: root.clone(),
+                        stage,
+                        process_id,
+                        store: Arc::clone(store),
+                        import_engine: imports_dictionary.then(|| self.engine.clone()),
+                    }),
+                    ..HostStep::default()
+                }
             }
             EngineRequest::Shutdown { include_ui } => {
                 let mut step = HostStep {

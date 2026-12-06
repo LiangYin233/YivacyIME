@@ -47,7 +47,8 @@
 .section-band, .panel, .callout { border: 1px solid tokens.$soft-border; border-radius: tokens.$panel-radius; background: tokens.$surface; box-shadow: 0 2px 8px rgba(36, 93, 65, .035); }
 .section-band { display: flex; align-items: center; justify-content: space-between; gap: 30px; padding: 21px 24px; }
 .compact-band { padding: 20px 24px; }
-.user-dictionary-actions { flex: 0 0 auto; white-space: nowrap; }
+.user-dictionary-band { flex-wrap: wrap; gap: 12px; }
+.user-dictionary-actions { flex-wrap: wrap; white-space: nowrap; }
 .section-copy h2, .panel h2 { margin: 5px 0 6px; color: tokens.$text-primary; font-size: tokens.$text-lg; letter-spacing: 0; }
 .settings-select-wrap {
   position: relative; display: inline-flex; align-items: center; min-width: 0;

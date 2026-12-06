@@ -1,8 +1,8 @@
 //! Windows Named Pipe transport for the engine host.
 //!
 //! Runs a single-thread IOCP pipe reactor that multiplexes TSF, UI, and control
-//! connections directly on the host thread, offloading only background candidate
-//! computation to a dedicated worker thread.
+//! connections directly on the host thread, offloading candidate computation
+//! and bulk dictionary transfers.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -200,6 +200,12 @@ struct PendingReply {
     wire_request_id: u64,
 }
 
+struct DictionaryTransfer {
+    request_id: RequestId,
+    response: mpsc::Receiver<EngineResponse>,
+    worker: thread::JoinHandle<()>,
+}
+
 pub(crate) fn encode_ui_push_frames_into(push: &UiPush, out: &mut Vec<u8>) -> Result<(), String> {
     out.clear();
     if let UiPush::Snapshot(snapshot) = push {
@@ -255,6 +261,7 @@ struct ServerCore {
     logger: Logger,
     query_worker: Arc<QueryWorker>,
     completed_queries: Arc<Mutex<VecDeque<QueryComplete>>>,
+    dictionary_transfer: Option<DictionaryTransfer>,
     next_request_id: RequestId,
     pending_replies: HashMap<RequestId, PendingReply>,
     connections: HashMap<ConnectionId, u32>,
@@ -283,6 +290,7 @@ impl ServerCore {
             logger,
             query_worker,
             completed_queries,
+            dictionary_transfer: None,
             next_request_id: 1,
             pending_replies: HashMap::new(),
             connections: HashMap::new(),
@@ -376,6 +384,9 @@ impl ServerCore {
         control: &mut ReactorControl<'_>,
     ) {
         if step.shutdown_requested {
+            if let Some(transfer) = self.dictionary_transfer.take() {
+                let _ = transfer.worker.join();
+            }
             if let Some(host) = self.host.take() {
                 let teardown = host.shutdown();
                 self.logger.log(
@@ -461,6 +472,48 @@ impl ServerCore {
                     self.dispatch_step(None, recovery, control);
                 }
             }
+        }
+        if let (Some(transfer), Some((request_id, _, wire_id))) =
+            (step.dictionary_transfer, current)
+        {
+            if wire_id == 0 {
+                return;
+            }
+            let failure = if self.dictionary_transfer.is_some() {
+                error_code::RESOURCE_LIMIT
+            } else {
+                let (sender, response) = mpsc::channel();
+                let waker = control.waker();
+                let worker = thread::Builder::new()
+                    .name("yivacy-dictionary-transfer".into())
+                    .spawn(move || {
+                        let _ = sender.send(transfer.run());
+                        waker.wake();
+                    });
+                match worker {
+                    Ok(worker) => {
+                        self.dictionary_transfer = Some(DictionaryTransfer {
+                            request_id,
+                            response,
+                            worker,
+                        });
+                        return;
+                    }
+                    Err(_) => error_code::INTERNAL,
+                }
+            };
+            self.reply_to_transfer(request_id, EngineResponse::Error { code: failure }, control);
+        }
+    }
+
+    fn reply_to_transfer(
+        &mut self,
+        request_id: RequestId,
+        response: EngineResponse,
+        control: &mut ReactorControl<'_>,
+    ) {
+        if let Some(reply) = self.pending_replies.remove(&request_id) {
+            self.send_response(reply.connection, reply.wire_request_id, &response, control);
         }
     }
 
@@ -555,6 +608,20 @@ impl ReactorHandler for ServerCore {
 
     fn on_wake(&mut self, control: &mut ReactorControl<'_>) {
         self.drain_completed_queries(control);
+        let ready = self.dictionary_transfer.as_ref().and_then(|transfer| {
+            match transfer.response.try_recv() {
+                Ok(response) => Some(response),
+                Err(mpsc::TryRecvError::Disconnected) => Some(EngineResponse::Error {
+                    code: error_code::INTERNAL,
+                }),
+                Err(mpsc::TryRecvError::Empty) => None,
+            }
+            .map(|response| (transfer.request_id, response))
+        });
+        if let Some((request_id, response)) = ready {
+            self.dictionary_transfer.take();
+            self.reply_to_transfer(request_id, response, control);
+        }
     }
 
     fn on_accept_error(&mut self, error: &PipeError) {

@@ -253,6 +253,14 @@ impl Engine {
         self.dictionary.candidate_count()
     }
 
+    /// Checks the exact code and text against the loaded static dictionary.
+    #[must_use]
+    pub fn has_dictionary_entry(&self, code: &str, text: &str) -> bool {
+        self.dictionary
+            .lookup(code, usize::MAX)
+            .any(|entry| entry.text() == text)
+    }
+
     #[must_use]
     pub fn extension_config(&self) -> ExtensionConfig {
         self.extension_config

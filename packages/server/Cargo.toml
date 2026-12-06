@@ -23,6 +23,7 @@ yivacy-winpipe.workspace = true
 yivacy-winres.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 yivacy-dict.workspace = true
 
 [lints]

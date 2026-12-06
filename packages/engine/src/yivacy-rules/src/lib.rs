@@ -55,6 +55,30 @@ pub struct UserDictionaryRow {
     pub frequency: Option<u64>,
 }
 
+/// One permanent dictionary entry exchanged with the source-file converter.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct UserDictionaryTransferRow {
+    pub code: String,
+    pub text: String,
+    pub reading: Vec<String>,
+    pub weight: i64,
+}
+
+/// A parsed source file and the number of unsupported rows it contained.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct UserDictionaryImportBatch {
+    pub entries: Vec<UserDictionaryTransferRow>,
+    pub unsupported: u64,
+}
+
+/// Counts reported after importing permanent dictionary entries.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct UserDictionaryImportReport {
+    pub added: u64,
+    pub duplicates: u64,
+    pub unsupported: u64,
+}
+
 /// Returns the shared default [`EngineParameters`] instance so `Arc::ptr_eq`
 /// fast paths succeed across crates.
 pub fn default_engine_parameters() -> &'static std::sync::Arc<EngineParameters> {

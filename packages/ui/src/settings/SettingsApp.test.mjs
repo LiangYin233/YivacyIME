@@ -232,6 +232,78 @@ test("SettingsApp shows a single inert overlay for pause-engine updates and User
   }
 });
 
+test("UserPage imports and exports permanent dictionary files and handles cancel and errors", async () => {
+  const path = "C:\\词典\\用户.dict.yaml";
+  const entries = [];
+  let selected = null;
+  let failImport = false;
+  const dom = installUiDom({
+    invokeHandler: async (cmd, args) => {
+      if (cmd === "settings_get_state") return createSampleSettings();
+      if (cmd === "settings_get_user_dictionary_counts") {
+        return { permanent_count: entries.length, frequency_count: 0 };
+      }
+      if (cmd === "settings_get_user_dictionary_page") {
+        const rows = args.layer === "permanent" ? entries.slice() : [];
+        return { layer: args.layer, offset: args.offset, total_count: rows.length, entries: rows };
+      }
+      if (cmd === "plugin:dialog|open" || cmd === "plugin:dialog|save") {
+        assert.deepEqual(args.options.filters, [{ name: "词典文件", extensions: ["yaml"] }]);
+        return selected;
+      }
+      if (cmd === "settings_import_user_dictionary") {
+        assert.equal(args.path, path);
+        if (failImport) throw { code: "user_dictionary_invalid_source" };
+        entries.push({ code: "zici", text: "自词", frequency: 1 });
+        return { added: 1, duplicates: 2, unsupported: 3 };
+      }
+      if (cmd === "settings_export_user_dictionary") {
+        assert.equal(args.path, path);
+        return 0;
+      }
+      return null;
+    },
+  });
+
+  try {
+    const React = await import("react");
+    const { app: { SettingsApp }, store: { SettingsProvider } } = await loadUiModules({
+      app: "src/settings/SettingsApp.tsx",
+      store: "src/settings/store.tsx",
+    });
+    const mounted = await mountReact(React.createElement(SettingsProvider, null, React.createElement(SettingsApp)));
+    try {
+      await flushUi(4);
+      await clickElement([...mounted.container.querySelectorAll(".nav-item")].find((item) => item.textContent.includes("用户词典")));
+      await flushUi(4);
+      const importButton = mounted.container.querySelector("#user-dictionary-import");
+      const exportButton = mounted.container.querySelector("#user-dictionary-export");
+      await clickElement(importButton);
+      await flushUi(3);
+      assert.equal(dom.bridge.invokeCalls.some(({ cmd }) => cmd === "settings_import_user_dictionary"), false);
+
+      selected = path;
+      await clickElement(importButton);
+      await flushUi(4);
+      assert.match(mounted.container.textContent, /新增 1 条，跳过重复 2 条、不支持 3 条/);
+      assert.match(mounted.container.textContent, /自词/);
+      await clickElement(exportButton);
+      await flushUi(4);
+      assert.match(mounted.container.textContent, /词典已导出/);
+
+      failImport = true;
+      await clickElement(importButton);
+      await flushUi(4);
+      assert.match(mounted.container.textContent, /无法解析词典文件/);
+      assert.match(mounted.container.textContent, /自词/);
+    } finally {
+      await mounted.unmount();
+    }
+  } finally {
+    await dom.cleanup();
+  }
+});
+
 test("SettingsApp switches to full-window guide on pending section or settings-navigate event without altering normal startup", async () => {
   const state = createSampleSettings();
   let pendingSection = "guide";

@@ -4,6 +4,99 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use yivacy_dict::MemoryDictionary;
 use yivacy_host::DiagnosticSeverity;
 
+macro_rules! yivacy_tests {
+    (user_dictionary) => {
+        use super::*;
+
+        #[test]
+        fn skips_bad_rows_and_round_trips_readings_weights_and_original_text() {
+            let source = concat!(
+                "\u{feff}---\r\nname: transfer\r\ncolumns: [text, code, weight]\r\n...\r\n",
+                "重\r\n",
+                "错误\tbad7\t5\r\n",
+                "無效\twu xiao\t-1\r\n",
+                "臺灣\ttái wān\t22\r\n",
+                "先\txian\t9\r\n",
+                "西安\txi an\t10\r\n",
+                "補詞\t\t4\r\n",
+                "Make\tmake\t1\r\n",
+                "Make項目\tmake xiang mu\t2\r\n",
+                "# Comment\r\n",
+            );
+            let mut batch = parse_user_dictionary(source.as_bytes()).unwrap();
+            assert_eq!(batch.unsupported, 3);
+            assert!(batch
+                .entries
+                .iter()
+                .any(|row| row.text == "Make項目" && row.reading == ["make", "xiang", "mu"]));
+            for code in ["zhong", "chong"] {
+                assert!(batch
+                    .entries
+                    .iter()
+                    .any(|row| row.text == "重" && row.code == code && row.weight == 1));
+            }
+            assert!(batch
+                .entries
+                .iter()
+                .any(|row| row.text == "臺灣" && row.code == "taiwan" && row.weight == 22));
+            assert!(batch
+                .entries
+                .iter()
+                .any(|row| row.text == "補詞" && row.code == "buci" && row.weight == 4));
+            batch.entries.push(UserDictionaryTransferRow {
+                text: "坏\t行".into(),
+                code: "huaihang".into(),
+                reading: vec![],
+                weight: 1,
+            });
+            batch.entries.push(UserDictionaryTransferRow {
+                text: "Make".into(),
+                code: "make".into(),
+                reading: vec![],
+                weight: 1,
+            });
+            let (text, skipped) = render_user_dictionary(batch.entries);
+            assert_eq!(skipped, 2);
+            assert!(text.contains("先\txian\t9\n西安\txi an\t10\n"));
+            let round_trip = parse_user_dictionary(text.as_bytes()).unwrap();
+            assert_eq!(round_trip.unsupported, 0);
+            assert!(round_trip
+                .entries
+                .iter()
+                .any(|row| row.text == "西安" && row.reading == ["xi", "an"]));
+        }
+
+        #[test]
+        fn infers_missing_code_after_an_explicit_weight_column() {
+            let source = "---\nname: transfer\ncolumns: [text, weight, code]\n...\n補詞\t42\n";
+            let batch = parse_user_dictionary(source.as_bytes()).unwrap();
+            assert_eq!(batch.unsupported, 0);
+            assert!(batch
+                .entries
+                .iter()
+                .any(|row| row.code == "buci" && row.weight == 42));
+        }
+
+        #[test]
+        fn rejects_invalid_files_and_accepts_an_empty_export() {
+            for bad in [
+                b"\xff".as_slice(),
+                b"---\nname: incomplete\n",
+                b"---\ncolumns: [wrong]\n...\n",
+            ] {
+                assert!(parse_user_dictionary(bad).is_err());
+            }
+            let (text, skipped) = render_user_dictionary(Vec::new());
+            assert_eq!(skipped, 0);
+            let batch = parse_user_dictionary(text.as_bytes()).unwrap();
+            assert!(batch.entries.is_empty());
+            assert_eq!(batch.unsupported, 0);
+        }
+    };
+}
+
+pub(super) use yivacy_tests;
+
 struct TempDir(PathBuf);
 
 impl TempDir {

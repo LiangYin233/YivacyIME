@@ -689,6 +689,58 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn transfers_a_large_dictionary_without_overwriting_duplicates_and_refreshes_candidates() {
+            use yivacy_host::USER_DICTIONARY_TRANSFER_FILE;
+            use yivacy_ipc::engine::{
+                UserDictionaryImportBatch, UserDictionaryImportReport, UserDictionaryTransferRow,
+            };
+
+            let dir = TempDir::new("dictionary-transfer");
+            let root = DataRoot::from_path(dir.path().join("root")).unwrap();
+            root.ensure_layout().unwrap();
+            root.transaction().write_dictionary_build(test_dict().to_image_bytes(), b"{}").unwrap();
+            let mut host = EngineHost::open(HostOptions::new(root.path().to_owned())).unwrap();
+            let stage = root.stage_resource().unwrap();
+            let name = stage.directory().file_name().unwrap().to_str().unwrap().to_owned();
+            let payload = stage.directory().join(USER_DICTIONARY_TRANSFER_FILE);
+            let row = |text: &str, reading: &[&str], weight| UserDictionaryTransferRow {
+                text: text.into(),
+                code: reading.concat(),
+                reading: reading.iter().map(|token| (*token).into()).collect(),
+                weight,
+            };
+            let duplicates = 16_000;
+            let mut batch = UserDictionaryImportBatch {
+                entries: vec![row("你好", &["ni", "hao"], 99); duplicates],
+                unsupported: 2,
+            };
+            batch.entries.extend([
+                row("泥嚎", &["ni", "hao"], 12),
+                row("泥嚎", &["ni", "hao"], 99),
+                row("你好", &["ni", "he"], 6),
+            ]);
+            let bytes = serde_json::to_vec(&batch).unwrap();
+            assert!(bytes.len() > yivacy_ipc::MAX_REQUEST_BYTES);
+            std::fs::write(&payload, bytes).unwrap();
+            host.handle(1, EngineRequest::Hello {
+                client_id: "settings-test".into(), role: ClientRole::Control,
+            });
+            let import = EngineRequest::UserDictionaryImport { stage: name.clone() };
+            assert_eq!(host.handle(1, import.clone()), EngineResponse::UserDictionaryImported(
+                UserDictionaryImportReport { added: 2, duplicates: duplicates as u64 + 1, unsupported: 2 },
+            ));
+            assert_eq!(host.handle(1, import), EngineResponse::UserDictionaryImported(
+                UserDictionaryImportReport { added: 0, duplicates: duplicates as u64 + 3, unsupported: 2 },
+            ));
+            assert_eq!(host.handle(1, EngineRequest::UserDictionaryExport { stage: name }), EngineResponse::Ack);
+            let rows = host.learning_store().dictionary_page(UserDictionaryLayer::Permanent, 0, 8).unwrap();
+            assert_eq!(rows.entries.iter().find(|entry| entry.text == "泥嚎").unwrap().frequency, Some(12));
+            assert!(std::fs::read_to_string(&payload).unwrap().contains("泥嚎"));
+            let result = host.engine.new_session().handle(Action::InsertText("nihao".into())).unwrap();
+            assert!(result.snapshot.candidates.iter().any(|candidate| candidate.text == "泥嚎"));
+        }
+
+        #[test]
         fn open_data_dir_user_data_export_and_dictionary_ops_work() {
             let dir = TempDir::new("open");
             let not_a_dir = dir.path().join("blocker");

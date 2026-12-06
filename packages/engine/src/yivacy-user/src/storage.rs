@@ -9,6 +9,9 @@ use super::policy::{Counters, StoreLimits};
 use rusqlite::{params, Connection, Transaction};
 use std::path::Path;
 use std::time::Duration;
+use yivacy_rules::{
+    UserDictionaryImportBatch, UserDictionaryImportReport, UserDictionaryTransferRow,
+};
 use yivacy_types::{CandidateSource, ErrorCode, YivacyError};
 
 pub(super) fn parse_user_export(bytes: &[u8]) -> Result<UserDataExport, YivacyError> {
@@ -64,6 +67,87 @@ fn create_user_tables(connection: &Connection) -> Result<(), YivacyError> {
         .map_err(map_io)
 }
 
+pub(super) fn read_permanent_dictionary(
+    connection: &Connection,
+) -> Result<Vec<UserDictionaryTransferRow>, YivacyError> {
+    let mut entries = Vec::new();
+    visit_permanent_entries(connection, |entry, _| entries.push(entry))?;
+    Ok(entries)
+}
+
+fn visit_permanent_entries(
+    connection: &Connection,
+    mut visit: impl FnMut(UserDictionaryTransferRow, f64),
+) -> Result<(), YivacyError> {
+    let mut statement = connection
+        .prepare(
+            "SELECT code, text, frequency, reading, effective_frequency \
+             FROM user_permanent_entry ORDER BY code, text",
+        )
+        .map_err(map_io)?;
+    let mut rows = statement.query([]).map_err(map_io)?;
+    while let Some(row) = rows.next().map_err(map_io)? {
+        let entry = UserDictionaryTransferRow {
+            code: row.get(0).map_err(map_io)?,
+            text: row.get(1).map_err(map_io)?,
+            weight: row.get(2).map_err(map_io)?,
+            reading: decode_reading(&row.get::<_, String>(3).map_err(map_io)?),
+        };
+        visit(entry, row.get(4).map_err(map_io)?);
+    }
+    Ok(())
+}
+
+pub(super) fn import_permanent_dictionary(
+    connection: &mut Connection,
+    limits: &StoreLimits,
+    batch: UserDictionaryImportBatch,
+    in_dictionary: impl Fn(&str, &str) -> bool,
+) -> Result<(UserDictionaryImportReport, Option<UserOverlay>), YivacyError> {
+    let transaction = connection.transaction().map_err(map_io)?;
+    let mut report = UserDictionaryImportReport {
+        unsupported: batch.unsupported,
+        ..UserDictionaryImportReport::default()
+    };
+    {
+        let mut insert = transaction
+            .prepare_cached(
+                "INSERT INTO user_permanent_entry(code, text, frequency, effective_frequency, reading) \
+                 VALUES (?1, ?2, ?3, ?3, ?4) ON CONFLICT(code, text) DO NOTHING",
+            )
+            .map_err(map_io)?;
+        for row in batch.entries {
+            if !valid_entry(&row.code, &row.text)
+                || !super::data::valid_reading(&row.reading)
+                || row.reading.is_empty()
+                || row.reading.concat() != row.code
+            {
+                report.unsupported += 1;
+                continue;
+            }
+            if in_dictionary(&row.code, &row.text) {
+                report.duplicates += 1;
+                continue;
+            }
+            let added = insert
+                .execute(params![
+                    row.code,
+                    row.text,
+                    row.weight.clamp(0, limits.count_limit),
+                    encode_reading(&row.reading),
+                ])
+                .map_err(map_io)?;
+            report.added += added as u64;
+            report.duplicates += (added == 0) as u64;
+        }
+    }
+    let overlay = (report.added > 0)
+        .then(|| load_overlay(&transaction, *limits))
+        .transpose()?;
+    transaction.commit().map_err(map_io)?;
+    Ok((report, overlay))
+}
+
 fn read_export_data(
     connection: &Connection,
     limits: &StoreLimits,
@@ -106,41 +190,20 @@ fn read_export_data(
             }
         }
     }
-    {
-        let mut statement = connection
-            .prepare(
-                "SELECT code, text, frequency, effective_frequency, reading \
-                 FROM user_permanent_entry ORDER BY code, text",
-            )
-            .map_err(map_io)?;
-        let rows = statement
-            .query_map([], |row| {
-                let raw_reading = row.get::<_, String>(4)?;
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, f64>(3)?,
-                    decode_reading(&raw_reading),
-                ))
-            })
-            .map_err(map_io)?;
-        for row in rows {
-            let (code, text, frequency, effective_frequency, reading) = row.map_err(map_io)?;
-            if valid_entry(&code, &text) {
-                let counters = Counters::from_raw(frequency, effective_frequency, limits);
-                entries.push(UserDataEntry {
-                    layer: UserDictionaryLayer::Permanent,
-                    code,
-                    text,
-                    reading,
-                    frequency: counters.frequency,
-                    effective_frequency: counters.effective_frequency,
-                    source: None,
-                });
-            }
+    visit_permanent_entries(connection, |entry, effective_frequency| {
+        if valid_entry(&entry.code, &entry.text) {
+            let counters = Counters::from_raw(entry.weight, effective_frequency, limits);
+            entries.push(UserDataEntry {
+                layer: UserDictionaryLayer::Permanent,
+                code: entry.code,
+                text: entry.text,
+                reading: entry.reading,
+                frequency: counters.frequency,
+                effective_frequency: counters.effective_frequency,
+                source: None,
+            });
         }
-    }
+    })?;
 
     let limit = i64::try_from(limits.max_context_entries).unwrap_or(i64::MAX);
     let context_unigrams = {

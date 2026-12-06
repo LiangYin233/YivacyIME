@@ -13,6 +13,7 @@ sha2.workspace = true
 yivacy-dict.workspace = true
 yivacy-host.workspace = true
 yivacy-pinyin.workspace = true
+yivacy-rules.workspace = true
 yivacy-types.workspace = true
 
 [lints]

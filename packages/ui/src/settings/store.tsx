@@ -29,6 +29,7 @@ export type SettingsContextValue = {
   restartEngine: () => Promise<void>;
   blocking: BlockingOperation | null;
   update: (change: SettingsChange, message?: string) => Promise<boolean>;
+  runUserDictionaryTransfer: <T>(title: string, action: () => Promise<T>) => Promise<T>;
   toast: { message: string; tone: ToastTone } | null;
   showToast: (message: string, tone?: ToastTone) => void;
 };
@@ -67,6 +68,18 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     settingsQueue.current = result.then(() => undefined, () => undefined);
     return result;
   }, []);
+
+  const runUserDictionaryTransfer: SettingsContextValue["runUserDictionaryTransfer"] = useCallback(
+    (title, action) => enqueueSettings(async () => {
+      setBlocking({ title, description: "正在处理用户词条，请稍候。", restart: false });
+      try {
+        return await action();
+      } finally {
+        setBlocking(null);
+      }
+    }),
+    [enqueueSettings],
+  );
 
   const readSettings = useCallback(async () => {
     let failure = "设置读取失败";
@@ -177,6 +190,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
           restartEngine,
           blocking,
           update,
+          runUserDictionaryTransfer,
           toast,
           showToast,
         }
@@ -191,6 +205,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       restartEngine,
       blocking,
       update,
+      runUserDictionaryTransfer,
       toast,
       showToast,
     ],

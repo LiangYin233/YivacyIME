@@ -7,8 +7,8 @@ use super::overlay::PublishedIndex;
 use super::overlay::UserOverlay;
 use super::policy::StoreLimits;
 use super::storage::{
-    clear_user_rows, delete_dictionary_entry, export_json, load_overlay, parse_user_export,
-    read_dictionary_page,
+    clear_user_rows, delete_dictionary_entry, export_json, import_permanent_dictionary,
+    load_overlay, parse_user_export, read_dictionary_page, read_permanent_dictionary,
 };
 use super::writer::{
     enqueue_learning_event, replace_published, writer_loop, WriterMessage, WriterSync,
@@ -20,6 +20,7 @@ use std::sync::mpsc::SyncSender;
 use std::sync::Arc;
 use std::thread;
 use std::thread::JoinHandle;
+use yivacy_rules::{UserDictionaryImportBatch, UserDictionaryImportReport};
 use yivacy_types::{ContextScoreSnapshot, ErrorCode, LearningEvent, LearningSink, YivacyError};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -186,6 +187,32 @@ impl LearningStore {
     pub fn clear_dictionary(&self, scope: UserDictionaryClearScope) -> Result<(), YivacyError> {
         self.sync_and_reload(ErrorCode::Internal, move |sync| {
             clear_user_rows(sync.connection, scope)
+        })
+    }
+
+    /// Serializes a consistent snapshot of the permanent dictionary for file conversion.
+    pub fn export_permanent_dictionary(&self) -> Result<Vec<u8>, YivacyError> {
+        let entries = self.sync(ErrorCode::Io, |sync| {
+            read_permanent_dictionary(sync.connection)
+        })?;
+        serde_json::to_vec(&entries).map_err(|_| YivacyError::new(ErrorCode::Internal))
+    }
+
+    /// Inserts normalized entries, skipping exact pairs in the static and permanent dictionaries.
+    pub fn import_permanent_dictionary(
+        &self,
+        bytes: &[u8],
+        in_dictionary: impl Fn(&str, &str) -> bool + Send + 'static,
+    ) -> Result<UserDictionaryImportReport, YivacyError> {
+        let batch: UserDictionaryImportBatch =
+            serde_json::from_slice(bytes).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
+        self.sync(ErrorCode::Io, move |sync| {
+            let (report, overlay) =
+                import_permanent_dictionary(sync.connection, &sync.limits, batch, in_dictionary)?;
+            if let Some(overlay) = overlay {
+                drop(replace_published(sync.published, Arc::new(overlay)));
+            }
+            Ok(report)
         })
     }
 

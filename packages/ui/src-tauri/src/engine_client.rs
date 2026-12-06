@@ -12,6 +12,7 @@ use yivacy_winpipe::engine;
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 const DEFAULT_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(2);
 const SHUTDOWN_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(15);
+const DICTIONARY_TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
 
 fn exchange_error(error: engine::ExchangeError) -> UiError {
     UiError::new(match error {
@@ -118,6 +119,18 @@ pub(crate) fn exchange_user_dictionary_request(
         EngineResponse::Ack => Some(()),
         _ => None,
     })
+}
+
+pub(crate) fn exchange_user_dictionary_transfer<T>(
+    request: &EngineRequest,
+    reply: impl FnOnce(EngineResponse) -> Option<T>,
+) -> Result<T, UiError> {
+    let response = engine_exchange_once(
+        "settings-ui-dictionary-transfer",
+        request,
+        DICTIONARY_TRANSFER_TIMEOUT,
+    )?;
+    expect_response(response, "user_dictionary", reply)
 }
 
 pub(crate) fn is_engine_offline(error: &UiError) -> bool {

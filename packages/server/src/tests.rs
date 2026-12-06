@@ -1,6 +1,5 @@
 macro_rules! yivacy_tests {
-    (main) => {
-        use super::*;
+    (temp_dir) => {
         use std::sync::atomic::{AtomicU64, Ordering};
 
         struct TempDir(PathBuf);
@@ -24,6 +23,11 @@ macro_rules! yivacy_tests {
                 let _ = std::fs::remove_dir_all(&self.0);
             }
         }
+    };
+
+    (main) => {
+        use super::*;
+        yivacy_tests!(temp_dir);
 
         #[test]
         fn cli_parse_validate_octagram_and_extension_loading_enforce_contracts() {
@@ -99,7 +103,8 @@ macro_rules! yivacy_tests {
     };
     (server) => {
         use super::*;
-        use std::sync::atomic::Ordering;
+        use std::path::Path;
+        yivacy_tests!(temp_dir);
         use yivacy_ipc::engine::{
             decode_engine_response_envelope, encode_framed_engine_request_into, ClientRole,
             EngineResponseEnvelope,
@@ -177,6 +182,60 @@ macro_rules! yivacy_tests {
                 EngineResponse::UiPush(UiPush::Snapshot(ref s))
                     if s.candidates.len() == CANDIDATES_PER_TRANSFER_PAGE
             ));
+        }
+
+        #[test]
+        fn dictionary_transfer_replies_on_the_control_pipe() {
+            use yivacy_host::{DataRoot, USER_DICTIONARY_TRANSFER_FILE};
+            use yivacy_ipc::engine::UserDictionaryImportReport;
+            use yivacy_winpipe::engine::{exchange, handshake};
+
+            let dir = TempDir::new("dictionary-pipe");
+            let root = DataRoot::from_path(dir.path().join("root")).unwrap();
+            let host = EngineHost::open(HostOptions::new(root.path().to_owned())).unwrap();
+            let stage = root.stage_resource().unwrap();
+            let stage_name = stage.directory().file_name().unwrap().to_str().unwrap().to_owned();
+            let stage_file = stage.directory().join(USER_DICTIONARY_TRANSFER_FILE);
+            std::fs::write(&stage_file, br#"{"entries":[],"unsupported":2}"#).unwrap();
+
+            let timeout = Duration::from_secs(5);
+            let pipe_name = format!(r"\\.\pipe\YivacyIme.Test.Dictionary.{}", std::process::id());
+            let thread = thread::spawn({
+                let pipe_name = pipe_name.clone();
+                move || {
+                    let mut core = ServerCore::new(
+                        yivacy_host::ServerParameters::DEFAULT, None, host, Logger::new(None, "warn"),
+                    ).unwrap();
+                    PipeReactor::run(
+                        ReactorConfig {
+                            pipe_name,
+                            first_instance: true,
+                            accept_retry: Duration::from_millis(20),
+                            first_frame_timeout: Some(timeout),
+                            inter_frame_timeout: Some(timeout),
+                            write_timeout: timeout,
+                        },
+                        &mut core,
+                    ).unwrap();
+                }
+            });
+            let deadline = std::time::Instant::now() + timeout;
+            let mut control = PipeStream::connect(&pipe_name, timeout).unwrap();
+            handshake(&mut control, "settings-test", deadline).unwrap();
+            let imported = exchange(&mut control, &EngineRequest::UserDictionaryImport {
+                stage: stage_name.clone(),
+            }, deadline);
+            let exported = exchange(&mut control, &EngineRequest::UserDictionaryExport {
+                stage: stage_name,
+            }, deadline);
+            let shut_down = exchange(&mut control, &EngineRequest::Shutdown { include_ui: false }, deadline);
+            assert_eq!(shut_down.unwrap(), EngineResponse::Shutdown);
+            thread.join().unwrap();
+            assert_eq!(imported.unwrap(), EngineResponse::UserDictionaryImported(
+                UserDictionaryImportReport { added: 0, duplicates: 0, unsupported: 2 },
+            ));
+            assert_eq!(exported.unwrap(), EngineResponse::Ack);
+            assert_eq!(std::fs::read(stage_file).unwrap(), b"[]");
         }
 
         #[test]

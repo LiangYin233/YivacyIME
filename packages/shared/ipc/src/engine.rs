@@ -34,7 +34,8 @@ pub use yivacy_rules::{
     key_codes, with_virtual_keys, ExtensionConfig, InputMode, KeyCandidateViewport, KeyDisposition,
     KeyEffect, KeyEventPhase, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
     KeyPreflightConsume, KeyPreflightRule, KeyStrokeMatch, TeardownPolicy,
-    UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryRow as UserDictionaryEntry,
+    UserDictionaryClearScope, UserDictionaryImportBatch, UserDictionaryImportReport,
+    UserDictionaryLayer, UserDictionaryRow as UserDictionaryEntry, UserDictionaryTransferRow,
 };
 
 fn is_zero_u16(value: &u16) -> bool {
@@ -236,6 +237,14 @@ pub enum EngineRequest {
         #[serde(default)]
         include_ui: bool,
     },
+    /// Imports normalized permanent entries from a staging directory.
+    UserDictionaryImport {
+        stage: String,
+    },
+    /// Writes a permanent dictionary snapshot to a staging directory.
+    UserDictionaryExport {
+        stage: String,
+    },
 }
 
 /// Greeting configuration pushed by the backend on [`EngineRequest::Hello`].
@@ -274,6 +283,8 @@ pub enum EngineResponse {
     /// One bounded user dictionary page.
     UserDictionaryPage(UserDictionaryPageResponse),
     Shutdown,
+    /// Counts from a completed permanent dictionary import.
+    UserDictionaryImported(UserDictionaryImportReport),
 }
 
 /// A bounded page from one user dictionary layer.

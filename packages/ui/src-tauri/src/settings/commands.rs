@@ -301,6 +301,30 @@ pub(crate) async fn settings_export_user_data(path: String) -> Result<bool, UiEr
     .await
 }
 
+#[tauri::command]
+pub(crate) async fn settings_import_user_dictionary(
+    path: String,
+) -> Result<yivacy_ipc::engine::UserDictionaryImportReport, UiError> {
+    super::run_blocking("user_dictionary_import_task_failed", move || {
+        super::user_dictionary::import_dictionary(
+            &super::default_data_root(),
+            std::path::Path::new(&path),
+        )
+    })
+    .await?
+}
+
+#[tauri::command]
+pub(crate) async fn settings_export_user_dictionary(path: String) -> Result<u64, UiError> {
+    super::run_blocking("user_dictionary_export_task_failed", move || {
+        super::user_dictionary::export_dictionary(
+            &super::default_data_root(),
+            std::path::Path::new(&path),
+        )
+    })
+    .await?
+}
+
 #[cfg(test)]
 mod tests {
     crate::settings::tests::yivacy_tests!(commands);

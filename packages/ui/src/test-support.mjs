@@ -185,8 +185,8 @@ const uiTestPlugin = {
       }
       return {
         contents: [
-          "export async function open() { return null; }",
-          "export async function save() { return null; }",
+          "export async function open(options) { return await globalThis.__YIVACY_TEST_BRIDGE__.invoke('plugin:dialog|open', { options }) ?? null; }",
+          "export async function save(options) { return await globalThis.__YIVACY_TEST_BRIDGE__.invoke('plugin:dialog|save', { options }) ?? null; }",
         ].join("\n"),
         loader: "js",
       };

@@ -123,6 +123,8 @@ fn main() {
             settings::commands::settings_delete_user_entry,
             settings::commands::settings_clear_user_dictionary,
             settings::commands::settings_export_user_data,
+            settings::commands::settings_import_user_dictionary,
+            settings::commands::settings_export_user_dictionary,
         ])
         .setup(move |app| {
             let state = app.state::<CandidateState>().inner().clone();

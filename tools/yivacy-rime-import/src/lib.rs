@@ -24,6 +24,9 @@ use yivacy_types::{is_valid_entry_text, ErrorCode, YivacyError};
 
 const MAX_AUTO_PINYIN_VARIANTS: usize = 16;
 
+mod user_dictionary;
+pub use user_dictionary::{parse_user_dictionary, render_user_dictionary};
+
 /// Result of compiling one source file or a whole source directory.
 pub struct BuildReport {
     pub dictionary: MemoryDictionary,
@@ -365,61 +368,24 @@ impl BuildState {
         text: &str,
         raw_code: &str,
     ) -> bool {
-        let normalized_raw_code: String = if literal_codes {
-            raw_code.chars().map(normalize_code_char).collect()
-        } else {
-            normalize_pinyin_source_code(raw_code)
-        };
-        let has_explicit_boundaries = normalized_raw_code
-            .chars()
-            .any(|ch| ch.is_whitespace() || ch == '\'');
-        let (raw_tokens, raw_joined) = if has_explicit_boundaries {
-            let mut joined = String::with_capacity(normalized_raw_code.len());
-            let tokens: Vec<&str> = normalized_raw_code
-                .split(|ch: char| ch.is_whitespace() || ch == '\'')
-                .filter(|token| !token.is_empty())
-                .inspect(|token| joined.push_str(token))
-                .collect();
-            (tokens, Cow::Owned(joined))
-        } else {
-            (Vec::new(), Cow::Borrowed(normalized_raw_code.as_str()))
-        };
-        if raw_joined.is_empty() || raw_joined.chars().count() > MAX_CODE_LENGTH {
-            self.error(target.file, target.line_number, "code_is_empty_or_too_long");
-            return false;
-        }
-        if !raw_joined.bytes().all(|byte| byte.is_ascii_lowercase()) {
-            self.warn(
-                target.file,
-                target.line_number,
-                "code_contains_unsupported_chars",
-            );
-            return false;
-        }
-        let syllables = if literal_codes {
-            None
-        } else if has_explicit_boundaries {
-            let canonical: Vec<String> = raw_tokens
-                .iter()
-                .map(|token| canonicalize_syllable(token))
-                .collect();
-            canonical
-                .iter()
-                .any(|token| is_pinyin_syllable(token))
-                .then_some(canonical)
-        } else if !text.is_ascii() {
-            infer_reading(text, &flatten_code(&raw_joined))
-        } else {
-            None
-        };
-        let entry = match syllables {
-            Some(syllables) => DictionaryEntry::from_syllables(text, syllables, target.weight),
-            None => {
-                DictionaryEntry::from_literal_code(text, raw_joined.into_owned(), target.weight)
+        match explicit_entry(literal_codes, text, raw_code, target.weight) {
+            Ok(entry) => {
+                self.push_entry(target, entry);
+                true
             }
-        };
-        self.push_entry(target, entry);
-        true
+            Err(RowIssue::InvalidLength) => {
+                self.error(target.file, target.line_number, "code_is_empty_or_too_long");
+                false
+            }
+            Err(RowIssue::UnsupportedCode) => {
+                self.warn(
+                    target.file,
+                    target.line_number,
+                    "code_contains_unsupported_chars",
+                );
+                false
+            }
+        }
     }
 
     fn push_auto_pinyin_row(&mut self, target: RowTarget<'_>, raw_text: &str, text: &str) -> bool {
@@ -430,37 +396,14 @@ impl BuildState {
                 return false;
             }
         };
-        match plan {
-            AutoPinyinPlan::ErasedOnly => true,
-            AutoPinyinPlan::LiteralAscii(code) => {
-                if code.is_empty() || code.len() > MAX_CODE_LENGTH {
-                    self.error(target.file, target.line_number, "code_is_empty_or_too_long");
-                    return false;
-                }
-                self.push_entry(
-                    target,
-                    DictionaryEntry::from_literal_code(text, code, target.weight),
-                );
-                true
-            }
-            AutoPinyinPlan::SyllableChoices(choices) => {
-                let variants = expand_syllable_choices(&choices);
-                if variants.iter().any(|syllables| {
-                    let code_len: usize = syllables.iter().map(String::len).sum();
-                    code_len == 0 || code_len > MAX_CODE_LENGTH
-                }) {
-                    self.error(target.file, target.line_number, "code_is_empty_or_too_long");
-                    return false;
-                }
-                for syllables in variants {
-                    self.push_entry(
-                        target,
-                        DictionaryEntry::from_syllables(text, syllables, target.weight),
-                    );
-                }
-                true
-            }
+        let Some(entries) = plan.entries(text, target.weight) else {
+            self.error(target.file, target.line_number, "code_is_empty_or_too_long");
+            return false;
+        };
+        for entry in entries {
+            self.push_entry(target, entry);
         }
+        true
     }
 
     fn push_entry(&mut self, target: RowTarget<'_>, mut entry: DictionaryEntry) {
@@ -481,7 +424,67 @@ impl BuildState {
             }
         }
     }
+}
 
+enum RowIssue {
+    InvalidLength,
+    UnsupportedCode,
+}
+
+fn explicit_entry(
+    literal_codes: bool,
+    text: &str,
+    raw_code: &str,
+    weight: i32,
+) -> Result<DictionaryEntry, RowIssue> {
+    let normalized_raw_code: String = if literal_codes {
+        raw_code.chars().map(normalize_code_char).collect()
+    } else {
+        normalize_pinyin_source_code(raw_code)
+    };
+    let has_explicit_boundaries = normalized_raw_code
+        .chars()
+        .any(|ch| ch.is_whitespace() || ch == '\'');
+    let (raw_tokens, raw_joined) = if has_explicit_boundaries {
+        let mut joined = String::with_capacity(normalized_raw_code.len());
+        let tokens: Vec<&str> = normalized_raw_code
+            .split(|ch: char| ch.is_whitespace() || ch == '\'')
+            .filter(|token| !token.is_empty())
+            .inspect(|token| joined.push_str(token))
+            .collect();
+        (tokens, Cow::Owned(joined))
+    } else {
+        (Vec::new(), Cow::Borrowed(normalized_raw_code.as_str()))
+    };
+    if raw_joined.is_empty() || raw_joined.chars().count() > MAX_CODE_LENGTH {
+        return Err(RowIssue::InvalidLength);
+    }
+    if !raw_joined.bytes().all(|byte| byte.is_ascii_lowercase()) {
+        return Err(RowIssue::UnsupportedCode);
+    }
+    let syllables = if literal_codes {
+        None
+    } else if has_explicit_boundaries {
+        let canonical: Vec<String> = raw_tokens
+            .iter()
+            .map(|token| canonicalize_syllable(token))
+            .collect();
+        canonical
+            .iter()
+            .any(|token| is_pinyin_syllable(token))
+            .then_some(canonical)
+    } else if !text.is_ascii() {
+        infer_reading(text, &flatten_code(&raw_joined))
+    } else {
+        None
+    };
+    Ok(match syllables {
+        Some(syllables) => DictionaryEntry::from_syllables(text, syllables, weight),
+        None => DictionaryEntry::from_literal_code(text, raw_joined.into_owned(), weight),
+    })
+}
+
+impl BuildState {
     fn plan_auto_pinyin(&self, raw_text: &str) -> Result<AutoPinyinPlan, &'static str> {
         let mut ascii_run = String::new();
         let mut has_hanzi = false;
@@ -605,6 +608,31 @@ enum AutoPinyinPlan {
     LiteralAscii(String),
     SyllableChoices(Vec<Vec<String>>),
     ErasedOnly,
+}
+
+impl AutoPinyinPlan {
+    fn entries(self, text: &str, weight: i32) -> Option<Vec<DictionaryEntry>> {
+        match self {
+            Self::ErasedOnly => Some(Vec::new()),
+            Self::LiteralAscii(code) => (!code.is_empty() && code.len() <= MAX_CODE_LENGTH)
+                .then(|| vec![DictionaryEntry::from_literal_code(text, code, weight)]),
+            Self::SyllableChoices(choices) => {
+                let variants = expand_syllable_choices(&choices);
+                if variants.iter().any(|syllables| {
+                    let code_len: usize = syllables.iter().map(String::len).sum();
+                    code_len == 0 || code_len > MAX_CODE_LENGTH
+                }) {
+                    return None;
+                }
+                Some(
+                    variants
+                        .into_iter()
+                        .map(|syllables| DictionaryEntry::from_syllables(text, syllables, weight))
+                        .collect(),
+                )
+            }
+        }
+    }
 }
 
 enum CharPinyin {
@@ -742,7 +770,9 @@ fn parse_tab_row<'a>(
     tab_parts.clear();
     tab_parts.extend(line.split('\t').map(str::trim));
     if layout.allow_omitted_code
-        && layout.code.is_some()
+        && layout.text == 0
+        && layout.code == Some(1)
+        && layout.weight == Some(2)
         && tab_parts.len() == 2
         && token_looks_like_weight(tab_parts[1])
     {
@@ -756,6 +786,15 @@ fn parse_tab_row<'a>(
     let missing = layout.len.saturating_sub(tab_parts.len());
     match (missing, layout.weight, layout.trailing_annotation) {
         (1, _, true) => tab_parts.push(""),
+        (1, Some(weight_index), false)
+            if layout.allow_omitted_code
+                && layout.code == Some(layout.len - 1)
+                && tab_parts
+                    .get(weight_index)
+                    .is_some_and(|weight| token_looks_like_weight(weight)) =>
+        {
+            tab_parts.push("");
+        }
         (1, Some(weight_index), false) => tab_parts.insert(weight_index, ""),
         (2, Some(weight_index), true) => {
             tab_parts.insert(weight_index, "");

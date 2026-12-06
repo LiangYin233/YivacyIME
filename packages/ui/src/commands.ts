@@ -39,6 +39,8 @@ export type SettingsCommands = {
   settings_delete_user_entry: Command<{ layer: UserDictionaryLayer; code: string; text: string }, boolean>;
   settings_clear_user_dictionary: Command<{ scope: UserDictionaryLayer | "all" }, boolean>;
   settings_export_user_data: Command<{ path: string }, boolean>;
+  settings_import_user_dictionary: Command<{ path: string }, { added: number; duplicates: number; unsupported: number }>;
+  settings_export_user_dictionary: Command<{ path: string }, number>;
   settings_open_data_directory: Command<undefined, string>;
   settings_open_guide_link: Command<{ link: GuideExternalLink }, null>;
   settings_take_pending_section: Command<undefined, SettingsSection | null>;

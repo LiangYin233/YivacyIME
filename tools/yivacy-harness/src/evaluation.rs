@@ -11,7 +11,8 @@ use yivacy_engine::CandidateStageTimings;
 use yivacy_engine::{
     load_image_file, Action, Candidate, CandidateAttribute, CandidateSource, ContextScoreSnapshot,
     Engine, ExtensionConfig, LearningEvent, LearningSelectionSignal, LearningSink, LearningToken,
-    NeuralReranker, NeuralRerankerPaths, OctagramModel, Session, SnapshotStatus,
+    NeuralReranker, NeuralRerankerPaths, OctagramModel, PhraseLearningMode, Session,
+    SnapshotStatus,
 };
 use yivacy_user::UserOverlay;
 
@@ -612,7 +613,8 @@ fn engine_for_case(engine: &Engine, learning_events: &[EvaluationLearningEvent])
                 rank: if event.changed_default { 2 } else { 1 },
                 changed_default: event.changed_default,
             }],
-            permanent: false,
+            phrase_mode: PhraseLearningMode::FrequencyOnly,
+            previous_word: None,
         };
         for _ in 0..event.repeat {
             overlay.increment(&learning_event);

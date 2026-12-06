@@ -204,7 +204,8 @@ macro_rules! yivacy_tests {
                 0
             );
 
-            // One-shot commit of a non-dictionary composed sentence ("你好汉语") does not enter Frequency or Permanent.
+            // One-shot commit of a non-dictionary composed sentence ("你好汉语") does not enter
+            // Frequency or Permanent, but still records its internal context unigrams & bigrams.
             let composed = session.handle(Action::InsertText("nihaohanyu".into())).unwrap();
             let composed_id = composed
                 .snapshot
@@ -229,9 +230,16 @@ macro_rules! yivacy_tests {
                     .total_count,
                 0
             );
+            assert!(
+                store
+                    .context_score_snapshot()
+                    .unwrap()
+                    .score_q16("你好", "汉语")
+                    > 0
+            );
 
-            // Partial-selection commit ("你好" + "开心" + "汉语" = 6 chars, and even longer phrases)
-            // enters Permanent immediately on first commit without polluting Frequency.
+            // Partial-selection commit ("你好" + "开心" + "汉语" = 6 chars, within default max 6)
+            // stages in Frequency probation on 1st & 2nd commits, then promotes to Permanent on 3rd.
             let long_partial = session
                 .handle(Action::InsertText("nihaokaixinhanyu".into()))
                 .unwrap();
@@ -264,14 +272,63 @@ macro_rules! yivacy_tests {
             let freq_page = store
                 .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8)
                 .unwrap();
-            assert_eq!(freq_page.total_count, 1);
-            assert_eq!(freq_page.entries[0].text, "泥嚎");
+            assert_eq!(freq_page.total_count, 2);
+            assert!(freq_page.entries.iter().any(|entry| entry.text == "你好开心汉语" && entry.frequency == Some(1)));
+            assert_eq!(
+                store
+                    .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8)
+                    .unwrap()
+                    .total_count,
+                0
+            );
+
+            // 2nd one-shot commit stays in Frequency probation (freq == 2 < 3 for >4 chars).
+            let second_commit = session
+                .handle(Action::InsertText("nihaokaixinhanyu".into()))
+                .unwrap();
+            let second_id = second_commit
+                .snapshot
+                .candidates
+                .iter()
+                .find(|c| c.text == "你好开心汉语")
+                .expect("probation phrase recalled")
+                .id;
+            session.commit_candidate(second_id).unwrap();
+            store.flush().unwrap();
+            assert_eq!(
+                store
+                    .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8)
+                    .unwrap()
+                    .total_count,
+                0
+            );
+
+            // 3rd one-shot commit promotes to Permanent and removes it from Frequency.
+            let third_commit = session
+                .handle(Action::InsertText("nihaokaixinhanyu".into()))
+                .unwrap();
+            let third_id = third_commit
+                .snapshot
+                .candidates
+                .iter()
+                .find(|c| c.text == "你好开心汉语")
+                .expect("probation phrase recalled")
+                .id;
+            session.commit_candidate(third_id).unwrap();
+            store.flush().unwrap();
             let perm_page = store
                 .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8)
                 .unwrap();
             assert_eq!(perm_page.total_count, 1);
             assert_eq!(perm_page.entries[0].text, "你好开心汉语");
-            assert_eq!(perm_page.entries[0].frequency, Some(1));
+            assert_eq!(perm_page.entries[0].frequency, Some(3));
+            assert_eq!(
+                store
+                    .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8)
+                    .unwrap()
+                    .total_count,
+                1
+            );
 
             // Follow-up one-shot commit of the already-permanent phrase increments Permanent frequency.
             let again_perm = session
@@ -289,7 +346,7 @@ macro_rules! yivacy_tests {
             let perm_after = store
                 .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8)
                 .unwrap();
-            assert_eq!(perm_after.entries[0].frequency, Some(2));
+            assert_eq!(perm_after.entries[0].frequency, Some(4));
             assert_eq!(
                 store
                     .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8)
@@ -297,6 +354,123 @@ macro_rules! yivacy_tests {
                     .total_count,
                 1
             );
+        }
+
+        #[test]
+        fn learning_upper_bound_dictionary_dedup_structural_filter_and_cross_commit_bigram_work() {
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("你", ["ni"], 100),
+                DictionaryEntry::from_syllables("好", ["hao"], 100),
+                DictionaryEntry::from_syllables("你好", ["ni", "hao"], 50),
+                DictionaryEntry::from_syllables("开心", ["kai", "xin"], 100),
+                DictionaryEntry::from_syllables("汉语", ["han", "yu"], 100),
+                DictionaryEntry::from_syllables("词", ["ci"], 100),
+                DictionaryEntry::from_syllables("甲", ["jia"], 100),
+                DictionaryEntry::from_syllables("乙", ["yi"], 100),
+                DictionaryEntry::from_syllables("丙", ["bing"], 100),
+                DictionaryEntry::from_syllables("丁", ["ding"], 100),
+                DictionaryEntry::from_syllables("戊", ["wu"], 100),
+            ]);
+
+            let commit_steps = |session: &mut Session, code: &str, steps: &[&str]| {
+                let mut res = session.handle(Action::InsertText(code.into())).unwrap();
+                for &text in steps {
+                    let id = res
+                        .snapshot
+                        .candidates
+                        .iter()
+                        .find(|c| c.text == text)
+                        .unwrap()
+                        .id;
+                    res = session.commit_candidate(id).unwrap();
+                }
+                res
+            };
+
+            // 1) Upper bound = 6: 7-char partial selection ("你好"+"开心"+"汉语"+"词") goes ContextOnly,
+            // while 2-char OOV phrase ("甲"+"乙") promotes on 2nd occurrence.
+            let db = TempDb::new("learning-filters");
+            let store = Arc::new(LearningStore::open(db.path()).unwrap());
+            let engine = Engine::with_dictionary(dict.clone()).with_learning_sink(Arc::clone(&store));
+            let mut session = engine.new_session();
+
+            let committed_over = commit_steps(
+                &mut session,
+                "nihaokaixinhanyuci",
+                &["你好", "开心", "汉语", "词"],
+            );
+            assert_eq!(committed_over.committed.unwrap().text, "你好开心汉语词");
+            store.flush().unwrap();
+            assert!(!store
+                .context_score_snapshot()
+                .unwrap()
+                .has_learned_phrase("nihaokaixinhanyuci", "你好开心汉语词"));
+            assert!(store.context_score_snapshot().unwrap().score_q16("汉语", "词") > 0);
+
+            // Static dictionary phrase via partial selection ("你"+"好" -> "你好") stays in Frequency only.
+            for _ in 0..3 {
+                commit_steps(&mut session, "nihao", &["你", "好"]);
+            }
+            store.flush().unwrap();
+            assert!(!store
+                .context_score_snapshot()
+                .unwrap()
+                .is_permanent_phrase("nihao", "你好"));
+            assert!(store
+                .context_score_snapshot()
+                .unwrap()
+                .has_learned_phrase("nihao", "你好"));
+
+            // 5 fragmented single-char tokens ("甲"+"乙"+"丙"+"丁"+"戊") are filtered out to ContextOnly.
+            commit_steps(&mut session, "jiayibingdingwu", &["甲", "乙", "丙", "丁", "戊"]);
+            store.flush().unwrap();
+            assert!(!store
+                .context_score_snapshot()
+                .unwrap()
+                .has_learned_phrase("jiayibingdingwu", "甲乙丙丁戊"));
+
+            // Short 2-char OOV phrase ("甲"+"乙") promotes on 2nd occurrence.
+            commit_steps(&mut session, "jiayi", &["甲", "乙"]);
+            store.flush().unwrap();
+            assert!(!store
+                .context_score_snapshot()
+                .unwrap()
+                .is_permanent_phrase("jiayi", "甲乙"));
+            commit_steps(&mut session, "jiayi", &["甲乙"]);
+            store.flush().unwrap();
+            assert!(store
+                .context_score_snapshot()
+                .unwrap()
+                .is_permanent_phrase("jiayi", "甲乙"));
+
+            // Cross-commit bigram: two unbroken commits record ("你好", "开心"), whereas Action::Reset breaks it.
+            session.handle(Action::Reset).unwrap();
+            commit_steps(&mut session, "nihao", &["你好"]);
+            commit_steps(&mut session, "kaixin", &["开心"]);
+            store.flush().unwrap();
+            assert!(store.context_score_snapshot().unwrap().score_q16("你好", "开心") > 0);
+
+            session.handle(Action::Reset).unwrap();
+            commit_steps(&mut session, "bing", &["丙"]);
+            store.flush().unwrap();
+            assert!(store.context_score_snapshot().unwrap().score_q16("开心", "丙") <= 0);
+
+            // 2) max_auto_learn_chars = 0 disables auto phrase creation completely.
+            let mut zero_params = yivacy_rules::EngineParameters::default();
+            zero_params.learning.max_auto_learn_chars = 0;
+            let zero_db = TempDb::new("learning-zero-cap");
+            let zero_store = Arc::new(LearningStore::open(zero_db.path()).unwrap());
+            let zero_engine = Engine::from_parameters(dict, zero_params)
+                .unwrap()
+                .with_learning_sink(Arc::clone(&zero_store));
+            let mut zero_session = zero_engine.new_session();
+            commit_steps(&mut zero_session, "jiayi", &["甲", "乙"]);
+            zero_store.flush().unwrap();
+            assert!(!zero_store
+                .context_score_snapshot()
+                .unwrap()
+                .has_learned_phrase("jiayi", "甲乙"));
+            assert!(zero_store.context_score_snapshot().unwrap().score_q16("甲", "乙") > 0);
         }
 
         #[test]

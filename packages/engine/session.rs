@@ -56,6 +56,7 @@ pub struct Session {
     selection_history: Vec<PartialSelection>,
     committed_gram_context: String,
     committed_reranker_context: String,
+    last_committed_learning_word: Option<String>,
     candidate_learning: CandidateLearning,
     refresh_cache: Option<Arc<yivacy_model::RefreshCache>>,
     candidates_current: bool,
@@ -220,6 +221,7 @@ impl Session {
             selection_history: Vec::new(),
             committed_gram_context: String::new(),
             committed_reranker_context: String::new(),
+            last_committed_learning_word: None,
             candidate_learning: CandidateLearning::new(1),
             refresh_cache: None,
             candidates_current: true,
@@ -442,6 +444,7 @@ impl Session {
     pub(super) fn clear_committed_contexts(&mut self) {
         self.committed_gram_context.clear();
         self.committed_reranker_context.clear();
+        self.last_committed_learning_word = None;
     }
 
     fn reranker_context_enabled(&self) -> bool {

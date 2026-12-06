@@ -303,6 +303,19 @@ pub struct CommitResult {
     pub candidate_id: u32,
 }
 
+/// How a committed [`LearningEvent`] updates the phrase and context layers.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum PhraseLearningMode {
+    /// Update only token unigrams and bigrams; do not write a phrase entry.
+    ContextOnly,
+    /// Record or update phrase frequency without promoting to permanent.
+    #[default]
+    FrequencyOnly,
+    /// Stage an auto-learned OOV phrase in the frequency layer and promote it
+    /// to permanent once its frequency reaches the length-tiered threshold.
+    PromoteWhenMature,
+}
+
 /// Successful commit payload forwarded to the optional local learning sink.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LearningEvent {
@@ -313,9 +326,11 @@ pub struct LearningEvent {
     pub token_path: Vec<LearningToken>,
     /// Choices made while composing this committed result, in order.
     pub selection_signals: Vec<LearningSelectionSignal>,
-    /// True when this is the final result of a composition that included a
-    /// partial segment selection.
-    pub permanent: bool,
+    /// How this commit updates the phrase and context layers.
+    pub phrase_mode: PhraseLearningMode,
+    /// Last committed dictionary word in the same unbroken sentence, used for
+    /// cross-commit bigram learning.
+    pub previous_word: Option<String>,
 }
 
 /// Ranking signal for one candidate accepted during a composition.
@@ -447,6 +462,11 @@ pub trait ContextScoreSnapshot: Send + Sync {
 
     /// Whether a phrase is present in the permanent user dictionary.
     fn is_permanent_phrase(&self, _code: &str, _text: &str) -> bool {
+        false
+    }
+
+    /// Whether a phrase is present in either user dictionary layer (frequency or permanent).
+    fn has_learned_phrase(&self, _code: &str, _text: &str) -> bool {
         false
     }
 }

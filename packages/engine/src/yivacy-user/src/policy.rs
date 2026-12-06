@@ -2,7 +2,9 @@
 
 use super::data::{valid_entry, valid_entry_code, valid_reading};
 use yivacy_rules::learning_defaults;
-use yivacy_types::{CandidateSource, LearningEvent, LearningToken};
+use yivacy_types::{
+    is_valid_entry_text, CandidateSource, LearningEvent, LearningToken, PhraseLearningMode,
+};
 
 /// Internal learning storage and queue bounds, defaulting to [`learning_defaults`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +70,25 @@ pub(super) enum ContextKey<'a> {
     Bigram(&'a str, &'a str),
 }
 
+pub(super) fn is_admissible_event(event: &LearningEvent) -> bool {
+    if event.phrase_mode == PhraseLearningMode::ContextOnly {
+        event
+            .token_path
+            .iter()
+            .any(|token| valid_entry(&token.code, &token.text))
+    } else {
+        valid_entry(&event.code, &event.text)
+    }
+}
+
+pub(super) fn promotion_threshold(text: &str) -> i64 {
+    if text.chars().count() <= learning_defaults::SHORT_PHRASE_PROMOTION_MAX_CHARS {
+        learning_defaults::SHORT_PHRASE_PROMOTION_THRESHOLD
+    } else {
+        learning_defaults::LONG_PHRASE_PROMOTION_THRESHOLD
+    }
+}
+
 /// What one accepted event contributes to phrase and context tables.
 pub(super) struct EventPlan<'a> {
     pub(super) code: String,
@@ -75,7 +96,8 @@ pub(super) struct EventPlan<'a> {
     pub(super) reading: Vec<String>,
     pub(super) tokens: Vec<&'a LearningToken>,
     pub(super) weight: f64,
-    pub(super) permanent: bool,
+    pub(super) phrase_mode: PhraseLearningMode,
+    pub(super) previous_word: Option<&'a str>,
     pub(super) source: CandidateSource,
 }
 
@@ -84,22 +106,32 @@ impl<'a> EventPlan<'a> {
         let tokens = learning_tokens(event);
         let reading = authoritative_reading(&tokens);
         let code = learning_phrase_code(&event.code, &reading);
+        let previous_word = event
+            .previous_word
+            .as_deref()
+            .filter(|word| is_valid_entry_text(word));
         Self {
             code,
             text: &event.text,
             reading,
             tokens,
             weight: event_observation_weight(event),
-            permanent: event.permanent,
+            phrase_mode: event.phrase_mode,
+            previous_word,
             source: event.source,
         }
     }
 
-    /// Context keys in recording order: every token, then every adjacent pair.
+    /// Context keys in recording order: every token, optional cross-commit bigram, then every adjacent pair.
     pub(super) fn context_keys(&self) -> impl Iterator<Item = ContextKey<'a>> + '_ {
+        let cross_commit = self
+            .previous_word
+            .zip(self.tokens.first())
+            .map(|(previous, first)| ContextKey::Bigram(previous, first.text.as_str()));
         self.tokens
             .iter()
             .map(|token| ContextKey::Unigram(token.text.as_str()))
+            .chain(cross_commit)
             .chain(
                 self.tokens
                     .windows(2)

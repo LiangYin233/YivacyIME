@@ -16,7 +16,7 @@ mod policy;
 mod storage;
 mod writer;
 
-pub use yivacy_types::{LearningEvent, LearningToken};
+pub use yivacy_types::{LearningEvent, LearningToken, PhraseLearningMode};
 
 pub use data::{
     UserContextBigram, UserContextUnigram, UserDataEntry, UserDataExport, UserDictionaryClearScope,

@@ -176,10 +176,26 @@ impl Default for RerankerParameters {
 #[serde(default, deny_unknown_fields)]
 pub struct LearningParameters {
     pub enabled: bool,
+    pub max_auto_learn_chars: u8,
 }
 
 impl LearningParameters {
-    pub const DEFAULT: Self = Self { enabled: true };
+    pub const MAX_AUTO_LEARN_CHARS_LIMIT: u8 = 32;
+
+    pub const DEFAULT: Self = Self {
+        enabled: true,
+        max_auto_learn_chars: 6,
+    };
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.max_auto_learn_chars > Self::MAX_AUTO_LEARN_CHARS_LIMIT {
+            return Err(format!(
+                "learning.max_auto_learn_chars must be <= {}",
+                Self::MAX_AUTO_LEARN_CHARS_LIMIT
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl Default for LearningParameters {
@@ -193,10 +209,11 @@ impl EngineParameters {
         pinyin: &PinyinParameters,
         _octagram: &OctagramParameters,
         reranker: &RerankerParameters,
-        _learning: &LearningParameters,
+        learning: &LearningParameters,
     ) -> Result<(), String> {
         pinyin.validate()?;
-        reranker.validate()
+        reranker.validate()?;
+        learning.validate()
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -296,6 +313,9 @@ pub mod learning_defaults {
     pub const DEFAULT_SELECTION_WEIGHT: f64 = 1.0;
     pub const CHANGED_DEFAULT_SELECTION_WEIGHT: f64 = 2.0;
     pub const PERMANENT_PREFERENCE_Q16: i32 = 4096;
+    pub const SHORT_PHRASE_PROMOTION_MAX_CHARS: usize = 4;
+    pub const SHORT_PHRASE_PROMOTION_THRESHOLD: i64 = 2;
+    pub const LONG_PHRASE_PROMOTION_THRESHOLD: i64 = 3;
     pub const CONTEXT_SMOOTHING: f64 = 1.0;
     pub const MAX_PENDING_EVENTS: usize = 8192;
     pub const EVENT_PUBLICATION_BATCH: usize = 128;

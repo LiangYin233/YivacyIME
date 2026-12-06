@@ -1,6 +1,6 @@
 macro_rules! yivacy_tests {
     (support) => {
-        use yivacy_types::{CandidateSource, LearningEvent, LearningToken};
+        use yivacy_types::{CandidateSource, LearningEvent, LearningToken, PhraseLearningMode};
 
         fn path_event(code: &str, text: &str, tokens: &[(&str, &str, &[&str])]) -> LearningEvent {
             LearningEvent {
@@ -16,7 +16,8 @@ macro_rules! yivacy_tests {
                     })
                     .collect(),
                 selection_signals: Vec::new(),
-                permanent: false,
+                phrase_mode: PhraseLearningMode::FrequencyOnly,
+                previous_word: None,
             }
         }
     };
@@ -78,38 +79,70 @@ macro_rules! yivacy_tests {
             assert_eq!(overlay.frequency("shu", "数"), 3);
             assert!((overlay.ranked_frequency("shu", "数") - 4.0).abs() < 1e-12);
 
-            // Partial-selection commits enter the permanent layer immediately regardless of length.
+            // Short OOV phrases (<= 4 chars) enter probation on first PromoteWhenMature
+            // commit and promote to permanent on the second occurrence.
             let mut perm = path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]);
-            perm.permanent = true;
+            perm.phrase_mode = PhraseLearningMode::PromoteWhenMature;
             overlay.increment(&perm);
             assert_eq!(overlay.frequency("jiayi", "甲乙"), 1);
-            let state = &overlay.phrases["jiayi"]["甲乙"];
-            assert!(state.frequency.is_none());
-            assert!(state.permanent.is_some());
+            assert!(overlay.has_learned_phrase("jiayi", "甲乙"));
+            assert!(!overlay.is_permanent_phrase("jiayi", "甲乙"));
+            assert!(overlay.phrases["jiayi"]["甲乙"].frequency.is_some());
+            assert!(overlay.phrases["jiayi"]["甲乙"].permanent.is_none());
 
-            // Pre-existing frequency entries promote to permanent immediately on a permanent commit.
-            let mut promote_source = path_event("js", "晋升", &[]);
-            overlay.increment(&promote_source);
-            assert!(overlay.phrases["js"]["晋升"].frequency.is_some());
-            assert!(overlay.phrases["js"]["晋升"].permanent.is_none());
-            promote_source.permanent = true;
-            overlay.increment(&promote_source);
-            assert_eq!(overlay.frequency("js", "晋升"), 2);
-            assert!(overlay.phrases["js"]["晋升"].frequency.is_none());
-            assert!(overlay.phrases["js"]["晋升"].permanent.is_some());
+            overlay.increment(&perm);
+            assert_eq!(overlay.frequency("jiayi", "甲乙"), 2);
+            assert!(overlay.is_permanent_phrase("jiayi", "甲乙"));
+            assert!(overlay.phrases["jiayi"]["甲乙"].frequency.is_none());
+            assert!(overlay.phrases["jiayi"]["甲乙"].permanent.is_some());
 
-            // Longer partial-selection phrases (> 6 chars) also enter the permanent layer immediately.
+            // Pre-existing frequency entries promote on the second occurrence, preserving
+            // an earlier authoritative reading even if the promoting event has none.
+            let promote_seed = path_event("js", "晋升", &[("j", "晋", &["jin"]), ("s", "升", &["sheng"])]);
+            overlay.increment(&promote_seed);
+            assert!(overlay.phrases["jinsheng"]["晋升"].frequency.is_some());
+            assert!(overlay.phrases["jinsheng"]["晋升"].permanent.is_none());
+            let mut promote_now = path_event("jinsheng", "晋升", &[]);
+            promote_now.phrase_mode = PhraseLearningMode::PromoteWhenMature;
+            overlay.increment(&promote_now);
+            assert_eq!(overlay.frequency("jinsheng", "晋升"), 2);
+            assert!(overlay.phrases["jinsheng"]["晋升"].frequency.is_none());
+            assert!(overlay.phrases["jinsheng"]["晋升"].permanent.is_some());
+            assert_eq!(
+                overlay.phrases["jinsheng"]["晋升"].effective_reading(),
+                ["jin", "sheng"]
+            );
+
+            // Longer phrases (> 4 chars) require 3 occurrences to promote to permanent.
             let mut long_perm = path_event("cjm", "七个字以上长句", &[]);
-            long_perm.permanent = true;
+            long_perm.phrase_mode = PhraseLearningMode::PromoteWhenMature;
             overlay.increment(&long_perm);
-            assert_eq!(overlay.frequency("cjm", "七个字以上长句"), 1);
+            overlay.increment(&long_perm);
+            assert_eq!(overlay.frequency("cjm", "七个字以上长句"), 2);
+            assert!(!overlay.is_permanent_phrase("cjm", "七个字以上长句"));
+            overlay.increment(&long_perm);
+            assert_eq!(overlay.frequency("cjm", "七个字以上长句"), 3);
             let long_state = &overlay.phrases["cjm"]["七个字以上长句"];
             assert!(long_state.frequency.is_none());
             assert!(long_state.permanent.is_some());
 
+            // ContextOnly updates unigrams and cross-commit/in-phrase bigrams without creating a phrase.
+            let mut context_only = path_event(
+                "zjb",
+                "追加词",
+                &[("z", "追", &["zhui"]), ("jb", "加词", &["jia", "ci"])],
+            );
+            context_only.phrase_mode = PhraseLearningMode::ContextOnly;
+            context_only.previous_word = Some("甲".to_owned());
+            overlay.increment(&context_only);
+            assert!(!overlay.has_learned_phrase("zhuijiaci", "追加词"));
+            assert!(!overlay.has_learned_phrase("zjb", "追加词"));
+            assert!(overlay.word_preference_q16("追") > 0);
+            assert!(overlay.score_q16("甲", "追") > 0);
+            assert!(overlay.score_q16("追", "加词") > 0);
+
             let mut follow_up = path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]);
-            follow_up.permanent = false;
-            overlay.increment(&follow_up);
+            follow_up.phrase_mode = PhraseLearningMode::FrequencyOnly;
             overlay.increment(&follow_up);
             assert_eq!(overlay.frequency("jiayi", "甲乙"), 3);
             assert!(overlay.phrases["jiayi"]["甲乙"].frequency.is_none());
@@ -353,7 +386,7 @@ macro_rules! yivacy_tests {
             let mut conn = open_connection(&limits, &db.0).unwrap();
             let published = crate::overlay::PublishedIndex::default();
             let mut perm = path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]);
-            perm.permanent = true;
+            perm.phrase_mode = PhraseLearningMode::PromoteWhenMature;
             let mutations = publish_event_batch(
                 &published,
                 &[
@@ -525,7 +558,7 @@ macro_rules! yivacy_tests {
             assert!(!store.record(plain_event("ci", &"字".repeat(257))));
 
             let mut phrase = path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]);
-            phrase.permanent = true;
+            phrase.phrase_mode = PhraseLearningMode::PromoteWhenMature;
             phrase.source = CandidateSource::Generated;
             for _ in 0..5 {
                 assert!(store.record(phrase.clone()));
@@ -561,11 +594,11 @@ macro_rules! yivacy_tests {
             assert!(count_only.entries.is_empty());
             drop(reopened);
 
-            // Follow-up non-permanent commit increments permanent frequency without writing to user_entry,
+            // Follow-up FrequencyOnly commit increments permanent frequency without writing to user_entry,
             // and clearing Frequency preserves permanent frequency.
             let reopened = LearningStore::open_with_limits(db.path(), fast_retry_limits()).unwrap();
             let mut follow_up = path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]);
-            follow_up.permanent = false;
+            follow_up.phrase_mode = PhraseLearningMode::FrequencyOnly;
             assert!(reopened.record(follow_up));
             assert!(reopened.record(plain_event("shu", "数")));
             reopened.flush().unwrap();
@@ -585,7 +618,7 @@ macro_rules! yivacy_tests {
             assert!(Arc::ptr_eq(&initial_snap, &store.context_score_snapshot().unwrap()));
 
             let mut perm = plain_event("perm", "永久");
-            perm.permanent = true;
+            perm.phrase_mode = PhraseLearningMode::PromoteWhenMature;
             assert!(store.record(plain_event("shu", "数")));
             assert!(store.record(perm.clone()));
             assert!(store.record(perm));
@@ -594,6 +627,26 @@ macro_rules! yivacy_tests {
             let after_record = store.context_score_snapshot().unwrap();
             assert!(!Arc::ptr_eq(&initial_snap, &after_record));
             assert!(after_record.is_permanent_phrase("perm", "永久"));
+
+            // ContextOnly event persists unigrams & bigrams without adding to phrase tables.
+            let mut ctx_only = path_event(
+                "cw",
+                "词尾",
+                &[("c", "词", &["ci"]), ("w", "尾", &["wei"])],
+            );
+            ctx_only.phrase_mode = PhraseLearningMode::ContextOnly;
+            ctx_only.previous_word = Some("数".to_owned());
+            assert!(store.record(ctx_only));
+            store.flush().unwrap();
+            assert!(!store
+                .context_score_snapshot()
+                .unwrap()
+                .has_learned_phrase("ciwei", "词尾"));
+            assert!(store
+                .context_score_snapshot()
+                .unwrap()
+                .score_q16("数", "词")
+                > 0);
 
             // Malformed merge JSON (unknown field) fails cleanly without mutating state.
             let bad_json = r#"{"entries":[{"layer":"frequency","code":"ci","text":"词","reading":[],"frequency":1,"effective_frequency":1.0,"source":"dictionary","extra":1}],"context_unigrams":[],"context_bigrams":[]}"#.as_bytes();

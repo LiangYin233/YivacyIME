@@ -32,6 +32,6 @@ pub use yivacy_types::{
     KeyMapping as ConfigKeyMapping, KeyMappingTrigger as ConfigKeyMappingTrigger,
     KeyModifiers as ConfigKeyModifiers, KeyOutput as ConfigKeyOutput,
     KeyPattern as ConfigKeyPattern, KeyRoutingContext, KeyRoutingDecision, KeyStroke,
-    LearningEvent, LearningSelectionSignal, LearningSink, LearningToken, Snapshot, SnapshotStatus,
-    YivacyError,
+    LearningEvent, LearningSelectionSignal, LearningSink, LearningToken, PhraseLearningMode,
+    Snapshot, SnapshotStatus, YivacyError,
 };

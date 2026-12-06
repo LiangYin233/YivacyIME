@@ -127,6 +127,8 @@ impl Validate for EngineConfig {
                 parent().join("pinyin")
             } else if message.starts_with("reranker.") {
                 parent().join("reranker")
+            } else if message.starts_with("learning.") {
+                parent().join("learning")
             } else {
                 parent()
             };

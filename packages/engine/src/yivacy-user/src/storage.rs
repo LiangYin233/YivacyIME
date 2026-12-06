@@ -396,50 +396,52 @@ pub(super) fn write_mutations(
             .map_err(map_io)?;
 
         for mutation in mutations {
-            match &mutation.phrase {
-                PhraseMutation::UpsertFrequency {
-                    code,
-                    text,
-                    counters,
-                    source,
-                    reading,
-                } => {
-                    entry_stmt
-                        .execute(params![
-                            code,
-                            text,
-                            counters.frequency,
-                            counters.effective_frequency,
-                            source_value(*source),
-                            encode_reading(reading),
-                        ])
-                        .map_err(map_io)?;
-                }
-                PhraseMutation::UpsertPermanent {
-                    code,
-                    text,
-                    counters,
-                    reading,
-                }
-                | PhraseMutation::Promote {
-                    code,
-                    text,
-                    counters,
-                    reading,
-                } => {
-                    perm_stmt
-                        .execute(params![
-                            code,
-                            text,
-                            counters.frequency,
-                            counters.effective_frequency,
-                            encode_reading(reading),
-                        ])
-                        .map_err(map_io)?;
-                    if matches!(mutation.phrase, PhraseMutation::Promote { .. }) {
-                        delete_entry_stmt
-                            .execute(params![code, text])
+            if let Some(phrase) = &mutation.phrase {
+                match phrase {
+                    PhraseMutation::UpsertFrequency {
+                        code,
+                        text,
+                        counters,
+                        source,
+                        reading,
+                    } => {
+                        entry_stmt
+                            .execute(params![
+                                code,
+                                text,
+                                counters.frequency,
+                                counters.effective_frequency,
+                                source_value(*source),
+                                encode_reading(reading),
+                            ])
                             .map_err(map_io)?;
+                    }
+                    PhraseMutation::UpsertPermanent {
+                        code,
+                        text,
+                        counters,
+                        reading,
+                    }
+                    | PhraseMutation::Promote {
+                        code,
+                        text,
+                        counters,
+                        reading,
+                    } => {
+                        perm_stmt
+                            .execute(params![
+                                code,
+                                text,
+                                counters.frequency,
+                                counters.effective_frequency,
+                                encode_reading(reading),
+                            ])
+                            .map_err(map_io)?;
+                        if matches!(phrase, PhraseMutation::Promote { .. }) {
+                            delete_entry_stmt
+                                .execute(params![code, text])
+                                .map_err(map_io)?;
+                        }
                     }
                 }
             }

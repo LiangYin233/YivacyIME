@@ -149,6 +149,7 @@ macro_rules! yivacy_tests {
             defaults.validate().unwrap();
             assert!(!defaults.octagram.context_enabled);
             assert!(defaults.reranker.context_enabled);
+            assert_eq!(defaults.learning.max_auto_learn_chars, 6);
             assert_eq!(parse_engine_parameters_json(b"{}").unwrap(), defaults);
 
             let serialized = serde_json::to_vec(&defaults).unwrap();
@@ -164,6 +165,7 @@ macro_rules! yivacy_tests {
             )
             .unwrap();
             assert!(!partial.learning.enabled);
+            assert_eq!(partial.learning.max_auto_learn_chars, 6);
             assert!(partial.octagram.context_enabled);
             assert!(!partial.reranker.enabled);
             assert!(!partial.reranker.context_enabled);
@@ -171,6 +173,12 @@ macro_rules! yivacy_tests {
             assert_eq!(partial.reranker.min_code_len, 24);
             assert_eq!(partial.reranker.max_candidates, 8);
             assert_eq!(partial.pinyin.max_correction_edits, 0);
+
+            for max_chars in [0u8, 1, LearningParameters::MAX_AUTO_LEARN_CHARS_LIMIT] {
+                let json = format!(r#"{{"learning":{{"max_auto_learn_chars":{max_chars}}}}}"#);
+                let parsed = parse_engine_parameters_json(json.as_bytes()).unwrap();
+                assert_eq!(parsed.learning.max_auto_learn_chars, max_chars);
+            }
         }
 
         #[test]
@@ -214,6 +222,20 @@ macro_rules! yivacy_tests {
             bad_reranker_cands.reranker.max_candidates = RerankerParameters::MAX_CANDIDATES_LIMIT + 1;
             let err = bad_reranker_cands.validate().unwrap_err();
             assert!(err.contains("reranker.max_candidates"), "{err}");
+
+            let mut bad_learning = EngineParameters::default();
+            bad_learning.learning.max_auto_learn_chars =
+                LearningParameters::MAX_AUTO_LEARN_CHARS_LIMIT + 1;
+            let err = bad_learning.validate().unwrap_err();
+            assert!(err.starts_with("learning."), "{err}");
+            assert!(err.contains("learning.max_auto_learn_chars"), "{err}");
+
+            let bad_learning_json = format!(
+                r#"{{"learning":{{"max_auto_learn_chars":{}}}}}"#,
+                LearningParameters::MAX_AUTO_LEARN_CHARS_LIMIT + 1
+            );
+            let err = parse_engine_parameters_json(bad_learning_json.as_bytes()).unwrap_err();
+            assert!(err.starts_with("learning."), "{err}");
         }
     };
 }

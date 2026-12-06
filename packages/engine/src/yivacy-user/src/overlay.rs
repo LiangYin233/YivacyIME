@@ -1,15 +1,16 @@
 //! Single-copy in-memory user frequency index and ranking snapshot.
 
-use super::data::valid_entry;
 use super::learned_index::LearnedWordIndex;
 use super::policy::{
-    context_score_q16_from_counts, preference_q16, ContextKey, Counters, EventPlan, StoreLimits,
+    context_score_q16_from_counts, is_admissible_event, preference_q16, promotion_threshold,
+    ContextKey, Counters, EventPlan, StoreLimits,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 use yivacy_rules::learning_defaults;
 use yivacy_types::{
     CandidateSource, ContextScoreSnapshot, LearnedWord, LearnedWordLayer, LearningEvent,
+    PhraseLearningMode,
 };
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -74,7 +75,7 @@ pub(super) struct OutgoingContext {
 /// Persisted SQLite row mutations derived from a single accepted [`LearningEvent`].
 #[derive(Clone, Debug)]
 pub(super) struct EventMutation {
-    pub(super) phrase: PhraseMutation,
+    pub(super) phrase: Option<PhraseMutation>,
     pub(super) contexts: Vec<ContextMutation>,
 }
 
@@ -137,11 +138,7 @@ impl UserOverlay {
         let _ = self.apply_event(event);
     }
 
-    pub(super) fn apply_event(&mut self, event: &LearningEvent) -> Option<EventMutation> {
-        if !valid_entry(&event.code, &event.text) {
-            return None;
-        }
-        let plan = EventPlan::new(event);
+    fn apply_phrase_event(&mut self, plan: &EventPlan<'_>) -> PhraseMutation {
         let state = self
             .phrases
             .entry(plan.code.clone())
@@ -149,7 +146,7 @@ impl UserOverlay {
             .entry(plan.text.to_owned())
             .or_default();
 
-        let phrase = if let Some(perm) = state.permanent.as_mut() {
+        let phrase_mutation = if let Some(perm) = state.permanent.as_mut() {
             perm.counters = perm.counters.advanced(&self.limits, plan.weight);
             if !plan.reading.is_empty() {
                 perm.reading.clone_from(&plan.reading);
@@ -166,26 +163,28 @@ impl UserOverlay {
                 .as_ref()
                 .map_or(Counters::default(), |entry| entry.counters)
                 .advanced(&self.limits, plan.weight);
-            if plan.permanent {
-                let had_frequency = state.frequency.take().is_some();
+            let should_promote = plan.phrase_mode == PhraseLearningMode::PromoteWhenMature
+                && counters.frequency >= promotion_threshold(plan.text);
+            if should_promote {
+                let existing_reading = state
+                    .frequency
+                    .take()
+                    .map(|entry| entry.reading)
+                    .unwrap_or_default();
+                let reading = if !plan.reading.is_empty() {
+                    plan.reading.clone()
+                } else {
+                    existing_reading
+                };
                 state.permanent = Some(LayerEntry {
                     counters,
-                    reading: plan.reading.clone(),
+                    reading: reading.clone(),
                 });
-                if had_frequency {
-                    PhraseMutation::Promote {
-                        code: plan.code.clone(),
-                        text: plan.text.to_owned(),
-                        counters,
-                        reading: plan.reading.clone(),
-                    }
-                } else {
-                    PhraseMutation::UpsertPermanent {
-                        code: plan.code.clone(),
-                        text: plan.text.to_owned(),
-                        counters,
-                        reading: plan.reading.clone(),
-                    }
+                PhraseMutation::Promote {
+                    code: plan.code.clone(),
+                    text: plan.text.to_owned(),
+                    counters,
+                    reading,
                 }
             } else {
                 let entry = state.frequency.get_or_insert_with(LayerEntry::default);
@@ -214,6 +213,20 @@ impl UserOverlay {
             preference_q16,
             permanent,
         });
+        phrase_mutation
+    }
+
+    pub(super) fn apply_event(&mut self, event: &LearningEvent) -> Option<EventMutation> {
+        if !is_admissible_event(event) {
+            return None;
+        }
+        let plan = EventPlan::new(event);
+        let phrase = match plan.phrase_mode {
+            PhraseLearningMode::ContextOnly => None,
+            PhraseLearningMode::FrequencyOnly | PhraseLearningMode::PromoteWhenMature => {
+                Some(self.apply_phrase_event(&plan))
+            }
+        };
 
         let mut contexts = Vec::new();
         for context in plan.context_keys() {
@@ -463,6 +476,13 @@ impl ContextScoreSnapshot for UserOverlay {
 
     fn is_permanent_phrase(&self, code: &str, text: &str) -> bool {
         self.learned_word_index.is_permanent_phrase(code, text)
+    }
+
+    fn has_learned_phrase(&self, code: &str, text: &str) -> bool {
+        self.phrases
+            .get(code)
+            .and_then(|entries| entries.get(text))
+            .is_some()
     }
 }
 

@@ -1,9 +1,8 @@
 //! Bounded event admission and the single SQLite writer loop.
 
-use super::data::valid_entry;
 use super::learning_store::QueueCounters;
 use super::overlay::{EventMutation, PublishedIndex, UserOverlay};
-use super::policy::StoreLimits;
+use super::policy::{is_admissible_event, StoreLimits};
 use super::storage::{load_overlay, open_connection, write_mutations};
 use rusqlite::Connection;
 use std::collections::VecDeque;
@@ -234,7 +233,7 @@ pub(super) fn enqueue_learning_event(
     stats: &QueueCounters,
     event: LearningEvent,
 ) -> bool {
-    if !valid_entry(&event.code, &event.text) {
+    if !is_admissible_event(&event) {
         return false;
     }
     if stats

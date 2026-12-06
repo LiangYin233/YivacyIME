@@ -8,7 +8,8 @@ use super::{
 use crate::candidates::{default_commit_candidate, take_candidate_id, CandidateLearning};
 use yivacy_types::{
     Candidate, CandidateSource, CommitResult, ErrorCode, HandleResult, LearningEvent,
-    LearningToken, SnapshotStatus, YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
+    LearningToken, PhraseLearningMode, SnapshotStatus, YivacyError, MAX_COMMIT_UTF16,
+    MAX_PREEDIT_UTF16,
 };
 
 pub(super) enum CommitSelection<'a> {
@@ -20,12 +21,48 @@ pub(super) enum CommitSelection<'a> {
 struct PreparedCommit {
     commit: CommitResult,
     gram_text: String,
+    last_learning_word: Option<String>,
     next_candidate_id: u32,
     learning_event: Option<LearningEvent>,
 }
 
 fn is_correction_candidate(candidate: &Candidate) -> bool {
     candidate.source == CandidateSource::Dictionary && candidate.is_correction()
+}
+
+fn is_auto_learnable_phrase(
+    canonical_text: &str,
+    token_path: &[LearningToken],
+    max_auto_learn_chars: u8,
+) -> bool {
+    if max_auto_learn_chars == 0
+        || canonical_text.is_empty()
+        || canonical_text.chars().count() > usize::from(max_auto_learn_chars)
+    {
+        return false;
+    }
+    if token_path.is_empty() || token_path.iter().any(|token| token.reading.is_empty()) {
+        return false;
+    }
+    if canonical_text.chars().all(|ch| ch.is_ascii_digit()) {
+        return false;
+    }
+    if !canonical_text.chars().all(char::is_alphanumeric) {
+        return false;
+    }
+    let fragmented_singles = token_path.len() >= 5
+        && token_path
+            .iter()
+            .all(|token| yivacy_types::is_single_candidate_char(&token.text));
+    !fragmented_singles
+}
+
+fn matches_phrase_code(
+    phrase_code: &str,
+    raw_code: &str,
+    mut predicate: impl FnMut(&str) -> bool,
+) -> bool {
+    predicate(phrase_code) || (phrase_code != raw_code && predicate(raw_code))
 }
 
 fn canonical_phrase_code(raw_code: &str, token_path: &[LearningToken]) -> String {
@@ -114,6 +151,7 @@ impl Session {
                 candidate_id: take_candidate_id(&mut next_candidate_id)?,
             },
             gram_text: String::new(),
+            last_learning_word: None,
             next_candidate_id,
             learning_event: None,
         };
@@ -141,7 +179,7 @@ impl Session {
         let mut skip_learning = selection_history.iter().any(|step| !step.learnable);
         let mut is_correction = selection_history.iter().any(|step| step.is_correction);
         let mut trailing_tokens: &[LearningToken] = &[];
-        let permanent_learning = !selection_history.is_empty();
+        let partial_selection = !selection_history.is_empty();
         let commit = match selection {
             CommitSelection::Candidate(candidate) => {
                 let (metadata, signal) =
@@ -182,41 +220,78 @@ impl Session {
                 }
             }
         };
+        let token_path: Vec<LearningToken> = if !skip_learning && !is_correction {
+            selection_history
+                .iter()
+                .flat_map(|step| step.token_path.iter().cloned())
+                .chain(trailing_tokens.iter().cloned())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let last_learning_word = (commit.source == CandidateSource::Dictionary
+            && !skip_learning
+            && !is_correction
+            && canonical_text
+                .chars()
+                .last()
+                .is_some_and(char::is_alphanumeric))
+        .then(|| {
+            token_path
+                .last()
+                .map(|token| token.text.as_str())
+                .filter(|word| !word.is_empty() && word.chars().all(char::is_alphanumeric))
+                .map(str::to_owned)
+        })
+        .flatten();
         let learning_event = self
             .engine
             .learning_sink
             .as_deref()
             .filter(|_| !skip_learning && !is_correction)
             .and_then(|sink| {
-                let token_path: Vec<LearningToken> = selection_history
-                    .iter()
-                    .flat_map(|step| step.token_path.iter().cloned())
-                    .chain(trailing_tokens.iter().cloned())
-                    .collect();
                 let mut code = collect_selected_code(selection_history);
                 code.push_str(&input.as_string());
                 code.make_ascii_lowercase();
-                let should_record = if permanent_learning {
-                    true
+                let phrase_code = canonical_phrase_code(&code, &token_path);
+                let in_dictionary = matches_phrase_code(&phrase_code, &code, |lookup_code| {
+                    self.engine
+                        .has_dictionary_entry(lookup_code, &canonical_text)
+                });
+                let snapshot = sink.context_score_snapshot();
+                let already_permanent = snapshot.as_ref().is_some_and(|snapshot| {
+                    matches_phrase_code(&phrase_code, &code, |lookup_code| {
+                        snapshot.is_permanent_phrase(lookup_code, &canonical_text)
+                    })
+                });
+                let already_learned = snapshot.as_ref().is_some_and(|snapshot| {
+                    matches_phrase_code(&phrase_code, &code, |lookup_code| {
+                        snapshot.has_learned_phrase(lookup_code, &canonical_text)
+                    })
+                });
+                let phrase_mode = if in_dictionary || already_permanent {
+                    Some(PhraseLearningMode::FrequencyOnly)
+                } else if (partial_selection || already_learned)
+                    && is_auto_learnable_phrase(
+                        &canonical_text,
+                        &token_path,
+                        self.engine.parameters.learning.max_auto_learn_chars,
+                    )
+                {
+                    Some(PhraseLearningMode::PromoteWhenMature)
+                } else if !token_path.is_empty() {
+                    Some(PhraseLearningMode::ContextOnly)
                 } else {
-                    let phrase_code = canonical_phrase_code(&code, &token_path);
-                    let in_dictionary = self
-                        .engine
-                        .has_dictionary_entry(&phrase_code, &canonical_text);
-                    let already_permanent = sink.context_score_snapshot().is_some_and(|snapshot| {
-                        snapshot.is_permanent_phrase(&phrase_code, &canonical_text)
-                            || (phrase_code != code
-                                && snapshot.is_permanent_phrase(&code, &canonical_text))
-                    });
-                    in_dictionary || already_permanent
+                    None
                 };
-                should_record.then(|| LearningEvent {
+                phrase_mode.map(|phrase_mode| LearningEvent {
                     code,
                     text: canonical_text.clone(),
                     source: commit.source,
                     token_path,
                     selection_signals,
-                    permanent: permanent_learning,
+                    phrase_mode,
+                    previous_word: self.last_committed_learning_word.clone(),
                 })
             });
         let gram_text = if commit.source == CandidateSource::Dictionary {
@@ -227,6 +302,7 @@ impl Session {
         Ok(PreparedCommit {
             commit,
             gram_text,
+            last_learning_word,
             next_candidate_id,
             learning_event,
         })
@@ -249,6 +325,11 @@ impl Session {
         self.input_changed();
         self.record_committed_gram_context(prepared.commit.source, &prepared.gram_text, suffix);
         self.record_committed_reranker_context(prepared.commit.source, &prepared.gram_text, suffix);
+        self.last_committed_learning_word = if suffix.is_empty() {
+            prepared.last_learning_word
+        } else {
+            None
+        };
         let result = self.publish_cleared(
             Some(prepared.next_candidate_id),
             true,

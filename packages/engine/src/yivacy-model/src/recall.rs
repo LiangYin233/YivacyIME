@@ -752,6 +752,9 @@ pub(crate) fn prefix_unit_candidates_with_ranking(
             if is_cancelled(cancellation) {
                 return None;
             }
+            if edge.penalize_embedded_ascii && entry.text().is_ascii() {
+                continue;
+            }
             let raw_score = weight_scale
                 .score_q16(entry.weight())
                 .saturating_sub(edge.penalty_q16);

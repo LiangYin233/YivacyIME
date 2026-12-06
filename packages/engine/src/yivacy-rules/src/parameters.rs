@@ -289,6 +289,7 @@ pub mod ranking_defaults {
     pub const MAX_USER_CONTEXT_WEIGHT_PERCENT: u8 = 50;
     pub const MAX_BOUNDARY_PENALTY_UNITS: u8 = 64;
     pub const JUNK_SENTENCE_MARGIN_Q16: i32 = 65_536;
+    pub const PENALIZED_EMBEDDED_ASCII_MARGIN_Q16: i32 = 53_248;
     /// Top-2 engine score gap at or below which the mid/short channel reranks.
     pub const SHORT_RERANK_MARGIN_Q16: i32 = 8_192;
     pub const AMBIGUOUS_SEAM_PENALTY_Q16: i32 = 2_048;

@@ -100,6 +100,7 @@ impl PartialPath {
         let node = arena.extend(self.node, word_id, annotation, Some(token_ref));
         let (score_q16, octagram_score_q16, user_score_q16) = scored.scores;
         let is_penalized_embedded_ascii = edge.penalize_embedded_ascii && word.is_ascii();
+        let is_reservable_embedded_ascii = edge.reserve_embedded_ascii && word.is_ascii();
         Self {
             node,
             token_count: self.token_count + 1,
@@ -115,7 +116,7 @@ impl PartialPath {
             uses_penalized_embedded_literal: self.uses_penalized_embedded_literal
                 || is_penalized_embedded_ascii,
             has_reservable_embedded_ascii: self.has_reservable_embedded_ascii
-                || (is_penalized_embedded_ascii && edge.end.saturating_sub(edge.start) >= 2),
+                || is_reservable_embedded_ascii,
             last_word_id: word_id,
             previous_word_id: self.last_word_id,
         }

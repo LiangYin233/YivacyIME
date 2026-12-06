@@ -2497,6 +2497,116 @@ macro_rules! yivacy_tests {
             assert!(agu_out.candidates.iter().any(|c| c.candidate.text == "我买A股"));
             assert!(!agu_out.candidates.iter().any(|c| c.candidate.text == "我买爱国"));
         }
+
+        #[test]
+        fn mixed_embedded_reserve_apostrophe_partial_and_typo_rules_work() {
+            let mut entries = vec![
+                DictionaryEntry::from_syllables("我", ["wo"], 2_700_000),
+                DictionaryEntry::from_syllables("我真的", ["wo", "zhen", "de"], 2_000),
+                DictionaryEntry::from_syllables("特别爱", ["te", "bie", "ai"], 1_200),
+                DictionaryEntry::from_syllables("你", ["ni"], 1_500_000),
+                DictionaryEntry::from_syllables("爱你", ["ai", "ni"], 6_000),
+                DictionaryEntry::from_syllables("他", ["ta"], 1_500_000),
+                DictionaryEntry::from_syllables("非", ["fei"], 200_000),
+                DictionaryEntry::from_syllables("常", ["chang"], 200_000),
+                DictionaryEntry::from_syllables("今天", ["jin", "tian"], 500_000),
+                DictionaryEntry::from_syllables("不", ["bu"], 500_000),
+                DictionaryEntry::from_syllables("高", ["gao"], 300_000),
+                DictionaryEntry::from_syllables("很多", ["hen", "duo"], 300_000),
+                DictionaryEntry::from_syllables("我们都", ["wo", "men", "dou"], 2_000_000),
+                DictionaryEntry::from_syllables("很", ["hen"], 500_000),
+                DictionaryEntry::from_syllables("喜欢", ["xi", "huan"], 600_000),
+                DictionaryEntry::from_syllables("度", ["du"], 50_000),
+                DictionaryEntry::from_syllables("进度", ["jin", "du"], 1_500_000),
+                DictionaryEntry::from_syllables("通知", ["tong", "zhi"], 1_500_000),
+                DictionaryEntry::from_syllables("都统制", ["du", "tong", "zhi"], 10),
+                DictionaryEntry::from_syllables("经营", ["jing", "ying"], 100_000),
+                DictionaryEntry::from_syllables("范围", ["fan", "wei"], 100_000),
+                DictionaryEntry::from_syllables("应", ["ying"], 50_000),
+                DictionaryEntry::from_syllables("晋F", ["jin", "f"], 100),
+                DictionaryEntry::from_literal_code("Ni", "ni", 500),
+                DictionaryEntry::from_literal_code("Ta", "ta", 3_500),
+                DictionaryEntry::from_literal_code("IN", "in", 1_400_000),
+                DictionaryEntry::from_literal_code("bug", "bug", 300),
+                DictionaryEntry::from_literal_code("women", "women", 30_000),
+            ];
+            for i in 0..26 {
+                entries.push(DictionaryEntry::from_syllables(
+                    format!("拟{i:02}"),
+                    ["ni"],
+                    100_000 - i * 1_000,
+                ));
+                entries.push(DictionaryEntry::from_syllables(
+                    format!("不甘{i:02}"),
+                    ["bu", "g"],
+                    100_000 - i * 1_000,
+                ));
+            }
+            let dict = MemoryDictionary::new(entries);
+            let params = Arc::new(EngineParameters::default());
+            let run = |code: &str| {
+                refresh(
+                    &dict,
+                    None,
+                    None,
+                    None,
+                    &CandidateInput {
+                        code,
+                        context: &[],
+                        octagram_context: "",
+                        reranker_context: "",
+                        prior_utf16_len: 0,
+                        parameters: &params,
+                        previous_cache: None,
+                        cancellation: None,
+                    },
+                    &IdentityProjection,
+                )
+                .unwrap()
+                .unwrap()
+            };
+
+            let pure_zh = run("wozhendetebieaini");
+            assert_eq!(pure_zh.candidates[0].candidate.text, "我真的特别爱你");
+            assert!(!pure_zh.candidates.iter().any(|c| c.candidate.text.contains("Ni")));
+            assert!(pure_zh
+                .cache
+                .analysis
+                .edges
+                .iter()
+                .any(|e| e.code_str(&dict) == "ni" && e.penalize_embedded_ascii && !e.reserve_embedded_ascii));
+
+            let explicit = run("wozhendetebieai'ni");
+            assert!(explicit
+                .candidates
+                .iter()
+                .any(|c| c.candidate.text == "我真的特别爱Ni"));
+            assert!(explicit
+                .cache
+                .analysis
+                .edges
+                .iter()
+                .any(|e| e.code_str(&dict) == "ni" && !e.penalize_embedded_ascii && e.reserve_embedded_ascii));
+
+            let partial = run("tafeichang");
+            assert!(!partial.candidates.iter().any(|c| c.candidate.text == "Ta"));
+
+            let bug_mixed = run("jintianbughenduo");
+            assert!(bug_mixed.candidates.iter().any(|c| c.candidate.text == "今天bug很多"));
+
+            let women_zh = run("womendouhenxihuanta");
+            assert!(!women_zh
+                .candidates
+                .iter()
+                .any(|c| c.candidate.text.contains("women")));
+
+            let typo_in = run("indutongzhi");
+            assert_eq!(typo_in.candidates[0].candidate.text, "进度通知");
+
+            let typo_jinf = run("jinfyingfanwei");
+            assert!(!typo_jinf.cache.analysis.full_spelling_coverage);
+            assert_eq!(typo_jinf.candidates[0].candidate.text, "经营范围");
+        }
     };
     (analysis) => {
         use super::*;
@@ -2540,7 +2650,7 @@ macro_rules! yivacy_tests {
             .unwrap();
 
             assert!(analysis.full_spelling_coverage);
-            assert!(has_zero_penalty_full_spelling_path(code.len(), &analysis.edges));
+            assert!(has_zero_penalty_full_spelling_path(&dict, code.len(), &analysis.edges));
             assert!(
                 analysis
                     .edges

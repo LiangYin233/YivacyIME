@@ -189,10 +189,11 @@ pub(super) fn promote_exact_ascii_words<T>(
     arranged: &mut Vec<(T, CandidateRole)>,
     front_limit: usize,
     input_code_len: usize,
+    max_reserved: usize,
     as_candidate: impl Fn(&T) -> &Candidate,
 ) {
     let front_end = front_limit.min(arranged.len());
-    let max_reserved = MAX_RESERVED_FRONT_ASCII_WORDS.min(front_end.saturating_sub(1));
+    let max_reserved = max_reserved.min(front_end.saturating_sub(1));
     if max_reserved == 0 {
         return;
     }
@@ -382,18 +383,29 @@ impl<'a> CandidateRanker<'a> {
             let mut pending_stem: Option<(usize, String)> = None;
             if role == CandidateRole::ComposedSentence {
                 if is_ascii_reserved {
-                    let effective_score = if entry.uses_penalized_embedded_literal {
-                        entry
-                            .candidate
-                            .score_q16
-                            .saturating_add(ranking_defaults::EMBEDDED_LITERAL_PENALTY_Q16)
+                    if entry.uses_penalized_embedded_literal
+                        && !entry.has_reservable_embedded_ascii
+                        && best_complete_score.is_some()
+                    {
+                        continue;
+                    }
+                    let (effective_score, margin) = if entry.uses_penalized_embedded_literal {
+                        (
+                            entry
+                                .candidate
+                                .score_q16
+                                .saturating_add(ranking_defaults::EMBEDDED_LITERAL_PENALTY_Q16),
+                            ranking_defaults::PENALIZED_EMBEDDED_ASCII_MARGIN_Q16,
+                        )
                     } else {
-                        entry.candidate.score_q16
+                        (
+                            entry.candidate.score_q16,
+                            ranking_defaults::JUNK_SENTENCE_MARGIN_Q16,
+                        )
                     };
-                    if best_complete_score.is_some_and(|best| {
-                        effective_score
-                            < best.saturating_sub(ranking_defaults::JUNK_SENTENCE_MARGIN_Q16)
-                    }) {
+                    if best_complete_score
+                        .is_some_and(|best| effective_score < best.saturating_sub(margin))
+                    {
                         continue;
                     }
                     let key = MixedSentenceKey::from_text(&entry.candidate.text);
@@ -450,16 +462,34 @@ impl<'a> CandidateRanker<'a> {
         (retained, sentence_limit)
     }
 
-    fn has_complete_exact_non_abbr(&self, tagged: &[(RankedEntry, CandidateRole)]) -> bool {
-        tagged.iter().any(|(entry, role)| {
-            matches!(
-                role,
-                CandidateRole::ExactWord | CandidateRole::ComposedSentence
-            ) && !entry.candidate.is_abbreviation()
-                && !entry.candidate.is_correction()
-                && !entry.uses_penalized_embedded_literal
-                && usize::from(entry.candidate.consumed_code_len) == self.input_code_len
-        })
+    fn is_complete_exact_non_abbr(&self, entry: &RankedEntry, role: CandidateRole) -> bool {
+        matches!(
+            role,
+            CandidateRole::ExactWord | CandidateRole::ComposedSentence
+        ) && !entry.candidate.is_abbreviation()
+            && !entry.candidate.is_correction()
+            && !entry.uses_penalized_embedded_literal
+            && usize::from(entry.candidate.consumed_code_len) == self.input_code_len
+    }
+
+    fn display_tier_gates(&self, tagged: &[(RankedEntry, CandidateRole)]) -> (bool, bool) {
+        let has_separator = self.analysis.code().contains('\'');
+        let mut has_complete_exact = false;
+        let mut demote_corrections = self.analysis.full_spelling_coverage;
+        for (entry, role) in tagged {
+            if !self.is_complete_exact_non_abbr(entry, *role) {
+                continue;
+            }
+            has_complete_exact = true;
+            if *role == CandidateRole::ExactWord
+                || has_separator
+                || !crate::recall::is_ascii_word_text(&entry.candidate.text)
+            {
+                demote_corrections = true;
+                break;
+            }
+        }
+        (has_complete_exact, demote_corrections)
     }
 
     fn display_tier(
@@ -467,6 +497,7 @@ impl<'a> CandidateRanker<'a> {
         entry: &RankedEntry,
         role: CandidateRole,
         has_complete_exact_non_abbr: bool,
+        demote_corrections: bool,
     ) -> u8 {
         match role {
             CandidateRole::ExactWord | CandidateRole::ComposedSentence => {
@@ -493,7 +524,7 @@ impl<'a> CandidateRanker<'a> {
                 }
             }
             CandidateRole::Correction => {
-                if self.analysis.full_spelling_coverage || has_complete_exact_non_abbr {
+                if demote_corrections {
                     4
                 } else {
                     0
@@ -555,17 +586,29 @@ impl<'a> CandidateRanker<'a> {
         } else if self.single_syllable_query {
             tagged
         } else {
-            let has_complete_exact_non_abbr = self.has_complete_exact_non_abbr(&tagged);
+            let (has_complete_exact_non_abbr, demote_corrections) =
+                self.display_tier_gates(&tagged);
             tagged.sort_by_key(|(entry, role)| {
-                self.display_tier(entry, *role, has_complete_exact_non_abbr)
+                self.display_tier(
+                    entry,
+                    *role,
+                    has_complete_exact_non_abbr,
+                    demote_corrections,
+                )
             });
             tagged
         };
         if self.input_code_len >= 2 {
+            let max_reserved = if self.single_canonical_syllable {
+                1
+            } else {
+                MAX_RESERVED_FRONT_ASCII_WORDS
+            };
             promote_exact_ascii_words(
                 &mut arranged,
                 decoder_defaults::WORDS_BEFORE_SINGLE_CHARS,
                 self.input_code_len,
+                max_reserved,
                 |entry| &entry.candidate,
             );
         }

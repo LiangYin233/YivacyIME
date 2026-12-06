@@ -50,6 +50,7 @@ pub(crate) struct DecodedCandidate {
     pub(crate) match_kind: CandidateMatchKind,
     pub(crate) token_path: Vec<LearningToken>,
     pub(crate) uses_penalized_embedded_literal: bool,
+    pub(crate) has_reservable_embedded_ascii: bool,
 }
 
 /// Nested decode costs and work counts, populated with `benchmark-timings`.
@@ -926,14 +927,12 @@ impl BeamLattice {
         yivacy_rules::measure_stage!(timings, expand_prune_ns, {
             let end = edge.end;
             let is_correction = path.correction_edits > 0 || edge.correction_edits > 0;
-            let edge_allows_embedded_reserve =
-                edge.penalize_embedded_ascii && edge.end.saturating_sub(edge.start) >= 2;
             let can_early_break =
-                !edge_allows_embedded_reserve && !path.has_reservable_embedded_ascii;
+                !edge.reserve_embedded_ascii && !path.has_reservable_embedded_ascii;
             for scored in rank_scratch.drain_ranked() {
                 let is_embedded_ascii = !is_correction
                     && (path.has_reservable_embedded_ascii
-                        || (edge_allows_embedded_reserve && scored.entry.text().is_ascii()));
+                        || (edge.reserve_embedded_ascii && scored.entry.text().is_ascii()));
                 // A full destination beam already has enough eligible
                 // paths ahead of this entry and the rest of this edge.
                 if !self.accepts_score(end, scored.scores.0, is_correction, is_embedded_ascii) {
@@ -1147,6 +1146,7 @@ impl BeamLattice {
             match_kind,
             token_path,
             uses_penalized_embedded_literal: item.uses_penalized_embedded_literal,
+            has_reservable_embedded_ascii: item.has_reservable_embedded_ascii,
         }
     }
 }

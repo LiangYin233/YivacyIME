@@ -300,6 +300,7 @@ macro_rules! yivacy_tests {
                 is_abbreviation: false,
                 is_fuzzy: false,
                 penalize_embedded_ascii: false,
+                reserve_embedded_ascii: false,
             };
             let yi_bucket =
                 cache_gram.get_or_prepare_bucket(&dict, &yi_edge, &settings, Some(&model), false);
@@ -331,6 +332,7 @@ macro_rules! yivacy_tests {
                 is_abbreviation: false,
                 is_fuzzy: false,
                 penalize_embedded_ascii: false,
+                reserve_embedded_ascii: false,
             };
             let yishi_bucket =
                 cache_gram.get_or_prepare_bucket(&dict, &yishi_edge, &settings, Some(&model), true);
@@ -361,6 +363,7 @@ macro_rules! yivacy_tests {
                 is_abbreviation: false,
                 is_fuzzy: false,
                 penalize_embedded_ascii: false,
+                reserve_embedded_ascii: false,
             };
             let xian_bucket =
                 cache_gram.get_or_prepare_bucket(&dict, &xian_edge, &settings, Some(&model), false);
@@ -434,6 +437,7 @@ macro_rules! yivacy_tests {
                 is_abbreviation: false,
                 is_fuzzy: false,
                 penalize_embedded_ascii: false,
+                reserve_embedded_ascii: false,
             };
             let beam_edge = super::learned::BeamEdge {
                 edge: seg_edge.clone(),

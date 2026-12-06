@@ -37,6 +37,7 @@ fn merge_entry_winner(current: &mut RankedEntry, incoming: RankedEntry) {
         if !incoming.token_path.is_empty() {
             current.token_path = incoming.token_path;
             current.uses_penalized_embedded_literal = incoming.uses_penalized_embedded_literal;
+            current.has_reservable_embedded_ascii = incoming.has_reservable_embedded_ascii;
         }
         if incoming.key_id.is_some() {
             current.key_id = incoming.key_id;
@@ -49,6 +50,7 @@ fn merge_entry_winner(current: &mut RankedEntry, incoming: RankedEntry) {
     } else if current.token_path.is_empty() && !incoming.token_path.is_empty() {
         current.token_path = incoming.token_path;
         current.uses_penalized_embedded_literal = incoming.uses_penalized_embedded_literal;
+        current.has_reservable_embedded_ascii = incoming.has_reservable_embedded_ascii;
     }
 }
 

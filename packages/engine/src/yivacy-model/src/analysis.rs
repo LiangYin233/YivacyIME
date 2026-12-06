@@ -41,6 +41,7 @@ pub(crate) struct SegmentEdge {
     pub(crate) is_abbreviation: bool,
     pub(crate) is_fuzzy: bool,
     pub(crate) penalize_embedded_ascii: bool,
+    pub(crate) reserve_embedded_ascii: bool,
 }
 
 /// Syllable iterator over either a dictionary key or an owned edge reading.
@@ -87,6 +88,7 @@ impl SegmentEdge {
             is_abbreviation: false,
             is_fuzzy: false,
             penalize_embedded_ascii: false,
+            reserve_embedded_ascii: false,
         }
     }
 
@@ -464,13 +466,22 @@ pub(super) fn is_zero_penalty_full_spelling_edge(edge: &SegmentEdge) -> bool {
         && !edge.is_fuzzy
 }
 
-fn has_zero_penalty_full_spelling_path(input_len: usize, edges: &[SegmentEdge]) -> bool {
+fn edge_reading_is_pure_pinyin(dictionary: &MemoryDictionary, edge: &SegmentEdge) -> bool {
+    edge.reading_iter(dictionary)
+        .is_some_and(|mut syllables| syllables.all(yivacy_pinyin::is_pinyin_syllable))
+}
+
+fn has_zero_penalty_full_spelling_path(
+    dictionary: &MemoryDictionary,
+    input_len: usize,
+    edges: &[SegmentEdge],
+) -> bool {
     if input_len == 0 {
         return false;
     }
     let mut ends_by_start = vec![Vec::new(); input_len];
     for edge in edges {
-        if edge.has_reading()
+        if edge_reading_is_pure_pinyin(dictionary, edge)
             && is_zero_penalty_full_spelling_edge(edge)
             && edge.start < input_len
             && edge.end > edge.start
@@ -510,14 +521,17 @@ fn span_covered_by_pinyin(
     reachable[end]
 }
 
-fn mark_embedded_literal_edges(chars: &[char], edges: &mut [SegmentEdge]) {
+fn mark_embedded_literal_edges(
+    dictionary: &MemoryDictionary,
+    chars: &[char],
+    edges: &mut [SegmentEdge],
+) {
     let input_len = chars.len();
     if input_len == 0 {
         return;
     }
     let mut pinyin_ends_by_start = vec![Vec::new(); input_len];
     let mut exact_ends_by_start = vec![Vec::new(); input_len];
-    let mut pinyin_spans = Vec::new();
     for edge in &*edges {
         if edge.kind == SegmentKind::Exact
             && edge.start < input_len
@@ -525,9 +539,10 @@ fn mark_embedded_literal_edges(chars: &[char], edges: &mut [SegmentEdge]) {
             && edge.end <= input_len
         {
             exact_ends_by_start[edge.start].push(edge.end);
-            if edge.has_reading() && is_zero_penalty_full_spelling_edge(edge) {
+            if edge_reading_is_pure_pinyin(dictionary, edge)
+                && is_zero_penalty_full_spelling_edge(edge)
+            {
                 pinyin_ends_by_start[edge.start].push(edge.end);
-                pinyin_spans.push((edge.start, edge.end));
             }
         }
     }
@@ -561,19 +576,28 @@ fn mark_embedded_literal_edges(chars: &[char], edges: &mut [SegmentEdge]) {
         if edge.kind != SegmentKind::Exact
             || edge.has_reading()
             || (edge.start == 0 && edge.end == input_len)
-            || is_apostrophe_delimited_edge(chars, edge.start, edge.end)
         {
             continue;
         }
-        edge.penalize_embedded_ascii = pinyin_full_spelling_coverage
-            || span_covered_by_pinyin(&pinyin_ends_by_start, edge.start, edge.end, &mut reachable)
-            || (edge.end == edge.start + 1
-                && pinyin_spans
-                    .iter()
-                    .any(|&(start, end)| start <= edge.start && edge.end <= end))
-            || covering_literal_spans.iter().any(|&(start, end)| {
-                start <= edge.start && edge.end <= end && (start < edge.start || edge.end < end)
-            });
+        if is_apostrophe_delimited_edge(chars, edge.start, edge.end) {
+            edge.penalize_embedded_ascii = false;
+            edge.reserve_embedded_ascii = true;
+            continue;
+        }
+        let span_len = edge.end.saturating_sub(edge.start);
+        let subword_fragment = covering_literal_spans.iter().any(|&(start, end)| {
+            start <= edge.start && edge.end <= end && (start < edge.start || edge.end < end)
+        });
+        let covered_by_pinyin = !pinyin_full_spelling_coverage
+            && span_covered_by_pinyin(&pinyin_ends_by_start, edge.start, edge.end, &mut reachable);
+        edge.penalize_embedded_ascii =
+            span_len == 1 || pinyin_full_spelling_coverage || covered_by_pinyin || subword_fragment;
+        edge.reserve_embedded_ascii = !subword_fragment
+            && if edge.penalize_embedded_ascii {
+                span_len >= 2 && !yivacy_pinyin::is_pinyin_syllable(edge.code_str(dictionary))
+            } else {
+                span_len >= 3
+            };
     }
 }
 
@@ -642,7 +666,8 @@ fn apply_segment_edge_budget(
                 cancellation,
             )?;
             if primary_pruned {
-                post_full_spelling = has_zero_penalty_full_spelling_path(input_len, &pruned);
+                post_full_spelling =
+                    has_zero_penalty_full_spelling_path(dictionary, input_len, &pruned);
             }
             pruned
         } else {
@@ -690,13 +715,14 @@ fn segment_edges_inner_with_graph(
     if is_cancelled(cancellation) {
         return None;
     }
-    mark_embedded_literal_edges(&chars, &mut edges);
+    mark_embedded_literal_edges(dictionary, &chars, &mut edges);
     edges.retain(|edge| {
         edge.kind != SegmentKind::Exact
             || edge.has_reading()
             || lookup_edge_entries(dictionary, edge, 1).next().is_some()
     });
-    let full_spelling_coverage = has_zero_penalty_full_spelling_path(chars.len(), &edges);
+    let full_spelling_coverage =
+        has_zero_penalty_full_spelling_path(dictionary, chars.len(), &edges);
     edges.sort_by(|left, right| edge_order(dictionary, left, right));
     let (budgeted, full_spelling_coverage) = apply_segment_edge_budget(
         dictionary,
@@ -891,6 +917,7 @@ fn append_cross_boundary_transposition_edges(
                 is_abbreviation: false,
                 is_fuzzy: false,
                 penalize_embedded_ascii: false,
+                reserve_embedded_ascii: false,
             };
             let target_idx = if let Some((idx, _, _)) = existing {
                 edges[idx] = edge;
@@ -971,6 +998,7 @@ fn pinyin_code_edges_with_graph(
                 is_abbreviation: matched.is_abbreviation,
                 is_fuzzy: matched.is_fuzzy,
                 penalize_embedded_ascii: false,
+                reserve_embedded_ascii: false,
             })
             .collect(),
         cache,

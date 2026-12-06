@@ -166,51 +166,35 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn exact_ascii_reservation_keeps_chinese_first_and_promotes_english_onto_page_one() {
-            let mut arranged: Vec<(Candidate, CandidateRole)> = (0..8)
+            let make_candidate = |text: String, code: &str, score_q16: i32, role: CandidateRole| {
+                (
+                    Candidate {
+                        id: 0,
+                        text,
+                        consumed_code_len: code.len() as u16,
+                        code: code.into(),
+                        source: CandidateSource::Dictionary,
+                        score_q16,
+                        attributes: vec![],
+                        annotation: None,
+                    },
+                    role,
+                )
+            };
+            let mut arranged: Vec<_> = (0..8)
                 .map(|i| {
-                    (
-                        Candidate {
-                            id: 0,
-                            text: format!("中文词{i}"),
-                            consumed_code_len: 4,
-                            code: "make".into(),
-                            source: CandidateSource::Dictionary,
-                            score_q16: 5_000 - i as i32 * 100,
-                            attributes: vec![],
-                            annotation: None,
-                        },
+                    make_candidate(
+                        format!("中文词{i}"),
+                        "make",
+                        5_000 - i * 100,
                         CandidateRole::ExactWord,
                     )
                 })
                 .collect();
-            arranged.push((
-                Candidate {
-                    id: 0,
-                    text: "make".into(),
-                    consumed_code_len: 4,
-                    code: "make".into(),
-                    source: CandidateSource::Dictionary,
-                    score_q16: 100,
-                    attributes: vec![],
-                    annotation: None,
-                },
-                CandidateRole::ExactWord,
-            ));
-            arranged.push((
-                Candidate {
-                    id: 0,
-                    text: "Make".into(),
-                    consumed_code_len: 4,
-                    code: "make".into(),
-                    source: CandidateSource::Dictionary,
-                    score_q16: 50,
-                    attributes: vec![],
-                    annotation: None,
-                },
-                CandidateRole::ExactWord,
-            ));
+            arranged.push(make_candidate("make".into(), "make", 100, CandidateRole::ExactWord));
+            arranged.push(make_candidate("Make".into(), "make", 50, CandidateRole::ExactWord));
 
-            promote_exact_ascii_words(&mut arranged, 5, 4, |candidate| candidate);
+            promote_exact_ascii_words(&mut arranged, 5, 4, 2, |candidate| candidate);
             let front: Vec<_> = arranged[..5].iter().map(|(c, _)| c.text.as_str()).collect();
             assert_eq!(front, vec!["中文词0", "中文词1", "中文词2", "make", "Make"]);
             let tail: Vec<_> = arranged[5..].iter().map(|(c, _)| c.text.as_str()).collect();
@@ -218,6 +202,26 @@ macro_rules! yivacy_tests {
                 tail,
                 vec!["中文词3", "中文词4", "中文词5", "中文词6", "中文词7"]
             );
+
+            let mut single_syl: Vec<_> = (0..6)
+                .map(|i| {
+                    make_candidate(
+                        format!("字{i}"),
+                        "ai",
+                        5_000 - i * 100,
+                        CandidateRole::SingleChar,
+                    )
+                })
+                .collect();
+            for (text, score) in [("AI", 200), ("ai", 100)] {
+                single_syl.push(make_candidate(text.into(), "ai", score, CandidateRole::ExactWord));
+            }
+            promote_exact_ascii_words(&mut single_syl, 5, 2, 1, |candidate| candidate);
+            let single_front: Vec<_> = single_syl[..5]
+                .iter()
+                .map(|(c, _)| c.text.as_str())
+                .collect();
+            assert_eq!(single_front, vec!["字0", "字1", "字2", "字3", "AI"]);
         }
 
         #[test]

@@ -50,6 +50,7 @@ struct RankedEntry {
     lookup_code: Option<String>,
     token_path: Vec<LearningToken>,
     uses_penalized_embedded_literal: bool,
+    has_reservable_embedded_ascii: bool,
     is_prefix_completion: bool,
 }
 
@@ -67,6 +68,7 @@ impl RankedEntry {
             lookup_code,
             token_path: Vec::new(),
             uses_penalized_embedded_literal: false,
+            has_reservable_embedded_ascii: false,
             is_prefix_completion,
         }
     }
@@ -83,6 +85,7 @@ impl RankedEntry {
             lookup_code,
             token_path: Vec::new(),
             uses_penalized_embedded_literal: false,
+            has_reservable_embedded_ascii: false,
             is_prefix_completion,
         }
     }
@@ -219,6 +222,7 @@ impl<'a> CandidateRanker<'a> {
                     lookup_code: None,
                     token_path: decoded.token_path,
                     uses_penalized_embedded_literal: decoded.uses_penalized_embedded_literal,
+                    has_reservable_embedded_ascii: decoded.has_reservable_embedded_ascii,
                     is_prefix_completion,
                 });
             }

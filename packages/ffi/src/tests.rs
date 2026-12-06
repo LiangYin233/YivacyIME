@@ -53,46 +53,27 @@ macro_rules! yivacy_tests {
                     len: source_bytes.len(),
                     modified_unix_nanos: 0,
                 };
-                let mut image = null_mut();
-                let mut image_len = 0;
-                let mut json = null_mut();
-                let mut json_len = 0;
-                // SAFETY: Input slice and output slots are valid for the call.
-                let status = unsafe {
-                    yivacy_dictionary_compile_sources(
-                        &slice,
-                        1,
-                        0,
-                        &mut image,
-                        &mut image_len,
-                        &mut json,
-                        &mut json_len,
-                    )
-                };
-                let image_out = if image.is_null() {
-                    assert_eq!(image_len, 0);
-                    None
-                } else {
-                    // SAFETY: Compiler returned a buffer owned by this caller.
-                    let bytes = unsafe {
-                        let bytes = std::slice::from_raw_parts(image, image_len).to_vec();
-                        yivacy_buffer_free(image, image_len);
-                        bytes
+                let mut result = null_mut();
+                // SAFETY: Input slice and output slot are valid for the call.
+                let status =
+                    unsafe { yivacy_dictionary_compile_sources(&slice, 1, 0, &mut result) };
+                if result.is_null() {
+                    return (status, None, None);
+                }
+                // SAFETY: `result` is non-null and owned by this caller.
+                let (image_out, report) = unsafe {
+                    let view = &*yivacy_dict_compile_result_view(result);
+                    let image_out = if view.image_data.is_null() {
+                        assert_eq!(view.image_len, 0);
+                        None
+                    } else {
+                        Some(std::slice::from_raw_parts(view.image_data, view.image_len).to_vec())
                     };
-                    Some(bytes)
-                };
-                let report: Option<serde_json::Value> = if json.is_null() {
-                    assert_eq!(json_len, 0);
-                    None
-                } else {
-                    // SAFETY: Compiler returned a buffer owned by this caller.
-                    let report = unsafe {
-                        let report =
-                            serde_json::from_slice(std::slice::from_raw_parts(json, json_len));
-                        yivacy_buffer_free(json, json_len);
-                        report
-                    };
-                    Some(report.unwrap())
+                    let report_cstr = CStr::from_ptr(view.report_json).to_str().unwrap();
+                    assert_eq!(report_cstr.len(), view.report_json_len);
+                    let report: serde_json::Value = serde_json::from_str(report_cstr).unwrap();
+                    yivacy_dict_compile_result_destroy(result);
+                    (image_out, Some(report))
                 };
                 (status, image_out, report)
             };
@@ -619,21 +600,25 @@ macro_rules! yivacy_tests {
             // SAFETY: Valid store.
             assert_eq!(unsafe { yivacy_learning_store_flush(store) }, YIVACY_OK);
 
-            let mut export_ptr = null_mut();
-            let mut export_len = 0usize;
-            // SAFETY: Valid store and writable outputs.
+            let mut export_buf = null_mut();
+            // SAFETY: Valid store and writable output.
             assert_eq!(
-                unsafe { yivacy_learning_store_export_json(store, &mut export_ptr, &mut export_len) },
+                unsafe { yivacy_learning_store_export_json(store, &mut export_buf) },
                 YIVACY_OK
             );
-            assert!(!export_ptr.is_null());
-            assert!(export_len > 0);
-            // SAFETY: `export_ptr` covers `export_len` readable bytes.
-            let exported = unsafe { std::slice::from_raw_parts(export_ptr, export_len) }.to_vec();
-            // SAFETY: Free buffer returned by `export_json`.
-            unsafe {
-                yivacy_buffer_free(export_ptr, export_len);
-            }
+            assert!(!export_buf.is_null());
+            // SAFETY: `export_buf` is valid; `view.data` covers `view.len` readable bytes plus NUL.
+            let exported = unsafe {
+                let view = &*yivacy_buffer_view(export_buf);
+                assert!(view.len > 0);
+                let slice = std::slice::from_raw_parts(view.data, view.len).to_vec();
+                assert_eq!(
+                    CStr::from_ptr(view.data.cast()).to_bytes().len(),
+                    view.len
+                );
+                yivacy_buffer_destroy(export_buf);
+                slice
+            };
 
             // SAFETY: Valid store.
             assert_eq!(

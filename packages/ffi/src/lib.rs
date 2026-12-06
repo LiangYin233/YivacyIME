@@ -7,14 +7,19 @@ mod snapshot;
 
 pub use dictionary::yivacy_dictionary_validate;
 #[cfg(feature = "dict-compiler")]
-pub use dictionary::{yivacy_dictionary_compile_sources, YivacyDictSourceSlice};
+pub use dictionary::{
+    yivacy_dict_compile_result_destroy, yivacy_dict_compile_result_view,
+    yivacy_dictionary_compile_sources, YivacyDictCompileResult, YivacyDictCompileView,
+    YivacyDictSourceSlice,
+};
 pub use engine::{
-    yivacy_engine_destroy, yivacy_engine_dictionary_size, yivacy_engine_open,
-    yivacy_engine_open_options_init, yivacy_learning_store_clear, yivacy_learning_store_destroy,
-    yivacy_learning_store_export_json, yivacy_learning_store_flush,
-    yivacy_learning_store_merge_json, yivacy_learning_store_open, YivacyBufferReleaseFn,
-    YivacyBytesView, YivacyClockFn, YivacyEngine, YivacyEngineOpenOptions, YivacyExtensionConfig,
-    YivacyLearningStore, YivacyLocalDateTime,
+    yivacy_buffer_destroy, yivacy_buffer_view, yivacy_engine_destroy,
+    yivacy_engine_dictionary_size, yivacy_engine_open, yivacy_engine_open_options_init,
+    yivacy_learning_store_clear, yivacy_learning_store_destroy, yivacy_learning_store_export_json,
+    yivacy_learning_store_flush, yivacy_learning_store_merge_json, yivacy_learning_store_open,
+    YivacyBuffer, YivacyBufferReleaseFn, YivacyBufferView, YivacyBytesView, YivacyClockFn,
+    YivacyEngine, YivacyEngineOpenOptions, YivacyExtensionConfig, YivacyLearningStore,
+    YivacyLocalDateTime,
 };
 pub use session::{
     yivacy_query_destroy, yivacy_query_result_destroy, yivacy_query_run,
@@ -98,26 +103,6 @@ pub extern "C" fn yivacy_ffi_abi_version() -> u32 {
 #[no_mangle]
 pub extern "C" fn yivacy_ffi_engine_version() -> *const c_char {
     ENGINE_VERSION_BYTES.as_ptr().cast()
-}
-
-/// Frees a byte buffer returned by a C ABI function.
-///
-/// # Safety
-///
-/// `ptr` must be null or a buffer pointer returned alongside `len` by the
-/// library. A buffer must be freed exactly once.
-#[no_mangle]
-pub unsafe extern "C" fn yivacy_buffer_free(ptr: *mut u8, len: usize) {
-    if ptr.is_null() || len == 0 {
-        return;
-    }
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        let slice_ptr = std::ptr::slice_from_raw_parts_mut(ptr, len);
-        // SAFETY: `ptr` and `len` originate from `Box<[u8]>::into_raw`.
-        unsafe {
-            drop(Box::from_raw(slice_ptr));
-        }
-    }));
 }
 
 pub(crate) fn ffi_guard(op: impl FnOnce() -> Result<(), YivacyError>) -> u32 {

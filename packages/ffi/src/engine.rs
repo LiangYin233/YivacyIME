@@ -286,25 +286,38 @@ pub unsafe extern "C" fn yivacy_learning_store_flush(store: *const YivacyLearnin
     })
 }
 
-/// Exports user learning data as UTF-8 JSON allocated for [`crate::yivacy_buffer_free`].
+/// Borrowed view of an opaque [`YivacyBuffer`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct YivacyBufferView {
+    pub data: *const u8,
+    pub len: usize,
+}
+
+/// Opaque handle owning a byte buffer returned by the FFI (e.g. JSON export).
+pub struct YivacyBuffer {
+    _bytes: Box<[u8]>,
+    view: YivacyBufferView,
+}
+
+/// Exports user learning data as a [`YivacyBuffer`] (NUL-terminated UTF-8 JSON;
+/// `view.len` excludes the trailing NUL).
 ///
 /// # Safety
 ///
-/// `store` must be a valid store handle, and `out_bytes`/`out_len` must be valid writable pointers.
+/// `store` must be a valid store handle, and `out_buffer` must be a valid writable pointer.
 #[no_mangle]
 pub unsafe extern "C" fn yivacy_learning_store_export_json(
     store: *const YivacyLearningStore,
-    out_bytes: *mut *mut u8,
-    out_len: *mut usize,
+    out_buffer: *mut *mut YivacyBuffer,
 ) -> u32 {
     ffi_guard(|| {
-        if out_bytes.is_null() || out_len.is_null() {
+        if out_buffer.is_null() {
             return Err(YivacyError::new(ErrorCode::InvalidInput));
         }
-        // SAFETY: `out_bytes` and `out_len` are non-null and writable per contract.
+        // SAFETY: `out_buffer` is non-null and writable per contract.
         unsafe {
-            *out_bytes = null_mut();
-            *out_len = 0;
+            *out_buffer = null_mut();
         }
         if store.is_null() {
             return Err(YivacyError::new(ErrorCode::InvalidHandle));
@@ -313,15 +326,21 @@ pub unsafe extern "C" fn yivacy_learning_store_export_json(
         {
             // SAFETY: `store` is non-null and valid.
             let store = unsafe { &*store };
-            let bytes = store.inner.export_json()?;
+            let mut bytes = store.inner.export_json()?;
             let len = bytes.len();
-            if len > 0 {
-                let raw = Box::into_raw(bytes.into_boxed_slice()).cast::<u8>();
-                // SAFETY: `out_bytes` and `out_len` are valid and writable.
-                unsafe {
-                    *out_bytes = raw;
-                    *out_len = len;
-                }
+            bytes.push(0);
+            let boxed = bytes.into_boxed_slice();
+            let view = YivacyBufferView {
+                data: boxed.as_ptr(),
+                len,
+            };
+            let handle = Box::new(YivacyBuffer {
+                _bytes: boxed,
+                view,
+            });
+            // SAFETY: `out_buffer` is valid and writable.
+            unsafe {
+                *out_buffer = Box::into_raw(handle);
             }
             Ok(())
         }
@@ -330,6 +349,41 @@ pub unsafe extern "C" fn yivacy_learning_store_export_json(
             Err(YivacyError::new(ErrorCode::UnsupportedPack))
         }
     })
+}
+
+/// Returns the borrowed view of a [`YivacyBuffer`].
+///
+/// # Safety
+///
+/// `buffer` must be null or a valid pointer returned by
+/// [`yivacy_learning_store_export_json`].
+#[no_mangle]
+pub unsafe extern "C" fn yivacy_buffer_view(
+    buffer: *const YivacyBuffer,
+) -> *const YivacyBufferView {
+    if buffer.is_null() {
+        return std::ptr::null();
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: `buffer` is non-null and valid per contract.
+        let buffer = unsafe { &*buffer };
+        &buffer.view as *const YivacyBufferView
+    }))
+    .unwrap_or(std::ptr::null())
+}
+
+/// Destroys a [`YivacyBuffer`] handle.
+///
+/// # Safety
+///
+/// `buffer` must be null or a unique pointer returned by
+/// [`yivacy_learning_store_export_json`].
+#[no_mangle]
+pub unsafe extern "C" fn yivacy_buffer_destroy(buffer: *mut YivacyBuffer) {
+    // SAFETY: Caller passes null or a unique handle.
+    unsafe {
+        destroy_boxed(buffer);
+    }
 }
 
 /// Atomically merges a validated user learning JSON backup into `store`.

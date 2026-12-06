@@ -88,6 +88,8 @@ typedef struct YivacySession YivacySession;
 typedef struct YivacySnapshot YivacySnapshot;
 typedef struct YivacyCandidateQuery YivacyCandidateQuery;
 typedef struct YivacyCandidateQueryResult YivacyCandidateQueryResult;
+typedef struct YivacyBuffer YivacyBuffer;
+typedef struct YivacyDictCompileResult YivacyDictCompileResult;
 
 typedef struct YivacyLocalDateTime {
     int32_t year;
@@ -186,38 +188,54 @@ typedef struct YivacySnapshotView {
     YivacyCommitView committed;
 } YivacySnapshotView;
 
+typedef struct YivacyBufferView {
+    const uint8_t *data;
+    size_t len;
+} YivacyBufferView;
+
+typedef struct YivacyDictCompileView {
+    const uint8_t *image_data; /* NULL when compilation failed with row errors */
+    size_t image_len;
+    const char *report_json; /* NUL-terminated UTF-8 */
+    size_t report_json_len;
+} YivacyDictCompileView;
+
 uint32_t yivacy_ffi_abi_version(void);
 const char *yivacy_ffi_engine_version(void);
 
 void yivacy_engine_open_options_init(YivacyEngineOpenOptions *out_options);
-void yivacy_buffer_free(uint8_t *ptr, size_t len);
+
+/* Shared byte buffer view and destructor (used by yivacy_learning_store_export_json). */
+const YivacyBufferView *yivacy_buffer_view(const YivacyBuffer *buffer);
+void yivacy_buffer_destroy(YivacyBuffer *buffer);
 
 /* Fully validate a compiled image buffer. Keep the bytes immutable during the call. */
 uint32_t yivacy_dictionary_validate(const uint8_t *image_bytes, size_t image_len);
 
 /* Exported by builds with the Cargo feature "dict-compiler".
- * Compiles in-memory `*.dict.yaml` sources into a compiled dictionary image
- * buffer and a UTF-8 JSON report.
- * Row errors return YIVACY_ERR_PARSE with out_image = NULL and a JSON report.
+ * Compiles in-memory `*.dict.yaml` sources into a YivacyDictCompileResult.
+ * Row errors return YIVACY_ERR_PARSE with a non-null out_result whose
+ * image_data is NULL and report_json describes the errors.
  * A max_warnings value of zero retains only the warning count.
- * Release each non-null out_image and out_json with yivacy_buffer_free. */
+ * Inspect via yivacy_dict_compile_result_view and free with
+ * yivacy_dict_compile_result_destroy. */
 uint32_t yivacy_dictionary_compile_sources(
     const YivacyDictSourceSlice *sources,
     size_t source_count,
     size_t max_warnings,
-    uint8_t **out_image,
-    size_t *out_image_len,
-    uint8_t **out_json,
-    size_t *out_json_len
+    YivacyDictCompileResult **out_result
 );
+const YivacyDictCompileView *yivacy_dict_compile_result_view(
+    const YivacyDictCompileResult *result
+);
+void yivacy_dict_compile_result_destroy(YivacyDictCompileResult *result);
 
 /* Learning store lifecycle and user data maintenance. */
 uint32_t yivacy_learning_store_open(const char *db_path, YivacyLearningStore **out_store);
 uint32_t yivacy_learning_store_flush(const YivacyLearningStore *store);
 uint32_t yivacy_learning_store_export_json(
     const YivacyLearningStore *store,
-    uint8_t **out_bytes,
-    size_t *out_len
+    YivacyBuffer **out_buffer
 );
 uint32_t yivacy_learning_store_merge_json(
     const YivacyLearningStore *store,

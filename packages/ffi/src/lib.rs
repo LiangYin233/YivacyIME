@@ -1,9 +1,13 @@
 //! Portable C ABI facade for [`yivacy_engine`] and [`yivacy_user`].
 
+mod dictionary;
 mod engine;
 mod session;
 mod snapshot;
 
+#[cfg(feature = "dict-compiler")]
+pub use dictionary::yivacy_dictionary_compile_directory;
+pub use dictionary::yivacy_dictionary_validate;
 pub use engine::{
     yivacy_engine_destroy, yivacy_engine_dictionary_size, yivacy_engine_open,
     yivacy_engine_open_options_init, yivacy_learning_store_clear, yivacy_learning_store_destroy,
@@ -95,12 +99,12 @@ pub extern "C" fn yivacy_ffi_engine_version() -> *const c_char {
     ENGINE_VERSION_BYTES.as_ptr().cast()
 }
 
-/// Frees a byte buffer previously allocated by `yivacy_learning_store_export_json`.
+/// Frees a byte buffer returned by a C ABI function.
 ///
 /// # Safety
 ///
-/// `ptr` must be null or a pointer returned alongside `len` by
-/// [`yivacy_learning_store_export_json`], and must not be freed twice.
+/// `ptr` must be null or a buffer pointer returned alongside `len` by the
+/// library. A buffer must be freed exactly once.
 #[no_mangle]
 pub unsafe extern "C" fn yivacy_buffer_free(ptr: *mut u8, len: usize) {
     if ptr.is_null() || len == 0 {
@@ -108,7 +112,7 @@ pub unsafe extern "C" fn yivacy_buffer_free(ptr: *mut u8, len: usize) {
     }
     let _ = catch_unwind(AssertUnwindSafe(|| {
         let slice_ptr = std::ptr::slice_from_raw_parts_mut(ptr, len);
-        // SAFETY: `ptr` and `len` originate from `Box<[u8]>::into_raw` in `export_json`.
+        // SAFETY: `ptr` and `len` originate from `Box<[u8]>::into_raw`.
         unsafe {
             drop(Box::from_raw(slice_ptr));
         }

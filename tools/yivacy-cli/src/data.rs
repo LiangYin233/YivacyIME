@@ -3,7 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use yivacy_host::{DataRoot, DataTransaction, InstalledResources};
-use yivacy_rime_import::{build_directory, DiagnosticSeverity};
+use yivacy_rime_import::build_directory;
 
 const LOCK_RETRY_ATTEMPTS: usize = 15;
 const LOCK_RETRY_DELAY: Duration = Duration::from_millis(50);
@@ -112,11 +112,7 @@ fn init_data(
             ),
         )
     })?;
-    if report
-        .diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
-    {
+    if report.error_count != 0 {
         return Err((3, "bundled dictionary contains invalid entries".to_owned()));
     }
     let manifest = serde_json::to_vec_pretty(&report.manifest).map_err(|error| {

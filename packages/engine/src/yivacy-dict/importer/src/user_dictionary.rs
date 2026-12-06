@@ -25,11 +25,7 @@ pub fn parse_user_dictionary(bytes: &[u8]) -> Result<UserDictionaryImportBatch, 
     let header = parser
         .parse_header(&value, "", &mut None)
         .ok_or_else(parse_error)?;
-    if parser
-        .diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic.severity == super::DiagnosticSeverity::Error)
-    {
+    if parser.error_count != 0 {
         return Err(parse_error());
     }
 

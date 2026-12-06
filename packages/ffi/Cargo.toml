@@ -14,14 +14,15 @@ crate-type = ["rlib", "staticlib"]
 default = ["neural-reranker", "user-learning"]
 neural-reranker = ["yivacy-engine/neural-reranker"]
 user-learning = ["dep:yivacy-user"]
+dict-compiler = ["dep:serde", "dep:yivacy-rime-import"]
 
 [dependencies]
+serde = { workspace = true, optional = true }
 serde_json.workspace = true
-yivacy-engine.workspace = true
-yivacy-user = { workspace = true, optional = true }
-
-[dev-dependencies]
 yivacy-dict.workspace = true
+yivacy-engine.workspace = true
+yivacy-rime-import = { workspace = true, optional = true }
+yivacy-user = { workspace = true, optional = true }
 
 [lints]
 workspace = true

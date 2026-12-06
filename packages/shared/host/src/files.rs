@@ -3,8 +3,12 @@
 use crate::DataError;
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use tempfile::NamedTempFile;
+
+pub use yivacy_dict_source::{
+    discover_dictionary_sources, has_dictionary_sources, DictionarySourceFile,
+};
 
 /// Computes a lowercase hex SHA-256 digest from an active hasher.
 pub fn sha256_hex(digest: sha2::Sha256) -> String {
@@ -31,74 +35,6 @@ pub fn sha256_file(path: &Path) -> io::Result<String> {
         }
         digest.update(&buffer[..read]);
     }
-}
-
-/// One discovered top-level `*.dict.yaml` dictionary source file.
-pub struct DictionarySourceFile {
-    pub file: String,
-    pub stem: String,
-    pub path: PathBuf,
-    pub bytes: u64,
-    pub modified_unix_nanos: u64,
-}
-
-/// Modification time in nanoseconds since the Unix epoch, or zero when unavailable.
-pub fn modified_unix_nanos(metadata: &std::fs::Metadata) -> u64 {
-    metadata
-        .modified()
-        .ok()
-        .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |duration| duration.as_nanos() as u64)
-}
-
-fn dictionary_source_parts(file_name: &std::ffi::OsStr) -> Option<(&str, &str)> {
-    let file = file_name.to_str()?;
-    let stem = file
-        .strip_suffix(crate::DataRoot::DICTIONARY_SOURCE_SUFFIX)
-        .filter(|stem| !stem.is_empty())?;
-    Some((file, stem))
-}
-
-/// Reports whether `dir` contains at least one top-level `*.dict.yaml` source file.
-pub fn has_dictionary_sources(dir: &Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return false;
-    };
-    for entry in entries.flatten() {
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        if file_type.is_file() && dictionary_source_parts(&entry.file_name()).is_some() {
-            return true;
-        }
-    }
-    false
-}
-
-/// Lists top-level `*.dict.yaml` dictionary sources under `dir`, sorted by file name.
-pub fn discover_dictionary_sources(dir: &Path) -> io::Result<Vec<DictionarySourceFile>> {
-    let entries = std::fs::read_dir(dir)?;
-    let mut sources = Vec::new();
-    for entry in entries {
-        let entry = entry?;
-        if !entry.file_type()?.is_file() {
-            continue;
-        }
-        let file_name = entry.file_name();
-        let Some((file, stem)) = dictionary_source_parts(&file_name) else {
-            continue;
-        };
-        let metadata = entry.metadata()?;
-        sources.push(DictionarySourceFile {
-            file: file.to_owned(),
-            stem: stem.to_owned(),
-            path: entry.path(),
-            bytes: metadata.len(),
-            modified_unix_nanos: modified_unix_nanos(&metadata),
-        });
-    }
-    sources.sort_by(|left, right| left.file.cmp(&right.file));
-    Ok(sources)
 }
 
 /// Finds the first unused `import-*` name, including ids reserved by configuration.

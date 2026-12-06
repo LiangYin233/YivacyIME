@@ -9,13 +9,16 @@ use pinyin::{Pinyin, ToPinyinMulti};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, BufWriter};
 use std::path::Path;
 use std::sync::OnceLock;
 use yivacy_dict::{DictionaryBuilder, DictionaryEntry, DictionaryInsertOutcome, MemoryDictionary};
-use yivacy_host::files::{
-    discover_dictionary_sources, modified_unix_nanos, sha256_hex, DictionarySourceFile,
+use yivacy_dict_source::{
+    discover_dictionary_sources, modified_unix_nanos, DictionarySourceFile,
+    DICTIONARY_SOURCE_SUFFIX,
 };
-pub use yivacy_host::{BuildManifest, DiagnosticSeverity, ImportDiagnostic, SourceFile};
+pub use yivacy_dict_source::{BuildManifest, DiagnosticSeverity, ImportDiagnostic, SourceFile};
 use yivacy_pinyin::{
     canonicalize_syllable, flatten_code, infer_reading, is_erased_spelling, is_pinyin_syllable,
     normalize_code_char, MAX_CODE_LENGTH,
@@ -28,10 +31,28 @@ mod user_dictionary;
 pub use user_dictionary::{parse_user_dictionary, render_user_dictionary};
 
 /// Result of compiling one source file or a whole source directory.
-pub struct BuildReport {
-    pub dictionary: MemoryDictionary,
+pub struct BuildReport<T = MemoryDictionary> {
+    pub dictionary: T,
     pub manifest: BuildManifest,
     pub diagnostics: Vec<ImportDiagnostic>,
+    pub warning_count: usize,
+    pub error_count: usize,
+}
+
+/// Maximum number of row diagnostics retained in the report per severity.
+#[derive(Clone, Copy, Debug)]
+pub struct BuildOptions {
+    pub max_warnings: usize,
+    pub max_errors: usize,
+}
+
+impl Default for BuildOptions {
+    fn default() -> Self {
+        Self {
+            max_warnings: 128,
+            max_errors: 128,
+        }
+    }
 }
 
 /// Compiles every top-level `*.dict.yaml` under `dir` into one dictionary.
@@ -40,23 +61,31 @@ pub struct BuildReport {
 /// parse error, while an empty source set builds an empty dictionary; per-row
 /// problems are reported through the build diagnostics.
 pub fn build_directory(dir: &Path) -> Result<BuildReport, YivacyError> {
-    let sources = discover_sources(dir)?;
-    let mut digest = Sha256::new();
-    let mut state = BuildState::default();
-    let mut files = Vec::with_capacity(sources.len());
-    for source in &sources {
-        let bytes = std::fs::read(&source.path).map_err(|_| YivacyError::new(ErrorCode::Io))?;
-        hash_source(&source.file, &bytes, &mut digest);
-        let contents =
-            std::str::from_utf8(&bytes).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
-        files.push(state.parse_file(
-            &source.file,
-            contents,
-            bytes.len() as u64,
-            source.modified_unix_nanos,
-        ));
-    }
-    state.finish(sha256_hex(digest), files)
+    parse_directory(dir, BuildOptions::default())?.finish_in_memory()
+}
+
+/// Compiles a directory into a new caller-owned staging file.
+///
+/// Source diagnostics are returned in the report. The compiler creates the
+/// file only after parsing succeeds and removes partial output on write errors.
+/// The caller must keep the staging path exclusively owned until the call returns.
+pub fn build_directory_to_file(
+    dir: &Path,
+    options: BuildOptions,
+    image: &Path,
+) -> Result<BuildReport<()>, YivacyError> {
+    parse_directory(dir, options)?.finish(|builder| {
+        let file = File::create_new(image).map_err(read_error)?;
+        let written = builder.write_image(BufWriter::new(&file)).and_then(|rows| {
+            file.sync_all().map_err(read_error)?;
+            Ok(rows)
+        });
+        drop(file);
+        if written.is_err() {
+            fs::remove_file(image).map_err(read_error)?;
+        }
+        written.map(|rows| ((), rows))
+    })
 }
 
 /// Compiles a single dictionary source file.
@@ -65,35 +94,34 @@ pub fn build_file(path: &Path) -> Result<BuildReport, YivacyError> {
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or_else(|| YivacyError::new(ErrorCode::Parse))?;
-    let bytes = std::fs::read(path).map_err(|_| YivacyError::new(ErrorCode::Io))?;
-    let modified = std::fs::metadata(path)
-        .ok()
-        .map_or(0, |metadata| modified_unix_nanos(&metadata));
-    build_source(name, &bytes, bytes.len() as u64, modified)
+    let mut state = BuildState::default();
+    state.add_file(name, path)?;
+    state.finish_in_memory()
 }
 
 /// Computes the digest of the current source set so callers can detect staleness.
 pub fn source_digest(dir: &Path) -> Result<String, YivacyError> {
     let mut digest = Sha256::new();
     for source in discover_sources(dir)? {
-        let bytes = std::fs::read(&source.path).map_err(|_| YivacyError::new(ErrorCode::Io))?;
-        hash_source(&source.file, &bytes, &mut digest);
+        let file = File::open(&source.path).map_err(read_error)?;
+        let bytes = file.metadata().map_err(read_error)?.len();
+        hash_source_prefix(&source.file, bytes, &mut digest);
+        if io::copy(&mut BufReader::new(file), &mut digest).map_err(read_error)? != bytes {
+            return Err(YivacyError::new(ErrorCode::Io));
+        }
     }
-    Ok(sha256_hex(digest))
+    Ok(format!("{:x}", digest.finalize()))
 }
 
-fn build_source(
-    name: &str,
-    bytes: &[u8],
-    source_bytes: u64,
-    modified: u64,
-) -> Result<BuildReport, YivacyError> {
-    let contents = std::str::from_utf8(bytes).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
-    let mut digest = Sha256::new();
-    hash_source(name, bytes, &mut digest);
-    let mut state = BuildState::default();
-    let source = state.parse_file(name, contents, source_bytes, modified);
-    state.finish(sha256_hex(digest), vec![source])
+fn parse_directory(dir: &Path, options: BuildOptions) -> Result<BuildState, YivacyError> {
+    let mut state = BuildState {
+        options,
+        ..BuildState::default()
+    };
+    for source in discover_sources(dir)? {
+        state.add_file(&source.file, &source.path)?;
+    }
+    Ok(state)
 }
 
 /// Lists the accepted source files sorted by file name.
@@ -108,11 +136,18 @@ fn discover_sources(dir: &Path) -> Result<Vec<DictionarySourceFile>, YivacyError
 }
 
 /// Feeds one source file into the digest in the order the manifest records it.
-fn hash_source(file: &str, bytes: &[u8], digest: &mut Sha256) {
+fn hash_source_prefix(file: &str, bytes: u64, digest: &mut Sha256) {
     digest.update(file.as_bytes());
     digest.update([0u8]);
-    digest.update((bytes.len() as u64).to_le_bytes());
-    digest.update(bytes);
+    digest.update(bytes.to_le_bytes());
+}
+
+fn read_error(error: io::Error) -> YivacyError {
+    YivacyError::new(if error.kind() == io::ErrorKind::InvalidData {
+        ErrorCode::Parse
+    } else {
+        ErrorCode::Io
+    })
 }
 
 /// Column layout and code kind of one source file header.
@@ -126,6 +161,11 @@ struct RimeHeader {
 struct BuildState {
     builder: DictionaryBuilder,
     diagnostics: Vec<ImportDiagnostic>,
+    options: BuildOptions,
+    warning_count: usize,
+    error_count: usize,
+    digest: Sha256,
+    files: Vec<SourceFile>,
     opencc: OnceLock<OpenCC>,
 }
 
@@ -164,24 +204,39 @@ impl BuildState {
     }
 
     fn error(&mut self, file: &str, line: u32, message: impl Into<String>) {
-        self.push_diagnostic(DiagnosticSeverity::Error, file, line, message);
+        self.error_count += 1;
+        if self.error_count <= self.options.max_errors {
+            self.push_diagnostic(DiagnosticSeverity::Error, file, line, message);
+        }
     }
 
     fn warn(&mut self, file: &str, line: u32, message: impl Into<String>) {
-        self.push_diagnostic(DiagnosticSeverity::Warning, file, line, message);
+        self.warning_count += 1;
+        if self.warning_count <= self.options.max_warnings {
+            self.push_diagnostic(DiagnosticSeverity::Warning, file, line, message);
+        }
     }
 
     /// Parses one source file, appending its rows and diagnostics.
-    fn parse_file(
-        &mut self,
-        file: &str,
-        contents: &str,
-        source_bytes: u64,
-        modified: u64,
-    ) -> SourceFile {
-        let (header, row_start, rows) = scan_yaml_header(contents);
+    fn add_file(&mut self, file: &str, path: &Path) -> Result<(), YivacyError> {
+        let source = File::open(path).map_err(read_error)?;
+        let metadata = source.metadata().map_err(read_error)?;
+        let mut reader = BufReader::new(source);
+        let mut header = String::new();
+        let mut line = String::new();
+        let mut header_lines = 0;
+        hash_source_prefix(file, metadata.len(), &mut self.digest);
+        while reader.read_line(&mut line).map_err(read_error)? != 0 {
+            header.push_str(&line);
+            header_lines += 1;
+            if line.trim() == "..." {
+                break;
+            }
+            line.clear();
+        }
+        self.digest.update(header.as_bytes());
         let mut name = None;
-        let parsed = match serde_yaml::from_str::<serde_yaml::Value>(header) {
+        let parsed = match serde_yaml::from_str::<serde_yaml::Value>(&header) {
             Ok(value) => self.parse_header(&value, file, &mut name),
             Err(_) => {
                 self.error(file, 1, "invalid_yaml_header");
@@ -192,18 +247,37 @@ impl BuildState {
                 })
             }
         };
-        let accepted_rows = if let Some(header) = parsed {
-            self.parse_rows(file, rows, row_start, &header)
-        } else {
-            0
-        };
-        SourceFile {
+        let columns =
+            parsed.map(|header| (ColumnLayout::from_header(&header), header.literal_codes));
+        let mut bytes = header.len() as u64;
+        let mut rows = 0;
+        let mut line_number = header_lines;
+        drop(header);
+        loop {
+            line.clear();
+            let read = reader.read_line(&mut line).map_err(read_error)?;
+            if read == 0 {
+                break;
+            }
+            self.digest.update(line.as_bytes());
+            bytes += read as u64;
+            line_number += 1;
+            if let Some((layout, literal_codes)) = &columns {
+                rows +=
+                    usize::from(self.parse_row(file, line_number, &line, layout, *literal_codes));
+            }
+        }
+        if bytes != metadata.len() {
+            return Err(YivacyError::new(ErrorCode::Io));
+        }
+        self.files.push(SourceFile {
             file: file.to_owned(),
             name: name.unwrap_or_else(|| default_name(file)),
-            rows: accepted_rows,
-            bytes: source_bytes,
-            modified_unix_nanos: modified,
-        }
+            rows,
+            bytes,
+            modified_unix_nanos: modified_unix_nanos(&metadata),
+        });
+        Ok(())
     }
 
     fn parse_header(
@@ -290,75 +364,61 @@ impl BuildState {
         })
     }
 
-    fn parse_rows(
+    fn parse_row(
         &mut self,
         file: &str,
-        rows: &str,
-        row_start: usize,
-        header: &RimeHeader,
-    ) -> usize {
-        let mut accepted_rows = 0usize;
-        let layout = ColumnLayout::from_header(header);
-        let mut tab_parts = Vec::new();
-        let mut ws_tokens = Vec::new();
-        for (offset, line) in rows.lines().enumerate() {
-            let line_number = (row_start + offset) as u32;
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continue;
-            }
-            let Some(fields) = parse_rime_row(trimmed, &layout, &mut tab_parts, &mut ws_tokens)
-            else {
-                self.error(file, line_number, "row_has_too_few_columns");
-                continue;
-            };
-            let raw_text = fields.text;
-            let text = self.to_simplified(raw_text.as_ref()).into_owned();
-            if !is_valid_entry_text(&text) {
-                self.error(file, line_number, "text_is_empty_or_too_long");
-                continue;
-            }
-            let weight = match fields.weight {
-                Some("") | None => 0,
-                Some(value) => match parse_weight(value) {
-                    Some(weight) => weight,
-                    None => {
-                        self.warn(file, line_number, "weight_is_invalid");
-                        continue;
-                    }
-                },
-            };
-            let annotation = fields
-                .annotation
-                .map(|value| self.to_simplified(value).into_owned());
-            if annotation
-                .as_deref()
-                .is_some_and(|value| !is_valid_entry_text(value))
-            {
-                self.error(file, line_number, "annotation_is_too_long");
-                continue;
-            }
-
-            let target = RowTarget {
-                file,
-                line_number,
-                weight,
-                annotation: annotation.as_deref(),
-            };
-            let accepted = match fields.code {
-                Some(raw_code) => self.push_explicit_code_row(
-                    target,
-                    header.literal_codes,
-                    &text,
-                    raw_code.as_ref(),
-                ),
-                None => self.push_auto_pinyin_row(target, raw_text.as_ref(), &text),
-            };
-            if accepted {
-                accepted_rows += 1;
-            }
+        line_number: u32,
+        line: &str,
+        layout: &ColumnLayout,
+        literal_codes: bool,
+    ) -> bool {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            return false;
         }
-        accepted_rows
+        let Some(fields) = parse_rime_row(trimmed, layout, &mut Vec::new(), &mut Vec::new()) else {
+            self.error(file, line_number, "row_has_too_few_columns");
+            return false;
+        };
+        let raw_text = fields.text;
+        let text = self.to_simplified(raw_text.as_ref()).into_owned();
+        if !is_valid_entry_text(&text) {
+            self.error(file, line_number, "text_is_empty_or_too_long");
+            return false;
+        }
+        let weight = match fields.weight {
+            Some("") | None => 0,
+            Some(value) => match parse_weight(value) {
+                Some(weight) => weight,
+                None => {
+                    self.warn(file, line_number, "weight_is_invalid");
+                    return false;
+                }
+            },
+        };
+        let annotation = fields
+            .annotation
+            .map(|value| self.to_simplified(value).into_owned());
+        if annotation
+            .as_deref()
+            .is_some_and(|value| !is_valid_entry_text(value))
+        {
+            self.error(file, line_number, "annotation_is_too_long");
+            return false;
+        }
+
+        let target = RowTarget {
+            file,
+            line_number,
+            weight,
+            annotation: annotation.as_deref(),
+        };
+        match fields.code {
+            Some(raw_code) => {
+                self.push_explicit_code_row(target, literal_codes, &text, raw_code.as_ref())
+            }
+            None => self.push_auto_pinyin_row(target, raw_text.as_ref(), &text),
+        }
     }
 
     fn push_explicit_code_row(
@@ -548,19 +608,22 @@ impl BuildState {
     }
 
     /// Finalizes the report, dropping the dictionary when any row failed.
-    fn finish(
+    fn finish_in_memory(self) -> Result<BuildReport, YivacyError> {
+        self.finish(|builder| {
+            let dictionary = builder.build()?;
+            let rows = dictionary.candidate_count();
+            Ok((dictionary, rows))
+        })
+    }
+
+    fn finish<T: Default>(
         self,
-        source_digest: String,
-        files: Vec<SourceFile>,
-    ) -> Result<BuildReport, YivacyError> {
-        let invalid = self
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error);
-        let dictionary = if invalid {
-            MemoryDictionary::new([])
+        emit: impl FnOnce(DictionaryBuilder) -> Result<(T, usize), YivacyError>,
+    ) -> Result<BuildReport<T>, YivacyError> {
+        let (dictionary, total_rows) = if self.error_count == 0 {
+            emit(self.builder)?
         } else {
-            self.builder.build()?
+            (T::default(), 0)
         };
         let warnings: Vec<ImportDiagnostic> = self
             .diagnostics
@@ -569,15 +632,17 @@ impl BuildState {
             .cloned()
             .collect();
         let manifest = BuildManifest {
-            source_digest,
-            total_rows: dictionary.candidate_count(),
-            files,
+            source_digest: format!("{:x}", self.digest.finalize()),
+            total_rows,
+            files: self.files,
             warnings,
         };
         Ok(BuildReport {
             dictionary,
             manifest,
             diagnostics: self.diagnostics,
+            warning_count: self.warning_count,
+            error_count: self.error_count,
         })
     }
 }
@@ -744,7 +809,7 @@ fn default_columns() -> Vec<String> {
 }
 
 fn default_name(file: &str) -> String {
-    file.strip_suffix(yivacy_host::DataRoot::DICTIONARY_SOURCE_SUFFIX)
+    file.strip_suffix(DICTIONARY_SOURCE_SUFFIX)
         .unwrap_or(file)
         .to_owned()
 }

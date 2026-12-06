@@ -8,6 +8,7 @@ use crate::prefix_index::{
 use crate::{DictionaryEntry, MemoryDictionary};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
+use std::io::{self, Write};
 use yivacy_pinyin::{
     canonicalize_syllable, is_erased_spelling, is_pinyin_syllable, strip_code_separators,
 };
@@ -102,6 +103,15 @@ impl DictionaryBuilder {
     }
 
     pub fn compile_bytes(self) -> Result<Vec<u8>, YivacyError> {
+        let mut bytes = Vec::new();
+        self.write_image(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    /// Writes the compiled image and returns its candidate count.
+    ///
+    /// On error the caller must discard any partially written output.
+    pub fn write_image(self, mut writer: impl Write) -> Result<usize, YivacyError> {
         let key_count = self.readings.len() + self.literals.len();
         if key_count > U24_MAX {
             return Err(corrupt());
@@ -301,98 +311,49 @@ impl DictionaryBuilder {
             return Err(corrupt());
         }
 
-        let mut output = Vec::with_capacity(total_size);
-        output.resize(DATA_START, 0);
-        output[..MAGIC.len()].copy_from_slice(MAGIC);
-        output[HEADER_TOTAL_WEIGHT_OFFSET..HEADER_TOTAL_WEIGHT_OFFSET + 8]
+        let mut header = [0; DATA_START];
+        header[..MAGIC.len()].copy_from_slice(MAGIC);
+        header[HEADER_TOTAL_WEIGHT_OFFSET..HEADER_TOTAL_WEIGHT_OFFSET + 8]
             .copy_from_slice(&weight_stats.total().to_le_bytes());
-        output[HEADER_MIN_POS_WEIGHT_OFFSET..HEADER_MIN_POS_WEIGHT_OFFSET + 4]
+        header[HEADER_MIN_POS_WEIGHT_OFFSET..HEADER_MIN_POS_WEIGHT_OFFSET + 4]
             .copy_from_slice(&weight_stats.minimum_positive().to_le_bytes());
         let zero_count_u32 = u32::try_from(weight_stats.zero_count()).map_err(|_| corrupt())?;
-        output[HEADER_ZERO_COUNT_OFFSET..HEADER_ZERO_COUNT_OFFSET + 4]
+        header[HEADER_ZERO_COUNT_OFFSET..HEADER_ZERO_COUNT_OFFSET + 4]
             .copy_from_slice(&zero_count_u32.to_le_bytes());
 
-        write_le_section(
-            &mut output,
-            section::KEY_ROW_OFFSETS,
-            &key_row_offsets,
-            u32::to_le_bytes,
-        )?;
-        write_le_section(
-            &mut output,
-            section::KEY_SYLLABLE_OFFSETS,
-            &key_syllable_offsets,
-            u32::to_le_bytes,
-        )?;
-        write_le_section(
-            &mut output,
-            section::KEY_SYLLABLE_IDS,
-            &key_syllable_ids,
-            u16::to_le_bytes,
-        )?;
-        write_le_section(
-            &mut output,
-            section::SYLLABLE_OFFSETS,
-            &syllable_offsets,
-            u32::to_le_bytes,
-        )?;
-        write_section_bytes(&mut output, section::SYLLABLE_POOL, &syllable_pool)?;
-        write_le_section(
-            &mut output,
-            section::KEY_CODE_OFFSETS,
-            &key_code_offsets,
-            u32::to_le_bytes,
-        )?;
-        write_section_bytes(&mut output, section::CODE_POOL, &code_pool)?;
-        write_le_section(
-            &mut output,
-            section::ROW_TEXT_OFFSETS,
-            &row_text_offsets,
-            u32::to_le_bytes,
-        )?;
-        write_section_bytes(&mut output, section::TEXT_POOL, &text_pool)?;
-        write_le_section(
-            &mut output,
-            section::ROW_WEIGHTS,
-            &row_weights,
-            i32::to_le_bytes,
-        )?;
-        write_section(&mut output, section::SPELLING_NODES, |buf| {
-            for node in &spelling_trie.nodes {
-                buf.extend_from_slice(node);
-            }
-        })?;
-        write_le_section(
-            &mut output,
-            section::SPELLING_LABELS,
-            &spelling_trie.labels,
-            u16::to_le_bytes,
-        )?;
-        write_le_section(
-            &mut output,
-            section::ANNOTATION_ROW_IDS,
-            &annotation_row_ids,
-            u32::to_le_bytes,
-        )?;
-        write_le_section(
-            &mut output,
-            section::ANNOTATION_OFFSETS,
-            &annotation_offsets,
-            u32::to_le_bytes,
-        )?;
-        write_section_bytes(&mut output, section::ANNOTATION_POOL, &annotation_pool)?;
-        write_section_bytes(
-            &mut output,
-            section::KEY_UNIFORM_UNIT_LEN,
-            &key_uniform_unit_len,
-        )?;
-        write_section(&mut output, section::PREFIX_INDEX_NODES, |buf| {
-            for node in &prefix_nodes {
-                buf.extend_from_slice(&node.encode());
-            }
-        })?;
+        for (index, len) in section_lengths.into_iter().enumerate() {
+            write_u32(
+                &mut header,
+                HEADER_SIZE + index * SECTION_ENTRY_SIZE,
+                len as u32,
+            );
+        }
 
-        Ok(output)
+        let mut emit = || -> io::Result<()> {
+            writer.write_all(&header)?;
+            write_le_section(&mut writer, &key_row_offsets, u32::to_le_bytes)?;
+            write_le_section(&mut writer, &key_syllable_offsets, u32::to_le_bytes)?;
+            write_le_section(&mut writer, &key_syllable_ids, u16::to_le_bytes)?;
+            write_le_section(&mut writer, &syllable_offsets, u32::to_le_bytes)?;
+            write_section_bytes(&mut writer, &syllable_pool)?;
+            write_le_section(&mut writer, &key_code_offsets, u32::to_le_bytes)?;
+            write_section_bytes(&mut writer, &code_pool)?;
+            write_le_section(&mut writer, &row_text_offsets, u32::to_le_bytes)?;
+            write_section_bytes(&mut writer, &text_pool)?;
+            write_le_section(&mut writer, &row_weights, i32::to_le_bytes)?;
+            write_le_section(&mut writer, &spelling_trie.nodes, |node| node)?;
+            write_le_section(&mut writer, &spelling_trie.labels, u16::to_le_bytes)?;
+            write_le_section(&mut writer, &annotation_row_ids, u32::to_le_bytes)?;
+            write_le_section(&mut writer, &annotation_offsets, u32::to_le_bytes)?;
+            write_section_bytes(&mut writer, &annotation_pool)?;
+            write_section_bytes(&mut writer, &key_uniform_unit_len)?;
+            for node in &prefix_nodes {
+                writer.write_all(&node.encode())?;
+            }
+            writer.flush()
+        };
+        emit().map_err(|_| YivacyError::new(ErrorCode::Io))?;
+        Ok(row_count)
     }
 
     pub fn build(self) -> Result<MemoryDictionary, YivacyError> {
@@ -700,40 +661,25 @@ fn write_u32(output: &mut [u8], offset: usize, value: u32) {
     output[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
 }
 
-fn write_section(
-    output: &mut Vec<u8>,
-    index: usize,
-    fill: impl FnOnce(&mut Vec<u8>),
-) -> Result<(), YivacyError> {
-    output.resize(align_to_eight(output.len()), 0);
-    let start = output.len();
-    fill(output);
-    if output.len() > u32::MAX as usize {
-        return Err(corrupt());
-    }
-    let length = u32::try_from(output.len() - start).map_err(|_| corrupt())?;
-    write_u32(output, HEADER_SIZE + index * SECTION_ENTRY_SIZE, length);
-    Ok(())
-}
-
-fn write_section_bytes(output: &mut Vec<u8>, index: usize, data: &[u8]) -> Result<(), YivacyError> {
-    write_section(output, index, |buf| buf.extend_from_slice(data))
+fn write_section_bytes(output: &mut impl Write, data: &[u8]) -> io::Result<()> {
+    output.write_all(data)?;
+    write_padding(output, data.len())
 }
 
 fn write_le_section<T: Copy, const N: usize>(
-    output: &mut Vec<u8>,
-    index: usize,
+    output: &mut impl Write,
     values: &[T],
     encode: impl Fn(T) -> [u8; N],
-) -> Result<(), YivacyError> {
-    write_section(output, index, |buf| {
-        buf.reserve(values.len() * N);
-        for &value in values {
-            buf.extend_from_slice(&encode(value));
-        }
-    })
+) -> io::Result<()> {
+    for &value in values {
+        output.write_all(&encode(value))?;
+    }
+    write_padding(output, values.len() * N)
 }
 
+fn write_padding(output: &mut impl Write, len: usize) -> io::Result<()> {
+    output.write_all(&[0; 7][..align_to_eight(len) - len])
+}
 fn checked_u24(value: usize) -> Result<u32, YivacyError> {
     if value >= U24_MAX {
         return Err(corrupt());

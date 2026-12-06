@@ -15,6 +15,7 @@ const HOST_ALLOWED: &[&str] = &[
     "serde_path_to_error",
     "sha2", // Package file digests and stable database ownership keys.
     "tempfile",
+    "yivacy-dict-source",
     "yivacy-ipc",
     "yivacy-rules",
     "windows",
@@ -108,7 +109,14 @@ const LM_ALLOWED: &[&str] = &[
 
 /// Portable C FFI crate manifest and its allowed dependencies.
 const FFI_MANIFEST: &str = "packages/ffi/Cargo.toml";
-const FFI_ALLOWED: &[&str] = &["serde_json", "yivacy-engine", "yivacy-user"];
+const FFI_ALLOWED: &[&str] = &[
+    "serde",
+    "serde_json",
+    "yivacy-dict",
+    "yivacy-engine",
+    "yivacy-rime-import",
+    "yivacy-user",
+];
 
 /// Verifies the dependency seams before anything is built.
 pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {

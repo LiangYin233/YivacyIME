@@ -2,7 +2,6 @@ use super::*;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use yivacy_dict::MemoryDictionary;
-use yivacy_host::DiagnosticSeverity;
 
 macro_rules! yivacy_tests {
     (user_dictionary) => {

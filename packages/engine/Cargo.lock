@@ -164,6 +164,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
+name = "equivalent"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
+
+[[package]]
 name = "errno"
 version = "0.3.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -325,6 +331,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f31827a206f56af32e590ba56d5d2d085f558508192593743f16b2306495269f"
 dependencies = [
  "cc",
+]
+
+[[package]]
+name = "indexmap"
+version = "2.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
+dependencies = [
+ "equivalent",
+ "hashbrown 0.17.1",
 ]
 
 [[package]]
@@ -741,6 +757,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde_yaml"
+version = "0.9.34+deprecated"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a8b1a1a2ebf674015cc02edccce75287f1a0130d394307b36743c2f5d504b47"
+dependencies = [
+ "indexmap",
+ "itoa",
+ "ryu",
+ "serde",
+ "unsafe-libyaml",
+]
+
+[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -872,6 +901,12 @@ name = "unicode-ident"
 version = "1.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e6e4313cd5fcd3dad5cafa179702e2b244f760991f45397d14d4ebf38247da75"
+
+[[package]]
+name = "unsafe-libyaml"
+version = "0.2.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "673aac59facbab8a9007c7f6108d11f63b603f7cabff99fabf650fea5c32b861"
 
 [[package]]
 name = "vcpkg"
@@ -1051,7 +1086,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-dict"
-version = "0.28.1"
+version = "0.29.0"
 dependencies = [
  "memmap2",
  "rustc-hash",
@@ -1061,8 +1096,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "yivacy-dict-source"
+version = "0.29.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "yivacy-engine"
-version = "0.28.1"
+version = "0.29.0"
 dependencies = [
  "yivacy-dict",
  "yivacy-extensions",
@@ -1076,7 +1118,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-extensions"
-version = "0.28.1"
+version = "0.29.0"
 dependencies = [
  "opencc-fmmseg",
  "serde",
@@ -1088,17 +1130,19 @@ dependencies = [
 
 [[package]]
 name = "yivacy-ffi"
-version = "0.28.1"
+version = "0.29.0"
 dependencies = [
+ "serde",
  "serde_json",
  "yivacy-dict",
  "yivacy-engine",
+ "yivacy-rime-import",
  "yivacy-user",
 ]
 
 [[package]]
 name = "yivacy-host"
-version = "0.32.1"
+version = "0.32.2"
 dependencies = [
  "chrono",
  "garde",
@@ -1108,13 +1152,14 @@ dependencies = [
  "sha2",
  "tempfile",
  "windows",
+ "yivacy-dict-source",
  "yivacy-ipc",
  "yivacy-rules",
 ]
 
 [[package]]
 name = "yivacy-ipc"
-version = "0.32.1"
+version = "0.32.2"
 dependencies = [
  "rmp-serde",
  "serde",
@@ -1123,7 +1168,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-lm"
-version = "0.28.1"
+version = "0.29.0"
 dependencies = [
  "memmap2",
  "ort",
@@ -1137,7 +1182,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-model"
-version = "0.28.1"
+version = "0.29.0"
 dependencies = [
  "rustc-hash",
  "yivacy-dict",
@@ -1149,14 +1194,29 @@ dependencies = [
 
 [[package]]
 name = "yivacy-pinyin"
-version = "0.28.1"
+version = "0.29.0"
 dependencies = [
  "yivacy-rules",
 ]
 
 [[package]]
+name = "yivacy-rime-import"
+version = "0.29.0"
+dependencies = [
+ "opencc-fmmseg",
+ "pinyin",
+ "serde_yaml",
+ "sha2",
+ "yivacy-dict",
+ "yivacy-dict-source",
+ "yivacy-pinyin",
+ "yivacy-rules",
+ "yivacy-types",
+]
+
+[[package]]
 name = "yivacy-rules"
-version = "0.28.1"
+version = "0.29.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1164,7 +1224,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-server"
-version = "0.28.1"
+version = "0.29.0"
 dependencies = [
  "serde_json",
  "yivacy-dict",
@@ -1178,7 +1238,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-types"
-version = "0.28.1"
+version = "0.29.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1187,7 +1247,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-user"
-version = "0.28.1"
+version = "0.29.0"
 dependencies = [
  "rusqlite",
  "serde",
@@ -1199,7 +1259,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-winpipe"
-version = "0.32.1"
+version = "0.32.2"
 dependencies = [
  "windows",
  "yivacy-ipc",
@@ -1207,7 +1267,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-winres"
-version = "0.32.1"
+version = "0.32.2"
 
 [[package]]
 name = "zmij"

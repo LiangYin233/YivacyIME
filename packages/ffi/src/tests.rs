@@ -41,6 +41,82 @@ macro_rules! yivacy_tests {
             path
         }
 
+        #[cfg(feature = "dict-compiler")]
+        #[test]
+        fn compiles_and_validates_an_image_with_bounded_diagnostics() {
+            let dir = TempDir::new("compiler");
+            let source = dir.0.join("test.dict.yaml");
+            let header = "---\r\nname: test\r\ncolumns: [text, code, weight]\r\n...\r\n";
+            std::fs::write(&source, format!("{header}test\ttest\t1\r\ntest\ttest\t2")).unwrap();
+            let image = dir.0.join("staging.bin");
+            let directory_path = CString::new(dir.0.to_str().unwrap()).unwrap();
+            let image_path = CString::new(image.to_str().unwrap()).unwrap();
+
+            let compile = |image_path: &CStr| {
+                let mut json = null_mut();
+                let mut len = 0;
+                // SAFETY: Both paths and output slots are valid for the call.
+                let status = unsafe {
+                    yivacy_dictionary_compile_directory(
+                        directory_path.as_ptr(),
+                        image_path.as_ptr(),
+                        0,
+                        &mut json,
+                        &mut len,
+                    )
+                };
+                let report: Option<serde_json::Value> = if json.is_null() {
+                    assert_eq!(len, 0);
+                    None
+                } else {
+                    // SAFETY: The compiler returned a buffer owned by this caller.
+                    let report = unsafe {
+                        let report = serde_json::from_slice(std::slice::from_raw_parts(json, len));
+                        yivacy_buffer_free(json, len);
+                        report
+                    };
+                    Some(report.unwrap())
+                };
+                (status, report)
+            };
+
+            let (status, report) = compile(&image_path);
+            assert_eq!(status, YIVACY_OK);
+            let report = report.unwrap();
+            assert_eq!(report["manifest"]["total_rows"], 1);
+            assert_eq!(report["warning_count"], 1);
+            assert_eq!(report["manifest"]["warnings"], serde_json::json!([]));
+            // SAFETY: The C string and the image it names remain stable.
+            assert_eq!(unsafe { yivacy_dictionary_validate(image_path.as_ptr()) }, YIVACY_OK);
+            let image_bytes = std::fs::read(&image).unwrap();
+            let in_memory = yivacy_rime_import::build_directory(&dir.0).unwrap();
+            assert_eq!(in_memory.dictionary.to_image_bytes(), image_bytes);
+            assert_eq!(
+                in_memory.manifest.source_digest,
+                yivacy_rime_import::source_digest(&dir.0).unwrap()
+            );
+
+            assert_eq!(compile(&image_path), (ErrorCode::Io.as_u32(), None));
+            assert_eq!(std::fs::read(&image).unwrap(), image_bytes);
+            std::fs::remove_file(&image).unwrap();
+
+            let staging_source = dir.0.join("staging.dict.yaml");
+            let staging_path = CString::new(staging_source.to_str().unwrap()).unwrap();
+            let (status, report) = compile(&staging_path);
+            assert_eq!(status, YIVACY_OK);
+            assert_eq!(report.unwrap()["manifest"]["files"].as_array().unwrap().len(), 1);
+            assert_eq!(std::fs::read(&staging_source).unwrap(), image_bytes);
+            std::fs::remove_file(staging_source).unwrap();
+
+            std::fs::write(&source, format!("{header}test")).unwrap();
+            let (status, report) = compile(&image_path);
+            assert_eq!(status, ErrorCode::Parse.as_u32());
+            let report = report.unwrap();
+            assert_eq!(report["error_count"], 1);
+            assert_eq!(report["errors"][0]["line"], 5);
+            assert!(!image.exists());
+        }
+
         unsafe extern "C" fn fixed_clock(
             user_data: *mut c_void,
             out_time: *mut YivacyLocalDateTime,

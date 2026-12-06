@@ -1,47 +1,8 @@
 //! Bundled defaults and dictionary build manifests shared across host tools and UI.
 
 use crate::{files, package, DataTransaction};
-use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::Path;
-
-/// Severity of one build-time import diagnostic.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DiagnosticSeverity {
-    Warning,
-    Error,
-}
-
-/// A source-location diagnostic. Text values are intentionally omitted.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct ImportDiagnostic {
-    pub file: String,
-    pub line: u32,
-    pub severity: DiagnosticSeverity,
-    pub message: String,
-}
-
-/// One merged source file recorded in the dictionary build manifest.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct SourceFile {
-    pub file: String,
-    pub name: String,
-    pub rows: usize,
-    /// Byte length of the source at build time.
-    pub bytes: u64,
-    /// Modification time in nanoseconds since the Unix epoch at build time.
-    pub modified_unix_nanos: u64,
-}
-
-/// Build metadata written next to the dictionary image.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct BuildManifest {
-    pub source_digest: String,
-    pub total_rows: usize,
-    pub files: Vec<SourceFile>,
-    pub warnings: Vec<ImportDiagnostic>,
-}
 
 pub struct InstalledResources {
     emoji: Vec<u8>,

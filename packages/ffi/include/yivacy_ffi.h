@@ -165,6 +165,24 @@ const char *yivacy_ffi_engine_version(void);
 void yivacy_engine_open_options_init(YivacyEngineOpenOptions *out_options);
 void yivacy_buffer_free(uint8_t *ptr, size_t len);
 
+/* Fully validate a compiled image. Keep the file stable during the call. */
+uint32_t yivacy_dictionary_validate(const char *image_path);
+
+/* Exported by builds with the Cargo feature "dict-compiler".
+ * Paths are NUL-terminated UTF-8. staging_image must name a new file owned
+ * exclusively by the caller until the call completes. Publish it after success.
+ * The JSON report contains the manifest, warning_count, error_count and error
+ * samples. Row errors return YIVACY_ERR_PARSE and a report. A max_warnings
+ * value of zero retains only the warning count. Release each non-null out_json
+ * with yivacy_buffer_free. The bytes are UTF-8 without a NUL terminator. */
+uint32_t yivacy_dictionary_compile_directory(
+    const char *source_directory,
+    const char *staging_image,
+    size_t max_warnings,
+    uint8_t **out_json,
+    size_t *out_len
+);
+
 /* Learning store lifecycle and user data maintenance. */
 uint32_t yivacy_learning_store_open(const char *db_path, YivacyLearningStore **out_store);
 uint32_t yivacy_learning_store_flush(const YivacyLearningStore *store);

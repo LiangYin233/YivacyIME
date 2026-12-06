@@ -1,7 +1,7 @@
 use crate::host_file;
 use clap::Subcommand;
 use std::path::{Path, PathBuf};
-use yivacy_rime_import::{build_directory, build_file, BuildReport, DiagnosticSeverity};
+use yivacy_rime_import::{build_directory, build_file, BuildReport};
 use yivacy_types::ErrorCode;
 
 use yivacy_host::DataRoot;
@@ -55,25 +55,18 @@ fn run_report(path: &Path, single_file_allowed: bool) -> Result<BuildReport, i32
     Ok(report)
 }
 
-fn has_error(report: &BuildReport) -> bool {
-    report
-        .diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
-}
-
 fn check(path: &Path, strict: bool) -> i32 {
     let report = match run_report(path, true) {
         Ok(report) => report,
         Err(code) => return code,
     };
-    if has_error(&report) || (strict && !report.diagnostics.is_empty()) {
+    if report.error_count != 0 || (strict && report.warning_count != 0) {
         return 3;
     }
     println!(
         "checked {} candidate rows (warnings={}, errors=0)",
         report.dictionary.candidate_count(),
-        report.manifest.warnings.len()
+        report.warning_count
     );
     0
 }
@@ -83,7 +76,7 @@ fn build(source: &Path, out: &Path) -> i32 {
         Ok(report) => report,
         Err(code) => return code,
     };
-    if has_error(&report) {
+    if report.error_count != 0 {
         return 3;
     }
     let manifest = match serde_json::to_vec_pretty(&report.manifest) {

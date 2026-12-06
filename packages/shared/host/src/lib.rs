@@ -24,9 +24,8 @@ pub use data_root::{database_identity, default_data_dir, DataRoot};
 pub use data_transaction::{
     DataTransaction, DictionaryEdit, StagedResource, USER_DICTIONARY_TRANSFER_FILE,
 };
-pub use installed_resources::{
-    BuildManifest, DiagnosticSeverity, ImportDiagnostic, InstalledResources, SourceFile,
-};
+pub use installed_resources::InstalledResources;
+pub use yivacy_dict_source::BuildManifest;
 pub use yivacy_rules::{
     AbbreviationConfig, ExtensionConfig, FuzzyPinyinConfig, OpenCcProfile, RerankerParameters,
 };

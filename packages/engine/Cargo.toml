@@ -9,6 +9,8 @@ license.workspace = true
 path = "lib.rs"
 
 [features]
+default = ["neural-reranker"]
+neural-reranker = ["yivacy-lm/neural-reranker", "yivacy-model/neural-reranker"]
 benchmark-timings = ["yivacy-model/benchmark-timings"]
 
 [dependencies]
@@ -37,12 +39,13 @@ members = [
     "src/yivacy-extensions",
     "src/yivacy-lm",
     "src/yivacy-model",
+    "../ffi",
     "../server",
 ]
 exclude = ["../shared/host", "../shared/ipc", "../shared/winpipe", "../shared/winres"]
 
 [workspace.package]
-version = "0.26.4"
+version = "0.27.0"
 edition = "2021"
 rust-version = "1.96"
 license = "MIT"
@@ -53,13 +56,13 @@ yivacy-rules = { path = "src/yivacy-rules" }
 yivacy-pinyin = { path = "src/yivacy-pinyin" }
 yivacy-dict = { path = "src/yivacy-dict" }
 yivacy-extensions = { path = "src/yivacy-extensions" }
-yivacy-lm = { path = "src/yivacy-lm" }
-yivacy-model = { path = "src/yivacy-model" }
+yivacy-lm = { path = "src/yivacy-lm", default-features = false }
+yivacy-model = { path = "src/yivacy-model", default-features = false }
 yivacy-user = { path = "src/yivacy-user" }
 opencc-fmmseg = "=0.13.0"
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-23"] }
 pinyin = { version = "0.11", features = ["with_tone", "heteronym"] }
-yivacy-engine = { path = "." }
+yivacy-engine = { path = ".", default-features = false }
 yivacy-host = { path = "../shared/host" }
 yivacy-ipc = { path = "../shared/ipc" }
 yivacy-winpipe = { path = "../shared/winpipe" }

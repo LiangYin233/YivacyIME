@@ -1,0 +1,264 @@
+#ifndef YIVACY_FFI_H
+#define YIVACY_FFI_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define YIVACY_FFI_ABI_VERSION 1u
+
+/* Error codes (0 = success, non-zero matches yivacy_types::ErrorCode). */
+enum {
+    YIVACY_OK = 0u,
+    YIVACY_ERR_INVALID_INPUT = 1001u,
+    YIVACY_ERR_INPUT_TOO_LONG = 1004u,
+    YIVACY_ERR_CANDIDATE_OUT_OF_RANGE = 1005u,
+    YIVACY_ERR_NO_COMPOSITION = 2002u,
+    YIVACY_ERR_INVALID_HANDLE = 3002u,
+    YIVACY_ERR_RESOURCE_LIMIT = 4001u,
+    YIVACY_ERR_CORRUPT_PACK = 4002u,
+    YIVACY_ERR_UNSUPPORTED_PACK = 4003u,
+    YIVACY_ERR_IO = 4004u,
+    YIVACY_ERR_PARSE = 4005u,
+    YIVACY_ERR_INTERNAL = 5001u
+};
+
+/* Resource stage reported when yivacy_engine_open fails. */
+enum {
+    YIVACY_OPEN_STAGE_NONE = 0u,
+    YIVACY_OPEN_STAGE_DICTIONARY = 1u,
+    YIVACY_OPEN_STAGE_OCTAGRAM = 2u,
+    YIVACY_OPEN_STAGE_RERANKER = 3u,
+    YIVACY_OPEN_STAGE_PARAMETERS = 4u
+};
+
+/* Session status carried by YivacySnapshotView::status. */
+enum {
+    YIVACY_SNAPSHOT_STATUS_IDLE = 0u,
+    YIVACY_SNAPSHOT_STATUS_COMPOSING = 1u,
+    YIVACY_SNAPSHOT_STATUS_CANDIDATE_VISIBLE = 2u
+};
+
+/* Candidate source classification carried by YivacyCandidateView::source. */
+enum {
+    YIVACY_CANDIDATE_SOURCE_DICTIONARY = 0u,
+    YIVACY_CANDIDATE_SOURCE_FALLBACK = 1u,
+    YIVACY_CANDIDATE_SOURCE_GENERATED = 2u
+};
+
+/* Bitmask flags carried by YivacyCandidateView::attributes_mask. */
+enum {
+    YIVACY_CANDIDATE_ATTR_ABBREVIATION = 1u << 0,
+    YIVACY_CANDIDATE_ATTR_GRAM = 1u << 1,
+    YIVACY_CANDIDATE_ATTR_ONNX = 1u << 2,
+    YIVACY_CANDIDATE_ATTR_USER = 1u << 3,
+    YIVACY_CANDIDATE_ATTR_CORRECTION = 1u << 4
+};
+
+/* OpenCC candidate output profile. */
+enum {
+    YIVACY_OPENCC_UNCHANGED = 0u,
+    YIVACY_OPENCC_S2T = 1u,
+    YIVACY_OPENCC_S2TW = 2u,
+    YIVACY_OPENCC_S2TWP = 3u,
+    YIVACY_OPENCC_S2HK = 4u,
+    YIVACY_OPENCC_S2HKP = 5u
+};
+
+/* Teardown policy reported by YivacySnapshotView::teardown_policy. */
+enum {
+    YIVACY_TEARDOWN_COMMIT_PREEDIT = 0u,
+    YIVACY_TEARDOWN_CANCEL_COMPOSITION = 1u
+};
+
+/* Clear scope accepted by yivacy_learning_store_clear. */
+enum {
+    YIVACY_USER_CLEAR_FREQUENCY = 0u,
+    YIVACY_USER_CLEAR_PERMANENT = 1u,
+    YIVACY_USER_CLEAR_ALL = 2u
+};
+
+typedef struct YivacyLearningStore YivacyLearningStore;
+typedef struct YivacyEngine YivacyEngine;
+typedef struct YivacySession YivacySession;
+typedef struct YivacySnapshot YivacySnapshot;
+typedef struct YivacyCandidateQuery YivacyCandidateQuery;
+typedef struct YivacyCandidateQueryResult YivacyCandidateQueryResult;
+
+typedef struct YivacyLocalDateTime {
+    int32_t year;
+    uint8_t month;
+    uint8_t day;
+    uint8_t weekday;
+    uint8_t hour;
+    uint8_t minute;
+    uint8_t second;
+    int16_t utc_offset_minutes;
+    int64_t unix_seconds;
+} YivacyLocalDateTime;
+
+/* Optional local-clock callback invoked by the `time\` mode provider.
+ * Must be thread-safe if candidate queries run on a worker thread. */
+typedef bool (*YivacyClockFn)(void *user_data, YivacyLocalDateTime *out_time);
+
+typedef struct YivacyExtensionConfig {
+    bool emoji_enabled;
+    bool symbol_enabled;
+    uint32_t opencc_profile;
+} YivacyExtensionConfig;
+
+typedef struct YivacyEngineOpenOptions {
+    uint32_t struct_size;
+    const char *dictionary_path;
+    bool allow_missing_dictionary;
+    const char *octagram_path;
+    const char *reranker_dir;
+    const char *ort_dylib_path;
+    const char *parameters_json;
+    YivacyExtensionConfig extension_config;
+    const char *emoji_overrides_path;
+    const char *symbol_overrides_path;
+    YivacyClockFn clock_fn;
+    void *clock_user_data;
+    const YivacyLearningStore *learning_store;
+} YivacyEngineOpenOptions;
+
+typedef struct YivacyCandidateView {
+    uint32_t id;
+    const char *text;
+    const char *code;
+    const char *annotation; /* NULL when absent */
+    uint16_t consumed_code_len;
+    uint32_t source;
+    int32_t score_q16;
+    uint32_t attributes_mask;
+} YivacyCandidateView;
+
+typedef struct YivacyCommitView {
+    bool has_commit;
+    const char *text; /* NULL when has_commit is false */
+    uint32_t source;
+    uint32_t candidate_id;
+} YivacyCommitView;
+
+typedef struct YivacySnapshotView {
+    const char *preedit;
+    size_t cursor_utf8_bytes;
+    uint32_t cursor_utf16;
+    uint32_t status;
+    uint64_t generation;
+    bool candidates_current;
+    bool candidates_changed;
+    uint32_t teardown_policy;
+    const YivacyCandidateView *candidates;
+    size_t candidate_count;
+    YivacyCommitView committed;
+} YivacySnapshotView;
+
+uint32_t yivacy_ffi_abi_version(void);
+const char *yivacy_ffi_engine_version(void);
+
+void yivacy_engine_open_options_init(YivacyEngineOpenOptions *out_options);
+void yivacy_buffer_free(uint8_t *ptr, size_t len);
+
+/* Learning store lifecycle and user data maintenance. */
+uint32_t yivacy_learning_store_open(const char *db_path, YivacyLearningStore **out_store);
+uint32_t yivacy_learning_store_flush(const YivacyLearningStore *store);
+uint32_t yivacy_learning_store_export_json(
+    const YivacyLearningStore *store,
+    uint8_t **out_bytes,
+    size_t *out_len
+);
+uint32_t yivacy_learning_store_merge_json(
+    const YivacyLearningStore *store,
+    const uint8_t *bytes,
+    size_t len
+);
+uint32_t yivacy_learning_store_clear(const YivacyLearningStore *store, uint32_t scope);
+void yivacy_learning_store_destroy(YivacyLearningStore *store);
+
+/* Engine lifecycle. */
+uint32_t yivacy_engine_open(
+    const YivacyEngineOpenOptions *options,
+    YivacyEngine **out_engine,
+    uint32_t *out_stage
+);
+size_t yivacy_engine_dictionary_size(const YivacyEngine *engine);
+void yivacy_engine_destroy(YivacyEngine *engine);
+
+/* Session lifecycle and foreground operations (pinned to creator thread). */
+uint32_t yivacy_session_new(const YivacyEngine *engine, YivacySession **out_session);
+void yivacy_session_destroy(YivacySession *session);
+uint32_t yivacy_session_snapshot(const YivacySession *session, YivacySnapshot **out_snapshot);
+uint32_t yivacy_session_edit_char(
+    YivacySession *session,
+    uint32_t unicode_scalar,
+    YivacySnapshot **out_snapshot
+);
+uint32_t yivacy_session_edit_insert_text(
+    YivacySession *session,
+    const char *utf8_text,
+    YivacySnapshot **out_snapshot
+);
+uint32_t yivacy_session_edit_backspace(YivacySession *session, YivacySnapshot **out_snapshot);
+uint32_t yivacy_session_edit_delete(YivacySession *session, YivacySnapshot **out_snapshot);
+uint32_t yivacy_session_edit_move_cursor(
+    YivacySession *session,
+    int32_t delta,
+    YivacySnapshot **out_snapshot
+);
+uint32_t yivacy_session_cancel(YivacySession *session, YivacySnapshot **out_snapshot);
+uint32_t yivacy_session_reset(YivacySession *session, YivacySnapshot **out_snapshot);
+uint32_t yivacy_session_refresh_candidates(
+    YivacySession *session,
+    YivacySnapshot **out_snapshot
+);
+uint32_t yivacy_session_commit(YivacySession *session, YivacySnapshot **out_snapshot);
+uint32_t yivacy_session_commit_text(
+    YivacySession *session,
+    const char *utf8_text,
+    YivacySnapshot **out_snapshot
+);
+uint32_t yivacy_session_commit_candidate(
+    YivacySession *session,
+    uint32_t candidate_id,
+    YivacySnapshot **out_snapshot
+);
+uint32_t yivacy_session_select_candidate_deferred(
+    YivacySession *session,
+    uint32_t candidate_id,
+    YivacySnapshot **out_snapshot
+);
+
+/* Cancellable off-thread candidate query pipeline. */
+uint32_t yivacy_session_prepare_query(
+    YivacySession *session,
+    YivacyCandidateQuery **out_query
+);
+uint32_t yivacy_session_cancel_query(YivacySession *session);
+uint32_t yivacy_query_run(
+    YivacyCandidateQuery *query,
+    YivacyCandidateQueryResult **out_result
+);
+void yivacy_query_destroy(YivacyCandidateQuery *query);
+uint32_t yivacy_session_apply_query(
+    YivacySession *session,
+    YivacyCandidateQueryResult *result,
+    bool *out_applied,
+    YivacySnapshot **out_snapshot
+);
+void yivacy_query_result_destroy(YivacyCandidateQueryResult *result);
+
+/* Snapshot projection accessors. */
+const YivacySnapshotView *yivacy_snapshot_view(const YivacySnapshot *snapshot);
+void yivacy_snapshot_destroy(YivacySnapshot *snapshot);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* YIVACY_FFI_H */

@@ -1,0 +1,27 @@
+[package]
+name = "yivacy-ffi"
+version.workspace = true
+workspace = "../engine"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "yivacy_ffi"
+crate-type = ["rlib", "staticlib"]
+
+[features]
+default = ["neural-reranker", "user-learning"]
+neural-reranker = ["yivacy-engine/neural-reranker"]
+user-learning = ["dep:yivacy-user"]
+
+[dependencies]
+serde_json.workspace = true
+yivacy-engine.workspace = true
+yivacy-user = { workspace = true, optional = true }
+
+[dev-dependencies]
+yivacy-dict.workspace = true
+
+[lints]
+workspace = true

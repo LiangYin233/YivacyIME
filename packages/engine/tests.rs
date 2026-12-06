@@ -9,11 +9,12 @@ macro_rules! yivacy_tests {
             key_codes, EngineParameters, ExtensionConfig, InputMode, KeyMapping, KeyMappingTrigger,
             KeyModifiers, KeyOutput, KeyPattern, CandidateNav,
         };
+        #[cfg(feature = "neural-reranker")]
+        use yivacy_types::CandidateAttribute;
         use yivacy_types::{
-            Action, CandidateAttribute, CandidateSource, ErrorCode, KeyCandidateViewport,
-            KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent, KeyRoutingContext,
-            KeyRoutingDecision, KeyStroke, LearningEvent, LearningSink, SnapshotStatus,
-            MAX_PREEDIT_UTF16,
+            Action, CandidateSource, ErrorCode, KeyCandidateViewport, KeyDisposition, KeyEffect,
+            KeyEventPhase, KeyInputEvent, KeyRoutingContext, KeyRoutingDecision, KeyStroke,
+            LearningEvent, LearningSink, SnapshotStatus, MAX_PREEDIT_UTF16,
         };
         use yivacy_user::LearningStore;
 
@@ -809,6 +810,7 @@ macro_rules! yivacy_tests {
             assert!(is_reranker_context_break('！'));
         }
 
+        #[cfg(feature = "neural-reranker")]
         #[test]
         fn neural_reranking_uses_committed_text_for_characters_and_short_words() {
             let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

@@ -9,39 +9,13 @@ use rustc_hash::FxHashMap as HashMap;
 use std::borrow::Borrow;
 use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, OnceLock};
 use yivacy_types::{is_cancelled, ErrorCode, YivacyError};
 
 const MAX_SEQ_LEN: usize = 128;
 pub(super) const MAX_NLL_CACHE_ENTRIES: usize = 2048;
-
-const RERANKER_ONNX_FILE: &str = "yivacyime_lm_v2.int8.onnx";
-const RERANKER_TOKENIZER_FILE: &str = "tokenizer.json";
-const RERANKER_WEIGHTS_FILE: &str = "reranker.json";
-
-/// File paths required to open [`super::NeuralReranker`].
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct NeuralRerankerPaths {
-    pub onnx_path: PathBuf,
-    pub tokenizer_path: PathBuf,
-    pub weights_path: PathBuf,
-    pub dylib_path: Option<PathBuf>,
-}
-
-impl NeuralRerankerPaths {
-    #[must_use]
-    pub fn from_dir(dir: impl AsRef<Path>, dylib_path: Option<PathBuf>) -> Self {
-        let dir = dir.as_ref();
-        Self {
-            onnx_path: dir.join(RERANKER_ONNX_FILE),
-            tokenizer_path: dir.join(RERANKER_TOKENIZER_FILE),
-            weights_path: dir.join(RERANKER_WEIGHTS_FILE),
-            dylib_path,
-        }
-    }
-}
 
 static ORT_ENV: OnceLock<Result<Environment, ErrorCode>> = OnceLock::new();
 

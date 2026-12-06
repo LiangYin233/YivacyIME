@@ -295,13 +295,20 @@ macro_rules! yivacy_tests {
     };
     (rerank) => {
         use super::*;
+        #[cfg(feature = "neural-reranker")]
         use std::path::{Path, PathBuf};
+        #[cfg(feature = "neural-reranker")]
         use std::sync::Arc;
+        #[cfg(feature = "neural-reranker")]
         use yivacy_dict::{DictionaryEntry, MemoryDictionary};
+        #[cfg(feature = "neural-reranker")]
         use yivacy_lm::NeuralReranker;
+        #[cfg(feature = "neural-reranker")]
         use yivacy_rules::EngineParameters;
+        #[cfg(feature = "neural-reranker")]
         use yivacy_types::{Candidate, CandidateAttribute, CandidateSource};
 
+        #[cfg(feature = "neural-reranker")]
         fn repo_root() -> PathBuf {
             Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../../..")
@@ -309,6 +316,7 @@ macro_rules! yivacy_tests {
                 .expect("repo root should resolve")
         }
 
+        #[cfg(feature = "neural-reranker")]
         fn reranker_test_paths() -> yivacy_lm::NeuralRerankerPaths {
             let root = repo_root();
             let dylib = std::env::var_os("ORT_DYLIB_PATH")
@@ -321,7 +329,9 @@ macro_rules! yivacy_tests {
             yivacy_lm::NeuralRerankerPaths::from_dir(root.join("assets/reranker"), dylib)
         }
 
+        #[cfg(feature = "neural-reranker")]
         struct IdentityProj;
+        #[cfg(feature = "neural-reranker")]
         impl crate::ranking::CandidateTextProjection for IdentityProj {
             fn project(&self, text: &str) -> String {
                 text.to_owned()
@@ -343,6 +353,7 @@ macro_rules! yivacy_tests {
             assert_eq!(identity, [10, 20, 30]);
         }
 
+        #[cfg(feature = "neural-reranker")]
         #[test]
         fn reranker_reranks_stem_variants_before_deduplicating() {
             let reranker = NeuralReranker::open(&reranker_test_paths())
@@ -422,6 +433,7 @@ macro_rules! yivacy_tests {
             }
         }
 
+        #[cfg(feature = "neural-reranker")]
         #[test]
         fn short_channel_requires_left_context() {
             let reranker = NeuralReranker::open(&reranker_test_paths())
@@ -472,6 +484,7 @@ macro_rules! yivacy_tests {
                 .any(|entry| entry.candidate.has_attribute(CandidateAttribute::Onnx)));
         }
 
+        #[cfg(feature = "neural-reranker")]
         #[test]
         fn short_channel_skips_rerank_when_the_engine_is_confident() {
             let reranker = NeuralReranker::open(&reranker_test_paths())
@@ -511,6 +524,7 @@ macro_rules! yivacy_tests {
                 .any(|entry| entry.candidate.has_attribute(CandidateAttribute::Onnx)));
         }
 
+        #[cfg(feature = "neural-reranker")]
         #[test]
         fn neural_reranker_scores_and_reranks_sentences_while_keeping_short_words() {
             let paths = reranker_test_paths();
@@ -692,6 +706,7 @@ macro_rules! yivacy_tests {
                 .has_attribute(CandidateAttribute::Onnx));
         }
 
+        #[cfg(feature = "neural-reranker")]
         #[test]
         fn neural_reranker_gates_incomplete_spelling_and_promotes_beyond_cap() {
             let paths = reranker_test_paths();

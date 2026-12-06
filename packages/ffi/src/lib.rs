@@ -1,0 +1,177 @@
+//! Portable C ABI facade for [`yivacy_engine`] and [`yivacy_user`].
+
+mod engine;
+mod session;
+mod snapshot;
+
+pub use engine::{
+    yivacy_engine_destroy, yivacy_engine_dictionary_size, yivacy_engine_open,
+    yivacy_engine_open_options_init, yivacy_learning_store_clear, yivacy_learning_store_destroy,
+    yivacy_learning_store_export_json, yivacy_learning_store_flush,
+    yivacy_learning_store_merge_json, yivacy_learning_store_open, YivacyClockFn, YivacyEngine,
+    YivacyEngineOpenOptions, YivacyExtensionConfig, YivacyLearningStore, YivacyLocalDateTime,
+};
+pub use session::{
+    yivacy_query_destroy, yivacy_query_result_destroy, yivacy_query_run,
+    yivacy_session_apply_query, yivacy_session_cancel, yivacy_session_cancel_query,
+    yivacy_session_commit, yivacy_session_commit_candidate, yivacy_session_commit_text,
+    yivacy_session_destroy, yivacy_session_edit_backspace, yivacy_session_edit_char,
+    yivacy_session_edit_delete, yivacy_session_edit_insert_text, yivacy_session_edit_move_cursor,
+    yivacy_session_new, yivacy_session_prepare_query, yivacy_session_refresh_candidates,
+    yivacy_session_reset, yivacy_session_select_candidate_deferred, yivacy_session_snapshot,
+    YivacyCandidateQuery, YivacyCandidateQueryResult, YivacySession,
+};
+pub use snapshot::{
+    yivacy_snapshot_destroy, yivacy_snapshot_view, YivacyCandidateView, YivacyCommitView,
+    YivacySnapshot, YivacySnapshotView,
+};
+
+use std::ffi::{c_char, CStr};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::PathBuf;
+use yivacy_engine::{ErrorCode, YivacyError};
+
+/// C ABI version exported by this crate.
+pub const YIVACY_FFI_ABI_VERSION: u32 = 1;
+
+/// Success return code shared across C ABI entry points.
+pub const YIVACY_OK: u32 = 0;
+
+pub const YIVACY_OPEN_STAGE_NONE: u32 = 0;
+pub const YIVACY_OPEN_STAGE_DICTIONARY: u32 = 1;
+pub const YIVACY_OPEN_STAGE_OCTAGRAM: u32 = 2;
+pub const YIVACY_OPEN_STAGE_RERANKER: u32 = 3;
+pub const YIVACY_OPEN_STAGE_PARAMETERS: u32 = 4;
+
+pub const YIVACY_SNAPSHOT_STATUS_IDLE: u32 = 0;
+pub const YIVACY_SNAPSHOT_STATUS_COMPOSING: u32 = 1;
+pub const YIVACY_SNAPSHOT_STATUS_CANDIDATE_VISIBLE: u32 = 2;
+
+pub const YIVACY_CANDIDATE_SOURCE_DICTIONARY: u32 = 0;
+pub const YIVACY_CANDIDATE_SOURCE_FALLBACK: u32 = 1;
+pub const YIVACY_CANDIDATE_SOURCE_GENERATED: u32 = 2;
+
+pub const YIVACY_CANDIDATE_ATTR_ABBREVIATION: u32 = 1 << 0;
+pub const YIVACY_CANDIDATE_ATTR_GRAM: u32 = 1 << 1;
+pub const YIVACY_CANDIDATE_ATTR_ONNX: u32 = 1 << 2;
+pub const YIVACY_CANDIDATE_ATTR_USER: u32 = 1 << 3;
+pub const YIVACY_CANDIDATE_ATTR_CORRECTION: u32 = 1 << 4;
+
+pub const YIVACY_OPENCC_UNCHANGED: u32 = 0;
+pub const YIVACY_OPENCC_S2T: u32 = 1;
+pub const YIVACY_OPENCC_S2TW: u32 = 2;
+pub const YIVACY_OPENCC_S2TWP: u32 = 3;
+pub const YIVACY_OPENCC_S2HK: u32 = 4;
+pub const YIVACY_OPENCC_S2HKP: u32 = 5;
+
+pub const YIVACY_TEARDOWN_COMMIT_PREEDIT: u32 = 0;
+pub const YIVACY_TEARDOWN_CANCEL_COMPOSITION: u32 = 1;
+
+pub const YIVACY_USER_CLEAR_FREQUENCY: u32 = 0;
+pub const YIVACY_USER_CLEAR_PERMANENT: u32 = 1;
+pub const YIVACY_USER_CLEAR_ALL: u32 = 2;
+
+const ENGINE_VERSION_LEN: usize = yivacy_engine::VERSION.len() + 1;
+const ENGINE_VERSION_BYTES: [u8; ENGINE_VERSION_LEN] = {
+    let bytes = yivacy_engine::VERSION.as_bytes();
+    let mut out = [0u8; ENGINE_VERSION_LEN];
+    let mut index = 0;
+    while index < bytes.len() {
+        out[index] = bytes[index];
+        index += 1;
+    }
+    out
+};
+
+/// Returns the C ABI version number implemented by this library.
+#[no_mangle]
+pub extern "C" fn yivacy_ffi_abi_version() -> u32 {
+    YIVACY_FFI_ABI_VERSION
+}
+
+/// Returns a static NUL-terminated UTF-8 string with the linked engine version.
+#[no_mangle]
+pub extern "C" fn yivacy_ffi_engine_version() -> *const c_char {
+    ENGINE_VERSION_BYTES.as_ptr().cast()
+}
+
+/// Frees a byte buffer previously allocated by `yivacy_learning_store_export_json`.
+///
+/// # Safety
+///
+/// `ptr` must be null or a pointer returned alongside `len` by
+/// [`yivacy_learning_store_export_json`], and must not be freed twice.
+#[no_mangle]
+pub unsafe extern "C" fn yivacy_buffer_free(ptr: *mut u8, len: usize) {
+    if ptr.is_null() || len == 0 {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let slice_ptr = std::ptr::slice_from_raw_parts_mut(ptr, len);
+        // SAFETY: `ptr` and `len` originate from `Box<[u8]>::into_raw` in `export_json`.
+        unsafe {
+            drop(Box::from_raw(slice_ptr));
+        }
+    }));
+}
+
+pub(crate) fn ffi_guard(op: impl FnOnce() -> Result<(), YivacyError>) -> u32 {
+    match catch_unwind(AssertUnwindSafe(op)) {
+        Ok(Ok(())) => YIVACY_OK,
+        Ok(Err(error)) => error.code().as_u32(),
+        Err(_) => ErrorCode::Internal.as_u32(),
+    }
+}
+
+/// # Safety
+///
+/// `ptr` must be null or a unique pointer previously created with `Box::into_raw`.
+pub(crate) unsafe fn destroy_boxed<T>(ptr: *mut T) {
+    if ptr.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: Caller guarantees `ptr` is uniquely owned and heap-allocated via `Box`.
+        unsafe {
+            drop(Box::from_raw(ptr));
+        }
+    }));
+}
+
+/// # Safety
+///
+/// `ptr` must be null or point to a valid NUL-terminated string.
+pub(crate) unsafe fn optional_utf8_str<'a>(
+    ptr: *const c_char,
+) -> Result<Option<&'a str>, YivacyError> {
+    if ptr.is_null() {
+        return Ok(None);
+    }
+    // SAFETY: Caller guarantees `ptr` points to a valid NUL-terminated C string.
+    let cstr = unsafe { CStr::from_ptr(ptr) };
+    cstr.to_str()
+        .map(Some)
+        .map_err(|_| YivacyError::new(ErrorCode::InvalidInput))
+}
+
+/// # Safety
+///
+/// `ptr` must point to a valid NUL-terminated string when non-null.
+pub(crate) unsafe fn required_utf8_str<'a>(ptr: *const c_char) -> Result<&'a str, YivacyError> {
+    // SAFETY: Forwarded from caller precondition.
+    unsafe { optional_utf8_str(ptr) }?.ok_or_else(|| YivacyError::new(ErrorCode::InvalidInput))
+}
+
+/// # Safety
+///
+/// `ptr` must be null or point to a valid NUL-terminated string.
+pub(crate) unsafe fn optional_path(ptr: *const c_char) -> Result<Option<PathBuf>, YivacyError> {
+    // SAFETY: Forwarded from caller precondition.
+    Ok(unsafe { optional_utf8_str(ptr) }?.map(PathBuf::from))
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(ffi);
+}

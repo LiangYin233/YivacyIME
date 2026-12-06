@@ -11,7 +11,7 @@ members = [
     "tools/yivacy-cli",
     "tools/xtask",
 ]
-exclude = ["packages/engine", "packages/engine/src/*", "packages/server"]
+exclude = ["packages/engine", "packages/engine/src/*", "packages/ffi", "packages/server"]
 
 [workspace.package]
 version = "0.31.0"

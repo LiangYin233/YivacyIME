@@ -14,7 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 yivacy-host.workspace = true
-yivacy-engine.workspace = true
+yivacy-engine = { workspace = true, features = ["neural-reranker"] }
 yivacy-ipc.workspace = true
 yivacy-user.workspace = true
 yivacy-winpipe.workspace = true

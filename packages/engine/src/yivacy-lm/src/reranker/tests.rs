@@ -263,4 +263,16 @@ macro_rules! yivacy_tests {
             assert_eq!(cache.get("另一段", "候选"), Some((3.0, 4.0)));
         }
     };
+    (reranker_disabled) => {
+        use super::*;
+
+        #[test]
+        fn disabled_reranker_returns_unsupported_pack() {
+            let paths = NeuralRerankerPaths::from_dir(".", None);
+            assert_eq!(
+                NeuralReranker::open(&paths).unwrap_err(),
+                YivacyError::new(ErrorCode::UnsupportedPack)
+            );
+        }
+    };
 }

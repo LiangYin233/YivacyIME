@@ -47,12 +47,13 @@ const BRIDGE_FORBIDDEN: &[&str] = &[
     "yivacy-pinyin",
     "yivacy-user",
     "yivacy-engine",
+    "yivacy-ffi",
     "yivacy-server",
     "yivacy-harness",
 ];
 
 /// Bridge crates that must never enter the engine server.
-const SERVER_FORBIDDEN: &[&str] = &["yivacy-tsf", "yivacy-harness"];
+const SERVER_FORBIDDEN: &[&str] = &["yivacy-ffi", "yivacy-tsf", "yivacy-harness"];
 
 /// Crates the engine server links directly for runtime orchestration, persistence, transport, and host services.
 const SERVER_ALLOWED: &[&str] = &[
@@ -104,6 +105,10 @@ const LM_ALLOWED: &[&str] = &[
     "yivacy-rules",
     "yivacy-types",
 ];
+
+/// Portable C FFI crate manifest and its allowed dependencies.
+const FFI_MANIFEST: &str = "packages/ffi/Cargo.toml";
+const FFI_ALLOWED: &[&str] = &["serde_json", "yivacy-engine", "yivacy-user"];
 
 /// Verifies the dependency seams before anything is built.
 pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
@@ -173,7 +178,18 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
         &[],
         "the engine extensions crate",
     )?;
-    check_engine_platform_neutral(root, &engine_root_manifest)?;
+    check_tree_platform_neutral(
+        root,
+        &root.join("packages/engine"),
+        Some(&root.join(ENGINE_TARGET_DIR)),
+        Some(&engine_root_manifest),
+    )?;
+
+    // The C FFI crate bridges the portable engine and must stay platform-neutral too.
+    let ffi_manifest = read_manifest(root, FFI_MANIFEST)?;
+    check_manifest_dependencies(&ffi_manifest, FFI_ALLOWED, &[], "the engine C FFI crate")?;
+    check_tree_platform_neutral(root, &root.join("packages/ffi"), None, None)?;
+    check_source_module_paths(&root.join("packages/ffi"))?;
 
     // The window uses the wire contract and shared host services. Dictionary
     // compilation runs in the CLI, so only test builds link the parser.
@@ -275,10 +291,13 @@ fn check_engine_manifest_neutral(manifest: &Document, relative_path: &Path) -> R
     Ok(())
 }
 
-fn check_engine_platform_neutral(root: &Path, root_manifest: &Path) -> Result<(), String> {
-    let engine_root = root.join("packages/engine");
-    let engine_target = root.join(ENGINE_TARGET_DIR);
-    let mut pending = vec![engine_root];
+fn check_tree_platform_neutral(
+    root: &Path,
+    tree_root: &Path,
+    skip_dir: Option<&Path>,
+    skip_manifest: Option<&Path>,
+) -> Result<(), String> {
+    let mut pending = vec![tree_root.to_path_buf()];
     while let Some(directory) = pending.pop() {
         let entries = std::fs::read_dir(&directory)
             .map_err(|error| format!("could not read {}: {error}", directory.display()))?;
@@ -286,13 +305,13 @@ fn check_engine_platform_neutral(root: &Path, root_manifest: &Path) -> Result<()
             let entry = entry.map_err(|error| format!("could not read engine entry: {error}"))?;
             let path = entry.path();
             if path.is_dir() {
-                if path == engine_target {
+                if skip_dir.is_some_and(|skip| path == skip) {
                     continue;
                 }
                 pending.push(path);
                 continue;
             }
-            if path == root_manifest {
+            if skip_manifest.is_some_and(|skip| path == skip) {
                 continue;
             }
             let is_manifest = path.file_name().is_some_and(|name| name == "Cargo.toml");

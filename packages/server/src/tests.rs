@@ -232,7 +232,7 @@ macro_rules! yivacy_tests {
             assert_eq!(shut_down.unwrap(), EngineResponse::Shutdown);
             thread.join().unwrap();
             assert_eq!(imported.unwrap(), EngineResponse::UserDictionaryImported(
-                UserDictionaryImportReport { added: 0, duplicates: 0, unsupported: 2 },
+                UserDictionaryImportReport { unsupported: 2, ..Default::default() },
             ));
             assert_eq!(exported.unwrap(), EngineResponse::Ack);
             assert_eq!(std::fs::read(stage_file).unwrap(), b"[]");

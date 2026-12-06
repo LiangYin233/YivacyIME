@@ -689,7 +689,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn transfers_a_large_dictionary_without_overwriting_duplicates_and_refreshes_candidates() {
+        fn transfers_a_large_dictionary_and_updates_frequency_and_candidates() {
             use yivacy_host::USER_DICTIONARY_TRANSFER_FILE;
             use yivacy_ipc::engine::{
                 UserDictionaryImportBatch, UserDictionaryImportReport, UserDictionaryTransferRow,
@@ -709,12 +709,16 @@ macro_rules! yivacy_tests {
                 reading: reading.iter().map(|token| (*token).into()).collect(),
                 weight,
             };
-            let duplicates = 16_000;
+            let frequency_matches = 16_000;
+            let frequency_weight = 7;
             let mut batch = UserDictionaryImportBatch {
-                entries: vec![row("你好", &["ni", "hao"], 99); duplicates],
+                entries: vec![row("你好", &["ni", "hao"], frequency_weight); frequency_matches],
                 unsupported: 2,
             };
             batch.entries.extend([
+                row("你好", &["ni", "hao"], 1),
+                row("你", &["ni"], 0),
+                row("好", &["hao"], i64::MAX),
                 row("泥嚎", &["ni", "hao"], 12),
                 row("泥嚎", &["ni", "hao"], 99),
                 row("你好", &["ni", "he"], 6),
@@ -727,13 +731,28 @@ macro_rules! yivacy_tests {
             });
             let import = EngineRequest::UserDictionaryImport { stage: name.clone() };
             assert_eq!(host.handle(1, import.clone()), EngineResponse::UserDictionaryImported(
-                UserDictionaryImportReport { added: 2, duplicates: duplicates as u64 + 1, unsupported: 2 },
+                UserDictionaryImportReport { added: 2, frequency_updates: frequency_matches as u64 + 2, duplicates: 1, unsupported: 2 },
             ));
+            let learning = host.learning_store();
+            let first_page = learning.dictionary_page(UserDictionaryLayer::Frequency, 0, 8).unwrap();
+            assert_eq!(first_page.total_count, 2);
+            let first = first_page.entries.iter().find(|entry| entry.code == "nihao").unwrap();
+            assert_eq!(first.text, "你好");
+            let imported_frequency = frequency_matches as u64 * frequency_weight as u64 + 1;
+            assert_eq!(first.frequency, Some(imported_frequency));
+            let first_bonus = learning.context_score_snapshot().unwrap().phrase_bonus_q16("nihao", "你好");
+            assert!(first_bonus > 0);
             assert_eq!(host.handle(1, import), EngineResponse::UserDictionaryImported(
-                UserDictionaryImportReport { added: 0, duplicates: duplicates as u64 + 3, unsupported: 2 },
+                UserDictionaryImportReport { added: 0, frequency_updates: frequency_matches as u64 + 1, duplicates: 3, unsupported: 2 },
             ));
+            let second_page = learning.dictionary_page(UserDictionaryLayer::Frequency, 0, 8).unwrap();
+            assert_eq!(second_page.entries.iter().find(|entry| entry.code == "nihao").unwrap().frequency, Some(2 * imported_frequency));
+            let capped = second_page.entries.iter().find(|entry| entry.code == "hao").unwrap();
+            assert_eq!(capped.frequency, Some(1_000_000));
+            assert!(learning.context_score_snapshot().unwrap().phrase_bonus_q16("nihao", "你好") > first_bonus);
             assert_eq!(host.handle(1, EngineRequest::UserDictionaryExport { stage: name }), EngineResponse::Ack);
             let rows = host.learning_store().dictionary_page(UserDictionaryLayer::Permanent, 0, 8).unwrap();
+            assert_eq!(rows.total_count, 2);
             assert_eq!(rows.entries.iter().find(|entry| entry.text == "泥嚎").unwrap().frequency, Some(12));
             assert!(std::fs::read_to_string(&payload).unwrap().contains("泥嚎"));
             let result = host.engine.new_session().handle(Action::InsertText("nihao".into())).unwrap();

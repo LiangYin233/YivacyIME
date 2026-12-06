@@ -75,6 +75,7 @@ pub struct UserDictionaryImportBatch {
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct UserDictionaryImportReport {
     pub added: u64,
+    pub frequency_updates: u64,
     pub duplicates: u64,
     pub unsupported: u64,
 }

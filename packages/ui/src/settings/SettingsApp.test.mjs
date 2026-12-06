@@ -255,7 +255,7 @@ test("UserPage imports and exports permanent dictionary files and handles cancel
         assert.equal(args.path, path);
         if (failImport) throw { code: "user_dictionary_invalid_source" };
         entries.push({ code: "zici", text: "自词", frequency: 1 });
-        return { added: 1, duplicates: 2, unsupported: 3 };
+        return { added: 1, frequency_updates: 4, duplicates: 2, unsupported: 3 };
       }
       if (cmd === "settings_export_user_dictionary") {
         assert.equal(args.path, path);
@@ -285,7 +285,7 @@ test("UserPage imports and exports permanent dictionary files and handles cancel
       selected = path;
       await clickElement(importButton);
       await flushUi(4);
-      assert.match(mounted.container.textContent, /新增 1 条，跳过重复 2 条、不支持 3 条/);
+      assert.match(mounted.container.textContent, /新增 1 条，计入调频 4 条，跳过重复 2 条、不支持 3 条/);
       assert.match(mounted.container.textContent, /自词/);
       await clickElement(exportButton);
       await flushUi(4);

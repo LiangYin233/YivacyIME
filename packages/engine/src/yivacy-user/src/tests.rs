@@ -478,16 +478,27 @@ macro_rules! yivacy_tests {
                 weight: 5,
             };
             let batch = UserDictionaryImportBatch {
-                entries: vec![row("成功", "chenggong", &["cheng", "gong"]), row("失败", "shibai", &["shi", "bai"])],
+                entries: vec![
+                    row("已有词", "yiyouci", &["yi", "you", "ci"]),
+                    row("成功", "chenggong", &["cheng", "gong"]),
+                    row("失败", "shibai", &["shi", "bai"]),
+                ],
                 unsupported: 0,
             };
             let bytes = serde_json::to_vec(&batch).unwrap();
-            assert!(store.import_permanent_dictionary(&bytes, |_, _| false).is_err());
+            let in_dictionary = |code: &str, text: &str| (code, text) == ("yiyouci", "已有词");
+            assert!(store.import_permanent_dictionary(&bytes, in_dictionary).is_err());
             assert_eq!(store.export_permanent_dictionary().unwrap(), b"[]");
+            assert_eq!(store.dictionary_page(UserDictionaryLayer::Frequency, 0, 1).unwrap().total_count, 0);
             assert!(!store.context_score_snapshot().unwrap().is_permanent_phrase("chenggong", "成功"));
 
             connection.execute_batch("DROP TRIGGER reject_phrase;").unwrap();
-            assert_eq!(store.import_permanent_dictionary(&bytes, |_, _| false).unwrap().added, 2);
+            let report = store.import_permanent_dictionary(&bytes, in_dictionary).unwrap();
+            assert_eq!(report.added, 2);
+            assert_eq!(report.frequency_updates, 1);
+            let frequency = store.dictionary_page(UserDictionaryLayer::Frequency, 0, 1).unwrap();
+            assert_eq!(frequency.entries[0].frequency, Some(5));
+            assert!(store.context_score_snapshot().unwrap().phrase_bonus_q16("yiyouci", "已有词") > 0);
             assert!(store.context_score_snapshot().unwrap().is_permanent_phrase("chenggong", "成功"));
         }
 

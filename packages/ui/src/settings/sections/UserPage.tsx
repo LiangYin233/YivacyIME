@@ -76,7 +76,7 @@ export function UserPage() {
         const report = await invokeSettings("settings_import_user_dictionary", { path }, (message) => showToast(message, "error"));
         if (!report) return;
         await refreshCounts();
-        showToast(`新增 ${report.added} 条，跳过重复 ${report.duplicates} 条、不支持 ${report.unsupported} 条`);
+        showToast(`新增 ${report.added} 条，计入调频 ${report.frequency_updates} 条，跳过重复 ${report.duplicates} 条、不支持 ${report.unsupported} 条`);
       });
     } catch (error) {
       showToast(`无法导入词典：${String(error)}`, "error");

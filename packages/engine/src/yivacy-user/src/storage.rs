@@ -116,6 +116,17 @@ pub(super) fn import_permanent_dictionary(
                  VALUES (?1, ?2, ?3, ?3, ?4) ON CONFLICT(code, text) DO NOTHING",
             )
             .map_err(map_io)?;
+        // The loaded dictionary already supplies the reading for newly tracked pairs.
+        let mut increment_frequency = transaction
+            .prepare_cached(
+                "INSERT INTO user_entry(code, text, frequency, effective_frequency, source) \
+                 SELECT ?1, ?2, ?3, ?3, ?4 WHERE ?3 > 0 \
+                 ON CONFLICT(code, text) DO UPDATE SET \
+                 frequency = min(user_entry.frequency + excluded.frequency, ?5), \
+                 effective_frequency = min(user_entry.effective_frequency + excluded.effective_frequency, CAST(?5 AS REAL)) \
+                 WHERE user_entry.frequency < ?5 OR user_entry.effective_frequency < ?5",
+            )
+            .map_err(map_io)?;
         for row in batch.entries {
             if !valid_entry(&row.code, &row.text)
                 || !super::data::valid_reading(&row.reading)
@@ -125,15 +136,25 @@ pub(super) fn import_permanent_dictionary(
                 report.unsupported += 1;
                 continue;
             }
+            let weight = row.weight.clamp(0, limits.count_limit);
             if in_dictionary(&row.code, &row.text) {
-                report.duplicates += 1;
+                let updated = increment_frequency
+                    .execute(params![
+                        row.code,
+                        row.text,
+                        weight,
+                        source_value(CandidateSource::Dictionary),
+                        limits.count_limit,
+                    ])
+                    .map_err(map_io)?;
+                report.frequency_updates += updated as u64;
                 continue;
             }
             let added = insert
                 .execute(params![
                     row.code,
                     row.text,
-                    row.weight.clamp(0, limits.count_limit),
+                    weight,
                     encode_reading(&row.reading),
                 ])
                 .map_err(map_io)?;
@@ -141,7 +162,7 @@ pub(super) fn import_permanent_dictionary(
             report.duplicates += (added == 0) as u64;
         }
     }
-    let overlay = (report.added > 0)
+    let overlay = (report.added > 0 || report.frequency_updates > 0)
         .then(|| load_overlay(&transaction, *limits))
         .transpose()?;
     transaction.commit().map_err(map_io)?;

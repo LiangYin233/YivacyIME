@@ -198,7 +198,7 @@ impl LearningStore {
         serde_json::to_vec(&entries).map_err(|_| YivacyError::new(ErrorCode::Internal))
     }
 
-    /// Inserts normalized entries, skipping exact pairs in the static and permanent dictionaries.
+    /// Inserts new entries and adds their weights to frequency for exact static dictionary pairs.
     pub fn import_permanent_dictionary(
         &self,
         bytes: &[u8],

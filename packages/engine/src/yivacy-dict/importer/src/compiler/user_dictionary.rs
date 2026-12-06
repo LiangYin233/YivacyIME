@@ -125,5 +125,5 @@ pub fn render_user_dictionary(mut entries: Vec<UserDictionaryTransferRow>) -> (S
 
 #[cfg(test)]
 mod tests {
-    crate::tests::yivacy_tests!(user_dictionary);
+    crate::compiler::tests::yivacy_tests!(user_dictionary);
 }

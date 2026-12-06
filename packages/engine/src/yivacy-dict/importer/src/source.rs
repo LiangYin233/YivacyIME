@@ -55,7 +55,7 @@ pub struct DictionarySourceFile {
 }
 
 /// Modification time in nanoseconds since the Unix epoch, or zero when unavailable.
-pub fn modified_unix_nanos(metadata: &std::fs::Metadata) -> u64 {
+pub(crate) fn modified_unix_nanos(metadata: &std::fs::Metadata) -> u64 {
     metadata
         .modified()
         .ok()

@@ -5,16 +5,29 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+default = ["compiler"]
+compiler = [
+    "dep:opencc-fmmseg",
+    "dep:pinyin",
+    "dep:serde_yaml",
+    "dep:sha2",
+    "dep:yivacy-dict",
+    "dep:yivacy-pinyin",
+    "dep:yivacy-rules",
+    "dep:yivacy-types",
+]
+
 [dependencies]
-opencc-fmmseg.workspace = true
-pinyin.workspace = true
-serde_yaml.workspace = true
-sha2.workspace = true
-yivacy-dict.workspace = true
-yivacy-dict-source.workspace = true
-yivacy-pinyin.workspace = true
-yivacy-rules.workspace = true
-yivacy-types.workspace = true
+serde.workspace = true
+opencc-fmmseg = { workspace = true, optional = true }
+pinyin = { workspace = true, optional = true }
+serde_yaml = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+yivacy-dict = { workspace = true, optional = true }
+yivacy-pinyin = { workspace = true, optional = true }
+yivacy-rules = { workspace = true, optional = true }
+yivacy-types = { workspace = true, optional = true }
 
 [lints]
 workspace = true

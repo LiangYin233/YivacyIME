@@ -15,8 +15,8 @@ const HOST_ALLOWED: &[&str] = &[
     "serde_path_to_error",
     "sha2", // Package file digests and stable database ownership keys.
     "tempfile",
-    "yivacy-dict-source",
     "yivacy-ipc",
+    "yivacy-rime-import",
     "yivacy-rules",
     "windows",
 ];
@@ -54,7 +54,7 @@ const BRIDGE_FORBIDDEN: &[&str] = &[
 ];
 
 /// Bridge crates that must never enter the engine server.
-const SERVER_FORBIDDEN: &[&str] = &["yivacy-ffi", "yivacy-tsf", "yivacy-harness"];
+const SERVER_FORBIDDEN: &[&str] = &["serde_yaml", "yivacy-ffi", "yivacy-tsf", "yivacy-harness"];
 
 /// Crates the engine server links directly for runtime orchestration, persistence, transport, and host services.
 const SERVER_ALLOWED: &[&str] = &[

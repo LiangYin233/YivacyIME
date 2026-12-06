@@ -12,7 +12,7 @@ serde_json.workspace = true
 yivacy-dict.workspace = true
 yivacy-host.workspace = true
 yivacy-ipc.workspace = true
-yivacy-rime-import.workspace = true
+yivacy-rime-import = { workspace = true, features = ["compiler"] }
 yivacy-rules.workspace = true
 toml_edit.workspace = true
 

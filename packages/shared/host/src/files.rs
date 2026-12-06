@@ -6,7 +6,7 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use tempfile::NamedTempFile;
 
-pub use yivacy_dict_source::{
+pub use yivacy_rime_import::{
     discover_dictionary_sources, has_dictionary_sources, DictionarySourceFile,
 };
 

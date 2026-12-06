@@ -21,7 +21,7 @@ serde = { workspace = true, optional = true }
 serde_json.workspace = true
 yivacy-dict.workspace = true
 yivacy-engine.workspace = true
-yivacy-rime-import = { workspace = true, optional = true }
+yivacy-rime-import = { workspace = true, features = ["compiler"], optional = true }
 yivacy-user = { workspace = true, optional = true }
 
 [lints]

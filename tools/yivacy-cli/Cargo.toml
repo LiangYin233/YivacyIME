@@ -16,7 +16,7 @@ serde_json.workspace = true
 yivacy-dict.workspace = true
 yivacy-ipc.workspace = true
 yivacy-lm.workspace = true
-yivacy-rime-import.workspace = true
+yivacy-rime-import = { workspace = true, features = ["compiler"] }
 yivacy-types.workspace = true
 yivacy-user.workspace = true
 yivacy-winpipe.workspace = true

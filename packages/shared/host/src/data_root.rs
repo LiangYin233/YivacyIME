@@ -18,7 +18,7 @@ impl DataRoot {
     /// Build summary consumed by the settings UI.
     pub const DICTIONARY_MANIFEST: &str = "manifest.json";
     /// Suffix of a Rime dictionary source scanned from [`Self::dictionary_dir`].
-    pub const DICTIONARY_SOURCE_SUFFIX: &str = yivacy_dict_source::DICTIONARY_SOURCE_SUFFIX;
+    pub const DICTIONARY_SOURCE_SUFFIX: &str = yivacy_rime_import::DICTIONARY_SOURCE_SUFFIX;
     /// Payload file inside an octagram model resource directory.
     pub const OCTAGRAM_PAYLOAD: &str = "model.gram";
     /// Metadata sidecar inside any resource directory.

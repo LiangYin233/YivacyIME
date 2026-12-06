@@ -7,9 +7,15 @@
 
 Yivacy IME 是基于 Rust 开发的隐私优先、完全离线的中文输入法。为全拼输入而设计。
 
+## 平台
+
+本项目当前仅实现了 Windows TSF 及其前端。
+
+如果需要 Android 实现，请使用本项目的 [Fcitx5-Android 插件](https://github.com/LiangYin233/fcitx5-android-yivacyime)
+
 ## 许可证
 
-随包词库中的第三方数据以各自许可证和通知为准，对照清单在 `assets/dictionary/LICENSES`。
+随包分发的 ONNX模型和表情符号 的各自许可证在 `/assets/reranker/LICENSES``/assets/extensions/LICENSES`。
 
 ## 参照
 

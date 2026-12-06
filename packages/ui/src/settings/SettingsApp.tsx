@@ -8,7 +8,7 @@ import LibraryBooksOutlinedIcon from "@mui/icons-material/LibraryBooksOutlined";
 import PersonOutlinedIcon from "@mui/icons-material/PersonOutlined";
 import RestartAltOutlinedIcon from "@mui/icons-material/RestartAltOutlined";
 import SettingsOutlinedIcon from "@mui/icons-material/SettingsOutlined";
-import logoUrl from "../../../../assets/logoWithBg.svg?no-inline";
+import logoUrl from "../../../../assets/logoWithoutBg.svg?no-inline";
 import type { SettingsSection } from "../types";
 import { useSettings } from "./store";
 import { ImportOverlay } from "./components/ImportOverlay";
@@ -94,6 +94,9 @@ export function SettingsApp() {
           onFocusCapture={(event) => { lastFocused.current = event.target as HTMLElement; }}
         >
           <aside className="settings-sidebar">
+            <div className="brand">
+              <img className="brand-logo" src={logoUrl} alt="Yivacy IME" />
+            </div>
             <nav className="settings-nav" aria-label="设置导航">
               {(Object.keys(SECTIONS) as SidebarSection[]).map((section) => {
                 const { title: navTitle, Icon } = SECTIONS[section];
@@ -103,7 +106,28 @@ export function SettingsApp() {
                 </button>;
               })}
             </nav>
-            <div className="brand"><img className="brand-logo" src={logoUrl} alt="Yivacy IME" /></div>
+            <div className="sidebar-footer">
+              <div className={`sidebar-engine-bar ${engineState.pill}`}>
+                <div className="sidebar-engine-status" title={`引擎状态：${engineState.label}`}>
+                  <span className={`status-dot ${engineState.dot}`}></span>
+                  <span>引擎{engineState.label}</span>
+                </div>
+                <button
+                  ref={restartButtonRef}
+                  className="sidebar-restart-button"
+                  id="restart-engine"
+                  type="button"
+                  title="重启引擎"
+                  aria-label="重启引擎"
+                  disabled={busy}
+                  aria-busy={busy}
+                  onClick={() => void restartEngine()}
+                >
+                  <RestartAltOutlinedIcon fontSize="inherit" />
+                  <span>{blocking?.restart ? "重启中" : "重启"}</span>
+                </button>
+              </div>
+            </div>
           </aside>
           <main className="settings-main">
             {/* `.settings-main` is the scroll container so the sidebar stays put;
@@ -113,20 +137,10 @@ export function SettingsApp() {
                 <div>
                   <h1>{title}</h1>
                 </div>
-                <div className="header-actions">
-                  <div className={`engine-pill ${engineState.pill}`}>
-                    <span className={`status-dot ${engineState.dot}`}></span>
-                    <span>引擎状态：{engineState.label}</span>
-                  </div>
-                </div>
               </header>
               <Page />
             </div>
           </main>
-          <button ref={restartButtonRef} className="engine-restart-button" id="restart-engine" disabled={busy} aria-busy={busy} onClick={() => void restartEngine()}>
-            <RestartAltOutlinedIcon fontSize="small" />
-            <span>{blocking?.restart ? "正在重启…" : "重启引擎"}</span>
-          </button>
         </div>
       )}
       {toast ? (

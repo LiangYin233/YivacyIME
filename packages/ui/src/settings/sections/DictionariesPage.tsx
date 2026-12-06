@@ -32,36 +32,34 @@ export function DictionariesPage() {
 
   return (
     <div className="page-stack">
-      <section className="section-band compact-band">
-        <div className="section-copy">
-          <h2>词库文件</h2>
-        </div>
-        <div className="button-row">
-          <FileImportSection
-            label="导入词库"
-            inputId="dictionary-file-input"
-            accept={accept}
-            multiple
-            disabled={busy}
-            onChoose={() => void chooseDictionary()}
-            onPreviewFileSelected={handlePreviewDictionary}
-          />
-          <button
-            className="text-button"
-            type="button"
-            disabled={busy}
-            aria-label="重新生成词库缓存"
-            onClick={() => void rebuildDictionary()}
-          >
-            重新生成
-          </button>
-        </div>
-      </section>
       <section className="panel table-panel" aria-label="词库文件列表">
-        <div className="table-toolbar">
-          <div className="table-summary">
-            <strong>{dictionaries.length}</strong> 个文件
-            {staleCount ? <><span>·</span> {staleCount} 个待重新生成</> : null}
+        <div className="lm-panel-header">
+          <div className="lm-panel-heading">
+            <h2>词库文件</h2>
+            <div className="table-summary">
+              <strong>{dictionaries.length}</strong> 个文件
+              {staleCount ? <><span>·</span> {staleCount} 个待重新生成</> : null}
+            </div>
+          </div>
+          <div className="button-row">
+            <FileImportSection
+              label="导入词库"
+              inputId="dictionary-file-input"
+              accept={accept}
+              multiple
+              disabled={busy}
+              onChoose={() => void chooseDictionary()}
+              onPreviewFileSelected={handlePreviewDictionary}
+            />
+            <button
+              className="secondary-button"
+              type="button"
+              disabled={busy}
+              aria-label="重新生成词库缓存"
+              onClick={() => void rebuildDictionary()}
+            >
+              重新生成
+            </button>
           </div>
         </div>
         {dictionaries.length ? (

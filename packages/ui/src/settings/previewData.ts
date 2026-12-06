@@ -98,11 +98,25 @@ function cloneDefault(): SettingsState {
 }
 
 function loadPreviewSettings(): SettingsState {
+  const defaults = cloneDefault();
   try {
     const stored = localStorage.getItem("yivacy-settings");
     if (stored) {
-      const storedSettings = JSON.parse(stored) as Record<string, unknown>;
-      const merged = { ...cloneDefault(), ...storedSettings } as SettingsState;
+      const storedSettings = JSON.parse(stored) as Partial<SettingsState>;
+      const storedUi = storedSettings.candidate_ui;
+      const merged: SettingsState = {
+        ...defaults,
+        ...storedSettings,
+        candidate_ui: {
+          ...defaults.candidate_ui,
+          ...storedUi,
+          colors: { ...defaults.candidate_ui.colors, ...storedUi?.colors },
+          dark_colors: { ...defaults.candidate_ui.dark_colors, ...storedUi?.dark_colors },
+        },
+        extensions: { ...defaults.extensions, ...storedSettings.extensions },
+        candidate_tags: { ...defaults.candidate_tags, ...storedSettings.candidate_tags },
+        fuzzy_pinyin: { ...defaults.fuzzy_pinyin, ...storedSettings.fuzzy_pinyin },
+      };
       merged.data_dir = previewDataDirectory;
       merged.dictionaries = merged.dictionaries.filter((item) => item.file.endsWith(".dict.yaml"));
       if (merged.octagram_models.length === 0) {
@@ -113,7 +127,7 @@ function loadPreviewSettings(): SettingsState {
   } catch {
     // Local preview can run with storage disabled.
   }
-  return cloneDefault();
+  return defaults;
 }
 
 function persistPreviewSettings(settings: SettingsState) {

@@ -81,7 +81,7 @@
 .candidate-list-wrap .candidate-row.selected:hover { background: transparent; }
 .ordinal { color: var(--candidate-muted, #84958d); font-size: 11px; font-variant-numeric: tabular-nums; }
 .text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 500; }
-.annotation { color: var(--candidate-muted, #89a096); font-size: 10px; }
+.annotation { color: var(--candidate-muted, #89a096); font-size: 10px; white-space: nowrap; }
 /* The controls group has the fixed width reserved by layout.ts. */
 .page-indicator { display: flex; align-items: center; justify-content: center; flex: 0 0 32px; padding: 0; color: var(--candidate-muted, #8aa095); font-size: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 

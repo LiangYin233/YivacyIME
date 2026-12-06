@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
+import AddOutlinedIcon from "@mui/icons-material/AddOutlined";
 import ArrowBackOutlinedIcon from "@mui/icons-material/ArrowBackOutlined";
 import ArrowForwardOutlinedIcon from "@mui/icons-material/ArrowForwardOutlined";
 import CloseOutlinedIcon from "@mui/icons-material/CloseOutlined";
 import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
-import { invokeSettings } from "../../ipc";
+import { hasTauri, invokeSettings } from "../../ipc";
 import { MAX_USER_DICTIONARY_PAGE_SIZE } from "../../runtimeContracts";
 import { useSettings } from "../store";
 import type { UserDictionaryCounts, UserDictionaryLayer, UserDictionaryPage as UserDictionaryPageData } from "../../types";
@@ -65,7 +66,14 @@ export function UserPage() {
     showToast("用户词典已清空");
   };
 
+  const requireDesktop = (action: string) => {
+    if (hasTauri) return true;
+    showToast(`请在桌面应用中${action}`, "error");
+    return false;
+  };
+
   const importDictionary = async () => {
+    if (!requireDesktop("导入词典")) return;
     try {
       const path = await openFileDialog({
         title: "导入词典",
@@ -84,6 +92,7 @@ export function UserPage() {
   };
 
   const exportDictionary = async () => {
+    if (!requireDesktop("导出词典")) return;
     try {
       const path = await saveFileDialog({
         title: "导出词典",
@@ -102,6 +111,7 @@ export function UserPage() {
   };
 
   const exportUserData = async () => {
+    if (!requireDesktop("备份用户数据")) return;
     try {
       const path = await saveFileDialog({
         title: "导出用户数据",
@@ -122,14 +132,16 @@ export function UserPage() {
 
   return (
     <div className="page-stack">
-      <section className="section-band compact-band user-dictionary-band">
-        <div className="section-copy"><h2>用户词典</h2></div>
+      <section className="section-band compact-band user-dictionary-band" aria-label="用户词典操作">
         <div className="button-row user-dictionary-actions">
-          <button className="primary-button" id="user-dictionary-import" disabled={!counts} onClick={() => void importDictionary()}>导入词典</button>
-          <button className="text-button" id="user-dictionary-export" disabled={!counts} onClick={() => void exportDictionary()}>导出词典</button>
-          <button className="text-button" id="user-export" disabled={!counts} onClick={() => void exportUserData()}>备份用户数据</button>
-          <button className="text-danger" id="user-clear" disabled={!counts} onClick={() => void clearUserDictionary()}>清空所有</button>
+          <button className="primary-button" id="user-dictionary-import" disabled={!counts} onClick={() => void importDictionary()}>
+            <AddOutlinedIcon fontSize="inherit" />
+            <span>导入词典</span>
+          </button>
+          <button className="secondary-button" id="user-dictionary-export" disabled={!counts} onClick={() => void exportDictionary()}>导出词典</button>
+          <button className="secondary-button" id="user-export" disabled={!counts} onClick={() => void exportUserData()}>备份用户数据</button>
         </div>
+        <button className="danger-button" id="user-clear" disabled={!counts} onClick={() => void clearUserDictionary()}>清空所有</button>
       </section>
 
       {counts ? (
@@ -242,13 +254,13 @@ function DictionaryLayerTable({ layer, totalCount, refreshEpoch, onTotalCountCha
           </tbody>
         </table>
       </div>
-      <div className="table-toolbar">
+      <div className="table-toolbar table-footer">
         <span className="metric-muted">第 {pageCount ? pageIndex + 1 : 0} / {pageCount} 页</span>
         <div className="button-row">
-          <button className="text-button" aria-label={`上一页：${title}`} disabled={loading || pageIndex === 0 || !page} onClick={() => setPageIndex((current) => current - 1)}>
+          <button className="pager-button" aria-label={`上一页：${title}`} disabled={loading || pageIndex === 0 || !page} onClick={() => setPageIndex((current) => current - 1)}>
             <ArrowBackOutlinedIcon fontSize="small" />
           </button>
-          <button className="text-button" aria-label={`下一页：${title}`} disabled={loading || pageIndex + 1 >= pageCount || !page} onClick={() => setPageIndex((current) => current + 1)}>
+          <button className="pager-button" aria-label={`下一页：${title}`} disabled={loading || pageIndex + 1 >= pageCount || !page} onClick={() => setPageIndex((current) => current + 1)}>
             <ArrowForwardOutlinedIcon fontSize="small" />
           </button>
         </div>

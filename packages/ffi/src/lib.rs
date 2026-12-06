@@ -15,11 +15,12 @@ pub use dictionary::{
 pub use engine::{
     yivacy_buffer_destroy, yivacy_buffer_view, yivacy_engine_destroy,
     yivacy_engine_dictionary_size, yivacy_engine_open, yivacy_engine_open_options_init,
-    yivacy_learning_store_clear, yivacy_learning_store_destroy, yivacy_learning_store_export_json,
-    yivacy_learning_store_flush, yivacy_learning_store_merge_json, yivacy_learning_store_open,
-    YivacyBuffer, YivacyBufferReleaseFn, YivacyBufferView, YivacyBytesView, YivacyClockFn,
-    YivacyEngine, YivacyEngineOpenOptions, YivacyExtensionConfig, YivacyLearningStore,
-    YivacyLocalDateTime,
+    yivacy_learning_store_clear, yivacy_learning_store_delete_entry, yivacy_learning_store_destroy,
+    yivacy_learning_store_export_json, yivacy_learning_store_flush,
+    yivacy_learning_store_list_entries, yivacy_learning_store_merge_json,
+    yivacy_learning_store_open, YivacyBuffer, YivacyBufferReleaseFn, YivacyBufferView,
+    YivacyBytesView, YivacyClockFn, YivacyEngine, YivacyEngineOpenOptions, YivacyExtensionConfig,
+    YivacyLearningStore, YivacyLocalDateTime,
 };
 pub use session::{
     yivacy_query_destroy, yivacy_query_result_destroy, yivacy_query_run,
@@ -28,8 +29,9 @@ pub use session::{
     yivacy_session_destroy, yivacy_session_edit_backspace, yivacy_session_edit_char,
     yivacy_session_edit_delete, yivacy_session_edit_insert_text, yivacy_session_edit_move_cursor,
     yivacy_session_new, yivacy_session_prepare_query, yivacy_session_refresh_candidates,
-    yivacy_session_reset, yivacy_session_select_candidate_deferred, yivacy_session_snapshot,
-    YivacyCandidateQuery, YivacyCandidateQueryResult, YivacySession,
+    yivacy_session_reset, yivacy_session_select_candidate_deferred,
+    yivacy_session_set_left_context, yivacy_session_snapshot, YivacyCandidateQuery,
+    YivacyCandidateQueryResult, YivacySession,
 };
 pub use snapshot::{
     yivacy_snapshot_destroy, yivacy_snapshot_view, YivacyCandidateView, YivacyCommitView,

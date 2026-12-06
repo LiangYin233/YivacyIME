@@ -881,6 +881,14 @@ macro_rules! yivacy_tests {
             session.handle(Action::Reset).unwrap();
             assert_eq!(session.gram_context(), "");
 
+            // External left_context injection replaces gram_context using the same break & length rules.
+            session.set_left_context("今天天气真好啊，我们去").unwrap();
+            assert_eq!(session.gram_context(), "我们去");
+            session.set_left_context("一二三四五六七").unwrap();
+            assert_eq!(session.gram_context(), "三四五六七");
+            session.set_left_context("").unwrap();
+            assert_eq!(session.gram_context(), "");
+
             // Default parameters keep octagram.context_enabled off and avoid committed context propagation.
             let disabled_params = EngineParameters::default();
             assert!(!disabled_params.octagram.context_enabled);

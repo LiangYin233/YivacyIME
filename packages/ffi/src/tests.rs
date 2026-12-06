@@ -556,6 +556,13 @@ macro_rules! yivacy_tests {
             });
             assert!(has_2027);
 
+            let ctx_text = CString::new("我们今天去").unwrap();
+            // SAFETY: Valid session and C string.
+            assert_eq!(
+                unsafe { yivacy_session_set_left_context(session, ctx_text.as_ptr()) },
+                YIVACY_OK
+            );
+
             // SAFETY: Destroy handles.
             unsafe {
                 yivacy_snapshot_destroy(snap);
@@ -620,6 +627,69 @@ macro_rules! yivacy_tests {
                 slice
             };
 
+            // List and delete single entry from frequency layer.
+            let mut list_buf = null_mut();
+            // SAFETY: Valid store and writable output.
+            assert_eq!(
+                unsafe {
+                    yivacy_learning_store_list_entries(
+                        store,
+                        YIVACY_USER_CLEAR_FREQUENCY,
+                        0,
+                        20,
+                        &mut list_buf,
+                    )
+                },
+                YIVACY_OK
+            );
+            assert!(!list_buf.is_null());
+            // SAFETY: `list_buf` is valid and NUL-terminated.
+            let page: serde_json::Value = unsafe {
+                let view = &*yivacy_buffer_view(list_buf);
+                let json = CStr::from_ptr(view.data.cast()).to_str().unwrap();
+                let parsed = serde_json::from_str(json).unwrap();
+                yivacy_buffer_destroy(list_buf);
+                parsed
+            };
+            assert_eq!(page["entries"].as_array().unwrap().len(), 1);
+            let entry_code = CString::new("nihao").unwrap();
+            let entry_text = CString::new("你好").unwrap();
+            // SAFETY: Valid store and C strings.
+            assert_eq!(
+                unsafe {
+                    yivacy_learning_store_delete_entry(
+                        store,
+                        YIVACY_USER_CLEAR_ALL,
+                        entry_code.as_ptr(),
+                        entry_text.as_ptr(),
+                    )
+                },
+                YIVACY_OK
+            );
+            let mut after_delete_buf = null_mut();
+            // SAFETY: Valid store and writable output.
+            assert_eq!(
+                unsafe {
+                    yivacy_learning_store_list_entries(
+                        store,
+                        YIVACY_USER_CLEAR_FREQUENCY,
+                        0,
+                        20,
+                        &mut after_delete_buf,
+                    )
+                },
+                YIVACY_OK
+            );
+            // SAFETY: `after_delete_buf` is valid.
+            let after_page: serde_json::Value = unsafe {
+                let view = &*yivacy_buffer_view(after_delete_buf);
+                let json = CStr::from_ptr(view.data.cast()).to_str().unwrap();
+                let parsed = serde_json::from_str(json).unwrap();
+                yivacy_buffer_destroy(after_delete_buf);
+                parsed
+            };
+            assert!(after_page["entries"].as_array().unwrap().is_empty());
+
             // SAFETY: Valid store.
             assert_eq!(
                 unsafe { yivacy_learning_store_clear(store, YIVACY_USER_CLEAR_ALL) },
@@ -628,6 +698,13 @@ macro_rules! yivacy_tests {
             // SAFETY: Valid store and buffer.
             assert_eq!(
                 unsafe { yivacy_learning_store_merge_json(store, exported.as_ptr(), exported.len()) },
+                YIVACY_OK
+            );
+
+            let ctx_text = CString::new("我们今天去").unwrap();
+            // SAFETY: Valid session and C string.
+            assert_eq!(
+                unsafe { yivacy_session_set_left_context(session, ctx_text.as_ptr()) },
                 YIVACY_OK
             );
 

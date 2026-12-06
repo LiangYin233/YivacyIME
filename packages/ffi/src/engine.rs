@@ -22,7 +22,7 @@ use yivacy_engine::{
     SymbolTable, YivacyError,
 };
 #[cfg(feature = "user-learning")]
-use yivacy_user::{LearningStore, UserDictionaryClearScope};
+use yivacy_user::{LearningStore, UserDictionaryClearScope, UserDictionaryLayer};
 
 /// C-compatible local date and time passed from the host clock callback.
 #[repr(C)]
@@ -326,21 +326,10 @@ pub unsafe extern "C" fn yivacy_learning_store_export_json(
         {
             // SAFETY: `store` is non-null and valid.
             let store = unsafe { &*store };
-            let mut bytes = store.inner.export_json()?;
-            let len = bytes.len();
-            bytes.push(0);
-            let boxed = bytes.into_boxed_slice();
-            let view = YivacyBufferView {
-                data: boxed.as_ptr(),
-                len,
-            };
-            let handle = Box::new(YivacyBuffer {
-                _bytes: boxed,
-                view,
-            });
+            let bytes = store.inner.export_json()?;
             // SAFETY: `out_buffer` is valid and writable.
             unsafe {
-                *out_buffer = Box::into_raw(handle);
+                *out_buffer = boxed_json_buffer(bytes);
             }
             Ok(())
         }
@@ -413,6 +402,136 @@ pub unsafe extern "C" fn yivacy_learning_store_merge_json(
         #[cfg(not(feature = "user-learning"))]
         {
             let _ = (bytes, len);
+            Err(YivacyError::new(ErrorCode::UnsupportedPack))
+        }
+    })
+}
+
+#[cfg(feature = "user-learning")]
+fn boxed_json_buffer(mut bytes: Vec<u8>) -> *mut YivacyBuffer {
+    let len = bytes.len();
+    bytes.push(0);
+    let boxed = bytes.into_boxed_slice();
+    let view = YivacyBufferView {
+        data: boxed.as_ptr(),
+        len,
+    };
+    Box::into_raw(Box::new(YivacyBuffer {
+        _bytes: boxed,
+        view,
+    }))
+}
+
+#[cfg(feature = "user-learning")]
+fn parse_user_layer(layer: u32) -> Result<UserDictionaryLayer, YivacyError> {
+    match layer {
+        YIVACY_USER_CLEAR_FREQUENCY => Ok(UserDictionaryLayer::Frequency),
+        YIVACY_USER_CLEAR_PERMANENT => Ok(UserDictionaryLayer::Permanent),
+        _ => Err(YivacyError::new(ErrorCode::InvalidInput)),
+    }
+}
+
+/// Lists user dictionary entries for `layer` (`YIVACY_USER_CLEAR_FREQUENCY` or
+/// `YIVACY_USER_CLEAR_PERMANENT`) as a UTF-8 JSON [`YivacyBuffer`].
+///
+/// # Safety
+///
+/// `store` must be valid and `out_json` must be a valid writable pointer.
+#[no_mangle]
+pub unsafe extern "C" fn yivacy_learning_store_list_entries(
+    store: *const YivacyLearningStore,
+    layer: u32,
+    offset: u64,
+    page_size: u8,
+    out_json: *mut *mut YivacyBuffer,
+) -> u32 {
+    ffi_guard(|| {
+        if out_json.is_null() {
+            return Err(YivacyError::new(ErrorCode::InvalidInput));
+        }
+        // SAFETY: `out_json` is non-null and writable per contract.
+        unsafe {
+            *out_json = null_mut();
+        }
+        if store.is_null() {
+            return Err(YivacyError::new(ErrorCode::InvalidHandle));
+        }
+        #[cfg(feature = "user-learning")]
+        {
+            let layer = parse_user_layer(layer)?;
+            // SAFETY: `store` is non-null and valid.
+            let store = unsafe { &*store };
+            let page = store.inner.dictionary_page(layer, offset, page_size)?;
+            let json =
+                serde_json::to_vec(&page).map_err(|_| YivacyError::new(ErrorCode::Internal))?;
+            // SAFETY: `out_json` is valid and writable.
+            unsafe {
+                *out_json = boxed_json_buffer(json);
+            }
+            Ok(())
+        }
+        #[cfg(not(feature = "user-learning"))]
+        {
+            let _ = (layer, offset, page_size);
+            Err(YivacyError::new(ErrorCode::UnsupportedPack))
+        }
+    })
+}
+
+/// Deletes a single user dictionary entry by `scope` (`FREQUENCY`, `PERMANENT`, or `ALL`),
+/// normalized `code`, and surface `text`.
+///
+/// # Safety
+///
+/// `store` must be valid, and `code` and `text` must be valid NUL-terminated UTF-8 strings.
+#[no_mangle]
+pub unsafe extern "C" fn yivacy_learning_store_delete_entry(
+    store: *const YivacyLearningStore,
+    scope: u32,
+    code: *const c_char,
+    text: *const c_char,
+) -> u32 {
+    ffi_guard(|| {
+        if store.is_null() {
+            return Err(YivacyError::new(ErrorCode::InvalidHandle));
+        }
+        // SAFETY: `code` and `text` are checked by `required_utf8_str`.
+        let code = unsafe { required_utf8_str(code) }?;
+        // SAFETY: `text` is checked by `required_utf8_str`.
+        let text = unsafe { required_utf8_str(text) }?;
+        #[cfg(feature = "user-learning")]
+        {
+            let scope = parse_clear_scope(scope)?;
+            // SAFETY: `store` is non-null and valid.
+            let store = unsafe { &*store };
+            match scope {
+                UserDictionaryClearScope::Frequency => store.inner.delete_dictionary_entry(
+                    UserDictionaryLayer::Frequency,
+                    code.to_owned(),
+                    text.to_owned(),
+                ),
+                UserDictionaryClearScope::Permanent => store.inner.delete_dictionary_entry(
+                    UserDictionaryLayer::Permanent,
+                    code.to_owned(),
+                    text.to_owned(),
+                ),
+                UserDictionaryClearScope::All => {
+                    store.inner.delete_dictionary_entry(
+                        UserDictionaryLayer::Frequency,
+                        code.to_owned(),
+                        text.to_owned(),
+                    )?;
+                    store.inner.delete_dictionary_entry(
+                        UserDictionaryLayer::Permanent,
+                        code.to_owned(),
+                        text.to_owned(),
+                    )
+                }
+            }
+        }
+        #[cfg(not(feature = "user-learning"))]
+        {
+            let _ = (scope, code, text);
             Err(YivacyError::new(ErrorCode::UnsupportedPack))
         }
     })

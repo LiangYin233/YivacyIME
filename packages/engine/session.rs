@@ -441,6 +441,44 @@ impl Session {
         &self.committed_gram_context
     }
 
+    /// Replaces the committed left-context windows from an external surrounding-text
+    /// prefix before the caret (e.g. Android `SurroundingText`).
+    ///
+    /// Applies the engine's Octagram and neural-reranker truncation/break rules
+    /// and invalidates any stale candidate list when currently composing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`YivacyError`] if called off the session owner thread.
+    pub fn set_left_context(&mut self, text: &str) -> Result<(), YivacyError> {
+        self.ensure_owner_thread()?;
+        self.clear_committed_contexts();
+        if self.engine.parameters.octagram.context_enabled {
+            push_context_text(
+                &mut self.committed_gram_context,
+                text,
+                yivacy_lm::OCTAGRAM_CONTEXT_CHARS,
+                |ch| !ch.is_alphanumeric(),
+            );
+        }
+        if self.reranker_context_enabled() {
+            push_context_text(
+                &mut self.committed_reranker_context,
+                text,
+                yivacy_lm::RERANKER_CONTEXT_CHARS,
+                is_reranker_context_break,
+            );
+        }
+        if !self.input.is_empty() {
+            self.revision = self.revision.saturating_add(1);
+            if let Some(cancellation) = self.refresh_cancellation.take() {
+                cancellation.store(true, AtomicOrdering::Release);
+            }
+            self.candidates_current = false;
+        }
+        Ok(())
+    }
+
     pub(super) fn clear_committed_contexts(&mut self) {
         self.committed_gram_context.clear();
         self.committed_reranker_context.clear();

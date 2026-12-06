@@ -32,7 +32,7 @@ pub struct UserDataEntry {
 }
 
 /// A bounded page and database count for one dictionary layer.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct UserDictionaryPage {
     pub total_count: u64,
     pub entries: Vec<UserDictionaryRow>,

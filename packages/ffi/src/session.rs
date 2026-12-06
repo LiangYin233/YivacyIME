@@ -185,6 +185,30 @@ pub unsafe extern "C" fn yivacy_session_destroy(session: *mut YivacySession) {
     }
 }
 
+/// Replaces the session's left-context window from an external surrounding-text
+/// prefix before the caret (e.g. Android `SurroundingText`).
+///
+/// # Safety
+///
+/// `session` must be a valid handle pinned to the current thread, and
+/// `utf8_text` must be a valid NUL-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn yivacy_session_set_left_context(
+    session: *mut YivacySession,
+    utf8_text: *const c_char,
+) -> u32 {
+    ffi_guard(|| {
+        if session.is_null() {
+            return Err(YivacyError::new(ErrorCode::InvalidHandle));
+        }
+        // SAFETY: `session` is non-null and uniquely borrowed for this call.
+        let session = unsafe { &mut *session };
+        // SAFETY: `utf8_text` is checked by `required_utf8_str`.
+        let text = unsafe { required_utf8_str(utf8_text) }?;
+        session.inner.set_left_context(text)
+    })
+}
+
 /// Projects the current session state into a new [`YivacySnapshot`].
 ///
 /// # Safety

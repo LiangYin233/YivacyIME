@@ -242,6 +242,23 @@ uint32_t yivacy_learning_store_merge_json(
     const uint8_t *bytes,
     size_t len
 );
+/* Lists user dictionary entries for a layer (YIVACY_USER_CLEAR_FREQUENCY or
+ * YIVACY_USER_CLEAR_PERMANENT) as UTF-8 JSON inside a YivacyBuffer. */
+uint32_t yivacy_learning_store_list_entries(
+    const YivacyLearningStore *store,
+    uint32_t layer,
+    uint64_t offset,
+    uint8_t page_size,
+    YivacyBuffer **out_json
+);
+/* Deletes a single user dictionary entry by scope (FREQUENCY, PERMANENT, or ALL),
+ * normalized code, and surface text. */
+uint32_t yivacy_learning_store_delete_entry(
+    const YivacyLearningStore *store,
+    uint32_t scope,
+    const char *code,
+    const char *text
+);
 uint32_t yivacy_learning_store_clear(const YivacyLearningStore *store, uint32_t scope);
 void yivacy_learning_store_destroy(YivacyLearningStore *store);
 
@@ -257,6 +274,7 @@ void yivacy_engine_destroy(YivacyEngine *engine);
 /* Session lifecycle and foreground operations (pinned to creator thread). */
 uint32_t yivacy_session_new(const YivacyEngine *engine, YivacySession **out_session);
 void yivacy_session_destroy(YivacySession *session);
+uint32_t yivacy_session_set_left_context(YivacySession *session, const char *utf8_text);
 uint32_t yivacy_session_snapshot(const YivacySession *session, YivacySnapshot **out_snapshot);
 uint32_t yivacy_session_edit_char(
     YivacySession *session,

@@ -3,7 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use yivacy_host::{DataRoot, DataTransaction, InstalledResources};
-use yivacy_rime_import::build_directory;
+use yivacy_rime_import::{build_sources, BuildOptions};
 
 const LOCK_RETRY_ATTEMPTS: usize = 15;
 const LOCK_RETRY_DELAY: Duration = Duration::from_millis(50);
@@ -102,7 +102,18 @@ fn init_data(
         .map_err(|error| (4, format!("could not install default resources: {error}")))?;
 
     let dictionary_dir = data.dictionary_dir();
-    let report = build_directory(&dictionary_dir).map_err(|error| {
+    let loaded_sources =
+        yivacy_host::files::read_dictionary_sources(&dictionary_dir).map_err(|error| {
+            (
+                4,
+                format!(
+                    "failed to read dictionary sources under {}: {error}",
+                    dictionary_dir.display()
+                ),
+            )
+        })?;
+    let inputs = yivacy_host::files::dictionary_source_inputs(&loaded_sources);
+    let report = build_sources(inputs, BuildOptions::default()).map_err(|error| {
         (
             3,
             format!(

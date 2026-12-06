@@ -995,8 +995,14 @@ macro_rules! yivacy_tests {
                     let staged = root.join("build/onnxruntime/onnxruntime.dll");
                     staged.is_file().then_some(staged)
                 });
-            let paths = yivacy_lm::NeuralRerankerPaths::from_dir(root.join("assets/reranker"), dylib);
-            let reranker = yivacy_lm::NeuralReranker::open(&paths).unwrap();
+            let dir = root.join("assets/reranker");
+            let reranker = yivacy_lm::NeuralReranker::open_from_bytes(
+                &std::fs::read(dir.join("yivacyime_lm_v2.int8.onnx")).unwrap(),
+                &std::fs::read(dir.join("tokenizer.json")).unwrap(),
+                &std::fs::read(dir.join("reranker.json")).unwrap(),
+                dylib.as_deref(),
+            )
+            .unwrap();
             let dict = MemoryDictionary::new([
                 DictionaryEntry::from_syllables(
                     "这条河里有很多",
@@ -1879,82 +1885,53 @@ macro_rules! yivacy_tests {
     };
     (engine) => {
         use super::*;
-        use std::sync::atomic::{AtomicU64, Ordering};
         use yivacy_dict::{DictionaryEntry, MemoryDictionary};
         use yivacy_types::{Action, ErrorCode};
 
-        struct TempDir(std::path::PathBuf);
-        impl TempDir {
-            fn new(label: &str) -> Self {
-                static NEXT: AtomicU64 = AtomicU64::new(1);
-                let path = std::env::temp_dir().join(format!(
-                    "yivacy-engine-open-{label}-{}-{}",
-                    std::process::id(),
-                    NEXT.fetch_add(1, Ordering::Relaxed)
-                ));
-                std::fs::create_dir_all(&path).unwrap();
-                Self(path)
-            }
-        }
-        impl Drop for TempDir {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-
         #[test]
         fn engine_open_loads_resources_and_reports_failing_stage() {
-            let dir = TempDir::new("stages");
-            let missing_dict = dir.0.join("missing.bin");
-            let missing_err = Engine::open(EngineOpenOptions::new(&missing_dict))
-                .err()
-                .expect("missing dictionary should fail");
-            assert_eq!(missing_err.stage, EngineOpenStage::Dictionary);
-            assert_eq!(missing_err.error.code(), ErrorCode::Io);
-
-            let mut allow_missing_opts = EngineOpenOptions::new(&missing_dict);
-            allow_missing_opts.allow_missing_dictionary = true;
-            let empty_engine = Engine::open(allow_missing_opts)
-                .expect("allow_missing_dictionary should open empty dictionary when absent");
+            let empty_engine = Engine::open(EngineOpenOptions::new())
+                .expect("empty dictionary_bytes should open empty dictionary");
             assert_eq!(empty_engine.dictionary_size(), 0);
 
-            let corrupt_dict = dir.0.join("corrupt.bin");
-            std::fs::write(&corrupt_dict, b"bad").unwrap();
-            let mut corrupt_opts = EngineOpenOptions::new(&corrupt_dict);
-            corrupt_opts.allow_missing_dictionary = true;
+            let corrupt_opts =
+                EngineOpenOptions::with_dictionary_bytes(Arc::new(b"bad".to_vec()));
             let corrupt_err = Engine::open(corrupt_opts)
                 .err()
-                .expect("corrupt dictionary file must still fail when allow_missing_dictionary is set");
+                .expect("corrupt dictionary bytes must fail");
             assert_eq!(corrupt_err.stage, EngineOpenStage::Dictionary);
 
-            let dict_path = dir.0.join("dict.bin");
             let dict = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("你好", ["ni", "hao"], 1_000),
                 DictionaryEntry::from_syllables("鼻塞", ["bi", "sai"], 500).with_annotation("鼻塞(sè)"),
             ]);
-            std::fs::write(&dict_path, dict.to_image_bytes()).unwrap();
+            let dict_bytes: SharedResourceBytes = Arc::new(dict.to_image_bytes().to_vec());
 
-            let bad_gram = dir.0.join("bad.gram");
-            std::fs::write(&bad_gram, b"corrupt").unwrap();
-            let mut gram_opts = EngineOpenOptions::new(&dict_path);
-            gram_opts.octagram_path = Some(bad_gram);
+            let mut gram_opts = EngineOpenOptions::with_dictionary_bytes(Arc::clone(&dict_bytes));
+            gram_opts.octagram_bytes = Some(Arc::new(b"corrupt".to_vec()));
             let gram_err = Engine::open(gram_opts)
                 .err()
                 .expect("invalid octagram should fail");
             assert_eq!(gram_err.stage, EngineOpenStage::Octagram);
 
-            let mut reranker_opts = EngineOpenOptions::new(&dict_path);
-            reranker_opts.reranker_paths =
-                Some(NeuralRerankerPaths::from_dir(dir.0.join("missing-reranker"), None));
+            let mut reranker_opts =
+                EngineOpenOptions::with_dictionary_bytes(Arc::clone(&dict_bytes));
+            reranker_opts.reranker_inputs = Some(NeuralRerankerInputs {
+                onnx_bytes: Arc::new(Vec::new()),
+                tokenizer_bytes: Arc::new(Vec::new()),
+                weights_bytes: Arc::new(Vec::new()),
+                dylib_path: None,
+            });
             let reranker_err = Engine::open(reranker_opts)
                 .err()
-                .expect("missing reranker should fail when enabled");
+                .expect("invalid reranker should fail when enabled");
             assert_eq!(reranker_err.stage, EngineOpenStage::Reranker);
 
             let mut bad_params = (*default_engine_parameters()).as_ref().clone();
             bad_params.pinyin.max_correction_edits =
                 yivacy_rules::PinyinParameters::CORRECTION_EDIT_LIMIT + 1;
-            let mut param_opts = EngineOpenOptions::new(&dict_path);
+            let mut param_opts =
+                EngineOpenOptions::with_dictionary_bytes(Arc::clone(&dict_bytes));
             param_opts.parameters = Arc::new(bad_params);
             let param_err = Engine::open(param_opts)
                 .err()
@@ -1962,7 +1939,8 @@ macro_rules! yivacy_tests {
             assert_eq!(param_err.stage, EngineOpenStage::Parameters);
             assert_eq!(param_err.error.code(), ErrorCode::InvalidInput);
 
-            let engine = Engine::open(EngineOpenOptions::new(&dict_path)).unwrap();
+            let engine =
+                Engine::open(EngineOpenOptions::with_dictionary_bytes(dict_bytes)).unwrap();
             assert_eq!(engine.dictionary_size(), 2);
             let mut session = engine.new_session();
             let result = session.handle(Action::InsertText("nihao".into())).unwrap();

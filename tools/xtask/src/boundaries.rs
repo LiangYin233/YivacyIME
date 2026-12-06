@@ -10,6 +10,7 @@ const HOST_MANIFEST: &str = "packages/shared/host/Cargo.toml";
 const HOST_ALLOWED: &[&str] = &[
     "chrono",
     "garde",
+    "memmap2",
     "serde",
     "serde_json",
     "serde_path_to_error",
@@ -97,7 +98,6 @@ const EXTENSIONS_ALLOWED: &[&str] = &[
 /// stay below the decoder: no dictionary, pinyin, user or model crate.
 const LM_MANIFEST: &str = "packages/engine/src/yivacy-lm/Cargo.toml";
 const LM_ALLOWED: &[&str] = &[
-    "memmap2",
     "ort",
     "pinyin",
     "rustc-hash",

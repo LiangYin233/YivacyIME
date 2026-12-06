@@ -9,11 +9,11 @@ use std::time::Instant;
 #[cfg(feature = "benchmark-timings")]
 use yivacy_engine::CandidateStageTimings;
 use yivacy_engine::{
-    load_image_file, Action, Candidate, CandidateAttribute, CandidateSource, ContextScoreSnapshot,
-    Engine, ExtensionConfig, LearningEvent, LearningSelectionSignal, LearningSink, LearningToken,
-    NeuralReranker, NeuralRerankerPaths, OctagramModel, PhraseLearningMode, Session,
-    SnapshotStatus,
+    Action, Candidate, CandidateAttribute, CandidateSource, ContextScoreSnapshot, Engine,
+    ExtensionConfig, LearningEvent, LearningSelectionSignal, LearningSink, LearningToken,
+    MemoryDictionary, NeuralReranker, OctagramModel, PhraseLearningMode, Session, SnapshotStatus,
 };
+use yivacy_host::files::{mmap_file, RerankerFilePaths};
 use yivacy_user::UserOverlay;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -353,7 +353,7 @@ impl StageTimingSamples {
 pub struct EvaluationInputs<'a> {
     pub dictionary: &'a Path,
     pub grammar: Option<&'a Path>,
-    pub reranker: Option<&'a NeuralRerankerPaths>,
+    pub reranker: Option<&'a RerankerFilePaths>,
     pub cases: &'a Path,
     pub incremental: bool,
     pub trace: Option<&'a Path>,
@@ -412,7 +412,9 @@ pub fn evaluate_file_with_trace(
         }
     }
     let start = Instant::now();
-    let dictionary = load_image_file(dictionary)?;
+    let dict_bytes = mmap_file(dictionary)?;
+    let dictionary = MemoryDictionary::from_shared(dict_bytes)
+        .map_err(|error| format!("dictionary load failed: {error}"))?;
     let pack_read_ms = start.elapsed().as_secs_f64() * 1000.0;
     let start = Instant::now();
     let mut parameters = yivacy_engine::EngineParameters::default();
@@ -421,12 +423,25 @@ pub fn evaluate_file_with_trace(
         .map_err(|error| format!("invalid engine parameters: {error}"))?;
     engine = engine.with_extension_config(extensions);
     if let Some(path) = grammar {
-        engine = engine.with_octagram_model(Arc::new(OctagramModel::open(path)?));
+        let gram_bytes = mmap_file(path)?;
+        let model = OctagramModel::from_shared(gram_bytes)
+            .map_err(|error| format!("octagram load failed: {error}"))?;
+        engine = engine.with_octagram_model(Arc::new(model));
     }
     let grammar_load_ms = start.elapsed().as_secs_f64() * 1000.0;
     let start = Instant::now();
     if let Some(paths) = reranker {
-        engine = engine.with_reranker_model(Arc::new(NeuralReranker::open(paths)?));
+        let onnx = std::fs::read(&paths.onnx_path)?;
+        let tokenizer = std::fs::read(&paths.tokenizer_path)?;
+        let weights = std::fs::read(&paths.weights_path)?;
+        let model = NeuralReranker::open_from_bytes(
+            &onnx,
+            &tokenizer,
+            &weights,
+            paths.dylib_path.as_deref(),
+        )
+        .map_err(|error| format!("reranker load failed: {error}"))?;
+        engine = engine.with_reranker_model(Arc::new(model));
     }
     let reranker_load_ms = start.elapsed().as_secs_f64() * 1000.0;
     let mut trace = trace_path

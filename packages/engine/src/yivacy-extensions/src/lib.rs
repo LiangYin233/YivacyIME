@@ -13,7 +13,6 @@ pub use mode::{ModeCandidate, ModeMatch, ModeProvider, ModeRegistry};
 pub use num_mode::NumModeProvider;
 use opencc::CandidateTextConverter;
 use std::collections::BTreeSet;
-use std::path::Path;
 use std::sync::atomic::AtomicBool;
 pub use symbol::{SymbolTable, SymbolValue};
 pub use time_mode::{LocalDateTime, TimeModeProvider};
@@ -69,21 +68,21 @@ impl ExtensionResources {
         )
     }
 
-    /// Loads built-in extension resources with override files and a `time\` clock.
+    /// Builds extension resources from optional JSON override strings and a `time\` clock.
     ///
     /// # Errors
     ///
-    /// Returns [`YivacyError`] if reading or parsing an override file fails.
-    pub fn load_with_clock<F>(
-        emoji_overrides: &Path,
-        symbol_overrides: &Path,
+    /// Returns [`YivacyError`] if parsing an override JSON string fails.
+    pub fn from_overrides_with_clock<F>(
+        emoji_overrides_json: Option<&str>,
+        symbol_overrides_json: Option<&str>,
         clock: F,
     ) -> Result<Self, YivacyError>
     where
         F: Fn() -> LocalDateTime + Send + Sync + 'static,
     {
-        let emoji_table = EmojiTable::load_with_overrides(emoji_overrides)?;
-        let symbol_table = SymbolTable::load_with_overrides(symbol_overrides)?;
+        let emoji_table = EmojiTable::from_overrides_json(emoji_overrides_json)?;
+        let symbol_table = SymbolTable::from_overrides_json(symbol_overrides_json)?;
         Ok(Self::new(
             emoji_table,
             symbol_table,

@@ -1,27 +1,8 @@
 macro_rules! yivacy_tests {
     (emoji) => {
         use super::*;
-        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        use std::sync::atomic::AtomicBool;
         use yivacy_types::ErrorCode;
-
-        struct TempDir(std::path::PathBuf);
-        impl TempDir {
-            fn new(label: &str) -> Self {
-                static NEXT: AtomicU64 = AtomicU64::new(1);
-                let path = std::env::temp_dir().join(format!(
-                    "yivacy-ext-{label}-{}-{}",
-                    std::process::id(),
-                    NEXT.fetch_add(1, Ordering::Relaxed)
-                ));
-                std::fs::create_dir_all(&path).unwrap();
-                Self(path)
-            }
-        }
-        impl Drop for TempDir {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
 
         #[test]
         fn emoji_table_builtin_overrides_and_validation_work() {
@@ -41,20 +22,14 @@ macro_rules! yivacy_tests {
 
             assert!(EmojiTable::from_json("not json", None).is_err());
 
-            let dir = TempDir::new("emoji-load");
-            let missing = dir.0.join("missing.json");
-            let loaded_missing = EmojiTable::load_with_overrides(&missing).unwrap();
+            let loaded_missing = EmojiTable::from_overrides_json(None).unwrap();
             assert!(!loaded_missing.lookup("kaixin").is_empty());
 
-            let override_file = dir.0.join("emoji.json");
-            std::fs::write(&override_file, user_json).unwrap();
-            let loaded_override = EmojiTable::load_with_overrides(&override_file).unwrap();
+            let loaded_override = EmojiTable::from_overrides_json(Some(user_json)).unwrap();
             assert_eq!(loaded_override.lookup("custom")[0].emoji, "🎯");
 
-            let bad_file = dir.0.join("bad.json");
-            std::fs::write(&bad_file, "{bad json").unwrap();
             assert_eq!(
-                EmojiTable::load_with_overrides(&bad_file)
+                EmojiTable::from_overrides_json(Some("{bad json"))
                     .unwrap_err()
                     .code(),
                 ErrorCode::Parse
@@ -183,27 +158,6 @@ macro_rules! yivacy_tests {
     };
     (resources) => {
         use super::*;
-        use std::sync::atomic::{AtomicU64, Ordering};
-
-        struct TempDir(std::path::PathBuf);
-        impl TempDir {
-            fn new(label: &str) -> Self {
-                static NEXT: AtomicU64 = AtomicU64::new(1);
-                let path = std::env::temp_dir().join(format!(
-                    "yivacy-res-{label}-{}-{}",
-                    std::process::id(),
-                    NEXT.fetch_add(1, Ordering::Relaxed)
-                ));
-                std::fs::create_dir_all(&path).unwrap();
-                Self(path)
-            }
-        }
-        impl Drop for TempDir {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-
         #[test]
         fn extension_resources_builtin_and_clock_builders_query_modes_and_emoji() {
             let clock = || LocalDateTime {
@@ -225,21 +179,12 @@ macro_rules! yivacy_tests {
             assert!(with_clock.contains_mode_command("num"));
             assert!(with_clock.contains_mode_command("time"));
 
-            let dir = TempDir::new("clock-load");
-            let emoji_file = dir.0.join("emoji.json");
-            std::fs::write(
-                &emoji_file,
-                r#"[{"codes":["tagtest"],"emoji":"✨","label":null}]"#,
+            let loaded = ExtensionResources::from_overrides_with_clock(
+                Some(r#"[{"codes":["tagtest"],"emoji":"✨","label":null}]"#),
+                Some(r#"[{"codes":["symtest"],"symbol":"§","label":"section"}]"#),
+                clock,
             )
             .unwrap();
-            let symbol_file = dir.0.join("symbol.json");
-            std::fs::write(
-                &symbol_file,
-                r#"[{"codes":["symtest"],"symbol":"§","label":"section"}]"#,
-            )
-            .unwrap();
-            let loaded =
-                ExtensionResources::load_with_clock(&emoji_file, &symbol_file, clock).unwrap();
             assert!(loaded.contains_mode_command("time"));
             assert_eq!(loaded.emoji_table.lookup("tagtest")[0].emoji, "✨");
             assert_eq!(loaded.symbol_table.lookup("symtest")[0].symbol, "§");
@@ -280,27 +225,8 @@ macro_rules! yivacy_tests {
     };
     (symbol) => {
         use super::*;
-        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        use std::sync::atomic::AtomicBool;
         use yivacy_types::ErrorCode;
-
-        struct TempDir(std::path::PathBuf);
-        impl TempDir {
-            fn new(label: &str) -> Self {
-                static NEXT: AtomicU64 = AtomicU64::new(1);
-                let path = std::env::temp_dir().join(format!(
-                    "yivacy-ext-sym-{label}-{}-{}",
-                    std::process::id(),
-                    NEXT.fetch_add(1, Ordering::Relaxed)
-                ));
-                std::fs::create_dir_all(&path).unwrap();
-                Self(path)
-            }
-        }
-        impl Drop for TempDir {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
 
         #[test]
         fn symbol_table_builtin_overrides_and_validation_work() {
@@ -332,20 +258,14 @@ macro_rules! yivacy_tests {
 
             assert!(SymbolTable::from_json("not json", None).is_err());
 
-            let dir = TempDir::new("symbol-load");
-            let missing = dir.0.join("missing.json");
-            let loaded_missing = SymbolTable::load_with_overrides(&missing).unwrap();
+            let loaded_missing = SymbolTable::from_overrides_json(None).unwrap();
             assert!(!loaded_missing.lookup("jia").is_empty());
 
-            let override_file = dir.0.join("symbol.json");
-            std::fs::write(&override_file, user_json).unwrap();
-            let loaded_override = SymbolTable::load_with_overrides(&override_file).unwrap();
+            let loaded_override = SymbolTable::from_overrides_json(Some(user_json)).unwrap();
             assert_eq!(loaded_override.lookup("custom")[0].symbol, "§");
 
-            let bad_file = dir.0.join("bad.json");
-            std::fs::write(&bad_file, "{bad json").unwrap();
             assert_eq!(
-                SymbolTable::load_with_overrides(&bad_file)
+                SymbolTable::from_overrides_json(Some("{bad json"))
                     .unwrap_err()
                     .code(),
                 ErrorCode::Parse

@@ -1,7 +1,7 @@
 use crate::host_file;
 use clap::Subcommand;
 use std::path::{Path, PathBuf};
-use yivacy_rime_import::{build_directory, build_file, BuildReport};
+use yivacy_rime_import::{build_source, build_sources, BuildOptions, BuildReport};
 use yivacy_types::ErrorCode;
 
 use yivacy_host::DataRoot;
@@ -34,9 +34,20 @@ pub(super) fn run_dictionary(command: DictCommand) -> i32 {
 
 fn run_report(path: &Path, single_file_allowed: bool) -> Result<BuildReport, i32> {
     let report = if single_file_allowed && !path.is_dir() {
-        build_file(path)
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(3i32)?;
+        let bytes = std::fs::read(path).map_err(|_| 4i32)?;
+        build_source(name, &bytes)
+    } else if !path.is_dir() {
+        Err(yivacy_types::YivacyError::new(ErrorCode::Parse))
     } else {
-        build_directory(path)
+        let loaded = yivacy_host::files::read_dictionary_sources(path).map_err(|_| 4i32)?;
+        build_sources(
+            yivacy_host::files::dictionary_source_inputs(&loaded),
+            BuildOptions::default(),
+        )
     }
     .map_err(|error| {
         eprintln!("dictionary build failed ({})", error.code().as_u32());

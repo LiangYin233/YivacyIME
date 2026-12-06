@@ -11,7 +11,6 @@ use crate::{
 use crate::{YIVACY_USER_CLEAR_ALL, YIVACY_USER_CLEAR_FREQUENCY, YIVACY_USER_CLEAR_PERMANENT};
 use std::ffi::{c_char, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::PathBuf;
 use std::ptr::null_mut;
 use std::sync::Arc;
 #[cfg(feature = "user-learning")]
@@ -19,7 +18,8 @@ use yivacy_engine::LearningSink;
 use yivacy_engine::{
     default_engine_parameters, EmojiTable, Engine, EngineOpenError, EngineOpenOptions,
     EngineOpenStage, EngineParameters, ErrorCode, ExtensionConfig, ExtensionResources,
-    LocalDateTime, ModeRegistry, NeuralRerankerPaths, OpenCcProfile, SymbolTable, YivacyError,
+    LocalDateTime, ModeRegistry, NeuralRerankerInputs, OpenCcProfile, SharedResourceBytes,
+    SymbolTable, YivacyError,
 };
 #[cfg(feature = "user-learning")]
 use yivacy_user::{LearningStore, UserDictionaryClearScope};
@@ -79,20 +79,45 @@ impl Default for YivacyExtensionConfig {
     }
 }
 
+/// Optional host buffer release callback for zero-copy [`YivacyBytesView`].
+pub type YivacyBufferReleaseFn = Option<unsafe extern "C" fn(user_data: *mut c_void)>;
+
+/// Read-only byte buffer passed from host to engine.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct YivacyBytesView {
+    pub data: *const u8,
+    pub len: usize,
+    pub release: YivacyBufferReleaseFn,
+    pub user_data: *mut c_void,
+}
+
+impl Default for YivacyBytesView {
+    fn default() -> Self {
+        Self {
+            data: std::ptr::null(),
+            len: 0,
+            release: None,
+            user_data: null_mut(),
+        }
+    }
+}
+
 /// Options accepted by [`yivacy_engine_open`].
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct YivacyEngineOpenOptions {
     pub struct_size: u32,
-    pub dictionary_path: *const c_char,
-    pub allow_missing_dictionary: bool,
-    pub octagram_path: *const c_char,
-    pub reranker_dir: *const c_char,
+    pub dictionary: YivacyBytesView,
+    pub octagram: YivacyBytesView,
+    pub reranker_onnx: YivacyBytesView,
+    pub reranker_tokenizer: YivacyBytesView,
+    pub reranker_weights: YivacyBytesView,
     pub ort_dylib_path: *const c_char,
     pub parameters_json: *const c_char,
     pub extension_config: YivacyExtensionConfig,
-    pub emoji_overrides_path: *const c_char,
-    pub symbol_overrides_path: *const c_char,
+    pub emoji_overrides_json: YivacyBytesView,
+    pub symbol_overrides_json: YivacyBytesView,
     pub clock_fn: YivacyClockFn,
     pub clock_user_data: *mut c_void,
     pub learning_store: *const YivacyLearningStore,
@@ -165,15 +190,16 @@ pub unsafe extern "C" fn yivacy_engine_open_options_init(
     let _ = catch_unwind(AssertUnwindSafe(|| {
         let defaults = YivacyEngineOpenOptions {
             struct_size: std::mem::size_of::<YivacyEngineOpenOptions>() as u32,
-            dictionary_path: std::ptr::null(),
-            allow_missing_dictionary: false,
-            octagram_path: std::ptr::null(),
-            reranker_dir: std::ptr::null(),
+            dictionary: YivacyBytesView::default(),
+            octagram: YivacyBytesView::default(),
+            reranker_onnx: YivacyBytesView::default(),
+            reranker_tokenizer: YivacyBytesView::default(),
+            reranker_weights: YivacyBytesView::default(),
             ort_dylib_path: std::ptr::null(),
             parameters_json: std::ptr::null(),
             extension_config: YivacyExtensionConfig::default(),
-            emoji_overrides_path: std::ptr::null(),
-            symbol_overrides_path: std::ptr::null(),
+            emoji_overrides_json: YivacyBytesView::default(),
+            symbol_overrides_json: YivacyBytesView::default(),
             clock_fn: None,
             clock_user_data: null_mut(),
             learning_store: std::ptr::null(),
@@ -380,20 +406,101 @@ pub unsafe extern "C" fn yivacy_learning_store_destroy(store: *mut YivacyLearnin
     }
 }
 
+struct HostBufferGuard {
+    data: *const u8,
+    len: usize,
+    release: unsafe extern "C" fn(*mut c_void),
+    user_data: usize,
+}
+
+// SAFETY: Host contract guarantees `data[0..len]` is immutable and `release` is thread-safe.
+unsafe impl Send for HostBufferGuard {}
+// SAFETY: Shared read-only slice for the lifetime of the `Arc`.
+unsafe impl Sync for HostBufferGuard {}
+
+impl AsRef<[u8]> for HostBufferGuard {
+    fn as_ref(&self) -> &[u8] {
+        if self.len == 0 {
+            &[]
+        } else {
+            // SAFETY: Validated non-null and bounded by `len` when `len > 0`.
+            unsafe { std::slice::from_raw_parts(self.data, self.len) }
+        }
+    }
+}
+
+impl Drop for HostBufferGuard {
+    fn drop(&mut self) {
+        // SAFETY: Host provided a valid `release` callback and matching `user_data`.
+        unsafe {
+            (self.release)(self.user_data as *mut c_void);
+        }
+    }
+}
+
+/// Converts a [`YivacyBytesView`] into an optional [`SharedResourceBytes`].
+///
+/// When `view.release` is `Some`, ownership of the release callback is captured
+/// immediately so that even subsequent validation errors invoke `release` once.
+unsafe fn bytes_view_to_shared(
+    view: YivacyBytesView,
+) -> Result<Option<SharedResourceBytes>, YivacyError> {
+    match view.release {
+        Some(release) => {
+            let guard = Arc::new(HostBufferGuard {
+                data: view.data,
+                len: view.len,
+                release,
+                user_data: view.user_data as usize,
+            });
+            if view.data.is_null() {
+                if view.len == 0 {
+                    return Ok(None);
+                }
+                return Err(YivacyError::new(ErrorCode::InvalidInput));
+            }
+            Ok(Some(guard as SharedResourceBytes))
+        }
+        None => {
+            if view.data.is_null() {
+                if view.len == 0 {
+                    return Ok(None);
+                }
+                return Err(YivacyError::new(ErrorCode::InvalidInput));
+            }
+            let slice = if view.len == 0 {
+                &[]
+            } else {
+                // SAFETY: Caller guarantees `view.data[0..view.len]` is valid for this call.
+                unsafe { std::slice::from_raw_parts(view.data, view.len) }
+            };
+            Ok(Some(Arc::new(slice.to_vec()) as SharedResourceBytes))
+        }
+    }
+}
+
 fn build_extension_resources(
-    emoji_overrides: Option<PathBuf>,
-    symbol_overrides: Option<PathBuf>,
+    emoji_overrides: Option<SharedResourceBytes>,
+    symbol_overrides: Option<SharedResourceBytes>,
     clock_fn: YivacyClockFn,
     clock_user_data: *mut c_void,
 ) -> Result<ExtensionResources, YivacyError> {
-    let emoji_table = match emoji_overrides {
-        Some(path) => EmojiTable::load_with_overrides(&path)?,
-        None => EmojiTable::builtin(),
-    };
-    let symbol_table = match symbol_overrides {
-        Some(path) => SymbolTable::load_with_overrides(&path)?,
-        None => SymbolTable::builtin(),
-    };
+    let emoji_str = emoji_overrides
+        .as_ref()
+        .map(|bytes| {
+            std::str::from_utf8(bytes.as_ref().as_ref())
+                .map_err(|_| YivacyError::new(ErrorCode::InvalidInput))
+        })
+        .transpose()?;
+    let symbol_str = symbol_overrides
+        .as_ref()
+        .map(|bytes| {
+            std::str::from_utf8(bytes.as_ref().as_ref())
+                .map_err(|_| YivacyError::new(ErrorCode::InvalidInput))
+        })
+        .transpose()?;
+    let emoji_table = EmojiTable::from_overrides_json(emoji_str)?;
+    let symbol_table = SymbolTable::from_overrides_json(symbol_str)?;
     let mode_registry = match clock_fn {
         Some(callback) => {
             // Store the opaque host context pointer as an integer across `Send + Sync`
@@ -430,38 +537,46 @@ fn set_stage(out_stage: *mut u32, stage: u32) {
 
 /// # Safety
 ///
-/// All C string fields in `opts` must be null or NUL-terminated UTF-8 strings, and
+/// All C string fields in `opts` must be null or NUL-terminated UTF-8 strings,
+/// all [`YivacyBytesView`] fields must satisfy the `YivacyBytesView` contract, and
 /// `opts.learning_store` must be null or a valid [`YivacyLearningStore`] pointer.
 unsafe fn parse_open_options(
     opts: &YivacyEngineOpenOptions,
 ) -> Result<EngineOpenOptions, (u32, YivacyError)> {
-    // SAFETY: Caller guarantees all C string pointers in `opts` are null or NUL-terminated.
+    // Capture all release callbacks upfront so any validation failure releases them once.
+    // SAFETY: Caller guarantees all `YivacyBytesView` and C string pointers are valid.
     let (
-        dict_path,
-        octagram_path,
-        reranker_dir,
-        ort_dylib_path,
-        parameters_json,
+        dictionary_bytes,
+        octagram_bytes,
+        reranker_onnx,
+        reranker_tokenizer,
+        reranker_weights,
         emoji_overrides,
         symbol_overrides,
+        ort_dylib_path,
+        parameters_json,
     ) = unsafe {
         (
-            optional_path(opts.dictionary_path),
-            optional_path(opts.octagram_path),
-            optional_path(opts.reranker_dir),
+            bytes_view_to_shared(opts.dictionary),
+            bytes_view_to_shared(opts.octagram),
+            bytes_view_to_shared(opts.reranker_onnx),
+            bytes_view_to_shared(opts.reranker_tokenizer),
+            bytes_view_to_shared(opts.reranker_weights),
+            bytes_view_to_shared(opts.emoji_overrides_json),
+            bytes_view_to_shared(opts.symbol_overrides_json),
             optional_path(opts.ort_dylib_path),
             optional_utf8_str(opts.parameters_json),
-            optional_path(opts.emoji_overrides_path),
-            optional_path(opts.symbol_overrides_path),
         )
     };
-    let dict_path = dict_path.map_err(|e| (YIVACY_OPEN_STAGE_NONE, e))?;
-    let octagram_path = octagram_path.map_err(|e| (YIVACY_OPEN_STAGE_NONE, e))?;
-    let reranker_dir = reranker_dir.map_err(|e| (YIVACY_OPEN_STAGE_NONE, e))?;
-    let ort_dylib_path = ort_dylib_path.map_err(|e| (YIVACY_OPEN_STAGE_NONE, e))?;
-    let parameters_json = parameters_json.map_err(|e| (YIVACY_OPEN_STAGE_NONE, e))?;
+    let dictionary_bytes = dictionary_bytes.map_err(|e| (YIVACY_OPEN_STAGE_DICTIONARY, e))?;
+    let octagram_bytes = octagram_bytes.map_err(|e| (YIVACY_OPEN_STAGE_OCTAGRAM, e))?;
+    let reranker_onnx = reranker_onnx.map_err(|e| (YIVACY_OPEN_STAGE_RERANKER, e))?;
+    let reranker_tokenizer = reranker_tokenizer.map_err(|e| (YIVACY_OPEN_STAGE_RERANKER, e))?;
+    let reranker_weights = reranker_weights.map_err(|e| (YIVACY_OPEN_STAGE_RERANKER, e))?;
     let emoji_overrides = emoji_overrides.map_err(|e| (YIVACY_OPEN_STAGE_NONE, e))?;
     let symbol_overrides = symbol_overrides.map_err(|e| (YIVACY_OPEN_STAGE_NONE, e))?;
+    let ort_dylib_path = ort_dylib_path.map_err(|e| (YIVACY_OPEN_STAGE_NONE, e))?;
+    let parameters_json = parameters_json.map_err(|e| (YIVACY_OPEN_STAGE_NONE, e))?;
 
     let parameters = match parameters_json {
         Some(json) => serde_json::from_str::<EngineParameters>(json)
@@ -478,12 +593,19 @@ unsafe fn parse_open_options(
     let opencc_profile = opencc_profile_from_u32(opts.extension_config.opencc_profile)
         .map_err(|error| (YIVACY_OPEN_STAGE_PARAMETERS, error))?;
 
-    let dictionary_path = match dict_path {
-        Some(path) => path,
-        None if opts.allow_missing_dictionary => PathBuf::new(),
-        None => {
+    let reranker_inputs = match (reranker_onnx, reranker_tokenizer, reranker_weights) {
+        (None, None, None) => None,
+        (Some(onnx_bytes), Some(tokenizer_bytes), Some(weights_bytes)) => {
+            Some(NeuralRerankerInputs {
+                onnx_bytes,
+                tokenizer_bytes,
+                weights_bytes,
+                dylib_path: ort_dylib_path,
+            })
+        }
+        _ => {
             return Err((
-                YIVACY_OPEN_STAGE_DICTIONARY,
+                YIVACY_OPEN_STAGE_RERANKER,
                 YivacyError::new(ErrorCode::InvalidInput),
             ));
         }
@@ -497,11 +619,10 @@ unsafe fn parse_open_options(
     )
     .map_err(|error| (YIVACY_OPEN_STAGE_NONE, error))?;
 
-    let mut engine_opts = EngineOpenOptions::new(dictionary_path);
-    engine_opts.allow_missing_dictionary = opts.allow_missing_dictionary;
-    engine_opts.octagram_path = octagram_path;
-    engine_opts.reranker_paths =
-        reranker_dir.map(|dir| NeuralRerankerPaths::from_dir(dir, ort_dylib_path));
+    let mut engine_opts = EngineOpenOptions::new();
+    engine_opts.dictionary_bytes = dictionary_bytes;
+    engine_opts.octagram_bytes = octagram_bytes;
+    engine_opts.reranker_inputs = reranker_inputs;
     engine_opts.parameters = parameters;
     engine_opts.extension_config = ExtensionConfig {
         emoji_enabled: opts.extension_config.emoji_enabled,

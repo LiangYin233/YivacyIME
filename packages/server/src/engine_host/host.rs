@@ -10,9 +10,10 @@ use std::sync::Arc;
 use yivacy_engine::{
     Action, CandidateQuery, CandidateQueryResult, ConfigKeyMapping, Engine, EngineOpenOptions,
     EngineOpenStage, ErrorCode, ExtensionResources, HandleResult, KeyInputEvent, KeyRoutingContext,
-    KeyRoutingDecision, LearningSink, NeuralRerankerPaths, Session, Snapshot, SnapshotStatus,
+    KeyRoutingDecision, LearningSink, NeuralRerankerInputs, Session, Snapshot, SnapshotStatus,
     YivacyError,
 };
+use yivacy_host::files::{mmap_file, RerankerFilePaths};
 use yivacy_host::{DataRoot, DataTransaction, ExtensionConfig};
 use yivacy_ipc::candidate::{key_candidate_viewport, valid_page_starts};
 use yivacy_ipc::engine::{
@@ -41,7 +42,7 @@ pub struct HostOptions {
     #[cfg(test)]
     pub data_dir: PathBuf,
     pub octagram_model_id: Option<String>,
-    pub reranker_paths: Option<NeuralRerankerPaths>,
+    pub reranker_paths: Option<RerankerFilePaths>,
     pub parameters: Arc<yivacy_engine::EngineParameters>,
     pub key_mappings: Vec<ConfigKeyMapping>,
     pub debug_logging: bool,
@@ -658,12 +659,13 @@ impl EngineHost {
         options: HostOptions,
         transaction: &DataTransaction<'_>,
     ) -> Result<Self, HostError> {
-        let octagram_path = match &options.octagram_model_id {
-            Some(model_id) => Some(
-                transaction
+        let octagram_bytes = match &options.octagram_model_id {
+            Some(model_id) => {
+                let path = transaction
                     .octagram_model(model_id)
-                    .map_err(|_| HostError::Octagram(ErrorCode::InvalidInput.as_u32()))?,
-            ),
+                    .map_err(|_| HostError::Octagram(ErrorCode::InvalidInput.as_u32()))?;
+                Some(mmap_file(&path).map_err(|_| HostError::Octagram(ErrorCode::Io.as_u32()))?)
+            }
             None => None,
         };
         let learning = open_learning(transaction);
@@ -676,10 +678,39 @@ impl EngineHost {
         let pack_id = dictionary_path
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned());
-        let mut open_options = EngineOpenOptions::new(dictionary_path);
-        open_options.allow_missing_dictionary = allow_missing_dictionary;
-        open_options.octagram_path = octagram_path;
-        open_options.reranker_paths = options.reranker_paths;
+        let dictionary_bytes = match mmap_file(&dictionary_path) {
+            Ok(bytes) => Some(bytes),
+            Err(error)
+                if allow_missing_dictionary && error.kind() == std::io::ErrorKind::NotFound =>
+            {
+                None
+            }
+            Err(_) => return Err(HostError::Dictionary(ErrorCode::Io.as_u32())),
+        };
+        let reranker_inputs = if options.parameters.reranker.enabled {
+            match options.reranker_paths {
+                Some(paths) => Some(NeuralRerankerInputs {
+                    onnx_bytes: mmap_file(&paths.onnx_path)
+                        .map_err(|_| HostError::Reranker(ErrorCode::Io.as_u32()))?,
+                    tokenizer_bytes: Arc::new(
+                        std::fs::read(&paths.tokenizer_path)
+                            .map_err(|_| HostError::Reranker(ErrorCode::Io.as_u32()))?,
+                    ),
+                    weights_bytes: Arc::new(
+                        std::fs::read(&paths.weights_path)
+                            .map_err(|_| HostError::Reranker(ErrorCode::Io.as_u32()))?,
+                    ),
+                    dylib_path: paths.dylib_path,
+                }),
+                None => None,
+            }
+        } else {
+            None
+        };
+        let mut open_options = EngineOpenOptions::new();
+        open_options.dictionary_bytes = dictionary_bytes;
+        open_options.octagram_bytes = octagram_bytes;
+        open_options.reranker_inputs = reranker_inputs;
         open_options.parameters = Arc::clone(&options.parameters);
         open_options.extension_config = options.extensions;
         open_options.extension_resources = options.extension_resources;

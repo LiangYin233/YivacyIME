@@ -12,7 +12,7 @@ use features::{build_feature_rows, LinearRerankerWeights};
 #[cfg(feature = "neural-reranker")]
 use ort_backend::OrtLmScorer;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
 #[cfg(feature = "neural-reranker")]
 use std::sync::Arc;
@@ -23,32 +23,6 @@ use yivacy_rules::ranking_defaults::Q16_SCORE_UNIT;
 #[cfg(not(feature = "neural-reranker"))]
 use yivacy_types::ErrorCode;
 use yivacy_types::{Candidate, YivacyError};
-
-const RERANKER_ONNX_FILE: &str = "yivacyime_lm_v2.int8.onnx";
-const RERANKER_TOKENIZER_FILE: &str = "tokenizer.json";
-const RERANKER_WEIGHTS_FILE: &str = "reranker.json";
-
-/// File paths required to open [`NeuralReranker`].
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct NeuralRerankerPaths {
-    pub onnx_path: PathBuf,
-    pub tokenizer_path: PathBuf,
-    pub weights_path: PathBuf,
-    pub dylib_path: Option<PathBuf>,
-}
-
-impl NeuralRerankerPaths {
-    #[must_use]
-    pub fn from_dir(dir: impl AsRef<Path>, dylib_path: Option<PathBuf>) -> Self {
-        let dir = dir.as_ref();
-        Self {
-            onnx_path: dir.join(RERANKER_ONNX_FILE),
-            tokenizer_path: dir.join(RERANKER_TOKENIZER_FILE),
-            weights_path: dir.join(RERANKER_WEIGHTS_FILE),
-            dylib_path,
-        }
-    }
-}
 
 /// Trailing committed characters conditioned on by the neural reranker.
 pub const RERANKER_CONTEXT_CHARS: usize = 24;
@@ -86,11 +60,16 @@ impl fmt::Debug for NeuralReranker {
 
 #[cfg(feature = "neural-reranker")]
 impl NeuralReranker {
-    /// Loads tokenizer, 33-dim linear weights, and ONNX Runtime session from `paths`.
-    pub fn open(paths: &NeuralRerankerPaths) -> Result<Self, YivacyError> {
-        let tokenizer = BpeTokenizer::from_file(&paths.tokenizer_path)?;
-        let weights = LinearRerankerWeights::from_file(&paths.weights_path)?;
-        let scorer = OrtLmScorer::open(&paths.onnx_path, tokenizer, paths.dylib_path.as_deref())?;
+    /// Loads tokenizer, 33-dim linear weights, and ONNX Runtime session from in-memory bytes.
+    pub fn open_from_bytes(
+        onnx_bytes: &[u8],
+        tokenizer_bytes: &[u8],
+        weights_bytes: &[u8],
+        dylib_path: Option<&Path>,
+    ) -> Result<Self, YivacyError> {
+        let tokenizer = BpeTokenizer::from_bytes(tokenizer_bytes)?;
+        let weights = LinearRerankerWeights::from_bytes(weights_bytes)?;
+        let scorer = OrtLmScorer::open(onnx_bytes, tokenizer, dylib_path)?;
         Ok(Self {
             inner: Arc::new(RerankerInner { scorer, weights }),
         })
@@ -157,7 +136,12 @@ impl NeuralReranker {
 #[cfg(not(feature = "neural-reranker"))]
 impl NeuralReranker {
     /// Returns [`ErrorCode::UnsupportedPack`] when compiled without `neural-reranker`.
-    pub fn open(_paths: &NeuralRerankerPaths) -> Result<Self, YivacyError> {
+    pub fn open_from_bytes(
+        _onnx_bytes: &[u8],
+        _tokenizer_bytes: &[u8],
+        _weights_bytes: &[u8],
+        _dylib_path: Option<&Path>,
+    ) -> Result<Self, YivacyError> {
         Err(YivacyError::new(ErrorCode::UnsupportedPack))
     }
 

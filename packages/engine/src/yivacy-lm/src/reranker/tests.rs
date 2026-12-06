@@ -11,16 +11,40 @@ macro_rules! yivacy_tests {
                 .expect("repo root should resolve")
         }
 
-        fn reranker_test_paths() -> NeuralRerankerPaths {
+        struct RerankerTestAssets {
+            onnx_bytes: Vec<u8>,
+            tokenizer_bytes: Vec<u8>,
+            weights_bytes: Vec<u8>,
+            dylib_path: Option<PathBuf>,
+        }
+
+        fn reranker_test_assets() -> RerankerTestAssets {
             let root = repo_root();
-            let dylib = std::env::var_os("ORT_DYLIB_PATH")
+            let dir = root.join("assets/reranker");
+            let dylib_path = std::env::var_os("ORT_DYLIB_PATH")
                 .map(PathBuf::from)
                 .filter(|path| path.is_file())
                 .or_else(|| {
                     let staged = root.join("build/onnxruntime/onnxruntime.dll");
                     staged.is_file().then_some(staged)
                 });
-            NeuralRerankerPaths::from_dir(root.join("assets/reranker"), dylib)
+            RerankerTestAssets {
+                onnx_bytes: std::fs::read(dir.join("yivacyime_lm_v2.int8.onnx")).unwrap(),
+                tokenizer_bytes: std::fs::read(dir.join("tokenizer.json")).unwrap(),
+                weights_bytes: std::fs::read(dir.join("reranker.json")).unwrap(),
+                dylib_path,
+            }
+        }
+
+        fn open_test_reranker() -> NeuralReranker {
+            let assets = reranker_test_assets();
+            NeuralReranker::open_from_bytes(
+                &assets.onnx_bytes,
+                &assets.tokenizer_bytes,
+                &assets.weights_bytes,
+                assets.dylib_path.as_deref(),
+            )
+            .expect("bundled reranker should open")
         }
 
         fn assert_close(actual: f32, expected: f32, tol: f32, label: &str) {
@@ -33,7 +57,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn encode_with_context_matches_plain_encoding_without_context() {
-            let tok = BpeTokenizer::from_file(&reranker_test_paths().tokenizer_path).unwrap();
+            let tok = BpeTokenizer::from_bytes(&reranker_test_assets().tokenizer_bytes).unwrap();
             assert_eq!(tok.encode_with_context("", "你好", 0), (Vec::new(), 0));
             assert_eq!(tok.encode_with_context("上文", "你好", 0), (Vec::new(), 0));
             for text in ["今天天气真好", "你好", ""] {
@@ -69,8 +93,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn neural_reranker_conditions_scores_on_left_context() {
-            let reranker = NeuralReranker::open(&reranker_test_paths())
-                .expect("bundled reranker should open");
+            let reranker = open_test_reranker();
             let score = |context: &str| {
                 reranker
                     .inner
@@ -87,8 +110,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn left_context_changes_the_reranked_top_choice() {
-            let reranker = NeuralReranker::open(&reranker_test_paths())
-                .expect("bundled reranker should open");
+            let reranker = open_test_reranker();
             let candidates: Vec<Candidate> = ["事实", "实施", "试试"]
                 .iter()
                 .enumerate()
@@ -118,8 +140,8 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn bpe_tokenizer_matches_python_golden_ids() {
-            let paths = reranker_test_paths();
-            let tok = BpeTokenizer::from_file(&paths.tokenizer_path).unwrap();
+            let assets = reranker_test_assets();
+            let tok = BpeTokenizer::from_bytes(&assets.tokenizer_bytes).unwrap();
             // The bundled character-level vocabulary ships without BPE merges, so
             // every segment maps one token per character.
             assert_eq!(tok.encode_raw("不好意思"), vec![7, 15, 115, 359]);
@@ -140,8 +162,8 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn features_and_linear_weights_match_python_golden_values() {
-            let paths = reranker_test_paths();
-            let weights = LinearRerankerWeights::from_file(&paths.weights_path).unwrap();
+            let assets = reranker_test_assets();
+            let weights = LinearRerankerWeights::from_bytes(&assets.weights_bytes).unwrap();
 
             assert_eq!(
                 features::resolve_syllables_for_code("nvshilvxinggonglve", "女士旅行攻略"),
@@ -268,9 +290,8 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn disabled_reranker_returns_unsupported_pack() {
-            let paths = NeuralRerankerPaths::from_dir(".", None);
             assert_eq!(
-                NeuralReranker::open(&paths).unwrap_err(),
+                NeuralReranker::open_from_bytes(&[], &[], &[], None).unwrap_err(),
                 YivacyError::new(ErrorCode::UnsupportedPack)
             );
         }

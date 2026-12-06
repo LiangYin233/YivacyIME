@@ -1,6 +1,4 @@
 use super::*;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use yivacy_dict::MemoryDictionary;
 
 macro_rules! yivacy_tests {
@@ -96,54 +94,31 @@ macro_rules! yivacy_tests {
 
 pub(super) use yivacy_tests;
 
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let path = std::env::temp_dir().join(format!(
-            "yivacy-rime-import-{tag}-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&path).expect("temp directory should be created");
-        Self(path)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+fn source_input<'a>(file: &'a str, text: &'a str) -> DictionarySourceInput<'a> {
+    DictionarySourceInput {
+        file,
+        bytes: text.as_bytes(),
+        modified_unix_nanos: 0,
     }
 }
 
 #[test]
 fn compiles_and_merges_yaml_dicts_and_drops_image_when_any_row_errors() {
-    let dir = TempDir::new("compile");
-    let a = dir.0.join("a.dict.yaml");
-    let b = dir.0.join("b.dict.yaml");
-    let build_sub = dir.0.join("build");
-    std::fs::create_dir_all(&build_sub).unwrap();
+    let a = "---\nname: core\ncolumns:\n  - code\n  - text\n  - weight\n...\nni hao\t你好\t50\n";
+    let b = "---\nname: extra\n...\n世界 shi jie 80\n拼音 pin yin\n";
 
-    // Non-.dict.yaml files and subdirectories (like `build/`) must be ignored.
-    std::fs::write(dir.0.join("notes.yaml"), "ignored: true\n").unwrap();
-    std::fs::write(
-        build_sub.join("stale.dict.yaml"),
-        "---\nname: ignored\n...\n坏\thuai\t999\n",
+    let report = build_sources(
+        [
+            source_input("b.dict.yaml", b),
+            source_input("a.dict.yaml", a),
+        ],
+        BuildOptions::default(),
     )
     .unwrap();
-
-    // Clean merge across TSV column order and whitespace-delimited formats.
-    std::fs::write(
-        &a,
-        "---\nname: core\ncolumns:\n  - code\n  - text\n  - weight\n...\nni hao\t你好\t50\n",
-    )
-    .unwrap();
-    std::fs::write(&b, "---\nname: extra\n...\n世界 shi jie 80\n拼音 pin yin\n").unwrap();
-
-    let report = build_directory(&dir.0).unwrap();
     assert_eq!(report.manifest.total_rows, 3);
     assert_eq!(report.manifest.files.len(), 2);
+    assert_eq!(report.manifest.files[0].file, "a.dict.yaml");
+    assert_eq!(report.manifest.files[1].file, "b.dict.yaml");
     assert!(report.diagnostics.is_empty());
 
     let nihao: Vec<_> = report.dictionary.lookup("nihao", 10).collect();
@@ -157,16 +132,18 @@ fn compiles_and_merges_yaml_dicts_and_drops_image_when_any_row_errors() {
 
     let pinyin: Vec<_> = report.dictionary.lookup("pinyin", 10).collect();
     assert_eq!(pinyin[0].text(), "拼音");
-    assert_eq!(report.dictionary.lookup("huai", 10).count(), 0);
 
     // Invalid weights emit a Warning and skip the row; Error severity (such as invalid code) drops the image.
-    let skip_weight = dir.0.join("skip_weight.dict.yaml");
-    std::fs::write(
-        &skip_weight,
-        "---\nname: skip_weight\n...\n正常\tzheng chang\t10\n百分\tbai fen\t50%\n坏权\thuai quan\t-5\n单位\tdan wei\t10s\n",
+    let skip_weight = "---\nname: skip_weight\n...\n正常\tzheng chang\t10\n百分\tbai fen\t50%\n坏权\thuai quan\t-5\n单位\tdan wei\t10s\n";
+    let skipped_report = build_sources(
+        [
+            source_input("a.dict.yaml", a),
+            source_input("b.dict.yaml", b),
+            source_input("skip_weight.dict.yaml", skip_weight),
+        ],
+        BuildOptions::default(),
     )
     .unwrap();
-    let skipped_report = build_directory(&dir.0).unwrap();
     assert!(skipped_report
         .diagnostics
         .iter()
@@ -181,18 +158,22 @@ fn compiles_and_merges_yaml_dicts_and_drops_image_when_any_row_errors() {
     assert_eq!(skipped_report.dictionary.lookup("danwei", 10).count(), 0);
 
     // Digits/symbols in codes emit Warnings and skip the row; Error severity drops the image.
-    let warn_codes = dir.0.join("warn_codes.dict.yaml");
-    std::fs::write(
-        &warn_codes,
-        "---\nname: warn_codes\n...\n\
+    let warn_codes = "---\nname: warn_codes\n...\n\
          5G\t5g\n\
          坏码\thuai1\t10\n\
          C++\tc++\n\
          Type-C接口\tType-C'jiē'kǒu\n\
-         正常带数字词\twǔ'G'shǒu'jī\n",
+         正常带数字词\twǔ'G'shǒu'jī\n";
+    let warned_report = build_sources(
+        [
+            source_input("a.dict.yaml", a),
+            source_input("b.dict.yaml", b),
+            source_input("skip_weight.dict.yaml", skip_weight),
+            source_input("warn_codes.dict.yaml", warn_codes),
+        ],
+        BuildOptions::default(),
     )
     .unwrap();
-    let warned_report = build_directory(&dir.0).unwrap();
     assert!(warned_report
         .diagnostics
         .iter()
@@ -217,9 +198,14 @@ fn compiles_and_merges_yaml_dicts_and_drops_image_when_any_row_errors() {
     );
     assert_eq!(warned_report.dictionary.lookup("c", 10).count(), 0);
 
-    let bad = dir.0.join("bad.dict.yaml");
-    std::fs::write(&bad, "---\nname: bad\n...\n坏码\t\t10\n").unwrap();
-    let failed = build_directory(&dir.0).unwrap();
+    let failed = build_sources(
+        [
+            source_input("a.dict.yaml", a),
+            source_input("bad.dict.yaml", "---\nname: bad\n...\n坏码\t\t10\n"),
+        ],
+        BuildOptions::default(),
+    )
+    .unwrap();
     assert!(failed
         .diagnostics
         .iter()
@@ -230,10 +216,8 @@ fn compiles_and_merges_yaml_dicts_and_drops_image_when_any_row_errors() {
 
 #[test]
 fn imports_mixed_chinese_english_entries_with_expected_syllables_and_case_folding() {
-    let dir = TempDir::new("mixed");
-    let file = dir.0.join("mixed.dict.yaml");
-    std::fs::write(
-        &file,
+    let report = build_source(
+        "mixed.dict.yaml",
         "---\nname: mixed\nversion: \"LTS\"\nsort: original\n...\n\
          AD钙奶\tAD'gài'nǎi\n\
          Bluetooth耳机\tBluetooth'ěr'jī\n\
@@ -244,11 +228,10 @@ fn imports_mixed_chinese_english_entries_with_expected_syllables_and_case_foldin
          Model S\tModel'S\n\
          哆啦A梦\tduō'lā'A'mèng\n\
          make\tmake\n\
-         blue\tblue\n",
+         blue\tblue\n"
+            .as_bytes(),
     )
     .unwrap();
-
-    let report = build_file(&file).unwrap();
     assert!(
         report
             .diagnostics
@@ -316,20 +299,18 @@ fn imports_mixed_chinese_english_entries_with_expected_syllables_and_case_foldin
 
 #[test]
 fn supports_toned_pinyin_new_syllables_and_fourth_column_annotation() {
-    let dir = TempDir::new("toned-annotation");
-    let file = dir.0.join("toned.dict.yaml");
-    std::fs::write(
-        &file,
+    let report = build_source(
+        "toned.dict.yaml",
         "---\nname: toned\n...\n\
          鼻塞\tbí sāi\t100\t鼻塞(sè)\n\
          绿色\tlǜ sè\t200\n\
          呣\tm\u{0300}\t4\n\
          嗯\tǹg\t5\n\
          𰻝𰻝面\tbiáng biáng miàn\t45\n\
-         挼\truá\t60\n",
+         挼\truá\t60\n"
+            .as_bytes(),
     )
     .unwrap();
-    let report = build_file(&file).unwrap();
     assert!(
         report.diagnostics.is_empty(),
         "unexpected diagnostics: {:?}",
@@ -364,39 +345,41 @@ fn supports_toned_pinyin_new_syllables_and_fourth_column_annotation() {
 
 #[test]
 fn image_bytes_round_trip_and_source_digest_tracks_content_changes() {
-    let dir = TempDir::new("digest");
-    // Empty source directory compiles into an empty dictionary cleanly.
-    let empty_report = build_directory(&dir.0).unwrap();
+    let empty_report = build_sources([], BuildOptions::default()).unwrap();
     assert_eq!(empty_report.dictionary.candidate_count(), 0);
 
-    let dict_file = dir.0.join("solo.dict.yaml");
-    std::fs::write(&dict_file, "---\nname: solo\n...\n测试\tce shi\t42\n").unwrap();
-    std::fs::write(dir.0.join("readme.txt"), "ignored").unwrap();
+    let solo = "---\nname: solo\n...\n测试\tce shi\t42\n";
+    let digest_before = sources_digest([source_input("solo.dict.yaml", solo)]);
+    assert_eq!(
+        sources_digest([source_input("solo.dict.yaml", solo)]),
+        digest_before
+    );
 
-    let digest_before = source_digest(&dir.0).unwrap();
-    std::fs::write(dir.0.join("readme.txt"), "modified ignored file").unwrap();
-    assert_eq!(source_digest(&dir.0).unwrap(), digest_before);
-
-    let report = build_file(&dict_file).unwrap();
-    let image = MemoryDictionary::from_bytes(report.dictionary.to_image_bytes().to_vec()).unwrap();
+    let bytes_report = build_sources_to_bytes(
+        [source_input("solo.dict.yaml", solo)],
+        BuildOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(bytes_report.manifest.source_digest, digest_before);
+    let image = MemoryDictionary::from_bytes(bytes_report.dictionary).unwrap();
     assert_eq!(image.lookup("ceshi", 10).next().unwrap().text(), "测试");
 
     // Modifying `.dict.yaml` must change source digest.
-    std::fs::write(&dict_file, "---\nname: solo\n...\n测试\tce shi\t43\n").unwrap();
-    assert_ne!(source_digest(&dir.0).unwrap(), digest_before);
+    let updated = "---\nname: solo\n...\n测试\tce shi\t43\n";
+    assert_ne!(
+        sources_digest([source_input("solo.dict.yaml", updated)]),
+        digest_before
+    );
 }
 
 #[test]
 fn parses_whitespace_rows_across_column_orders_and_ignores_missing_ellipsis_headers_as_rows() {
-    let dir = TempDir::new("columns-and-header");
-
-    let code_text_weight = dir.0.join("ctw.dict.yaml");
-    std::fs::write(
-        &code_text_weight,
-        "---\nname: ctw\ncolumns:\n  - code\n  - text\n  - weight\n...\nni hao 你好 50\npin yin 拼音\n",
+    let r1 = build_source(
+        "ctw.dict.yaml",
+        "---\nname: ctw\ncolumns:\n  - code\n  - text\n  - weight\n...\nni hao 你好 50\npin yin 拼音\n"
+            .as_bytes(),
     )
     .unwrap();
-    let r1 = build_file(&code_text_weight).unwrap();
     assert!(
         r1.diagnostics.is_empty(),
         "unexpected diagnostics: {:?}",
@@ -410,13 +393,12 @@ fn parses_whitespace_rows_across_column_orders_and_ignores_missing_ellipsis_head
     assert_eq!(pinyin[0].text(), "拼音");
     assert_eq!(pinyin[0].weight(), 0);
 
-    let code_weight_text = dir.0.join("cwt.dict.yaml");
-    std::fs::write(
-        &code_weight_text,
-        "---\nname: cwt\ncolumns:\n  - code\n  - weight\n  - text\n...\nni hao 75 你好\nshi jie 世界\n",
+    let r2 = build_source(
+        "cwt.dict.yaml",
+        "---\nname: cwt\ncolumns:\n  - code\n  - weight\n  - text\n...\nni hao 75 你好\nshi jie 世界\n"
+            .as_bytes(),
     )
     .unwrap();
-    let r2 = build_file(&code_weight_text).unwrap();
     assert!(
         r2.diagnostics.is_empty(),
         "unexpected diagnostics: {:?}",
@@ -429,13 +411,12 @@ fn parses_whitespace_rows_across_column_orders_and_ignores_missing_ellipsis_head
     assert_eq!(shijie[0].text(), "世界");
     assert_eq!(shijie[0].weight(), 0);
 
-    let other_orders = dir.0.join("wct.dict.yaml");
-    std::fs::write(
-        &other_orders,
-        "---\nname: wct\ncolumns:\n  - weight\n  - code\n  - text\n...\n90 bei jing 北京\n",
+    let r3 = build_source(
+        "wct.dict.yaml",
+        "---\nname: wct\ncolumns:\n  - weight\n  - code\n  - text\n...\n90 bei jing 北京\n"
+            .as_bytes(),
     )
     .unwrap();
-    let r3 = build_file(&other_orders).unwrap();
     assert!(
         r3.diagnostics.is_empty(),
         "unexpected diagnostics: {:?}",
@@ -445,13 +426,12 @@ fn parses_whitespace_rows_across_column_orders_and_ignores_missing_ellipsis_head
     assert_eq!(beijing[0].text(), "北京");
     assert_eq!(beijing[0].weight(), 90);
 
-    let twc = dir.0.join("twc.dict.yaml");
-    std::fs::write(
-        &twc,
-        "---\nname: twc\ncolumns:\n  - text\n  - weight\n  - code\n...\n上海 60 shang hai\n",
+    let r4 = build_source(
+        "twc.dict.yaml",
+        "---\nname: twc\ncolumns:\n  - text\n  - weight\n  - code\n...\n上海 60 shang hai\n"
+            .as_bytes(),
     )
     .unwrap();
-    let r4 = build_file(&twc).unwrap();
     assert!(
         r4.diagnostics.is_empty(),
         "unexpected diagnostics: {:?}",
@@ -462,9 +442,7 @@ fn parses_whitespace_rows_across_column_orders_and_ignores_missing_ellipsis_head
     assert_eq!(shanghai[0].weight(), 60);
 
     // Header-only YAML without `...` imports 0 rows and emits no diagnostics.
-    let header_only = dir.0.join("header_only.dict.yaml");
-    std::fs::write(&header_only, "---\nname: empty\n").unwrap();
-    let r5 = build_file(&header_only).unwrap();
+    let r5 = build_source("header_only.dict.yaml", b"---\nname: empty\n").unwrap();
     assert!(
         r5.diagnostics.is_empty(),
         "unexpected diagnostics: {:?}",
@@ -473,9 +451,11 @@ fn parses_whitespace_rows_across_column_orders_and_ignores_missing_ellipsis_head
     assert_eq!(r5.manifest.total_rows, 0);
 
     // Invalid YAML without `...` reports only `invalid_yaml_header`, never row errors.
-    let broken_header = dir.0.join("broken_header.dict.yaml");
-    std::fs::write(&broken_header, "---\nname: [unclosed\nversion: \"1.0\"\n").unwrap();
-    let r6 = build_file(&broken_header).unwrap();
+    let r6 = build_source(
+        "broken_header.dict.yaml",
+        b"---\nname: [unclosed\nversion: \"1.0\"\n",
+    )
+    .unwrap();
     assert_eq!(r6.diagnostics.len(), 1);
     assert_eq!(r6.diagnostics[0].message, "invalid_yaml_header");
     assert_eq!(r6.manifest.total_rows, 0);
@@ -483,17 +463,15 @@ fn parses_whitespace_rows_across_column_orders_and_ignores_missing_ellipsis_head
 
 #[test]
 fn streaming_builder_warns_on_duplicate_rows_and_retains_max_weight() {
-    let dir = TempDir::new("duplicate-max");
-    let file = dir.0.join("dup.dict.yaml");
-    std::fs::write(
-        &file,
+    let report = build_source(
+        "dup.dict.yaml",
         "---\nname: dup\n...\n\
          测试\tce shi\t10\n\
          测试\tce shi\t50\n\
-         测试\tce shi\t20\n",
+         测试\tce shi\t20\n"
+            .as_bytes(),
     )
     .unwrap();
-    let report = build_file(&file).unwrap();
     assert_eq!(report.manifest.files[0].rows, 3);
     assert_eq!(report.manifest.total_rows, 1);
     assert_eq!(
@@ -511,23 +489,19 @@ fn streaming_builder_warns_on_duplicate_rows_and_retains_max_weight() {
 
 #[test]
 fn auto_generates_multi_pinyin_for_codeless_columns_and_default_headers() {
-    let dir = TempDir::new("auto-pinyin");
-
     // Explicit `columns: [text]` and `[text, weight]` (both tab and whitespace delimited).
-    let codeless = dir.0.join("codeless.dict.yaml");
-    std::fs::write(
-        &codeless,
+    let report = build_source(
+        "codeless.dict.yaml",
         "---\nname: codeless\ncolumns:\n  - text\n  - weight\n...\n\
          重庆\t90\n\
          银行 80\n\
          绿色\n\
          略\t15\n\
          AD钙奶\t40\n\
-         make\n",
+         make\n"
+            .as_bytes(),
     )
     .unwrap();
-
-    let report = build_file(&codeless).unwrap();
     assert!(
         report.diagnostics.is_empty(),
         "unexpected diagnostics: {:?}",
@@ -575,9 +549,8 @@ fn auto_generates_multi_pinyin_for_codeless_columns_and_default_headers() {
 
     // Default header without explicit `columns:` supports omitted code rows,
     // rejects invalid weights with Warning, and drops image if explicit code is empty.
-    let mixed_default = dir.0.join("default_mixed.dict.yaml");
-    std::fs::write(
-        &mixed_default,
+    let mixed_report = build_source(
+        "default_mixed.dict.yaml",
         "---\nname: default_mixed\n...\n\
          明确\tming que\t60\n\
          单列词\n\
@@ -585,10 +558,10 @@ fn auto_generates_multi_pinyin_for_codeless_columns_and_default_headers() {
          空白带权 75\n\
          5G手机\n\
          坏权\t50%\n\
-         呣\n",
+         呣\n"
+            .as_bytes(),
     )
     .unwrap();
-    let mixed_report = build_file(&mixed_default).unwrap();
     assert!(
         mixed_report
             .diagnostics
@@ -637,13 +610,11 @@ fn auto_generates_multi_pinyin_for_codeless_columns_and_default_headers() {
     assert_eq!(mixed_report.dictionary.lookup("m", 8).count(), 0);
 
     // Explicit `columns: [text, code, weight]` still requires `code`.
-    let strict_columns = dir.0.join("strict.dict.yaml");
-    std::fs::write(
-        &strict_columns,
-        "---\nname: strict\ncolumns:\n  - text\n  - code\n  - weight\n...\n单列\n",
+    let strict_report = build_source(
+        "strict.dict.yaml",
+        "---\nname: strict\ncolumns:\n  - text\n  - code\n  - weight\n...\n单列\n".as_bytes(),
     )
     .unwrap();
-    let strict_report = build_file(&strict_columns).unwrap();
     assert!(
         strict_report
             .diagnostics
@@ -654,13 +625,12 @@ fn auto_generates_multi_pinyin_for_codeless_columns_and_default_headers() {
     assert_eq!(strict_report.dictionary.candidate_count(), 0);
 
     // `yivacy_code_kind: literal` requires a `code` column.
-    let bad_literal = dir.0.join("bad_literal.dict.yaml");
-    std::fs::write(
-        &bad_literal,
-        "---\nname: bad_literal\nyivacy_code_kind: literal\ncolumns:\n  - text\n...\n测试\n",
+    let bad_literal_report = build_source(
+        "bad_literal.dict.yaml",
+        "---\nname: bad_literal\nyivacy_code_kind: literal\ncolumns:\n  - text\n...\n测试\n"
+            .as_bytes(),
     )
     .unwrap();
-    let bad_literal_report = build_file(&bad_literal).unwrap();
     assert!(bad_literal_report.diagnostics.iter().any(|d| {
         d.severity == DiagnosticSeverity::Error
             && d.message == "yivacy_code_kind_literal_requires_code"
@@ -669,22 +639,18 @@ fn auto_generates_multi_pinyin_for_codeless_columns_and_default_headers() {
 
 #[test]
 fn caps_auto_pinyin_polyphone_expansion_and_converts_traditional_entries_to_simplified() {
-    let dir = TempDir::new("t2s-and-polyphone-cap");
-
     // 5 polyphonic characters (> 16 combinations) collapse to the single primary reading.
     // Traditional entries convert to Simplified, and duplicates merge by max weight.
-    let file = dir.0.join("t2s.dict.yaml");
-    std::fs::write(
-        &file,
+    let report = build_source(
+        "t2s.dict.yaml",
         "---\nname: t2s\ncolumns:\n  - text\n  - weight\n...\n\
          重長行樂還\t10\n\
          頭髮\t55\n\
          圖書館\t80\n\
-         AD鈣奶\t66\n",
+         AD鈣奶\t66\n"
+            .as_bytes(),
     )
     .unwrap();
-
-    let report = build_file(&file).unwrap();
     assert!(
         report.diagnostics.is_empty(),
         "unexpected diagnostics: {:?}",
@@ -707,15 +673,14 @@ fn caps_auto_pinyin_polyphone_expansion_and_converts_traditional_entries_to_simp
     assert!(report.dictionary.candidate_count() < 10);
 
     // Explicit-code Traditional and Simplified rows merge after T2s conversion.
-    let merged = dir.0.join("merged.dict.yaml");
-    std::fs::write(
-        &merged,
+    let merged_report = build_source(
+        "merged.dict.yaml",
         "---\nname: merged\n...\n\
          測試\tce shi\t20\t繁體注釋\n\
-         测试\tce shi\t90\n",
+         测试\tce shi\t90\n"
+            .as_bytes(),
     )
     .unwrap();
-    let merged_report = build_file(&merged).unwrap();
     assert_eq!(merged_report.manifest.total_rows, 1);
     assert_eq!(
         merged_report

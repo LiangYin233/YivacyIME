@@ -2,8 +2,6 @@
 
 use rustc_hash::FxHashMap as HashMap;
 use serde::Deserialize;
-use std::fs;
-use std::path::Path;
 use yivacy_types::{ErrorCode, YivacyError};
 
 const PAD_TOKEN: &str = "<pad>";
@@ -33,10 +31,9 @@ pub(crate) struct BpeTokenizer {
 }
 
 impl BpeTokenizer {
-    pub(crate) fn from_file(path: &Path) -> Result<Self, YivacyError> {
-        let bytes = fs::read(path).map_err(|_| YivacyError::new(ErrorCode::Io))?;
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self, YivacyError> {
         let raw: RawTokenizer =
-            serde_json::from_slice(&bytes).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
+            serde_json::from_slice(bytes).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
         let pad_id = *raw
             .model
             .vocab

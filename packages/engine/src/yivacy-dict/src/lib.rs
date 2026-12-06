@@ -74,7 +74,7 @@ impl DictionaryEntry {
     }
 }
 
-pub use dictionary::{load_image_file, DictionaryEntryView, MemoryDictionary, SyllableIter};
+pub use dictionary::{DictionaryEntryView, MemoryDictionary, SyllableIter};
 pub use image::{DictionaryBuilder, DictionaryInsertOutcome};
 pub use prefix_index::{PrefixIndexNode, PrefixIndexSummary, PrefixWordBounds};
 pub use search::{PinyinCodeMatch, PinyinGraphMatchCache, SpellingCodeMatch};

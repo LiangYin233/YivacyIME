@@ -8,7 +8,7 @@ macro_rules! yivacy_tests {
             BeamModelSettings, BeamScoreCache, BeamScoringContext, PreparedEntryCache,
         };
         use crate::tests::{
-            build_gram_bytes, make_dict, tok, TempGram, TestLearnedLayer, TestUserContext,
+            build_gram_bytes, make_dict, tok, TestLearnedLayer, TestUserContext,
         };
         use std::sync::atomic::AtomicBool;
         use std::sync::Arc;
@@ -208,8 +208,7 @@ macro_rules! yivacy_tests {
             // supplemental correction keeps clean attributes.
             let mut yang_ma = encode_unicode("洋装");
             yang_ma.extend_from_slice(&encode_unicode("吗"));
-            let gram = TempGram::write(&build_gram_bytes(&[(&yang_ma, 250_000)]));
-            let model = OctagramModel::open(gram.path()).unwrap();
+            let model = OctagramModel::from_bytes(build_gram_bytes(&[(&yang_ma, 250_000)])).unwrap();
             let refreshed_gram = crate::refresh::refresh(
                 &dict,
                 Some(&model),
@@ -281,8 +280,7 @@ macro_rules! yivacy_tests {
             settings.max_octagram_multi_syllable_entries = 3;
             let mut gram_key = encode_unicode("前");
             gram_key.extend_from_slice(&encode_unicode("一"));
-            let gram = TempGram::write(&build_gram_bytes(&[(&gram_key, 50_000)]));
-            let model = OctagramModel::open(gram.path()).unwrap();
+            let model = OctagramModel::from_bytes(build_gram_bytes(&[(&gram_key, 50_000)])).unwrap();
 
             let mut cache_gram = PreparedEntryCache::default();
             let yi_edge = SegmentEdge {
@@ -416,11 +414,11 @@ macro_rules! yivacy_tests {
             ab_key.extend_from_slice(&encode_unicode("后"));
             let mut rear_key = encode_unicode("尾字");
             rear_key.push(b'$');
-            let gram = TempGram::write(&build_gram_bytes(&[
+            let model = OctagramModel::from_bytes(build_gram_bytes(&[
                 (&ab_key, 200_000),
                 (&rear_key, 100_000),
-            ]));
-            let model = OctagramModel::open(gram.path()).unwrap();
+            ]))
+            .unwrap();
 
             let seg_edge = SegmentEdge {
                 start: 0,
@@ -1128,8 +1126,7 @@ macro_rules! yivacy_tests {
 
             let mut ab_key = encode_unicode("今天");
             ab_key.extend_from_slice(&encode_unicode("天气"));
-            let gram = TempGram::write(&build_gram_bytes(&[(&ab_key, 200_000)]));
-            let model = OctagramModel::open(gram.path()).unwrap();
+            let model = OctagramModel::from_bytes(build_gram_bytes(&[(&ab_key, 200_000)])).unwrap();
 
             let dict = make_dict(&[
                 ("tianqi", "添气", 10_000, &["tian", "qi"]),
@@ -1224,11 +1221,11 @@ macro_rules! yivacy_tests {
             xiawu_qu.extend_from_slice(&encode_unicode("去"));
             let mut qu_tu = encode_unicode("去图");
             qu_tu.extend_from_slice(&encode_unicode("书"));
-            let gram = TempGram::write(&build_gram_bytes(&[
+            let model = OctagramModel::from_bytes(build_gram_bytes(&[
                 (&xiawu_qu, 200_000),
                 (&qu_tu, 180_000),
-            ]));
-            let model = OctagramModel::open(gram.path()).unwrap();
+            ]))
+            .unwrap();
             let params = Arc::new(EngineParameters::default());
 
             for use_gram in [false, true] {

@@ -111,17 +111,44 @@ typedef struct YivacyExtensionConfig {
     uint32_t opencc_profile;
 } YivacyExtensionConfig;
 
+/* Optional host buffer release callback for zero-copy YivacyBytesView.
+ * Must be thread-safe: it may run on any thread that drops the last engine
+ * reference. */
+typedef void (*YivacyBufferReleaseFn)(void *user_data);
+
+/* Read-only byte buffer passed from host to engine.
+ * - data == NULL && len == 0: absent optional resource.
+ * - release == NULL: engine copies `data[0..len]` before returning; host may
+ *   free or unmap its buffer immediately after the call returns.
+ * - release != NULL: zero-copy borrow. `data[0..len]` must remain valid and
+ *   immutable until `release(user_data)` is called. When non-NULL, the engine
+ *   guarantees `release(user_data)` is called exactly once (even on failure). */
+typedef struct YivacyBytesView {
+    const uint8_t *data;
+    size_t len;
+    YivacyBufferReleaseFn release;
+    void *user_data;
+} YivacyBytesView;
+
+typedef struct YivacyDictSourceSlice {
+    const char *name;
+    const uint8_t *bytes;
+    size_t len;
+    uint64_t modified_unix_nanos;
+} YivacyDictSourceSlice;
+
 typedef struct YivacyEngineOpenOptions {
     uint32_t struct_size;
-    const char *dictionary_path;
-    bool allow_missing_dictionary;
-    const char *octagram_path;
-    const char *reranker_dir;
+    YivacyBytesView dictionary;
+    YivacyBytesView octagram;
+    YivacyBytesView reranker_onnx;
+    YivacyBytesView reranker_tokenizer;
+    YivacyBytesView reranker_weights;
     const char *ort_dylib_path;
     const char *parameters_json;
     YivacyExtensionConfig extension_config;
-    const char *emoji_overrides_path;
-    const char *symbol_overrides_path;
+    YivacyBytesView emoji_overrides_json;
+    YivacyBytesView symbol_overrides_json;
     YivacyClockFn clock_fn;
     void *clock_user_data;
     const YivacyLearningStore *learning_store;
@@ -165,22 +192,23 @@ const char *yivacy_ffi_engine_version(void);
 void yivacy_engine_open_options_init(YivacyEngineOpenOptions *out_options);
 void yivacy_buffer_free(uint8_t *ptr, size_t len);
 
-/* Fully validate a compiled image. Keep the file stable during the call. */
-uint32_t yivacy_dictionary_validate(const char *image_path);
+/* Fully validate a compiled image buffer. Keep the bytes immutable during the call. */
+uint32_t yivacy_dictionary_validate(const uint8_t *image_bytes, size_t image_len);
 
 /* Exported by builds with the Cargo feature "dict-compiler".
- * Paths are NUL-terminated UTF-8. staging_image must name a new file owned
- * exclusively by the caller until the call completes. Publish it after success.
- * The JSON report contains the manifest, warning_count, error_count and error
- * samples. Row errors return YIVACY_ERR_PARSE and a report. A max_warnings
- * value of zero retains only the warning count. Release each non-null out_json
- * with yivacy_buffer_free. The bytes are UTF-8 without a NUL terminator. */
-uint32_t yivacy_dictionary_compile_directory(
-    const char *source_directory,
-    const char *staging_image,
+ * Compiles in-memory `*.dict.yaml` sources into a compiled dictionary image
+ * buffer and a UTF-8 JSON report.
+ * Row errors return YIVACY_ERR_PARSE with out_image = NULL and a JSON report.
+ * A max_warnings value of zero retains only the warning count.
+ * Release each non-null out_image and out_json with yivacy_buffer_free. */
+uint32_t yivacy_dictionary_compile_sources(
+    const YivacyDictSourceSlice *sources,
+    size_t source_count,
     size_t max_warnings,
+    uint8_t **out_image,
+    size_t *out_image_len,
     uint8_t **out_json,
-    size_t *out_len
+    size_t *out_json_len
 );
 
 /* Learning store lifecycle and user data maintenance. */

@@ -1,7 +1,7 @@
 use clap::Subcommand;
 use std::path::PathBuf;
 use yivacy_host::DataRoot;
-use yivacy_lm::validate_octagram_file;
+use yivacy_lm::validate_octagram_bytes;
 use yivacy_types::ErrorCode;
 
 /// Octagram model commands.
@@ -44,7 +44,10 @@ pub(super) fn run_model(command: ModelCommand) -> i32 {
             return 4;
         }
     };
-    if let Err(error) = validate_octagram_file(staged.payload_path()) {
+    let validate_result = std::fs::read(staged.payload_path())
+        .map_err(|_| yivacy_types::YivacyError::new(ErrorCode::Io))
+        .and_then(|bytes| validate_octagram_bytes(&bytes));
+    if let Err(error) = validate_result {
         eprintln!(
             "Octagram model validation failed for {} ({})",
             source.display(),

@@ -5,15 +5,16 @@ mod engine;
 mod session;
 mod snapshot;
 
-#[cfg(feature = "dict-compiler")]
-pub use dictionary::yivacy_dictionary_compile_directory;
 pub use dictionary::yivacy_dictionary_validate;
+#[cfg(feature = "dict-compiler")]
+pub use dictionary::{yivacy_dictionary_compile_sources, YivacyDictSourceSlice};
 pub use engine::{
     yivacy_engine_destroy, yivacy_engine_dictionary_size, yivacy_engine_open,
     yivacy_engine_open_options_init, yivacy_learning_store_clear, yivacy_learning_store_destroy,
     yivacy_learning_store_export_json, yivacy_learning_store_flush,
-    yivacy_learning_store_merge_json, yivacy_learning_store_open, YivacyClockFn, YivacyEngine,
-    YivacyEngineOpenOptions, YivacyExtensionConfig, YivacyLearningStore, YivacyLocalDateTime,
+    yivacy_learning_store_merge_json, yivacy_learning_store_open, YivacyBufferReleaseFn,
+    YivacyBytesView, YivacyClockFn, YivacyEngine, YivacyEngineOpenOptions, YivacyExtensionConfig,
+    YivacyLearningStore, YivacyLocalDateTime,
 };
 pub use session::{
     yivacy_query_destroy, yivacy_query_result_destroy, yivacy_query_run,

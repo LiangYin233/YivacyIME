@@ -2,8 +2,6 @@
 
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::ErrorKind;
-use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_pinyin::flatten_code;
@@ -44,22 +42,17 @@ impl<V> PresentationTable<V> {
         })
     }
 
-    pub(crate) fn load_with_overrides<R: for<'de> Deserialize<'de>>(
-        user_path: &Path,
+    pub(crate) fn from_overrides_json<R: for<'de> Deserialize<'de>>(
+        user_json: Option<&str>,
         builtin: fn() -> Self,
         builtin_json: &str,
         extract: RawExtractor<R>,
         build: fn(String, Option<String>) -> V,
     ) -> Result<Self, YivacyError> {
-        let user_json = match std::fs::read_to_string(user_path) {
-            Ok(contents) => Some(contents),
-            Err(error) if error.kind() == ErrorKind::NotFound => None,
-            Err(_) => return Err(YivacyError::new(ErrorCode::Io)),
-        };
-        if user_json.is_none() {
+        let Some(user_json) = user_json else {
             return Ok(builtin());
-        }
-        Self::from_json(builtin_json, user_json.as_deref(), extract, build)
+        };
+        Self::from_json(builtin_json, Some(user_json), extract, build)
     }
 
     pub(crate) fn lookup(&self, code: &str) -> &[V] {

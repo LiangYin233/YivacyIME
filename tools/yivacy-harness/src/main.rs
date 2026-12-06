@@ -76,7 +76,7 @@ fn evaluate(args: Args) -> Result<(), (i32, String)> {
     }
     let reranker_paths = args.reranker.as_deref().map(|dir| {
         let resolved_dylib = resolve_ort_dylib(dir, args.ort_dylib.as_deref());
-        yivacy_engine::NeuralRerankerPaths::from_dir(dir, resolved_dylib)
+        yivacy_host::files::RerankerFilePaths::from_dir(dir, resolved_dylib)
     });
     let report = yivacy_harness::evaluation::evaluate_file_with_trace(
         &yivacy_harness::evaluation::EvaluationInputs {

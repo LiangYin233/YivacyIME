@@ -4,8 +4,6 @@ use pinyin::{ToPinyin, ToPinyinMulti};
 use rustc_hash::FxHashMap as HashMap;
 use serde::Deserialize;
 use std::cmp::Ordering;
-use std::fs;
-use std::path::Path;
 use yivacy_types::{Candidate, CandidateAttribute, CandidateSource, ErrorCode, YivacyError};
 
 pub(crate) const FEATURE_COUNT: usize = 33;
@@ -67,10 +65,9 @@ pub(crate) struct LinearRerankerWeights {
 }
 
 impl LinearRerankerWeights {
-    pub(crate) fn from_file(path: &Path) -> Result<Self, YivacyError> {
-        let bytes = fs::read(path).map_err(|_| YivacyError::new(ErrorCode::Io))?;
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self, YivacyError> {
         let raw: RawLinearWeights =
-            serde_json::from_slice(&bytes).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
+            serde_json::from_slice(bytes).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
         if raw.version != 1 || raw.arch != "linear" {
             return Err(YivacyError::new(ErrorCode::UnsupportedPack));
         }

@@ -5,17 +5,15 @@
 //! diagnostics; any error diagnostic invalidates the whole build.
 
 use crate::source::{
-    discover_dictionary_sources, modified_unix_nanos, BuildManifest, DiagnosticSeverity,
-    DictionarySourceFile, ImportDiagnostic, SourceFile, DICTIONARY_SOURCE_SUFFIX,
+    BuildManifest, DiagnosticSeverity, DictionarySourceInput, ImportDiagnostic, SourceFile,
+    DICTIONARY_SOURCE_SUFFIX,
 };
 use opencc_fmmseg::{OpenCC, OpenccConfig};
 use pinyin::{Pinyin, ToPinyinMulti};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
-use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, BufWriter};
-use std::path::Path;
+use std::io::{self, BufRead, Cursor};
 use std::sync::OnceLock;
 use yivacy_dict::{DictionaryBuilder, DictionaryEntry, DictionaryInsertOutcome, MemoryDictionary};
 use yivacy_pinyin::{
@@ -54,84 +52,66 @@ impl Default for BuildOptions {
     }
 }
 
-/// Compiles every top-level `*.dict.yaml` under `dir` into one dictionary.
+/// Compiles a set of in-memory `*.dict.yaml` sources into one dictionary.
 ///
-/// `build/` and any other YAML are ignored. A missing source directory is a
-/// parse error, while an empty source set builds an empty dictionary; per-row
-/// problems are reported through the build diagnostics.
-pub fn build_directory(dir: &Path) -> Result<BuildReport, YivacyError> {
-    parse_directory(dir, BuildOptions::default())?.finish_in_memory()
+/// Sources are sorted by file name before merging so output and digests are deterministic.
+pub fn build_sources<'a>(
+    sources: impl IntoIterator<Item = DictionarySourceInput<'a>>,
+    options: BuildOptions,
+) -> Result<BuildReport, YivacyError> {
+    parse_sources(sources, options)?.finish_in_memory()
 }
 
-/// Compiles a directory into a new caller-owned staging file.
-///
-/// Source diagnostics are returned in the report. The compiler creates the
-/// file only after parsing succeeds and removes partial output on write errors.
-/// The caller must keep the staging path exclusively owned until the call returns.
-pub fn build_directory_to_file(
-    dir: &Path,
+/// Compiles in-memory `*.dict.yaml` sources directly into compiled image bytes.
+pub fn build_sources_to_bytes<'a>(
+    sources: impl IntoIterator<Item = DictionarySourceInput<'a>>,
     options: BuildOptions,
-    image: &Path,
-) -> Result<BuildReport<()>, YivacyError> {
-    parse_directory(dir, options)?.finish(|builder| {
-        let file = File::create_new(image).map_err(read_error)?;
-        let written = builder.write_image(BufWriter::new(&file)).and_then(|rows| {
-            file.sync_all().map_err(read_error)?;
-            Ok(rows)
-        });
-        drop(file);
-        if written.is_err() {
-            fs::remove_file(image).map_err(read_error)?;
-        }
-        written.map(|rows| ((), rows))
+) -> Result<BuildReport<Vec<u8>>, YivacyError> {
+    parse_sources(sources, options)?.finish(|builder| {
+        let mut bytes = Vec::new();
+        let rows = builder.write_image(&mut bytes)?;
+        Ok((bytes, rows))
     })
 }
 
-/// Compiles a single dictionary source file.
-pub fn build_file(path: &Path) -> Result<BuildReport, YivacyError> {
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| YivacyError::new(ErrorCode::Parse))?;
-    let mut state = BuildState::default();
-    state.add_file(name, path)?;
-    state.finish_in_memory()
+/// Compiles a single in-memory dictionary source.
+pub fn build_source(file: &str, bytes: &[u8]) -> Result<BuildReport, YivacyError> {
+    build_sources(
+        [DictionarySourceInput {
+            file,
+            bytes,
+            modified_unix_nanos: 0,
+        }],
+        BuildOptions::default(),
+    )
 }
 
-/// Computes the digest of the current source set so callers can detect staleness.
-pub fn source_digest(dir: &Path) -> Result<String, YivacyError> {
+/// Computes the digest of an in-memory source set so callers can detect staleness.
+pub fn sources_digest<'a>(sources: impl IntoIterator<Item = DictionarySourceInput<'a>>) -> String {
+    let mut sorted: Vec<_> = sources.into_iter().collect();
+    sorted.sort_by(|left, right| left.file.cmp(right.file));
     let mut digest = Sha256::new();
-    for source in discover_sources(dir)? {
-        let file = File::open(&source.path).map_err(read_error)?;
-        let bytes = file.metadata().map_err(read_error)?.len();
-        hash_source_prefix(&source.file, bytes, &mut digest);
-        if io::copy(&mut BufReader::new(file), &mut digest).map_err(read_error)? != bytes {
-            return Err(YivacyError::new(ErrorCode::Io));
-        }
+    for source in sorted {
+        hash_source_prefix(source.file, source.bytes.len() as u64, &mut digest);
+        digest.update(source.bytes);
     }
-    Ok(format!("{:x}", digest.finalize()))
+    format!("{:x}", digest.finalize())
 }
 
-fn parse_directory(dir: &Path, options: BuildOptions) -> Result<BuildState, YivacyError> {
+fn parse_sources<'a>(
+    sources: impl IntoIterator<Item = DictionarySourceInput<'a>>,
+    options: BuildOptions,
+) -> Result<BuildState, YivacyError> {
+    let mut sorted: Vec<_> = sources.into_iter().collect();
+    sorted.sort_by(|left, right| left.file.cmp(right.file));
     let mut state = BuildState {
         options,
         ..BuildState::default()
     };
-    for source in discover_sources(dir)? {
-        state.add_file(&source.file, &source.path)?;
+    for source in sorted {
+        state.add_bytes(source.file, source.bytes, source.modified_unix_nanos)?;
     }
     Ok(state)
-}
-
-/// Lists the accepted source files sorted by file name.
-fn discover_sources(dir: &Path) -> Result<Vec<DictionarySourceFile>, YivacyError> {
-    discover_dictionary_sources(dir).map_err(|_| {
-        if dir.is_dir() {
-            YivacyError::new(ErrorCode::Io)
-        } else {
-            YivacyError::new(ErrorCode::Parse)
-        }
-    })
 }
 
 /// Feeds one source file into the digest in the order the manifest records it.
@@ -216,15 +196,19 @@ impl BuildState {
         }
     }
 
-    /// Parses one source file, appending its rows and diagnostics.
-    fn add_file(&mut self, file: &str, path: &Path) -> Result<(), YivacyError> {
-        let source = File::open(path).map_err(read_error)?;
-        let metadata = source.metadata().map_err(read_error)?;
-        let mut reader = BufReader::new(source);
+    /// Parses one in-memory source, appending its rows and diagnostics.
+    fn add_bytes(
+        &mut self,
+        file: &str,
+        raw_bytes: &[u8],
+        modified_unix_nanos: u64,
+    ) -> Result<(), YivacyError> {
+        let total_len = raw_bytes.len() as u64;
+        let mut reader = Cursor::new(raw_bytes);
         let mut header = String::new();
         let mut line = String::new();
         let mut header_lines = 0;
-        hash_source_prefix(file, metadata.len(), &mut self.digest);
+        hash_source_prefix(file, total_len, &mut self.digest);
         while reader.read_line(&mut line).map_err(read_error)? != 0 {
             header.push_str(&line);
             header_lines += 1;
@@ -248,7 +232,6 @@ impl BuildState {
         };
         let columns =
             parsed.map(|header| (ColumnLayout::from_header(&header), header.literal_codes));
-        let mut bytes = header.len() as u64;
         let mut rows = 0;
         let mut line_number = header_lines;
         drop(header);
@@ -259,22 +242,18 @@ impl BuildState {
                 break;
             }
             self.digest.update(line.as_bytes());
-            bytes += read as u64;
             line_number += 1;
             if let Some((layout, literal_codes)) = &columns {
                 rows +=
                     usize::from(self.parse_row(file, line_number, &line, layout, *literal_codes));
             }
         }
-        if bytes != metadata.len() {
-            return Err(YivacyError::new(ErrorCode::Io));
-        }
         self.files.push(SourceFile {
             file: file.to_owned(),
             name: name.unwrap_or_else(|| default_name(file)),
             rows,
-            bytes,
-            modified_unix_nanos: modified_unix_nanos(&metadata),
+            bytes: total_len,
+            modified_unix_nanos,
         });
         Ok(())
     }

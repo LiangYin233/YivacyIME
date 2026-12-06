@@ -6,29 +6,8 @@ macro_rules! yivacy_tests {
             NODE_LABEL_OFFSET, NODE_SIZE, SECTION_ENTRY_SIZE,
         };
         use crate::DictionaryEntry;
-        use std::sync::atomic::{AtomicU64, Ordering};
         use yivacy_pinyin::{is_erased_spelling, is_pinyin_syllable, strip_code_separators};
         use yivacy_types::{ErrorCode, MAX_ENTRY_CHARS};
-
-        struct TempFile(std::path::PathBuf);
-
-        impl TempFile {
-            fn new(label: &str) -> Self {
-                static NEXT: AtomicU64 = AtomicU64::new(1);
-                let path = std::env::temp_dir().join(format!(
-                    "yivacy-dict-{label}-{}-{}.bin",
-                    std::process::id(),
-                    NEXT.fetch_add(1, Ordering::Relaxed)
-                ));
-                Self(path)
-            }
-        }
-
-        impl Drop for TempFile {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_file(&self.0);
-            }
-        }
 
         fn sample_dictionary() -> MemoryDictionary {
             MemoryDictionary::new([
@@ -288,11 +267,9 @@ macro_rules! yivacy_tests {
                 Some("问候")
             );
 
-            let temp = TempFile::new("mapped");
-            std::fs::write(&temp.0, &bytes).unwrap();
-            let mapped = crate::load_image_file(&temp.0).unwrap();
-            mapped.validate().unwrap();
-            assert_eq!(mapped, dict);
+            let shared = MemoryDictionary::from_shared(Arc::new(bytes.clone())).unwrap();
+            shared.validate().unwrap();
+            assert_eq!(shared, dict);
 
             drop(dict);
             assert_eq!(clone.backing_strong_count(), 1);

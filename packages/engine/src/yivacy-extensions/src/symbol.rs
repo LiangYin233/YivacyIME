@@ -2,7 +2,6 @@
 
 use crate::presentation::PresentationTable;
 use serde::Deserialize;
-use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::OnceLock;
 use yivacy_types::{Candidate, YivacyError};
@@ -66,16 +65,14 @@ impl SymbolTable {
             .clone()
     }
 
-    /// Loads the built-in symbol table merged with an override file at `user_path`.
-    ///
-    /// A missing override file is ignored; unreadable or malformed files return an error.
+    /// Builds the built-in symbol table merged with an optional JSON override string.
     ///
     /// # Errors
     ///
-    /// Returns [`YivacyError`] with [`ErrorCode::Io`] or [`ErrorCode::Parse`].
-    pub fn load_with_overrides(user_path: &Path) -> Result<Self, YivacyError> {
-        PresentationTable::load_with_overrides(
-            user_path,
+    /// Returns [`YivacyError`] with [`ErrorCode::Parse`] when `user_json` is malformed.
+    pub fn from_overrides_json(user_json: Option<&str>) -> Result<Self, YivacyError> {
+        PresentationTable::from_overrides_json(
+            user_json,
             || Self::builtin().0,
             BUILTIN_SYMBOL_JSON,
             Self::extract,

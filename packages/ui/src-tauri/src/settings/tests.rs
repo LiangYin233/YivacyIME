@@ -68,7 +68,13 @@ macro_rules! yivacy_tests {
             assert_eq!(items.len(), 1);
             assert!(items[0].stale);
 
-            let report = yivacy_rime_import::build_directory(&root.dictionary_dir()).unwrap();
+            let loaded =
+                yivacy_host::files::read_dictionary_sources(&root.dictionary_dir()).unwrap();
+            let report = yivacy_rime_import::build_sources(
+                yivacy_host::files::dictionary_source_inputs(&loaded),
+                yivacy_rime_import::BuildOptions::default(),
+            )
+            .unwrap();
             root.transaction()
                 .write_dictionary_build(
                     report.dictionary.to_image_bytes(),
@@ -159,7 +165,12 @@ macro_rules! yivacy_tests {
                 "---\nname: added\n...\n好\thao\t10\n",
             )
             .unwrap();
-            let report = yivacy_rime_import::build_directory(stage.directory()).unwrap();
+            let loaded = yivacy_host::files::read_dictionary_sources(stage.directory()).unwrap();
+            let report = yivacy_rime_import::build_sources(
+                yivacy_host::files::dictionary_source_inputs(&loaded),
+                yivacy_rime_import::BuildOptions::default(),
+            )
+            .unwrap();
             assert!(report.diagnostics.is_empty());
             fs::write(
                 stage.directory().join(DataRoot::DICTIONARY_CACHE),

@@ -3,10 +3,7 @@
 //! Octagram scores are collocation ranking values. They are not conditional
 //! probabilities and should only be used as a bounded candidate reranker.
 
-use memmap2::{Mmap, MmapOptions};
 use rustc_hash::FxHashMap as HashMap;
-use std::fs::File;
-use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use yivacy_rules::{cache_defaults, octagram_defaults};
 use yivacy_types::{ErrorCode, YivacyError};
@@ -260,13 +257,27 @@ impl OctagramContextCache {
     }
 }
 
-/// A validated Rime `Rime::Grammar/1.0` image backed by a read-only mmap.
+enum OctagramBacking {
+    Owned(Vec<u8>),
+    Shared(Arc<dyn AsRef<[u8]> + Send + Sync>),
+}
+
+impl AsRef<[u8]> for OctagramBacking {
+    fn as_ref(&self) -> &[u8] {
+        match self {
+            Self::Owned(bytes) => bytes,
+            Self::Shared(bytes) => bytes.as_ref().as_ref(),
+        }
+    }
+}
+
+/// A validated Rime `Rime::Grammar/1.0` image backed by an in-memory or shared byte buffer.
 ///
-/// The mapping remains alive for the lifetime of this value. Every Darts unit
-/// access is range checked so malformed offsets cannot escape the mapped array.
+/// The backing remains alive for the lifetime of this value. Every Darts unit
+/// access is range checked so malformed offsets cannot escape the array.
 #[derive(Clone)]
 pub struct OctagramModel {
-    mapping: Arc<Mmap>,
+    backing: Arc<OctagramBacking>,
     array_offset: usize,
     array_units: usize,
     max_leaf_value: Arc<OnceLock<u32>>,
@@ -282,16 +293,20 @@ impl std::fmt::Debug for OctagramModel {
 }
 
 impl OctagramModel {
-    /// Opens and validates an Octagram grammar file using a read-only mapping.
-    pub fn open(path: impl AsRef<Path>) -> Result<Self, YivacyError> {
-        let file = File::open(path).map_err(|_| YivacyError::new(ErrorCode::Io))?;
-        // SAFETY: the file handle stays open while creating the read-only map, and
-        // `parse_metadata` validates the header and Darts bounds before returning.
-        let mapping = unsafe { MmapOptions::new().map(&file) }
-            .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-        let (array_offset, array_units) = parse_metadata(&mapping)?;
+    /// Validates and wraps an owned Octagram grammar byte buffer.
+    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, YivacyError> {
+        Self::from_backing(Arc::new(OctagramBacking::Owned(bytes)))
+    }
+
+    /// Validates and wraps a shared Octagram grammar byte buffer (e.g. host-owned mmap or asset).
+    pub fn from_shared(bytes: Arc<dyn AsRef<[u8]> + Send + Sync>) -> Result<Self, YivacyError> {
+        Self::from_backing(Arc::new(OctagramBacking::Shared(bytes)))
+    }
+
+    fn from_backing(backing: Arc<OctagramBacking>) -> Result<Self, YivacyError> {
+        let (array_offset, array_units) = parse_metadata(backing.as_ref().as_ref())?;
         Ok(Self {
-            mapping: Arc::new(mapping),
+            backing,
             array_offset,
             array_units,
             max_leaf_value: Arc::new(OnceLock::new()),
@@ -301,7 +316,7 @@ impl OctagramModel {
     #[inline(always)]
     fn array_bytes(&self) -> &[u8] {
         let end = self.array_offset + self.array_units * DARTS_UNIT_SIZE;
-        &self.mapping[self.array_offset..end]
+        &self.backing.as_ref().as_ref()[self.array_offset..end]
     }
 
     fn max_leaf_value(&self) -> u32 {
@@ -519,9 +534,9 @@ impl OctagramModel {
     }
 }
 
-/// Validates an Octagram grammar file without retaining its mapping.
-pub fn validate_octagram_file(path: impl AsRef<Path>) -> Result<(), YivacyError> {
-    OctagramModel::open(path).map(|_| ())
+/// Validates an Octagram grammar byte buffer without retaining it.
+pub fn validate_octagram_bytes(bytes: &[u8]) -> Result<(), YivacyError> {
+    parse_metadata(bytes).map(|_| ())
 }
 
 fn corrupt() -> YivacyError {

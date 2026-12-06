@@ -5,7 +5,7 @@ macro_rules! yivacy_tests {
         use super::*;
         use crate::analysis::SegmentationAnalysis;
         use crate::recall::candidate_order;
-        use crate::tests::{build_gram_bytes, make_dict, TempGram};
+        use crate::tests::{build_gram_bytes, make_dict};
         use yivacy_lm::{encode_unicode, OctagramModel};
 
         #[test]
@@ -271,8 +271,7 @@ macro_rules! yivacy_tests {
         fn prefix_score_bounds_stays_active_with_initial_octagram_context() {
             let mut key = encode_unicode("中国");
             key.extend_from_slice(&encode_unicode("人"));
-            let gram = TempGram::write(&build_gram_bytes(&[(&key, 80_000)]));
-            let model = OctagramModel::open(gram.path()).unwrap();
+            let model = OctagramModel::from_bytes(build_gram_bytes(&[(&key, 80_000)])).unwrap();
             let dict = make_dict(&[("ren", "人", 5_000, &["ren"])]);
             let analysis = SegmentationAnalysis::new(&dict, "re", 0);
             let model_settings = BeamModelSettings::for_dictionary(&dict, 100, 32);
@@ -321,8 +320,9 @@ macro_rules! yivacy_tests {
         }
 
         #[cfg(feature = "neural-reranker")]
-        fn reranker_test_paths() -> yivacy_lm::NeuralRerankerPaths {
+        fn open_test_reranker() -> NeuralReranker {
             let root = repo_root();
+            let dir = root.join("assets/reranker");
             let dylib = std::env::var_os("ORT_DYLIB_PATH")
                 .map(PathBuf::from)
                 .filter(|path| path.is_file())
@@ -330,7 +330,13 @@ macro_rules! yivacy_tests {
                     let staged = root.join("build/onnxruntime/onnxruntime.dll");
                     staged.is_file().then_some(staged)
                 });
-            yivacy_lm::NeuralRerankerPaths::from_dir(root.join("assets/reranker"), dylib)
+            NeuralReranker::open_from_bytes(
+                &std::fs::read(dir.join("yivacyime_lm_v2.int8.onnx")).unwrap(),
+                &std::fs::read(dir.join("tokenizer.json")).unwrap(),
+                &std::fs::read(dir.join("reranker.json")).unwrap(),
+                dylib.as_deref(),
+            )
+            .expect("bundled reranker should open")
         }
 
         #[cfg(feature = "neural-reranker")]
@@ -360,8 +366,7 @@ macro_rules! yivacy_tests {
         #[cfg(feature = "neural-reranker")]
         #[test]
         fn reranker_reranks_stem_variants_before_deduplicating() {
-            let reranker = NeuralReranker::open(&reranker_test_paths())
-                .expect("bundled reranker should open");
+            let reranker = open_test_reranker();
             // "真豪" outweighs "真好" in the dictionary, so the engine prefers the
             // wrong tail character. Only ONNX can flip the pair, and only if the
             // stem-prefix dedup waits until after reranking.
@@ -440,8 +445,7 @@ macro_rules! yivacy_tests {
         #[cfg(feature = "neural-reranker")]
         #[test]
         fn short_channel_requires_left_context() {
-            let reranker = NeuralReranker::open(&reranker_test_paths())
-                .expect("bundled reranker should open");
+            let reranker = open_test_reranker();
             let dict = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("今田", ["jin", "tian"], 100_000),
                 DictionaryEntry::from_syllables("今天", ["jin", "tian"], 95_000),
@@ -491,8 +495,7 @@ macro_rules! yivacy_tests {
         #[cfg(feature = "neural-reranker")]
         #[test]
         fn short_channel_skips_rerank_when_the_engine_is_confident() {
-            let reranker = NeuralReranker::open(&reranker_test_paths())
-                .expect("bundled reranker should open");
+            let reranker = open_test_reranker();
             let dict = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("今田", ["jin", "tian"], 400_000),
                 DictionaryEntry::from_syllables("天起", ["tian", "qi"], 400_000),
@@ -531,8 +534,7 @@ macro_rules! yivacy_tests {
         #[cfg(feature = "neural-reranker")]
         #[test]
         fn neural_reranker_scores_and_reranks_sentences_while_keeping_short_words() {
-            let paths = reranker_test_paths();
-            let reranker = NeuralReranker::open(&paths).expect("bundled reranker should open");
+            let reranker = open_test_reranker();
 
             let cand_bad = Candidate {
                 id: 1,
@@ -713,8 +715,7 @@ macro_rules! yivacy_tests {
         #[cfg(feature = "neural-reranker")]
         #[test]
         fn neural_reranker_gates_incomplete_spelling_and_promotes_beyond_cap() {
-            let paths = reranker_test_paths();
-            let reranker = NeuralReranker::open(&paths).expect("bundled reranker should open");
+            let reranker = open_test_reranker();
             // Give 今天/天气 lower weight than homophones (distinct stems so sentence_stem_prefix
             // keeps them) so beam places "今天天气真好" outside top 3 before ONNX reranking, while
             // reranking promotes it into the final top-3 cap and excludes User-tagged candidates.

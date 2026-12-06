@@ -115,7 +115,10 @@ fn validate_octagram_arguments(paths: &[String]) -> ExitCode {
         return ExitCode::from(EXIT_USAGE);
     }
     for path in paths {
-        if let Err(error) = yivacy_engine::validate_octagram_file(path) {
+        let result = std::fs::read(path)
+            .map_err(|_| yivacy_engine::YivacyError::new(yivacy_engine::ErrorCode::Io))
+            .and_then(|bytes| yivacy_engine::validate_octagram_bytes(&bytes));
+        if let Err(error) = result {
             report(format!(
                 "Octagram model validation failed for {path} ({})",
                 error.code().as_u32()
@@ -268,12 +271,12 @@ fn run(options: Options) -> ExitCode {
 }
 
 #[cfg(windows)]
-fn resolve_bundled_reranker_paths() -> Option<yivacy_engine::NeuralRerankerPaths> {
+fn resolve_bundled_reranker_paths() -> Option<yivacy_host::files::RerankerFilePaths> {
     let exe = std::env::current_exe().ok()?;
     let exe_dir = exe.parent()?;
     let reranker_dir = exe_dir.join(yivacy_host::package::DEFAULT_RERANKER_DIR);
     let paths =
-        yivacy_engine::NeuralRerankerPaths::from_dir(&reranker_dir, resolve_ort_dylib(exe_dir));
+        yivacy_host::files::RerankerFilePaths::from_dir(&reranker_dir, resolve_ort_dylib(exe_dir));
     paths.onnx_path.is_file().then_some(paths)
 }
 
@@ -292,9 +295,23 @@ fn load_extension_resources(
     emoji_path: &Path,
     symbol_path: &Path,
 ) -> Result<Arc<yivacy_engine::ExtensionResources>, String> {
-    yivacy_engine::ExtensionResources::load_with_clock(
-        emoji_path,
-        symbol_path,
+    let emoji_json = yivacy_host::files::read_optional_utf8(emoji_path).map_err(|_| {
+        format!(
+            "{}: {}",
+            emoji_path.display(),
+            yivacy_engine::ErrorCode::Io.as_u32()
+        )
+    })?;
+    let symbol_json = yivacy_host::files::read_optional_utf8(symbol_path).map_err(|_| {
+        format!(
+            "{}: {}",
+            symbol_path.display(),
+            yivacy_engine::ErrorCode::Io.as_u32()
+        )
+    })?;
+    yivacy_engine::ExtensionResources::from_overrides_with_clock(
+        emoji_json.as_deref(),
+        symbol_json.as_deref(),
         log_timestamp::local_date_time,
     )
     .map(Arc::new)

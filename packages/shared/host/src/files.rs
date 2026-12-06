@@ -3,12 +3,164 @@
 use crate::DataError;
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tempfile::NamedTempFile;
+use yivacy_rime_import::{dictionary_source_parts, DictionarySourceInput};
 
-pub use yivacy_rime_import::{
-    discover_dictionary_sources, has_dictionary_sources, DictionarySourceFile,
-};
+pub const RERANKER_ONNX_FILE: &str = "yivacyime_lm_v2.int8.onnx";
+pub const RERANKER_TOKENIZER_FILE: &str = "tokenizer.json";
+pub const RERANKER_WEIGHTS_FILE: &str = "reranker.json";
+
+/// One discovered top-level `*.dict.yaml` dictionary source file.
+pub struct DictionarySourceFile {
+    pub file: String,
+    pub stem: String,
+    pub path: PathBuf,
+    pub bytes: u64,
+    pub modified_unix_nanos: u64,
+}
+
+/// An in-memory `*.dict.yaml` source loaded from disk by the host.
+pub struct LoadedDictionarySource {
+    pub file: String,
+    pub bytes: Vec<u8>,
+    pub modified_unix_nanos: u64,
+}
+
+/// File paths for a bundled neural reranker directory.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RerankerFilePaths {
+    pub onnx_path: PathBuf,
+    pub tokenizer_path: PathBuf,
+    pub weights_path: PathBuf,
+    pub dylib_path: Option<PathBuf>,
+}
+
+impl RerankerFilePaths {
+    #[must_use]
+    pub fn from_dir(dir: impl AsRef<Path>, dylib_path: Option<PathBuf>) -> Self {
+        let dir = dir.as_ref();
+        Self {
+            onnx_path: dir.join(RERANKER_ONNX_FILE),
+            tokenizer_path: dir.join(RERANKER_TOKENIZER_FILE),
+            weights_path: dir.join(RERANKER_WEIGHTS_FILE),
+            dylib_path,
+        }
+    }
+}
+
+struct MappedBytes(memmap2::Mmap);
+
+impl AsRef<[u8]> for MappedBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// Memory-maps a read-only file into a shared byte backing for engine resources.
+pub fn mmap_file(path: &Path) -> io::Result<Arc<dyn AsRef<[u8]> + Send + Sync>> {
+    let file = std::fs::File::open(path)?;
+    // SAFETY: Caller keeps the backing file immutable for the mapping lifetime.
+    let mapping = unsafe { memmap2::MmapOptions::new().map(&file)? };
+    Ok(Arc::new(MappedBytes(mapping)))
+}
+
+/// Reads an optional UTF-8 text file, returning `Ok(None)` when absent.
+pub fn read_optional_utf8(path: &Path) -> io::Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(contents) => Ok(Some(contents)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn modified_unix_nanos(metadata: &std::fs::Metadata) -> u64 {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |duration| duration.as_nanos() as u64)
+}
+
+/// Reports whether `dir` contains at least one top-level `*.dict.yaml` source file.
+pub fn has_dictionary_sources(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() {
+            continue;
+        }
+        if entry
+            .file_name()
+            .to_str()
+            .and_then(dictionary_source_parts)
+            .is_some()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Lists top-level `*.dict.yaml` dictionary sources under `dir`, sorted by file name.
+pub fn discover_dictionary_sources(dir: &Path) -> io::Result<Vec<DictionarySourceFile>> {
+    let entries = std::fs::read_dir(dir)?;
+    let mut sources = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let file_name = entry.file_name();
+        let Some((file, stem)) = file_name.to_str().and_then(dictionary_source_parts) else {
+            continue;
+        };
+        let metadata = entry.metadata()?;
+        sources.push(DictionarySourceFile {
+            file: file.to_owned(),
+            stem: stem.to_owned(),
+            path: entry.path(),
+            bytes: metadata.len(),
+            modified_unix_nanos: modified_unix_nanos(&metadata),
+        });
+    }
+    sources.sort_by(|left, right| left.file.cmp(&right.file));
+    Ok(sources)
+}
+
+/// Reads all top-level `*.dict.yaml` sources under `dir`, sorted by file name.
+pub fn read_dictionary_sources(dir: &Path) -> io::Result<Vec<LoadedDictionarySource>> {
+    let discovered = discover_dictionary_sources(dir)?;
+    let mut loaded = Vec::with_capacity(discovered.len());
+    for source in discovered {
+        let bytes = std::fs::read(&source.path)?;
+        loaded.push(LoadedDictionarySource {
+            file: source.file,
+            bytes,
+            modified_unix_nanos: source.modified_unix_nanos,
+        });
+    }
+    Ok(loaded)
+}
+
+/// Borrows loaded dictionary sources as [`DictionarySourceInput`] slices for the compiler.
+pub fn dictionary_source_inputs(
+    sources: &[LoadedDictionarySource],
+) -> Vec<DictionarySourceInput<'_>> {
+    sources
+        .iter()
+        .map(|source| DictionarySourceInput {
+            file: &source.file,
+            bytes: &source.bytes,
+            modified_unix_nanos: source.modified_unix_nanos,
+        })
+        .collect()
+}
 
 /// Computes a lowercase hex SHA-256 digest from an active hasher.
 pub fn sha256_hex(digest: sha2::Sha256) -> String {

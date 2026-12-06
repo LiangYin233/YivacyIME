@@ -10,7 +10,6 @@ default = ["neural-reranker"]
 neural-reranker = ["dep:ort", "dep:pinyin", "dep:serde", "dep:serde_json"]
 
 [dependencies]
-memmap2.workspace = true
 ort = { workspace = true, optional = true }
 pinyin = { workspace = true, optional = true }
 rustc-hash.workspace = true

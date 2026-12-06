@@ -9,8 +9,8 @@ mod octagram;
 mod reranker;
 
 pub use octagram::{
-    encode_unicode, validate_octagram_file, OctagramContextCache, OctagramModel,
+    encode_unicode, validate_octagram_bytes, OctagramContextCache, OctagramModel,
     OctagramScoringContextKey, PreparedOctagramContext, PreparedOctagramWord,
     OCTAGRAM_CONTEXT_CHARS,
 };
-pub use reranker::{NeuralReranker, NeuralRerankerPaths, RERANKER_CONTEXT_CHARS};
+pub use reranker::{NeuralReranker, RERANKER_CONTEXT_CHARS};

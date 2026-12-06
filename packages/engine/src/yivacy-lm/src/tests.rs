@@ -3,25 +3,6 @@ macro_rules! yivacy_tests {
         use super::*;
         use yivacy_types::ErrorCode;
 
-        struct TempGram(std::path::PathBuf);
-        impl TempGram {
-            fn write(bytes: &[u8]) -> Self {
-                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-                let module = module_path!().replace("::", "_");
-                let path = std::env::temp_dir().join(format!(
-                    "yivacy-gram-{module}-{}-{}.gram",
-                    std::process::id(),
-                    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                ));
-                std::fs::write(&path, bytes).unwrap();
-                Self(path)
-            }
-            fn path(&self) -> &std::path::Path { &self.0 }
-        }
-        impl Drop for TempGram {
-            fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
-        }
-
         #[derive(Default)]
         struct Trie {
             value: Option<u32>,
@@ -145,12 +126,11 @@ macro_rules! yivacy_tests {
             let mut minimal = vec![0u8; 52];
             minimal[..FORMAT.len()].copy_from_slice(FORMAT);
             minimal[36..52].copy_from_slice(&[2u32.to_le_bytes(), 4i32.to_le_bytes(), 0u32.to_le_bytes(), 1u32.to_le_bytes()].concat());
-            let valid = TempGram::write(&minimal);
-            assert!(validate_octagram_file(valid.path()).is_ok());
+            assert!(validate_octagram_bytes(&minimal).is_ok());
 
             let mut bad_magic = minimal.clone();
             bad_magic[0] = b'X';
-            assert_eq!(OctagramModel::open(TempGram::write(&bad_magic).path()).unwrap_err().code(), ErrorCode::UnsupportedPack);
+            assert_eq!(OctagramModel::from_bytes(bad_magic).unwrap_err().code(), ErrorCode::UnsupportedPack);
 
             for mutate in [
                 |b: &mut Vec<u8>| b.truncate(40),
@@ -164,7 +144,7 @@ macro_rules! yivacy_tests {
                 let mut corrupted = minimal.clone();
                 mutate(&mut corrupted);
                 assert_eq!(
-                    validate_octagram_file(TempGram::write(&corrupted).path()).unwrap_err().code(),
+                    validate_octagram_bytes(&corrupted).unwrap_err().code(),
                     ErrorCode::CorruptPack
                 );
             }
@@ -187,8 +167,7 @@ macro_rules! yivacy_tests {
                 (&weak_key, 150_000),
                 (&rear_key, 100_000),
             ]);
-            let gram = TempGram::write(&bytes);
-            let model = OctagramModel::open(gram.path()).unwrap();
+            let model = OctagramModel::from_shared(Arc::new(bytes)).unwrap();
 
             let strong_ctx = model.prepare_context_parts("一二", "");
             let strong_word = model.prepare_word("三四");
@@ -238,11 +217,11 @@ macro_rules! yivacy_tests {
             long_key.extend_from_slice(&encode_unicode("六"));
             let mut four_rear = encode_unicode("四字成语");
             four_rear.push(b'$');
-            let long_gram = TempGram::write(&build_gram_bytes(&[
+            let long_bytes = build_gram_bytes(&[
                 (&long_key, 40_000),
                 (&four_rear, 120_000),
-            ]));
-            let long_model = OctagramModel::open(long_gram.path()).unwrap();
+            ]);
+            let long_model = OctagramModel::from_bytes(long_bytes).unwrap();
             let long_ctx = long_model.prepare_context_parts("零一二", "三四五");
             let long_word = long_model.prepare_word("六");
             assert!(
@@ -266,11 +245,11 @@ macro_rules! yivacy_tests {
             zhong_guo.extend_from_slice(&encode_unicode("国"));
             let mut guo_rear = encode_unicode("国");
             guo_rear.push(b'$');
-            let gram = TempGram::write(&build_gram_bytes(&[
+            let bytes = build_gram_bytes(&[
                 (&zhong_guo, 100_000),
                 (&guo_rear, 50_000),
-            ]));
-            let model = OctagramModel::open(gram.path()).expect("gram fixture should open");
+            ]);
+            let model = OctagramModel::from_bytes(bytes).expect("gram fixture should open");
             let word = model.prepare_word("国");
 
             let dead_a = model.prepare_context_parts("", "丙中");
@@ -329,8 +308,7 @@ macro_rules! yivacy_tests {
                 (&key_one_ctx_word, 136_740),
                 (&key_one_char_word, 158_640),
             ]);
-            let gram = TempGram::write(&bytes);
-            let model = OctagramModel::open(gram.path()).unwrap();
+            let model = OctagramModel::from_bytes(bytes).unwrap();
 
             // 2-char context + 1st char of multi-char word should NOT grant collocation bonus.
             let women_ctx = model.prepare_context_parts("", "我们");

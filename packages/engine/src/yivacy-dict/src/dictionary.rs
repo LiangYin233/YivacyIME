@@ -1,15 +1,12 @@
 //! Mapped dictionary access, entry views, and lookup iterators.
 
-use crate::image::{
-    corrupt, partition_point, section, table, ImageLayout, TrieNodeView, DATA_START, EMPTY_ID,
-};
+use crate::image::{partition_point, section, table, ImageLayout, TrieNodeView, EMPTY_ID};
 use crate::prefix_index::PrefixIndexNode;
 use crate::DictionaryEntry;
 use std::ops::Range;
-use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use yivacy_types::{ErrorCode, YivacyError};
+use yivacy_types::YivacyError;
 
 static NEXT_DICTIONARY_OWNER_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -19,36 +16,16 @@ fn next_dictionary_owner_id() -> u64 {
 
 enum ImageBacking {
     Owned(Vec<u8>),
-    Mapped(memmap2::Mmap),
+    Shared(Arc<dyn AsRef<[u8]> + Send + Sync>),
 }
 
 impl AsRef<[u8]> for ImageBacking {
     fn as_ref(&self) -> &[u8] {
         match self {
             Self::Owned(bytes) => bytes,
-            Self::Mapped(mapping) => mapping,
+            Self::Shared(bytes) => bytes.as_ref().as_ref(),
         }
     }
-}
-
-/// Memory-maps a dictionary image file and validates its header and syllable table.
-pub fn load_image_file(path: &Path) -> Result<MemoryDictionary, YivacyError> {
-    let file = std::fs::File::open(path).map_err(|_| YivacyError::new(ErrorCode::Io))?;
-    let metadata = file
-        .metadata()
-        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-    if metadata.len() < DATA_START as u64 {
-        return Err(corrupt());
-    }
-    // SAFETY: the file handle stays open while creating the read-only map, and
-    // `from_backing` validates the image header and boundary sentinels before
-    // returning the dictionary.
-    let mapping = unsafe {
-        memmap2::MmapOptions::new()
-            .map(&file)
-            .map_err(|_| YivacyError::new(ErrorCode::Io))?
-    };
-    MemoryDictionary::from_backing(Arc::new(ImageBacking::Mapped(mapping)))
 }
 
 #[derive(Clone, Copy)]
@@ -260,6 +237,10 @@ impl MemoryDictionary {
 
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, YivacyError> {
         Self::from_backing(Arc::new(ImageBacking::Owned(bytes)))
+    }
+
+    pub fn from_shared(bytes: Arc<dyn AsRef<[u8]> + Send + Sync>) -> Result<Self, YivacyError> {
+        Self::from_backing(Arc::new(ImageBacking::Shared(bytes)))
     }
 
     fn from_backing(backing: Arc<ImageBacking>) -> Result<Self, YivacyError> {

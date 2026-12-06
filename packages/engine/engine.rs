@@ -4,9 +4,9 @@ use super::session::Session;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
-use yivacy_dict::{load_image_file, MemoryDictionary};
+use yivacy_dict::MemoryDictionary;
 use yivacy_extensions::ExtensionResources;
-pub use yivacy_lm::{NeuralReranker, NeuralRerankerPaths, OctagramModel};
+pub use yivacy_lm::{NeuralReranker, OctagramModel};
 pub use yivacy_model::CandidateStageTimings;
 pub use yivacy_rules::{default_engine_parameters, EngineParameters, ExtensionConfig};
 use yivacy_types::{ErrorCode, KeyMapping as ConfigKeyMapping, LearningSink, YivacyError};
@@ -41,34 +41,58 @@ impl fmt::Display for EngineOpenError {
 
 impl std::error::Error for EngineOpenError {}
 
-/// File paths, parameters, and shared runtime services used to open an [`Engine`].
+/// Shared read-only byte buffer backed by owned memory or a host-managed mapping.
+pub type SharedResourceBytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
+
+/// In-memory byte inputs required to open a [`NeuralReranker`].
+#[derive(Clone)]
+pub struct NeuralRerankerInputs {
+    pub onnx_bytes: SharedResourceBytes,
+    pub tokenizer_bytes: SharedResourceBytes,
+    pub weights_bytes: SharedResourceBytes,
+    pub dylib_path: Option<PathBuf>,
+}
+
+/// In-memory resources, parameters, and shared runtime services used to open an [`Engine`].
 #[derive(Clone)]
 pub struct EngineOpenOptions {
-    pub dictionary_path: PathBuf,
-    /// Uses an empty dictionary when `dictionary_path` does not exist on disk.
-    pub allow_missing_dictionary: bool,
-    pub octagram_path: Option<PathBuf>,
-    pub reranker_paths: Option<NeuralRerankerPaths>,
+    /// Compiled dictionary image bytes (`None` opens an empty dictionary).
+    pub dictionary_bytes: Option<SharedResourceBytes>,
+    pub octagram_bytes: Option<SharedResourceBytes>,
+    pub reranker_inputs: Option<NeuralRerankerInputs>,
     pub parameters: Arc<EngineParameters>,
     pub extension_config: ExtensionConfig,
     pub extension_resources: Option<Arc<ExtensionResources>>,
     pub learning_sink: Option<Arc<dyn LearningSink>>,
 }
 
+impl Default for EngineOpenOptions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl EngineOpenOptions {
-    /// Creates default open options targeting a compiled dictionary image path.
+    /// Creates default open options with an empty dictionary and default parameters.
     #[must_use]
-    pub fn new(dictionary_path: impl Into<PathBuf>) -> Self {
+    pub fn new() -> Self {
         Self {
-            dictionary_path: dictionary_path.into(),
-            allow_missing_dictionary: false,
-            octagram_path: None,
-            reranker_paths: None,
+            dictionary_bytes: None,
+            octagram_bytes: None,
+            reranker_inputs: None,
             parameters: Arc::clone(default_engine_parameters()),
             extension_config: ExtensionConfig::default(),
             extension_resources: None,
             learning_sink: None,
         }
+    }
+
+    /// Creates open options targeting compiled in-memory dictionary image bytes.
+    #[must_use]
+    pub fn with_dictionary_bytes(dictionary_bytes: SharedResourceBytes) -> Self {
+        let mut options = Self::new();
+        options.dictionary_bytes = Some(dictionary_bytes);
+        options
     }
 }
 
@@ -109,40 +133,29 @@ impl Engine {
         Self::from_parts(dictionary, Arc::clone(default_engine_parameters()))
     }
 
-    /// Opens an engine from disk-backed dictionary/octagram resources and validated settings.
+    /// Opens an engine from in-memory dictionary/octagram/reranker resources and validated settings.
     ///
     /// # Errors
     ///
     /// Returns [`EngineOpenError`] identifying whether dictionary loading, optional
-    /// Octagram opening, or parameter validation failed.
+    /// Octagram opening, reranker opening, or parameter validation failed.
     pub fn open(options: EngineOpenOptions) -> Result<Self, EngineOpenError> {
         options.parameters.validate().map_err(|_| EngineOpenError {
             stage: EngineOpenStage::Parameters,
             error: YivacyError::new(ErrorCode::InvalidInput),
         })?;
-        let dictionary = match load_image_file(&options.dictionary_path) {
-            Ok(dictionary) => dictionary,
-            Err(error)
-                if options.allow_missing_dictionary
-                    && error.code() == ErrorCode::Io
-                    && matches!(
-                        std::fs::symlink_metadata(&options.dictionary_path),
-                        Err(meta_error) if meta_error.kind() == std::io::ErrorKind::NotFound
-                    ) =>
-            {
-                MemoryDictionary::default()
-            }
-            Err(error) => {
-                return Err(EngineOpenError {
+        let dictionary = match options.dictionary_bytes {
+            Some(bytes) => {
+                MemoryDictionary::from_shared(bytes).map_err(|error| EngineOpenError {
                     stage: EngineOpenStage::Dictionary,
                     error,
-                });
+                })?
             }
+            None => MemoryDictionary::default(),
         };
         let octagram_model = options
-            .octagram_path
-            .as_deref()
-            .map(OctagramModel::open)
+            .octagram_bytes
+            .map(OctagramModel::from_shared)
             .transpose()
             .map_err(|error| EngineOpenError {
                 stage: EngineOpenStage::Octagram,
@@ -151,9 +164,16 @@ impl Engine {
             .map(Arc::new);
         let reranker_model = if options.parameters.reranker.enabled {
             options
-                .reranker_paths
+                .reranker_inputs
                 .as_ref()
-                .map(NeuralReranker::open)
+                .map(|inputs| {
+                    NeuralReranker::open_from_bytes(
+                        inputs.onnx_bytes.as_ref().as_ref(),
+                        inputs.tokenizer_bytes.as_ref().as_ref(),
+                        inputs.weights_bytes.as_ref().as_ref(),
+                        inputs.dylib_path.as_deref(),
+                    )
+                })
                 .transpose()
                 .map_err(|error| EngineOpenError {
                     stage: EngineOpenStage::Reranker,

@@ -28,8 +28,7 @@ macro_rules! yivacy_tests {
             }
         }
 
-        fn write_test_dictionary(dir: &TempDir) -> PathBuf {
-            let path = dir.0.join("dictionary.bin");
+        fn test_dictionary_bytes() -> Vec<u8> {
             let dict = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("你好", ["ni", "hao"], 50_000),
                 DictionaryEntry::from_syllables("世界", ["shi", "jie"], 40_000),
@@ -37,84 +36,97 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_syllables("鼻塞", ["bi", "sai"], 5_000)
                     .with_annotation("鼻塞(sè)"),
             ]);
-            std::fs::write(&path, dict.to_image_bytes()).unwrap();
-            path
+            dict.to_image_bytes().to_vec()
         }
 
         #[cfg(feature = "dict-compiler")]
         #[test]
         fn compiles_and_validates_an_image_with_bounded_diagnostics() {
-            let dir = TempDir::new("compiler");
-            let source = dir.0.join("test.dict.yaml");
             let header = "---\r\nname: test\r\ncolumns: [text, code, weight]\r\n...\r\n";
-            std::fs::write(&source, format!("{header}test\ttest\t1\r\ntest\ttest\t2")).unwrap();
-            let image = dir.0.join("staging.bin");
-            let directory_path = CString::new(dir.0.to_str().unwrap()).unwrap();
-            let image_path = CString::new(image.to_str().unwrap()).unwrap();
+            let valid_source = format!("{header}test\ttest\t1\r\ntest\ttest\t2");
+            let source_name = CString::new("test.dict.yaml").unwrap();
 
-            let compile = |image_path: &CStr| {
+            let compile = |source_bytes: &[u8]| {
+                let slice = YivacyDictSourceSlice {
+                    name: source_name.as_ptr(),
+                    bytes: source_bytes.as_ptr(),
+                    len: source_bytes.len(),
+                    modified_unix_nanos: 0,
+                };
+                let mut image = null_mut();
+                let mut image_len = 0;
                 let mut json = null_mut();
-                let mut len = 0;
-                // SAFETY: Both paths and output slots are valid for the call.
+                let mut json_len = 0;
+                // SAFETY: Input slice and output slots are valid for the call.
                 let status = unsafe {
-                    yivacy_dictionary_compile_directory(
-                        directory_path.as_ptr(),
-                        image_path.as_ptr(),
+                    yivacy_dictionary_compile_sources(
+                        &slice,
+                        1,
                         0,
+                        &mut image,
+                        &mut image_len,
                         &mut json,
-                        &mut len,
+                        &mut json_len,
                     )
                 };
-                let report: Option<serde_json::Value> = if json.is_null() {
-                    assert_eq!(len, 0);
+                let image_out = if image.is_null() {
+                    assert_eq!(image_len, 0);
                     None
                 } else {
-                    // SAFETY: The compiler returned a buffer owned by this caller.
+                    // SAFETY: Compiler returned a buffer owned by this caller.
+                    let bytes = unsafe {
+                        let bytes = std::slice::from_raw_parts(image, image_len).to_vec();
+                        yivacy_buffer_free(image, image_len);
+                        bytes
+                    };
+                    Some(bytes)
+                };
+                let report: Option<serde_json::Value> = if json.is_null() {
+                    assert_eq!(json_len, 0);
+                    None
+                } else {
+                    // SAFETY: Compiler returned a buffer owned by this caller.
                     let report = unsafe {
-                        let report = serde_json::from_slice(std::slice::from_raw_parts(json, len));
-                        yivacy_buffer_free(json, len);
+                        let report =
+                            serde_json::from_slice(std::slice::from_raw_parts(json, json_len));
+                        yivacy_buffer_free(json, json_len);
                         report
                     };
                     Some(report.unwrap())
                 };
-                (status, report)
+                (status, image_out, report)
             };
 
-            let (status, report) = compile(&image_path);
+            let (status, image_out, report) = compile(valid_source.as_bytes());
             assert_eq!(status, YIVACY_OK);
+            let image_bytes = image_out.unwrap();
             let report = report.unwrap();
             assert_eq!(report["manifest"]["total_rows"], 1);
             assert_eq!(report["warning_count"], 1);
             assert_eq!(report["manifest"]["warnings"], serde_json::json!([]));
-            // SAFETY: The C string and the image it names remain stable.
-            assert_eq!(unsafe { yivacy_dictionary_validate(image_path.as_ptr()) }, YIVACY_OK);
-            let image_bytes = std::fs::read(&image).unwrap();
-            let in_memory = yivacy_rime_import::build_directory(&dir.0).unwrap();
+            // SAFETY: The image byte slice remains valid for the duration of the call.
+            assert_eq!(
+                unsafe { yivacy_dictionary_validate(image_bytes.as_ptr(), image_bytes.len()) },
+                YIVACY_OK
+            );
+            let in_memory = yivacy_rime_import::build_source("test.dict.yaml", valid_source.as_bytes()).unwrap();
             assert_eq!(in_memory.dictionary.to_image_bytes(), image_bytes);
             assert_eq!(
                 in_memory.manifest.source_digest,
-                yivacy_rime_import::source_digest(&dir.0).unwrap()
+                yivacy_rime_import::sources_digest([yivacy_rime_import::DictionarySourceInput {
+                    file: "test.dict.yaml",
+                    bytes: valid_source.as_bytes(),
+                    modified_unix_nanos: 0,
+                }])
             );
 
-            assert_eq!(compile(&image_path), (ErrorCode::Io.as_u32(), None));
-            assert_eq!(std::fs::read(&image).unwrap(), image_bytes);
-            std::fs::remove_file(&image).unwrap();
-
-            let staging_source = dir.0.join("staging.dict.yaml");
-            let staging_path = CString::new(staging_source.to_str().unwrap()).unwrap();
-            let (status, report) = compile(&staging_path);
-            assert_eq!(status, YIVACY_OK);
-            assert_eq!(report.unwrap()["manifest"]["files"].as_array().unwrap().len(), 1);
-            assert_eq!(std::fs::read(&staging_source).unwrap(), image_bytes);
-            std::fs::remove_file(staging_source).unwrap();
-
-            std::fs::write(&source, format!("{header}test")).unwrap();
-            let (status, report) = compile(&image_path);
+            let invalid_source = format!("{header}test");
+            let (status, image_out, report) = compile(invalid_source.as_bytes());
             assert_eq!(status, ErrorCode::Parse.as_u32());
+            assert!(image_out.is_none());
             let report = report.unwrap();
             assert_eq!(report["error_count"], 1);
             assert_eq!(report["errors"][0]["line"], 5);
-            assert!(!image.exists());
         }
 
         unsafe extern "C" fn fixed_clock(
@@ -157,15 +169,33 @@ macro_rules! yivacy_tests {
             unsafe { opts.assume_init() }
         }
 
+        unsafe extern "C" fn release_boxed_vec(user_data: *mut c_void) {
+            if user_data.is_null() {
+                return;
+            }
+            // SAFETY: `user_data` was produced by `Box::into_raw(Box::new((Vec<u8>, *const AtomicU64)))`.
+            let boxed = unsafe { Box::from_raw(user_data.cast::<(Vec<u8>, *const AtomicU64)>()) };
+            if !boxed.1.is_null() {
+                // SAFETY: Counter outlives the engine/failure path in the test.
+                unsafe {
+                    (*boxed.1).fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        }
+
         fn open_test_engine(
-            dict_path: &std::path::Path,
+            dict_bytes: &[u8],
             clock: bool,
             year_ctx: *mut i32,
             store: *const YivacyLearningStore,
         ) -> *mut YivacyEngine {
-            let dict_c = CString::new(dict_path.to_str().unwrap()).unwrap();
             let mut opts = default_open_options();
-            opts.dictionary_path = dict_c.as_ptr();
+            opts.dictionary = YivacyBytesView {
+                data: dict_bytes.as_ptr(),
+                len: dict_bytes.len(),
+                release: None,
+                user_data: null_mut(),
+            };
             opts.learning_store = store;
             if clock {
                 opts.clock_fn = Some(fixed_clock);
@@ -190,7 +220,6 @@ macro_rules! yivacy_tests {
                 .unwrap();
             assert_eq!(ver, yivacy_engine::VERSION);
 
-            let dir = TempDir::new("open-validation");
             let mut opts = default_open_options();
             let mut engine = null_mut();
             let mut stage = 0;
@@ -204,19 +233,37 @@ macro_rules! yivacy_tests {
             );
             assert!(engine.is_null());
 
-            // Missing dictionary fails at dictionary stage when not allowed.
+            // Invalid dictionary bytes fail at dictionary stage, and release callback still fires once.
+            let released = AtomicU64::new(0);
+            let bad_dict = Box::new((b"bad".to_vec(), &released as *const AtomicU64));
+            let bad_ptr = bad_dict.0.as_ptr();
+            let bad_len = bad_dict.0.len();
             opts = default_open_options();
-            let missing = CString::new(dir.0.join("missing.bin").to_str().unwrap()).unwrap();
-            opts.dictionary_path = missing.as_ptr();
+            opts.dictionary = YivacyBytesView {
+                data: bad_ptr,
+                len: bad_len,
+                release: Some(release_boxed_vec),
+                user_data: Box::into_raw(bad_dict).cast(),
+            };
             // SAFETY: Valid pointers.
             assert_eq!(
                 unsafe { yivacy_engine_open(&opts, &mut engine, &mut stage) },
-                ErrorCode::Io.as_u32()
+                ErrorCode::CorruptPack.as_u32()
             );
             assert_eq!(stage, YIVACY_OPEN_STAGE_DICTIONARY);
+            assert_eq!(released.load(Ordering::SeqCst), 1);
 
-            // Invalid parameters JSON fails at parameters stage.
-            opts.allow_missing_dictionary = true;
+            // Invalid parameters JSON fails at parameters stage, and release callback on dictionary still fires once.
+            let dict_released = AtomicU64::new(0);
+            let valid_dict = Box::new((test_dictionary_bytes(), &dict_released as *const AtomicU64));
+            let valid_ptr = valid_dict.0.as_ptr();
+            let valid_len = valid_dict.0.len();
+            opts.dictionary = YivacyBytesView {
+                data: valid_ptr,
+                len: valid_len,
+                release: Some(release_boxed_vec),
+                user_data: Box::into_raw(valid_dict).cast(),
+            };
             let bad_params = CString::new("{invalid").unwrap();
             opts.parameters_json = bad_params.as_ptr();
             // SAFETY: Valid pointers.
@@ -225,9 +272,37 @@ macro_rules! yivacy_tests {
                 ErrorCode::Parse.as_u32()
             );
             assert_eq!(stage, YIVACY_OPEN_STAGE_PARAMETERS);
+            assert_eq!(dict_released.load(Ordering::SeqCst), 1);
 
-            // Missing dictionary allowed opens an empty engine.
+            // Zero-copy dictionary view stays alive until engine is destroyed.
+            let retained = AtomicU64::new(0);
+            let retained_dict = Box::new((test_dictionary_bytes(), &retained as *const AtomicU64));
+            let retained_ptr = retained_dict.0.as_ptr();
+            let retained_len = retained_dict.0.len();
+            opts.dictionary = YivacyBytesView {
+                data: retained_ptr,
+                len: retained_len,
+                release: Some(release_boxed_vec),
+                user_data: Box::into_raw(retained_dict).cast(),
+            };
             opts.parameters_json = null();
+            // SAFETY: Valid pointers.
+            assert_eq!(
+                unsafe { yivacy_engine_open(&opts, &mut engine, &mut stage) },
+                YIVACY_OK
+            );
+            assert_eq!(retained.load(Ordering::SeqCst), 0);
+            // SAFETY: Valid engine pointer.
+            assert_eq!(unsafe { yivacy_engine_dictionary_size(engine) }, 4);
+            // SAFETY: Destroy valid engine handle.
+            unsafe {
+                yivacy_engine_destroy(engine);
+            }
+            assert_eq!(retained.load(Ordering::SeqCst), 1);
+
+            // Absent dictionary opens an empty engine.
+            opts = default_open_options();
+            engine = null_mut();
             // SAFETY: Valid pointers.
             assert_eq!(
                 unsafe { yivacy_engine_open(&opts, &mut engine, &mut stage) },
@@ -243,9 +318,8 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn session_editing_utf8_cursor_partial_selection_and_commit_work() {
-            let dir = TempDir::new("session-flow");
-            let dict_path = write_test_dictionary(&dir);
-            let engine = open_test_engine(&dict_path, false, null_mut(), null());
+            let dict_bytes = test_dictionary_bytes();
+            let engine = open_test_engine(&dict_bytes, false, null_mut(), null());
 
             let mut session = null_mut();
             // SAFETY: Valid engine handle and writable out pointer.
@@ -346,9 +420,8 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn async_query_cancellation_and_thread_affinity_work() {
-            let dir = TempDir::new("async-query");
-            let dict_path = write_test_dictionary(&dir);
-            let engine = open_test_engine(&dict_path, false, null_mut(), null());
+            let dict_bytes = test_dictionary_bytes();
+            let engine = open_test_engine(&dict_bytes, false, null_mut(), null());
 
             let mut session = null_mut();
             // SAFETY: Valid engine and out pointer.
@@ -468,10 +541,9 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn clock_callback_powers_time_mode() {
-            let dir = TempDir::new("clock");
-            let dict_path = write_test_dictionary(&dir);
+            let dict_bytes = test_dictionary_bytes();
             let mut year = 2027i32;
-            let engine = open_test_engine(&dict_path, true, &mut year, null());
+            let engine = open_test_engine(&dict_bytes, true, &mut year, null());
 
             let mut session = null_mut();
             // SAFETY: Valid engine and out session.
@@ -515,7 +587,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn learning_store_lifecycle_export_merge_and_clear_work() {
             let dir = TempDir::new("learning-store");
-            let dict_path = write_test_dictionary(&dir);
+            let dict_bytes = test_dictionary_bytes();
             let db_path = CString::new(dir.0.join("user.db").to_str().unwrap()).unwrap();
 
             let mut store = null_mut();
@@ -526,7 +598,7 @@ macro_rules! yivacy_tests {
             );
             assert!(!store.is_null());
 
-            let engine = open_test_engine(&dict_path, false, null_mut(), store);
+            let engine = open_test_engine(&dict_bytes, false, null_mut(), store);
             let mut session = null_mut();
             // SAFETY: Valid engine and out session.
             assert_eq!(unsafe { yivacy_session_new(engine, &mut session) }, YIVACY_OK);
@@ -585,14 +657,24 @@ macro_rules! yivacy_tests {
         #[cfg(not(feature = "neural-reranker"))]
         #[test]
         fn disabled_neural_reranker_fails_at_reranker_stage() {
-            let dir = TempDir::new("no-reranker");
-            let dict_path = write_test_dictionary(&dir);
-            let dict_c = CString::new(dict_path.to_str().unwrap()).unwrap();
-            let reranker_dir = CString::new(dir.0.to_str().unwrap()).unwrap();
+            let dict_bytes = test_dictionary_bytes();
+            let dummy = b"dummy";
 
             let mut opts = default_open_options();
-            opts.dictionary_path = dict_c.as_ptr();
-            opts.reranker_dir = reranker_dir.as_ptr();
+            opts.dictionary = YivacyBytesView {
+                data: dict_bytes.as_ptr(),
+                len: dict_bytes.len(),
+                release: None,
+                user_data: null_mut(),
+            };
+            opts.reranker_onnx = YivacyBytesView {
+                data: dummy.as_ptr(),
+                len: dummy.len(),
+                release: None,
+                user_data: null_mut(),
+            };
+            opts.reranker_tokenizer = opts.reranker_onnx;
+            opts.reranker_weights = opts.reranker_onnx;
 
             let mut engine = null_mut();
             let mut stage = YIVACY_OPEN_STAGE_NONE;

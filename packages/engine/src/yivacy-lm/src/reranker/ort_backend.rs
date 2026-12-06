@@ -102,12 +102,12 @@ pub(crate) struct OrtLmScorer {
 
 impl OrtLmScorer {
     pub(crate) fn open(
-        onnx_path: &Path,
+        onnx_bytes: &[u8],
         tokenizer: BpeTokenizer,
         dylib_path: Option<&Path>,
     ) -> Result<Self, YivacyError> {
-        if !onnx_path.is_file() {
-            return Err(YivacyError::new(ErrorCode::Io));
+        if onnx_bytes.is_empty() {
+            return Err(YivacyError::new(ErrorCode::CorruptPack));
         }
         let env = ort_environment(dylib_path)?;
         let intra_threads = std::thread::available_parallelism()
@@ -121,7 +121,7 @@ impl OrtLmScorer {
             .map_err(|_| YivacyError::new(ErrorCode::Internal))?
             .with_inter_threads(1)
             .map_err(|_| YivacyError::new(ErrorCode::Internal))?
-            .commit_from_file(onnx_path)
+            .commit_from_memory(onnx_bytes)
             .map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?;
 
         validate_input_shape(&session)?;

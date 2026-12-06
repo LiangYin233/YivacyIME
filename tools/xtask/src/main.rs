@@ -193,9 +193,20 @@ fn build_dictionary(root: &Path, args: &[String]) -> Result<i32, String> {
     let source = root.join(source);
     let out = root.join(out);
     let report = if source.is_dir() {
-        yivacy_rime_import::build_directory(&source)
+        let loaded = yivacy_host::files::read_dictionary_sources(&source)
+            .map_err(|error| format!("failed to read dictionary sources: {error}"))?;
+        yivacy_rime_import::build_sources(
+            yivacy_host::files::dictionary_source_inputs(&loaded),
+            yivacy_rime_import::BuildOptions::default(),
+        )
     } else {
-        yivacy_rime_import::build_file(&source)
+        let name = source
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| format!("invalid source filename: {}", source.display()))?;
+        let bytes = std::fs::read(&source)
+            .map_err(|error| format!("failed to read {}: {error}", source.display()))?;
+        yivacy_rime_import::build_source(name, &bytes)
     }
     .map_err(|error| {
         format!(

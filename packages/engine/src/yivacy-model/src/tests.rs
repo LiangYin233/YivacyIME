@@ -1,6 +1,4 @@
 use std::collections::{BTreeMap, HashSet};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 use yivacy_pinyin::{ReadingTrie, SyllableTrie};
 use yivacy_types::{
@@ -190,31 +188,6 @@ impl ContextScoreSnapshot for TestUserContext {
             .get(&(code.to_owned(), text.to_owned()))
             .copied()
             .unwrap_or(false)
-    }
-}
-
-pub(crate) struct TempGram(PathBuf);
-
-impl TempGram {
-    pub(crate) fn write(bytes: &[u8]) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let path = std::env::temp_dir().join(format!(
-            "yivacy-gram-model-{}-{}.gram",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::write(&path, bytes).unwrap();
-        Self(path)
-    }
-
-    pub(crate) fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempGram {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -762,7 +735,7 @@ macro_rules! yivacy_tests {
         use crate::beam::{beam_candidates_with_analysis, BeamSearchSettings};
         use crate::ranking::CandidateTextProjection;
         use crate::tests::{
-            build_gram_bytes, make_dict, TempGram, TestLearnedLayer, TestUserContext,
+            build_gram_bytes, make_dict, TestLearnedLayer, TestUserContext,
         };
         use std::collections::BTreeMap;
         use std::sync::atomic::AtomicBool;
@@ -1641,8 +1614,7 @@ macro_rules! yivacy_tests {
             ]);
             let mut key = encode_unicode("命令");
             key.extend_from_slice(&encode_unicode("行"));
-            let gram = TempGram::write(&build_gram_bytes(&[(&key, 250_000)]));
-            let model = OctagramModel::open(gram.path()).unwrap();
+            let model = OctagramModel::from_bytes(build_gram_bytes(&[(&key, 250_000)])).unwrap();
 
             let run = |octagram: Option<&OctagramModel>, params: &Arc<EngineParameters>| {
                 refresh(
@@ -1706,8 +1678,7 @@ macro_rules! yivacy_tests {
             let dict = make_dict(&entry_refs);
             let mut key = encode_unicode("巴西");
             key.extend_from_slice(&encode_unicode("的"));
-            let gram = TempGram::write(&build_gram_bytes(&[(&key, 300_000)]));
-            let model = OctagramModel::open(gram.path()).unwrap();
+            let model = OctagramModel::from_bytes(build_gram_bytes(&[(&key, 300_000)])).unwrap();
             let params = Arc::new(EngineParameters::default());
 
             // Past sentence start, max_edge_entries (16) truncates the 21st entry ("巴西").
@@ -2446,8 +2417,7 @@ macro_rules! yivacy_tests {
             // 3. Octagram boundary penalty does not doubly penalize explicit Chinese->ASCII transition.
             let mut key = encode_unicode("我");
             key.extend_from_slice(&encode_unicode("马科"));
-            let gram_file = TempGram::write(&build_gram_bytes(&[(&key, 80_000)]));
-            let gram = OctagramModel::open(gram_file.path()).unwrap();
+            let gram = OctagramModel::from_bytes(build_gram_bytes(&[(&key, 80_000)])).unwrap();
             let dict_gram = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("我", ["wo"], 800_000),
                 DictionaryEntry::from_syllables("马科", ["ma", "ke"], 100_000),

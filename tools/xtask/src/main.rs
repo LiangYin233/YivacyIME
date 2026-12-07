@@ -1,5 +1,6 @@
 mod boundaries;
 mod key_codes;
+mod licenses;
 mod package;
 mod release;
 mod versions;
@@ -51,6 +52,14 @@ fn run(args: Vec<String>) -> Result<i32, String> {
             Ok(0)
         }
         [command] if command == "check" => check_workspace(&root),
+        [command] if command == "licenses" => {
+            licenses::run(&root, false)?;
+            Ok(0)
+        }
+        [command, flag] if command == "licenses" && flag == "--check" => {
+            licenses::run(&root, true)?;
+            Ok(0)
+        }
         [command] if command == "key-codes" => {
             key_codes::run(&root, false)?;
             Ok(0)
@@ -168,7 +177,7 @@ fn run(args: Vec<String>) -> Result<i32, String> {
         [command, rest @ ..] if command == "version" => versions::run(&root, rest),
         [command] if command == "verify" => release::verify(&root),
         [command, group] if command == "release" => release::release(&root, versions::Group::parse(group)?),
-        [] => Err("expected task name: default-config, key-codes [--check], version [show|check|<engine|app|both> <patch|minor|major>|set <engine|app> <x.x.x>], verify, release <engine|app|both>, check, check-boundaries, setup-frontend, package [--debug], installer, test-core [--golden], build-dictionary [--source <dir|file> --out <file>], build-win, register --dev, unregister --dev, benchmark".to_owned()),
+        [] => Err("expected task name: default-config, key-codes [--check], licenses [--check], version [show|check|<engine|app|both> <patch|minor|major>|set <engine|app> <x.x.x>], verify, release <engine|app|both>, check, check-boundaries, setup-frontend, package [--debug], installer, test-core [--golden], build-dictionary [--source <dir|file> --out <file>], build-win, register --dev, unregister --dev, benchmark".to_owned()),
         [unknown, ..] => Err(format!("unsupported task: {unknown}")),
     }
 }
@@ -240,6 +249,7 @@ fn build_dictionary(root: &Path, args: &[String]) -> Result<i32, String> {
 fn preflight_checks(root: &Path) -> Result<versions::Versions, String> {
     let versions = versions::check(root)?;
     key_codes::run(root, true)?;
+    licenses::run(root, true)?;
     check_boundaries_inner(root)?;
     Ok(versions)
 }

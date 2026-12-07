@@ -19,4 +19,11 @@ The bundled `yivacyime_lm_v2.int8.onnx` language model was trained on the follow
   - License: Apache-2.0
 - **Chinese Wikipedia (20231101.zh)**
   - Source: https://huggingface.co/datasets/wikimedia/wikipedia
-  - License: CC BY-SA 3.0
+  - License: CC BY-SA 3.0 (https://creativecommons.org/licenses/by-sa/3.0/)
+  - Attribution: text from Wikipedia contributors, https://zh.wikipedia.org; contributor lists are available in each article's page history.
+
+### 3. License terms for the training corpora
+
+- LCCC is licensed under the MIT License; the corpus authors retain their copyright.
+- Fineweb-Edu-Chinese-V2.1 and SmolTalk-Chinese are licensed under the Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0); they are credited to OpenCSG.
+- Chinese Wikipedia text is licensed under CC BY-SA 3.0. The model file `yivacyime_lm_v2.int8.onnx` is a model trained on this data. The model file is distributed under CC BY-SA 3.0 (the rest of YivacyIME stays under the MIT License).

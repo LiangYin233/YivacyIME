@@ -105,6 +105,7 @@ fn find_inno_setup_compiler() -> Result<PathBuf, String> {
 pub(super) fn package(root: &Path, debug: bool) -> Result<i32, String> {
     let versions = super::versions::check(root)?;
     super::key_codes::run(root, true)?;
+    super::licenses::run(root, false)?;
     package_with_versions(root, debug, &versions, true)
 }
 

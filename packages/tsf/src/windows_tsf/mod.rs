@@ -17,7 +17,7 @@ pub(crate) use com_server::track_background_worker;
 pub use com_server::{DllCanUnloadNow, DllGetClassObject};
 use context::ContextDisabledWatch;
 use key_preflight::{KeyPreflight, KeyPreflightAction};
-use key_routing::{is_modifier_key, key_identity, normalize_key, own_modifier_mask, KeyIdentity};
+use key_routing::{is_modifier_key, key_identity, normalize_key, own_modifier_mask};
 use runtime::request_settings_window;
 
 use super::engine_client::EngineClient;
@@ -50,6 +50,7 @@ use windows::Win32::UI::TextServices::{
     TF_DISPLAYATTRIBUTE, TF_ES_ASYNC, TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE,
     TF_IAS_QUERYONLY, TF_LC_DESTROY, TF_LS_SOLID, TF_SELECTION, TF_SELECTIONSTYLE, TF_S_ASYNC,
 };
+use yivacy_ipc::engine::KeyIdentity;
 use yivacy_ipc::engine::TextEdit;
 use yivacy_ipc::ScreenRect;
 

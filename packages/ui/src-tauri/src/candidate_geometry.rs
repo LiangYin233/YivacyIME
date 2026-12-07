@@ -23,27 +23,17 @@ pub(super) struct CandidateWindowLimits {
     max_window_height: u32,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct CandidateWorkArea {
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
+fn area_width(area: ScreenRect) -> u32 {
+    (i64::from(area.right) - i64::from(area.left)).clamp(0, i64::from(u32::MAX)) as u32
 }
 
-impl CandidateWorkArea {
-    fn width(self) -> u32 {
-        (i64::from(self.right) - i64::from(self.left)).clamp(0, i64::from(u32::MAX)) as u32
-    }
-
-    fn height(self) -> u32 {
-        (i64::from(self.bottom) - i64::from(self.top)).clamp(0, i64::from(u32::MAX)) as u32
-    }
+fn area_height(area: ScreenRect) -> u32 {
+    (i64::from(area.bottom) - i64::from(area.top)).clamp(0, i64::from(u32::MAX)) as u32
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct CandidateDisplay {
-    work_area: CandidateWorkArea,
+    work_area: ScreenRect,
     scale_factor: f64,
     anchor: ScreenRect,
 }
@@ -69,18 +59,15 @@ fn candidate_anchor_center(anchor: ScreenRect) -> (i32, i32) {
     )
 }
 
-fn candidate_fallback_anchor(
-    cursor: Option<(i32, i32)>,
-    work_area: CandidateWorkArea,
-) -> ScreenRect {
+fn candidate_fallback_anchor(cursor: Option<(i32, i32)>, work_area: ScreenRect) -> ScreenRect {
     let (x, y) = cursor.unwrap_or_else(|| {
         (
             work_area
                 .left
-                .saturating_add((work_area.width() / 2) as i32),
+                .saturating_add((area_width(work_area) / 2) as i32),
             work_area
                 .top
-                .saturating_add((work_area.height() / 2) as i32),
+                .saturating_add((area_height(work_area) / 2) as i32),
         )
     });
     let y = if cursor.is_some() {
@@ -107,8 +94,8 @@ fn candidate_monitor_contains_point(monitor: &Monitor, point: (i32, i32)) -> boo
         && i64::from(point.1) < bottom
 }
 
-fn area_from_bounds(x: i32, y: i32, width: u32, height: u32) -> CandidateWorkArea {
-    CandidateWorkArea {
+fn area_from_bounds(x: i32, y: i32, width: u32, height: u32) -> ScreenRect {
+    ScreenRect {
         left: x,
         top: y,
         right: x.saturating_add(i32::try_from(width).unwrap_or(i32::MAX)),
@@ -116,7 +103,7 @@ fn area_from_bounds(x: i32, y: i32, width: u32, height: u32) -> CandidateWorkAre
     }
 }
 
-fn candidate_work_area(monitor: &Monitor) -> CandidateWorkArea {
+fn candidate_work_area(monitor: &Monitor) -> ScreenRect {
     let work_area = monitor.work_area();
     let area = area_from_bounds(
         work_area.position.x,
@@ -124,7 +111,7 @@ fn candidate_work_area(monitor: &Monitor) -> CandidateWorkArea {
         work_area.size.width,
         work_area.size.height,
     );
-    if area.width() == 0 || area.height() == 0 {
+    if area_width(area) == 0 || area_height(area) == 0 {
         let position = monitor.position();
         let size = monitor.size();
         return area_from_bounds(position.x, position.y, size.width, size.height);
@@ -188,25 +175,20 @@ pub(super) fn candidate_window_limits_for_display(
     display: CandidateDisplay,
 ) -> CandidateWindowLimits {
     CandidateWindowLimits {
-        display_bounds: ScreenRect {
-            left: display.work_area.left,
-            top: display.work_area.top,
-            right: display.work_area.right,
-            bottom: display.work_area.bottom,
-        },
-        max_window_width: max_logical_extent(display.work_area.width(), display.scale_factor),
-        max_window_height: max_logical_extent(display.work_area.height(), display.scale_factor),
+        display_bounds: display.work_area,
+        max_window_width: max_logical_extent(area_width(display.work_area), display.scale_factor),
+        max_window_height: max_logical_extent(area_height(display.work_area), display.scale_factor),
     }
 }
 
 fn candidate_window_position(
     anchor: ScreenRect,
-    work_area: CandidateWorkArea,
+    work_area: ScreenRect,
     size: PhysicalSize<u32>,
     scale_factor: f64,
 ) -> PhysicalPosition<i32> {
-    let width = size.width.min(work_area.width()).max(1);
-    let height = size.height.min(work_area.height()).max(1);
+    let width = size.width.min(area_width(work_area)).max(1);
+    let height = size.height.min(area_height(work_area)).max(1);
     let x_padding = (f64::from(CANDIDATE_SHADOW_PADDING_X_PX) * scale_factor).round() as i64;
     let top_padding = (f64::from(CANDIDATE_SHADOW_PADDING_TOP_PX) * scale_factor).round() as i64;
     let bottom_padding =
@@ -248,18 +230,18 @@ pub(super) fn candidate_physical_size(
 ) -> PhysicalSize<u32> {
     let width = candidate_window_width(
         width,
-        max_logical_extent(display.work_area.width(), display.scale_factor),
+        max_logical_extent(area_width(display.work_area), display.scale_factor),
     );
     let height = candidate_window_height(
         height,
-        max_logical_extent(display.work_area.height(), display.scale_factor),
+        max_logical_extent(area_height(display.work_area), display.scale_factor),
     );
     PhysicalSize::new(
         ((f64::from(width) * display.scale_factor).round() as u32)
-            .min(display.work_area.width())
+            .min(area_width(display.work_area))
             .max(1),
         ((f64::from(height) * display.scale_factor).round() as u32)
-            .min(display.work_area.height())
+            .min(area_height(display.work_area))
             .max(1),
     )
 }
@@ -278,8 +260,8 @@ fn candidate_window_geometry_plan(
     requested_size: PhysicalSize<u32>,
 ) -> CandidateWindowGeometryPlan {
     let maximum = PhysicalSize::new(
-        display.work_area.width().max(1),
-        display.work_area.height().max(1),
+        area_width(display.work_area).max(1),
+        area_height(display.work_area).max(1),
     );
     let target_size = PhysicalSize::new(
         requested_size.width.min(maximum.width).max(1),

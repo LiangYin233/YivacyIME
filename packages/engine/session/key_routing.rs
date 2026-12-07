@@ -7,28 +7,11 @@ use std::sync::Arc;
 use yivacy_types::key_codes::*;
 use yivacy_types::{
     Action, CandidateSource, ErrorCode, InputMode as ConfigInputMode, KeyDisposition, KeyEffect,
-    KeyEventPhase, KeyInputEvent, KeyMapping as ConfigKeyMapping,
+    KeyEventPhase, KeyIdentity, KeyInputEvent, KeyMapping as ConfigKeyMapping,
     KeyMappingTrigger as ConfigKeyMappingTrigger, KeyModifiers, KeyOutput as ConfigKeyOutput,
     KeyPattern as ConfigKeyPattern, KeyRoutingContext, KeyRoutingDecision, KeyStroke, Snapshot,
     YivacyError,
 };
-
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-struct KeyIdentity {
-    virtual_key: u16,
-    scan_code: u16,
-    extended: bool,
-}
-
-impl From<KeyStroke> for KeyIdentity {
-    fn from(stroke: KeyStroke) -> Self {
-        Self {
-            virtual_key: stroke.virtual_key,
-            scan_code: stroke.scan_code,
-            extended: stroke.extended,
-        }
-    }
-}
 
 #[derive(Default)]
 struct TapMappingGesture {
@@ -731,7 +714,7 @@ fn key_matches(
     mode: ConfigInputMode,
     composing: bool,
 ) -> bool {
-    key.matches(stroke.as_match(), mode, composing)
+    key.matches(stroke, mode, composing)
 }
 
 fn output_requires_candidates(output: &ConfigKeyOutput) -> bool {

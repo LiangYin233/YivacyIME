@@ -6,26 +6,12 @@ use crate::DictionaryEntry;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use yivacy_types::YivacyError;
+use yivacy_types::{SharedResourceBytes, YivacyError};
 
 static NEXT_DICTIONARY_OWNER_ID: AtomicU64 = AtomicU64::new(1);
 
 fn next_dictionary_owner_id() -> u64 {
     NEXT_DICTIONARY_OWNER_ID.fetch_add(1, Ordering::Relaxed)
-}
-
-enum ImageBacking {
-    Owned(Vec<u8>),
-    Shared(Arc<dyn AsRef<[u8]> + Send + Sync>),
-}
-
-impl AsRef<[u8]> for ImageBacking {
-    fn as_ref(&self) -> &[u8] {
-        match self {
-            Self::Owned(bytes) => bytes,
-            Self::Shared(bytes) => bytes.as_ref().as_ref(),
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -188,7 +174,7 @@ impl SyllableIndex {
 
 #[derive(Clone)]
 pub struct MemoryDictionary {
-    backing: Arc<ImageBacking>,
+    backing: SharedResourceBytes,
     pub(crate) layout: ImageLayout,
     pub(crate) owner_id: u64,
     pub(crate) syllable_index: Arc<SyllableIndex>,
@@ -236,14 +222,14 @@ impl MemoryDictionary {
     }
 
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, YivacyError> {
-        Self::from_backing(Arc::new(ImageBacking::Owned(bytes)))
+        Self::from_backing(Arc::new(bytes))
     }
 
-    pub fn from_shared(bytes: Arc<dyn AsRef<[u8]> + Send + Sync>) -> Result<Self, YivacyError> {
-        Self::from_backing(Arc::new(ImageBacking::Shared(bytes)))
+    pub fn from_shared(bytes: SharedResourceBytes) -> Result<Self, YivacyError> {
+        Self::from_backing(bytes)
     }
 
-    fn from_backing(backing: Arc<ImageBacking>) -> Result<Self, YivacyError> {
+    fn from_backing(backing: SharedResourceBytes) -> Result<Self, YivacyError> {
         let bytes = backing.as_ref().as_ref();
         let layout = ImageLayout::parse_header(bytes)?;
         let syllable_index = Arc::new(SyllableIndex::build(&layout, bytes));

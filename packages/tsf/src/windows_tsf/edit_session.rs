@@ -345,8 +345,10 @@ pub(super) struct UpdateSession<'a> {
     pub(super) force_async: bool,
 }
 
-struct DispatchEdit<'a> {
-    context: &'a ITfContext,
+/// Dispatches an edit session to TSF, tracking pending completion across `TF_S_ASYNC`.
+#[allow(clippy::too_many_arguments)]
+fn dispatch_edit(
+    context: &ITfContext,
     edit: TextEdit,
     composition: Rc<RefCell<CompositionSlot>>,
     anchor: Rc<RefCell<RECT>>,
@@ -354,22 +356,8 @@ struct DispatchEdit<'a> {
     state: Weak<SharedState>,
     context_key: usize,
     flags: windows::Win32::UI::TextServices::TF_CONTEXT_EDIT_CONTEXT_FLAGS,
-    log_stage: Option<&'a str>,
-}
-
-/// Dispatches an edit session to TSF, tracking pending completion across `TF_S_ASYNC`.
-fn dispatch_edit(params: DispatchEdit<'_>) -> windows::core::Result<HRESULT> {
-    let DispatchEdit {
-        context,
-        edit,
-        composition,
-        anchor,
-        is_teardown,
-        state,
-        context_key,
-        flags,
-        log_stage,
-    } = params;
+    log_stage: Option<&str>,
+) -> windows::core::Result<HRESULT> {
     let composition_generation = composition.borrow().generation;
     let thread_id = if let Some(shared) = state.upgrade() {
         shared.begin_pending_edit();
@@ -475,17 +463,17 @@ pub(super) fn request_update(params: UpdateSession<'_>) -> windows::core::Result
         TF_ES_ASYNCDONTCARE | TF_ES_READWRITE
     };
     let _own_edit = OwnEditGuard::enter(&composition, !asynchronous);
-    let result = dispatch_edit(DispatchEdit {
+    let result = dispatch_edit(
         context,
         edit,
-        composition: Rc::clone(&composition),
-        anchor: Rc::clone(&anchor),
+        Rc::clone(&composition),
+        Rc::clone(&anchor),
         is_teardown,
         state,
         context_key,
         flags,
-        log_stage: Some("RequestEditSession edit session"),
-    })?;
+        Some("RequestEditSession edit session"),
+    )?;
     if result == TF_S_ASYNC {
         Ok(UpdateOutcome::Deferred)
     } else {
@@ -514,17 +502,17 @@ pub(super) fn request_cancellation(
         } else {
             TF_ES_ASYNCDONTCARE
         };
-    let _ = dispatch_edit(DispatchEdit {
+    let _ = dispatch_edit(
         context,
-        edit: TextEdit::ended(),
+        TextEdit::ended(),
         composition,
-        anchor: Rc::new(RefCell::new(RECT::default())),
-        is_teardown: true,
+        Rc::new(RefCell::new(RECT::default())),
+        true,
         state,
         context_key,
         flags,
-        log_stage: None,
-    })?;
+        None,
+    )?;
     Ok(())
 }
 

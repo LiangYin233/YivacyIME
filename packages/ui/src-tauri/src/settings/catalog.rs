@@ -3,10 +3,10 @@
 use crate::error::UiError;
 #[cfg(not(test))]
 use crate::settings::lifecycle::engine_server_path;
-use crate::settings::{DictionaryItem, OctagramMetadata, OctagramModelItem};
+use crate::settings::{DictionaryItem, OctagramModelItem};
 use std::path::Path;
 use yivacy_host::files::{discover_dictionary_sources, DictionarySourceFile};
-use yivacy_host::{BuildManifest, DataRoot};
+use yivacy_host::{BuildManifest, DataRoot, OctagramMetadata};
 
 pub(crate) fn import_file_name<'a>(
     path: &'a Path,

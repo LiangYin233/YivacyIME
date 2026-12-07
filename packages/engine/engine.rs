@@ -41,8 +41,7 @@ impl fmt::Display for EngineOpenError {
 
 impl std::error::Error for EngineOpenError {}
 
-/// Shared read-only byte buffer backed by owned memory or a host-managed mapping.
-pub type SharedResourceBytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
+pub use yivacy_types::SharedResourceBytes;
 
 /// In-memory byte inputs required to open a [`NeuralReranker`].
 #[derive(Clone)]

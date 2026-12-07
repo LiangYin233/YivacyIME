@@ -4,9 +4,9 @@ use crate::error::UiError;
 use crate::settings::catalog::{import_file_name, validate_octagram_file};
 use crate::settings::lifecycle::with_engine_paused;
 use crate::settings::store::{self, SettingsResources};
-use crate::settings::{OctagramMetadata, SettingsState};
+use crate::settings::SettingsState;
 use std::path::Path;
-use yivacy_host::{ConfigError, DataRoot};
+use yivacy_host::{ConfigError, DataRoot, OctagramMetadata};
 
 pub(crate) fn set_octagram_model_enabled(
     root: &DataRoot,

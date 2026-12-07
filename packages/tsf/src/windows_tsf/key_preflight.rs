@@ -38,7 +38,7 @@ impl KeyPreflight {
         composing: bool,
         num_extension_mode: bool,
     ) -> KeyPreflightAction {
-        let stroke = stroke.as_match();
+        let stroke = *stroke;
         if num_extension_mode
             && stroke.modifiers.0 == 0
             && matches!(

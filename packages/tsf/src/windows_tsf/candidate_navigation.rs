@@ -1,7 +1,7 @@
 //! Minimal candidate list state for UIless native `ITfCandidateListUIElement` hosts.
 
 use windows::Win32::Foundation::E_INVALIDARG;
-use yivacy_ipc::candidate::{key_candidate_viewport, valid_page_starts};
+use yivacy_ipc::candidate::{key_candidate_viewport, page_for, page_starts, valid_page_starts};
 use yivacy_ipc::engine::KeyCandidateViewport;
 use yivacy_ipc::{CandidateNav, HostCandidateBatch, HostCandidateItem};
 
@@ -20,7 +20,7 @@ impl HostCandidateList {
         self.generation = batch.generation;
         self.selectable = batch.selectable;
         self.candidates = batch.candidates;
-        self.pages = (0..self.candidates.len() as u32).step_by(7).collect();
+        self.pages = page_starts(self.candidates.len());
         self.page = 0;
         self.selection = None;
     }
@@ -67,18 +67,14 @@ impl HostCandidateList {
         self.page
     }
 
-    fn page_for(&self, index: usize) -> usize {
-        self.pages
-            .partition_point(|start| *start as usize <= index)
-            .saturating_sub(1)
-    }
-
     pub(super) fn set_pages(&mut self, pages: &[u32]) -> windows::core::Result<()> {
         if !valid_page_starts(pages, self.candidates.len()) {
             return Err(E_INVALIDARG.into());
         }
         self.pages = pages.to_vec();
-        self.page = self.selection.map_or(0, |index| self.page_for(index));
+        self.page = self
+            .selection
+            .map_or(0, |index| page_for(&self.pages, index));
         Ok(())
     }
 
@@ -87,7 +83,7 @@ impl HostCandidateList {
             return Err(E_INVALIDARG.into());
         }
         self.selection = Some(index);
-        self.page = self.page_for(index);
+        self.page = page_for(&self.pages, index);
         Ok(())
     }
 

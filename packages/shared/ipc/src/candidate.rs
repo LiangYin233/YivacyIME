@@ -7,6 +7,22 @@ use yivacy_rules::KeyCandidateViewport;
 pub const MAX_CANDIDATES: usize = 64;
 /// Candidate rows carried by the initial preview batch.
 pub const CANDIDATES_PER_TRANSFER_PAGE: usize = 64;
+/// Candidates shown on one page of the candidate window.
+pub const CANDIDATE_PAGE_SIZE: usize = 7;
+
+/// Page starts for `candidate_count` rows paginated in [`CANDIDATE_PAGE_SIZE`] steps.
+pub fn page_starts(candidate_count: usize) -> Vec<u32> {
+    (0..candidate_count as u32)
+        .step_by(CANDIDATE_PAGE_SIZE)
+        .collect()
+}
+
+/// Index of the page containing `index`, assuming `pages` is ascending and starts at zero.
+pub fn page_for(pages: &[u32], index: usize) -> usize {
+    pages
+        .partition_point(|start| *start as usize <= index)
+        .saturating_sub(1)
+}
 
 /// Checks that page starts partition a nonempty list into supported page sizes.
 pub fn valid_page_starts(pages: &[u32], candidate_count: usize) -> bool {

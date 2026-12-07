@@ -12,16 +12,9 @@ use yivacy_engine::{Action, DictionaryEntry, Engine, MemoryDictionary, Snapshot,
 /// Versioned fixture script containing actions in processing order.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct HarnessScript {
-    /// Ordered actions. Each item is a JSON object matching a tagged `Action` variant.
+    /// Ordered actions, each a JSON object matching a tagged `Action` variant.
     #[serde(default)]
-    pub actions: Vec<ScriptedAction>,
-}
-
-/// One structured action applied to the current session state.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct ScriptedAction {
-    /// Action applied to the session.
-    pub action: Action,
+    pub actions: Vec<Action>,
 }
 
 /// Per-action event emitted by a script run.
@@ -29,8 +22,6 @@ pub struct ScriptedAction {
 pub struct HarnessEvent {
     /// Snapshot produced by the action.
     pub snapshot: Snapshot,
-    /// Commit event produced by this action, if any.
-    pub committed: Option<yivacy_engine::CommitResult>,
 }
 
 /// Complete, stable JSON-compatible harness output.
@@ -56,12 +47,10 @@ fn harness_engine() -> Engine {
 pub fn run(script: HarnessScript) -> Result<HarnessReport, YivacyError> {
     let mut session = harness_engine().new_session();
     let mut events = Vec::with_capacity(script.actions.len());
-    for scripted_action in script.actions {
-        let snapshot = session.handle(scripted_action.action)?;
-        let committed = snapshot.committed.clone();
+    for action in script.actions {
+        let snapshot = session.handle(action)?;
         events.push(HarnessEvent {
             snapshot: (*snapshot).clone(),
-            committed,
         });
     }
     Ok(HarnessReport {

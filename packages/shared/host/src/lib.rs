@@ -22,7 +22,8 @@ pub use config::{is_debug_log_level, EngineConfig, RuntimeConfig, ServerParamete
 pub use config_file::ConfigError;
 pub use data_root::{database_identity, default_data_dir, DataRoot};
 pub use data_transaction::{
-    DataTransaction, DictionaryEdit, StagedResource, USER_DICTIONARY_TRANSFER_FILE,
+    DataTransaction, DictionaryEdit, OctagramMetadata, StagedResource,
+    USER_DICTIONARY_TRANSFER_FILE,
 };
 pub use installed_resources::InstalledResources;
 pub use yivacy_rime_import::BuildManifest;

@@ -26,6 +26,7 @@ use yivacy_ipc::engine::EngineResponse;
 use yivacy_ipc::engine::KeyDecisionResponse;
 use yivacy_ipc::engine::KeyDisposition;
 use yivacy_ipc::engine::KeyEventPhase;
+use yivacy_ipc::engine::KeyIdentity;
 use yivacy_ipc::engine::KeyModifiers;
 use yivacy_ipc::engine::KeyRouteRequest;
 use yivacy_ipc::engine::KeyRoutingContext;
@@ -42,24 +43,6 @@ yivacy_ipc::engine::with_virtual_keys!(check_virtual_keys);
 /// True while a virtual key is physically down.
 fn key_down(virtual_key: u16) -> bool {
     unsafe { GetKeyState(virtual_key as i32) < 0 }
-}
-
-/// The physical key a key-down and its key-up have in common.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct KeyIdentity {
-    virtual_key: u16,
-    scan_code: u16,
-    extended: bool,
-}
-
-impl From<&KeyStroke> for KeyIdentity {
-    fn from(stroke: &KeyStroke) -> Self {
-        Self {
-            virtual_key: stroke.virtual_key,
-            scan_code: stroke.scan_code,
-            extended: stroke.extended,
-        }
-    }
 }
 
 pub(super) fn key_identity(

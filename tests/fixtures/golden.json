@@ -1,16 +1,16 @@
 {
   "actions": [
-    {"action":{"type":"key","value":{"virtual_key":0,"unicode":"s","modifiers":0,"timestamp_ms":0}}},
-    {"action":{"type":"key","value":{"virtual_key":0,"unicode":"h","modifiers":0,"timestamp_ms":0}}},
-    {"action":{"type":"key","value":{"virtual_key":0,"unicode":"u","modifiers":0,"timestamp_ms":0}}},
-    {"action":{"type":"backspace"}},
-    {"action":{"type":"key","value":{"virtual_key":0,"unicode":"u","modifiers":0,"timestamp_ms":0}}},
-    {"action":{"type":"key","value":{"virtual_key":0,"unicode":"r","modifiers":0,"timestamp_ms":0}}},
-    {"action":{"type":"key","value":{"virtual_key":0,"unicode":"u","modifiers":0,"timestamp_ms":0}}},
-    {"action":{"type":"key","value":{"virtual_key":0,"unicode":"f","modifiers":0,"timestamp_ms":0}}},
-    {"action":{"type":"key","value":{"virtual_key":0,"unicode":"a","modifiers":0,"timestamp_ms":0}}},
-    {"action":{"type":"commit"}},
-    {"action":{"type":"reset"}},
-    {"action":{"type":"cancel"}}
+    {"type":"key","value":{"virtual_key":0,"unicode":"s","modifiers":0,"timestamp_ms":0}},
+    {"type":"key","value":{"virtual_key":0,"unicode":"h","modifiers":0,"timestamp_ms":0}},
+    {"type":"key","value":{"virtual_key":0,"unicode":"u","modifiers":0,"timestamp_ms":0}},
+    {"type":"backspace"},
+    {"type":"key","value":{"virtual_key":0,"unicode":"u","modifiers":0,"timestamp_ms":0}},
+    {"type":"key","value":{"virtual_key":0,"unicode":"r","modifiers":0,"timestamp_ms":0}},
+    {"type":"key","value":{"virtual_key":0,"unicode":"u","modifiers":0,"timestamp_ms":0}},
+    {"type":"key","value":{"virtual_key":0,"unicode":"f","modifiers":0,"timestamp_ms":0}},
+    {"type":"key","value":{"virtual_key":0,"unicode":"a","modifiers":0,"timestamp_ms":0}},
+    {"type":"commit"},
+    {"type":"reset"},
+    {"type":"cancel"}
   ]
 }

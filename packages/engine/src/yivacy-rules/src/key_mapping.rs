@@ -71,17 +71,6 @@ impl KeyStroke {
             modifiers: KeyModifiers(0),
         }
     }
-
-    /// Projects physical-key fields for [`KeyPattern::matches`].
-    pub const fn as_match(self) -> KeyStrokeMatch {
-        KeyStrokeMatch {
-            virtual_key: self.virtual_key,
-            scan_code: self.scan_code,
-            extended: self.extended,
-            unicode: self.unicode,
-            modifiers: self.modifiers,
-        }
-    }
 }
 
 /// Non-text state supplied by the host when routing a physical key.
@@ -99,14 +88,28 @@ pub struct KeyRoutingContext {
     pub preceded_by_digit: bool,
 }
 
-/// Physical-key fields evaluated against a [`KeyPattern`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct KeyStrokeMatch {
+/// The physical key a key-down and its release have in common.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct KeyIdentity {
     pub virtual_key: u16,
     pub scan_code: u16,
     pub extended: bool,
-    pub unicode: Option<char>,
-    pub modifiers: KeyModifiers,
+}
+
+impl From<&KeyStroke> for KeyIdentity {
+    fn from(stroke: &KeyStroke) -> Self {
+        Self {
+            virtual_key: stroke.virtual_key,
+            scan_code: stroke.scan_code,
+            extended: stroke.extended,
+        }
+    }
+}
+
+impl From<KeyStroke> for KeyIdentity {
+    fn from(stroke: KeyStroke) -> Self {
+        Self::from(&stroke)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -129,7 +132,7 @@ pub struct KeyPattern {
 
 impl KeyPattern {
     /// Returns true when this pattern matches the stroke and session state.
-    pub fn matches(&self, stroke: KeyStrokeMatch, input_mode: InputMode, composing: bool) -> bool {
+    pub fn matches(&self, stroke: KeyStroke, input_mode: InputMode, composing: bool) -> bool {
         virtual_key_matches(
             self.virtual_key,
             stroke.virtual_key,

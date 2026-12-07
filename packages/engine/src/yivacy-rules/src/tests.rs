@@ -74,18 +74,18 @@ macro_rules! yivacy_tests {
                 input_mode: Some(InputMode::Chinese),
                 when_composing: Some(false),
             };
-            let stroke = KeyStrokeMatch {
+            let stroke = KeyStroke {
                 virtual_key: VK_A,
                 scan_code: 0x1e,
-                extended: false,
                 unicode: Some('a'),
                 modifiers: KeyModifiers(0),
+                ..KeyStroke::default()
             };
             assert!(pattern.matches(stroke, InputMode::Chinese, false));
             assert!(!pattern.matches(stroke, InputMode::English, false));
             assert!(!pattern.matches(stroke, InputMode::Chinese, true));
             assert!(!pattern.matches(
-                KeyStrokeMatch {
+                KeyStroke {
                     unicode: Some('A'),
                     ..stroke
                 },

@@ -7,7 +7,7 @@ use rustc_hash::FxHashMap as HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use yivacy_rules::{cache_defaults, octagram_defaults};
-use yivacy_types::{ErrorCode, YivacyError};
+use yivacy_types::{ErrorCode, SharedResourceBytes, YivacyError};
 
 const FORMAT: &[u8] = b"Rime::Grammar/1.0";
 const FORMAT_FIELD_SIZE: usize = 32;
@@ -267,27 +267,13 @@ impl OctagramContextCache {
     }
 }
 
-enum OctagramBacking {
-    Owned(Vec<u8>),
-    Shared(Arc<dyn AsRef<[u8]> + Send + Sync>),
-}
-
-impl AsRef<[u8]> for OctagramBacking {
-    fn as_ref(&self) -> &[u8] {
-        match self {
-            Self::Owned(bytes) => bytes,
-            Self::Shared(bytes) => bytes.as_ref().as_ref(),
-        }
-    }
-}
-
 /// A validated Rime `Rime::Grammar/1.0` image backed by an in-memory or shared byte buffer.
 ///
 /// The backing remains alive for the lifetime of this value. Every Darts unit
 /// access is range checked so malformed offsets cannot escape the array.
 #[derive(Clone)]
 pub struct OctagramModel {
-    backing: Arc<OctagramBacking>,
+    backing: SharedResourceBytes,
     array_offset: usize,
     array_units: usize,
     owner_id: u64,
@@ -307,15 +293,15 @@ impl std::fmt::Debug for OctagramModel {
 impl OctagramModel {
     /// Validates and wraps an owned Octagram grammar byte buffer.
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, YivacyError> {
-        Self::from_backing(Arc::new(OctagramBacking::Owned(bytes)))
+        Self::from_backing(Arc::new(bytes))
     }
 
     /// Validates and wraps a shared Octagram grammar byte buffer (e.g. host-owned mmap or asset).
-    pub fn from_shared(bytes: Arc<dyn AsRef<[u8]> + Send + Sync>) -> Result<Self, YivacyError> {
-        Self::from_backing(Arc::new(OctagramBacking::Shared(bytes)))
+    pub fn from_shared(bytes: SharedResourceBytes) -> Result<Self, YivacyError> {
+        Self::from_backing(bytes)
     }
 
-    fn from_backing(backing: Arc<OctagramBacking>) -> Result<Self, YivacyError> {
+    fn from_backing(backing: SharedResourceBytes) -> Result<Self, YivacyError> {
         let (array_offset, array_units) = parse_metadata(backing.as_ref().as_ref())?;
         Ok(Self {
             backing,

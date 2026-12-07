@@ -66,11 +66,6 @@ pub(crate) struct OctagramModelItem {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct OctagramMetadata {
-    name: String,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct UserDictionaryCounts {
     pub(crate) frequency_count: u64,
     pub(crate) permanent_count: u64,

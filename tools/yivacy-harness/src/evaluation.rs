@@ -70,19 +70,11 @@ pub struct EvaluationLearningEvent {
     pub code: String,
     pub text: String,
     #[serde(default)]
-    pub token_path: Vec<EvaluationLearningToken>,
+    pub token_path: Vec<LearningToken>,
     #[serde(default = "one_repeat")]
     pub repeat: u16,
     #[serde(default)]
     pub changed_default: bool,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct EvaluationLearningToken {
-    pub code: String,
-    pub text: String,
-    #[serde(default)]
-    pub reading: Vec<String>,
 }
 
 fn one_repeat() -> u16 {
@@ -610,20 +602,11 @@ fn engine_for_case(engine: &Engine, learning_events: &[EvaluationLearningEvent])
     }
     let mut overlay = UserOverlay::default();
     for event in learning_events {
-        let token_path = event
-            .token_path
-            .iter()
-            .map(|token| LearningToken {
-                code: token.code.clone(),
-                text: token.text.clone(),
-                reading: token.reading.clone(),
-            })
-            .collect();
         let learning_event = LearningEvent {
             code: event.code.clone(),
             text: event.text.clone(),
             source: CandidateSource::Dictionary,
-            token_path,
+            token_path: event.token_path.clone(),
             selection_signals: vec![LearningSelectionSignal {
                 rank: if event.changed_default { 2 } else { 1 },
                 changed_default: event.changed_default,

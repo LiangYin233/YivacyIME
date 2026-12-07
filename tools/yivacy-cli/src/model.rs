@@ -34,7 +34,7 @@ pub(super) fn run_model(command: ModelCommand) -> i32 {
         .map(|name| name.to_string_lossy().into_owned())
         .filter(|name| !name.trim().is_empty() && name.chars().count() <= 256)
         .unwrap_or_else(|| "Octagram model".to_owned());
-    let metadata = serde_json::json!({ "name": name });
+    let metadata = yivacy_host::OctagramMetadata { name };
     let staged = match std::fs::File::open(source)
         .and_then(|file| root.stage_octagram_model(file, &metadata))
     {
@@ -71,7 +71,8 @@ pub(super) fn run_model(command: ModelCommand) -> i32 {
         }
     };
     println!(
-        "imported Octagram model {name:?} as {id}{}",
+        "imported Octagram model {:?} as {id}{}",
+        metadata.name,
         if enable { " and enabled it" } else { "" }
     );
     0

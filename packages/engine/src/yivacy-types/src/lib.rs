@@ -31,6 +31,9 @@ pub fn retain_top_sorted<T>(
     items.sort_unstable_by(compare);
 }
 
+/// Shared read-only byte buffer backed by owned memory or a host-managed mapping.
+pub type SharedResourceBytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
+
 /// Maximum UTF-16 length of one pre-edit string.
 pub const MAX_PREEDIT_UTF16: usize = 256;
 /// Maximum UTF-16 length of one committed string.
@@ -295,12 +298,13 @@ pub struct LearningSelectionSignal {
 }
 
 /// One dictionary word retained from an internal decoded path.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct LearningToken {
     pub code: String,
     pub text: String,
     /// Canonical syllables from the selected dictionary entry. Empty when the
     /// entry only has an inferred reading.
+    #[serde(default)]
     pub reading: Vec<String>,
 }
 
@@ -483,8 +487,8 @@ pub struct KeyRoutingDecision {
 
 pub use yivacy_rules::{
     key_codes, CandidateNav, InputMode, KeyCandidateViewport, KeyDisposition, KeyEffect,
-    KeyEventPhase, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
-    KeyRoutingContext, KeyStroke, KeyStrokeMatch,
+    KeyEventPhase, KeyIdentity, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
+    KeyRoutingContext, KeyStroke,
 };
 
 #[cfg(test)]

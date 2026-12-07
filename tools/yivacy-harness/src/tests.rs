@@ -23,6 +23,7 @@ macro_rules! yivacy_tests {
             // Step 10 committed top candidate `"输入法"`, steps 11-12 reset and cancelled cleanly.
             assert_eq!(
                 report.events[9]
+                    .snapshot
                     .committed
                     .as_ref()
                     .map(|commit| commit.text.as_str()),

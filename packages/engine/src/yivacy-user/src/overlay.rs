@@ -505,7 +505,10 @@ impl ContextScoreSnapshot for UserOverlay {
     }
 
     fn is_permanent_phrase(&self, code: &str, text: &str) -> bool {
-        self.learned_word_index.is_permanent_phrase(code, text)
+        self.phrases
+            .get(code)
+            .and_then(|entries| entries.get(text))
+            .is_some_and(|state| state.permanent.is_some())
     }
 
     fn has_learned_phrase(&self, code: &str, text: &str) -> bool {

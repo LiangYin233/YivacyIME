@@ -8,13 +8,14 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use yivacy_engine::{
-    Action, CandidateQuery, CandidateQueryResult, ConfigKeyMapping, Engine, EngineOpenOptions,
-    EngineOpenStage, ErrorCode, ExtensionResources, KeyInputEvent, KeyRoutingDecision,
-    LearningSink, NeuralRerankerInputs, Session, Snapshot, SnapshotStatus, YivacyError,
+    Action, CandidateQuery, CandidateQueryResult, ConfigKeyMapping, Engine, EngineOpenError,
+    EngineOpenOptions, EngineOpenStage, ErrorCode, ExtensionResources, KeyInputEvent,
+    KeyRoutingDecision, LearningSink, NeuralRerankerInputs, Session, Snapshot, SnapshotStatus,
+    YivacyError,
 };
 use yivacy_host::files::{mmap_file, RerankerFilePaths};
 use yivacy_host::{DataRoot, DataTransaction, ExtensionConfig};
-use yivacy_ipc::candidate::{key_candidate_viewport, valid_page_starts};
+use yivacy_ipc::candidate::{key_candidate_viewport, page_for, page_starts, valid_page_starts};
 use yivacy_ipc::engine::{
     error_code, ClientRole, EngineHello, EngineRequest, EngineResponse, EngineStatus, InputMode,
     KeyCandidateViewport, KeyDecisionResponse, KeyEffect, KeyPreflightRule, KeyRouteRequest,
@@ -37,8 +38,6 @@ pub(crate) struct ReplyTarget {
     pub(crate) connection: ConnectionId,
     pub(crate) request_id: u64,
 }
-
-const DEFAULT_PAGE_SIZE: usize = 7;
 
 #[derive(Clone)]
 pub struct HostOptions {
@@ -89,10 +88,7 @@ pub enum HostError {
     DataRoot,
     #[cfg(test)]
     DataLayout,
-    Dictionary(u32),
-    Octagram(u32),
-    Reranker(u32),
-    EngineConfiguration(u32),
+    Open(EngineOpenError),
 }
 
 impl fmt::Display for HostError {
@@ -102,10 +98,7 @@ impl fmt::Display for HostError {
             Self::DataRoot => write!(f, "the data directory is not usable"),
             #[cfg(test)]
             Self::DataLayout => write!(f, "the data directory layout could not be created"),
-            Self::Dictionary(code) => write!(f, "dictionary load failed ({code})"),
-            Self::Octagram(code) => write!(f, "Octagram model load failed ({code})"),
-            Self::Reranker(code) => write!(f, "neural reranker load failed ({code})"),
-            Self::EngineConfiguration(code) => write!(f, "engine configuration failed ({code})"),
+            Self::Open(open) => write!(f, "{open}"),
         }
     }
 }
@@ -286,16 +279,10 @@ impl CandidateProjection {
     }
 
     fn reset_pages(&mut self) {
-        self.pages = (0..self.candidates.len() as u32)
-            .step_by(DEFAULT_PAGE_SIZE)
-            .collect();
-        self.page = self.selection.map_or(0, |index| self.page_for(index));
-    }
-
-    fn page_for(&self, index: usize) -> usize {
-        self.pages
-            .partition_point(|start| *start as usize <= index)
-            .saturating_sub(1)
+        self.pages = page_starts(self.candidates.len());
+        self.page = self
+            .selection
+            .map_or(0, |index| page_for(&self.pages, index));
     }
 
     fn clear(&mut self, generation: u64) {
@@ -388,7 +375,7 @@ impl CandidateProjection {
                     .saturating_add_signed(isize::from(delta))
                     .min(self.candidates.len() - 1);
                 self.selection = Some(index);
-                self.page = self.page_for(index);
+                self.page = page_for(&self.pages, index);
             }
         }
         self.navigation_id = navigation_id;
@@ -690,8 +677,11 @@ impl EngineHost {
             Some(model_id) => {
                 let path = transaction
                     .octagram_model(model_id)
-                    .map_err(|_| HostError::Octagram(ErrorCode::InvalidInput.as_u32()))?;
-                Some(mmap_file(&path).map_err(|_| HostError::Octagram(ErrorCode::Io.as_u32()))?)
+                    .map_err(|_| open_error(EngineOpenStage::Octagram, ErrorCode::InvalidInput))?;
+                Some(
+                    mmap_file(&path)
+                        .map_err(|_| open_error(EngineOpenStage::Octagram, ErrorCode::Io))?,
+                )
             }
             None => None,
         };
@@ -712,20 +702,20 @@ impl EngineHost {
             {
                 None
             }
-            Err(_) => return Err(HostError::Dictionary(ErrorCode::Io.as_u32())),
+            Err(_) => return Err(open_error(EngineOpenStage::Dictionary, ErrorCode::Io)),
         };
         let reranker_inputs = if options.parameters.reranker.enabled {
             match options.reranker_paths {
                 Some(paths) => Some(NeuralRerankerInputs {
                     onnx_bytes: mmap_file(&paths.onnx_path)
-                        .map_err(|_| HostError::Reranker(ErrorCode::Io.as_u32()))?,
+                        .map_err(|_| open_error(EngineOpenStage::Reranker, ErrorCode::Io))?,
                     tokenizer_bytes: Arc::new(
                         std::fs::read(&paths.tokenizer_path)
-                            .map_err(|_| HostError::Reranker(ErrorCode::Io.as_u32()))?,
+                            .map_err(|_| open_error(EngineOpenStage::Reranker, ErrorCode::Io))?,
                     ),
                     weights_bytes: Arc::new(
                         std::fs::read(&paths.weights_path)
-                            .map_err(|_| HostError::Reranker(ErrorCode::Io.as_u32()))?,
+                            .map_err(|_| open_error(EngineOpenStage::Reranker, ErrorCode::Io))?,
                     ),
                     dylib_path: paths.dylib_path,
                 }),
@@ -746,15 +736,7 @@ impl EngineHost {
                 .as_ref()
                 .map(|store| Arc::clone(store) as Arc<dyn LearningSink>);
         }
-        let engine = Engine::open(open_options).map_err(|failure| {
-            let code = failure.error.code().as_u32();
-            match failure.stage {
-                EngineOpenStage::Dictionary => HostError::Dictionary(code),
-                EngineOpenStage::Octagram => HostError::Octagram(code),
-                EngineOpenStage::Reranker => HostError::Reranker(code),
-                EngineOpenStage::Parameters => HostError::EngineConfiguration(code),
-            }
-        })?;
+        let engine = Engine::open(open_options).map_err(HostError::Open)?;
         let key_preflight = options
             .key_mappings
             .iter()
@@ -1546,6 +1528,13 @@ fn key_decision_response(session: &Session, decision: &KeyRoutingDecision) -> Ke
         awaits_release: decision.awaits_release,
         guide_triggered: false,
     }
+}
+
+fn open_error(stage: EngineOpenStage, code: ErrorCode) -> HostError {
+    HostError::Open(EngineOpenError {
+        stage,
+        error: YivacyError::new(code),
+    })
 }
 
 fn open_learning(root: &DataRoot) -> Option<Arc<LearningStore>> {

@@ -1,6 +1,6 @@
 //! Syllable-trie index of user-learned phrases with canonical readings.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use yivacy_pinyin::SyllableTrie;
 use yivacy_types::{
     is_valid_entry_text, LearnedWord, LearnedWordGroup, LearnedWordLayer, ReadingTrie,
@@ -13,7 +13,6 @@ pub struct LearnedWordIndex {
     groups: Vec<LearnedWordGroup>,
     group_by_reading: BTreeMap<Vec<String>, usize>,
     trie: SyllableTrie,
-    permanent_phrases: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl LearnedWordIndex {
@@ -27,13 +26,6 @@ impl LearnedWordIndex {
         for word in words {
             if word.code.is_empty() || !is_valid_entry_text(&word.text) {
                 continue;
-            }
-            if word.permanent {
-                index
-                    .permanent_phrases
-                    .entry(word.code.clone())
-                    .or_default()
-                    .insert(word.text.clone());
             }
             if !word.reading.is_empty() {
                 grouped.entry(word.reading.clone()).or_default().push(word);
@@ -67,22 +59,10 @@ impl LearnedWordIndex {
         self.groups.get(group_index)
     }
 
-    pub fn is_permanent_phrase(&self, code: &str, text: &str) -> bool {
-        self.permanent_phrases
-            .get(code)
-            .is_some_and(|texts| texts.contains(text))
-    }
-
     /// Inserts or updates a single learned phrase in place, preserving all invariants.
     pub fn upsert(&mut self, word: LearnedWord) {
         if word.code.is_empty() || !is_valid_entry_text(&word.text) {
             return;
-        }
-        if word.permanent {
-            self.permanent_phrases
-                .entry(word.code.clone())
-                .or_default()
-                .insert(word.text.clone());
         }
         if word.reading.is_empty() {
             return;

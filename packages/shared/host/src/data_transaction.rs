@@ -5,7 +5,7 @@ use crate::{
     RuntimeConfig,
 };
 use garde::Validate;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
@@ -17,6 +17,12 @@ use yivacy_ipc::validate_identifier;
 
 /// Staging file carrying permanent dictionary rows between local components.
 pub const USER_DICTIONARY_TRANSFER_FILE: &str = "user-dictionary.json";
+
+/// Display metadata published beside a staged Octagram model payload.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct OctagramMetadata {
+    pub name: String,
+}
 
 /// A private resource directory staged beside its data root.
 /// Dropping an unpublished stage removes only this directory.

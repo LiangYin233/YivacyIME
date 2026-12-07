@@ -33,8 +33,8 @@ pub mod error_code {
 
 pub use yivacy_rules::{
     key_codes, with_virtual_keys, ExtensionConfig, InputMode, KeyCandidateViewport, KeyDisposition,
-    KeyEffect, KeyEventPhase, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
-    KeyPreflightConsume, KeyPreflightRule, KeyRoutingContext, KeyStroke, KeyStrokeMatch,
+    KeyEffect, KeyEventPhase, KeyIdentity, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput,
+    KeyPattern, KeyPreflightConsume, KeyPreflightRule, KeyRoutingContext, KeyStroke,
     TeardownPolicy, UserDictionaryClearScope, UserDictionaryImportBatch,
     UserDictionaryImportReport, UserDictionaryLayer, UserDictionaryRow as UserDictionaryEntry,
     UserDictionaryTransferRow,

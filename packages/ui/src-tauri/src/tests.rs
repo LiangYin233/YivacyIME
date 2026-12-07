@@ -3,7 +3,7 @@ macro_rules! yivacy_tests {
         use super::*;
 
         fn display(
-            work_area: CandidateWorkArea,
+            work_area: ScreenRect,
             anchor: ScreenRect,
             scale_factor: f64,
         ) -> CandidateDisplay {
@@ -16,7 +16,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn geometry_places_below_or_flips_inside_work_area() {
-            let work = CandidateWorkArea {
+            let work = ScreenRect {
                 left: 0,
                 top: 0,
                 right: 1920,
@@ -77,7 +77,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn geometry_clamps_limits_dpi_size_and_fallback_anchor() {
-            let work = CandidateWorkArea {
+            let work = ScreenRect {
                 left: 100,
                 top: 50,
                 right: 2020,
@@ -94,7 +94,7 @@ macro_rules! yivacy_tests {
             assert!(too_small.height >= CANDIDATE_WINDOW_MIN_HEIGHT_PX);
 
             let oversized = candidate_physical_size(5000, 5000, disp);
-            assert!(oversized.width <= work.width());
+            assert!(oversized.width <= area_width(work));
             assert!(
                 oversized.height
                     <= ((f64::from(CANDIDATE_WINDOW_MAX_HEIGHT_PX) * 1.5).round() as u32)

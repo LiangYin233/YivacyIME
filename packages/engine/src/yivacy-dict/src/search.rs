@@ -85,20 +85,8 @@ impl PinyinGraphMatchCache {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct CachedPinyinStartMatches {
-    matches: Arc<[CompactPinyinMatch]>,
+    matches: Arc<[PinyinCodeMatch]>,
     max_dependency_position: usize,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct CompactPinyinMatch {
-    end: usize,
-    key_id: usize,
-    correction_edits: u8,
-    correction_syllables: u8,
-    match_penalty: i32,
-    is_partial: bool,
-    is_abbreviation: bool,
-    is_fuzzy: bool,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -396,7 +384,7 @@ impl PinyinGraphSearchScratch {
 
 struct RankedMatchHead<'a> {
     dictionary: &'a MemoryDictionary,
-    item: &'a CompactPinyinMatch,
+    item: &'a PinyinCodeMatch,
     start_index: usize,
     match_index: usize,
 }
@@ -417,15 +405,9 @@ impl PartialOrd for RankedMatchHead<'_> {
 
 impl Ord for RankedMatchHead<'_> {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        compact_pinyin_match_order(
-            self.dictionary,
-            other.item,
-            other.start_index,
-            self.item,
-            self.start_index,
-        )
-        .then_with(|| other.start_index.cmp(&self.start_index))
-        .then_with(|| other.match_index.cmp(&self.match_index))
+        compact_pinyin_match_order(self.dictionary, other.item, self.item)
+            .then_with(|| other.start_index.cmp(&self.start_index))
+            .then_with(|| other.match_index.cmp(&self.match_index))
     }
 }
 
@@ -465,18 +447,16 @@ fn retain_graph_match(
 
 fn compact_pinyin_match_order(
     dictionary: &MemoryDictionary,
-    left: &CompactPinyinMatch,
-    left_start: usize,
-    right: &CompactPinyinMatch,
-    right_start: usize,
+    left: &PinyinCodeMatch,
+    right: &PinyinCodeMatch,
 ) -> std::cmp::Ordering {
     dictionary
-        .key_max_weight(right.key_id as u32)
-        .cmp(&dictionary.key_max_weight(left.key_id as u32))
+        .key_max_weight(right.key_id)
+        .cmp(&dictionary.key_max_weight(left.key_id))
         .then_with(|| left.match_penalty.cmp(&right.match_penalty))
         .then_with(|| left.correction_edits.cmp(&right.correction_edits))
         .then_with(|| right.end.cmp(&left.end))
-        .then_with(|| left_start.cmp(&right_start))
+        .then_with(|| left.start.cmp(&right.start))
         .then_with(|| left.key_id.cmp(&right.key_id))
         .then_with(|| left.is_partial.cmp(&right.is_partial))
 }
@@ -896,17 +876,12 @@ impl MemoryDictionary {
             let Some(head) = pending.pop() else {
                 break;
             };
-            let key_id = head.item.key_id as u32;
+            let item = head.item;
+            // Each cached bucket stores its own constant `start`, so the ranked
+            // head is already the complete output row for that bucket.
             result.push(PinyinCodeMatch {
                 start: head.start_index,
-                end: head.item.end,
-                key_id,
-                correction_edits: head.item.correction_edits,
-                correction_syllables: head.item.correction_syllables,
-                match_penalty: head.item.match_penalty,
-                is_partial: head.item.is_partial,
-                is_abbreviation: head.item.is_abbreviation,
-                is_fuzzy: head.item.is_fuzzy,
+                ..*item
             });
             let next_index = head.match_index + 1;
             if let Some(item) = cached_starts[head.start_index].matches.get(next_index) {
@@ -993,9 +968,10 @@ impl MemoryDictionary {
                         is_abbreviation,
                         is_fuzzy,
                     ),
-                )| CompactPinyinMatch {
+                )| PinyinCodeMatch {
+                    start,
                     end,
-                    key_id,
+                    key_id: u32::try_from(key_id).expect("image validation bounds key ids to u32"),
                     correction_edits,
                     correction_syllables,
                     match_penalty,
@@ -1006,7 +982,7 @@ impl MemoryDictionary {
             )
             .collect();
         retain_top_sorted(&mut ranked, config.limit, |left, right| {
-            compact_pinyin_match_order(self, left, start, right, start)
+            compact_pinyin_match_order(self, left, right)
         });
         Some(CachedPinyinStartMatches {
             matches: Arc::from(ranked),

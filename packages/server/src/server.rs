@@ -137,14 +137,8 @@ struct QueryComplete {
     result: Result<Option<yivacy_engine::CandidateQueryResult>, yivacy_engine::YivacyError>,
 }
 
-struct QueryJob {
-    owner: ConnectionId,
-    query_id: QueryId,
-    query: yivacy_engine::CandidateQuery,
-}
-
 struct QueryWorker {
-    tx: Sender<QueryJob>,
+    tx: Sender<HostWork>,
     waker: OnceLock<ReactorWaker>,
 }
 
@@ -152,7 +146,7 @@ impl QueryWorker {
     fn spawn(
         completions: Arc<Mutex<VecDeque<QueryComplete>>>,
     ) -> Result<Arc<Self>, std::io::Error> {
-        let (tx, rx) = mpsc::channel::<QueryJob>();
+        let (tx, rx) = mpsc::channel::<HostWork>();
         let worker = Arc::new(Self {
             tx,
             waker: OnceLock::new(),
@@ -161,12 +155,13 @@ impl QueryWorker {
         thread::Builder::new()
             .name("yivacy-engine-query".into())
             .spawn(move || {
-                while let Ok(job) = rx.recv() {
-                    let result = job.query.run();
+                while let Ok(work) = rx.recv() {
+                    let (owner, query_id) = (work.owner, work.query_id);
+                    let result = work.query.run();
                     if let Ok(mut queue) = completions.lock() {
                         queue.push_back(QueryComplete {
-                            owner: job.owner,
-                            query_id: job.query_id,
+                            owner,
+                            query_id,
                             result,
                         });
                     }
@@ -185,13 +180,7 @@ impl QueryWorker {
     }
 
     fn submit(&self, work: HostWork) -> bool {
-        self.tx
-            .send(QueryJob {
-                owner: work.owner,
-                query_id: work.query_id,
-                query: work.query,
-            })
-            .is_ok()
+        self.tx.send(work).is_ok()
     }
 }
 

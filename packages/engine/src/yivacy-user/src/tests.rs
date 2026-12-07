@@ -252,11 +252,35 @@ macro_rules! yivacy_tests {
             index.upsert(word("nihao", "您好", &["ni", "hao"], 45, true));
             assert_eq!(index.reading_trie().subtree_max_priority(ni_node), 45);
 
-            assert!(index.is_permanent_phrase("nihao", "你好"));
-            assert!(index.is_permanent_phrase("legacy", "旧词"));
-            assert!(index.is_permanent_phrase("ci", &max_text));
-            assert!(!index.is_permanent_phrase("ci", &oversized_text));
-            assert!(!index.is_permanent_phrase("", "空码"));
+            // The permanent bit is read from the overlay phrase layers, so it is
+            // observed through the overlay rather than a derived index.
+            let permanent_layer = || {
+                Some(LayerEntry {
+                    counters: Counters {
+                        frequency: 1,
+                        effective_frequency: 1.0,
+                    },
+                    reading: Vec::new(),
+                })
+            };
+            let mut overlay = UserOverlay::default();
+            overlay.insert_loaded_phrase("nihao".into(), "你好".into(), None, permanent_layer());
+            overlay.insert_loaded_phrase("legacy".into(), "旧词".into(), None, permanent_layer());
+            overlay.insert_loaded_phrase("ci".into(), max_text.clone(), None, permanent_layer());
+            overlay.insert_loaded_phrase("ci".into(), "词".into(), Some(LayerEntry::default()), None);
+            assert!(overlay.is_permanent_phrase("nihao", "你好"));
+            assert!(overlay.is_permanent_phrase("legacy", "旧词"));
+            assert!(overlay.is_permanent_phrase("ci", &max_text));
+            assert!(!overlay.is_permanent_phrase("ci", "词"));
+
+            // Invalid phrases are rejected as they enter the overlay, so they can
+            // never acquire a permanent bit.
+            for (code, text) in [("", "空码"), ("ci", oversized_text.as_str())] {
+                let mut event = path_event(code, text, &[]);
+                event.phrase_mode = PhraseLearningMode::PromoteWhenMature;
+                overlay.increment(&event);
+                assert!(!overlay.is_permanent_phrase(code, text));
+            }
         }
 
         #[test]

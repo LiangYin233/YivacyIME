@@ -9,8 +9,8 @@ use yivacy_types::{
     Action, CandidateSource, ErrorCode, HandleResult, InputMode as ConfigInputMode, KeyDisposition,
     KeyEffect, KeyEventPhase, KeyInputEvent, KeyMapping as ConfigKeyMapping,
     KeyMappingTrigger as ConfigKeyMappingTrigger, KeyModifiers, KeyOutput as ConfigKeyOutput,
-    KeyPattern as ConfigKeyPattern, KeyRoutingContext, KeyRoutingDecision, KeyStroke,
-    KeyStrokeMatch, Snapshot, YivacyError,
+    KeyPattern as ConfigKeyPattern, KeyRoutingContext, KeyRoutingDecision, KeyStroke, Snapshot,
+    YivacyError,
 };
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -731,17 +731,7 @@ fn key_matches(
     mode: ConfigInputMode,
     composing: bool,
 ) -> bool {
-    key.matches(
-        KeyStrokeMatch {
-            virtual_key: stroke.virtual_key,
-            scan_code: stroke.scan_code,
-            extended: stroke.extended,
-            unicode: stroke.unicode,
-            modifiers: stroke.modifiers,
-        },
-        mode,
-        composing,
-    )
+    key.matches(stroke.as_match(), mode, composing)
 }
 
 fn output_requires_candidates(output: &ConfigKeyOutput) -> bool {

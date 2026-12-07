@@ -6,9 +6,7 @@
 
 use std::sync::Arc;
 use yivacy_ipc::engine::key_codes::{VK_DECIMAL, VK_NUMPAD0, VK_NUMPAD9, VK_SUBTRACT};
-use yivacy_ipc::engine::{
-    InputMode, KeyPreflightConsume, KeyPreflightRule, KeyStrokeMatch, KeyStrokeView,
-};
+use yivacy_ipc::engine::{InputMode, KeyPreflightConsume, KeyPreflightRule, KeyStroke};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum KeyPreflightAction {
@@ -35,12 +33,12 @@ impl KeyPreflight {
     /// unmodified numpad numeric keys.
     pub(super) fn classify(
         &self,
-        stroke: &KeyStrokeView,
+        stroke: &KeyStroke,
         mode: InputMode,
         composing: bool,
         num_extension_mode: bool,
     ) -> KeyPreflightAction {
-        let stroke = stroke_match(stroke);
+        let stroke = stroke.as_match();
         if num_extension_mode
             && stroke.modifiers.0 == 0
             && matches!(
@@ -68,22 +66,12 @@ impl KeyPreflight {
     #[cfg(test)]
     pub(super) fn eats(
         &self,
-        stroke: &KeyStrokeView,
+        stroke: &KeyStroke,
         mode: InputMode,
         composing: bool,
         num_extension_mode: bool,
     ) -> bool {
         self.classify(stroke, mode, composing, num_extension_mode) == KeyPreflightAction::Consume
-    }
-}
-
-fn stroke_match(stroke: &KeyStrokeView) -> KeyStrokeMatch {
-    KeyStrokeMatch {
-        virtual_key: stroke.virtual_key,
-        scan_code: stroke.scan_code,
-        extended: stroke.extended,
-        unicode: stroke.unicode,
-        modifiers: stroke.modifiers,
     }
 }
 

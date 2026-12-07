@@ -1,7 +1,7 @@
 //! Desktop settings and user-dictionary commands.
 
 use crate::engine_client::{
-    exchange_user_dictionary_page, exchange_user_dictionary_request, optional_engine_result,
+    exchange_user_dictionary_ack, exchange_user_dictionary_page, optional_engine_result,
     query_engine_status, query_user_dictionary_counts,
 };
 use crate::error::UiError;
@@ -14,9 +14,8 @@ use serde::Deserialize;
 use std::process::Command;
 use tauri::{AppHandle, Emitter, State};
 use yivacy_ipc::engine::{
-    EngineRequest, EngineStatus, UserDataExportRequest, UserDictionaryClearRequest,
-    UserDictionaryClearScope, UserDictionaryDeleteRequest, UserDictionaryLayer,
-    UserDictionaryPageResponse,
+    EngineRequest, EngineStatus, UserDictionaryClearScope, UserDictionaryDeleteRequest,
+    UserDictionaryLayer, UserDictionaryPageResponse,
 };
 
 #[tauri::command]
@@ -193,7 +192,7 @@ async fn send_user_request(
     task_error: &'static str,
 ) -> Result<bool, UiError> {
     super::run_blocking(task_error, move || {
-        exchange_user_dictionary_request(&request, client_id)
+        exchange_user_dictionary_ack(&request, client_id)
     })
     .await??;
     Ok(true)
@@ -218,7 +217,7 @@ pub(crate) async fn settings_clear_user_dictionary(
     scope: UserDictionaryClearScope,
 ) -> Result<bool, UiError> {
     send_user_request(
-        EngineRequest::UserDictionaryClear(UserDictionaryClearRequest { scope }),
+        EngineRequest::UserDictionaryClear { scope },
         "settings-ui-user-dictionary-clear",
         "user_dictionary_clear_task_failed",
     )
@@ -294,7 +293,7 @@ pub(crate) async fn settings_open_guide_link(link: GuideExternalLink) -> Result<
 #[tauri::command]
 pub(crate) async fn settings_export_user_data(path: String) -> Result<bool, UiError> {
     send_user_request(
-        EngineRequest::UserDataExport(UserDataExportRequest { path }),
+        EngineRequest::UserDataExport { path },
         "settings-ui-user-data-export",
         "user_data_export_task_failed",
     )

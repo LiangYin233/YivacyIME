@@ -20,9 +20,84 @@ pub enum KeyEventPhase {
     Up,
 }
 
+fn is_zero_u16(value: &u16) -> bool {
+    *value == 0
+}
+
+fn is_empty_modifiers(value: &KeyModifiers) -> bool {
+    value.0 == 0
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
 pub struct KeyModifiers(pub u16);
+
+/// One normalized platform key event.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct KeyStroke {
+    /// Native virtual-key code when available.
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub virtual_key: u16,
+    /// Hardware scan code from the key message.
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub scan_code: u16,
+    /// Extended-key bit from the key message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub extended: bool,
+    /// True when the OS marked this key-down as an autorepeat.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub repeat: bool,
+    /// CapsLock toggle state observed for this key event.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub caps_lock: bool,
+    /// Unicode scalar associated with this key, if it is printable text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unicode: Option<char>,
+    /// Platform modifier flags.
+    #[serde(default, skip_serializing_if = "is_empty_modifiers")]
+    pub modifiers: KeyModifiers,
+}
+
+impl KeyStroke {
+    /// Creates a text-only key stroke for tests, scripts, and portable hosts.
+    pub const fn text(unicode: char) -> Self {
+        Self {
+            virtual_key: 0,
+            scan_code: 0,
+            extended: false,
+            repeat: false,
+            caps_lock: false,
+            unicode: Some(unicode),
+            modifiers: KeyModifiers(0),
+        }
+    }
+
+    /// Projects physical-key fields for [`KeyPattern::matches`].
+    pub const fn as_match(self) -> KeyStrokeMatch {
+        KeyStrokeMatch {
+            virtual_key: self.virtual_key,
+            scan_code: self.scan_code,
+            extended: self.extended,
+            unicode: self.unicode,
+            modifiers: self.modifiers,
+        }
+    }
+}
+
+/// Non-text state supplied by the host when routing a physical key.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct KeyRoutingContext {
+    pub input_mode: InputMode,
+    /// Present when the host or server projects a visible candidate page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport: Option<KeyCandidateViewport>,
+    /// True when the host saw another key press while awaiting this tap release.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tap_chorded: bool,
+    /// True when the immediately preceding host key event inserted an unmodified ASCII digit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preceded_by_digit: bool,
+}
 
 /// Physical-key fields evaluated against a [`KeyPattern`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

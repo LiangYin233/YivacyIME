@@ -1,7 +1,7 @@
 //! Projection from internal session state onto the single-pipe engine contract.
 
-use yivacy_engine::{Candidate, CandidateAttribute, KeyStroke, Snapshot, SnapshotStatus};
-use yivacy_ipc::engine::{KeyStrokeView, TeardownPolicy, TextEdit};
+use yivacy_engine::{Candidate, CandidateAttribute, Snapshot, SnapshotStatus};
+use yivacy_ipc::engine::{TeardownPolicy, TextEdit};
 use yivacy_ipc::{CandidateItem, CandidateTag, HostCandidateBatch, HostCandidateItem};
 
 /// Minimal document edit projected from an engine snapshot.
@@ -65,18 +65,6 @@ fn display_tags(candidate: &Candidate) -> Vec<CandidateTag> {
             CandidateAttribute::User => Some(CandidateTag::User),
         })
         .collect()
-}
-
-pub(super) fn key_stroke(stroke: KeyStrokeView) -> KeyStroke {
-    KeyStroke {
-        virtual_key: stroke.virtual_key,
-        scan_code: stroke.scan_code,
-        extended: stroke.extended,
-        repeat: stroke.repeat,
-        caps_lock: stroke.caps_lock,
-        unicode: stroke.unicode,
-        modifiers: stroke.modifiers,
-    }
 }
 
 #[cfg(test)]

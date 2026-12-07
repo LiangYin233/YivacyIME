@@ -151,7 +151,7 @@ struct PreparedKey {
     identity: KeyIdentity,
     context_key: usize,
     stroke: Option<(
-        yivacy_ipc::engine::KeyStrokeView,
+        yivacy_ipc::engine::KeyStroke,
         yivacy_ipc::engine::KeyEventPhase,
     )>,
 }
@@ -339,7 +339,7 @@ impl SharedState {
 
     pub(super) fn note_unclaimed_key_down(
         &self,
-        stroke: &yivacy_ipc::engine::KeyStrokeView,
+        stroke: &yivacy_ipc::engine::KeyStroke,
         composing: bool,
     ) {
         if is_modifier_key(stroke.virtual_key) {

@@ -252,7 +252,7 @@ macro_rules! yivacy_tests {
         use super::*;
         use crate::{read_frame_timeout, write_preframed_timeout};
         use yivacy_ipc::engine::{
-            decode_engine_request_envelope, encode_framed_engine_response_into, EngineHello,
+            decode_engine_request_frame, encode_framed_engine_response_into, EngineHello,
             EngineStatus,
         };
 
@@ -279,22 +279,35 @@ macro_rules! yivacy_tests {
                 let pipe = pipe.clone();
                 move || {
                     let mut stream = PipeStream::server_timeout(&pipe, true, Duration::from_secs(2)).unwrap();
-                    let hello = decode_engine_request_envelope(&read_frame_timeout(&mut stream, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
-                    assert!(matches!(hello.request, EngineRequest::Hello { ref client_id, .. } if client_id == "cli-1"));
+                    let (hello_id, hello_req) = decode_engine_request_frame(
+                        &read_frame_timeout(&mut stream, Duration::from_secs(2))
+                            .unwrap()
+                            .unwrap(),
+                    )
+                    .unwrap();
+                    assert!(matches!(
+                        hello_req,
+                        EngineRequest::Hello { ref client_id, .. } if client_id == "cli-1"
+                    ));
                     let mut framed = Vec::new();
                     encode_framed_engine_response_into(
-                        hello.request_id,
+                        hello_id,
                         &EngineResponse::Hello(EngineHello::default()),
                         &mut framed,
                     )
                     .unwrap();
                     write_preframed_timeout(&mut stream, &framed, Duration::from_secs(2)).unwrap();
 
-                    let req = decode_engine_request_envelope(&read_frame_timeout(&mut stream, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
-                    assert!(matches!(req.request, EngineRequest::Status));
+                    let (req_id, req) = decode_engine_request_frame(
+                        &read_frame_timeout(&mut stream, Duration::from_secs(2))
+                            .unwrap()
+                            .unwrap(),
+                    )
+                    .unwrap();
+                    assert!(matches!(req, EngineRequest::Status));
                     framed.clear();
                     encode_framed_engine_response_into(
-                        req.request_id,
+                        req_id,
                         &EngineResponse::Status(EngineStatus {
                             engine_version: "0.14.10".into(),
                             engine_commit: "abc".into(),
@@ -330,10 +343,15 @@ macro_rules! yivacy_tests {
                 let bad_pipe = bad_pipe.clone();
                 move || {
                     let mut stream = PipeStream::server_timeout(&bad_pipe, true, Duration::from_secs(2)).unwrap();
-                    let req = decode_engine_request_envelope(&read_frame_timeout(&mut stream, Duration::from_secs(2)).unwrap().unwrap()).unwrap();
+                    let (req_id, _) = decode_engine_request_frame(
+                        &read_frame_timeout(&mut stream, Duration::from_secs(2))
+                            .unwrap()
+                            .unwrap(),
+                    )
+                    .unwrap();
                     let mut framed = Vec::new();
                     encode_framed_engine_response_into(
-                        req.request_id,
+                        req_id,
                         &EngineResponse::Error {
                             code: yivacy_ipc::engine::error_code::RESOURCE_LIMIT,
                         },

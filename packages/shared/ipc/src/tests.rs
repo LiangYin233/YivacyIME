@@ -2,7 +2,7 @@ macro_rules! yivacy_tests {
     (candidate) => {
         use super::*;
         use crate::engine::{
-            decode_engine_response_envelope, encode_framed_engine_response_into,
+            decode_engine_response_frame, encode_framed_engine_response_into,
             encode_framed_ui_push_append_into, encode_framed_ui_push_snapshot_into, EngineResponse,
         };
 
@@ -17,11 +17,11 @@ macro_rules! yivacy_tests {
             let mut framed = Vec::new();
             encode_framed_engine_response_into(0, &EngineResponse::UiPush(snap_push), &mut framed)
                 .unwrap();
-            let decoded =
-                decode_engine_response_envelope(&framed[crate::FRAME_HEADER_BYTES..]).unwrap();
-            assert_eq!(decoded.request_id, 0);
+            let (request_id, response) =
+                decode_engine_response_frame(&framed[crate::FRAME_HEADER_BYTES..]).unwrap();
+            assert_eq!(request_id, 0);
             assert!(matches!(
-                decoded.response,
+                response,
                 EngineResponse::UiPush(UiPush::Snapshot(ref s)) if s == &snapshot
             ));
 
@@ -114,23 +114,23 @@ macro_rules! yivacy_tests {
                     let req: EngineRequest = serde_json::from_value(value).unwrap();
                     let encoded = encode_engine_request(&req).unwrap();
                     assert_eq!(decode_engine_request(&encoded).unwrap(), req);
-                    let env = EngineRequestEnvelope {
-                        request_id: 42,
-                        request: req,
-                    };
-                    let env_bytes = encode_engine_request_envelope(&env).unwrap();
-                    assert_eq!(decode_engine_request_envelope(&env_bytes).unwrap(), env);
+                    let mut framed = Vec::new();
+                    encode_framed_engine_request_into(42, &req, &mut framed).unwrap();
+                    assert_eq!(
+                        decode_engine_request_frame(&framed[crate::FRAME_HEADER_BYTES..]).unwrap(),
+                        (42, req)
+                    );
                     checked += 1;
                 } else {
                     let resp: EngineResponse = serde_json::from_value(value).unwrap();
                     let encoded = encode_engine_response(&resp).unwrap();
                     assert_eq!(decode_engine_response(&encoded).unwrap(), resp);
-                    let env = EngineResponseEnvelope {
-                        request_id: 42,
-                        response: resp,
-                    };
-                    let env_bytes = encode_engine_response_envelope(&env).unwrap();
-                    assert_eq!(decode_engine_response_envelope(&env_bytes).unwrap(), env);
+                    let mut framed = Vec::new();
+                    encode_framed_engine_response_into(42, &resp, &mut framed).unwrap();
+                    assert_eq!(
+                        decode_engine_response_frame(&framed[crate::FRAME_HEADER_BYTES..]).unwrap(),
+                        (42, resp)
+                    );
                     checked += 1;
                 }
             }
@@ -158,9 +158,10 @@ macro_rules! yivacy_tests {
             encode_framed_engine_response_into(7, &response, &mut framed).unwrap();
             let len = u32::from_be_bytes(framed[..crate::FRAME_HEADER_BYTES].try_into().unwrap())
                 as usize;
-            let env = decode_engine_response_envelope(&framed[crate::FRAME_HEADER_BYTES..]).unwrap();
-            assert_eq!(env.request_id, 7);
-            assert_eq!(env.response, response);
+            let (request_id, decoded_response) =
+                decode_engine_response_frame(&framed[crate::FRAME_HEADER_BYTES..]).unwrap();
+            assert_eq!(request_id, 7);
+            assert_eq!(decoded_response, response);
             assert_eq!(len, framed.len() - crate::FRAME_HEADER_BYTES);
 
             let tap_decision = EngineResponse::KeyDecision(KeyDecisionResponse {

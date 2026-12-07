@@ -326,7 +326,7 @@ macro_rules! yivacy_tests {
             assert!(state.should_run_async_edit(0x1234, &slot, 1, true));
 
             let key_stroke =
-                |vk: u16, modifiers: u16, unicode: Option<char>| yivacy_ipc::engine::KeyStrokeView {
+                |vk: u16, modifiers: u16, unicode: Option<char>| yivacy_ipc::engine::KeyStroke {
                 virtual_key: vk,
                 modifiers: yivacy_ipc::engine::KeyModifiers(modifiers),
                 unicode,
@@ -668,8 +668,8 @@ macro_rules! yivacy_tests {
             virtual_key: u16,
             unicode: Option<char>,
             modifiers: u16,
-        ) -> KeyStrokeView {
-            KeyStrokeView {
+        ) -> KeyStroke {
+            KeyStroke {
                 virtual_key,
                 scan_code: 0,
                 extended: false,

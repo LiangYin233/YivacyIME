@@ -1,6 +1,6 @@
 use super::*;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
-use yivacy_ipc::engine::{KeyEventPhase, KeyStrokeView, TeardownPolicy};
+use yivacy_ipc::engine::{KeyEventPhase, KeyStroke, TeardownPolicy};
 
 impl SharedState {
     fn ensure_connections(&self) {
@@ -118,7 +118,7 @@ impl SharedState {
     }
 
     /// The key-down half of the engine decision, answered without IPC.
-    fn classify_key_for_engine(&self, key: usize, stroke: &KeyStrokeView) -> KeyPreflightAction {
+    fn classify_key_for_engine(&self, key: usize, stroke: &KeyStroke) -> KeyPreflightAction {
         let (composing, num_extension_mode) = self
             .active_context
             .borrow()
@@ -141,7 +141,7 @@ impl SharedState {
     fn route_key_release(
         &self,
         context: Ref<ITfContext>,
-        stroke: KeyStrokeView,
+        stroke: KeyStroke,
         phase: KeyEventPhase,
         tap_chorded: bool,
     ) -> windows::core::Result<windows::core::BOOL> {

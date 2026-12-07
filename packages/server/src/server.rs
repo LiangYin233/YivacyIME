@@ -14,10 +14,10 @@ use std::time::Duration;
 #[path = "engine_host/mod.rs"]
 pub(crate) mod engine_host;
 
-use engine_host::{ConnectionId, HostPush, HostStep, HostWork, QueryId, RequestId};
+use engine_host::{ConnectionId, HostPush, HostStep, HostWork, QueryId, ReplyTarget};
 pub use engine_host::{EngineHost, HostOptions, UiOpenTarget};
 use yivacy_ipc::engine::{
-    decode_engine_request_envelope, encode_framed_engine_response_into,
+    decode_engine_request_frame, encode_framed_engine_response_into,
     encode_framed_ui_push_append_into, encode_framed_ui_push_snapshot_into, error_code, ClientRole,
     EngineRequest, EngineResponse, ENGINE_PIPE_NAME,
 };
@@ -195,13 +195,8 @@ impl QueryWorker {
     }
 }
 
-struct PendingReply {
-    connection: ConnectionId,
-    wire_request_id: u64,
-}
-
 struct DictionaryTransfer {
-    request_id: RequestId,
+    target: ReplyTarget,
     response: mpsc::Receiver<EngineResponse>,
     worker: thread::JoinHandle<()>,
 }
@@ -262,8 +257,6 @@ struct ServerCore {
     query_worker: Arc<QueryWorker>,
     completed_queries: Arc<Mutex<VecDeque<QueryComplete>>>,
     dictionary_transfer: Option<DictionaryTransfer>,
-    next_request_id: RequestId,
-    pending_replies: HashMap<RequestId, PendingReply>,
     connections: HashMap<ConnectionId, u32>,
     encode_buf: Vec<u8>,
 }
@@ -291,17 +284,9 @@ impl ServerCore {
             query_worker,
             completed_queries,
             dictionary_transfer: None,
-            next_request_id: 1,
-            pending_replies: HashMap::new(),
             connections: HashMap::new(),
             encode_buf: Vec::with_capacity(2048),
         })
-    }
-
-    fn allocate_request_id(&mut self) -> RequestId {
-        let id = self.next_request_id;
-        self.next_request_id = self.next_request_id.wrapping_add(1).max(1);
-        id
     }
 
     fn join_dictionary_transfer(&mut self) {
@@ -383,13 +368,8 @@ impl ServerCore {
         }
     }
 
-    fn dispatch_step(
-        &mut self,
-        current: Option<(RequestId, ConnectionId, u64)>,
-        step: HostStep,
-        control: &mut ReactorControl<'_>,
-    ) {
-        if step.shutdown_requested {
+    fn dispatch_step(&mut self, step: HostStep, control: &mut ReactorControl<'_>) {
+        if let Some(shutdown_conn) = step.shutdown_connection {
             if let Some(host) = self.host.take() {
                 let teardown = host.shutdown();
                 self.logger.log(
@@ -401,61 +381,27 @@ impl ServerCore {
                 );
             }
             self.send_pushes(step.pushes, control);
-            for (reply_id, response) in step.replies {
-                if let Some((host_request_id, conn, wire_id)) = current {
-                    if reply_id == host_request_id && wire_id != 0 {
-                        self.send_response(conn, wire_id, &response, control);
-                    }
+            for (target, response) in step.replies {
+                if target.request_id != 0 {
+                    self.send_response(target.connection, target.request_id, &response, control);
                 }
             }
-            if let Some((_, conn, _)) = current {
-                control.shutdown_after_flush(
-                    conn,
-                    Duration::from_millis(self.parameters.shutdown_ack_timeout_ms),
-                );
-            }
+            control.shutdown_after_flush(
+                shutdown_conn,
+                Duration::from_millis(self.parameters.shutdown_ack_timeout_ms),
+            );
             return;
         }
 
-        let mut current_replied = false;
-        for (reply_id, response) in step.replies {
-            if let Some((host_request_id, conn, wire_id)) = current {
-                if reply_id == host_request_id {
-                    current_replied = true;
-                    if wire_id != 0 {
-                        self.send_response(conn, wire_id, &response, control);
-                    }
-                    continue;
-                }
-            }
-            if let Some(pending) = self.pending_replies.remove(&reply_id) {
-                if pending.wire_request_id != 0 {
-                    self.send_response(
-                        pending.connection,
-                        pending.wire_request_id,
-                        &response,
-                        control,
-                    );
-                }
-            }
-        }
-        if let Some((host_request_id, connection, wire_request_id)) = current {
-            if !current_replied && wire_request_id != 0 {
-                self.pending_replies.insert(
-                    host_request_id,
-                    PendingReply {
-                        connection,
-                        wire_request_id,
-                    },
-                );
+        for (target, response) in step.replies {
+            if target.request_id != 0 {
+                self.send_response(target.connection, target.request_id, &response, control);
             }
         }
 
         self.send_pushes(step.pushes, control);
         for conn in step.close_connections {
             self.connections.remove(&conn);
-            self.pending_replies
-                .retain(|_, pending| pending.connection != conn);
             control.close(conn);
         }
         if let Some(target) = step.spawn_ui {
@@ -472,16 +418,12 @@ impl ServerCore {
                             yivacy_engine::ErrorCode::Internal,
                         )),
                     );
-                    self.dispatch_step(None, recovery, control);
+                    self.dispatch_step(recovery, control);
                 }
             }
         }
-        if let (Some(transfer), Some((request_id, _, wire_id))) =
-            (step.dictionary_transfer, current)
-        {
-            if wire_id == 0 {
-                return;
-            }
+        if let Some(transfer) = step.dictionary_transfer {
+            let target = transfer.target;
             let failure = if self.dictionary_transfer.is_some() {
                 error_code::RESOURCE_LIMIT
             } else {
@@ -490,13 +432,14 @@ impl ServerCore {
                 let worker = thread::Builder::new()
                     .name("yivacy-dictionary-transfer".into())
                     .spawn(move || {
-                        let _ = sender.send(transfer.run());
+                        let (_, reply) = transfer.run();
+                        let _ = sender.send(reply);
                         waker.wake();
                     });
                 match worker {
                     Ok(worker) => {
                         self.dictionary_transfer = Some(DictionaryTransfer {
-                            request_id,
+                            target,
                             response,
                             worker,
                         });
@@ -505,18 +448,12 @@ impl ServerCore {
                     Err(_) => error_code::INTERNAL,
                 }
             };
-            self.reply_to_transfer(request_id, EngineResponse::Error { code: failure }, control);
-        }
-    }
-
-    fn reply_to_transfer(
-        &mut self,
-        request_id: RequestId,
-        response: EngineResponse,
-        control: &mut ReactorControl<'_>,
-    ) {
-        if let Some(reply) = self.pending_replies.remove(&request_id) {
-            self.send_response(reply.connection, reply.wire_request_id, &response, control);
+            self.send_response(
+                target.connection,
+                target.request_id,
+                &EngineResponse::Error { code: failure },
+                control,
+            );
         }
     }
 
@@ -537,7 +474,7 @@ impl ServerCore {
                 break;
             };
             let step = host.finish_query(completed.owner, completed.query_id, completed.result);
-            self.dispatch_step(None, step, control);
+            self.dispatch_step(step, control);
         }
     }
 }
@@ -549,8 +486,8 @@ impl ReactorHandler for ServerCore {
     }
 
     fn on_frame(&mut self, connection: u64, frame: &[u8], control: &mut ReactorControl<'_>) {
-        let envelope = match decode_engine_request_envelope(frame) {
-            Ok(envelope) => envelope,
+        let (wire_request_id, request) = match decode_engine_request_frame(frame) {
+            Ok(decoded) => decoded,
             Err(error) => {
                 self.logger.connection_warn(
                     connection,
@@ -565,7 +502,7 @@ impl ReactorHandler for ServerCore {
             return;
         };
         if matches!(
-            envelope.request,
+            request,
             EngineRequest::Hello {
                 role: ClientRole::Ui,
                 ..
@@ -579,33 +516,26 @@ impl ReactorHandler for ServerCore {
             let response = EngineResponse::Error {
                 code: ProtocolErrorCode::InvalidPayload.as_u32(),
             };
-            if envelope.request_id != 0 {
-                self.send_response(connection, envelope.request_id, &response, control);
+            if wire_request_id != 0 {
+                self.send_response(connection, wire_request_id, &response, control);
             }
             self.connections.remove(&connection);
             control.close_after_write(connection);
             return;
         }
-        let host_request_id = self.allocate_request_id();
         let Some(host) = self.host.as_mut() else {
             control.close(connection);
             return;
         };
-        let step = host.handle_request(host_request_id, connection, process_id, envelope.request);
-        self.dispatch_step(
-            Some((host_request_id, connection, envelope.request_id)),
-            step,
-            control,
-        );
+        let step = host.handle_request(wire_request_id, connection, process_id, request);
+        self.dispatch_step(step, control);
     }
 
     fn on_disconnect(&mut self, connection: u64, control: &mut ReactorControl<'_>) {
         self.connections.remove(&connection);
-        self.pending_replies
-            .retain(|_, pending| pending.connection != connection);
         if let Some(host) = self.host.as_mut() {
             let step = host.disconnect(connection);
-            self.dispatch_step(None, step, control);
+            self.dispatch_step(step, control);
         }
     }
 
@@ -619,10 +549,10 @@ impl ReactorHandler for ServerCore {
                 }),
                 Err(mpsc::TryRecvError::Empty) => None,
             }
-            .map(|response| (transfer.request_id, response))
+            .map(|response| (transfer.target, response))
         });
-        if let Some((request_id, response)) = ready {
-            self.reply_to_transfer(request_id, response, control);
+        if let Some((target, response)) = ready {
+            self.send_response(target.connection, target.request_id, &response, control);
             self.join_dictionary_transfer();
         }
     }

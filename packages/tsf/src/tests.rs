@@ -3,7 +3,7 @@ macro_rules! yivacy_tests {
         use super::*;
         use std::sync::atomic::AtomicU64;
         use yivacy_ipc::engine::{
-            decode_engine_request_envelope, encode_framed_engine_response_into, EngineHello,
+            decode_engine_request_frame, encode_framed_engine_response_into, EngineHello,
             EngineResponse, EngineStatus, InputMode, KeyDecisionResponse, KeyDisposition,
             KeyModifiers, KeyPattern, KeyPreflightConsume, KeyPreflightRule, TeardownPolicy,
         };
@@ -33,14 +33,14 @@ macro_rules! yivacy_tests {
                 move || {
                     let mut conn =
                         PipeStream::server_timeout(&pipe, false, Duration::from_secs(3)).unwrap();
-                    let hello = decode_engine_request_envelope(
+                    let (hello_id, hello_req) = decode_engine_request_frame(
                         &read_frame_timeout(&mut conn, Duration::from_secs(2))
                             .unwrap()
                             .unwrap(),
                     )
                     .unwrap();
                     assert!(matches!(
-                        hello.request,
+                        hello_req,
                         EngineRequest::Hello {
                             role: ClientRole::Tsf,
                             ..
@@ -48,7 +48,7 @@ macro_rules! yivacy_tests {
                     ));
                     respond(
                         &mut conn,
-                        hello.request_id,
+                        hello_id,
                         EngineResponse::Hello(EngineHello {
                             debug_logging: false,
                             key_preflight: vec![KeyPreflightRule {
@@ -68,16 +68,16 @@ macro_rules! yivacy_tests {
                     );
 
                     // 1. Synchronous Status request
-                    let status_req = decode_engine_request_envelope(
+                    let (status_id, status_req) = decode_engine_request_frame(
                         &read_frame_timeout(&mut conn, Duration::from_secs(2))
                             .unwrap()
                             .unwrap(),
                     )
                     .unwrap();
-                    assert!(matches!(status_req.request, EngineRequest::Status));
+                    assert!(matches!(status_req, EngineRequest::Status));
                     respond(
                         &mut conn,
-                        status_req.request_id,
+                        status_id,
                         EngineResponse::Status(EngineStatus {
                             engine_version: "0.14.10".into(),
                             engine_commit: "test".into(),
@@ -92,15 +92,15 @@ macro_rules! yivacy_tests {
                     );
 
                     // 2. Notification UpdatePresentation carries request_id == 0
-                    let pres_req = decode_engine_request_envelope(
+                    let (pres_id, pres_req) = decode_engine_request_frame(
                         &read_frame_timeout(&mut conn, Duration::from_secs(2))
                             .unwrap()
                             .unwrap(),
                     )
                     .unwrap();
-                    assert_eq!(pres_req.request_id, 0);
+                    assert_eq!(pres_id, 0);
                     assert!(matches!(
-                        pres_req.request,
+                        pres_req,
                         EngineRequest::UpdatePresentation { custom_ui: true, .. }
                     ));
 
@@ -130,7 +130,7 @@ macro_rules! yivacy_tests {
                         }),
                     );
 
-                    let key_req = decode_engine_request_envelope(
+                    let (key_id, _) = decode_engine_request_frame(
                         &read_frame_timeout(&mut conn, Duration::from_secs(2))
                             .unwrap()
                             .unwrap(),
@@ -138,7 +138,7 @@ macro_rules! yivacy_tests {
                     .unwrap();
                     respond(
                         &mut conn,
-                        key_req.request_id,
+                        key_id,
                         EngineResponse::KeyDecision(KeyDecisionResponse {
                             disposition: KeyDisposition::PassThrough,
                             effect: None,
@@ -171,11 +171,11 @@ macro_rules! yivacy_tests {
 
             let key_req = EngineRequest::RouteKeyEvent(yivacy_ipc::engine::KeyRouteRequest {
                 phase: yivacy_ipc::engine::KeyEventPhase::Down,
-                stroke: yivacy_ipc::engine::KeyStrokeView {
+                stroke: yivacy_ipc::engine::KeyStroke {
                     unicode: Some('a'),
                     ..Default::default()
                 },
-                context: yivacy_ipc::engine::KeyContext {
+                context: yivacy_ipc::engine::KeyRoutingContext {
                     input_mode: yivacy_ipc::engine::InputMode::Chinese,
                     ..Default::default()
                 },

@@ -4,8 +4,8 @@ use crate::{read_frame_timeout_into, write_preframed_timeout, PipeError, PipeStr
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 use yivacy_ipc::engine::{
-    decode_engine_response_envelope, encode_framed_engine_request_into, ClientRole, EngineHello,
-    EngineRequest, EngineResponse, EngineResponseEnvelope, ENGINE_PIPE_NAME,
+    decode_engine_response_frame, encode_framed_engine_request_into, ClientRole, EngineHello,
+    EngineRequest, EngineResponse, ENGINE_PIPE_NAME,
 };
 use yivacy_ipc::ProtocolErrorCode;
 
@@ -94,31 +94,31 @@ pub fn write_request(
     })
 }
 
-/// Reads and decodes one multiplexed engine response envelope using `buf` as scratch space.
-pub fn read_response_envelope_into(
+/// Reads and decodes one multiplexed `(request_id, EngineResponse)` frame using `buf` as scratch space.
+pub fn read_response_frame_into(
     stream: &mut PipeStream,
     deadline: Instant,
     buf: &mut Vec<u8>,
-) -> Result<EngineResponseEnvelope, ExchangeError> {
+) -> Result<(u64, EngineResponse), ExchangeError> {
     let timeout = remaining(deadline).map_err(ExchangeError::Read)?;
     if !read_frame_timeout_into(stream, timeout, buf).map_err(ExchangeError::Read)? {
         return Err(ExchangeError::Disconnected);
     }
-    decode_engine_response_envelope(buf).map_err(ExchangeError::Decode)
+    decode_engine_response_frame(buf).map_err(ExchangeError::Decode)
 }
 
 pub fn read_response(
     stream: &mut PipeStream,
     deadline: Instant,
 ) -> Result<EngineResponse, ExchangeError> {
-    let envelope = THREAD_IO_BUF.with(|slot| {
+    let (request_id, response) = THREAD_IO_BUF.with(|slot| {
         let mut buf = slot.borrow_mut();
-        read_response_envelope_into(stream, deadline, &mut buf)
+        read_response_frame_into(stream, deadline, &mut buf)
     })?;
-    if envelope.request_id != SINGLE_REQUEST_ID {
+    if request_id != SINGLE_REQUEST_ID {
         return Err(ExchangeError::Decode(ProtocolErrorCode::InvalidPayload));
     }
-    Ok(envelope.response)
+    Ok(response)
 }
 
 /// Both directions use the caller's single absolute deadline.

@@ -23,13 +23,13 @@ use windows::Win32::UI::TextServices::ITfContext;
 use yivacy_ipc::engine::key_codes::{VK_0, VK_9, VK_A, VK_Z};
 use yivacy_ipc::engine::EngineRequest;
 use yivacy_ipc::engine::EngineResponse;
-use yivacy_ipc::engine::KeyContext;
 use yivacy_ipc::engine::KeyDecisionResponse;
 use yivacy_ipc::engine::KeyDisposition;
 use yivacy_ipc::engine::KeyEventPhase;
 use yivacy_ipc::engine::KeyModifiers;
 use yivacy_ipc::engine::KeyRouteRequest;
-use yivacy_ipc::engine::KeyStrokeView;
+use yivacy_ipc::engine::KeyRoutingContext;
+use yivacy_ipc::engine::KeyStroke;
 
 macro_rules! check_virtual_keys {
     ($($name:ident = $value:expr;)*) => {
@@ -52,8 +52,8 @@ pub(super) struct KeyIdentity {
     extended: bool,
 }
 
-impl From<&KeyStrokeView> for KeyIdentity {
-    fn from(stroke: &KeyStrokeView) -> Self {
+impl From<&KeyStroke> for KeyIdentity {
+    fn from(stroke: &KeyStroke) -> Self {
         Self {
             virtual_key: stroke.virtual_key,
             scan_code: stroke.scan_code,
@@ -129,7 +129,7 @@ pub(super) fn digit_from_virtual_key(virtual_key: u16) -> Option<char> {
 pub(super) fn normalize_key(
     wparam: windows::Win32::Foundation::WPARAM,
     lparam: windows::Win32::Foundation::LPARAM,
-) -> (KeyStrokeView, KeyEventPhase) {
+) -> (KeyStroke, KeyEventPhase) {
     let message_bits = lparam.0 as u32;
     let KeyIdentity {
         virtual_key,
@@ -168,7 +168,7 @@ pub(super) fn normalize_key(
         modifiers |= KeyModifiers::SUPER;
     }
     (
-        KeyStrokeView {
+        KeyStroke {
             virtual_key,
             scan_code,
             extended,
@@ -209,7 +209,7 @@ impl SharedState {
         &self,
         context: &ITfContext,
         key: usize,
-        stroke: KeyStrokeView,
+        stroke: KeyStroke,
         phase: KeyEventPhase,
         tap_chorded: bool,
     ) -> bool {
@@ -239,7 +239,7 @@ impl SharedState {
             KeyRouteRequest {
                 stroke,
                 phase,
-                context: KeyContext {
+                context: KeyRoutingContext {
                     input_mode,
                     viewport,
                     tap_chorded,

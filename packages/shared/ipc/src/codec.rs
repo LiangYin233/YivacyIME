@@ -6,7 +6,7 @@
 //! adjacently tagged enums round-trip; envelopes are `(request_id, body)`.
 
 use crate::candidate::{CandidateItem, CandidateSnapshot, ScreenRect};
-use crate::engine::{EngineRequest, EngineRequestEnvelope, EngineResponse, EngineResponseEnvelope};
+use crate::engine::{EngineRequest, EngineResponse};
 use crate::{ProtocolErrorCode, FRAME_HEADER_BYTES, MAX_REQUEST_BYTES};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -83,24 +83,18 @@ enum BorrowedEnginePush<'a> {
     UiPush(BorrowedUiPush<'a>),
 }
 
-pub(crate) fn decode_engine_request_envelope_bytes(
+/// Decodes one multiplexed `(request_id, EngineRequest)` frame payload.
+pub fn decode_engine_request_frame(
     bytes: &[u8],
-) -> Result<EngineRequestEnvelope, ProtocolErrorCode> {
-    let (request_id, request) = deserialize_slice(bytes)?;
-    Ok(EngineRequestEnvelope {
-        request_id,
-        request,
-    })
+) -> Result<(u64, EngineRequest), ProtocolErrorCode> {
+    deserialize_slice(bytes)
 }
 
-pub(crate) fn decode_engine_response_envelope_bytes(
+/// Decodes one multiplexed `(request_id, EngineResponse)` frame payload.
+pub fn decode_engine_response_frame(
     bytes: &[u8],
-) -> Result<EngineResponseEnvelope, ProtocolErrorCode> {
-    let (request_id, response) = deserialize_slice(bytes)?;
-    Ok(EngineResponseEnvelope {
-        request_id,
-        response,
-    })
+) -> Result<(u64, EngineResponse), ProtocolErrorCode> {
+    deserialize_slice(bytes)
 }
 
 /// Appends one length-prefixed multiplexed engine request frame into `out`.
@@ -169,18 +163,4 @@ pub(crate) fn decode_payload_bytes<T: DeserializeOwned>(
     bytes: &[u8],
 ) -> Result<T, ProtocolErrorCode> {
     deserialize_slice(bytes)
-}
-
-#[cfg(test)]
-pub(crate) fn encode_engine_request_envelope_bytes(
-    envelope: &EngineRequestEnvelope,
-) -> Result<Vec<u8>, ProtocolErrorCode> {
-    encode_payload_bytes(&(envelope.request_id, &envelope.request))
-}
-
-#[cfg(test)]
-pub(crate) fn encode_engine_response_envelope_bytes(
-    envelope: &EngineResponseEnvelope,
-) -> Result<Vec<u8>, ProtocolErrorCode> {
-    encode_payload_bytes(&(envelope.request_id, &envelope.response))
 }

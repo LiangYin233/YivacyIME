@@ -5,7 +5,7 @@ use std::time::Duration;
 use yivacy_ipc::engine::EngineRequest;
 #[cfg(windows)]
 use yivacy_ipc::engine::{
-    decode_engine_response_envelope, encode_framed_engine_request_into, ClientRole, EngineResponse,
+    decode_engine_response_frame, encode_framed_engine_request_into, ClientRole, EngineResponse,
     ENGINE_PIPE_NAME,
 };
 use yivacy_ipc::{
@@ -334,11 +334,11 @@ pub fn start_client(
 
             let mut stop_process = false;
             while let Ok(Some(frame)) = read_frame_after_idle(&mut stream, READ_FRAME_TIMEOUT) {
-                let Ok(envelope) = decode_engine_response_envelope(&frame) else {
+                let Ok((request_id, response)) = decode_engine_response_frame(&frame) else {
                     break;
                 };
-                if envelope.request_id == 0 {
-                    if let EngineResponse::UiPush(push) = envelope.response {
+                if request_id == 0 {
+                    if let EngineResponse::UiPush(push) = response {
                         let is_shutdown = matches!(push, UiPush::Shutdown);
                         callback(CandidatePipeEvent::Push(push));
                         if is_shutdown {

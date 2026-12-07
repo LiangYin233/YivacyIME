@@ -45,9 +45,9 @@ macro_rules! yivacy_tests {
             ConfigKeyOutput as KeyOutput, ConfigKeyPattern as KeyPattern, KeyEventPhase,
         };
         use yivacy_ipc::engine::{
-            KeyCandidateViewport, KeyContext, KeyRouteRequest, KeyStrokeView,
-            UserDataExportRequest, UserDictionaryClearRequest, UserDictionaryClearScope,
-            UserDictionaryDeleteRequest, UserDictionaryLayer, UserDictionaryPageRequest,
+            KeyCandidateViewport, KeyRouteRequest, KeyRoutingContext, KeyStroke,
+            UserDictionaryClearScope, UserDictionaryDeleteRequest, UserDictionaryLayer,
+            UserDictionaryPageRequest,
         };
         const VK_SPACE: u16 = 0x20;
         const VK_DOWN: u16 = 0x28;
@@ -55,12 +55,12 @@ macro_rules! yivacy_tests {
         fn route_text(ch: char) -> EngineRequest {
             EngineRequest::RouteKeyEvent(KeyRouteRequest {
                 phase: KeyEventPhase::Down,
-                stroke: KeyStrokeView {
+                stroke: KeyStroke {
                     virtual_key: ch.to_ascii_uppercase() as u16,
                     unicode: Some(ch),
                     ..Default::default()
                 },
-                context: KeyContext {
+                context: KeyRoutingContext {
                     input_mode: InputMode::Chinese,
                     ..Default::default()
                 },
@@ -133,12 +133,12 @@ macro_rules! yivacy_tests {
         fn route_space() -> KeyRouteRequest {
             KeyRouteRequest {
                 phase: KeyEventPhase::Down,
-                stroke: KeyStrokeView {
+                stroke: KeyStroke {
                     virtual_key: VK_SPACE,
                     unicode: Some(' '),
                     ..Default::default()
                 },
-                context: KeyContext {
+                context: KeyRoutingContext {
                     input_mode: InputMode::Chinese,
                     ..Default::default()
                 },
@@ -148,12 +148,12 @@ macro_rules! yivacy_tests {
         fn route_down() -> KeyRouteRequest {
             KeyRouteRequest {
                 phase: KeyEventPhase::Down,
-                stroke: KeyStrokeView {
+                stroke: KeyStroke {
                     virtual_key: VK_DOWN,
                     unicode: None,
                     ..Default::default()
                 },
-                context: KeyContext {
+                context: KeyRoutingContext {
                     input_mode: InputMode::Chinese,
                     ..Default::default()
                 },
@@ -163,12 +163,12 @@ macro_rules! yivacy_tests {
         fn route_digit_one(viewport: Option<KeyCandidateViewport>) -> KeyRouteRequest {
             KeyRouteRequest {
                 phase: KeyEventPhase::Down,
-                stroke: KeyStrokeView {
+                stroke: KeyStroke {
                     virtual_key: 0x31,
                     unicode: Some('1'),
                     ..Default::default()
                 },
-                context: KeyContext {
+                context: KeyRoutingContext {
                     input_mode: InputMode::Chinese,
                     viewport,
                     ..Default::default()
@@ -230,7 +230,8 @@ macro_rules! yivacy_tests {
             let nav_step = host.handle_with_step(1, EngineRequest::RouteKeyEvent(route_down()));
             assert!(matches!(
                 nav_step.replies.as_slice(),
-                [(1, EngineResponse::KeyDecision(ref d))] if d.effect.is_none()
+                [(ReplyTarget { request_id: 1, .. }, EngineResponse::KeyDecision(ref d))]
+                    if d.effect.is_none()
             ));
             assert!(matches!(
                 nav_step.pushes.as_slice(),
@@ -382,7 +383,7 @@ macro_rules! yivacy_tests {
             let finished = host.finish_query(work.owner, work.query_id, work.query.run());
             assert!(matches!(
                 finished.replies.as_slice(),
-                [(52, EngineResponse::KeyDecision(ref d))]
+                [(ReplyTarget { request_id: 52, .. }, EngineResponse::KeyDecision(ref d))]
                     if d.edit.as_ref().and_then(|e| e.commit.as_deref()) == Some("你")
             ));
         }
@@ -669,7 +670,7 @@ macro_rules! yivacy_tests {
                 std::process::id(),
                 EngineRequest::Shutdown { include_ui: false },
             );
-            assert!(restart_only.shutdown_requested);
+            assert_eq!(restart_only.shutdown_connection, Some(3));
             assert!(restart_only.pushes.is_empty());
 
             let full_stop = host.handle_request(
@@ -678,7 +679,7 @@ macro_rules! yivacy_tests {
                 std::process::id(),
                 EngineRequest::Shutdown { include_ui: true },
             );
-            assert!(full_stop.shutdown_requested);
+            assert_eq!(full_stop.shutdown_connection, Some(1));
             assert!(matches!(
                 full_stop.pushes.as_slice(),
                 [HostPush::Ui {
@@ -820,9 +821,9 @@ macro_rules! yivacy_tests {
             assert!(matches!(
                 host.handle(
                     1,
-                    EngineRequest::UserDataExport(UserDataExportRequest {
+                    EngineRequest::UserDataExport {
                         path: export_path.to_string_lossy().into_owned(),
-                    }),
+                    },
                 ),
                 EngineResponse::Ack
             ));
@@ -843,9 +844,9 @@ macro_rules! yivacy_tests {
             assert!(matches!(
                 host.handle(
                     1,
-                    EngineRequest::UserDictionaryClear(UserDictionaryClearRequest {
+                    EngineRequest::UserDictionaryClear {
                         scope: UserDictionaryClearScope::All,
-                    }),
+                    },
                 ),
                 EngineResponse::Ack
             ));
@@ -887,7 +888,12 @@ macro_rules! yivacy_tests {
             let disc = host.disconnect(1);
             assert!(matches!(
                 disc.replies.as_slice(),
-                [(11, EngineResponse::Error { code: error_code::NO_ACTIVE_SESSION })]
+                [(
+                    ReplyTarget { request_id: 11, .. },
+                    EngineResponse::Error {
+                        code: error_code::NO_ACTIVE_SESSION
+                    }
+                )]
             ));
 
             let _ = host.handle(
@@ -910,8 +916,13 @@ macro_rules! yivacy_tests {
             assert!(matches!(
                 detach_step.replies.as_slice(),
                 [
-                    (21, EngineResponse::Error { code: error_code::NO_ACTIVE_SESSION }),
-                    (22, EngineResponse::Ack)
+                    (
+                        ReplyTarget { request_id: 21, .. },
+                        EngineResponse::Error {
+                            code: error_code::NO_ACTIVE_SESSION
+                        }
+                    ),
+                    (ReplyTarget { request_id: 22, .. }, EngineResponse::Ack)
                 ]
             ));
         }
@@ -962,12 +973,12 @@ macro_rules! yivacy_tests {
                 1,
                 EngineRequest::RouteKeyEvent(KeyRouteRequest {
                     phase: KeyEventPhase::Down,
-                    stroke: KeyStrokeView {
+                    stroke: KeyStroke {
                         virtual_key: b'N' as u16,
                         unicode: Some('n'),
                         ..Default::default()
                     },
-                    context: KeyContext {
+                    context: KeyRoutingContext {
                         input_mode: InputMode::English,
                         ..Default::default()
                     },
@@ -991,12 +1002,12 @@ macro_rules! yivacy_tests {
                 1,
                 EngineRequest::RouteKeyEvent(KeyRouteRequest {
                     phase: KeyEventPhase::Down,
-                    stroke: KeyStrokeView {
+                    stroke: KeyStroke {
                         virtual_key: 0xBC,
                         unicode: Some(','),
                         ..Default::default()
                     },
-                    context: KeyContext {
+                    context: KeyRoutingContext {
                         input_mode: InputMode::Chinese,
                         ..Default::default()
                     },

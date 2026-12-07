@@ -13,7 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use yivacy_ipc::engine::{
-    decode_engine_response_envelope, encode_framed_engine_request_into, error_code, ClientRole,
+    decode_engine_response_frame, encode_framed_engine_request_into, error_code, ClientRole,
     EngineRequest, EngineResponse, KeyPreflightRule, TextEdit, ENGINE_PIPE_NAME,
 };
 use yivacy_ipc::HostCandidateBatch;
@@ -294,17 +294,12 @@ impl EngineClient {
         };
 
         let response = self.shared.sync_waiter.wait()?;
-        match validate_response(request, response) {
-            Ok(EngineResponse::Error { code }) if code == error_code::HELLO_REQUIRED => {
-                self.shared.shutdown_if_generation(generation);
-                Err(EngineClientError::Backend(code))
-            }
-            Ok(valid) => Ok(valid),
-            Err(error) => {
-                self.shared.shutdown_if_generation(generation);
-                Err(error)
-            }
+        if matches!(response, EngineResponse::Error { code } if code == error_code::HELLO_REQUIRED)
+        {
+            self.shared.shutdown_if_generation(generation);
+            return Err(EngineClientError::Backend(error_code::HELLO_REQUIRED));
         }
+        Ok(response)
     }
 }
 
@@ -384,58 +379,6 @@ fn map_pipe_error(error: PipeError) -> EngineClientError {
     }
 }
 
-fn map_exchange_error(error: engine_transport::ExchangeError) -> EngineClientError {
-    match error {
-        engine_transport::ExchangeError::Connect(err)
-        | engine_transport::ExchangeError::Write(err)
-        | engine_transport::ExchangeError::Read(err) => map_pipe_error(err),
-        engine_transport::ExchangeError::Disconnected => {
-            EngineClientError::Io(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
-        }
-        engine_transport::ExchangeError::Encode(code)
-        | engine_transport::ExchangeError::Decode(code) => {
-            EngineClientError::Contract(code.as_u32())
-        }
-        engine_transport::ExchangeError::Rejected(code) => EngineClientError::Backend(code),
-        engine_transport::ExchangeError::UnexpectedGreeting => {
-            EngineClientError::Contract(yivacy_ipc::ProtocolErrorCode::InvalidPayload.as_u32())
-        }
-    }
-}
-
-fn validate_response(
-    request: &EngineRequest,
-    response: EngineResponse,
-) -> Result<EngineResponse, EngineClientError> {
-    let valid = matches!(
-        (request, &response),
-        (_, EngineResponse::Error { .. })
-            | (
-                EngineRequest::Attach
-                    | EngineRequest::Cancel
-                    | EngineRequest::CommitCandidate { .. },
-                EngineResponse::Update(_),
-            )
-            | (
-                EngineRequest::RouteKeyEvent(_),
-                EngineResponse::KeyDecision(_)
-            )
-            | (EngineRequest::Status, EngineResponse::Status(_))
-            | (EngineRequest::Shutdown { .. }, EngineResponse::Shutdown)
-            | (
-                EngineRequest::OpenSettings | EngineRequest::Detach,
-                EngineResponse::Ack
-            )
-    );
-    if valid {
-        Ok(response)
-    } else {
-        Err(EngineClientError::Contract(
-            yivacy_ipc::ProtocolErrorCode::InvalidPayload.as_u32(),
-        ))
-    }
-}
-
 fn run_client_loop(shared: Arc<Shared>) {
     while !shared.stop.load(Ordering::Acquire) {
         let Some(mut stream) = greet(&shared) else {
@@ -466,12 +409,12 @@ fn read_connection(shared: &Arc<Shared>, stream: &mut PipeStream) {
                 break;
             }
         }
-        let Ok(envelope) = decode_engine_response_envelope(&frame) else {
+        let Ok((request_id, response)) = decode_engine_response_frame(&frame) else {
             debug::debug_log!("engine", "rejected response envelope");
             break;
         };
-        if envelope.request_id == 0 {
-            let push = match envelope.response {
+        if request_id == 0 {
+            let push = match response {
                 EngineResponse::PushEdit(edit) => TsfPush::Edit(edit),
                 EngineResponse::PushHostCandidates(batch) => TsfPush::HostCandidates(batch),
                 _ => {
@@ -485,9 +428,7 @@ fn read_connection(shared: &Arc<Shared>, stream: &mut PipeStream) {
             shared.wake();
             continue;
         }
-        let _ = shared
-            .sync_waiter
-            .deliver(envelope.request_id, Ok(envelope.response));
+        let _ = shared.sync_waiter.deliver(request_id, Ok(response));
     }
 }
 
@@ -515,8 +456,7 @@ fn greet(shared: &Shared) -> Option<PipeStream> {
         &shared.client_id,
         ClientRole::Tsf,
         deadline,
-    )
-    .map_err(map_exchange_error);
+    );
     match greeting {
         Ok(hello) => {
             let reader_stream = stream.clone();

@@ -106,8 +106,7 @@ macro_rules! yivacy_tests {
         use std::path::Path;
         yivacy_tests!(temp_dir);
         use yivacy_ipc::engine::{
-            decode_engine_response_envelope, encode_framed_engine_request_into, ClientRole,
-            EngineResponseEnvelope,
+            decode_engine_response_frame, encode_framed_engine_request_into, ClientRole,
         };
         use yivacy_ipc::{
             CandidateItem, CandidateSnapshot, ScreenRect, UiPush, FRAME_HEADER_BYTES,
@@ -138,13 +137,12 @@ macro_rules! yivacy_tests {
             }
         }
 
-        fn decode_framed_envelope(bytes: &[u8]) -> (EngineResponseEnvelope, usize) {
+        fn decode_framed_envelope(bytes: &[u8]) -> ((u64, EngineResponse), usize) {
             let len = u32::from_be_bytes(bytes[..FRAME_HEADER_BYTES].try_into().unwrap()) as usize;
-            let env = decode_engine_response_envelope(
-                &bytes[FRAME_HEADER_BYTES..FRAME_HEADER_BYTES + len],
-            )
-            .unwrap();
-            (env, FRAME_HEADER_BYTES + len)
+            let frame =
+                decode_engine_response_frame(&bytes[FRAME_HEADER_BYTES..FRAME_HEADER_BYTES + len])
+                    .unwrap();
+            (frame, FRAME_HEADER_BYTES + len)
         }
 
         #[test]
@@ -156,15 +154,15 @@ macro_rules! yivacy_tests {
             let (first, used) = decode_framed_envelope(&out);
             let (last, used2) = decode_framed_envelope(&out[used..]);
             assert_eq!(used + used2, out.len());
-            assert_eq!(first.request_id, 0);
-            assert_eq!(last.request_id, 0);
+            assert_eq!(first.0, 0);
+            assert_eq!(last.0, 0);
             assert!(matches!(
-                first.response,
+                first.1,
                 EngineResponse::UiPush(UiPush::Snapshot(ref s))
                     if s.candidates.len() == CANDIDATES_PER_TRANSFER_PAGE
             ));
             assert!(matches!(
-                last.response,
+                last.1,
                 EngineResponse::UiPush(UiPush::Append { ref candidates })
                     if candidates.len() == CANDIDATES_PER_TRANSFER_PAGE + 2
             ));
@@ -176,9 +174,9 @@ macro_rules! yivacy_tests {
             .unwrap();
             let (single, single_used) = decode_framed_envelope(&out);
             assert_eq!(single_used, out.len());
-            assert_eq!(single.request_id, 0);
+            assert_eq!(single.0, 0);
             assert!(matches!(
-                single.response,
+                single.1,
                 EngineResponse::UiPush(UiPush::Snapshot(ref s))
                     if s.candidates.len() == CANDIDATES_PER_TRANSFER_PAGE
             ));
@@ -246,7 +244,7 @@ macro_rules! yivacy_tests {
                 ConfigKeyModifiers as KeyModifiers, ConfigKeyOutput as KeyOutput,
                 ConfigKeyPattern as KeyPattern, KeyEventPhase, LearningEvent, LearningSink,
             };
-            use yivacy_ipc::engine::{KeyContext, KeyRouteRequest, KeyStrokeView};
+            use yivacy_ipc::engine::{KeyRouteRequest, KeyRoutingContext, KeyStroke};
 
             struct DropSentinelSink(Arc<AtomicBool>);
             impl LearningSink for DropSentinelSink {
@@ -344,7 +342,7 @@ macro_rules! yivacy_tests {
                 let bytes = read_frame_timeout(stream, Duration::from_secs(2))
                     .unwrap()
                     .unwrap();
-                decode_engine_response_envelope(&bytes).unwrap()
+                decode_engine_response_frame(&bytes).unwrap()
             };
 
             let mut ui = PipeStream::connect(&pipe_name, Duration::from_secs(2)).unwrap();
@@ -356,13 +354,7 @@ macro_rules! yivacy_tests {
                     role: ClientRole::Ui,
                 },
             );
-            assert!(matches!(
-                recv(&mut ui),
-                EngineResponseEnvelope {
-                    request_id: 1,
-                    response: EngineResponse::Hello(_)
-                }
-            ));
+            assert!(matches!(recv(&mut ui), (1, EngineResponse::Hello(_))));
 
             let mut tsf = PipeStream::connect(&pipe_name, Duration::from_secs(2)).unwrap();
             send(
@@ -375,20 +367,12 @@ macro_rules! yivacy_tests {
             );
             assert!(matches!(
                 recv(&mut tsf),
-                EngineResponseEnvelope {
-                    request_id: 1,
-                    response: EngineResponse::Hello(ref hello),
-                } if !hello.debug_logging && hello.key_preflight.len() == 3
+                (1, EngineResponse::Hello(ref hello))
+                    if !hello.debug_logging && hello.key_preflight.len() == 3
             ));
 
             send(&mut tsf, 2, &EngineRequest::Attach);
-            assert!(matches!(
-                recv(&mut tsf),
-                EngineResponseEnvelope {
-                    request_id: 2,
-                    response: EngineResponse::Update(_)
-                }
-            ));
+            assert!(matches!(recv(&mut tsf), (2, EngineResponse::Update(_))));
 
             send(
                 &mut tsf,
@@ -409,12 +393,12 @@ macro_rules! yivacy_tests {
                     req_id,
                     &EngineRequest::RouteKeyEvent(KeyRouteRequest {
                         phase: KeyEventPhase::Down,
-                        stroke: KeyStrokeView {
+                        stroke: KeyStroke {
                             virtual_key: vk,
                             unicode: Some(ch),
                             ..Default::default()
                         },
-                        context: KeyContext {
+                        context: KeyRoutingContext {
                             input_mode: yivacy_engine::ConfigInputMode::Chinese,
                             ..Default::default()
                         },
@@ -422,19 +406,13 @@ macro_rules! yivacy_tests {
                 );
                 assert!(matches!(
                     recv(&mut tsf),
-                    EngineResponseEnvelope {
-                        request_id,
-                        response: EngineResponse::KeyDecision(_)
-                    } if request_id == req_id
+                    (request_id, EngineResponse::KeyDecision(_)) if request_id == req_id
                 ));
             }
 
             let push_env = recv(&mut ui);
             let (cand_id, rev) = match push_env {
-                EngineResponseEnvelope {
-                    request_id: 0,
-                    response: EngineResponse::UiPush(UiPush::Snapshot(s)),
-                } => {
+                (0, EngineResponse::UiPush(UiPush::Snapshot(s))) => {
                     assert!(s.visible && s.selectable);
                     (s.candidates[0].id, s.revision)
                 }
@@ -453,34 +431,20 @@ macro_rules! yivacy_tests {
             let tsf_push = recv(&mut tsf);
             assert!(matches!(
                 tsf_push,
-                EngineResponseEnvelope {
-                    request_id: 0,
-                    response: EngineResponse::PushEdit(ref edit),
-                } if edit.commit.as_deref() == Some("你") && edit.end_composition
+                (0, EngineResponse::PushEdit(ref edit))
+                    if edit.commit.as_deref() == Some("你") && edit.end_composition
             ));
             let ui_hide = recv(&mut ui);
             assert!(matches!(
                 ui_hide,
-                EngineResponseEnvelope {
-                    request_id: 0,
-                    response: EngineResponse::UiPush(UiPush::State(ref state)),
-                } if !state.visible
+                (0, EngineResponse::UiPush(UiPush::State(ref state))) if !state.visible
             ));
 
             send(&mut tsf, 6, &EngineRequest::Shutdown { include_ui: true });
-            assert_eq!(
-                recv(&mut tsf),
-                EngineResponseEnvelope {
-                    request_id: 6,
-                    response: EngineResponse::Shutdown
-                }
-            );
+            assert_eq!(recv(&mut tsf), (6, EngineResponse::Shutdown));
             assert!(matches!(
                 recv(&mut ui),
-                EngineResponseEnvelope {
-                    request_id: 0,
-                    response: EngineResponse::UiPush(UiPush::Shutdown)
-                }
+                (0, EngineResponse::UiPush(UiPush::Shutdown))
             ));
             assert!(host_dropped.load(Ordering::SeqCst));
             assert!(server_thread.join().unwrap());

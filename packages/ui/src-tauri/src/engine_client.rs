@@ -28,13 +28,16 @@ fn exchange_error(error: engine::ExchangeError) -> UiError {
     })
 }
 
-fn engine_exchange_once(
+fn exchange_expect<T>(
     client_id: &str,
     request: &EngineRequest,
     exchange_timeout: Duration,
-) -> Result<EngineResponse, UiError> {
-    engine::exchange_once(client_id, request, CONNECT_TIMEOUT, exchange_timeout)
-        .map_err(exchange_error)
+    prefix: &str,
+    pick: impl FnOnce(EngineResponse) -> Option<T>,
+) -> Result<T, UiError> {
+    let response = engine::exchange_once(client_id, request, CONNECT_TIMEOUT, exchange_timeout)
+        .map_err(exchange_error)?;
+    expect_response(response, prefix, pick)
 }
 
 fn expect_response<T>(
@@ -51,15 +54,16 @@ fn expect_response<T>(
 }
 
 pub(crate) fn query_engine_status() -> Result<EngineStatus, UiError> {
-    let response = engine_exchange_once(
+    exchange_expect(
         "settings-ui-status",
         &EngineRequest::Status,
         DEFAULT_EXCHANGE_TIMEOUT,
-    )?;
-    expect_response(response, "engine_status", |response| match response {
-        EngineResponse::Status(status) => Some(status),
-        _ => None,
-    })
+        "engine_status",
+        |response| match response {
+            EngineResponse::Status(status) => Some(status),
+            _ => None,
+        },
+    )
 }
 
 fn page_request(layer: UserDictionaryLayer, offset: u64, page_size: u8) -> EngineRequest {
@@ -83,12 +87,16 @@ pub(crate) fn exchange_user_dictionary_page(
     offset: u64,
     page_size: u8,
 ) -> Result<UserDictionaryPageResponse, UiError> {
-    let response = engine_exchange_once(
+    exchange_expect(
         client_id,
         &page_request(layer, offset, page_size),
         DEFAULT_EXCHANGE_TIMEOUT,
-    )?;
-    expect_page(response)
+        "user_dictionary",
+        |response| match response {
+            EngineResponse::UserDictionaryPage(page) => Some(page),
+            _ => None,
+        },
+    )
 }
 
 pub(crate) fn query_user_dictionary_counts() -> Result<UserDictionaryCounts, UiError> {
@@ -110,27 +118,30 @@ pub(crate) fn query_user_dictionary_counts() -> Result<UserDictionaryCounts, UiE
     })
 }
 
-pub(crate) fn exchange_user_dictionary_request(
+pub(crate) fn exchange_user_dictionary_ack(
     request: &EngineRequest,
     client_id: &str,
 ) -> Result<(), UiError> {
-    let response = engine_exchange_once(client_id, request, DEFAULT_EXCHANGE_TIMEOUT)?;
-    expect_response(response, "user_dictionary", |response| match response {
-        EngineResponse::Ack => Some(()),
-        _ => None,
-    })
+    exchange_expect(
+        client_id,
+        request,
+        DEFAULT_EXCHANGE_TIMEOUT,
+        "user_dictionary",
+        |response| (response == EngineResponse::Ack).then_some(()),
+    )
 }
 
 pub(crate) fn exchange_user_dictionary_transfer<T>(
     request: &EngineRequest,
     reply: impl FnOnce(EngineResponse) -> Option<T>,
 ) -> Result<T, UiError> {
-    let response = engine_exchange_once(
+    exchange_expect(
         "settings-ui-dictionary-transfer",
         request,
         DICTIONARY_TRANSFER_TIMEOUT,
-    )?;
-    expect_response(response, "user_dictionary", reply)
+        "user_dictionary",
+        reply,
+    )
 }
 
 pub(crate) fn is_engine_offline(error: &UiError) -> bool {
@@ -149,13 +160,11 @@ pub(crate) fn optional_engine_result<T>(result: Result<T, UiError>) -> Result<Op
 }
 
 pub(crate) fn request_engine_shutdown() -> Result<(), UiError> {
-    let response = engine_exchange_once(
+    exchange_expect(
         "settings-ui-restart",
         &EngineRequest::Shutdown { include_ui: false },
         SHUTDOWN_EXCHANGE_TIMEOUT,
-    )?;
-    expect_response(response, "engine_shutdown", |response| match response {
-        EngineResponse::Shutdown => Some(()),
-        _ => None,
-    })
+        "engine_shutdown",
+        |response| (response == EngineResponse::Shutdown).then_some(()),
+    )
 }

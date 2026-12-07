@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use yivacy_engine::{
     Action, CandidateQuery, CandidateQueryResult, ConfigKeyMapping, Engine, EngineOpenOptions,
-    EngineOpenStage, ErrorCode, ExtensionResources, HandleResult, KeyInputEvent, KeyRoutingContext,
+    EngineOpenStage, ErrorCode, ExtensionResources, HandleResult, KeyInputEvent,
     KeyRoutingDecision, LearningSink, NeuralRerankerInputs, Session, Snapshot, SnapshotStatus,
     YivacyError,
 };
@@ -19,7 +19,7 @@ use yivacy_ipc::candidate::{key_candidate_viewport, valid_page_starts};
 use yivacy_ipc::engine::{
     error_code, ClientRole, EngineHello, EngineRequest, EngineResponse, EngineStatus, InputMode,
     KeyCandidateViewport, KeyDecisionResponse, KeyEffect, KeyPreflightRule, KeyRouteRequest,
-    TextEdit, UserDataExportRequest, UserDictionaryPageResponse,
+    TextEdit, UserDictionaryPageResponse,
 };
 use yivacy_ipc::{
     validate_identifier, CandidateIntent, CandidateItem, CandidateNav, CandidateSnapshot,
@@ -31,8 +31,13 @@ use yivacy_user::LearningStore;
 use super::{error_response, view};
 
 pub type ConnectionId = u64;
-pub(crate) type RequestId = u64;
 pub(crate) type QueryId = u64;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ReplyTarget {
+    pub(crate) connection: ConnectionId,
+    pub(crate) request_id: u64,
+}
 
 const DEFAULT_PAGE_SIZE: usize = 7;
 
@@ -161,16 +166,17 @@ impl UiOpenTarget {
 /// Result of one host transition: completed replies, async pushes, scheduled work, and lifecycle flags.
 #[derive(Default)]
 pub(crate) struct HostStep {
-    pub(crate) replies: Vec<(RequestId, EngineResponse)>,
+    pub(crate) replies: Vec<(ReplyTarget, EngineResponse)>,
     pub(crate) pushes: Vec<HostPush>,
     pub(crate) close_connections: Vec<ConnectionId>,
     pub(crate) work: Option<HostWork>,
     pub(crate) dictionary_transfer: Option<HostDictionaryTransfer>,
-    pub(crate) shutdown_requested: bool,
+    pub(crate) shutdown_connection: Option<ConnectionId>,
     pub(crate) spawn_ui: Option<UiOpenTarget>,
 }
 
 pub(crate) struct HostDictionaryTransfer {
+    pub(crate) target: ReplyTarget,
     root: DataRoot,
     stage: String,
     process_id: u32,
@@ -179,18 +185,22 @@ pub(crate) struct HostDictionaryTransfer {
 }
 
 impl HostDictionaryTransfer {
-    pub(crate) fn run(self) -> EngineResponse {
+    pub(crate) fn run(self) -> (ReplyTarget, EngineResponse) {
+        let target = self.target;
         let Ok(path) = self
             .root
             .user_dictionary_transfer_path(&self.stage, self.process_id)
         else {
-            return error_response(ProtocolErrorCode::InvalidPayload.as_u32());
+            return (
+                target,
+                error_response(ProtocolErrorCode::InvalidPayload.as_u32()),
+            );
         };
         if let Some(engine) = self.import_engine {
             let Ok(bytes) = std::fs::read(path) else {
-                return error_response(error_code::INTERNAL);
+                return (target, error_response(error_code::INTERNAL));
             };
-            return self
+            let response = self
                 .store
                 .import_permanent_dictionary(&bytes, move |code, text| {
                     engine.has_dictionary_entry(code, text)
@@ -199,22 +209,40 @@ impl HostDictionaryTransfer {
                     |error| error_response(error.code().as_u32()),
                     EngineResponse::UserDictionaryImported,
                 );
+            return (target, response);
         }
-        match self.store.export_permanent_dictionary() {
+        let response = match self.store.export_permanent_dictionary() {
             Ok(bytes) if yivacy_host::files::write_atomic(&path, &bytes).is_ok() => {
                 EngineResponse::Ack
             }
             _ => error_response(error_code::INTERNAL),
-        }
+        };
+        (target, response)
     }
 }
 
 impl HostStep {
-    fn reply(request_id: RequestId, response: EngineResponse) -> Self {
+    fn reply(connection: ConnectionId, request_id: u64, response: EngineResponse) -> Self {
         Self {
-            replies: vec![(request_id, response)],
+            replies: vec![(
+                ReplyTarget {
+                    connection,
+                    request_id,
+                },
+                response,
+            )],
             ..Self::default()
         }
+    }
+
+    fn push_reply(&mut self, connection: ConnectionId, request_id: u64, response: EngineResponse) {
+        self.replies.push((
+            ReplyTarget {
+                connection,
+                request_id,
+            },
+            response,
+        ));
     }
 }
 
@@ -420,7 +448,7 @@ struct ActiveSession {
     owner: ConnectionId,
     session: Session,
     query_in_flight: Option<QueryId>,
-    deferred_key: Option<(RequestId, KeyRouteRequest)>,
+    deferred_key: Option<(u64, KeyRouteRequest)>,
     presentation: Option<PresentationState>,
     projection: CandidateProjection,
     delivered_ui: Option<DeliveredUi>,
@@ -782,7 +810,11 @@ impl EngineHost {
     #[cfg(test)]
     pub fn handle(&mut self, connection: ConnectionId, request: EngineRequest) -> EngineResponse {
         let mut step = self.handle_with_step(connection, request);
-        if let Some(index) = step.replies.iter().position(|(id, _)| *id == 1) {
+        if let Some(index) = step
+            .replies
+            .iter()
+            .position(|(target, _)| target.connection == connection && target.request_id == 1)
+        {
             step.replies.swap_remove(index).1
         } else {
             EngineResponse::Ack
@@ -799,16 +831,16 @@ impl EngineHost {
         let mut all_pushes = std::mem::take(&mut step.pushes);
         let mut all_closes = std::mem::take(&mut step.close_connections);
         let mut spawn_ui = step.spawn_ui;
-        let shutdown = step.shutdown_requested;
+        let shutdown = step.shutdown_connection;
         loop {
             if step.work.is_none() {
                 if let Some(transfer) = step.dictionary_transfer.take() {
-                    step.replies.push((1, transfer.run()));
+                    step.replies.push(transfer.run());
                 }
                 step.pushes = all_pushes;
                 step.close_connections = all_closes;
                 step.spawn_ui = spawn_ui;
-                step.shutdown_requested = shutdown;
+                step.shutdown_connection = shutdown;
                 return step;
             }
             let work = step.work.take().expect("work checked");
@@ -824,7 +856,7 @@ impl EngineHost {
     /// Applies one IPC request or notification on a connection with its transport PID.
     pub(crate) fn handle_request(
         &mut self,
-        request_id: RequestId,
+        request_id: u64,
         connection: ConnectionId,
         process_id: u32,
         request: EngineRequest,
@@ -834,7 +866,11 @@ impl EngineHost {
         }
 
         let Some(role) = self.client_role(connection) else {
-            return HostStep::reply(request_id, error_response(error_code::HELLO_REQUIRED));
+            return HostStep::reply(
+                connection,
+                request_id,
+                error_response(error_code::HELLO_REQUIRED),
+            );
         };
 
         let imports_dictionary = matches!(request, EngineRequest::UserDictionaryImport { .. });
@@ -855,7 +891,7 @@ impl EngineHost {
             EngineRequest::UpdatePresentation { anchor, custom_ui } => {
                 self.update_presentation(request_id, connection, anchor, custom_ui)
             }
-            EngineRequest::OpenSettings => self.open_settings(request_id),
+            EngineRequest::OpenSettings => self.open_settings(connection, request_id),
             EngineRequest::UiSelect {
                 candidate_id,
                 snapshot_revision,
@@ -869,27 +905,32 @@ impl EngineHost {
             EngineRequest::UiViewport(viewport) => {
                 self.ui_viewport(request_id, connection, role, viewport)
             }
-            EngineRequest::Status => {
-                HostStep::reply(request_id, EngineResponse::Status(self.status()))
-            }
+            EngineRequest::Status => HostStep::reply(
+                connection,
+                request_id,
+                EngineResponse::Status(self.status()),
+            ),
             EngineRequest::UserDictionaryPage(page) => HostStep::reply(
+                connection,
                 request_id,
                 self.user_dictionary_page(page.layer, page.offset, page.page_size),
             ),
             EngineRequest::UserDictionaryDelete(delete) => HostStep::reply(
+                connection,
                 request_id,
                 self.with_learning(|store| {
                     store.delete_dictionary_entry(delete.layer, delete.code, delete.text)
                 })
                 .map_or_else(|response| response, |()| EngineResponse::Ack),
             ),
-            EngineRequest::UserDictionaryClear(clear) => HostStep::reply(
+            EngineRequest::UserDictionaryClear { scope } => HostStep::reply(
+                connection,
                 request_id,
-                self.with_learning(|store| store.clear_dictionary(clear.scope))
+                self.with_learning(|store| store.clear_dictionary(scope))
                     .map_or_else(|response| response, |()| EngineResponse::Ack),
             ),
-            EngineRequest::UserDataExport(export) => {
-                HostStep::reply(request_id, self.export_user_data(export))
+            EngineRequest::UserDataExport { path } => {
+                HostStep::reply(connection, request_id, self.export_user_data(&path))
             }
             EngineRequest::UserDictionaryImport { stage }
             | EngineRequest::UserDictionaryExport { stage } => {
@@ -900,15 +941,27 @@ impl EngineHost {
                     )
                 {
                     return HostStep::reply(
+                        connection,
                         request_id,
                         error_response(ProtocolErrorCode::InvalidPayload.as_u32()),
                     );
                 }
                 let (Some(root), Some(store)) = (&self.data_root, &self.learning) else {
-                    return HostStep::reply(request_id, error_response(error_code::INTERNAL));
+                    return HostStep::reply(
+                        connection,
+                        request_id,
+                        error_response(error_code::INTERNAL),
+                    );
                 };
+                if request_id == 0 {
+                    return HostStep::default();
+                }
                 HostStep {
                     dictionary_transfer: Some(HostDictionaryTransfer {
+                        target: ReplyTarget {
+                            connection,
+                            request_id,
+                        },
                         root: root.clone(),
                         stage,
                         process_id,
@@ -920,8 +973,14 @@ impl EngineHost {
             }
             EngineRequest::Shutdown { include_ui } => {
                 let mut step = HostStep {
-                    replies: vec![(request_id, EngineResponse::Shutdown)],
-                    shutdown_requested: true,
+                    replies: vec![(
+                        ReplyTarget {
+                            connection,
+                            request_id,
+                        },
+                        EngineResponse::Shutdown,
+                    )],
+                    shutdown_connection: Some(connection),
                     ..HostStep::default()
                 };
                 if include_ui {
@@ -1049,7 +1108,7 @@ impl EngineHost {
 
     fn hello(
         &mut self,
-        request_id: RequestId,
+        request_id: u64,
         connection: ConnectionId,
         process_id: u32,
         client_id: String,
@@ -1057,20 +1116,22 @@ impl EngineHost {
     ) -> HostStep {
         if !validate_identifier(&client_id) {
             return HostStep::reply(
+                connection,
                 request_id,
                 error_response(ProtocolErrorCode::InvalidPayload.as_u32()),
             );
         }
         let mut step = self.disconnect(connection);
         self.clients.insert(connection, Client { process_id, role });
-        step.replies.push((
+        step.push_reply(
+            connection,
             request_id,
             EngineResponse::Hello(EngineHello {
                 debug_logging: self.debug_logging,
                 key_preflight: self.key_preflight.clone(),
                 needs_dictionary_guide: self.needs_dictionary_guide && !self.guide_prompted,
             }),
-        ));
+        );
         if role == ClientRole::Ui {
             if let Some(old_ui) = self.ui_connection.replace(connection) {
                 if old_ui != connection {
@@ -1105,10 +1166,11 @@ impl EngineHost {
     fn clear_session(&mut self, step: &mut HostStep) {
         if let Some(mut active) = self.session.take() {
             if let Some((key_request_id, _)) = active.deferred_key.take() {
-                step.replies.push((
+                step.push_reply(
+                    active.owner,
                     key_request_id,
                     error_response(error_code::NO_ACTIVE_SESSION),
-                ));
+                );
             }
             let anchor = active
                 .presentation
@@ -1117,7 +1179,7 @@ impl EngineHost {
         }
     }
 
-    fn attach(&mut self, request_id: RequestId, connection: ConnectionId) -> HostStep {
+    fn attach(&mut self, request_id: u64, connection: ConnectionId) -> HostStep {
         let mut step = HostStep::default();
         self.clear_session(&mut step);
         let session = self
@@ -1125,15 +1187,14 @@ impl EngineHost {
             .new_session_with_key_mappings(self.key_mappings.clone());
         let edit = view::text_edit(session.snapshot(), session.teardown_policy());
         self.session = Some(ActiveSession::new(connection, session));
-        step.replies
-            .push((request_id, EngineResponse::Update(edit)));
+        step.push_reply(connection, request_id, EngineResponse::Update(edit));
         step
     }
 
-    fn detach(&mut self, request_id: RequestId, connection: ConnectionId) -> HostStep {
+    fn detach(&mut self, request_id: u64, connection: ConnectionId) -> HostStep {
         let mut step = HostStep::default();
         self.clear_session_if_owned(connection, &mut step);
-        step.replies.push((request_id, EngineResponse::Ack));
+        step.push_reply(connection, request_id, EngineResponse::Ack);
         step
     }
 
@@ -1176,7 +1237,7 @@ impl EngineHost {
 
     fn start_route_key(
         &mut self,
-        request_id: RequestId,
+        request_id: u64,
         connection: ConnectionId,
         mut route: KeyRouteRequest,
     ) -> HostStep {
@@ -1185,7 +1246,11 @@ impl EngineHost {
             .as_mut()
             .filter(|active| active.owner == connection)
         else {
-            return HostStep::reply(request_id, error_response(error_code::NO_ACTIVE_SESSION));
+            return HostStep::reply(
+                connection,
+                request_id,
+                error_response(error_code::NO_ACTIVE_SESSION),
+            );
         };
 
         if route.context.viewport.is_none() && active.custom_ui() {
@@ -1195,12 +1260,15 @@ impl EngineHost {
             );
         }
 
-        let (event, context) = key_routing_input(&route);
+        let event = KeyInputEvent {
+            phase: route.phase,
+            stroke: route.stroke,
+        };
         if active.query_in_flight.is_some()
             && active.deferred_key.is_none()
             && active
                 .session
-                .can_join_pending_query_for_key(event, &context)
+                .can_join_pending_query_for_key(event, &route.context)
         {
             active.deferred_key = Some((request_id, route));
             return HostStep::default();
@@ -1208,10 +1276,14 @@ impl EngineHost {
 
         let custom_ui = active.custom_ui();
         let was_composing = !active.session.snapshot().preedit.is_empty();
-        let decision = match active.session.route_key_event(event, &context) {
+        let decision = match active.session.route_key_event(event, &route.context) {
             Ok(decision) => decision,
             Err(failure) => {
-                return HostStep::reply(request_id, error_response(failure.code().as_u32()));
+                return HostStep::reply(
+                    connection,
+                    request_id,
+                    error_response(failure.code().as_u32()),
+                );
             }
         };
 
@@ -1228,12 +1300,17 @@ impl EngineHost {
             let cancelled = match active.session.handle(Action::Cancel) {
                 Ok(result) => result,
                 Err(failure) => {
-                    return HostStep::reply(request_id, error_response(failure.code().as_u32()));
+                    return HostStep::reply(
+                        connection,
+                        request_id,
+                        error_response(failure.code().as_u32()),
+                    );
                 }
             };
             let (edit, composition_ended) =
                 active.apply_text_update(&cancelled.snapshot, &mut self.next_snapshot_revision);
-            step.replies.push((
+            step.push_reply(
+                connection,
                 request_id,
                 EngineResponse::KeyDecision(KeyDecisionResponse {
                     disposition: decision.disposition,
@@ -1242,7 +1319,7 @@ impl EngineHost {
                     awaits_release: decision.awaits_release,
                     guide_triggered: true,
                 }),
-            ));
+            );
             self.reconcile_after_snapshot(composition_ended, &mut step);
             self.queue_open_ui(UiOpenTarget::Guide, &mut step);
             return step;
@@ -1264,8 +1341,11 @@ impl EngineHost {
                 response.effect = decision.effect;
             }
         }
-        step.replies
-            .push((request_id, EngineResponse::KeyDecision(response)));
+        step.push_reply(
+            connection,
+            request_id,
+            EngineResponse::KeyDecision(response),
+        );
 
         let composition_ended = decision.snapshot.as_deref().is_some_and(|snapshot| {
             active.projection.apply_snapshot(
@@ -1282,7 +1362,7 @@ impl EngineHost {
 
     fn update_session_text(
         &mut self,
-        request_id: RequestId,
+        request_id: u64,
         connection: ConnectionId,
         operation: impl FnOnce(&mut Session) -> Result<HandleResult, YivacyError>,
     ) -> HostStep {
@@ -1291,24 +1371,32 @@ impl EngineHost {
             .as_mut()
             .filter(|active| active.owner == connection)
         else {
-            return HostStep::reply(request_id, error_response(error_code::NO_ACTIVE_SESSION));
+            return HostStep::reply(
+                connection,
+                request_id,
+                error_response(error_code::NO_ACTIVE_SESSION),
+            );
         };
         let result = match operation(&mut active.session) {
             Ok(result) => result,
             Err(failure) => {
-                return HostStep::reply(request_id, error_response(failure.code().as_u32()));
+                return HostStep::reply(
+                    connection,
+                    request_id,
+                    error_response(failure.code().as_u32()),
+                );
             }
         };
         let (edit, composition_ended) =
             active.apply_text_update(&result.snapshot, &mut self.next_snapshot_revision);
-        let mut step = HostStep::reply(request_id, EngineResponse::Update(edit));
+        let mut step = HostStep::reply(connection, request_id, EngineResponse::Update(edit));
         self.reconcile_after_snapshot(composition_ended, &mut step);
         step
     }
 
     fn update_presentation(
         &mut self,
-        request_id: RequestId,
+        request_id: u64,
         connection: ConnectionId,
         anchor: ScreenRect,
         custom_ui: bool,
@@ -1318,16 +1406,20 @@ impl EngineHost {
             .as_mut()
             .filter(|active| active.owner == connection)
         else {
-            return HostStep::reply(request_id, error_response(error_code::NO_ACTIVE_SESSION));
+            return HostStep::reply(
+                connection,
+                request_id,
+                error_response(error_code::NO_ACTIVE_SESSION),
+            );
         };
         active.presentation = Some(PresentationState { anchor, custom_ui });
-        let mut step = HostStep::reply(request_id, EngineResponse::Ack);
+        let mut step = HostStep::reply(connection, request_id, EngineResponse::Ack);
         self.reconcile_active_session(&mut step);
         step
     }
 
-    fn open_settings(&mut self, request_id: RequestId) -> HostStep {
-        let mut step = HostStep::reply(request_id, EngineResponse::Ack);
+    fn open_settings(&mut self, connection: ConnectionId, request_id: u64) -> HostStep {
+        let mut step = HostStep::reply(connection, request_id, EngineResponse::Ack);
         self.queue_open_ui(UiOpenTarget::Settings, &mut step);
         step
     }
@@ -1347,13 +1439,13 @@ impl EngineHost {
 
     fn ui_select(
         &mut self,
-        request_id: RequestId,
+        request_id: u64,
         connection: ConnectionId,
         role: ClientRole,
         candidate_id: u32,
         snapshot_revision: u64,
     ) -> HostStep {
-        let mut step = HostStep::reply(request_id, EngineResponse::Ack);
+        let mut step = HostStep::reply(connection, request_id, EngineResponse::Ack);
         if role != ClientRole::Ui || self.ui_connection != Some(connection) {
             return step;
         }
@@ -1384,12 +1476,12 @@ impl EngineHost {
 
     fn ui_viewport(
         &mut self,
-        request_id: RequestId,
+        request_id: u64,
         connection: ConnectionId,
         role: ClientRole,
         viewport: CandidateViewport,
     ) -> HostStep {
-        let step = HostStep::reply(request_id, EngineResponse::Ack);
+        let step = HostStep::reply(connection, request_id, EngineResponse::Ack);
         if role != ClientRole::Ui || self.ui_connection != Some(connection) {
             return step;
         }
@@ -1428,12 +1520,12 @@ impl EngineHost {
         }
     }
 
-    fn export_user_data(&self, request: UserDataExportRequest) -> EngineResponse {
+    fn export_user_data(&self, path: &str) -> EngineResponse {
         let bytes = match self.with_learning(LearningStore::export_json) {
             Ok(bytes) => bytes,
             Err(response) => return response,
         };
-        match yivacy_host::files::write_atomic(std::path::Path::new(&request.path), &bytes) {
+        match yivacy_host::files::write_atomic(std::path::Path::new(path), &bytes) {
             Ok(()) => EngineResponse::Ack,
             Err(_) => error_response(error_code::INTERNAL),
         }
@@ -1442,21 +1534,6 @@ impl EngineHost {
 
 fn is_composition_ended(snapshot: &Snapshot) -> bool {
     matches!(snapshot.status, SnapshotStatus::Idle) || snapshot.preedit.is_empty()
-}
-
-fn key_routing_input(route: &KeyRouteRequest) -> (KeyInputEvent, KeyRoutingContext) {
-    (
-        KeyInputEvent {
-            phase: route.phase,
-            stroke: view::key_stroke(route.stroke),
-        },
-        KeyRoutingContext {
-            input_mode: route.context.input_mode,
-            viewport: route.context.viewport,
-            tap_chorded: route.context.tap_chorded,
-            preceded_by_digit: route.context.preceded_by_digit,
-        },
-    )
 }
 
 fn key_decision_response(session: &Session, decision: &KeyRoutingDecision) -> KeyDecisionResponse {

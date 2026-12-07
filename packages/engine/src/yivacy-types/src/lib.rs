@@ -132,55 +132,6 @@ impl fmt::Display for YivacyError {
 
 impl std::error::Error for YivacyError {}
 
-fn is_zero_u16(value: &u16) -> bool {
-    *value == 0
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
-/// One normalized platform key event.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-pub struct KeyStroke {
-    /// Native virtual-key code when available.
-    #[serde(default)]
-    pub virtual_key: u16,
-    /// Hardware scan code from the key message.
-    #[serde(default, skip_serializing_if = "is_zero_u16")]
-    pub scan_code: u16,
-    /// Extended-key bit from the key message.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub extended: bool,
-    /// True when the OS marked this key-down as an autorepeat.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub repeat: bool,
-    /// CapsLock toggle state observed for this key event.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub caps_lock: bool,
-    /// Unicode scalar associated with this key, if it is printable text.
-    #[serde(default)]
-    pub unicode: Option<char>,
-    /// Platform modifier flags.
-    #[serde(default)]
-    pub modifiers: KeyModifiers,
-}
-
-impl KeyStroke {
-    /// Creates a text-only key stroke for tests, scripts, and portable hosts.
-    pub const fn text(unicode: char) -> Self {
-        Self {
-            virtual_key: 0,
-            scan_code: 0,
-            extended: false,
-            repeat: false,
-            caps_lock: false,
-            unicode: Some(unicode),
-            modifiers: KeyModifiers(0),
-        }
-    }
-}
-
 /// A host action applied to one session snapshot.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
@@ -542,15 +493,6 @@ pub struct KeyInputEvent {
     pub stroke: KeyStroke,
 }
 
-/// Non-text state supplied by the host when routing a physical key.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct KeyRoutingContext {
-    pub input_mode: InputMode,
-    pub viewport: Option<KeyCandidateViewport>,
-    pub tap_chorded: bool,
-    pub preceded_by_digit: bool,
-}
-
 /// Engine decision produced for one routed key event.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct KeyRoutingDecision {
@@ -568,7 +510,7 @@ pub struct KeyRoutingDecision {
 pub use yivacy_rules::{
     key_codes, CandidateNav, InputMode, KeyCandidateViewport, KeyDisposition, KeyEffect,
     KeyEventPhase, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
-    KeyStrokeMatch,
+    KeyRoutingContext, KeyStroke, KeyStrokeMatch,
 };
 
 #[cfg(test)]

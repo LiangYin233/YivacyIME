@@ -8,8 +8,8 @@ use std::ptr::null_mut;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_engine::{
-    Action, CandidateQuery, CandidateQueryResult, EditResult, ErrorCode, HandleResult, KeyStroke,
-    Session, YivacyError,
+    Action, CandidateQuery, CandidateQueryResult, EditResult, ErrorCode, KeyStroke, Session,
+    Snapshot, YivacyError,
 };
 
 /// Opaque handle owning a single-thread-pinned [`Session`].
@@ -73,12 +73,12 @@ unsafe fn session_mut<'a>(
 
 fn build_handle_snapshot(
     session: &Session,
-    result: HandleResult,
+    snapshot: &Snapshot,
     candidates_changed: bool,
 ) -> YivacySnapshot {
     YivacySnapshot::from_engine(
-        &result.snapshot,
-        result.committed.as_ref(),
+        snapshot,
+        snapshot.committed.as_ref(),
         session.candidates_current(),
         candidates_changed,
         session.teardown_policy(),
@@ -86,13 +86,7 @@ fn build_handle_snapshot(
 }
 
 fn build_edit_snapshot(session: &Session, result: EditResult) -> YivacySnapshot {
-    YivacySnapshot::from_engine(
-        &result.snapshot,
-        result.snapshot.committed.as_ref(),
-        session.candidates_current(),
-        result.candidates_changed,
-        session.teardown_policy(),
-    )
+    build_handle_snapshot(session, &result.snapshot, result.candidates_changed)
 }
 
 /// # Safety
@@ -106,7 +100,7 @@ unsafe fn run_edit(
     ffi_guard(|| {
         // SAFETY: Forwarded from caller preconditions.
         let session = unsafe { session_mut(session, out_snapshot) }?;
-        let result = session.inner.edit_with_change(action)?;
+        let result = session.inner.edit(action)?;
         let projected = build_edit_snapshot(&session.inner, result);
         // SAFETY: `out_snapshot` is null or writable.
         unsafe {
@@ -122,13 +116,13 @@ unsafe fn run_edit(
 unsafe fn run_session_op(
     session: *mut YivacySession,
     out_snapshot: *mut *mut YivacySnapshot,
-    op: impl FnOnce(&mut Session) -> Result<(HandleResult, bool), YivacyError>,
+    op: impl FnOnce(&mut Session) -> Result<(Arc<Snapshot>, bool), YivacyError>,
 ) -> u32 {
     ffi_guard(|| {
         // SAFETY: Forwarded from caller preconditions.
         let session = unsafe { session_mut(session, out_snapshot) }?;
-        let (result, changed) = op(&mut session.inner)?;
-        let projected = build_handle_snapshot(&session.inner, result, changed);
+        let (snapshot, changed) = op(&mut session.inner)?;
+        let projected = build_handle_snapshot(&session.inner, &snapshot, changed);
         // SAFETY: `out_snapshot` is null or writable.
         unsafe {
             write_snapshot(out_snapshot, projected);
@@ -286,9 +280,7 @@ pub unsafe extern "C" fn yivacy_session_edit_insert_text(
         let session = unsafe { session_mut(session, out_snapshot) }?;
         // SAFETY: `utf8_text` is validated as NUL-terminated UTF-8.
         let text = unsafe { required_utf8_str(utf8_text) }?;
-        let result = session
-            .inner
-            .edit_with_change(Action::InsertText(text.to_owned()))?;
+        let result = session.inner.edit(Action::InsertText(text.to_owned()))?;
         let projected = build_edit_snapshot(&session.inner, result);
         // SAFETY: `out_snapshot` is null or writable.
         unsafe {
@@ -355,9 +347,9 @@ pub unsafe extern "C" fn yivacy_session_cancel(
     unsafe {
         run_session_op(session, out_snapshot, |s| {
             let was_current = s.candidates_current();
-            let result = s.handle(Action::Cancel)?;
-            let changed = was_current || !result.snapshot.candidates.is_empty();
-            Ok((result, changed))
+            let snapshot = s.handle(Action::Cancel)?;
+            let changed = was_current || !snapshot.candidates.is_empty();
+            Ok((snapshot, changed))
         })
     }
 }
@@ -376,9 +368,9 @@ pub unsafe extern "C" fn yivacy_session_reset(
     unsafe {
         run_session_op(session, out_snapshot, |s| {
             let was_current = s.candidates_current();
-            let result = s.handle(Action::Reset)?;
-            let changed = was_current || !result.snapshot.candidates.is_empty();
-            Ok((result, changed))
+            let snapshot = s.handle(Action::Reset)?;
+            let changed = was_current || !snapshot.candidates.is_empty();
+            Ok((snapshot, changed))
         })
     }
 }
@@ -474,9 +466,9 @@ pub unsafe extern "C" fn yivacy_session_select_candidate_deferred(
     // SAFETY: Forwarded from caller preconditions.
     unsafe {
         run_session_op(session, out_snapshot, |s| {
-            let result = s.select_candidate_deferred(candidate_id)?;
-            let changed = result.committed.is_some();
-            Ok((result, changed))
+            let snapshot = s.select_candidate_deferred(candidate_id)?;
+            let changed = snapshot.committed.is_some();
+            Ok((snapshot, changed))
         })
     }
 }
@@ -630,14 +622,14 @@ pub unsafe extern "C" fn yivacy_session_apply_query(
 
         // SAFETY: `session` is valid and uniquely borrowed for this call.
         let session = unsafe { &mut *session };
-        if let Some(handle_result) = session.inner.apply_candidate_query(boxed_result.inner)? {
+        if let Some(snapshot) = session.inner.apply_candidate_query(boxed_result.inner)? {
             if !out_applied.is_null() {
                 // SAFETY: `out_applied` is valid and writable.
                 unsafe {
                     *out_applied = true;
                 }
             }
-            let projected = build_handle_snapshot(&session.inner, handle_result, true);
+            let projected = build_handle_snapshot(&session.inner, &snapshot, true);
             // SAFETY: `out_snapshot` is null or writable.
             unsafe {
                 write_snapshot(out_snapshot, projected);

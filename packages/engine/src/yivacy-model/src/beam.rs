@@ -13,6 +13,7 @@ use crate::analysis::{
     edge_order, is_zero_penalty_full_spelling_edge, CandidateMatchKind, SegmentEdge,
     SegmentationAnalysis,
 };
+use crate::ranking::RankedEntry;
 use crate::scoring::{
     candidate_attributes, BeamModelSettings, BeamScoreCache, BeamScoringContext,
     PreparedEntryCache, PreparedEntryMetadata,
@@ -23,8 +24,8 @@ use cache::{
     BeamPrefixSnapshot,
 };
 use learned::{
-    add_learned_edges, suppress_redundant_beam_abbreviations, BeamEdge, BeamEdgeView,
-    LearnedBucket, PreparedBeamEdgeData,
+    add_learned_edges, suppress_redundant_beam_abbreviations, BeamEdge, LearnedBucket,
+    PreparedBeamEdgeData,
 };
 use path::{
     candidate_has_permanent_user_entry, embedded_ascii_reserve_slots, prune_paths, BeamPathReserve,
@@ -39,19 +40,9 @@ use std::sync::{Arc, Mutex};
 use yivacy_dict::MemoryDictionary;
 use yivacy_lm::{OctagramContextCache, OctagramModel};
 use yivacy_rules::{decoder_defaults, ranking_defaults};
+use yivacy_types::{is_cancelled, Candidate, CandidateAttribute, CandidateSource};
 #[cfg(test)]
-use yivacy_types::ContextScoreSnapshot;
-use yivacy_types::{is_cancelled, Candidate, CandidateAttribute, CandidateSource, LearningToken};
-
-/// A decoded candidate paired with its internal word-level path.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct DecodedCandidate {
-    pub(crate) candidate: Candidate,
-    pub(crate) match_kind: CandidateMatchKind,
-    pub(crate) token_path: Vec<LearningToken>,
-    pub(crate) uses_penalized_embedded_literal: bool,
-    pub(crate) has_reservable_embedded_ascii: bool,
-}
+use yivacy_types::{ContextScoreSnapshot, LearningToken};
 
 /// Nested decode costs and work counts, populated with `benchmark-timings`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -434,7 +425,7 @@ impl BeamLattice {
         previous_beam_cache: Option<&BeamPrefixCache>,
         #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
         timings: &mut BeamStageTimings,
-    ) -> Option<(Vec<DecodedCandidate>, Option<BeamPrefixCache>)> {
+    ) -> Option<(Vec<RankedEntry>, Option<BeamPrefixCache>)> {
         let code = analysis.code();
         if code.is_empty() || search.beam_width == 0 || search.limit == 0 {
             return Some((Vec::new(), None));
@@ -868,28 +859,17 @@ impl BeamLattice {
                         history: path_history.as_ref(),
                     };
                     let request = EdgeRankRequest {
-                        scoring: env.scoring,
+                        env,
                         path: &path_ctx,
-                        edge: BeamEdgeView {
-                            beam_edge: search_edge,
-                            dictionary: env.dictionary,
-                            dictionary_entries: &prepared_data.dictionary_entries,
-                            learned_metadata: &prepared_data.learned_metadata,
-                        },
+                        edge: search_edge,
+                        prepared: prepared_data,
                         ends_input: search_edge.edge.end == code_len,
-                        settings: env.settings,
                         prepared_context: prepared_context.as_ref(),
                     };
                     yivacy_rules::measure_stage!(
                         timings,
                         score_ns,
-                        rank_edge_entries(
-                            &request,
-                            score_cache,
-                            rank_cache,
-                            rank_scratch,
-                            env.cancellation,
-                        )
+                        rank_edge_entries(&request, score_cache, rank_cache, rank_scratch)
                     )
                 }?;
                 #[cfg(feature = "benchmark-timings")]
@@ -959,10 +939,10 @@ impl BeamLattice {
         code: &str,
         scoring: &BeamScoringContext<'_>,
         cancellation: Option<&AtomicBool>,
-    ) -> Option<Vec<DecodedCandidate>> {
+    ) -> Option<Vec<RankedEntry>> {
         let complete_index = self.beams.len() - 1;
         let complete = std::mem::take(&mut self.beams[complete_index]);
-        let mut candidates: Vec<DecodedCandidate> = Vec::new();
+        let mut candidates: Vec<RankedEntry> = Vec::new();
         let correction_limit = if self.max_correction_edits > 0 {
             decoder_defaults::MAX_CORRECTION_CANDIDATES
         } else {
@@ -1103,7 +1083,7 @@ impl BeamLattice {
         dictionary: &MemoryDictionary,
         edges_by_start: &[Vec<BeamEdge<'_>>],
         scoring: &BeamScoringContext<'_>,
-    ) -> DecodedCandidate {
+    ) -> RankedEntry {
         let token_path = self
             .arena
             .chain_learning_tokens(&item.nodes, dictionary, edges_by_start);
@@ -1117,8 +1097,8 @@ impl BeamLattice {
             CandidateMatchKind::FullSpelling
         };
         let annotation = self.arena.chain_first_annotation(&item.nodes);
-        DecodedCandidate {
-            candidate: Candidate {
+        RankedEntry::decoded(
+            Candidate {
                 id: (index as u32).saturating_add(1),
                 text,
                 consumed_code_len,
@@ -1145,9 +1125,9 @@ impl BeamLattice {
             },
             match_kind,
             token_path,
-            uses_penalized_embedded_literal: item.uses_penalized_embedded_literal,
-            has_reservable_embedded_ascii: item.has_reservable_embedded_ascii,
-        }
+            item.uses_penalized_embedded_literal,
+            item.has_reservable_embedded_ascii,
+        )
     }
 }
 
@@ -1190,7 +1170,7 @@ pub(crate) fn beam_candidates_with_analysis(
     initial_context: &[LearningToken],
     user_context: Option<&dyn ContextScoreSnapshot>,
     cancellation: Option<&AtomicBool>,
-) -> Option<Vec<DecodedCandidate>> {
+) -> Option<Vec<RankedEntry>> {
     let settings = search.model_settings(dictionary);
     let scoring = BeamScoringContext {
         octagram,

@@ -1,35 +1,39 @@
 macro_rules! yivacy_tests {
-    (emoji) => {
+    (presentation) => {
         use super::*;
         use std::sync::atomic::AtomicBool;
         use yivacy_types::ErrorCode;
 
         #[test]
         fn emoji_table_builtin_overrides_and_validation_work() {
-            let builtin = EmojiTable::builtin();
+            let builtin = PresentationTable::builtin(PresentationKind::Emoji);
             assert!(builtin
                 .codes()
-                .any(|(code, vals)| code == "kaixin" && vals.iter().any(|v| v.emoji == "😊")));
+                .any(|(code, vals)| code == "kaixin" && vals.iter().any(|v| v.text == "😊")));
 
             let user_json = r#"[{"codes":["custom"],"emoji":"🎯","label":"target"}]"#;
-            let merged = EmojiTable::from_json(
+            let merged = PresentationTable::from_json(
+                PresentationKind::Emoji,
                 r#"[{"codes":["base"],"emoji":"🌟","label":null}]"#,
                 Some(user_json),
             )
             .unwrap();
-            assert_eq!(merged.lookup("custom")[0].emoji, "🎯");
-            assert_eq!(merged.lookup("base")[0].emoji, "🌟");
+            assert_eq!(merged.lookup("custom")[0].text, "🎯");
+            assert_eq!(merged.lookup("base")[0].text, "🌟");
 
-            assert!(EmojiTable::from_json("not json", None).is_err());
+            assert!(PresentationTable::from_json(PresentationKind::Emoji, "not json", None).is_err());
 
-            let loaded_missing = EmojiTable::from_overrides_json(None).unwrap();
+            let loaded_missing =
+                PresentationTable::from_overrides_json(PresentationKind::Emoji, None).unwrap();
             assert!(!loaded_missing.lookup("kaixin").is_empty());
 
-            let loaded_override = EmojiTable::from_overrides_json(Some(user_json)).unwrap();
-            assert_eq!(loaded_override.lookup("custom")[0].emoji, "🎯");
+            let loaded_override =
+                PresentationTable::from_overrides_json(PresentationKind::Emoji, Some(user_json))
+                    .unwrap();
+            assert_eq!(loaded_override.lookup("custom")[0].text, "🎯");
 
             assert_eq!(
-                EmojiTable::from_overrides_json(Some("{bad json"))
+                PresentationTable::from_overrides_json(PresentationKind::Emoji, Some("{bad json"))
                     .unwrap_err()
                     .code(),
                 ErrorCode::Parse
@@ -40,6 +44,65 @@ macro_rules! yivacy_tests {
                 .candidates_for_code("kaixin", 0, Some(&cancelled))
                 .unwrap()
                 .is_none());
+        }
+
+        #[test]
+        fn symbol_table_builtin_overrides_and_validation_work() {
+            let builtin = PresentationTable::builtin(PresentationKind::Symbol);
+            assert!(builtin
+                .codes()
+                .any(|(code, vals)| code == "jia" && vals.iter().any(|v| v.text == "+")));
+            assert!(builtin
+                .codes()
+                .any(|(code, vals)| code == "aerfa" && vals.iter().any(|v| v.text == "α")));
+            assert!(builtin
+                .codes()
+                .any(|(code, vals)| code == "ouyuan" && vals.iter().any(|v| v.text == "€")));
+            assert!(builtin.lookup("eluosi").is_empty());
+            assert!(!builtin.codes().any(|(_, vals)| vals.iter().any(|v| {
+                v.text
+                    .chars()
+                    .any(|ch| ('\u{0400}'..='\u{04FF}').contains(&ch))
+            })));
+
+            let user_json = r#"[{"codes":["custom"],"symbol":"§","label":"section"}]"#;
+            let merged = PresentationTable::from_json(
+                PresentationKind::Symbol,
+                r#"[{"codes":["base"],"symbol":"¶","label":null}]"#,
+                Some(user_json),
+            )
+            .unwrap();
+            assert_eq!(merged.lookup("custom")[0].text, "§");
+            assert_eq!(merged.lookup("base")[0].text, "¶");
+
+            assert!(PresentationTable::from_json(PresentationKind::Symbol, "not json", None).is_err());
+
+            let loaded_missing =
+                PresentationTable::from_overrides_json(PresentationKind::Symbol, None).unwrap();
+            assert!(!loaded_missing.lookup("jia").is_empty());
+
+            let loaded_override =
+                PresentationTable::from_overrides_json(PresentationKind::Symbol, Some(user_json))
+                    .unwrap();
+            assert_eq!(loaded_override.lookup("custom")[0].text, "§");
+
+            assert_eq!(
+                PresentationTable::from_overrides_json(PresentationKind::Symbol, Some("{bad json"))
+                    .unwrap_err()
+                    .code(),
+                ErrorCode::Parse
+            );
+
+            // candidates_for_code respects cancellation and utf16 limit
+            let cancel = AtomicBool::new(true);
+            assert_eq!(
+                builtin.candidates_for_code("jia", 0, Some(&cancel)).unwrap(),
+                None
+            );
+            let candidates = builtin.candidates_for_code("jia", 0, None).unwrap().unwrap();
+            assert!(!candidates.is_empty());
+            assert_eq!(candidates[0].text, "+");
+            assert_eq!(candidates[0].annotation.as_deref(), Some("加"));
         }
     };
     (opencc) => {
@@ -172,12 +235,12 @@ macro_rules! yivacy_tests {
                 unix_seconds: 1_795_000_000,
             };
             let builtin = ExtensionResources::builtin();
-            assert!(builtin.contains_mode_command("num"));
-            assert!(!builtin.contains_mode_command("time"));
+            assert!(builtin.mode_registry.contains_command("num"));
+            assert!(!builtin.mode_registry.contains_command("time"));
 
             let with_clock = ExtensionResources::builtin_with_clock(clock);
-            assert!(with_clock.contains_mode_command("num"));
-            assert!(with_clock.contains_mode_command("time"));
+            assert!(with_clock.mode_registry.contains_command("num"));
+            assert!(with_clock.mode_registry.contains_command("time"));
 
             let loaded = ExtensionResources::from_overrides_with_clock(
                 Some(r#"[{"codes":["tagtest"],"emoji":"✨","label":null}]"#),
@@ -185,11 +248,11 @@ macro_rules! yivacy_tests {
                 clock,
             )
             .unwrap();
-            assert!(loaded.contains_mode_command("time"));
-            assert_eq!(loaded.emoji_table.lookup("tagtest")[0].emoji, "✨");
-            assert_eq!(loaded.symbol_table.lookup("symtest")[0].symbol, "§");
+            assert!(loaded.mode_registry.contains_command("time"));
+            assert_eq!(loaded.emoji_table.lookup("tagtest")[0].text, "✨");
+            assert_eq!(loaded.symbol_table.lookup("symtest")[0].text, "§");
 
-            let mode = with_clock.resolve_mode("num\\yibai").unwrap();
+            let mode = with_clock.mode_registry.resolve("num\\yibai").unwrap();
             let candidates = with_clock
                 .query_mode_candidates(&mode, "num\\yibai", OpenCcProfile::S2t, None)
                 .unwrap()
@@ -202,85 +265,25 @@ macro_rules! yivacy_tests {
                 opencc_profile: OpenCcProfile::Unchanged,
             };
             assert!(with_clock
-                .emoji_candidates("kaixin", 0, disabled, None)
+                .presentation_candidates("kaixin", 0, disabled, None)
                 .unwrap()
                 .unwrap()
                 .is_empty());
             assert!(!with_clock
-                .emoji_candidates("kaixin", 0, ExtensionConfig::default(), None)
+                .presentation_candidates("kaixin", 0, ExtensionConfig::default(), None)
                 .unwrap()
                 .unwrap()
                 .is_empty());
             assert!(with_clock
-                .symbol_candidates("jia", 0, disabled, None)
+                .presentation_candidates("jia", 0, disabled, None)
                 .unwrap()
                 .unwrap()
                 .is_empty());
             assert!(!with_clock
-                .symbol_candidates("jia", 0, ExtensionConfig::default(), None)
+                .presentation_candidates("jia", 0, ExtensionConfig::default(), None)
                 .unwrap()
                 .unwrap()
                 .is_empty());
-        }
-    };
-    (symbol) => {
-        use super::*;
-        use std::sync::atomic::AtomicBool;
-        use yivacy_types::ErrorCode;
-
-        #[test]
-        fn symbol_table_builtin_overrides_and_validation_work() {
-            let builtin = SymbolTable::builtin();
-            assert!(builtin
-                .codes()
-                .any(|(code, vals)| code == "jia" && vals.iter().any(|v| v.symbol == "+")));
-            assert!(builtin
-                .codes()
-                .any(|(code, vals)| code == "aerfa" && vals.iter().any(|v| v.symbol == "α")));
-            assert!(builtin
-                .codes()
-                .any(|(code, vals)| code == "ouyuan" && vals.iter().any(|v| v.symbol == "€")));
-            assert!(builtin.lookup("eluosi").is_empty());
-            assert!(!builtin.codes().any(|(_, vals)| vals.iter().any(|v| {
-                v.symbol
-                    .chars()
-                    .any(|ch| ('\u{0400}'..='\u{04FF}').contains(&ch))
-            })));
-
-            let user_json = r#"[{"codes":["custom"],"symbol":"§","label":"section"}]"#;
-            let merged = SymbolTable::from_json(
-                r#"[{"codes":["base"],"symbol":"¶","label":null}]"#,
-                Some(user_json),
-            )
-            .unwrap();
-            assert_eq!(merged.lookup("custom")[0].symbol, "§");
-            assert_eq!(merged.lookup("base")[0].symbol, "¶");
-
-            assert!(SymbolTable::from_json("not json", None).is_err());
-
-            let loaded_missing = SymbolTable::from_overrides_json(None).unwrap();
-            assert!(!loaded_missing.lookup("jia").is_empty());
-
-            let loaded_override = SymbolTable::from_overrides_json(Some(user_json)).unwrap();
-            assert_eq!(loaded_override.lookup("custom")[0].symbol, "§");
-
-            assert_eq!(
-                SymbolTable::from_overrides_json(Some("{bad json"))
-                    .unwrap_err()
-                    .code(),
-                ErrorCode::Parse
-            );
-
-            // candidates_for_code respects cancellation and utf16 limit
-            let cancel = AtomicBool::new(true);
-            assert_eq!(
-                builtin.candidates_for_code("jia", 0, Some(&cancel)).unwrap(),
-                None
-            );
-            let candidates = builtin.candidates_for_code("jia", 0, None).unwrap().unwrap();
-            assert!(!candidates.is_empty());
-            assert_eq!(candidates[0].text, "+");
-            assert_eq!(candidates[0].annotation.as_deref(), Some("加"));
         }
     };
 }

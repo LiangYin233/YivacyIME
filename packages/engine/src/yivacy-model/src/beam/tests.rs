@@ -1,6 +1,5 @@
 macro_rules! yivacy_tests {
     (beam) => {
-        use super::learned::BeamEdgeView;
         use super::ranking::beam_rank_cache_key;
         use super::*;
         use crate::analysis::SegmentationAnalysis;
@@ -119,12 +118,6 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn full_spelling_sentence_retains_exact_path_when_correction_scores_higher() {
-            struct IdentityProjection;
-            impl crate::refresh::CandidateTextProjection for IdentityProjection {
-                fn project(&self, text: &str) -> String {
-                    text.to_owned()
-                }
-            }
 
             let mut dict_rows: Vec<(&str, String, i32, &[&str])> = vec![
                 ("tangzhuang", "唐装".into(), 10, &["tang", "zhuang"]),
@@ -189,7 +182,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProjection,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -224,7 +217,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProjection,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -445,11 +438,9 @@ macro_rules! yivacy_tests {
             let dict_bucket =
                 prepared_cache.get_or_prepare_bucket(&dict, &seg_edge, &settings, Some(&model), false);
             assert_eq!(dict_bucket.entries.len(), 6);
-            let edge_view = BeamEdgeView {
-                beam_edge: &beam_edge,
-                dictionary: &dict,
-                dictionary_entries: &dict_bucket,
-                learned_metadata: &[],
+            let prepared_edge = super::learned::PreparedBeamEdgeData {
+                dictionary_entries: dict_bucket,
+                learned_metadata: Vec::new(),
             };
 
             let scoring = BeamScoringContext {
@@ -457,6 +448,12 @@ macro_rules! yivacy_tests {
                 initial_context: &[],
                 octagram_context: "",
                 user_context: None,
+            };
+            let env = BeamDecodeEnv {
+                dictionary: &dict,
+                settings: &settings,
+                scoring: &scoring,
+                cancellation: None,
             };
             let mut score_cache = BeamScoreCache::default();
             let mut rank_cache = BeamRankCache::default();
@@ -477,17 +474,16 @@ macro_rules! yivacy_tests {
             };
             let root_status = rank_edge_entries(
                 &EdgeRankRequest {
-                    scoring: &scoring,
+                    env,
                     path: &root_ctx,
-                    edge: edge_view,
+                    edge: &beam_edge,
+                    prepared: &prepared_edge,
                     ends_input: false,
-                    settings: &settings,
                     prepared_context: None,
                 },
                 &mut score_cache,
                 &mut rank_cache,
                 &mut scratch,
-                None,
             )
             .unwrap();
             assert_eq!(root_status.scanned_rows, 4);
@@ -509,17 +505,16 @@ macro_rules! yivacy_tests {
             let miss_ctx = model.prepare_context_parts("", "无匹配");
             let miss_status = rank_edge_entries(
                 &EdgeRankRequest {
-                    scoring: &scoring,
+                    env,
                     path: &miss_path_ctx,
-                    edge: edge_view,
+                    edge: &beam_edge,
+                    prepared: &prepared_edge,
                     ends_input: false,
-                    settings: &settings,
                     prepared_context: Some(&miss_ctx),
                 },
                 &mut score_cache,
                 &mut rank_cache,
                 &mut scratch,
-                None,
             )
             .unwrap();
             assert_eq!(miss_status.scanned_rows, 3);
@@ -533,17 +528,16 @@ macro_rules! yivacy_tests {
             };
             let extreme_status = rank_edge_entries(
                 &EdgeRankRequest {
-                    scoring: &scoring,
+                    env,
                     path: &extreme_path_ctx,
-                    edge: edge_view,
+                    edge: &beam_edge,
+                    prepared: &prepared_edge,
                     ends_input: false,
-                    settings: &settings,
                     prepared_context: Some(&miss_ctx),
                 },
                 &mut score_cache,
                 &mut rank_cache,
                 &mut scratch,
-                None,
             )
             .unwrap();
             assert!(extreme_status.cache_hit);
@@ -559,17 +553,16 @@ macro_rules! yivacy_tests {
             let hit_ctx = model.prepare_context_parts("", "前");
             let hit_status = rank_edge_entries(
                 &EdgeRankRequest {
-                    scoring: &scoring,
+                    env,
                     path: &hit_path_ctx,
-                    edge: edge_view,
+                    edge: &beam_edge,
+                    prepared: &prepared_edge,
                     ends_input: false,
-                    settings: &settings,
                     prepared_context: Some(&hit_ctx),
                 },
                 &mut score_cache,
                 &mut rank_cache,
                 &mut scratch,
-                None,
             )
             .unwrap();
             assert_eq!(hit_status.scanned_rows, 6);
@@ -578,17 +571,16 @@ macro_rules! yivacy_tests {
             // 4. Terminal edge (ends_input == true) scans all 6 rows even on unmatched context so rear triggers.
             let rear_status = rank_edge_entries(
                 &EdgeRankRequest {
-                    scoring: &scoring,
+                    env,
                     path: &miss_path_ctx,
-                    edge: edge_view,
+                    edge: &beam_edge,
+                    prepared: &prepared_edge,
                     ends_input: true,
-                    settings: &settings,
                     prepared_context: Some(&miss_ctx),
                 },
                 &mut score_cache,
                 &mut rank_cache,
                 &mut scratch,
-                None,
             )
             .unwrap();
             assert_eq!(rear_status.scanned_rows, 6);
@@ -614,11 +606,9 @@ macro_rules! yivacy_tests {
             let mut prepared_cache = PreparedEntryCache::default();
             let dict_bucket =
                 prepared_cache.get_or_prepare_bucket(&dict, &seg_edge, &settings, None, true);
-            let edge_view = BeamEdgeView {
-                beam_edge: &beam_edge,
-                dictionary: &dict,
-                dictionary_entries: &dict_bucket,
-                learned_metadata: &[],
+            let prepared_edge = super::learned::PreparedBeamEdgeData {
+                dictionary_entries: dict_bucket,
+                learned_metadata: Vec::new(),
             };
 
             let mut ctx = TestUserContext {
@@ -632,6 +622,12 @@ macro_rules! yivacy_tests {
                 initial_context: &[],
                 octagram_context: "",
                 user_context: Some(&ctx),
+            };
+            let env = BeamDecodeEnv {
+                dictionary: &dict,
+                settings: &settings,
+                scoring: &scoring,
+                cancellation: None,
             };
             let mut score_cache = BeamScoreCache::default();
             let mut rank_cache = BeamRankCache::default();
@@ -655,15 +651,15 @@ macro_rules! yivacy_tests {
                 history: Some(&hist_b),
             };
             let req_a = EdgeRankRequest {
-                scoring: &scoring,
+                env,
                 path: &ctx_a,
-                edge: edge_view,
+                edge: &beam_edge,
+                prepared: &prepared_edge,
                 ends_input: true,
-                settings: &settings,
                 prepared_context: None,
             };
-            assert!(beam_rank_cache_key(&scoring, &ctx_a, edge_view, true, None).is_some());
-            let first = rank_edge_entries(&req_a, &mut score_cache, &mut rank_cache, &mut scratch, None).unwrap();
+            assert!(beam_rank_cache_key(&scoring, &ctx_a, &beam_edge, &prepared_edge, true, None).is_some());
+            let first = rank_edge_entries(&req_a, &mut score_cache, &mut rank_cache, &mut scratch).unwrap();
             assert!(first.cache_eligible);
             assert!(!first.cache_hit);
             assert_eq!(scratch.ranked_entries()[0].entry.text(), "一");
@@ -672,7 +668,7 @@ macro_rules! yivacy_tests {
                 path: &ctx_b,
                 ..req_a
             };
-            let second = rank_edge_entries(&req_b, &mut score_cache, &mut rank_cache, &mut scratch, None).unwrap();
+            let second = rank_edge_entries(&req_b, &mut score_cache, &mut rank_cache, &mut scratch).unwrap();
             assert!(second.cache_eligible);
             assert!(second.cache_hit);
 
@@ -690,7 +686,6 @@ macro_rules! yivacy_tests {
                 &mut score_cache,
                 &mut rank_cache,
                 &mut scratch,
-                None,
             )
             .unwrap();
             assert!(extreme_status.cache_hit);
@@ -716,17 +711,21 @@ macro_rules! yivacy_tests {
             let mut prepared_cache = PreparedEntryCache::default();
             let dict_bucket =
                 prepared_cache.get_or_prepare_bucket(&dict, &seg_edge, &settings, None, true);
-            let edge_view = BeamEdgeView {
-                beam_edge: &beam_edge,
-                dictionary: &dict,
-                dictionary_entries: &dict_bucket,
-                learned_metadata: &[],
+            let prepared_edge = super::learned::PreparedBeamEdgeData {
+                dictionary_entries: dict_bucket,
+                learned_metadata: Vec::new(),
             };
             let scoring = BeamScoringContext {
                 octagram: None,
                 initial_context: &[],
                 octagram_context: "",
                 user_context: None,
+            };
+            let env = BeamDecodeEnv {
+                dictionary: &dict,
+                settings: &settings,
+                scoring: &scoring,
+                cancellation: None,
             };
             let mut score_cache = BeamScoreCache::default();
             let mut rank_cache = BeamRankCache::default();
@@ -747,34 +746,32 @@ macro_rules! yivacy_tests {
             };
             let first = rank_edge_entries(
                 &EdgeRankRequest {
-                    scoring: &scoring,
+                    env,
                     path: &first_context,
-                    edge: edge_view,
+                    edge: &beam_edge,
+                    prepared: &prepared_edge,
                     ends_input: true,
-                    settings: &settings,
                     prepared_context: None,
                 },
                 &mut score_cache,
                 &mut rank_cache,
                 &mut scratch,
-                None,
             )
             .expect("first rank should complete");
             assert!(!first.cache_hit);
 
             let second = rank_edge_entries(
                 &EdgeRankRequest {
-                    scoring: &scoring,
+                    env,
                     path: &second_context,
-                    edge: edge_view,
+                    edge: &beam_edge,
+                    prepared: &prepared_edge,
                     ends_input: true,
-                    settings: &settings,
                     prepared_context: None,
                 },
                 &mut score_cache,
                 &mut rank_cache,
                 &mut scratch,
-                None,
             )
             .expect("second rank should complete");
             assert!(!second.cache_hit);
@@ -1219,12 +1216,6 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn octagram_context_reranks_without_triggering_user_context_scores() {
-            struct IdentityProjection;
-            impl crate::refresh::CandidateTextProjection for IdentityProjection {
-                fn project(&self, text: &str) -> String {
-                    text.to_owned()
-                }
-            }
             struct Sink(Arc<dyn ContextScoreSnapshot>);
             impl yivacy_types::LearningSink for Sink {
                 fn record(&self, _event: yivacy_types::LearningEvent) -> bool { false }
@@ -1266,7 +1257,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProjection,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -1287,7 +1278,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProjection,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -1300,15 +1291,6 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn incremental_beam_prefix_cache_matches_fresh_refresh_across_keystrokes() {
-            struct LocalIdentityProjection;
-            impl crate::refresh::CandidateTextProjection for LocalIdentityProjection {
-                fn project(&self, text: &str) -> String {
-                    text.to_owned()
-                }
-                fn is_identity(&self) -> bool {
-                    true
-                }
-            }
             let dict = make_dict(&[
                 ("wo", "我", 80_000, &["wo"]),
                 ("men", "们", 80_000, &["men"]),
@@ -1358,7 +1340,7 @@ macro_rules! yivacy_tests {
                             previous_cache: previous_cache.as_ref(),
                             cancellation: None,
                         },
-                        &LocalIdentityProjection,
+                        None,
                     )
                     .unwrap()
                     .unwrap();
@@ -1377,7 +1359,7 @@ macro_rules! yivacy_tests {
                             previous_cache: None,
                             cancellation: None,
                         },
-                        &LocalIdentityProjection,
+                        None,
                     )
                     .unwrap()
                     .unwrap();
@@ -1404,7 +1386,7 @@ macro_rules! yivacy_tests {
                         previous_cache: previous_cache.as_ref(),
                         cancellation: None,
                     },
-                    &LocalIdentityProjection,
+                    None,
                 )
                 .unwrap()
                 .unwrap();
@@ -1423,7 +1405,7 @@ macro_rules! yivacy_tests {
                         previous_cache: None,
                         cancellation: None,
                     },
-                    &LocalIdentityProjection,
+                    None,
                 )
                 .unwrap()
                 .unwrap();

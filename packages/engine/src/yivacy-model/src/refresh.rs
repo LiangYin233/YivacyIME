@@ -12,7 +12,7 @@ use crate::beam::{
     BeamDecodeEnv, BeamLattice, BeamPrefixCache, BeamSearchSettings, BeamStageTimings,
 };
 use crate::ranking::CandidateRanker;
-pub use crate::ranking::{CandidateTextProjection, RefreshedCandidate};
+pub use crate::ranking::RefreshedCandidate;
 use crate::recall::{
     abbreviation_candidates, exact_candidates_and_texts_with_analysis, prefix_candidates,
     prefix_unit_candidates_with_ranking, RecallOptions,
@@ -79,14 +79,6 @@ fn canonicalize_query_code(code: &str) -> String {
     result
 }
 
-struct RefreshServices<'a> {
-    dictionary: &'a MemoryDictionary,
-    octagram: Option<&'a OctagramModel>,
-    reranker: Option<&'a NeuralReranker>,
-    learning: Option<&'a dyn LearningSink>,
-    projection: &'a dyn CandidateTextProjection,
-}
-
 /// Runs one complete candidate refresh.
 pub fn refresh(
     dictionary: &MemoryDictionary,
@@ -94,7 +86,7 @@ pub fn refresh(
     reranker: Option<&NeuralReranker>,
     learning: Option<&dyn LearningSink>,
     input: &CandidateInput<'_>,
-    projection: &dyn CandidateTextProjection,
+    projection: Option<&dyn Fn(&str) -> String>,
 ) -> Result<Option<CandidateOutput>, YivacyError> {
     if is_cancelled(input.cancellation) {
         return Ok(None);
@@ -125,15 +117,12 @@ pub fn refresh(
     }) else {
         return Ok(None);
     };
-    let services = RefreshServices {
+    let Some((candidates, beam_cache)) = rank_candidates(
         dictionary,
         octagram,
         reranker,
         learning,
         projection,
-    };
-    let Some((candidates, beam_cache)) = rank_candidates(
-        services,
         input,
         &canonical_code,
         single_final_query,
@@ -155,21 +144,19 @@ pub fn refresh(
 
 type RankedCandidateBatch = (Vec<RefreshedCandidate>, Option<BeamPrefixCache>);
 
+#[allow(clippy::too_many_arguments)]
 fn rank_candidates(
-    services: RefreshServices<'_>,
+    dictionary: &MemoryDictionary,
+    octagram: Option<&OctagramModel>,
+    reranker: Option<&NeuralReranker>,
+    learning: Option<&dyn LearningSink>,
+    projection: Option<&dyn Fn(&str) -> String>,
     input: &CandidateInput<'_>,
     canonical_code: &str,
     single_final_query: bool,
     analysis: &SegmentationAnalysis,
     timings: &mut CandidateStageTimings,
 ) -> Result<Option<RankedCandidateBatch>, YivacyError> {
-    let RefreshServices {
-        dictionary,
-        octagram,
-        reranker,
-        learning,
-        projection,
-    } = services;
     let code = input.code;
     let cancellation = input.cancellation;
     if is_cancelled(cancellation) {

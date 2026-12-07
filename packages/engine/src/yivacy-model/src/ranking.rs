@@ -12,14 +12,13 @@ mod policy;
 mod rerank;
 
 use crate::analysis::{CandidateMatchKind, SegmentationAnalysis};
-use crate::beam::DecodedCandidate;
-use crate::recall::{PrefixScoreBounds, RecalledCandidate};
+use crate::recall::PrefixScoreBounds;
 use crate::scoring::{
     score_dictionary_text_with_context, BeamModelSettings, BeamScoringContext, RootScoringPath,
     ScoredPathContext,
 };
 use crate::timings::CandidateStageTimings;
-pub use finalize::{CandidateTextProjection, RefreshedCandidate};
+pub use finalize::RefreshedCandidate;
 use merge::merge_regular_and_corrections;
 use policy::{
     apply_incomplete_code_penalty, apply_prefix_penalties, candidate_has_learning_preference,
@@ -43,50 +42,52 @@ const MIXED_TAIL_HOMOPHONE_MARGIN_Q16: i32 = 24_576;
 const SINGLE_SYLLABLE_LEADING_EXACT: usize = 5;
 const SINGLE_SYLLABLE_INTERLEAVED_ABBREVIATIONS: usize = 2;
 
-struct RankedEntry {
-    candidate: Candidate,
-    key_id: Option<u32>,
-    match_kind: CandidateMatchKind,
-    lookup_code: Option<String>,
-    token_path: Vec<LearningToken>,
-    uses_penalized_embedded_literal: bool,
-    has_reservable_embedded_ascii: bool,
-    is_prefix_completion: bool,
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct RankedEntry {
+    pub(crate) candidate: Candidate,
+    pub(crate) key_id: Option<u32>,
+    pub(crate) match_kind: CandidateMatchKind,
+    pub(crate) lookup_code: Option<String>,
+    pub(crate) token_path: Vec<LearningToken>,
+    pub(crate) uses_penalized_embedded_literal: bool,
+    pub(crate) has_reservable_embedded_ascii: bool,
+    pub(crate) is_prefix_completion: bool,
 }
 
 impl RankedEntry {
-    fn from_candidate(
+    pub(crate) fn recalled(
+        candidate: Candidate,
+        key_id: Option<u32>,
+        match_kind: CandidateMatchKind,
+    ) -> Self {
+        Self {
+            candidate,
+            key_id,
+            match_kind,
+            lookup_code: None,
+            token_path: Vec::new(),
+            uses_penalized_embedded_literal: false,
+            has_reservable_embedded_ascii: false,
+            is_prefix_completion: false,
+        }
+    }
+
+    pub(crate) fn decoded(
         candidate: Candidate,
         match_kind: CandidateMatchKind,
-        lookup_code: Option<String>,
-        is_prefix_completion: bool,
+        token_path: Vec<LearningToken>,
+        uses_penalized_embedded_literal: bool,
+        has_reservable_embedded_ascii: bool,
     ) -> Self {
         Self {
             candidate,
             key_id: None,
             match_kind,
-            lookup_code,
-            token_path: Vec::new(),
-            uses_penalized_embedded_literal: false,
-            has_reservable_embedded_ascii: false,
-            is_prefix_completion,
-        }
-    }
-
-    fn from_recalled(
-        recalled: RecalledCandidate,
-        lookup_code: Option<String>,
-        is_prefix_completion: bool,
-    ) -> Self {
-        Self {
-            candidate: recalled.candidate,
-            key_id: recalled.key_id,
-            match_kind: recalled.match_kind,
-            lookup_code,
-            token_path: Vec::new(),
-            uses_penalized_embedded_literal: false,
-            has_reservable_embedded_ascii: false,
-            is_prefix_completion,
+            lookup_code: None,
+            token_path,
+            uses_penalized_embedded_literal,
+            has_reservable_embedded_ascii,
+            is_prefix_completion: false,
         }
     }
 
@@ -179,18 +180,15 @@ impl<'a> CandidateRanker<'a> {
 
     pub(crate) fn set_exact_results(
         &mut self,
-        exact_candidates: Vec<RecalledCandidate>,
+        mut exact_candidates: Vec<RankedEntry>,
         direct_texts: HashSet<String>,
     ) {
         let code = self.analysis.code();
-        self.candidates = exact_candidates
-            .into_iter()
-            .map(|recalled| {
-                let lookup_code =
-                    (recalled.candidate.code != code).then(|| recalled.candidate.code.clone());
-                RankedEntry::from_recalled(recalled, lookup_code, false)
-            })
-            .collect();
+        for entry in &mut exact_candidates {
+            entry.lookup_code =
+                (entry.candidate.code != code).then(|| entry.candidate.code.clone());
+        }
+        self.candidates = exact_candidates;
         self.direct_texts = direct_texts;
         self.complete_code_exists = self
             .candidates
@@ -200,47 +198,34 @@ impl<'a> CandidateRanker<'a> {
 
     pub(crate) fn merge_beam_results(
         &mut self,
-        decoded_sentences: Vec<DecodedCandidate>,
+        decoded_sentences: Vec<RankedEntry>,
         #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
         timings: &mut CandidateStageTimings,
     ) {
         yivacy_rules::measure_stage!(timings, decoded_merge_ns, {
-            for mut decoded in decoded_sentences {
-                if !decoded.candidate.is_correction() {
-                    if let [token] = decoded.token_path.as_slice() {
-                        decoded.candidate.code = token.code.clone();
+            for mut entry in decoded_sentences {
+                if !entry.candidate.is_correction() {
+                    if let [token] = entry.token_path.as_slice() {
+                        entry.candidate.code = token.code.clone();
                     }
                 }
-                let is_prefix_completion = !decoded.candidate.is_correction()
-                    && decoded.match_kind == CandidateMatchKind::PrefixCompletion
-                    && decoded.token_path.len() == 1
-                    && !self.direct_texts.contains(decoded.candidate.text.as_str());
-                self.candidates.push(RankedEntry {
-                    candidate: decoded.candidate,
-                    key_id: None,
-                    match_kind: decoded.match_kind,
-                    lookup_code: None,
-                    token_path: decoded.token_path,
-                    uses_penalized_embedded_literal: decoded.uses_penalized_embedded_literal,
-                    has_reservable_embedded_ascii: decoded.has_reservable_embedded_ascii,
-                    is_prefix_completion,
-                });
+                entry.is_prefix_completion = !entry.candidate.is_correction()
+                    && entry.match_kind == CandidateMatchKind::PrefixCompletion
+                    && entry.token_path.len() == 1
+                    && !self.direct_texts.contains(entry.candidate.text.as_str());
+                self.candidates.push(entry);
             }
         });
     }
 
-    pub(crate) fn record_abbreviations(&mut self, abbreviations: Vec<RecalledCandidate>) {
+    pub(crate) fn record_abbreviations(&mut self, mut abbreviations: Vec<RankedEntry>) {
         let code = self.analysis.code();
-        let mut entries: Vec<RankedEntry> = abbreviations
-            .into_iter()
-            .map(|recalled| {
-                let lookup_code =
-                    (recalled.candidate.code != code).then(|| recalled.candidate.code.clone());
-                RankedEntry::from_recalled(recalled, lookup_code, false)
-            })
-            .collect();
-        retain_non_direct(&mut entries, self.input_code_len, &self.direct_texts);
-        self.candidates.extend(entries);
+        for entry in &mut abbreviations {
+            entry.lookup_code =
+                (entry.candidate.code != code).then(|| entry.candidate.code.clone());
+        }
+        retain_non_direct(&mut abbreviations, self.input_code_len, &self.direct_texts);
+        self.candidates.extend(abbreviations);
     }
 
     pub(crate) fn prefix_score_bounds(&self) -> Option<PrefixScoreBounds> {
@@ -294,18 +279,14 @@ impl<'a> CandidateRanker<'a> {
         );
     }
 
-    pub(crate) fn record_prefixes(&mut self, prefixes: Vec<RecalledCandidate>) {
-        let mut entries: Vec<RankedEntry> = prefixes
-            .into_iter()
-            .map(|recalled| RankedEntry::from_recalled(recalled, None, false))
-            .collect();
-        retain_non_direct(&mut entries, self.input_code_len, &self.direct_texts);
-        for entry in &mut entries {
+    pub(crate) fn record_prefixes(&mut self, mut prefixes: Vec<RankedEntry>) {
+        retain_non_direct(&mut prefixes, self.input_code_len, &self.direct_texts);
+        for entry in &mut prefixes {
             if entry.candidate.code.chars().count() > self.flattened_code_len {
                 entry.is_prefix_completion = true;
             }
         }
-        self.candidates.extend(entries);
+        self.candidates.extend(prefixes);
     }
 
     pub(crate) fn finish_supplemental_candidates(&mut self) {
@@ -334,7 +315,7 @@ impl<'a> CandidateRanker<'a> {
     fn ensure_fallback_candidate(&mut self) {
         if self.candidates.is_empty() {
             let code = self.analysis.code();
-            self.candidates.push(RankedEntry::from_candidate(
+            self.candidates.push(RankedEntry::recalled(
                 Candidate {
                     id: 0,
                     text: code.to_owned(),
@@ -345,19 +326,14 @@ impl<'a> CandidateRanker<'a> {
                     attributes: Vec::new(),
                     annotation: None,
                 },
-                CandidateMatchKind::FullSpelling,
                 None,
-                false,
+                CandidateMatchKind::FullSpelling,
             ));
         }
     }
 
-    pub(crate) fn record_partial_candidates(&mut self, candidates: Vec<RecalledCandidate>) {
-        self.candidates.extend(
-            candidates
-                .into_iter()
-                .map(|recalled| RankedEntry::from_recalled(recalled, None, false)),
-        );
+    pub(crate) fn record_partial_candidates(&mut self, candidates: Vec<RankedEntry>) {
+        self.candidates.extend(candidates);
     }
 
     fn apply_dictionary_context_rank(
@@ -392,7 +368,7 @@ impl<'a> CandidateRanker<'a> {
     /// Final ranking: merge recall sources, apply display tiers/quotas, rerank, and resolve learning paths.
     pub(crate) fn finalize(
         mut self,
-        projection: &dyn CandidateTextProjection,
+        projection: Option<&dyn Fn(&str) -> String>,
         prior_utf16_len: usize,
         cancellation: Option<&AtomicBool>,
         #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]

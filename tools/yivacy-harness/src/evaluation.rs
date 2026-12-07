@@ -593,7 +593,7 @@ fn replay_before(
                 (expected.clone(), session.commit_candidate(candidate.id)?)
             }
         };
-        let actual = result.committed.map(|commit| commit.text);
+        let actual = result.committed.as_ref().map(|commit| commit.text.clone());
         checks.push(ReplayCheck {
             step: index + 1,
             expected_commit: expected,
@@ -773,7 +773,7 @@ fn evaluate_engine_inner(
         let mut char_buf = [0u8; 4];
         let mut run_step =
             |step_index: usize, text: &str| -> Result<(), Box<dyn std::error::Error>> {
-                session.edit(Action::InsertText(text.to_owned()))?;
+                let _ = session.edit(Action::InsertText(text.to_owned()))?;
                 let start = Instant::now();
                 session.refresh_candidates()?;
                 let elapsed = start.elapsed();
@@ -816,7 +816,8 @@ fn evaluate_engine_inner(
             let committed = session
                 .handle(Action::Commit)?
                 .committed
-                .map(|commit| commit.text);
+                .as_ref()
+                .map(|commit| commit.text.clone());
             (
                 rank,
                 onnx,

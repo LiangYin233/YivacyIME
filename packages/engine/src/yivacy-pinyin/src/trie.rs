@@ -2,16 +2,7 @@
 
 use crate::is_pinyin_syllable;
 use std::collections::BTreeMap;
-
-/// Read-only syllable trie queried by [`crate::PinyinGraph::match_reading_trie`].
-pub trait ReadingTrie {
-    fn is_empty(&self) -> bool;
-    fn root(&self) -> usize;
-    fn child(&self, node: usize, syllable: &str) -> Option<usize>;
-    fn non_pinyin_children(&self, node: usize) -> &[(String, usize)];
-    fn group_index(&self, node: usize) -> Option<usize>;
-    fn subtree_max_priority(&self, node: usize) -> i32;
-}
+pub use yivacy_types::ReadingTrie;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct SyllableTrieNode {

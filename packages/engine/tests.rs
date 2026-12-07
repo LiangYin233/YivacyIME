@@ -104,13 +104,13 @@ macro_rules! yivacy_tests {
             assert_eq!(session.snapshot().status, SnapshotStatus::Idle);
 
             let res = session.handle(Action::InsertText("hanyu".into())).unwrap();
-            assert_eq!(res.snapshot.status, SnapshotStatus::CandidateVisible);
-            let s2t_id = res.snapshot.candidates.iter().find(|c| c.text == "漢語").unwrap().id;
+            assert_eq!(res.status, SnapshotStatus::CandidateVisible);
+            let s2t_id = res.candidates.iter().find(|c| c.text == "漢語").unwrap().id;
             assert_eq!(session.teardown_policy(), TeardownPolicy::CommitPreedit);
 
             // Commit OpenCC-projected candidate still records canonical Simplified token text.
             let committed = session.commit_candidate(s2t_id).unwrap();
-            assert_eq!(committed.committed.unwrap().text, "漢語");
+            assert_eq!(committed.committed.as_ref().unwrap().text, "漢語");
             let events = sink.take();
             assert_eq!(events.len(), 1);
             assert_eq!(events[0].text, "汉语");
@@ -118,7 +118,7 @@ macro_rules! yivacy_tests {
             // UTF-16 cursor movement, Delete, Cancel, and MAX_PREEDIT_UTF16 overflow guard.
             session.handle(Action::InsertText("ab".into())).unwrap();
             let moved = session.handle(Action::MoveCursor { delta: -1 }).unwrap();
-            assert_eq!(moved.snapshot.cursor_utf16, 1);
+            assert_eq!(moved.cursor_utf16, 1);
             let _ = session.handle(Action::Delete).unwrap();
             assert_eq!(session.snapshot().preedit, "a");
 
@@ -129,7 +129,7 @@ macro_rules! yivacy_tests {
             );
             assert_eq!(session.snapshot().preedit, "a");
             let cancelled = session.handle(Action::Cancel).unwrap();
-            assert_eq!(cancelled.snapshot.status, SnapshotStatus::Idle);
+            assert_eq!(cancelled.status, SnapshotStatus::Idle);
 
             // Cross-thread usage returns InvalidHandle.
             let cross_thread = std::thread::spawn(move || session.handle(Action::Cancel));
@@ -148,7 +148,7 @@ macro_rules! yivacy_tests {
 
             // Partial selection + suffix hitting MAX_COMMIT_UTF16 leaves composition and snapshot untouched; empty suffix stays deferred.
             let res = session.handle(Action::InsertText("nihao".into())).unwrap();
-            let ni_id = res.snapshot.candidates.iter().find(|c| c.text == "你").unwrap().id;
+            let ni_id = res.candidates.iter().find(|c| c.text == "你").unwrap().id;
             let long_suffix = "x".repeat(yivacy_types::MAX_COMMIT_UTF16);
             assert_eq!(
                 session.commit_candidate_with_suffix(ni_id, &long_suffix).unwrap_err().code(),
@@ -158,36 +158,35 @@ macro_rules! yivacy_tests {
             assert_eq!(session.snapshot().preedit, "nihao");
 
             let partial_empty_suffix = session.commit_candidate_with_suffix(ni_id, "").unwrap();
-            assert_eq!(partial_empty_suffix.snapshot.preedit, "你hao");
+            assert_eq!(partial_empty_suffix.preedit, "你hao");
             assert!(!session.candidates_current());
             session.handle(Action::MoveCursor { delta: -3 }).unwrap();
             let undone = session.handle(Action::Backspace).unwrap();
-            assert_eq!(undone.snapshot.preedit, "nihao");
+            assert_eq!(undone.preedit, "nihao");
 
             let res = session.refresh_candidates().unwrap();
-            let ni_id = res.snapshot.candidates.iter().find(|c| c.text == "你").unwrap().id;
+            let ni_id = res.candidates.iter().find(|c| c.text == "你").unwrap().id;
             let partial = session.select_candidate_deferred(ni_id).unwrap();
-            assert_eq!(partial.snapshot.preedit, "你hao");
+            assert_eq!(partial.preedit, "你hao");
             session.handle(Action::MoveCursor { delta: -3 }).unwrap();
             let undone = session.handle(Action::Backspace).unwrap();
-            assert_eq!(undone.snapshot.preedit, "nihao");
+            assert_eq!(undone.preedit, "nihao");
 
             // Selecting low-weight "泥嚎" (rank > 0) records changed_default and boosts it to rank 0.
             let refreshed = session.refresh_candidates().unwrap();
-            assert_ne!(refreshed.snapshot.candidates[0].text, "泥嚎");
+            assert_ne!(refreshed.candidates[0].text, "泥嚎");
             let target = refreshed
-                .snapshot
                 .candidates
                 .iter()
                 .find(|c| c.text == "泥嚎")
                 .unwrap()
                 .id;
             let committed = session.commit_candidate(target).unwrap();
-            assert_eq!(committed.committed.unwrap().text, "泥嚎");
+            assert_eq!(committed.committed.as_ref().unwrap().text, "泥嚎");
             store.flush().unwrap();
 
             let again = session.handle(Action::InsertText("nihao".into())).unwrap();
-            assert_eq!(again.snapshot.candidates[0].text, "泥嚎");
+            assert_eq!(again.candidates[0].text, "泥嚎");
             session.handle(Action::Cancel).unwrap();
             assert_eq!(
                 store
@@ -208,7 +207,6 @@ macro_rules! yivacy_tests {
             // Frequency or Permanent, but still records its internal context unigrams & bigrams.
             let composed = session.handle(Action::InsertText("nihaohanyu".into())).unwrap();
             let composed_id = composed
-                .snapshot
                 .candidates
                 .iter()
                 .find(|c| c.text == "你好汉语")
@@ -244,7 +242,6 @@ macro_rules! yivacy_tests {
                 .handle(Action::InsertText("nihaokaixinhanyu".into()))
                 .unwrap();
             let nihao_id = long_partial
-                .snapshot
                 .candidates
                 .iter()
                 .find(|c| c.text == "你好")
@@ -252,7 +249,6 @@ macro_rules! yivacy_tests {
                 .id;
             let step1 = session.commit_candidate(nihao_id).unwrap();
             let kaixin_id = step1
-                .snapshot
                 .candidates
                 .iter()
                 .find(|c| c.text == "开心")
@@ -260,14 +256,13 @@ macro_rules! yivacy_tests {
                 .id;
             let step2 = session.commit_candidate(kaixin_id).unwrap();
             let hanyu_id = step2
-                .snapshot
                 .candidates
                 .iter()
                 .find(|c| c.text == "汉语")
                 .unwrap()
                 .id;
             let committed_perm = session.commit_candidate(hanyu_id).unwrap();
-            assert_eq!(committed_perm.committed.unwrap().text, "你好开心汉语");
+            assert_eq!(committed_perm.committed.as_ref().unwrap().text, "你好开心汉语");
             store.flush().unwrap();
             let freq_page = store
                 .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8)
@@ -287,7 +282,6 @@ macro_rules! yivacy_tests {
                 .handle(Action::InsertText("nihaokaixinhanyu".into()))
                 .unwrap();
             let second_id = second_commit
-                .snapshot
                 .candidates
                 .iter()
                 .find(|c| c.text == "你好开心汉语")
@@ -308,7 +302,6 @@ macro_rules! yivacy_tests {
                 .handle(Action::InsertText("nihaokaixinhanyu".into()))
                 .unwrap();
             let third_id = third_commit
-                .snapshot
                 .candidates
                 .iter()
                 .find(|c| c.text == "你好开心汉语")
@@ -335,7 +328,6 @@ macro_rules! yivacy_tests {
                 .handle(Action::InsertText("nihaokaixinhanyu".into()))
                 .unwrap();
             let perm_id = again_perm
-                .snapshot
                 .candidates
                 .iter()
                 .find(|c| c.text == "你好开心汉语")
@@ -376,7 +368,6 @@ macro_rules! yivacy_tests {
                 let mut res = session.handle(Action::InsertText(code.into())).unwrap();
                 for &text in steps {
                     let id = res
-                        .snapshot
                         .candidates
                         .iter()
                         .find(|c| c.text == text)
@@ -399,7 +390,7 @@ macro_rules! yivacy_tests {
                 "nihaokaixinhanyuci",
                 &["你好", "开心", "汉语", "词"],
             );
-            assert_eq!(committed_over.committed.unwrap().text, "你好开心汉语词");
+            assert_eq!(committed_over.committed.as_ref().unwrap().text, "你好开心汉语词");
             store.flush().unwrap();
             assert!(!store
                 .context_score_snapshot()
@@ -479,7 +470,7 @@ macro_rules! yivacy_tests {
             let engine = make_engine(sink, ExtensionConfig::default());
             let mut session = engine.new_session();
 
-            let edit1 = session.edit_with_change(Action::InsertText("ni".into())).unwrap();
+            let edit1 = session.edit(Action::InsertText("ni".into())).unwrap();
             assert!(!edit1.candidates_changed);
             assert!(!session.candidates_current());
 
@@ -492,7 +483,7 @@ macro_rules! yivacy_tests {
             let _query2 = session.prepare_candidate_query(Arc::clone(&cancel2)).unwrap();
             assert!(cancel1.load(Ordering::Acquire));
 
-            let edit2 = session.edit_with_change(Action::InsertText("hao".into())).unwrap();
+            let edit2 = session.edit(Action::InsertText("hao".into())).unwrap();
             assert!(!edit2.candidates_changed);
             assert!(session.apply_candidate_query(stale_result).unwrap().is_none());
 
@@ -659,7 +650,7 @@ macro_rules! yivacy_tests {
             // Navigation dispatches immediately; candidate-requiring Commit computes its
             // candidates inline.
             session.handle(Action::Cancel).unwrap();
-            session.edit(Action::InsertText("nihao".into())).unwrap();
+            let _ = session.edit(Action::InsertText("nihao".into())).unwrap();
             let right = KeyStroke { virtual_key: key_codes::VK_RIGHT, unicode: None, modifiers: KeyModifiers(0), ..KeyStroke::text('\0') };
             let nav_res = session.route_key_event(
                 KeyInputEvent { phase: KeyEventPhase::Down, stroke: right },
@@ -682,7 +673,7 @@ macro_rules! yivacy_tests {
 
             let space = KeyStroke { virtual_key: key_codes::VK_SPACE, unicode: Some(' '), modifiers: KeyModifiers(0), ..KeyStroke::text(' ') };
             session.handle(Action::Cancel).unwrap();
-            session.edit(Action::InsertText("nihao".into())).unwrap();
+            let _ = session.edit(Action::InsertText("nihao".into())).unwrap();
             let committed = session.route_key_event(
                 KeyInputEvent { phase: KeyEventPhase::Down, stroke: space },
                 &KeyRoutingContext {
@@ -705,26 +696,26 @@ macro_rules! yivacy_tests {
 
             // Emoji enabled adds emoji candidate alongside normal word.
             let kaixin = session.handle(Action::InsertText("kaixin".into())).unwrap();
-            assert!(kaixin.snapshot.candidates.iter().any(|c| c.text == "😊"));
+            assert!(kaixin.candidates.iter().any(|c| c.text == "😊"));
             session.handle(Action::Cancel).unwrap();
 
             // Symbol extension adds symbol candidates (加->+, 阿尔法->α, 欧元->€).
             let jia = session.handle(Action::InsertText("jia".into())).unwrap();
-            assert!(jia.snapshot.candidates.iter().any(|c| c.text == "+"));
+            assert!(jia.candidates.iter().any(|c| c.text == "+"));
             session.handle(Action::Cancel).unwrap();
 
             let aerfa = session.handle(Action::InsertText("aerfa".into())).unwrap();
-            assert!(aerfa.snapshot.candidates.iter().any(|c| c.text == "α"));
+            assert!(aerfa.candidates.iter().any(|c| c.text == "α"));
             session.handle(Action::Cancel).unwrap();
 
             let ouyuan = session.handle(Action::InsertText("ouyuan".into())).unwrap();
-            assert!(ouyuan.snapshot.candidates.iter().any(|c| c.text == "€"));
+            assert!(ouyuan.candidates.iter().any(|c| c.text == "€"));
             session.handle(Action::Cancel).unwrap();
 
             // Extension mode activates CancelComposition teardown and skips learning on commit.
             let time_res = session.handle(Action::InsertText("time\\".into())).unwrap();
             assert_eq!(session.teardown_policy(), TeardownPolicy::CancelComposition);
-            assert!(time_res.snapshot.candidates.iter().any(|c| c.source == CandidateSource::Generated));
+            assert!(time_res.candidates.iter().any(|c| c.source == CandidateSource::Generated));
             let commit_time = session.handle(Action::Commit).unwrap();
             assert!(commit_time.committed.is_some());
             assert!(sink.take().is_empty());
@@ -740,7 +731,7 @@ macro_rules! yivacy_tests {
             );
             let mut disabled_session = disabled_engine.new_session();
             let plain = disabled_session.handle(Action::InsertText("kaixin".into())).unwrap();
-            assert!(!plain.snapshot.candidates.iter().any(|c| c.text == "😊"));
+            assert!(!plain.candidates.iter().any(|c| c.text == "😊"));
 
             // Symbol disabled hides symbol entries.
             let sym_disabled_engine = make_engine(
@@ -753,7 +744,7 @@ macro_rules! yivacy_tests {
             );
             let mut sym_disabled_session = sym_disabled_engine.new_session();
             let plain_jia = sym_disabled_session.handle(Action::InsertText("jia".into())).unwrap();
-            assert!(!plain_jia.snapshot.candidates.iter().any(|c| c.text == "+"));
+            assert!(!plain_jia.candidates.iter().any(|c| c.text == "+"));
         }
 
         #[test]
@@ -1089,14 +1080,13 @@ macro_rules! yivacy_tests {
 
             // Case-insensitive composition recalls mixed word cleanly.
             let ad = session.handle(Action::InsertText("ADGaiNai".into())).unwrap();
-            assert_eq!(ad.snapshot.candidates[0].text, "AD钙奶");
+            assert_eq!(ad.candidates[0].text, "AD钙奶");
             session.handle(Action::Cancel).unwrap();
 
             // Chinese stays #1 while exact zero-weight mixed/English words land on page 1.
             let agu = session.handle(Action::InsertText("agu".into())).unwrap();
-            assert_eq!(agu.snapshot.candidates[0].text, "啊鼓");
+            assert_eq!(agu.candidates[0].text, "啊鼓");
             assert!(agu
-                .snapshot
                 .candidates
                 .iter()
                 .take(5)
@@ -1104,9 +1094,8 @@ macro_rules! yivacy_tests {
             session.handle(Action::Cancel).unwrap();
 
             let make_res = session.handle(Action::InsertText("make".into())).unwrap();
-            assert_eq!(make_res.snapshot.candidates[0].text, "麻科");
+            assert_eq!(make_res.candidates[0].text, "麻科");
             let make_id = make_res
-                .snapshot
                 .candidates
                 .iter()
                 .take(5)
@@ -1120,7 +1109,6 @@ macro_rules! yivacy_tests {
             for _ in 0..3 {
                 let res = session.handle(Action::InsertText("make".into())).unwrap();
                 let id = res
-                    .snapshot
                     .candidates
                     .iter()
                     .find(|c| c.text == "make")
@@ -1130,12 +1118,12 @@ macro_rules! yivacy_tests {
             }
             store.flush().unwrap();
             let learned_make = session.handle(Action::InsertText("make".into())).unwrap();
-            assert_eq!(learned_make.snapshot.candidates[0].text, "make");
+            assert_eq!(learned_make.candidates[0].text, "make");
             session.handle(Action::Cancel).unwrap();
 
             // Mixed sentence composition with Chinese words + mixed dictionary word.
             let sentence = session.handle(Action::InsertText("woyaoheadgainai".into())).unwrap();
-            assert!(sentence.snapshot.candidates.iter().any(|c| c.text == "我要喝AD钙奶"));
+            assert!(sentence.candidates.iter().any(|c| c.text == "我要喝AD钙奶"));
         }
 
         fn numbered_mapping(virtual_key: u16, ordinal: u8) -> KeyMapping {
@@ -1479,13 +1467,11 @@ macro_rules! yivacy_tests {
             // Single-syllable query puts presentation candidates after regular candidates.
             let jia = session.handle(Action::InsertText("jia".into())).unwrap();
             let first_generated_pos = jia
-                .snapshot
                 .candidates
                 .iter()
                 .position(|c| c.source == CandidateSource::Generated)
                 .expect("jia has generated symbol");
             let last_regular_pos = jia
-                .snapshot
                 .candidates
                 .iter()
                 .rposition(|c| c.source == CandidateSource::Dictionary)
@@ -1497,14 +1483,12 @@ macro_rules! yivacy_tests {
             // projects annotations with OpenCC (开心 -> 開心), and keeps <=2 ahead of tail.
             let kx = session.handle(Action::InsertText("kx".into())).unwrap();
             let kx_gen_count = kx
-                .snapshot
                 .candidates
                 .iter()
                 .filter(|c| c.source == CandidateSource::Generated)
                 .count();
             assert!(kx_gen_count >= 2);
             let happy_emoji = kx
-                .snapshot
                 .candidates
                 .iter()
                 .find(|c| c.text == "😊")
@@ -1513,7 +1497,6 @@ macro_rules! yivacy_tests {
 
             // Committing a presentation candidate outside extension mode never records user learning.
             let second_emoji_id = kx
-                .snapshot
                 .candidates
                 .iter()
                 .filter(|c| c.source == CandidateSource::Generated)
@@ -1522,7 +1505,6 @@ macro_rules! yivacy_tests {
                 .text
                 .clone();
             let second_id = kx
-                .snapshot
                 .candidates
                 .iter()
                 .find(|c| c.text == second_emoji_id)
@@ -1777,12 +1759,12 @@ macro_rules! yivacy_tests {
             // Mixed-case composition preserves casing in `preedit` and fallback commit
             // while lowercasing dictionary lookup (`KaiXin` -> `开心`).
             let mixed_lookup = session.handle(Action::InsertText("KaiXin".into())).unwrap();
-            assert_eq!(mixed_lookup.snapshot.preedit, "KaiXin");
-            assert_eq!(mixed_lookup.snapshot.candidates[0].text, "開心");
+            assert_eq!(mixed_lookup.preedit, "KaiXin");
+            assert_eq!(mixed_lookup.candidates[0].text, "開心");
             session.handle(Action::Cancel).unwrap();
 
             let iphone = session.handle(Action::InsertText("iPhone".into())).unwrap();
-            assert_eq!(iphone.snapshot.preedit, "iPhone");
+            assert_eq!(iphone.preedit, "iPhone");
             let iphone_commit = session.handle(Action::Commit).unwrap();
             assert_eq!(
                 iphone_commit.committed.as_ref().map(|c| c.text.as_str()),
@@ -1848,9 +1830,9 @@ macro_rules! yivacy_tests {
                     if composing {
                         let res = session.handle(Action::InsertText("ni".into())).unwrap();
                         ctx.viewport = Some(KeyCandidateViewport {
-                            generation: res.snapshot.generation,
+                            generation: res.generation,
                             page_start: 0,
-                            page_len: res.snapshot.candidates.len() as u16,
+                            page_len: res.candidates.len() as u16,
                             selected_index: Some(0),
                         });
                     }
@@ -1952,19 +1934,19 @@ macro_rules! yivacy_tests {
             assert_eq!(engine.dictionary_size(), 2);
             let mut session = engine.new_session();
             let result = session.handle(Action::InsertText("nihao".into())).unwrap();
-            assert_eq!(result.snapshot.candidates[0].text, "你好");
-            assert_eq!(result.snapshot.candidates[0].annotation, None);
+            assert_eq!(result.candidates[0].text, "你好");
+            assert_eq!(result.candidates[0].annotation, None);
             session.handle(Action::Cancel).unwrap();
             let annotated = session.handle(Action::InsertText("bisai".into())).unwrap();
-            assert_eq!(annotated.snapshot.candidates[0].text, "鼻塞");
+            assert_eq!(annotated.candidates[0].text, "鼻塞");
             assert_eq!(
-                annotated.snapshot.candidates[0].annotation.as_deref(),
+                annotated.candidates[0].annotation.as_deref(),
                 Some("鼻塞(sè)")
             );
             let num = session.handle(Action::Cancel).unwrap();
-            assert!(num.snapshot.candidates.is_empty());
+            assert!(num.candidates.is_empty());
             let num_res = session.handle(Action::InsertText("num\\yi".into())).unwrap();
-            assert!(num_res.snapshot.candidates.iter().any(|c| c.text == "壹"));
+            assert!(num_res.candidates.iter().any(|c| c.text == "壹"));
         }
 
         #[test]
@@ -1987,14 +1969,15 @@ macro_rules! yivacy_tests {
             let typed = session
                 .handle(Action::InsertText("tangzhuangma".into()))
                 .unwrap();
-            assert_eq!(typed.snapshot.candidates[0].text, "唐装吗");
-            assert!(!typed.snapshot.candidates[0]
+            assert_eq!(typed.candidates[0].text, "唐装吗");
+            assert!(!typed.candidates[0]
                 .attributes
                 .contains(&yivacy_types::CandidateAttribute::Correction));
 
             let committed = session.handle(Action::Commit).unwrap();
             let result = committed
                 .committed
+                .as_ref()
                 .expect("valid full-spelling sentence should commit a candidate");
             assert_eq!(result.source, yivacy_types::CandidateSource::Dictionary);
             assert_eq!(result.text, "唐装吗");

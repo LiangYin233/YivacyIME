@@ -9,9 +9,8 @@ use std::sync::Arc;
 
 use yivacy_engine::{
     Action, CandidateQuery, CandidateQueryResult, ConfigKeyMapping, Engine, EngineOpenOptions,
-    EngineOpenStage, ErrorCode, ExtensionResources, HandleResult, KeyInputEvent,
-    KeyRoutingDecision, LearningSink, NeuralRerankerInputs, Session, Snapshot, SnapshotStatus,
-    YivacyError,
+    EngineOpenStage, ErrorCode, ExtensionResources, KeyInputEvent, KeyRoutingDecision,
+    LearningSink, NeuralRerankerInputs, Session, Snapshot, SnapshotStatus, YivacyError,
 };
 use yivacy_host::files::{mmap_file, RerankerFilePaths};
 use yivacy_host::{DataRoot, DataTransaction, ExtensionConfig};
@@ -1021,7 +1020,7 @@ impl EngineHost {
             if let Ok(Some(applied)) = active.session.apply_candidate_query(query_result) {
                 let current = active.session.candidates_current();
                 composition_ended = active.projection.apply_snapshot(
-                    &applied.snapshot,
+                    &applied,
                     true,
                     current,
                     &mut self.next_snapshot_revision,
@@ -1308,7 +1307,7 @@ impl EngineHost {
                 }
             };
             let (edit, composition_ended) =
-                active.apply_text_update(&cancelled.snapshot, &mut self.next_snapshot_revision);
+                active.apply_text_update(&cancelled, &mut self.next_snapshot_revision);
             step.push_reply(
                 connection,
                 request_id,
@@ -1364,7 +1363,7 @@ impl EngineHost {
         &mut self,
         request_id: u64,
         connection: ConnectionId,
-        operation: impl FnOnce(&mut Session) -> Result<HandleResult, YivacyError>,
+        operation: impl FnOnce(&mut Session) -> Result<Arc<Snapshot>, YivacyError>,
     ) -> HostStep {
         let Some(active) = self
             .session
@@ -1377,8 +1376,8 @@ impl EngineHost {
                 error_response(error_code::NO_ACTIVE_SESSION),
             );
         };
-        let result = match operation(&mut active.session) {
-            Ok(result) => result,
+        let snapshot = match operation(&mut active.session) {
+            Ok(snapshot) => snapshot,
             Err(failure) => {
                 return HostStep::reply(
                     connection,
@@ -1388,7 +1387,7 @@ impl EngineHost {
             }
         };
         let (edit, composition_ended) =
-            active.apply_text_update(&result.snapshot, &mut self.next_snapshot_revision);
+            active.apply_text_update(&snapshot, &mut self.next_snapshot_revision);
         let mut step = HostStep::reply(connection, request_id, EngineResponse::Update(edit));
         self.reconcile_after_snapshot(composition_ended, &mut step);
         step
@@ -1465,7 +1464,7 @@ impl EngineHost {
             return step;
         };
         let (edit, composition_ended) =
-            active.apply_text_update(&result.snapshot, &mut self.next_snapshot_revision);
+            active.apply_text_update(&result, &mut self.next_snapshot_revision);
         step.pushes.push(HostPush::Tsf {
             connection: active.owner,
             response: EngineResponse::PushEdit(edit),

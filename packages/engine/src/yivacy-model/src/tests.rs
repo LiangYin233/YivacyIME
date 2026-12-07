@@ -36,28 +36,8 @@ impl TestLearnedLayer {
 }
 
 impl LearnedWordLayer for TestLearnedLayer {
-    fn is_empty(&self) -> bool {
-        self.groups.is_empty()
-    }
-
-    fn root(&self) -> usize {
-        self.trie.root()
-    }
-
-    fn child(&self, node: usize, syllable: &str) -> Option<usize> {
-        self.trie.child(node, syllable)
-    }
-
-    fn non_pinyin_children(&self, node: usize) -> &[(String, usize)] {
-        self.trie.non_pinyin_children(node)
-    }
-
-    fn group_index(&self, node: usize) -> Option<usize> {
-        self.trie.group_index(node)
-    }
-
-    fn subtree_max_preference_q16(&self, node: usize) -> i32 {
-        self.trie.subtree_max_priority(node)
+    fn reading_trie(&self) -> &dyn ReadingTrie {
+        &self.trie
     }
 
     fn group(&self, group_index: usize) -> Option<&LearnedWordGroup> {
@@ -617,8 +597,8 @@ macro_rules! yivacy_tests {
         #[test]
         fn recall_dedup_reconciles_abbreviation_attribute_with_match_kind() {
             let candidate =
-                |score_q16, attributes, match_kind| RecalledCandidate {
-                    candidate: Candidate {
+                |score_q16, attributes, match_kind| RankedEntry::recalled(
+                    Candidate {
                         id: 0,
                         text: "same".to_owned(),
                         consumed_code_len: 4,
@@ -628,9 +608,9 @@ macro_rules! yivacy_tests {
                         attributes,
                         annotation: None,
                     },
-                    key_id: None,
+                    None,
                     match_kind,
-                };
+                );
 
             let mut abbreviation_first = vec![
                 candidate(
@@ -806,7 +786,6 @@ macro_rules! yivacy_tests {
     (refresh) => {
         use super::*;
         use crate::beam::{beam_candidates_with_analysis, BeamSearchSettings};
-        use crate::ranking::CandidateTextProjection;
         use crate::tests::{
             build_gram_bytes, make_dict, TestLearnedLayer, TestUserContext,
         };
@@ -817,13 +796,6 @@ macro_rules! yivacy_tests {
         use yivacy_lm::{encode_unicode, OctagramModel};
         use yivacy_rules::EngineParameters;
         use yivacy_types::{ContextScoreSnapshot, LearnedWord, LearningEvent, LearningSink};
-
-        struct IdentityProjection;
-        impl CandidateTextProjection for IdentityProjection {
-            fn project(&self, text: &str) -> String {
-                text.to_owned()
-            }
-        }
 
         struct TestLearningSink(Arc<dyn ContextScoreSnapshot>);
         impl LearningSink for TestLearningSink {
@@ -869,7 +841,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProjection,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -893,7 +865,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProjection,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -915,7 +887,7 @@ macro_rules! yivacy_tests {
                     previous_cache: Some(&out.cache),
                     cancellation: None,
                 },
-                &IdentityProjection,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -938,7 +910,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: Some(&cancelled),
                 },
-                &IdentityProjection,
+                None,
             )
             .unwrap()
             .is_none());
@@ -972,7 +944,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProjection,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -1003,7 +975,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProjection,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -1062,7 +1034,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProjection,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -1115,7 +1087,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProjection,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -1150,7 +1122,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProjection,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -1207,7 +1179,7 @@ macro_rules! yivacy_tests {
                         previous_cache: None,
                         cancellation: None,
                     },
-                    &IdentityProjection,
+                    None,
                 )
                 .unwrap()
                 .unwrap()
@@ -1300,7 +1272,7 @@ macro_rules! yivacy_tests {
                         previous_cache: None,
                         cancellation: None,
                     },
-                    &IdentityProjection,
+                    None,
                 )
                 .unwrap()
                 .unwrap()
@@ -1470,7 +1442,7 @@ macro_rules! yivacy_tests {
                         previous_cache: None,
                         cancellation: None,
                     },
-                    &IdentityProjection,
+                    None,
                 )
                 .unwrap()
                 .unwrap();
@@ -1513,7 +1485,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProjection,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -1565,7 +1537,7 @@ macro_rules! yivacy_tests {
                         previous_cache: None,
                         cancellation: None,
                     },
-                    &IdentityProjection,
+                    None,
                 )
                 .unwrap()
                 .unwrap()
@@ -1633,7 +1605,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProjection,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -1657,7 +1629,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProjection,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -1705,7 +1677,7 @@ macro_rules! yivacy_tests {
                         previous_cache: None,
                         cancellation: None,
                     },
-                    &IdentityProjection,
+                    None,
                 )
                 .unwrap()
                 .unwrap()
@@ -1770,7 +1742,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProjection,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -1792,7 +1764,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProjection,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -1873,7 +1845,7 @@ macro_rules! yivacy_tests {
                         previous_cache: None,
                         cancellation: None,
                     },
-                    &IdentityProjection,
+                    None,
                 )
                 .unwrap()
                 .unwrap()
@@ -2013,7 +1985,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProjection,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -2035,7 +2007,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProjection,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -2058,7 +2030,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProjection,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -2086,7 +2058,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProjection,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -2143,7 +2115,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProjection,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -2186,7 +2158,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProjection,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -2238,7 +2210,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProjection,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -2257,7 +2229,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProjection,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -2305,7 +2277,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProjection,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -2327,7 +2299,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProjection,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -2378,7 +2350,7 @@ macro_rules! yivacy_tests {
                         previous_cache: previous_cache.as_ref(),
                         cancellation: None,
                     },
-                    &IdentityProjection,
+                    None,
                 )
                 .unwrap()
                 .unwrap();
@@ -2397,7 +2369,7 @@ macro_rules! yivacy_tests {
                         previous_cache: None,
                         cancellation: None,
                     },
-                    &IdentityProjection,
+                    None,
                 )
                 .unwrap()
                 .unwrap();
@@ -2466,7 +2438,7 @@ macro_rules! yivacy_tests {
                         previous_cache: None,
                         cancellation: None,
                     },
-                    &IdentityProjection,
+                    None,
                 )
                 .unwrap()
                 .unwrap()
@@ -2511,7 +2483,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProjection,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -2603,7 +2575,7 @@ macro_rules! yivacy_tests {
                         previous_cache: None,
                         cancellation: None,
                     },
-                    &IdentityProjection,
+                    None,
                 )
                 .unwrap()
                 .unwrap()

@@ -340,17 +340,6 @@ macro_rules! yivacy_tests {
         }
 
         #[cfg(feature = "neural-reranker")]
-        struct IdentityProj;
-        #[cfg(feature = "neural-reranker")]
-        impl crate::ranking::CandidateTextProjection for IdentityProj {
-            fn project(&self, text: &str) -> String {
-                text.to_owned()
-            }
-            fn is_identity(&self) -> bool {
-                true
-            }
-        }
-
         #[test]
         fn permute_selected_in_place_handles_cycles_and_identity() {
             let mut items = ["a", "b", "c", "d", "e", "f"];
@@ -392,7 +381,7 @@ macro_rules! yivacy_tests {
                         previous_cache: None,
                         cancellation: None,
                     },
-                    &IdentityProj,
+                    None,
                 )
                 .unwrap()
                 .unwrap()
@@ -471,7 +460,7 @@ macro_rules! yivacy_tests {
                         previous_cache: None,
                         cancellation: None,
                     },
-                    &IdentityProj,
+                    None,
                 )
                 .unwrap()
                 .unwrap()
@@ -520,7 +509,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProj,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -628,7 +617,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProj,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -654,7 +643,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProj,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -678,7 +667,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProj,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -702,7 +691,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProj,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -745,7 +734,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProj,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -816,7 +805,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProj,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -844,7 +833,7 @@ macro_rules! yivacy_tests {
                     previous_cache: None,
                     cancellation: None,
                 },
-                &IdentityProj,
+                None,
             )
             .unwrap()
             .unwrap();

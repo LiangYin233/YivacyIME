@@ -6,10 +6,10 @@ use super::{
     CompositionMode, PartialSelection, Session,
 };
 use crate::candidates::{default_commit_candidate, take_candidate_id, CandidateLearning};
+use std::sync::Arc;
 use yivacy_types::{
-    Candidate, CandidateSource, CommitResult, ErrorCode, HandleResult, LearningEvent,
-    LearningToken, PhraseLearningMode, SnapshotStatus, YivacyError, MAX_COMMIT_UTF16,
-    MAX_PREEDIT_UTF16,
+    Candidate, CandidateSource, CommitResult, ErrorCode, LearningEvent, LearningToken,
+    PhraseLearningMode, Snapshot, SnapshotStatus, YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
 };
 
 pub(super) enum CommitSelection<'a> {
@@ -83,7 +83,7 @@ impl Session {
         &mut self,
         mode: CompositionMode,
         suffix: &str,
-    ) -> Result<HandleResult, YivacyError> {
+    ) -> Result<Arc<Snapshot>, YivacyError> {
         let prepared = self.prepare_default_commit(
             &self.input,
             &self.selection_history,
@@ -124,7 +124,7 @@ impl Session {
         &mut self,
         selection: CommitSelection<'_>,
         suffix: &str,
-    ) -> Result<HandleResult, YivacyError> {
+    ) -> Result<Arc<Snapshot>, YivacyError> {
         let prepared = self.prepare_commit(
             &self.input,
             &self.selection_history,
@@ -139,7 +139,7 @@ impl Session {
         &mut self,
         text: String,
         suffix: &str,
-    ) -> Result<HandleResult, YivacyError> {
+    ) -> Result<Arc<Snapshot>, YivacyError> {
         if text.is_empty() {
             return Err(YivacyError::new(ErrorCode::InvalidInput));
         }
@@ -312,7 +312,7 @@ impl Session {
         &mut self,
         mut prepared: PreparedCommit,
         suffix: &str,
-    ) -> Result<HandleResult, YivacyError> {
+    ) -> Result<Arc<Snapshot>, YivacyError> {
         if prepared.commit.text.encode_utf16().count() + suffix.encode_utf16().count()
             > MAX_COMMIT_UTF16
         {
@@ -352,7 +352,7 @@ impl Session {
     ///
     /// Returns [`YivacyError`] if called off the session owner thread, if candidates are
     /// stale or out of range, or if committing exceeds output limits.
-    pub fn commit_candidate(&mut self, candidate_id: u32) -> Result<HandleResult, YivacyError> {
+    pub fn commit_candidate(&mut self, candidate_id: u32) -> Result<Arc<Snapshot>, YivacyError> {
         self.commit_candidate_with_refresh(candidate_id, CandidateRefresh::Immediate, None)
     }
 
@@ -365,7 +365,7 @@ impl Session {
     pub fn select_candidate_deferred(
         &mut self,
         candidate_id: u32,
-    ) -> Result<HandleResult, YivacyError> {
+    ) -> Result<Arc<Snapshot>, YivacyError> {
         self.commit_candidate_with_refresh(candidate_id, CandidateRefresh::Deferred, None)
     }
 
@@ -374,7 +374,7 @@ impl Session {
         &mut self,
         candidate_id: u32,
         suffix: &str,
-    ) -> Result<HandleResult, YivacyError> {
+    ) -> Result<Arc<Snapshot>, YivacyError> {
         let refresh = if suffix.is_empty() {
             CandidateRefresh::Deferred
         } else {
@@ -388,7 +388,7 @@ impl Session {
         candidate_id: u32,
         refresh: CandidateRefresh,
         commit_suffix: Option<&str>,
-    ) -> Result<HandleResult, YivacyError> {
+    ) -> Result<Arc<Snapshot>, YivacyError> {
         self.ensure_owner_thread()?;
         if !self.candidates_current {
             return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
@@ -458,13 +458,13 @@ impl Session {
         if let Some(suffix) = commit_suffix.filter(|suffix| !suffix.is_empty()) {
             let computation = computation.expect("immediate candidate query computed");
             #[cfg(feature = "benchmark-timings")]
-            let timings = computation.batch.timings;
+            let timings = computation.timings;
             let prepared = self.prepare_default_commit(
                 &draft_input,
                 &selection_history,
                 CompositionMode::Normal,
-                &computation.batch.candidates,
-                &computation.batch.learning,
+                &computation.candidates,
+                &computation.learning,
             )?;
             let result = self.finish_commit(prepared, suffix)?;
             #[cfg(feature = "benchmark-timings")]

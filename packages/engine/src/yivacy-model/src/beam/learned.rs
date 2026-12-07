@@ -9,9 +9,7 @@ use std::sync::Arc;
 use yivacy_dict::MemoryDictionary;
 use yivacy_pinyin::{PinyinGraph, PinyinGraphMatch, ReadingTrie, TrieSearchScratch};
 use yivacy_rules::decoder_defaults;
-use yivacy_types::{
-    is_cancelled, ContextScoreSnapshot, LearnedWord, LearnedWordLayer, SegmentKind,
-};
+use yivacy_types::{is_cancelled, ContextScoreSnapshot, LearnedWord, SegmentKind};
 
 /// True for an exact single-syllable edge without correction edits.
 fn is_single_syllable_exact(edge: &SegmentEdge) -> bool {
@@ -62,52 +60,40 @@ pub(super) struct PreparedBeamEdgeData {
     pub(super) learned_metadata: Vec<Arc<PreparedEntryMetadata>>,
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct BeamEdgeView<'edge, 'dictionary, 'user> {
-    pub(super) beam_edge: &'edge BeamEdge<'user>,
-    pub(super) dictionary: &'dictionary MemoryDictionary,
-    pub(super) dictionary_entries: &'edge PreparedBeamBucket,
-    pub(super) learned_metadata: &'edge [Arc<PreparedEntryMetadata>],
-}
-
-impl<'edge, 'dictionary, 'user> BeamEdgeView<'edge, 'dictionary, 'user> {
-    pub(super) fn edge(self) -> &'edge SegmentEdge {
-        &self.beam_edge.edge
+impl PreparedBeamEdgeData {
+    pub(super) fn dictionary_bucket_identity(&self) -> usize {
+        Arc::as_ptr(&self.dictionary_entries) as *const () as usize
     }
 
-    pub(super) fn dictionary_bucket_identity(self) -> usize {
-        Arc::as_ptr(self.dictionary_entries) as *const () as usize
-    }
-
-    pub(super) fn learned_bucket_identity(self) -> Option<usize> {
-        self.beam_edge
+    pub(super) fn learned_bucket_identity(beam_edge: &BeamEdge<'_>) -> Option<usize> {
+        beam_edge
             .learned_bucket
             .as_ref()
             .map(|bucket| Arc::as_ptr(bucket) as *const () as usize)
     }
 
-    pub(super) fn row_count(self) -> usize {
+    pub(super) fn row_count(&self, beam_edge: &BeamEdge<'_>) -> usize {
         self.dictionary_entries.entries.len()
-            + self
-                .beam_edge
+            + beam_edge
                 .learned_bucket
                 .as_ref()
                 .map_or(0, |bucket| bucket.len())
     }
 
-    pub(super) fn dictionary_sorted_by_static_score(self) -> bool {
+    pub(super) fn dictionary_sorted_by_static_score(&self) -> bool {
         self.dictionary_entries.sorted_by_static_score
     }
 
-    pub(super) fn prepared_entries<'data>(
-        self,
+    pub(super) fn prepared_entries<'edge, 'dictionary, 'user, 'data>(
+        &'edge self,
+        beam_edge: &'edge BeamEdge<'user>,
+        dictionary: &'dictionary MemoryDictionary,
     ) -> impl Iterator<Item = (BeamEntry<'data>, &'edge PreparedEntryMetadata)>
            + use<'edge, 'dictionary, 'user, 'data>
     where
         'dictionary: 'data,
         'user: 'data,
     {
-        let dictionary = self.dictionary;
         self.dictionary_entries
             .entries
             .iter()
@@ -118,11 +104,11 @@ impl<'edge, 'dictionary, 'user> BeamEdgeView<'edge, 'dictionary, 'user> {
                 )
             })
             .chain(
-                self.beam_edge
+                beam_edge
                     .learned_bucket
                     .iter()
                     .flat_map(|bucket| bucket.words.iter())
-                    .zip(self.learned_metadata)
+                    .zip(&self.learned_metadata)
                     .map(|(&word, metadata)| (BeamEntry::Learned(word), metadata.as_ref())),
             )
     }
@@ -152,48 +138,19 @@ fn retain_learned_match<'a>(
     }
 }
 
-struct LayerTrie<'a>(&'a dyn LearnedWordLayer);
-
-impl ReadingTrie for LayerTrie<'_> {
-    fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    fn root(&self) -> usize {
-        self.0.root()
-    }
-
-    fn child(&self, node: usize, syllable: &str) -> Option<usize> {
-        self.0.child(node, syllable)
-    }
-
-    fn non_pinyin_children(&self, node: usize) -> &[(String, usize)] {
-        self.0.non_pinyin_children(node)
-    }
-
-    fn group_index(&self, node: usize) -> Option<usize> {
-        self.0.group_index(node)
-    }
-
-    fn subtree_max_priority(&self, node: usize) -> i32 {
-        self.0.subtree_max_preference_q16(node)
-    }
-}
-
 fn collect_index_matches(
     graph: &PinyinGraph,
     correction_graph: Option<&PinyinGraph>,
-    layer: &dyn LearnedWordLayer,
+    trie: &dyn ReadingTrie,
     correction_edit_penalty_q16: i32,
     scratch: &mut TrieSearchScratch,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<(usize, Vec<PinyinGraphMatch>)>> {
-    if layer.is_empty() {
+    if trie.is_empty() {
         return Some(Vec::new());
     }
-    let trie = LayerTrie(layer);
     let max_states = decoder_defaults::MAX_PINYIN_GRAPH_STATES_PER_START;
-    graph.match_reading_trie(&trie, 0, 0, max_states, scratch, || {
+    graph.match_reading_trie(trie, 0, 0, max_states, scratch, || {
         is_cancelled(cancellation)
     })?;
     let mut by_group = HashMap::<usize, Vec<PinyinGraphMatch>>::default();
@@ -220,7 +177,7 @@ fn collect_index_matches(
 
     if let Some(corr_graph) = correction_graph {
         corr_graph.match_reading_trie(
-            &trie,
+            trie,
             1,
             corr_graph.max_correction_edits(),
             max_states,
@@ -294,7 +251,7 @@ fn collect_matched_learned_words<'a>(
 ) -> Option<Vec<MatchedLearnedWord<'a>>> {
     let Some(layer) = user_context
         .learned_word_layer()
-        .filter(|layer| !layer.is_empty())
+        .filter(|layer| !layer.reading_trie().is_empty())
     else {
         return Some(Vec::new());
     };
@@ -302,7 +259,7 @@ fn collect_matched_learned_words<'a>(
     let index_matches = collect_index_matches(
         graph,
         correction_graph,
-        layer,
+        layer.reading_trie(),
         correction_edit_penalty_q16,
         &mut scratch,
         cancellation,

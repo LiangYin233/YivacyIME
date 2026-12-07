@@ -18,9 +18,9 @@ use std::thread;
 use std::thread::ThreadId;
 use yivacy_extensions::TeardownPolicy;
 use yivacy_types::{
-    Action, Candidate, CandidateSource, CommitResult, ErrorCode, HandleResult,
-    KeyMapping as ConfigKeyMapping, KeyStroke, LearningSelectionSignal, LearningToken, Snapshot,
-    SnapshotStatus, YivacyError, MAX_PREEDIT_UTF16,
+    Action, Candidate, CandidateSource, CommitResult, ErrorCode, KeyMapping as ConfigKeyMapping,
+    KeyStroke, LearningSelectionSignal, LearningToken, Snapshot, SnapshotStatus, YivacyError,
+    MAX_PREEDIT_UTF16,
 };
 
 /// Explicit composition mode owned by [`Session`].
@@ -252,11 +252,12 @@ impl Session {
             && self
                 .engine
                 .extension_resources
-                .contains_mode_command(&self.input.as_string().to_ascii_lowercase())
+                .mode_registry
+                .contains_command(&self.input.as_string().to_ascii_lowercase())
     }
 
     /// Appends the mode separator once and invalidates the old ordinary query.
-    fn enter_extension_mode(&mut self) -> Result<HandleResult, YivacyError> {
+    fn enter_extension_mode(&mut self) -> Result<Arc<Snapshot>, YivacyError> {
         self.ensure_owner_thread()?;
         if !self.can_enter_extension_mode() {
             return Err(YivacyError::new(ErrorCode::InvalidInput));
@@ -322,25 +323,22 @@ impl Session {
     /// Publishes a computed candidate batch and replaces candidate/cache state.
     fn publish_computation(
         &mut self,
-        CandidateComputation {
-            batch,
-            refresh_cache,
-        }: CandidateComputation,
+        computation: CandidateComputation,
         status: Option<SnapshotStatus>,
-    ) -> HandleResult {
+    ) -> Arc<Snapshot> {
         let status = status.unwrap_or_else(|| {
             derive_status(
                 self.input.is_empty(),
                 self.selection_history.is_empty(),
-                batch.candidates.is_empty(),
+                computation.candidates.is_empty(),
             )
         });
         #[cfg(feature = "benchmark-timings")]
         {
-            self.last_candidate_timings = batch.timings;
+            self.last_candidate_timings = computation.timings;
         }
-        self.candidate_learning = batch.learning;
-        self.refresh_cache = refresh_cache;
+        self.candidate_learning = computation.learning;
+        self.refresh_cache = computation.refresh_cache;
         self.candidates_current = true;
         let generation = self.snapshot.generation.wrapping_add(1);
         let snapshot = Arc::new(yivacy_rules::measure_stage!(
@@ -350,7 +348,7 @@ impl Session {
                 make_snapshot(
                     &self.selection_history,
                     &self.input,
-                    batch.candidates,
+                    computation.candidates,
                     generation,
                     status,
                     None,
@@ -358,10 +356,7 @@ impl Session {
             }
         ));
         self.snapshot = Arc::clone(&snapshot);
-        HandleResult {
-            snapshot,
-            committed: None,
-        }
+        snapshot
     }
 
     fn publish_cleared(
@@ -371,7 +366,7 @@ impl Session {
         clear_refresh_cache: bool,
         status: Option<SnapshotStatus>,
         committed: Option<CommitResult>,
-    ) -> HandleResult {
+    ) -> Arc<Snapshot> {
         match next_candidate_id {
             Some(next_id) => self.candidate_learning = CandidateLearning::new(next_id),
             None => self.candidate_learning.clear(),
@@ -394,20 +389,17 @@ impl Session {
             Vec::new(),
             generation,
             status,
-            committed.clone(),
+            committed,
         ));
         self.snapshot = Arc::clone(&snapshot);
-        HandleResult {
-            snapshot,
-            committed,
-        }
+        snapshot
     }
 
     fn publish_retained(
         &mut self,
         candidates_current: bool,
         clear_refresh_cache: bool,
-    ) -> HandleResult {
+    ) -> Arc<Snapshot> {
         if clear_refresh_cache {
             self.refresh_cache = None;
         }
@@ -423,18 +415,12 @@ impl Session {
         snapshot.cursor_utf16 = cursor_utf16;
         snapshot.status = status;
         snapshot.committed = None;
-        HandleResult {
-            snapshot: Arc::clone(&self.snapshot),
-            committed: None,
-        }
+        Arc::clone(&self.snapshot)
     }
 
     /// Returns the current snapshot without a commit result.
-    fn unchanged(&self) -> HandleResult {
-        HandleResult {
-            snapshot: Arc::clone(&self.snapshot),
-            committed: None,
-        }
+    fn unchanged(&self) -> Arc<Snapshot> {
+        Arc::clone(&self.snapshot)
     }
 
     pub(super) fn gram_context(&self) -> &str {
@@ -609,7 +595,7 @@ impl Session {
     pub fn apply_candidate_query(
         &mut self,
         result: CandidateQueryResult,
-    ) -> Result<Option<HandleResult>, YivacyError> {
+    ) -> Result<Option<Arc<Snapshot>>, YivacyError> {
         self.ensure_owner_thread()?;
         if result.cancellation.load(AtomicOrdering::Acquire)
             || result.instance != self.instance
@@ -628,7 +614,7 @@ impl Session {
     ///
     /// Returns [`YivacyError`] if called off the session owner thread or if the
     /// action fails validation, preedit/commit bounds, or candidate computation.
-    pub fn handle(&mut self, action: Action) -> Result<HandleResult, YivacyError> {
+    pub fn handle(&mut self, action: Action) -> Result<Arc<Snapshot>, YivacyError> {
         self.ensure_owner_thread()?;
         match action {
             Action::Commit => {
@@ -645,38 +631,18 @@ impl Session {
             Action::CommitText(text) => self.commit_literal_text(text, ""),
             other => self
                 .apply_composition_edit(other, CandidateRefresh::Immediate)
-                .map(|(result, _)| result),
+                .map(|(snapshot, _)| snapshot),
         }
     }
 
-    /// Applies a composition edit while retaining the previous candidate list.
-    /// Candidate ranking and segmentation are deferred until
-    /// [`Session::refresh_candidates`].
+    /// Applies a foreground composition edit while retaining the previous candidate list.
+    /// Candidate ranking and segmentation are deferred until [`Session::refresh_candidates`].
     ///
     /// # Errors
     ///
     /// Returns [`YivacyError`] if `action` is not a composition edit, if called
     /// off the owner thread, or if input/preedit limits are exceeded.
-    pub fn edit(&mut self, action: Action) -> Result<HandleResult, YivacyError> {
-        let (result, _) = self.edit_internal(action)?;
-        Ok(result)
-    }
-
-    /// Applies a foreground edit and reports whether the published candidates changed.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`YivacyError`] if `action` is not a composition edit, if called
-    /// off the owner thread, or if input/preedit limits are exceeded.
-    pub fn edit_with_change(&mut self, action: Action) -> Result<EditResult, YivacyError> {
-        let (result, candidates_changed) = self.edit_internal(action)?;
-        Ok(EditResult {
-            snapshot: result.snapshot,
-            candidates_changed,
-        })
-    }
-
-    fn edit_internal(&mut self, action: Action) -> Result<(HandleResult, bool), YivacyError> {
+    pub fn edit(&mut self, action: Action) -> Result<EditResult, YivacyError> {
         self.ensure_owner_thread()?;
         if !matches!(
             action,
@@ -688,7 +654,12 @@ impl Session {
         ) {
             return Err(YivacyError::new(ErrorCode::InvalidInput));
         }
-        self.apply_composition_edit(action, CandidateRefresh::Deferred)
+        let (snapshot, candidates_changed) =
+            self.apply_composition_edit(action, CandidateRefresh::Deferred)?;
+        Ok(EditResult {
+            snapshot,
+            candidates_changed,
+        })
     }
 
     fn compute_candidates_for(
@@ -714,7 +685,7 @@ impl Session {
     ///
     /// Returns [`YivacyError`] if called off the session owner thread or if
     /// synchronous candidate computation fails.
-    pub fn refresh_candidates(&mut self) -> Result<HandleResult, YivacyError> {
+    pub fn refresh_candidates(&mut self) -> Result<Arc<Snapshot>, YivacyError> {
         self.ensure_owner_thread()?;
         let computation = self.compute_candidates_sync()?;
         Ok(self.publish_computation(computation, None))
@@ -729,7 +700,7 @@ impl Session {
     fn refresh_candidates_cancellable(
         &mut self,
         cancellation: &AtomicBool,
-    ) -> Result<Option<HandleResult>, YivacyError> {
+    ) -> Result<Option<Arc<Snapshot>>, YivacyError> {
         self.ensure_owner_thread()?;
         #[cfg(feature = "benchmark-timings")]
         {
@@ -746,7 +717,7 @@ impl Session {
         &mut self,
         action: Action,
         refresh: CandidateRefresh,
-    ) -> Result<(HandleResult, bool), YivacyError> {
+    ) -> Result<(Arc<Snapshot>, bool), YivacyError> {
         let was_extension = self.mode.is_extension();
         let raw_input = self.input.as_string();
         let Some((action, exits_extension_mode)) = self.normalize_extension_action(action)? else {
@@ -805,7 +776,7 @@ impl Session {
         if resets_session {
             self.clear_committed_contexts();
         }
-        let result = match plan {
+        let snapshot = match plan {
             PlannedPublish::Computed(result) => {
                 return Ok((self.publish_computation(*result, None), true));
             }
@@ -816,9 +787,8 @@ impl Session {
                 self.publish_retained(candidates_current, clear_refresh_cache)
             }
         };
-        let candidates_changed =
-            result.snapshot.preedit.is_empty() || was_extension != is_extension;
-        Ok((result, candidates_changed))
+        let candidates_changed = snapshot.preedit.is_empty() || was_extension != is_extension;
+        Ok((snapshot, candidates_changed))
     }
 
     fn resolve_next_mode(

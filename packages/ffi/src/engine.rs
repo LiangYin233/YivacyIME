@@ -16,10 +16,10 @@ use std::sync::Arc;
 #[cfg(feature = "user-learning")]
 use yivacy_engine::LearningSink;
 use yivacy_engine::{
-    default_engine_parameters, EmojiTable, Engine, EngineOpenError, EngineOpenOptions,
-    EngineOpenStage, EngineParameters, ErrorCode, ExtensionConfig, ExtensionResources,
-    LocalDateTime, ModeRegistry, NeuralRerankerInputs, OpenCcProfile, SharedResourceBytes,
-    SymbolTable, YivacyError,
+    default_engine_parameters, Engine, EngineOpenError, EngineOpenOptions, EngineOpenStage,
+    EngineParameters, ErrorCode, ExtensionConfig, ExtensionResources, LocalDateTime, ModeRegistry,
+    NeuralRerankerInputs, OpenCcProfile, PresentationKind, PresentationTable, SharedResourceBytes,
+    YivacyError,
 };
 #[cfg(feature = "user-learning")]
 use yivacy_user::{LearningStore, UserDictionaryClearScope, UserDictionaryLayer};
@@ -672,8 +672,9 @@ fn build_extension_resources(
                 .map_err(|_| YivacyError::new(ErrorCode::InvalidInput))
         })
         .transpose()?;
-    let emoji_table = EmojiTable::from_overrides_json(emoji_str)?;
-    let symbol_table = SymbolTable::from_overrides_json(symbol_str)?;
+    let emoji_table = PresentationTable::from_overrides_json(PresentationKind::Emoji, emoji_str)?;
+    let symbol_table =
+        PresentationTable::from_overrides_json(PresentationKind::Symbol, symbol_str)?;
     let mode_registry = match clock_fn {
         Some(callback) => {
             // Store the opaque host context pointer as an integer across `Send + Sync`

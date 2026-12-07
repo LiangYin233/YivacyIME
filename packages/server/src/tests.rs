@@ -92,8 +92,8 @@ macro_rules! yivacy_tests {
             )
             .unwrap();
             let with_override = load_extension_resources(&user_emoji, &user_symbol).unwrap();
-            assert_eq!(with_override.emoji_table.lookup("tagtest")[0].emoji, "✨");
-            assert_eq!(with_override.symbol_table.lookup("symtest")[0].symbol, "§");
+            assert_eq!(with_override.emoji_table.lookup("tagtest")[0].text, "✨");
+            assert_eq!(with_override.symbol_table.lookup("symtest")[0].text, "§");
 
             let bad_emoji = dir.path().join("bad.json");
             std::fs::write(&bad_emoji, b"{not json").unwrap();

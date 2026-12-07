@@ -10,8 +10,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 pub use yivacy_extensions::{
-    EmojiTable, ExtensionResources, LocalDateTime, ModeRegistry, OpenCcProfile, SymbolTable,
-    TeardownPolicy,
+    ExtensionResources, LocalDateTime, ModeRegistry, OpenCcProfile, PresentationEntry,
+    PresentationKind, PresentationTable, TeardownPolicy,
 };
 pub use yivacy_lm::{validate_octagram_bytes, NeuralReranker, OctagramModel};
 
@@ -27,7 +27,7 @@ pub use engine::{
 pub use session::{EditResult, Session};
 pub use yivacy_types::{
     Action, Candidate, CandidateAttribute, CandidateNav as ConfigCandidateNav, CandidateSource,
-    CommitResult, ContextScoreSnapshot, ErrorCode, HandleResult, InputMode as ConfigInputMode,
+    CommitResult, ContextScoreSnapshot, ErrorCode, InputMode as ConfigInputMode,
     KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent,
     KeyMapping as ConfigKeyMapping, KeyMappingTrigger as ConfigKeyMappingTrigger,
     KeyModifiers as ConfigKeyModifiers, KeyOutput as ConfigKeyOutput,

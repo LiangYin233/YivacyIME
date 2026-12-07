@@ -286,9 +286,7 @@ pub(super) fn rank_final_candidates(
     };
     let entries = candidates
         .into_iter()
-        .map(|candidate| {
-            RankedEntry::from_candidate(candidate, CandidateMatchKind::FullSpelling, None, false)
-        })
+        .map(|candidate| RankedEntry::recalled(candidate, None, CandidateMatchKind::FullSpelling))
         .collect();
     merge_regular_and_corrections(
         entries,

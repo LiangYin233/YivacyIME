@@ -1,6 +1,7 @@
 //! Exact, abbreviation, and prefix candidate recall.
 
 use crate::analysis::{lookup_edge_entries, CandidateMatchKind, SegmentationAnalysis};
+use crate::ranking::RankedEntry;
 use crate::scoring::{subtract_prefix_penalties, DictionaryWeightScale};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cmp::Ordering;
@@ -14,14 +15,6 @@ use yivacy_rules::{decoder_defaults, ranking_defaults};
 
 use yivacy_types::{is_cancelled, Candidate, CandidateAttribute, CandidateSource, SegmentKind};
 
-/// One recalled dictionary candidate carrying its source key identity and match kind.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct RecalledCandidate {
-    pub(crate) candidate: Candidate,
-    pub(crate) key_id: Option<u32>,
-    pub(crate) match_kind: CandidateMatchKind,
-}
-
 pub(crate) fn is_ascii_word_text(text: &str) -> bool {
     text.bytes().any(|byte| byte.is_ascii_alphabetic())
 }
@@ -34,7 +27,7 @@ pub(crate) fn exact_candidates_with_analysis(
     analysis: &SegmentationAnalysis,
     rank: impl FnMut(&mut Candidate),
     cancellation: Option<&AtomicBool>,
-) -> Option<Vec<RecalledCandidate>> {
+) -> Option<Vec<RankedEntry>> {
     exact_candidates_inner(dictionary, analysis, rank, None, cancellation)
 }
 
@@ -44,7 +37,7 @@ pub(crate) fn exact_candidates_and_texts_with_analysis(
     analysis: &SegmentationAnalysis,
     rank: impl FnMut(&mut Candidate),
     cancellation: Option<&AtomicBool>,
-) -> Option<(Vec<RecalledCandidate>, HashSet<String>)> {
+) -> Option<(Vec<RankedEntry>, HashSet<String>)> {
     let mut direct_texts = HashSet::default();
     let candidates = exact_candidates_inner(
         dictionary,
@@ -62,7 +55,7 @@ fn exact_candidates_inner(
     rank: impl FnMut(&mut Candidate),
     mut direct_texts: Option<&mut HashSet<String>>,
     cancellation: Option<&AtomicBool>,
-) -> Option<Vec<RecalledCandidate>> {
+) -> Option<Vec<RankedEntry>> {
     if analysis.code().is_empty() {
         return Some(Vec::new());
     }
@@ -129,7 +122,7 @@ pub(crate) fn abbreviation_candidates(
     rules: &SpellingRules,
     options: RecallOptions<'_>,
     rank: impl FnMut(&mut Candidate),
-) -> Option<Vec<RecalledCandidate>> {
+) -> Option<Vec<RankedEntry>> {
     let RecallOptions {
         limit,
         excluded_texts,
@@ -235,7 +228,7 @@ const ABBREVIATION_STRATA_RESERVE: usize = 2;
 /// syllable counts before filling remaining capacity by global score order.
 fn retain_stratified_abbreviation_words(
     dictionary: &MemoryDictionary,
-    candidates: &mut Vec<RecalledCandidate>,
+    candidates: &mut Vec<RankedEntry>,
     limit: usize,
 ) {
     let mut singles = Vec::new();
@@ -326,7 +319,7 @@ impl PrefixBaseScore {
         )
     }
 
-    fn candidate(&self, entry: DictionaryEntryView<'_>, base_score: i32) -> RecalledCandidate {
+    fn candidate(&self, entry: DictionaryEntryView<'_>, base_score: i32) -> RankedEntry {
         let match_kind = if !entry.reading_is_authoritative()
             && entry.code().chars().count() == self.stripped_len
         {
@@ -334,17 +327,17 @@ impl PrefixBaseScore {
         } else {
             CandidateMatchKind::PrefixCompletion
         };
-        RecalledCandidate {
-            candidate: recall_candidate(
+        RankedEntry::recalled(
+            recall_candidate(
                 entry,
                 self.consumed_code_len,
                 entry.code(),
                 base_score,
                 Vec::new(),
             ),
-            key_id: Some(entry.key_id()),
+            Some(entry.key_id()),
             match_kind,
-        }
+        )
     }
 }
 
@@ -380,7 +373,7 @@ pub(crate) fn prefix_candidates(
     options: RecallOptions<'_>,
     bounds: Option<PrefixScoreBounds>,
     rank: impl FnMut(&mut Candidate),
-) -> Option<Vec<RecalledCandidate>> {
+) -> Option<Vec<RankedEntry>> {
     let RecallOptions {
         limit,
         excluded_texts,
@@ -721,7 +714,7 @@ pub(crate) fn prefix_unit_candidates_with_ranking(
     has_context: bool,
     mut rank: impl FnMut(&mut Candidate),
     cancellation: Option<&AtomicBool>,
-) -> Option<Vec<RecalledCandidate>> {
+) -> Option<Vec<RankedEntry>> {
     let code = analysis.code();
     if code.is_empty() || limit == 0 {
         return Some(Vec::new());
@@ -772,11 +765,11 @@ pub(crate) fn prefix_unit_candidates_with_ranking(
                 Vec::new(),
             );
             rank(&mut candidate);
-            selection.insert(RecalledCandidate {
+            selection.insert(RankedEntry::recalled(
                 candidate,
-                key_id: Some(entry.key_id()),
-                match_kind: CandidateMatchKind::PartialSelection,
-            });
+                Some(entry.key_id()),
+                CandidateMatchKind::PartialSelection,
+            ));
         }
     }
     (!is_cancelled(cancellation)).then(|| selection.finish())
@@ -806,7 +799,7 @@ pub(crate) fn retain_candidate_budget_by<T>(
 struct RecallCollector<F> {
     weight_scale: DictionaryWeightScale,
     rank: F,
-    candidates: Vec<RecalledCandidate>,
+    candidates: Vec<RankedEntry>,
 }
 
 impl<F: FnMut(&mut Candidate)> RecallCollector<F> {
@@ -833,11 +826,11 @@ impl<F: FnMut(&mut Candidate)> RecallCollector<F> {
             .saturating_sub(penalty_q16);
         let mut candidate = recall_candidate(entry, consumed_code_len, code, score, attributes);
         (self.rank)(&mut candidate);
-        self.candidates.push(RecalledCandidate {
+        self.candidates.push(RankedEntry::recalled(
             candidate,
-            key_id: Some(entry.key_id()),
+            Some(entry.key_id()),
             match_kind,
-        });
+        ));
     }
 }
 
@@ -861,11 +854,11 @@ fn recall_candidate(
     }
 }
 
-fn sort_and_dedup_candidates(candidates: &mut Vec<RecalledCandidate>) {
+fn sort_and_dedup_candidates(candidates: &mut Vec<RankedEntry>) {
     candidates.sort_by(|left, right| recall_order(&left.candidate, &right.candidate));
     let mut identities: HashMap<(String, u16), usize> =
         HashMap::with_capacity_and_hasher(candidates.len(), Default::default());
-    let mut deduped: Vec<RecalledCandidate> = Vec::with_capacity(candidates.len());
+    let mut deduped: Vec<RankedEntry> = Vec::with_capacity(candidates.len());
     for item in candidates.drain(..) {
         let key = (
             item.candidate.text.clone(),
@@ -901,8 +894,8 @@ fn recall_order(left: &Candidate, right: &Candidate) -> Ordering {
 
 /// Retains all distinct single characters and the best word identities while scanning.
 pub(super) struct RecallSelection {
-    singles: HashMap<(String, u16), RecalledCandidate>,
-    words: Vec<RecalledCandidate>,
+    singles: HashMap<(String, u16), RankedEntry>,
+    words: Vec<RankedEntry>,
     limit: usize,
 }
 
@@ -915,7 +908,7 @@ impl RecallSelection {
         }
     }
 
-    pub(super) fn insert(&mut self, item: RecalledCandidate) {
+    pub(super) fn insert(&mut self, item: RankedEntry) {
         if yivacy_types::is_single_candidate_char(&item.candidate.text) {
             let identity = (
                 item.candidate.text.clone(),
@@ -968,7 +961,7 @@ impl RecallSelection {
         })
     }
 
-    pub(super) fn finish(self) -> Vec<RecalledCandidate> {
+    pub(super) fn finish(self) -> Vec<RankedEntry> {
         let mut result: Vec<_> = self.singles.into_values().chain(self.words).collect();
         result.sort_by(|left, right| recall_order(&left.candidate, &right.candidate));
         result

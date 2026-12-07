@@ -7,9 +7,7 @@ mod tests;
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use yivacy_engine::{
-    Action, DictionaryEntry, Engine, HandleResult, MemoryDictionary, Snapshot, YivacyError,
-};
+use yivacy_engine::{Action, DictionaryEntry, Engine, MemoryDictionary, Snapshot, YivacyError};
 
 /// Versioned fixture script containing actions in processing order.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -59,10 +57,8 @@ pub fn run(script: HarnessScript) -> Result<HarnessReport, YivacyError> {
     let mut session = harness_engine().new_session();
     let mut events = Vec::with_capacity(script.actions.len());
     for scripted_action in script.actions {
-        let HandleResult {
-            snapshot,
-            committed,
-        } = session.handle(scripted_action.action)?;
+        let snapshot = session.handle(scripted_action.action)?;
+        let committed = snapshot.committed.clone();
         events.push(HarnessEvent {
             snapshot: (*snapshot).clone(),
             committed,

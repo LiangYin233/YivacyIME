@@ -1,20 +1,17 @@
-//! Built-in candidate extensions: Emoji lookup, `OpenCC` output conversion, and `<command>\` modes.
+//! Built-in candidate extensions: Emoji/symbol lookup, `OpenCC` output conversion, and `<command>\` modes.
 
-mod emoji;
 mod mode;
 mod num_mode;
 mod opencc;
 mod presentation;
-mod symbol;
 mod time_mode;
 
-pub use emoji::{EmojiTable, EmojiValue};
 pub use mode::{ModeCandidate, ModeMatch, ModeProvider, ModeRegistry};
 pub use num_mode::NumModeProvider;
 use opencc::CandidateTextConverter;
+pub use presentation::{PresentationEntry, PresentationKind, PresentationTable};
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
-pub use symbol::{SymbolTable, SymbolValue};
 pub use time_mode::{LocalDateTime, TimeModeProvider};
 pub use yivacy_rules::{ExtensionConfig, OpenCcProfile, TeardownPolicy};
 use yivacy_types::{
@@ -23,8 +20,8 @@ use yivacy_types::{
 
 /// Immutable extension tables, text converter, and mode providers shared across sessions.
 pub struct ExtensionResources {
-    pub emoji_table: EmojiTable,
-    pub symbol_table: SymbolTable,
+    pub emoji_table: PresentationTable,
+    pub symbol_table: PresentationTable,
     text_converter: CandidateTextConverter,
     pub mode_registry: ModeRegistry,
 }
@@ -33,8 +30,8 @@ impl ExtensionResources {
     /// Creates extension resources from explicit emoji/symbol tables and mode registry.
     #[must_use]
     pub fn new(
-        emoji_table: EmojiTable,
-        symbol_table: SymbolTable,
+        emoji_table: PresentationTable,
+        symbol_table: PresentationTable,
         mode_registry: ModeRegistry,
     ) -> Self {
         Self {
@@ -49,8 +46,8 @@ impl ExtensionResources {
     #[must_use]
     pub fn builtin() -> Self {
         Self::new(
-            EmojiTable::builtin(),
-            SymbolTable::builtin(),
+            PresentationTable::builtin(PresentationKind::Emoji),
+            PresentationTable::builtin(PresentationKind::Symbol),
             ModeRegistry::builtin(),
         )
     }
@@ -62,8 +59,8 @@ impl ExtensionResources {
         F: Fn() -> LocalDateTime + Send + Sync + 'static,
     {
         Self::new(
-            EmojiTable::builtin(),
-            SymbolTable::builtin(),
+            PresentationTable::builtin(PresentationKind::Emoji),
+            PresentationTable::builtin(PresentationKind::Symbol),
             ModeRegistry::builtin_with_clock(clock),
         )
     }
@@ -81,25 +78,17 @@ impl ExtensionResources {
     where
         F: Fn() -> LocalDateTime + Send + Sync + 'static,
     {
-        let emoji_table = EmojiTable::from_overrides_json(emoji_overrides_json)?;
-        let symbol_table = SymbolTable::from_overrides_json(symbol_overrides_json)?;
+        let emoji_table =
+            PresentationTable::from_overrides_json(PresentationKind::Emoji, emoji_overrides_json)?;
+        let symbol_table = PresentationTable::from_overrides_json(
+            PresentationKind::Symbol,
+            symbol_overrides_json,
+        )?;
         Ok(Self::new(
             emoji_table,
             symbol_table,
             ModeRegistry::builtin_with_clock(clock),
         ))
-    }
-
-    /// Returns whether `command` is registered in the mode registry.
-    #[must_use]
-    pub fn contains_mode_command(&self, command: &str) -> bool {
-        self.mode_registry.contains_command(command)
-    }
-
-    /// Parses `<command>\<query>` when `command` is registered.
-    #[must_use]
-    pub fn resolve_mode<'a>(&self, raw_input: &'a str) -> Option<ModeMatch<'a>> {
-        self.mode_registry.resolve(raw_input)
     }
 
     /// Projects candidate text through the `OpenCC` conversion profile.
@@ -158,66 +147,37 @@ impl ExtensionResources {
         Ok(Some(candidates))
     }
 
-    /// Builds presentation-only emoji candidates when `config.emoji_enabled` is true.
+    /// Builds presentation-only symbol and emoji candidates enabled in `config`.
     ///
     /// Returns `Ok(None)` if `cancellation` is signaled.
     ///
     /// # Errors
     ///
-    /// Propagates length-limit errors from emoji candidate construction.
-    pub fn emoji_candidates(
+    /// Propagates length-limit errors from presentation candidate construction.
+    pub fn presentation_candidates(
         &self,
         code: &str,
         selected_utf16: usize,
         config: ExtensionConfig,
         cancellation: Option<&AtomicBool>,
     ) -> Result<Option<Vec<Candidate>>, YivacyError> {
-        if !config.emoji_enabled {
-            return Ok(Some(Vec::new()));
+        let mut candidates = Vec::new();
+        for (enabled, table) in [
+            (config.symbol_enabled, &self.symbol_table),
+            (config.emoji_enabled, &self.emoji_table),
+        ] {
+            if !enabled {
+                continue;
+            }
+            let Some(items) = table.candidates_for_code(code, selected_utf16, cancellation)? else {
+                return Ok(None);
+            };
+            candidates.extend(items);
         }
-        self.project_presentation_annotations(
-            self.emoji_table
-                .candidates_for_code(code, selected_utf16, cancellation)?,
-            config.opencc_profile,
-        )
-    }
-
-    /// Builds presentation-only symbol candidates when `config.symbol_enabled` is true.
-    ///
-    /// Returns `Ok(None)` if `cancellation` is signaled.
-    ///
-    /// # Errors
-    ///
-    /// Propagates length-limit errors from symbol candidate construction.
-    pub fn symbol_candidates(
-        &self,
-        code: &str,
-        selected_utf16: usize,
-        config: ExtensionConfig,
-        cancellation: Option<&AtomicBool>,
-    ) -> Result<Option<Vec<Candidate>>, YivacyError> {
-        if !config.symbol_enabled {
-            return Ok(Some(Vec::new()));
-        }
-        self.project_presentation_annotations(
-            self.symbol_table
-                .candidates_for_code(code, selected_utf16, cancellation)?,
-            config.opencc_profile,
-        )
-    }
-
-    fn project_presentation_annotations(
-        &self,
-        candidates: Option<Vec<Candidate>>,
-        profile: OpenCcProfile,
-    ) -> Result<Option<Vec<Candidate>>, YivacyError> {
-        let Some(mut candidates) = candidates else {
-            return Ok(None);
-        };
-        if profile != OpenCcProfile::Unchanged {
+        if config.opencc_profile != OpenCcProfile::Unchanged {
             for candidate in &mut candidates {
                 if let Some(annotation) = candidate.annotation.as_mut() {
-                    *annotation = self.convert_text(annotation, profile);
+                    *annotation = self.convert_text(annotation, config.opencc_profile);
                 }
             }
         }

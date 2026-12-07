@@ -6,7 +6,7 @@ use super::engine::Engine;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use yivacy_extensions::{ExtensionResources, ModeMatch};
+use yivacy_extensions::ModeMatch;
 use yivacy_model::RefreshedCandidate;
 use yivacy_rules::OpenCcProfile;
 use yivacy_types::{
@@ -25,7 +25,10 @@ pub(super) struct CandidateInput {
 }
 
 pub(super) struct CandidateComputation {
-    pub(super) batch: CandidateBatch,
+    #[cfg(feature = "benchmark-timings")]
+    pub(super) timings: CandidateStageTimings,
+    pub(super) candidates: Vec<Candidate>,
+    pub(super) learning: CandidateLearning,
     pub(super) refresh_cache: Option<Arc<yivacy_model::RefreshCache>>,
 }
 
@@ -155,14 +158,6 @@ pub(super) fn take_candidate_id(next_id: &mut u32) -> Result<u32, YivacyError> {
     Ok(id)
 }
 
-/// An owned ordered candidate list and the learning data assigned to its IDs.
-pub(super) struct CandidateBatch {
-    #[cfg(feature = "benchmark-timings")]
-    pub(super) timings: CandidateStageTimings,
-    pub(super) candidates: Vec<Candidate>,
-    pub(super) learning: CandidateLearning,
-}
-
 pub(super) fn default_commit_candidate(
     candidates: &[Candidate],
     input_code_len: usize,
@@ -198,7 +193,7 @@ pub(super) fn candidate_selection_signal(
 
 impl Engine {
     pub(super) fn resolve_mode<'a>(&self, raw_input: &'a str) -> Option<ModeMatch<'a>> {
-        self.extension_resources.resolve_mode(raw_input)
+        self.extension_resources.mode_registry.resolve(raw_input)
     }
 
     fn rank_extension_candidates(
@@ -207,7 +202,7 @@ impl Engine {
         code: &str,
         next_candidate_id: u32,
         cancellation: Option<&AtomicBool>,
-    ) -> Result<Option<CandidateBatch>, YivacyError> {
+    ) -> Result<Option<CandidateComputation>, YivacyError> {
         let Some(mut candidates) = self.extension_resources.query_mode_candidates(
             mode,
             code,
@@ -227,11 +222,12 @@ impl Engine {
         if is_cancelled(cancellation) {
             return Ok(None);
         }
-        Ok(Some(CandidateBatch {
+        Ok(Some(CandidateComputation {
             #[cfg(feature = "benchmark-timings")]
             timings: CandidateStageTimings::default(),
             candidates,
             learning: CandidateLearning::new(next_id),
+            refresh_cache: None,
         }))
     }
 
@@ -245,35 +241,28 @@ impl Engine {
         }
         if input.code.is_empty() {
             return Ok(Some(CandidateComputation {
-                batch: CandidateBatch {
-                    #[cfg(feature = "benchmark-timings")]
-                    timings: CandidateStageTimings::default(),
-                    candidates: Vec::new(),
-                    learning: CandidateLearning::new(input.next_candidate_id),
-                },
+                #[cfg(feature = "benchmark-timings")]
+                timings: CandidateStageTimings::default(),
+                candidates: Vec::new(),
+                learning: CandidateLearning::new(input.next_candidate_id),
                 refresh_cache: None,
             }));
         }
         let lookup_code = input.code.to_ascii_lowercase();
         if let Some(mode) = self.resolve_mode(&lookup_code) {
-            let Some(batch) = self.rank_extension_candidates(
+            return self.rank_extension_candidates(
                 &mode,
                 &lookup_code,
                 input.next_candidate_id,
                 cancellation,
-            )?
-            else {
-                return Ok(None);
-            };
-            return Ok(Some(CandidateComputation {
-                batch,
-                refresh_cache: None,
-            }));
+            );
         }
-        let projection = OpenCcProjection {
-            resources: &self.extension_resources,
-            profile: self.extension_config.opencc_profile,
+        let convert = |text: &str| {
+            self.extension_resources
+                .convert_text(text, self.extension_config.opencc_profile)
         };
+        let projection = (self.extension_config.opencc_profile != OpenCcProfile::Unchanged)
+            .then_some(&convert as &dyn Fn(&str) -> String);
         let refresh_input = yivacy_model::CandidateInput {
             code: &lookup_code,
             context: &input.context,
@@ -290,7 +279,7 @@ impl Engine {
             self.reranker_model.as_deref(),
             self.learning_sink.as_deref(),
             &refresh_input,
-            &projection,
+            projection,
         )?
         else {
             return Ok(None);
@@ -335,12 +324,10 @@ impl Engine {
             return Ok(None);
         };
         Ok(Some(CandidateComputation {
-            batch: CandidateBatch {
-                #[cfg(feature = "benchmark-timings")]
-                timings: output.timings,
-                candidates,
-                learning,
-            },
+            #[cfg(feature = "benchmark-timings")]
+            timings: output.timings,
+            candidates,
+            learning,
             refresh_cache: Some(Arc::new(output.cache)),
         }))
     }
@@ -390,7 +377,7 @@ impl Engine {
         let mut presentation = Vec::new();
 
         for query_code in std::iter::once(code).chain(linked_code.as_deref()) {
-            let Some(symbols) = self.extension_resources.symbol_candidates(
+            let Some(items) = self.extension_resources.presentation_candidates(
                 query_code,
                 selected_utf16,
                 self.extension_config,
@@ -399,16 +386,7 @@ impl Engine {
             else {
                 return Ok(false);
             };
-            let Some(emojis) = self.extension_resources.emoji_candidates(
-                query_code,
-                selected_utf16,
-                self.extension_config,
-                cancellation,
-            )?
-            else {
-                return Ok(false);
-            };
-            for mut item in symbols.into_iter().chain(emojis) {
+            for mut item in items {
                 if query_code != code {
                     item.consumed_code_len = consumed_code_len;
                     item.code = code.to_owned();
@@ -436,21 +414,5 @@ impl Engine {
             pending.extend(presentation.into_iter().map(|candidate| (candidate, None)));
         }
         Ok(true)
-    }
-}
-
-/// Projects dictionary text through the host's configured conversion profile.
-struct OpenCcProjection<'a> {
-    resources: &'a ExtensionResources,
-    profile: OpenCcProfile,
-}
-
-impl yivacy_model::CandidateTextProjection for OpenCcProjection<'_> {
-    fn project(&self, text: &str) -> String {
-        self.resources.convert_text(text, self.profile)
-    }
-
-    fn is_identity(&self) -> bool {
-        self.profile == OpenCcProfile::Unchanged
     }
 }

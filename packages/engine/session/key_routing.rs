@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use yivacy_types::key_codes::*;
 use yivacy_types::{
-    Action, CandidateSource, ErrorCode, HandleResult, InputMode as ConfigInputMode, KeyDisposition,
-    KeyEffect, KeyEventPhase, KeyInputEvent, KeyMapping as ConfigKeyMapping,
+    Action, CandidateSource, ErrorCode, InputMode as ConfigInputMode, KeyDisposition, KeyEffect,
+    KeyEventPhase, KeyInputEvent, KeyMapping as ConfigKeyMapping,
     KeyMappingTrigger as ConfigKeyMappingTrigger, KeyModifiers, KeyOutput as ConfigKeyOutput,
     KeyPattern as ConfigKeyPattern, KeyRoutingContext, KeyRoutingDecision, KeyStroke, Snapshot,
     YivacyError,
@@ -274,12 +274,12 @@ impl Session {
         if matches!(output, ConfigKeyOutput::EnterExtensionOrCommitText { .. })
             && self.can_enter_extension_mode()
         {
-            let result = self.enter_extension_mode()?;
+            let snapshot = self.enter_extension_mode()?;
             return Ok(self.decision(
                 identity,
                 KeyDisposition::Consume,
                 None,
-                Some(result.snapshot),
+                Some(snapshot),
                 true,
             ));
         }
@@ -418,7 +418,7 @@ impl Session {
                     KeyDisposition::Consume
                 };
                 let snapshot = if self.mode.is_extension() {
-                    Some(self.handle(Action::Cancel)?.snapshot)
+                    Some(self.handle(Action::Cancel)?)
                 } else {
                     None
                 };
@@ -443,7 +443,7 @@ impl Session {
         identity: KeyIdentity,
         action: Action,
     ) -> Result<KeyRoutingDecision, YivacyError> {
-        let outcome = self.edit_with_change(action).map(|edited| {
+        let outcome = self.edit(action).map(|edited| {
             self.decision(
                 identity,
                 KeyDisposition::Consume,
@@ -499,16 +499,16 @@ impl Session {
     fn finish_handle_on_limit(
         &mut self,
         identity: KeyIdentity,
-        result: Result<HandleResult, YivacyError>,
-        candidates_changed: impl FnOnce(&HandleResult) -> bool,
+        result: Result<Arc<Snapshot>, YivacyError>,
+        candidates_changed: impl FnOnce(&Snapshot) -> bool,
     ) -> Result<(KeyRoutingDecision, bool), YivacyError> {
-        let outcome = result.map(|handled| {
-            let changed = candidates_changed(&handled);
+        let outcome = result.map(|snapshot| {
+            let changed = candidates_changed(&snapshot);
             self.decision(
                 identity,
                 KeyDisposition::Consume,
                 None,
-                Some(handled.snapshot),
+                Some(snapshot),
                 changed,
             )
         });
@@ -522,8 +522,8 @@ impl Session {
         candidates_changed_on_clear: bool,
     ) -> Result<(KeyRoutingDecision, bool), YivacyError> {
         let result = self.commit_default_candidate(self.mode, suffix);
-        self.finish_handle_on_limit(identity, result, |handled| {
-            handled.committed.is_some() || candidates_changed_on_clear
+        self.finish_handle_on_limit(identity, result, |snapshot| {
+            snapshot.committed.is_some() || candidates_changed_on_clear
         })
     }
 
@@ -542,8 +542,8 @@ impl Session {
         }
         if let Some(candidate_id) = self.active_candidate(context) {
             let result = self.commit_candidate_with_suffix(candidate_id, suffix);
-            return self.finish_handle_on_limit(identity, result, |handled| {
-                handled.committed.is_some() || !before_candidates_empty
+            return self.finish_handle_on_limit(identity, result, |snapshot| {
+                snapshot.committed.is_some() || !before_candidates_empty
             });
         }
 
@@ -581,7 +581,7 @@ impl Session {
         let Some(candidate_id) = candidate_id else {
             // Ends the composition without committing its raw code and lets the host
             // insert the digit itself: a numbered key is a selection intent, never text.
-            let snapshot = Some(self.handle(Action::Cancel)?.snapshot);
+            let snapshot = Some(self.handle(Action::Cancel)?);
             return Ok(self.decision(identity, KeyDisposition::PassThrough, None, snapshot, true));
         };
         let result = self.select_candidate_deferred(candidate_id);
@@ -595,14 +595,14 @@ impl Session {
         stroke: KeyStroke,
     ) -> Result<KeyRoutingDecision, YivacyError> {
         let snapshot = if self.mode.is_extension() {
-            Some(self.handle(Action::Cancel)?.snapshot)
+            Some(self.handle(Action::Cancel)?)
         } else if self.is_composing() && is_text_key(stroke) {
             let selection = if self.input.is_empty() {
                 CommitSelection::SelectedText
             } else {
                 CommitSelection::RawInput
             };
-            Some(self.commit_selection(selection, "")?.snapshot)
+            Some(self.commit_selection(selection, "")?)
         } else {
             None
         };

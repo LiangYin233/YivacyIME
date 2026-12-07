@@ -17,43 +17,34 @@ pub struct RefreshedCandidate {
     pub token_path: Vec<LearningToken>,
 }
 
-/// Host projection applied to dictionary text before display.
-pub trait CandidateTextProjection {
-    fn project(&self, text: &str) -> String;
-
-    fn is_identity(&self) -> bool {
-        false
-    }
-}
-
 impl<'a> CandidateRanker<'a> {
     pub(super) fn resolve_final_candidates(
         &self,
         ranked: Vec<RankedEntry>,
-        projection: &dyn CandidateTextProjection,
+        projection: Option<&dyn Fn(&str) -> String>,
         prior_utf16_len: usize,
         code: &str,
         cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<RefreshedCandidate>> {
         let mut final_candidates = Vec::with_capacity(ranked.len());
-        let identity_projection = projection.is_identity();
-        let mut displayed = (!identity_projection)
+        let mut displayed = projection
+            .is_some()
             .then(|| HashSet::with_capacity_and_hasher(ranked.len(), Default::default()));
         for mut entry in ranked {
             if is_cancelled(cancellation) {
                 return None;
             }
-            let canonical_text =
-                if entry.candidate.source == CandidateSource::Dictionary && !identity_projection {
-                    let projected = projection.project(&entry.candidate.text);
+            let canonical_text = match (entry.candidate.source, projection) {
+                (CandidateSource::Dictionary, Some(project)) => {
+                    let projected = project(&entry.candidate.text);
                     entry.candidate.annotation = entry
                         .candidate
                         .annotation
-                        .map(|annotation| projection.project(&annotation));
+                        .map(|annotation| project(&annotation));
                     std::mem::replace(&mut entry.candidate.text, projected)
-                } else {
-                    entry.candidate.text.clone()
-                };
+                }
+                _ => entry.candidate.text.clone(),
+            };
             let consumed = usize::from(entry.candidate.consumed_code_len);
             let display_utf16 = prior_utf16_len + entry.candidate.text.encode_utf16().count();
             let within_limit = if consumed == self.input_code_len {

@@ -1,8 +1,10 @@
 //! Syllable-trie index of user-learned phrases with canonical readings.
 
 use std::collections::{BTreeMap, BTreeSet};
-use yivacy_pinyin::{ReadingTrie, SyllableTrie};
-use yivacy_types::{is_valid_entry_text, LearnedWord, LearnedWordGroup, LearnedWordLayer};
+use yivacy_pinyin::SyllableTrie;
+use yivacy_types::{
+    is_valid_entry_text, LearnedWord, LearnedWordGroup, LearnedWordLayer, ReadingTrie,
+};
 
 /// Learned phrases with a known reading, grouped and indexed in a syllable trie
 /// so a decoder can traverse all matching readings in a single pass.
@@ -115,28 +117,8 @@ impl LearnedWordIndex {
 }
 
 impl LearnedWordLayer for LearnedWordIndex {
-    fn is_empty(&self) -> bool {
-        Self::is_empty(self)
-    }
-
-    fn root(&self) -> usize {
-        self.trie.root()
-    }
-
-    fn child(&self, node: usize, syllable: &str) -> Option<usize> {
-        self.trie.child(node, syllable)
-    }
-
-    fn non_pinyin_children(&self, node: usize) -> &[(String, usize)] {
-        self.trie.non_pinyin_children(node)
-    }
-
-    fn group_index(&self, node: usize) -> Option<usize> {
-        self.trie.group_index(node)
-    }
-
-    fn subtree_max_preference_q16(&self, node: usize) -> i32 {
-        self.trie.subtree_max_priority(node)
+    fn reading_trie(&self) -> &dyn ReadingTrie {
+        &self.trie
     }
 
     fn group(&self, group_index: usize) -> Option<&LearnedWordGroup> {

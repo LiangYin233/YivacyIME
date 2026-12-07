@@ -240,16 +240,17 @@ macro_rules! yivacy_tests {
                 word("ci", &oversized_text, &["ci"], 999, true),
             ]);
 
-            let ni_node = index.child(index.root(), "ni").unwrap();
-            let ni_group_idx = index.group_index(ni_node).unwrap();
+            let trie = index.reading_trie();
+            let ni_node = trie.child(trie.root(), "ni").unwrap();
+            let ni_group_idx = trie.group_index(ni_node).unwrap();
             let ni_bucket = index.group(ni_group_idx).unwrap();
             let ni_texts: Vec<_> = ni_bucket.words.iter().map(|w| w.text.as_str()).collect();
             assert_eq!(ni_texts, ["妮", "泥", "你"]);
-            assert_eq!(index.subtree_max_preference_q16(ni_node), 20);
+            assert_eq!(trie.subtree_max_priority(ni_node), 20);
             assert!(index.group(999).is_none());
 
             index.upsert(word("nihao", "您好", &["ni", "hao"], 45, true));
-            assert_eq!(index.subtree_max_preference_q16(ni_node), 45);
+            assert_eq!(index.reading_trie().subtree_max_priority(ni_node), 45);
 
             assert!(index.is_permanent_phrase("nihao", "你好"));
             assert!(index.is_permanent_phrase("legacy", "旧词"));

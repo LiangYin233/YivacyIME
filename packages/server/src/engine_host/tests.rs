@@ -757,7 +757,7 @@ macro_rules! yivacy_tests {
             assert_eq!(rows.entries.iter().find(|entry| entry.text == "泥嚎").unwrap().frequency, Some(12));
             assert!(std::fs::read_to_string(&payload).unwrap().contains("泥嚎"));
             let result = host.engine.new_session().handle(Action::InsertText("nihao".into())).unwrap();
-            assert!(result.snapshot.candidates.iter().any(|candidate| candidate.text == "泥嚎"));
+            assert!(result.candidates.iter().any(|candidate| candidate.text == "泥嚎"));
         }
 
         #[test]

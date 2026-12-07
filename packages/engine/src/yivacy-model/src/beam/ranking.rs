@@ -1,14 +1,14 @@
 //! Ranked dictionary buckets and bounded beam-entry selection.
 
-use super::learned::BeamEdgeView;
+use super::learned::{BeamEdge, PreparedBeamEdgeData};
 use super::path::{PathScoringContext, ScoredBeamEntry};
+use super::BeamDecodeEnv;
 use crate::scoring::{
     segment_boundary_penalty_q16, BeamEntry, BeamModelSettings, BeamScoreCache, BeamScoringContext,
     EntryScoreParts, ExtensionScoreInput, HistoryRankKey, ScoredPathContext,
 };
 use rustc_hash::FxHashMap as HashMap;
 use std::cmp::Ordering;
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_lm::{OctagramScoringContextKey, PreparedOctagramContext};
 use yivacy_rules::{cache_defaults, decoder_defaults, ranking_defaults};
@@ -62,38 +62,37 @@ impl BeamRankCache<'_> {
 
     pub(super) fn user_bucket_scores<'data, 'dictionary, 'user>(
         &mut self,
-        scoring: &BeamScoringContext<'_>,
+        env: BeamDecodeEnv<'_, 'dictionary, 'user>,
         path: &PathScoringContext<'_>,
-        edge: BeamEdgeView<'_, 'dictionary, 'user>,
-        settings: &BeamModelSettings,
+        edge: &BeamEdge<'user>,
+        prepared: &PreparedBeamEdgeData,
         score_cache: &mut BeamScoreCache<'data>,
-        cancellation: Option<&AtomicBool>,
     ) -> Option<Option<Arc<[i32]>>>
     where
         'dictionary: 'data,
         'user: 'data,
     {
-        let Some(model) = scoring.user_context else {
+        let Some(model) = env.scoring.user_context else {
             return Some(None);
         };
-        let history = scoring.history_snapshot(path)?;
-        let weight_percent = settings.user_context_weight_percent();
+        let history = env.scoring.history_snapshot(path)?;
+        let weight_percent = env.settings.user_context_weight_percent();
         let key = UserBucketCacheKey {
-            dictionary_bucket_identity: edge.dictionary_bucket_identity(),
-            learned_bucket_identity: edge.learned_bucket_identity(),
+            dictionary_bucket_identity: prepared.dictionary_bucket_identity(),
+            learned_bucket_identity: PreparedBeamEdgeData::learned_bucket_identity(edge),
             history: history.rank_key(model),
             weight_percent,
         };
         if let Some(scores) = self.user_buckets.get(&key) {
             return Some(Some(Arc::clone(scores)));
         }
-        let row_count = edge.row_count();
+        let row_count = prepared.row_count(edge);
         if row_count > cache_defaults::MAX_USER_BUCKET_ROWS.saturating_sub(self.user_bucket_rows) {
             return Some(None);
         }
         let mut scores = Vec::with_capacity(row_count);
-        for (entry, metadata) in edge.prepared_entries() {
-            if is_cancelled(cancellation) {
+        for (entry, metadata) in prepared.prepared_entries(edge, env.dictionary) {
+            if is_cancelled(env.cancellation) {
                 return None;
             }
             scores.push(score_cache.user_score_q16_prepared(
@@ -112,14 +111,15 @@ impl BeamRankCache<'_> {
 
     fn text_groups_for<'edge>(
         &mut self,
-        edge: BeamEdgeView<'_, '_, '_>,
+        edge: &BeamEdge<'_>,
+        prepared: &PreparedBeamEdgeData,
         all_parts: &[RelativeScoredBeamEntry<'edge>],
         text_indices: &mut HashMap<&'edge str, usize>,
     ) -> &PreparedTextGroups {
         self.text_groups
             .entry((
-                edge.dictionary_bucket_identity(),
-                edge.learned_bucket_identity(),
+                prepared.dictionary_bucket_identity(),
+                PreparedBeamEdgeData::learned_bucket_identity(edge),
             ))
             .or_insert_with(|| PreparedTextGroups::new(all_parts, text_indices))
     }
@@ -196,23 +196,23 @@ impl<'edge> RankEdgeScratch<'edge> {
 }
 
 pub(super) struct EdgeRankRequest<'a, 'edge, 'dictionary, 'user> {
-    pub(super) scoring: &'a BeamScoringContext<'a>,
+    pub(super) env: BeamDecodeEnv<'a, 'dictionary, 'user>,
     pub(super) path: &'a PathScoringContext<'a>,
-    pub(super) edge: BeamEdgeView<'edge, 'dictionary, 'user>,
+    pub(super) edge: &'edge BeamEdge<'user>,
+    pub(super) prepared: &'edge PreparedBeamEdgeData,
     pub(super) ends_input: bool,
-    pub(super) settings: &'a BeamModelSettings,
     pub(super) prepared_context: Option<&'a PreparedOctagramContext>,
 }
 
 fn extend_ranked_entries_from_cache<'edge>(
     cached: &CachedBucketRank<'edge>,
     path: &PathScoringContext<'_>,
-    edge: BeamEdgeView<'_, '_, '_>,
+    edge: &BeamEdge<'_>,
     settings: &BeamModelSettings,
     ranked_entries: &mut Vec<ScoredBeamEntry<'edge>>,
 ) {
     let boundary_penalty = segment_boundary_penalty_q16(path.edge_count(), settings);
-    let edge_penalty = edge.edge().penalty_q16;
+    let edge_penalty = edge.edge.penalty_q16;
     ranked_entries.extend(cached.entries.iter().map(|entry| {
         ScoredBeamEntry {
             entry: entry.entry,
@@ -227,7 +227,8 @@ fn extend_ranked_entries_from_cache<'edge>(
 pub(super) fn beam_rank_cache_key(
     scoring: &BeamScoringContext<'_>,
     path: &PathScoringContext<'_>,
-    edge: BeamEdgeView<'_, '_, '_>,
+    edge: &BeamEdge<'_>,
+    prepared: &PreparedBeamEdgeData,
     ends_input: bool,
     prepared_context: Option<&PreparedOctagramContext>,
 ) -> Option<BeamRankCacheKey> {
@@ -239,13 +240,13 @@ pub(super) fn beam_rank_cache_key(
         None
     };
     Some(BeamRankCacheKey {
-        dictionary_bucket_identity: edge.dictionary_bucket_identity(),
-        learned_bucket_identity: edge.learned_bucket_identity(),
+        dictionary_bucket_identity: prepared.dictionary_bucket_identity(),
+        learned_bucket_identity: PreparedBeamEdgeData::learned_bucket_identity(edge),
         ends_input,
         prior_edge_count: path.edge_count(),
         prior_word_is_ascii: path.edge_count() > 0 && path.last_word().is_ascii(),
-        is_correction_edge: edge.edge().correction_edits > 0,
-        penalize_embedded_ascii: edge.edge().penalize_embedded_ascii,
+        is_correction_edge: edge.edge.correction_edits > 0,
+        penalize_embedded_ascii: edge.edge.penalize_embedded_ascii,
         octagram_suffix: prepared_context.map(PreparedOctagramContext::scoring_suffix_key),
         user_history,
     })
@@ -283,31 +284,35 @@ struct EdgeRankParams {
 impl EdgeRankParams {
     fn new(request: &EdgeRankRequest<'_, '_, '_, '_>) -> Self {
         let EdgeRankRequest {
-            scoring,
+            env,
             path,
             edge,
+            prepared,
             ends_input,
-            settings,
             prepared_context,
         } = *request;
-        let constant_octagram_q16 =
-            scoring.constant_octagram_score_q16(path, ends_input, settings, prepared_context);
-        let max_entries = resolve_max_edge_entries(scoring, path, settings);
-        let edge_penalty = edge.edge().penalty_q16;
-        let embedded_literal_penalty_q16 = if edge.edge().penalize_embedded_ascii {
+        let constant_octagram_q16 = env.scoring.constant_octagram_score_q16(
+            path,
+            ends_input,
+            env.settings,
+            prepared_context,
+        );
+        let max_entries = resolve_max_edge_entries(env.scoring, path, env.settings);
+        let edge_penalty = edge.edge.penalty_q16;
+        let embedded_literal_penalty_q16 = if edge.edge.penalize_embedded_ascii {
             ranking_defaults::EMBEDDED_LITERAL_PENALTY_Q16
         } else {
             0
         };
         let early_stop_on_limit = constant_octagram_q16.is_some()
-            && scoring.user_context.is_none()
-            && edge.beam_edge.learned_bucket.is_none()
-            && edge.dictionary_sorted_by_static_score()
+            && env.scoring.user_context.is_none()
+            && edge.learned_bucket.is_none()
+            && prepared.dictionary_sorted_by_static_score()
             && embedded_literal_penalty_q16 == 0
-            && (edge.edge().has_reading()
-                || settings.boundary_penalty_units <= ranking_defaults::BOUNDARY_PENALTY_UNITS
+            && (edge.edge.has_reading()
+                || env.settings.boundary_penalty_units <= ranking_defaults::BOUNDARY_PENALTY_UNITS
                 || (path.edge_count() > 0 && path.last_word().is_ascii()))
-            && edge.row_count() > max_entries;
+            && prepared.row_count(edge) > max_entries;
         Self {
             edge_penalty,
             embedded_literal_penalty_q16,
@@ -341,7 +346,6 @@ fn score_edge_entries<'data, 'dictionary, 'user>(
     user_bucket_scores: Option<&[i32]>,
     score_cache: &mut BeamScoreCache<'data>,
     all_parts: &mut Vec<RelativeScoredBeamEntry<'data>>,
-    cancellation: Option<&AtomicBool>,
 ) -> Option<()>
 where
     'dictionary: 'data,
@@ -352,21 +356,24 @@ where
     let reserve_rows = if params.early_stop_on_limit {
         params.max_entries
     } else {
-        request.edge.row_count()
+        request.prepared.row_count(request.edge)
     };
     all_parts.reserve(reserve_rows.saturating_sub(all_parts.len()));
 
-    for (entry, metadata) in request.edge.prepared_entries() {
-        if is_cancelled(cancellation) {
+    for (entry, metadata) in request
+        .prepared
+        .prepared_entries(request.edge, request.env.dictionary)
+    {
+        if is_cancelled(request.env.cancellation) {
             return None;
         }
-        let is_correction_edge = request.edge.edge().correction_edits > 0;
+        let is_correction_edge = request.edge.edge.correction_edits > 0;
         let input = ExtensionScoreInput {
             entry,
             ends_input: request.ends_input,
             has_prior_edge: request.path.edge_count() > 0,
             is_correction_edge,
-            settings: request.settings,
+            settings: request.env.settings,
             edge_penalty_q16: params.edge_penalty,
             embedded_literal_penalty_q16: params.embedded_literal_penalty_q16,
             prepared_context: request.prepared_context,
@@ -374,7 +381,7 @@ where
             prepared_user_score: user_scores.as_mut().and_then(Iterator::next),
             prepared_octagram_score: params.constant_octagram_q16,
         };
-        let parts = request.scoring.extension_score_parts_q16(
+        let parts = request.env.scoring.extension_score_parts_q16(
             request.path,
             &input,
             Some(&mut *score_cache),
@@ -400,13 +407,13 @@ fn finalize_ranked_entries<'data>(
         relative_entries,
         text_indices,
     } = scratch;
-    let has_unique_texts = request.edge.beam_edge.learned_bucket.is_none();
+    let has_unique_texts = request.edge.learned_bucket.is_none();
     let selected = if has_unique_texts {
         retain_top_sorted(all_parts, params.max_entries, relative_scored_entry_order);
         all_parts
     } else {
         rank_cache
-            .text_groups_for(request.edge, all_parts, text_indices)
+            .text_groups_for(request.edge, request.prepared, all_parts, text_indices)
             .select_relative(all_parts, relative_entries);
         retain_top_sorted(
             relative_entries,
@@ -442,7 +449,6 @@ pub(super) fn rank_edge_entries<'data, 'dictionary, 'user>(
     score_cache: &mut BeamScoreCache<'data>,
     rank_cache: &mut BeamRankCache<'data>,
     scratch: &mut RankEdgeScratch<'data>,
-    cancellation: Option<&AtomicBool>,
 ) -> Option<BucketRankStatus>
 where
     'dictionary: 'data,
@@ -450,9 +456,10 @@ where
 {
     scratch.ranked_entries.clear();
     let key = beam_rank_cache_key(
-        request.scoring,
+        request.env.scoring,
         request.path,
         request.edge,
+        request.prepared,
         request.ends_input,
         request.prepared_context,
     );
@@ -468,19 +475,18 @@ where
                 cached,
                 request.path,
                 request.edge,
-                request.settings,
+                request.env.settings,
                 &mut scratch.ranked_entries,
             );
             return Some(status);
         }
     }
     let user_bucket_scores = rank_cache.user_bucket_scores(
-        request.scoring,
+        request.env,
         request.path,
         request.edge,
-        request.settings,
+        request.prepared,
         score_cache,
-        cancellation,
     )?;
     let params = EdgeRankParams::new(request);
     score_edge_entries(
@@ -489,7 +495,6 @@ where
         user_bucket_scores.as_deref(),
         score_cache,
         &mut scratch.all_parts,
-        cancellation,
     )?;
     status.scanned_rows = scratch.all_parts.len();
     finalize_ranked_entries(request, params, key, rank_cache, scratch);

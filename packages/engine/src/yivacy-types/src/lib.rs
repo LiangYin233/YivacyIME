@@ -336,14 +336,19 @@ pub struct LearnedWordGroup {
     pub words: Vec<LearnedWord>,
 }
 
-/// Read-only syllable-trie layer of learned phrases with known readings.
-pub trait LearnedWordLayer: Send + Sync {
+/// Read-only syllable trie queried by pinyin-graph matching.
+pub trait ReadingTrie: Send + Sync {
     fn is_empty(&self) -> bool;
     fn root(&self) -> usize;
     fn child(&self, node: usize, syllable: &str) -> Option<usize>;
     fn non_pinyin_children(&self, node: usize) -> &[(String, usize)];
     fn group_index(&self, node: usize) -> Option<usize>;
-    fn subtree_max_preference_q16(&self, node: usize) -> i32;
+    fn subtree_max_priority(&self, node: usize) -> i32;
+}
+
+/// Read-only syllable-trie layer of learned phrases with known readings.
+pub trait LearnedWordLayer: Send + Sync {
+    fn reading_trie(&self) -> &dyn ReadingTrie;
     fn group(&self, group_index: usize) -> Option<&LearnedWordGroup>;
 }
 
@@ -452,37 +457,6 @@ pub struct Snapshot {
     /// State-machine state derived from the buffer.
     pub status: SnapshotStatus,
     /// Commit produced by this action, if it committed a candidate.
-    pub committed: Option<CommitResult>,
-}
-
-mod arc_serde {
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-    use std::sync::Arc;
-
-    pub(super) fn serialize<S, T>(value: &Arc<T>, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-        T: Serialize,
-    {
-        value.as_ref().serialize(serializer)
-    }
-
-    pub(super) fn deserialize<'de, D, T>(deserializer: D) -> Result<Arc<T>, D::Error>
-    where
-        D: Deserializer<'de>,
-        T: Deserialize<'de>,
-    {
-        T::deserialize(deserializer).map(Arc::new)
-    }
-}
-
-/// Snapshot plus the optional commit event emitted by this action.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct HandleResult {
-    /// New immutable session snapshot.
-    #[serde(with = "arc_serde")]
-    pub snapshot: Arc<Snapshot>,
-    /// Present only for a successful commit action.
     pub committed: Option<CommitResult>,
 }
 

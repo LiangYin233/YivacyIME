@@ -4,14 +4,11 @@ use crate::correction::build_one_edit_table;
 use crate::{intern_syllable, is_erased_spelling, PINYIN_RULES};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock};
-use yivacy_rules::{
-    ranking_defaults, AbbreviationConfig, EngineParameters, FuzzyPinyinConfig, PinyinParameters,
-};
+use yivacy_rules::{ranking_defaults, AbbreviationConfig, EngineParameters, FuzzyPinyinConfig};
 
 /// Compiled runtime spelling rules consumed by pinyin graphs and dictionary queries.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SpellingRules {
-    pub(crate) correction_edit_limit: u8,
     abbreviation_configs: Vec<AbbreviationConfig>,
     pub(crate) fuzzy: FuzzyPinyinConfig,
     pub(crate) fuzzy_penalty_q16: i32,
@@ -41,7 +38,6 @@ impl SpellingRules {
         let fuzzy_equivalents = build_fuzzy_equivalents(fuzzy);
         let fuzzy_penalty_q16 = (ranking_defaults::CORRECTION_EDIT_PENALTY_Q16 / 4).max(1);
         Self {
-            correction_edit_limit: PinyinParameters::CORRECTION_EDIT_LIMIT,
             abbreviation_configs: parameters.pinyin.abbreviations.clone(),
             fuzzy,
             fuzzy_penalty_q16,
@@ -65,22 +61,6 @@ impl SpellingRules {
                 _ => {}
             }
         }
-    }
-
-    pub fn effective_max_correction_edits(&self) -> u8 {
-        PinyinParameters::MAX_SENTENCE_CORRECTION_EDITS.max(self.correction_edit_limit)
-    }
-
-    pub fn spelling_abbreviation_penalty_q16(&self) -> i32 {
-        ranking_defaults::SPELLING_ABBREVIATION_PENALTY_Q16
-    }
-
-    pub fn spelling_omission_penalty_q16(&self) -> i32 {
-        ranking_defaults::SPELLING_OMISSION_PENALTY_Q16
-    }
-
-    pub fn partial_prefix_penalty_q16(&self) -> i32 {
-        ranking_defaults::PARTIAL_PREFIX_PENALTY_Q16
     }
 
     pub fn for_each_abbreviation_prefix(&self, syllable: &str, visit: impl FnMut(usize)) {

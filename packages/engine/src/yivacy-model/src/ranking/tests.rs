@@ -295,6 +295,34 @@ macro_rules! yivacy_tests {
                 .expect("initial Octagram context must keep prefix_score_bounds active");
             assert!(bounds.context_adjustment_upper_q16 > 0);
         }
+
+        #[test]
+        fn root_context_takes_octagram_words_from_committed_text_but_history_from_tokens() {
+            let dict = make_dict(&[("chi", "吃", 5_000, &["chi"])]);
+            let analysis = SegmentationAnalysis::new(&dict, "ch", 0);
+            let model_settings = BeamModelSettings::for_dictionary(&dict, 100, 32);
+            let committed = [yivacy_types::LearningToken {
+                code: "chi".into(),
+                text: "吃".into(),
+                reading: vec!["chi".into()],
+            }];
+            let scoring = BeamScoringContext {
+                octagram: None,
+                initial_context: &committed,
+                octagram_context: "喜欢",
+                user_context: None,
+            };
+            let ranker =
+                CandidateRanker::new(&dict, &analysis, &model_settings, scoring, None, "ch", false);
+
+            // The trailing Octagram context word comes from the composition, the
+            // preceding one from the last committed token.
+            assert_eq!(ranker.root_previous_word, "喜欢");
+            assert_eq!(ranker.root_last_word, "吃");
+            // Session history carries committed token text only, never the
+            // composition's Octagram context.
+            assert_eq!(ranker.root_history.tokens, ["吃".to_owned()].into());
+        }
     };
     (rerank) => {
         use super::*;

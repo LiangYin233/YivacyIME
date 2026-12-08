@@ -140,17 +140,6 @@ fn history_suffix(tokens: &[String], window: Option<usize>) -> &[String] {
     &tokens[start..]
 }
 
-/// Read-only view of a partial or root scoring context without exposing beam internals.
-pub(super) trait ScoredPathContext {
-    fn score_q16(&self) -> i64;
-    fn octagram_score_q16(&self) -> i64;
-    fn user_score_q16(&self) -> i64;
-    fn edge_count(&self) -> u16;
-    fn previous_word(&self) -> &str;
-    fn last_word(&self) -> &str;
-    fn history_snapshot(&self, initial_context: &[LearningToken]) -> &HistorySnapshot;
-}
-
 /// Resolves the two trailing Octagram context words from earlier committed
 /// session text followed by partially selected tokens in the current composition.
 pub(super) fn resolve_initial_octagram_words<'a>(
@@ -176,59 +165,16 @@ pub(super) fn resolve_initial_octagram_words<'a>(
     }
 }
 
-/// Zero-edge context derived from committed session text and `initial_context`.
-pub(super) struct RootScoringPath<'a> {
-    previous_word: Cow<'a, str>,
-    last_word: Cow<'a, str>,
-    history: HistorySnapshot,
-}
-
-impl<'a> RootScoringPath<'a> {
-    pub(super) fn new(initial_context: &'a [LearningToken], octagram_context: &'a str) -> Self {
-        let (previous_word, last_word) =
-            resolve_initial_octagram_words(initial_context, octagram_context);
-        let history = HistorySnapshot::new(
-            initial_context
-                .iter()
-                .map(|token| token.text.clone())
-                .collect(),
-        );
-        Self {
-            previous_word,
-            last_word,
-            history,
-        }
-    }
-}
-
-impl ScoredPathContext for RootScoringPath<'_> {
-    fn score_q16(&self) -> i64 {
-        0
-    }
-
-    fn octagram_score_q16(&self) -> i64 {
-        0
-    }
-
-    fn user_score_q16(&self) -> i64 {
-        0
-    }
-
-    fn edge_count(&self) -> u16 {
-        0
-    }
-
-    fn previous_word(&self) -> &str {
-        self.previous_word.as_ref()
-    }
-
-    fn last_word(&self) -> &str {
-        self.last_word.as_ref()
-    }
-
-    fn history_snapshot(&self, _initial_context: &[LearningToken]) -> &HistorySnapshot {
-        &self.history
-    }
+/// Read-only snapshot of the beam path whose next edge is being scored.
+#[derive(Clone, Copy)]
+pub(super) struct PathScoringContext<'a> {
+    pub(super) score_q16: i64,
+    pub(super) octagram_score_q16: i64,
+    pub(super) user_score_q16: i64,
+    pub(super) edge_count: u16,
+    pub(super) previous_word: &'a str,
+    pub(super) last_word: &'a str,
+    pub(super) history: Option<&'a HistorySnapshot>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -692,19 +638,19 @@ impl<'model> BeamScoringContext<'model> {
     }
 
     /// Octagram model for paths that already carry context.
-    fn octagram_for(&self, path: &impl ScoredPathContext) -> Option<&'model OctagramModel> {
+    fn octagram_for(&self, edge_count: u16) -> Option<&'model OctagramModel> {
         self.octagram
-            .filter(|_| path.edge_count() > 0 || self.has_initial_octagram_context())
+            .filter(|_| edge_count > 0 || self.has_initial_octagram_context())
     }
 
     pub(super) fn constant_octagram_score_q16(
         &self,
-        path: &impl ScoredPathContext,
+        edge_count: u16,
         ends_input: bool,
         settings: &BeamModelSettings,
         prepared_context: Option<&PreparedOctagramContext>,
     ) -> Option<i32> {
-        if self.octagram_for(path).is_none() {
+        if self.octagram_for(edge_count).is_none() {
             return Some(0);
         }
         prepared_context?
@@ -716,34 +662,37 @@ impl<'model> BeamScoringContext<'model> {
 
     pub(super) fn prepared_octagram_context(
         &self,
-        path: &impl ScoredPathContext,
+        edge_count: u16,
+        previous_word: &str,
+        last_word: &str,
         score_cache: Option<&mut BeamScoreCache<'_>>,
     ) -> Option<PreparedOctagramContext> {
-        self.octagram_for(path).map(|model| match score_cache {
-            Some(cache) => {
-                cache.prepare_octagram_parts(model, path.previous_word(), path.last_word())
-            }
-            None => model.prepare_context_parts(path.previous_word(), path.last_word()),
-        })
+        self.octagram_for(edge_count)
+            .map(|model| match score_cache {
+                Some(cache) => cache.prepare_octagram_parts(model, previous_word, last_word),
+                None => model.prepare_context_parts(previous_word, last_word),
+            })
     }
 
     pub(super) fn history_snapshot<'a>(
         &self,
-        path: &'a impl ScoredPathContext,
+        path: &PathScoringContext<'a>,
     ) -> Option<&'a HistorySnapshot> {
-        self.user_context
-            .map(|_| path.history_snapshot(self.initial_context))
+        self.user_context.map(|_| {
+            path.history
+                .expect("user context creates a history snapshot")
+        })
     }
 
     pub(super) fn extension_score_parts_q16<'data>(
         &self,
-        path: &impl ScoredPathContext,
+        path: &PathScoringContext<'_>,
         input: &ExtensionScoreInput<'_, 'data>,
         mut score_cache: Option<&mut BeamScoreCache<'data>>,
     ) -> EntryScoreParts {
         let settings = input.settings;
         let octagram_score = input.prepared_octagram_score.unwrap_or_else(|| {
-            self.octagram_for(path).map_or(0, |model| {
+            self.octagram_for(path.edge_count).map_or(0, |model| {
                 let prepared_word;
                 let word = match input.prepared_entry.octagram_word.as_ref() {
                     Some(word) => word,
@@ -759,12 +708,10 @@ impl<'model> BeamScoringContext<'model> {
                         prepared = match score_cache.as_deref_mut() {
                             Some(cache) => cache.prepare_octagram_parts(
                                 model,
-                                path.previous_word(),
-                                path.last_word(),
+                                path.previous_word,
+                                path.last_word,
                             ),
-                            None => {
-                                model.prepare_context_parts(path.previous_word(), path.last_word())
-                            }
+                            None => model.prepare_context_parts(path.previous_word, path.last_word),
                         };
                         &prepared
                     }
@@ -805,13 +752,13 @@ impl<'model> BeamScoringContext<'model> {
             } else {
                 0
             };
-        let raw_boundary = segment_boundary_penalty_q16(path.edge_count(), settings);
+        let raw_boundary = segment_boundary_penalty_q16(path.edge_count, settings);
         let boundary_relief = if input.has_prior_edge {
             let function_word_bonus =
                 function_word_bonus_q16(input.entry.text(), input.entry.code());
             let ascii_boundary_relief = if octagram_score == 0
                 && settings.boundary_penalty_units > ranking_defaults::BOUNDARY_PENALTY_UNITS
-                && (path.last_word().is_ascii() || input.entry.text().is_ascii())
+                && (path.last_word.is_ascii() || input.entry.text().is_ascii())
             {
                 let base_boundary = i32::from(ranking_defaults::BOUNDARY_PENALTY_UNITS)
                     .saturating_mul(ranking_defaults::SEGMENT_BOUNDARY_Q16_PER_UNIT);
@@ -847,17 +794,15 @@ pub(super) struct EntryScoreParts {
 }
 
 impl EntryScoreParts {
-    pub(super) fn scores(self, path: &impl ScoredPathContext) -> (i64, i64, i64) {
-        let score = path.score_q16()
-            + i64::from(self.base)
-            + i64::from(self.user)
-            + i64::from(self.octagram)
-            - i64::from(self.boundary_penalty)
-            - i64::from(self.edge_penalty);
+    pub(super) fn scores(self, path: &PathScoringContext<'_>) -> (i64, i64, i64) {
+        let score =
+            path.score_q16 + i64::from(self.base) + i64::from(self.user) + i64::from(self.octagram)
+                - i64::from(self.boundary_penalty)
+                - i64::from(self.edge_penalty);
         (
             score,
-            path.octagram_score_q16() + i64::from(self.octagram),
-            path.user_score_q16() + i64::from(self.user),
+            path.octagram_score_q16 + i64::from(self.octagram),
+            path.user_score_q16 + i64::from(self.user),
         )
     }
 
@@ -879,14 +824,17 @@ impl EntryScoreParts {
     }
 }
 
-/// Scores one dictionary `(code, text)` pair with the same root context path used
-/// by beam edges.
+/// Scores one dictionary `(code, text)` pair against committed session history,
+/// which is the root context every beam edge extends from.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn score_dictionary_text_with_context(
     code: &str,
     text: &str,
     ends_input: bool,
     scoring: &BeamScoringContext<'_>,
-    path: &RootScoringPath<'_>,
+    previous_word: &str,
+    last_word: &str,
+    history: &HistorySnapshot,
     settings: &BeamModelSettings,
     prepared_context: Option<&PreparedOctagramContext>,
 ) -> (i32, Vec<CandidateAttribute>) {
@@ -897,7 +845,7 @@ pub(super) fn score_dictionary_text_with_context(
             let context = match prepared_context {
                 Some(context) => context,
                 None => {
-                    prepared = model.prepare_context_parts(path.previous_word(), path.last_word());
+                    prepared = model.prepare_context_parts(previous_word, last_word);
                     &prepared
                 }
             };
@@ -908,9 +856,6 @@ pub(super) fn score_dictionary_text_with_context(
         0
     };
     let user_score = scoring.user_context.map_or(0, |model| {
-        let history = scoring
-            .history_snapshot(path)
-            .expect("user context creates a history snapshot");
         weighted_user_score_q16(
             model.score_context_q16(&history.tokens, text),
             model.word_preference_q16(text),

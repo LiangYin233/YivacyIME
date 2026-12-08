@@ -16,7 +16,7 @@ use com_server::spawn_background_task;
 pub(crate) use com_server::track_background_worker;
 pub use com_server::{DllCanUnloadNow, DllGetClassObject};
 use context::ContextDisabledWatch;
-use key_preflight::{KeyPreflight, KeyPreflightAction};
+use key_preflight::{classify_preflight, KeyPreflightAction};
 use key_routing::{is_modifier_key, key_identity, normalize_key, own_modifier_mask};
 use runtime::request_settings_window;
 
@@ -26,6 +26,7 @@ use language_bar::{compartment_value, LanguageBarItem, LanguageBarRegistration, 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 #[cfg(test)]
 use std::sync::Mutex;
 use std::time::Duration;
@@ -51,6 +52,7 @@ use windows::Win32::UI::TextServices::{
     TF_IAS_QUERYONLY, TF_LC_DESTROY, TF_LS_SOLID, TF_SELECTION, TF_SELECTIONSTYLE, TF_S_ASYNC,
 };
 use yivacy_ipc::engine::KeyIdentity;
+use yivacy_ipc::engine::KeyPreflightRule;
 use yivacy_ipc::engine::TextEdit;
 use yivacy_ipc::ScreenRect;
 
@@ -233,8 +235,8 @@ struct SharedState {
     /// Set when input is disabled during a callback and consumed as soon as
     /// the outermost callback returns.
     pending_disabled_cancellation: Cell<bool>,
-    /// Local key-down preflight answering whether the engine consumes a key.
-    preflight: RefCell<KeyPreflight>,
+    /// Local key-down preflight rules answering whether the engine consumes a key.
+    preflight: RefCell<Arc<[KeyPreflightRule]>>,
     /// True while the backend reports no dictionary sources and has not shown the guide yet.
     needs_dictionary_guide: Cell<bool>,
     /// Key-down already classified by `OnTestKeyDown`, so `OnKeyDown` reuses
@@ -329,7 +331,7 @@ impl SharedState {
             language_bar: RefCell::new(None),
             busy: Cell::new(false),
             pending_disabled_cancellation: Cell::new(false),
-            preflight: RefCell::new(KeyPreflight::default()),
+            preflight: RefCell::new(Arc::from([])),
             needs_dictionary_guide: Cell::new(false),
             prepared_key: Cell::new(None),
             tap_release: Cell::new(None),

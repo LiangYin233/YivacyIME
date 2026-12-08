@@ -10,7 +10,7 @@ use crate::{
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::sync::Arc;
-use yivacy_rules::ranking_defaults;
+use yivacy_rules::{ranking_defaults, PinyinParameters};
 
 /// One legal full, abbreviated, partial, or apostrophe-boundary graph edge.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -139,13 +139,14 @@ impl PinyinGraph {
             });
         let reusable_starts = if previous.is_some_and(|old| {
             old.max_correction_edits == max_correction_edits
-                && max_correction_edits <= rules.correction_edit_limit
+                && max_correction_edits <= PinyinParameters::CORRECTION_EDIT_LIMIT
         }) {
             common_prefix.saturating_sub(max_syllable_slice_len(max_correction_edits))
         } else {
             0
         };
-        let valid_correction_setting = max_correction_edits <= rules.correction_edit_limit;
+        let valid_correction_setting =
+            max_correction_edits <= PinyinParameters::CORRECTION_EDIT_LIMIT;
         let mut edges_by_start: Vec<Arc<[PinyinGraphEdge]>> = Vec::with_capacity(chars.len() + 1);
         let mut abbreviation_edges_by_start = Vec::with_capacity(chars.len() + 1);
         let mut rebuilt_edges: Vec<Vec<PinyinGraphEdge>> =
@@ -320,7 +321,7 @@ impl PinyinGraph {
         scratch.matches.clear();
         if trie.is_empty()
             || self.input_len == 0
-            || max_edits > self.rules.effective_max_correction_edits()
+            || max_edits > crate::MAX_SENTENCE_CORRECTION_EDITS
             || max_states_per_start == 0
         {
             return Some(());
@@ -475,10 +476,10 @@ impl PinyinGraph {
                                     let partial_penalty = penalty.saturating_add(
                                         (omitted as i32)
                                             .saturating_mul(
-                                                self.rules.spelling_omission_penalty_q16(),
+                                                ranking_defaults::SPELLING_OMISSION_PENALTY_Q16,
                                             )
                                             .saturating_add(
-                                                self.rules.partial_prefix_penalty_q16(),
+                                                ranking_defaults::PARTIAL_PREFIX_PENALTY_Q16,
                                             ),
                                     );
                                     scratch.record_best(
@@ -628,7 +629,7 @@ fn build_graph_edges_for_start(
                             end,
                             Some(target),
                             correction_edits,
-                            rules.spelling_abbreviation_penalty_q16(),
+                            ranking_defaults::SPELLING_ABBREVIATION_PENALTY_Q16,
                             false,
                             false,
                         ));
@@ -645,8 +646,8 @@ fn build_graph_edges_for_start(
                             Some(target),
                             correction_edits,
                             (target.len().saturating_sub(canonical.len()) as i32)
-                                .saturating_mul(rules.spelling_omission_penalty_q16())
-                                .saturating_add(rules.partial_prefix_penalty_q16())
+                                .saturating_mul(ranking_defaults::SPELLING_OMISSION_PENALTY_Q16)
+                                .saturating_add(ranking_defaults::PARTIAL_PREFIX_PENALTY_Q16)
                                 .saturating_add(match_penalty),
                             true,
                             false,

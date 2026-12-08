@@ -8,6 +8,7 @@ use std::collections::BinaryHeap;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_pinyin::PinyinGraph;
+use yivacy_rules::ranking_defaults;
 use yivacy_types::{is_cancelled, retain_top_sorted};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -360,8 +361,8 @@ impl PinyinGraphSearchScratch {
                             && token_bytes.starts_with(ascii_run)
                         {
                             let penalty = (token_bytes.len().saturating_sub(ascii_len) as i32)
-                                .saturating_mul(graph.rules().spelling_omission_penalty_q16())
-                                .saturating_add(graph.rules().partial_prefix_penalty_q16());
+                                .saturating_mul(ranking_defaults::SPELLING_OMISSION_PENALTY_Q16)
+                                .saturating_add(ranking_defaults::PARTIAL_PREFIX_PENALTY_Q16);
                             self.graph_edges.push(IndexedGraphEdge {
                                 end: graph.input_len(),
                                 correction_edits: 0,
@@ -681,9 +682,9 @@ impl MemoryDictionary {
                             self,
                             next_cursor,
                             syllable_offset + consumed,
-                            entry
-                                .match_penalty
-                                .saturating_add(rules.spelling_abbreviation_penalty_q16()),
+                            entry.match_penalty.saturating_add(
+                                ranking_defaults::SPELLING_ABBREVIATION_PENALTY_Q16,
+                            ),
                             entry
                                 .omitted_letters
                                 .saturating_add(syllable_bytes.len().saturating_sub(consumed)),
@@ -758,7 +759,7 @@ impl MemoryDictionary {
         };
         if !self.layout.has_readings()
             || graph.input_len() == 0
-            || config.max_edits > graph.rules().effective_max_correction_edits()
+            || config.max_edits > yivacy_pinyin::MAX_SENTENCE_CORRECTION_EDITS
             || config.max_states_per_start == 0
             || config.limit == 0
         {

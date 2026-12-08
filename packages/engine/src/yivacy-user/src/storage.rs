@@ -71,13 +71,16 @@ pub(super) fn read_permanent_dictionary(
     connection: &Connection,
 ) -> Result<Vec<UserDictionaryTransferRow>, YivacyError> {
     let mut entries = Vec::new();
-    visit_permanent_entries(connection, |entry, _| entries.push(entry))?;
+    visit_permanent_entries(connection, |entry, _| {
+        entries.push(entry);
+        Ok(())
+    })?;
     Ok(entries)
 }
 
 fn visit_permanent_entries(
     connection: &Connection,
-    mut visit: impl FnMut(UserDictionaryTransferRow, f64),
+    mut visit: impl FnMut(UserDictionaryTransferRow, f64) -> Result<(), YivacyError>,
 ) -> Result<(), YivacyError> {
     let mut statement = connection
         .prepare(
@@ -93,7 +96,7 @@ fn visit_permanent_entries(
             weight: row.get(2).map_err(map_io)?,
             reading: decode_reading(&row.get::<_, String>(3).map_err(map_io)?),
         };
-        visit(entry, row.get(4).map_err(map_io)?);
+        visit(entry, row.get(4).map_err(map_io)?)?;
     }
     Ok(())
 }
@@ -169,107 +172,178 @@ pub(super) fn import_permanent_dictionary(
     Ok((report, overlay))
 }
 
+/// One persisted phrase row with counters already clamped to `limits`.
+///
+/// Shared by the export document and the in-memory overlay loader so both
+/// apply the same `valid_entry` filter, reading decoding, and `Counters`
+/// clamping.
+struct PhraseRow {
+    code: String,
+    text: String,
+    reading: Vec<String>,
+    counters: Counters,
+}
+
+fn visit_frequency_phrase_rows(
+    connection: &Connection,
+    limits: &StoreLimits,
+    mut visit: impl FnMut(PhraseRow, CandidateSource) -> Result<(), YivacyError>,
+) -> Result<(), YivacyError> {
+    let mut statement = connection
+        .prepare(
+            "SELECT code, text, frequency, effective_frequency, source, reading \
+             FROM user_entry ORDER BY code, text",
+        )
+        .map_err(map_io)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, f64>(3)?,
+                source_from_i64(row.get::<_, Option<i64>>(4)?)?,
+                row.get::<_, String>(5)?,
+            ))
+        })
+        .map_err(map_io)?;
+    for row in rows {
+        let (code, text, frequency, effective_frequency, source, raw_reading) =
+            row.map_err(map_io)?;
+        if !valid_entry(&code, &text) {
+            continue;
+        }
+        let counters = Counters::from_raw(frequency, effective_frequency, limits);
+        visit(
+            PhraseRow {
+                code,
+                text,
+                reading: decode_reading(&raw_reading),
+                counters,
+            },
+            source.ok_or_else(|| YivacyError::new(ErrorCode::Io))?,
+        )?;
+    }
+    Ok(())
+}
+
+fn visit_permanent_phrase_rows(
+    connection: &Connection,
+    limits: &StoreLimits,
+    mut visit: impl FnMut(PhraseRow) -> Result<(), YivacyError>,
+) -> Result<(), YivacyError> {
+    visit_permanent_entries(connection, |entry, effective_frequency| {
+        if valid_entry(&entry.code, &entry.text) {
+            visit(PhraseRow {
+                code: entry.code,
+                text: entry.text,
+                reading: entry.reading,
+                counters: Counters::from_raw(entry.weight, effective_frequency, limits),
+            })?;
+        }
+        Ok(())
+    })
+}
+
+fn visit_context_unigram_rows(
+    connection: &Connection,
+    limits: &StoreLimits,
+    mut visit: impl FnMut(String, Counters),
+) -> Result<(), YivacyError> {
+    let limit = i64::try_from(limits.max_context_entries).unwrap_or(i64::MAX);
+    let mut statement = connection
+        .prepare(
+            "SELECT word, frequency, effective_frequency \
+             FROM user_context_unigram ORDER BY word LIMIT ?1",
+        )
+        .map_err(map_io)?;
+    let mut rows = statement.query(params![limit]).map_err(map_io)?;
+    while let Some(row) = rows.next().map_err(map_io)? {
+        let counters = Counters::from_raw(
+            row.get::<_, i64>(1).map_err(map_io)?,
+            row.get::<_, f64>(2).map_err(map_io)?,
+            limits,
+        );
+        visit(row.get(0).map_err(map_io)?, counters);
+    }
+    Ok(())
+}
+
+fn visit_context_bigram_rows(
+    connection: &Connection,
+    limits: &StoreLimits,
+    mut visit: impl FnMut(String, String, Counters),
+) -> Result<(), YivacyError> {
+    let limit = i64::try_from(limits.max_context_entries).unwrap_or(i64::MAX);
+    let mut statement = connection
+        .prepare(
+            "SELECT previous_word, next_word, frequency, effective_frequency \
+             FROM user_context_bigram ORDER BY previous_word, next_word LIMIT ?1",
+        )
+        .map_err(map_io)?;
+    let mut rows = statement.query(params![limit]).map_err(map_io)?;
+    while let Some(row) = rows.next().map_err(map_io)? {
+        let counters = Counters::from_raw(
+            row.get::<_, i64>(2).map_err(map_io)?,
+            row.get::<_, f64>(3).map_err(map_io)?,
+            limits,
+        );
+        visit(
+            row.get(0).map_err(map_io)?,
+            row.get(1).map_err(map_io)?,
+            counters,
+        );
+    }
+    Ok(())
+}
+
 fn read_export_data(
     connection: &Connection,
     limits: &StoreLimits,
 ) -> Result<UserDataExport, YivacyError> {
     let mut entries = Vec::new();
-    {
-        let mut statement = connection
-            .prepare(
-                "SELECT code, text, frequency, effective_frequency, source, reading \
-                 FROM user_entry ORDER BY code, text",
-            )
-            .map_err(map_io)?;
-        let rows = statement
-            .query_map([], |row| {
-                let raw_reading = row.get::<_, String>(5)?;
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, f64>(3)?,
-                    source_from_i64(row.get::<_, Option<i64>>(4)?)?,
-                    decode_reading(&raw_reading),
-                ))
-            })
-            .map_err(map_io)?;
-        for row in rows {
-            let (code, text, frequency, effective_frequency, source, reading) =
-                row.map_err(map_io)?;
-            if valid_entry(&code, &text) {
-                let counters = Counters::from_raw(frequency, effective_frequency, limits);
-                entries.push(UserDataEntry {
-                    layer: UserDictionaryLayer::Frequency,
-                    code,
-                    text,
-                    reading,
-                    frequency: counters.frequency,
-                    effective_frequency: counters.effective_frequency,
-                    source: Some(source.ok_or_else(|| YivacyError::new(ErrorCode::Io))?),
-                });
-            }
-        }
-    }
-    visit_permanent_entries(connection, |entry, effective_frequency| {
-        if valid_entry(&entry.code, &entry.text) {
-            let counters = Counters::from_raw(entry.weight, effective_frequency, limits);
-            entries.push(UserDataEntry {
-                layer: UserDictionaryLayer::Permanent,
-                code: entry.code,
-                text: entry.text,
-                reading: entry.reading,
-                frequency: counters.frequency,
-                effective_frequency: counters.effective_frequency,
-                source: None,
-            });
-        }
+    visit_frequency_phrase_rows(connection, limits, |row, source| {
+        entries.push(UserDataEntry {
+            layer: UserDictionaryLayer::Frequency,
+            code: row.code,
+            text: row.text,
+            reading: row.reading,
+            frequency: row.counters.frequency,
+            effective_frequency: row.counters.effective_frequency,
+            source: Some(source),
+        });
+        Ok(())
+    })?;
+    visit_permanent_phrase_rows(connection, limits, |row| {
+        entries.push(UserDataEntry {
+            layer: UserDictionaryLayer::Permanent,
+            code: row.code,
+            text: row.text,
+            reading: row.reading,
+            frequency: row.counters.frequency,
+            effective_frequency: row.counters.effective_frequency,
+            source: None,
+        });
+        Ok(())
     })?;
 
-    let limit = i64::try_from(limits.max_context_entries).unwrap_or(i64::MAX);
-    let context_unigrams = {
-        let mut statement = connection
-            .prepare(
-                "SELECT word, frequency, effective_frequency \
-                 FROM user_context_unigram ORDER BY word LIMIT ?1",
-            )
-            .map_err(map_io)?;
-        let rows = statement
-            .query_map(params![limit], |row| {
-                let counters =
-                    Counters::from_raw(row.get::<_, i64>(1)?, row.get::<_, f64>(2)?, limits);
-                Ok(UserContextUnigram {
-                    word: row.get(0)?,
-                    frequency: counters.frequency,
-                    effective_frequency: counters.effective_frequency,
-                })
-            })
-            .map_err(map_io)?;
-        rows.map(|row| row.map_err(map_io))
-            .collect::<Result<Vec<_>, _>>()?
-    };
-    let context_bigrams = {
-        let mut statement = connection
-            .prepare(
-                "SELECT previous_word, next_word, frequency, effective_frequency \
-                 FROM user_context_bigram ORDER BY previous_word, next_word LIMIT ?1",
-            )
-            .map_err(map_io)?;
-        let rows = statement
-            .query_map(params![limit], |row| {
-                let counters =
-                    Counters::from_raw(row.get::<_, i64>(2)?, row.get::<_, f64>(3)?, limits);
-                Ok(UserContextBigram {
-                    previous_word: row.get(0)?,
-                    next_word: row.get(1)?,
-                    frequency: counters.frequency,
-                    effective_frequency: counters.effective_frequency,
-                })
-            })
-            .map_err(map_io)?;
-        rows.map(|row| row.map_err(map_io))
-            .collect::<Result<Vec<_>, _>>()?
-    };
+    let mut context_unigrams = Vec::new();
+    visit_context_unigram_rows(connection, limits, |word, counters| {
+        context_unigrams.push(UserContextUnigram {
+            word,
+            frequency: counters.frequency,
+            effective_frequency: counters.effective_frequency,
+        });
+    })?;
+    let mut context_bigrams = Vec::new();
+    visit_context_bigram_rows(connection, limits, |previous_word, next_word, counters| {
+        context_bigrams.push(UserContextBigram {
+            previous_word,
+            next_word,
+            frequency: counters.frequency,
+            effective_frequency: counters.effective_frequency,
+        });
+    })?;
 
     Ok(UserDataExport {
         entries,
@@ -282,47 +356,40 @@ pub(super) fn load_overlay(
     connection: &Connection,
     limits: StoreLimits,
 ) -> Result<UserOverlay, YivacyError> {
-    let export = read_export_data(connection, &limits)?;
     let mut overlay = UserOverlay {
         limits,
         ..UserOverlay::default()
     };
-    for entry in export.entries {
-        let layer = LayerEntry {
-            counters: Counters {
-                frequency: entry.frequency,
-                effective_frequency: entry.effective_frequency,
-            },
-            reading: entry.reading,
-        };
-        match entry.layer {
-            UserDictionaryLayer::Frequency => {
-                overlay.insert_loaded_phrase(entry.code, entry.text, Some(layer), None);
-            }
-            UserDictionaryLayer::Permanent => {
-                overlay.insert_loaded_phrase(entry.code, entry.text, None, Some(layer));
-            }
-        }
-    }
-    for row in export.context_unigrams {
-        overlay.insert_loaded_unigram(
-            row.word,
-            Counters {
-                frequency: row.frequency,
-                effective_frequency: row.effective_frequency,
-            },
+    visit_frequency_phrase_rows(connection, &limits, |row, _| {
+        overlay.insert_loaded_phrase(
+            row.code,
+            row.text,
+            Some(LayerEntry {
+                counters: row.counters,
+                reading: row.reading,
+            }),
+            None,
         );
-    }
-    for row in export.context_bigrams {
-        overlay.insert_loaded_bigram(
-            row.previous_word,
-            row.next_word,
-            Counters {
-                frequency: row.frequency,
-                effective_frequency: row.effective_frequency,
-            },
+        Ok(())
+    })?;
+    visit_permanent_phrase_rows(connection, &limits, |row| {
+        overlay.insert_loaded_phrase(
+            row.code,
+            row.text,
+            None,
+            Some(LayerEntry {
+                counters: row.counters,
+                reading: row.reading,
+            }),
         );
-    }
+        Ok(())
+    })?;
+    visit_context_unigram_rows(connection, &limits, |word, counters| {
+        overlay.insert_loaded_unigram(word, counters);
+    })?;
+    visit_context_bigram_rows(connection, &limits, |previous_word, next_word, counters| {
+        overlay.insert_loaded_bigram(previous_word, next_word, counters);
+    })?;
     overlay.rebuild_learned_word_index();
     Ok(overlay)
 }
@@ -622,4 +689,10 @@ pub(super) fn map_io(error: impl std::fmt::Display) -> YivacyError {
     #[cfg(not(test))]
     let _ = error;
     YivacyError::new(ErrorCode::Io)
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(storage);
 }

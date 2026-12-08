@@ -8,6 +8,8 @@ import type {
   CandidateIntent,
   CandidateSnapshot,
   CandidateStateEvent,
+  CandidateTagConfig,
+  CandidateUiConfig,
   CandidateViewport,
   CandidateWindowLimits,
   SettingsSection,
@@ -117,6 +119,24 @@ export function subscribeCandidateDisplayChanged(handler: (limits: CandidateWind
 
 export function subscribeSettingsNavigate(handler: (section: SettingsSection) => void): () => void {
   return subscribeEvent("settings-navigate", handler);
+}
+
+/**
+ * Subscribes to saved candidate appearance changes. Resolves once the listener
+ * is registered, so the caller can read the saved value afterwards without
+ * racing a change that lands during registration.
+ */
+export function listenCandidateUiChanged(
+  handler: (config: CandidateUiConfig) => void,
+): Promise<() => void> {
+  return listen<CandidateUiConfig>("candidate-ui-changed", (event) => handler(event.payload));
+}
+
+/** Subscribes to saved candidate tag changes. Resolves once registered. */
+export function listenCandidateTagsChanged(
+  handler: (tags: CandidateTagConfig) => void,
+): Promise<() => void> {
+  return listen<CandidateTagConfig>("candidate-tags-changed", (event) => handler(event.payload));
 }
 
 function subscribeEvent<T>(name: string, handler: (payload: T) => void): () => void {

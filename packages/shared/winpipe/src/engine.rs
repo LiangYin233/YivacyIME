@@ -66,7 +66,7 @@ fn remaining(deadline: Instant) -> Result<Duration, PipeError> {
 }
 
 /// Writes a multiplexed engine request frame using `buf` as scratch space.
-pub fn write_request_with_id(
+fn write_request_with_id(
     stream: &mut PipeStream,
     request_id: u64,
     request: &EngineRequest,
@@ -83,7 +83,7 @@ pub fn write_request_with_id(
     .map_err(ExchangeError::Write)
 }
 
-pub fn write_request(
+fn write_request(
     stream: &mut PipeStream,
     request: &EngineRequest,
     deadline: Instant,
@@ -95,7 +95,7 @@ pub fn write_request(
 }
 
 /// Reads and decodes one multiplexed `(request_id, EngineResponse)` frame using `buf` as scratch space.
-pub fn read_response_frame_into(
+fn read_response_frame_into(
     stream: &mut PipeStream,
     deadline: Instant,
     buf: &mut Vec<u8>,
@@ -107,7 +107,7 @@ pub fn read_response_frame_into(
     decode_engine_response_frame(buf).map_err(ExchangeError::Decode)
 }
 
-pub fn read_response(
+fn read_response(
     stream: &mut PipeStream,
     deadline: Instant,
 ) -> Result<EngineResponse, ExchangeError> {

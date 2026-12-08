@@ -290,12 +290,6 @@ impl CandidatePresenter {
         self.end_ui();
     }
 
-    pub(super) fn on_document_focus(&self, matches_active_document: bool) {
-        if !matches_active_document {
-            self.clear();
-        }
-    }
-
     pub(super) fn apply_host_candidates(&self, batch: HostCandidateBatch) {
         self.epoch.set(self.epoch.get().wrapping_add(1));
         let empty = batch.candidates.is_empty();

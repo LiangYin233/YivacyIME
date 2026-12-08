@@ -180,6 +180,25 @@ macro_rules! yivacy_tests {
                 EngineResponse::UiPush(UiPush::Snapshot(ref s))
                     if s.candidates.len() == CANDIDATES_PER_TRANSFER_PAGE
             ));
+
+            // Unsharded pushes encode byte-for-byte like the owned response.
+            let unsharded = UiPush::Snapshot(sample_snapshot(CANDIDATES_PER_TRANSFER_PAGE, true));
+            let hidden = UiPush::Snapshot(sample_snapshot(total, false));
+            let append = UiPush::Append {
+                candidates: sample_snapshot(total, true).candidates,
+            };
+            for push in [&unsharded, &hidden, &append] {
+                let mut borrowed = Vec::new();
+                encode_ui_push_frames_into(push, &mut borrowed).unwrap();
+                let mut owned = Vec::new();
+                encode_framed_engine_response_into(
+                    0,
+                    &EngineResponse::UiPush(push.clone()),
+                    &mut owned,
+                )
+                .unwrap();
+                assert_eq!(borrowed, owned);
+            }
         }
 
         #[test]

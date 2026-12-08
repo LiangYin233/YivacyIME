@@ -2,9 +2,7 @@
 
 use super::learned::BeamEdge;
 use crate::analysis::SegmentEdge;
-use crate::scoring::{
-    resolve_initial_octagram_words, BeamEntry, HistorySnapshot, ScoredPathContext,
-};
+use crate::scoring::{resolve_initial_octagram_words, BeamEntry, HistorySnapshot};
 use rustc_hash::FxHashMap as HashMap;
 use std::cmp::Ordering;
 use std::sync::Arc;
@@ -127,43 +125,6 @@ impl PartialPath {
 pub(super) struct ScoredBeamEntry<'a> {
     pub(super) entry: BeamEntry<'a>,
     pub(super) scores: (i64, i64, i64),
-}
-
-pub(super) struct PathScoringContext<'a> {
-    pub(super) arena: &'a PathArena,
-    pub(super) path: &'a PartialPath,
-    pub(super) history: Option<&'a HistorySnapshot>,
-}
-
-impl ScoredPathContext for PathScoringContext<'_> {
-    fn score_q16(&self) -> i64 {
-        self.path.score_q16
-    }
-
-    fn octagram_score_q16(&self) -> i64 {
-        self.path.octagram_score_q16
-    }
-
-    fn user_score_q16(&self) -> i64 {
-        self.path.user_score_q16
-    }
-
-    fn edge_count(&self) -> u16 {
-        self.path.edge_count
-    }
-
-    fn previous_word(&self) -> &str {
-        self.arena.word(self.path.previous_word_id)
-    }
-
-    fn last_word(&self) -> &str {
-        self.arena.word(self.path.last_word_id)
-    }
-
-    fn history_snapshot(&self, _initial_context: &[LearningToken]) -> &HistorySnapshot {
-        self.history
-            .expect("user context creates a history snapshot")
-    }
 }
 
 #[derive(Clone, Debug)]

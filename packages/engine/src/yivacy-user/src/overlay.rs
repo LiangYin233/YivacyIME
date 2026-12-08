@@ -67,13 +67,13 @@ impl PhraseState {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct UnigramState {
     pub(super) counters: Counters,
     pub(super) preference_q16: i32,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct OutgoingContext {
     pub(super) transitions: BTreeMap<String, Counters>,
     pub(super) count: f64,

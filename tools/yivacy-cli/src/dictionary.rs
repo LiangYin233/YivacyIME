@@ -1,7 +1,8 @@
 use crate::host_file;
 use clap::Subcommand;
 use std::path::{Path, PathBuf};
-use yivacy_rime_import::{build_source, build_sources, BuildOptions, BuildReport};
+use yivacy_host::files::DictionaryBuildError;
+use yivacy_rime_import::{build_source, BuildReport};
 use yivacy_types::ErrorCode;
 
 use yivacy_host::DataRoot;
@@ -32,6 +33,15 @@ pub(super) fn run_dictionary(command: DictCommand) -> i32 {
     }
 }
 
+fn fail_build(code: u32) -> i32 {
+    eprintln!("dictionary build failed ({code})");
+    if code == ErrorCode::Io.as_u32() {
+        4
+    } else {
+        3
+    }
+}
+
 fn run_report(path: &Path, single_file_allowed: bool) -> Result<BuildReport, i32> {
     let report = if single_file_allowed && !path.is_dir() {
         let name = path
@@ -39,24 +49,15 @@ fn run_report(path: &Path, single_file_allowed: bool) -> Result<BuildReport, i32
             .and_then(|name| name.to_str())
             .ok_or(3i32)?;
         let bytes = std::fs::read(path).map_err(|_| 4i32)?;
-        build_source(name, &bytes)
+        build_source(name, &bytes).map_err(|error| fail_build(error.code().as_u32()))?
     } else if !path.is_dir() {
-        Err(yivacy_types::YivacyError::new(ErrorCode::Parse))
+        return Err(fail_build(ErrorCode::Parse.as_u32()));
     } else {
-        let loaded = yivacy_host::files::read_dictionary_sources(path).map_err(|_| 4i32)?;
-        build_sources(
-            yivacy_host::files::dictionary_source_inputs(&loaded),
-            BuildOptions::default(),
-        )
-    }
-    .map_err(|error| {
-        eprintln!("dictionary build failed ({})", error.code().as_u32());
-        if error.code() == ErrorCode::Io {
-            4
-        } else {
-            3
-        }
-    })?;
+        yivacy_host::files::build_dictionary_directory(path).map_err(|error| match error {
+            DictionaryBuildError::Read(_) => 4i32,
+            DictionaryBuildError::Build(code) => fail_build(code),
+        })?
+    };
     for diagnostic in &report.diagnostics {
         eprintln!(
             "{}:{}: {:?}: {}",

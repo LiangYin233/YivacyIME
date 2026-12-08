@@ -7,6 +7,8 @@ license.workspace = true
 
 [features]
 tsf-registration = []
+# Compiles dictionary sources in-process; only the CLI tools that run a build need it.
+dictionary-build = ["yivacy-rime-import/compiler"]
 
 [dependencies]
 chrono.workspace = true

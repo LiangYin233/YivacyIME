@@ -107,18 +107,29 @@ impl SettingsStateStore {
     }
 
     pub(crate) fn ui_preferences(&self) -> UiPreferences {
-        self.ui_preferences
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        self.read_ui_preferences(UiPreferences::clone)
     }
 
     pub(crate) fn candidate_ui(&self) -> CandidateUiConfig {
-        self.ui_preferences().candidate_ui
+        self.read_ui_preferences(|preferences| preferences.candidate_ui.clone())
     }
 
     pub(crate) fn candidate_tags(&self) -> CandidateTagConfig {
-        self.ui_preferences().candidate_tags
+        self.read_ui_preferences(|preferences| preferences.candidate_tags)
+    }
+
+    /// Fade-out duration of the candidate window, read without copying the palette.
+    pub(crate) fn candidate_exit_ms(&self) -> u16 {
+        self.read_ui_preferences(|preferences| preferences.candidate_ui.exit_ms)
+    }
+
+    /// Copies out only what `read` returns, so callers never clone the whole document.
+    fn read_ui_preferences<T>(&self, read: impl FnOnce(&UiPreferences) -> T) -> T {
+        let preferences = self
+            .ui_preferences
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        read(&preferences)
     }
 
     pub(crate) fn publish_ui_preferences(&self, preferences: UiPreferences) {

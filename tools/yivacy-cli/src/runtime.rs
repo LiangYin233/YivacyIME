@@ -230,7 +230,7 @@ mod windows_runtime {
                     .map_err(|error| {
                         io::Error::other(format!("invalid runtime data directory: {error:?}"))
                     })?;
-                yivacy_host::process::hidden_engine_server_command(&executable, directory, &data)
+                yivacy_host::process::engine_server_command(&executable, directory, &data, None)?
             } else {
                 yivacy_host::process::hidden_null_command(&executable, directory)
             };

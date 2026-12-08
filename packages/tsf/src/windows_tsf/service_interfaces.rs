@@ -80,7 +80,7 @@ impl SharedState {
 
     /// Classifies a key-down with the local preflight without IPC.
     fn test_key_down(&self, context: &ITfContext, wparam: WPARAM, lparam: LPARAM) -> PreparedKey {
-        let context_key = edit_session::context_key(context);
+        let context_key = edit_session::com_identity(context);
         let (stroke, phase) = normalize_key(wparam, lparam);
         let identity = KeyIdentity::from(&stroke);
         let action = self.classify_key_for_engine(context_key, &stroke);
@@ -133,9 +133,13 @@ impl SharedState {
                         .is_some_and(|(command, _)| command.eq_ignore_ascii_case("num"));
                 (edit.composing, num_extension_mode)
             });
-        self.preflight
-            .borrow()
-            .classify(stroke, self.mode.mode(), composing, num_extension_mode)
+        classify_preflight(
+            self.preflight.borrow().as_ref(),
+            stroke,
+            self.mode.mode(),
+            composing,
+            num_extension_mode,
+        )
     }
 
     fn route_key_release(
@@ -150,7 +154,7 @@ impl SharedState {
         };
         self.apply_pending_candidate_actions();
         let context = context.ok()?.clone();
-        let key = edit_session::context_key(&context);
+        let key = edit_session::com_identity(&context);
         Ok(self
             .apply_engine_key(&context, key, stroke, phase, tap_chorded)
             .into())
@@ -183,7 +187,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             self.tap_release.set(None);
             self.prepared_key.set(None);
             self.last_key_was_digit.set(false);
-            self.preflight.replace(KeyPreflight::default());
+            self.preflight.replace(Arc::from([]));
             self.generation.set(0);
             self.thread_id.set(thread_id);
             self.busy.set(false);
@@ -385,7 +389,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 return Ok(false.into());
             };
             let identity = key_identity(wparam, lparam);
-            let ctx_key = edit_session::context_key(raw_context);
+            let ctx_key = edit_session::com_identity(raw_context);
             let Some(_busy) = self.enter_key_callback(&context) else {
                 self.prepared_key.set(None);
                 return Ok(false.into());

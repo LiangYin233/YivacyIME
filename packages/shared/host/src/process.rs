@@ -55,25 +55,20 @@ pub fn logged_command(executable: &Path, directory: &Path, log_path: &Path) -> i
     Ok(command)
 }
 
-/// Creates a detached hidden-console command to launch `yivacy-server` for `root`.
-pub fn hidden_engine_server_command(
+/// Creates a hidden-console command to launch `yivacy-server` for `root`.
+///
+/// With `log_path`, stdout and stderr are appended to that file; without it,
+/// the process runs detached with null stdio.
+pub fn engine_server_command(
     server_path: &Path,
     directory: &Path,
     root: &DataRoot,
-) -> Command {
-    let mut command = hidden_null_command(server_path, directory);
-    command.args(engine_server_args(root));
-    command
-}
-
-/// Creates a logged hidden-console command to launch `yivacy-server` for `root`.
-pub fn logged_engine_server_command(
-    server_path: &Path,
-    directory: &Path,
-    root: &DataRoot,
+    log_path: Option<&Path>,
 ) -> io::Result<Command> {
-    let log_path = root.logs_dir().join("server.log");
-    let mut command = logged_command(server_path, directory, &log_path)?;
+    let mut command = match log_path {
+        Some(log_path) => logged_command(server_path, directory, log_path)?,
+        None => hidden_null_command(server_path, directory),
+    };
     command.args(engine_server_args(root));
     Ok(command)
 }

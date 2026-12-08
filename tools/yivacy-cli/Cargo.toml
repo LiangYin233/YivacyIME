@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
-yivacy-host = { workspace = true, features = ["tsf-registration"] }
+yivacy-host = { workspace = true, features = ["tsf-registration", "dictionary-build"] }
 serde_json.workspace = true
 yivacy-dict.workspace = true
 yivacy-ipc.workspace = true

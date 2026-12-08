@@ -3,12 +3,10 @@
 use super::composition::EndSessionDisposition;
 use super::edit_session;
 use super::language_bar::{compartment_value, CompartmentWatch};
-use super::{
-    connection_changed, tsf_debug, tsf_error, CompositionSlot, ContextState, KeyPreflight,
-    SharedState,
-};
+use super::{connection_changed, tsf_debug, tsf_error, CompositionSlot, ContextState, SharedState};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 use windows::core::Interface;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::UI::TextServices::{
@@ -44,7 +42,7 @@ fn compartments_disable_input(manager: &ITfCompartmentMgr) -> bool {
 
 impl SharedState {
     pub(super) fn is_context_disabled(&self, context: &ITfContext) -> bool {
-        let key = edit_session::context_key(context);
+        let key = edit_session::com_identity(context);
         let cached = self
             .disabled_watch
             .borrow()
@@ -208,8 +206,7 @@ impl SharedState {
                     self.generation.get(),
                     health.generation
                 );
-                self.preflight
-                    .replace(KeyPreflight::new(client.preflight_rules()));
+                self.preflight.replace(client.preflight_rules());
                 self.needs_dictionary_guide
                     .set(client.needs_dictionary_guide());
                 health.generation
@@ -218,7 +215,7 @@ impl SharedState {
                     "engine connection lost (generation {} -> 0)",
                     self.generation.get()
                 );
-                self.preflight.replace(KeyPreflight::default());
+                self.preflight.replace(Arc::from([]));
                 self.needs_dictionary_guide.set(false);
                 0
             };
@@ -261,20 +258,25 @@ impl SharedState {
                     }),
             )
         });
-        let matches_active_document = active.is_some_and(|(_, matches)| matches);
-        self.presenter.on_document_focus(matches_active_document);
-        if let Some((key, matches_active_document)) = active {
-            tsf_debug!(
-                "document focus changed active_context={key:#x} matches_active_document={matches_active_document}"
-            );
-            if !matches_active_document {
-                self.end_session(
-                    Some(key),
-                    EndSessionDisposition::TeardownCached,
-                    true,
-                    "document_focus_left",
+        match active {
+            Some((key, matches_active_document)) => {
+                tsf_debug!(
+                    "document focus changed active_context={key:#x} matches_active_document={matches_active_document}"
                 );
+                // `end_session` performs the single candidate-surface clear when
+                // the focused document no longer matches the active context.
+                if !matches_active_document {
+                    self.end_session(
+                        Some(key),
+                        EndSessionDisposition::TeardownCached,
+                        true,
+                        "document_focus_left",
+                    );
+                }
             }
+            // No active context to end, so take the candidate surface off screen
+            // directly instead of relying on `end_session`.
+            None => self.presenter.clear(),
         }
     }
 

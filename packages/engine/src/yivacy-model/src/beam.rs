@@ -16,7 +16,7 @@ use crate::analysis::{
 use crate::ranking::RankedEntry;
 use crate::scoring::{
     candidate_attributes, BeamModelSettings, BeamScoreCache, BeamScoringContext,
-    PreparedEntryCache, PreparedEntryMetadata,
+    PathScoringContext, PreparedEntryCache, PreparedEntryMetadata,
 };
 pub use cache::BeamPrefixCache;
 use cache::{
@@ -24,12 +24,11 @@ use cache::{
     BeamPrefixSnapshot,
 };
 use learned::{
-    add_learned_edges, suppress_redundant_beam_abbreviations, BeamEdge, LearnedBucket,
-    PreparedBeamEdgeData,
+    add_learned_edges, suppress_redundant_beam_abbreviations, BeamEdge, PreparedBeamEdgeData,
 };
 use path::{
     candidate_has_permanent_user_entry, embedded_ascii_reserve_slots, prune_paths, BeamPathReserve,
-    EdgeTokenRef, PartialPath, PathArena, PathScoringContext, PruneScratch,
+    EdgeTokenRef, PartialPath, PathArena, PruneScratch,
 };
 use ranking::{rank_edge_entries, BeamRankCache, EdgeRankRequest, RankEdgeScratch};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -39,8 +38,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use yivacy_dict::MemoryDictionary;
 use yivacy_lm::{OctagramContextCache, OctagramModel};
-use yivacy_rules::{decoder_defaults, ranking_defaults};
-use yivacy_types::{is_cancelled, Candidate, CandidateAttribute, CandidateSource};
+use yivacy_rules::decoder_defaults;
+use yivacy_types::{is_cancelled, Candidate, CandidateAttribute, CandidateSource, LearnedWord};
 #[cfg(test)]
 use yivacy_types::{ContextScoreSnapshot, LearningToken};
 
@@ -73,52 +72,32 @@ pub struct BeamStageTimings {
     pub expanded_paths: u64,
 }
 
-/// Search limits and user-context tuning for one beam decode.
+/// Search limits for one beam decode.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct BeamSearchSettings {
     /// Maximum number of partial paths retained at each input position.
     pub(crate) beam_width: usize,
     /// Maximum number of complete candidates returned.
     pub(crate) limit: usize,
-    /// Percentage of the user-context score added to the path score.
-    pub(crate) user_context_weight_percent: u8,
-    /// Penalty applied for each additional word boundary.
-    pub(crate) boundary_penalty_units: u8,
     /// Maximum paths retained for each two-word history.
     pub(crate) paths_per_context: usize,
 }
 
 impl BeamSearchSettings {
-    /// Builds settings with the engine's default context tuning.
+    /// Builds settings with the engine's default context diversity.
     pub(crate) const fn new(beam_width: usize, candidate_limit: usize) -> Self {
         Self {
             beam_width,
             limit: candidate_limit,
-            user_context_weight_percent: ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
-            boundary_penalty_units: ranking_defaults::BOUNDARY_PENALTY_UNITS,
             paths_per_context: decoder_defaults::PATHS_PER_CONTEXT,
         }
     }
 
-    /// Sets the user-context weight, word-boundary penalty, and context diversity.
-    pub(crate) const fn with_context_settings(
-        mut self,
-        user_context_weight_percent: u8,
-        boundary_penalty_units: u8,
-        paths_per_context: usize,
-    ) -> Self {
-        self.user_context_weight_percent = user_context_weight_percent;
-        self.boundary_penalty_units = boundary_penalty_units;
+    /// Sets how many paths are retained for each two-word history.
+    #[cfg(test)]
+    pub(crate) const fn with_paths_per_context(mut self, paths_per_context: usize) -> Self {
         self.paths_per_context = paths_per_context;
         self
-    }
-
-    pub(super) fn model_settings(self, dictionary: &MemoryDictionary) -> BeamModelSettings {
-        BeamModelSettings::for_dictionary(
-            dictionary,
-            self.user_context_weight_percent,
-            self.boundary_penalty_units,
-        )
     }
 }
 
@@ -827,15 +806,12 @@ impl BeamLattice {
                     env.scoring.initial_context,
                 )
             });
-            let prepared_context = {
-                let path_ctx = PathScoringContext {
-                    arena: &self.arena,
-                    path,
-                    history: path_history.as_ref(),
-                };
-                env.scoring
-                    .prepared_octagram_context(&path_ctx, Some(score_cache))
-            };
+            let prepared_context = env.scoring.prepared_octagram_context(
+                path.edge_count,
+                self.arena.word(path.previous_word_id),
+                self.arena.word(path.last_word_id),
+                Some(score_cache),
+            );
             for (edge_index, (search_edge, prepared_slot)) in
                 search_edges.iter().zip(prepared_edges.iter()).enumerate()
             {
@@ -854,8 +830,12 @@ impl BeamLattice {
                 }
                 let rank_status = {
                     let path_ctx = PathScoringContext {
-                        arena: &self.arena,
-                        path,
+                        score_q16: path.score_q16,
+                        octagram_score_q16: path.octagram_score_q16,
+                        user_score_q16: path.user_score_q16,
+                        edge_count: path.edge_count,
+                        previous_word: self.arena.word(path.previous_word_id),
+                        last_word: self.arena.word(path.last_word_id),
                         history: path_history.as_ref(),
                     };
                     let request = EdgeRankRequest {
@@ -1162,16 +1142,17 @@ impl PartialOrd for KBestDecodedItem {
 
 /// Decodes complete paths from one refresh analysis.
 #[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn beam_candidates_with_analysis(
     dictionary: &MemoryDictionary,
     analysis: &SegmentationAnalysis,
     search: BeamSearchSettings,
+    settings: &BeamModelSettings,
     octagram: Option<&OctagramModel>,
     initial_context: &[LearningToken],
     user_context: Option<&dyn ContextScoreSnapshot>,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<RankedEntry>> {
-    let settings = search.model_settings(dictionary);
     let scoring = BeamScoringContext {
         octagram,
         initial_context,
@@ -1182,7 +1163,7 @@ pub(crate) fn beam_candidates_with_analysis(
     BeamLattice::decode(
         BeamDecodeEnv {
             dictionary,
-            settings: &settings,
+            settings,
             scoring: &scoring,
             cancellation,
         },
@@ -1279,7 +1260,7 @@ fn plain_beam_edge<'a>(edge: SegmentEdge) -> BeamEdge<'a> {
 
 /// Prepares metadata once per distinct learned word referenced by an edge bucket.
 fn prepare_learned_metadata(
-    learned_bucket: Option<&Arc<LearnedBucket<'_>>>,
+    learned_bucket: Option<&Arc<[&LearnedWord]>>,
     prepared_entries: &mut PreparedEntryCache,
     learned_prepared: &mut HashMap<usize, Arc<PreparedEntryMetadata>>,
     settings: &BeamModelSettings,
@@ -1289,7 +1270,6 @@ fn prepare_learned_metadata(
         return Vec::new();
     };
     bucket
-        .words()
         .iter()
         .map(|&word| {
             let key = std::ptr::from_ref(word) as usize;

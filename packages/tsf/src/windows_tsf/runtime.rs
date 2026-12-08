@@ -193,6 +193,9 @@ fn current_module_path() -> Option<&'static Path> {
         .as_deref()
 }
 
+// Deliberately duplicates `yivacy_host::process::{hidden_null_command, logged_command}`:
+// TSF is a cdylib loaded into every host process, so it must not pull in
+// `yivacy-host` and its dependency tree (dictionary compiler, chrono, sha2, memmap2).
 fn hidden_null_command(executable: &Path, directory: &Path) -> Command {
     let mut command = Command::new(executable);
     command

@@ -17,7 +17,7 @@ use crate::recall::{
     abbreviation_candidates, exact_candidates_and_texts_with_analysis, prefix_candidates,
     prefix_unit_candidates_with_ranking, RecallOptions,
 };
-use crate::scoring::BeamScoringContext;
+use crate::scoring::{BeamModelSettings, BeamScoringContext};
 use crate::timings::CandidateStageTimings;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -178,13 +178,12 @@ fn rank_candidates(
         } else {
             decoder_defaults::MAX_BEAM_CANDIDATES + decoder_defaults::MAX_CORRECTION_CANDIDATES
         },
-    )
-    .with_context_settings(
+    );
+    let beam_model_settings = BeamModelSettings::for_dictionary(
+        dictionary,
         ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
         beam_boundary_penalty_units,
-        decoder_defaults::PATHS_PER_CONTEXT,
     );
-    let beam_model_settings = beam_settings.model_settings(dictionary);
     let scoring = BeamScoringContext {
         octagram,
         initial_context: input.context,

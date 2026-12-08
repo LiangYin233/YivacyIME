@@ -360,36 +360,26 @@ macro_rules! yivacy_tests {
             let settings = BeamModelSettings::new(100, 3);
             let meta = PreparedEntryMetadata::new(BeamEntry::Image(entry), &settings, None);
 
-            struct StubPath {
-                prev: &'static str,
-                last: &'static str,
-                edges: u16,
-                history: HistorySnapshot,
-            }
-            impl ScoredPathContext for StubPath {
-                fn score_q16(&self) -> i64 { 0 }
-                fn octagram_score_q16(&self) -> i64 { 0 }
-                fn user_score_q16(&self) -> i64 { 0 }
-                fn edge_count(&self) -> u16 { self.edges }
-                fn previous_word(&self) -> &str { self.prev }
-                fn last_word(&self) -> &str { self.last }
-                fn history_snapshot(&self, _initial: &[LearningToken]) -> &HistorySnapshot {
-                    &self.history
-                }
-            }
-
             let mut cache = BeamScoreCache::default();
-            let path_a = StubPath {
-                prev: "远A",
-                last: "前",
-                edges: 0,
-                history: HistorySnapshot::new(vec!["远A".into(), "前".into()]),
+            let history_a = HistorySnapshot::new(vec!["远A".into(), "前".into()]);
+            let path_a = PathScoringContext {
+                score_q16: 0,
+                octagram_score_q16: 0,
+                user_score_q16: 0,
+                edge_count: 0,
+                previous_word: "远A",
+                last_word: "前",
+                history: Some(&history_a),
             };
-            let path_b = StubPath {
-                prev: "远B",
-                last: "前",
-                edges: 1,
-                history: HistorySnapshot::new(vec!["远B".into(), "前".into()]),
+            let history_b = HistorySnapshot::new(vec!["远B".into(), "前".into()]);
+            let path_b = PathScoringContext {
+                score_q16: 0,
+                octagram_score_q16: 0,
+                user_score_q16: 0,
+                edge_count: 1,
+                previous_word: "远B",
+                last_word: "前",
+                history: Some(&history_b),
             };
 
             let windowed = BeamScoringContext {
@@ -455,17 +445,25 @@ macro_rules! yivacy_tests {
                 octagram_context: "",
                 user_context: Some(&unwindowed_ctx),
             };
-            let path_a2 = StubPath {
-                prev: "远A",
-                last: "前",
-                edges: 0,
-                history: HistorySnapshot::new(vec!["远A".into(), "前".into()]),
+            let history_a2 = HistorySnapshot::new(vec!["远A".into(), "前".into()]);
+            let path_a2 = PathScoringContext {
+                score_q16: 0,
+                octagram_score_q16: 0,
+                user_score_q16: 0,
+                edge_count: 0,
+                previous_word: "远A",
+                last_word: "前",
+                history: Some(&history_a2),
             };
-            let path_b2 = StubPath {
-                prev: "远B",
-                last: "前",
-                edges: 1,
-                history: HistorySnapshot::new(vec!["远B".into(), "前".into()]),
+            let history_b2 = HistorySnapshot::new(vec!["远B".into(), "前".into()]);
+            let path_b2 = PathScoringContext {
+                score_q16: 0,
+                octagram_score_q16: 0,
+                user_score_q16: 0,
+                edge_count: 1,
+                previous_word: "远B",
+                last_word: "前",
+                history: Some(&history_b2),
             };
             let _ = unwindowed.extension_score_parts_q16(
                 &path_a2,
@@ -558,10 +556,9 @@ macro_rules! yivacy_tests {
                 ("今天天气".into(), "真好".into())
             );
 
-            let root = RootScoringPath::new(&[], "喜欢");
-            assert_eq!(root.previous_word(), "");
-            assert_eq!(root.last_word(), "喜欢");
-            assert!(root.history_snapshot(&[]).tokens.is_empty());
+            let (root_previous_word, root_last_word) = resolve_initial_octagram_words(&[], "喜欢");
+            assert_eq!(root_previous_word, "");
+            assert_eq!(root_last_word, "喜欢");
         }
     };
     (recall) => {
@@ -1693,11 +1690,11 @@ macro_rules! yivacy_tests {
                 BeamSearchSettings::new(
                     yivacy_rules::decoder_defaults::BEAM_WIDTH,
                     yivacy_rules::decoder_defaults::MAX_BEAM_CANDIDATES,
-                )
-                .with_context_settings(
+                ),
+                &crate::scoring::BeamModelSettings::for_dictionary(
+                    &dict,
                     yivacy_rules::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
                     yivacy_rules::ranking_defaults::MAX_BOUNDARY_PENALTY_UNITS,
-                    yivacy_rules::decoder_defaults::PATHS_PER_CONTEXT,
                 ),
                 Some(&model),
                 &[],

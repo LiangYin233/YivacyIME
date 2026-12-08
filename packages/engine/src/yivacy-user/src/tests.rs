@@ -477,6 +477,207 @@ macro_rules! yivacy_tests {
             assert_eq!(err.code(), ErrorCode::ResourceLimit);
         }
     };
+    (storage) => {
+        use super::*;
+        use crate::data::UserDataExport;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        struct TempStorageDb(std::path::PathBuf);
+
+        impl TempStorageDb {
+            fn new() -> Self {
+                static NEXT: AtomicU64 = AtomicU64::new(1);
+                Self(std::env::temp_dir().join(format!(
+                    "yivacy-user-storage-{}-{}.db",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::Relaxed)
+                )))
+            }
+        }
+
+        impl Drop for TempStorageDb {
+            fn drop(&mut self) {
+                for ext in ["db", "db-wal", "db-shm"] {
+                    let _ = std::fs::remove_file(self.0.with_extension(ext));
+                }
+            }
+        }
+
+        /// The export-document path: an overlay built from `read_export_data` rows.
+        fn overlay_from_export(export: UserDataExport, limits: StoreLimits) -> UserOverlay {
+            let mut overlay = UserOverlay {
+                limits,
+                ..UserOverlay::default()
+            };
+            for entry in export.entries {
+                let layer = LayerEntry {
+                    counters: Counters {
+                        frequency: entry.frequency,
+                        effective_frequency: entry.effective_frequency,
+                    },
+                    reading: entry.reading,
+                };
+                match entry.layer {
+                    UserDictionaryLayer::Frequency => {
+                        overlay.insert_loaded_phrase(entry.code, entry.text, Some(layer), None);
+                    }
+                    UserDictionaryLayer::Permanent => {
+                        overlay.insert_loaded_phrase(entry.code, entry.text, None, Some(layer));
+                    }
+                }
+            }
+            for row in export.context_unigrams {
+                overlay.insert_loaded_unigram(
+                    row.word,
+                    Counters {
+                        frequency: row.frequency,
+                        effective_frequency: row.effective_frequency,
+                    },
+                );
+            }
+            for row in export.context_bigrams {
+                overlay.insert_loaded_bigram(
+                    row.previous_word,
+                    row.next_word,
+                    Counters {
+                        frequency: row.frequency,
+                        effective_frequency: row.effective_frequency,
+                    },
+                );
+            }
+            overlay.rebuild_learned_word_index();
+            overlay
+        }
+
+        #[test]
+        fn load_overlay_matches_the_export_derived_overlay_across_clamping_and_limits() {
+            let db = TempStorageDb::new();
+            let limits = StoreLimits {
+                max_context_entries: 2,
+                ..StoreLimits::DEFAULT
+            };
+            let over = limits.count_limit + 25;
+            let conn = open_connection(&limits, &db.0).unwrap();
+            for (code, text, frequency, effective_frequency, source, reading) in [
+                ("shu", "数", 3i64, 2.5f64, 1i64, "shu"),
+                ("bao", "保底", over, limits.count_limit as f64 + 0.5, 3, ""),
+                ("bad", "", 5, 1.0, 2, ""),
+            ] {
+                conn.execute(
+                    "INSERT INTO user_entry(code, text, frequency, effective_frequency, source, reading) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![code, text, frequency, effective_frequency, source, reading],
+                )
+                .unwrap();
+            }
+            for (code, text, frequency, effective_frequency, reading) in [
+                ("jy", "甲乙", 7i64, 9.0f64, "jia yi"),
+                ("gao", "高", over, limits.count_limit as f64 + 3.0, ""),
+            ] {
+                conn.execute(
+                    "INSERT INTO user_permanent_entry(code, text, frequency, effective_frequency, reading) \
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![code, text, frequency, effective_frequency, reading],
+                )
+                .unwrap();
+            }
+            for (word, frequency, effective_frequency) in [
+                ("甲", 0i64, 0.0f64),
+                ("乙", 4, 3.5),
+                ("丙", over, limits.count_limit as f64 + 1.0),
+            ] {
+                conn.execute(
+                    "INSERT INTO user_context_unigram(word, frequency, effective_frequency) \
+                     VALUES (?1, ?2, ?3)",
+                    params![word, frequency, effective_frequency],
+                )
+                .unwrap();
+            }
+            for (previous_word, next_word, frequency, effective_frequency) in [
+                ("甲", "丙", 7i64, 6.0f64),
+                ("乙", "甲", 2, 1.5),
+                ("丙", "乙", 3, 2.5),
+            ] {
+                conn.execute(
+                    "INSERT INTO user_context_bigram(previous_word, next_word, frequency, effective_frequency) \
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![previous_word, next_word, frequency, effective_frequency],
+                )
+                .unwrap();
+            }
+
+            let actual = load_overlay(&conn, limits).unwrap();
+            let export = parse_user_export(&export_json(&conn, &limits).unwrap()).unwrap();
+            let expected = overlay_from_export(export, limits);
+
+            assert_eq!(actual.phrases, expected.phrases);
+            assert_eq!(actual.unigrams, expected.unigrams);
+            assert_eq!(actual.total_unigrams, expected.total_unigrams);
+            assert_eq!(
+                actual.max_word_preference_q16,
+                expected.max_word_preference_q16
+            );
+            assert_eq!(actual.outgoing, expected.outgoing);
+            assert_eq!(actual.bigram_count, expected.bigram_count);
+            assert_eq!(actual.learned_word_index, expected.learned_word_index);
+
+            // Readings decode, invalid text is filtered, and counters clamp at the limit.
+            assert_eq!(
+                actual.phrases["shu"]["数"]
+                    .frequency
+                    .as_ref()
+                    .unwrap()
+                    .reading,
+                ["shu"]
+            );
+            assert_eq!(
+                actual.phrases["jy"]["甲乙"]
+                    .permanent
+                    .as_ref()
+                    .unwrap()
+                    .reading,
+                ["jia", "yi"]
+            );
+            assert!(!actual.phrases.contains_key("bad"));
+            let over_frequency = actual.phrases["bao"]["保底"].frequency.as_ref().unwrap();
+            assert_eq!(over_frequency.counters.frequency, limits.count_limit);
+            assert_eq!(
+                over_frequency.counters.effective_frequency,
+                limits.count_limit as f64
+            );
+            assert_eq!(
+                actual.phrases["gao"]["高"]
+                    .permanent
+                    .as_ref()
+                    .unwrap()
+                    .counters
+                    .frequency,
+                limits.count_limit
+            );
+
+            // Context rows honour the same LIMIT truncation as the export path.
+            assert_eq!(actual.unigrams.len(), limits.max_context_entries);
+            assert_eq!(actual.bigram_count, limits.max_context_entries);
+            assert!(!actual.unigrams.contains_key("甲"));
+            assert!(!actual.outgoing.contains_key("甲"));
+        }
+
+        #[test]
+        fn load_overlay_and_export_reject_unknown_frequency_sources() {
+            let db = TempStorageDb::new();
+            let limits = StoreLimits::DEFAULT;
+            let conn = open_connection(&limits, &db.0).unwrap();
+            conn.execute(
+                "INSERT INTO user_entry(code, text, frequency, effective_frequency, source, reading) \
+                 VALUES ('x', '某', 1, 1.0, 9, '')",
+                [],
+            )
+            .unwrap();
+
+            assert_eq!(load_overlay(&conn, limits).unwrap_err().code(), ErrorCode::Io);
+            assert_eq!(export_json(&conn, &limits).unwrap_err().code(), ErrorCode::Io);
+        }
+    };
     (learning_store) => {
         yivacy_tests!(support);
         use super::*;

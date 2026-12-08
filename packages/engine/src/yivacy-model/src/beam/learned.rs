@@ -29,30 +29,10 @@ pub(super) fn suppress_redundant_beam_abbreviations(edges_by_start: &mut [Vec<Be
     }
 }
 
-pub(super) struct LearnedBucket<'a> {
-    words: Box<[&'a LearnedWord]>,
-}
-
-impl<'a> LearnedBucket<'a> {
-    pub(super) fn new(words: Vec<&'a LearnedWord>) -> Arc<Self> {
-        Arc::new(Self {
-            words: words.into_boxed_slice(),
-        })
-    }
-
-    pub(super) fn words(&self) -> &[&'a LearnedWord] {
-        &self.words
-    }
-
-    pub(super) fn len(&self) -> usize {
-        self.words.len()
-    }
-}
-
 /// Immutable beam-search edge specification after graph construction completes.
 pub(super) struct BeamEdge<'a> {
     pub(super) edge: SegmentEdge,
-    pub(super) learned_bucket: Option<Arc<LearnedBucket<'a>>>,
+    pub(super) learned_bucket: Option<Arc<[&'a LearnedWord]>>,
 }
 
 pub(super) struct PreparedBeamEdgeData {
@@ -107,7 +87,7 @@ impl PreparedBeamEdgeData {
                 beam_edge
                     .learned_bucket
                     .iter()
-                    .flat_map(|bucket| bucket.words.iter())
+                    .flat_map(|bucket| bucket.iter())
                     .zip(&self.learned_metadata)
                     .map(|(&word, metadata)| (BeamEntry::Learned(word), metadata.as_ref())),
             )
@@ -347,7 +327,7 @@ fn emit_learned_edges<'a>(
             }
         }
     }
-    let mut buckets = HashMap::<(String, Option<Vec<String>>), Arc<LearnedBucket<'a>>>::default();
+    let mut buckets = HashMap::<(String, Option<Vec<String>>), Arc<[&'a LearnedWord]>>::default();
     for (target_edges, drafts) in edges_by_start.iter_mut().zip(drafts_by_start) {
         for (edge, words) in drafts {
             let key = {
@@ -355,12 +335,10 @@ fn emit_learned_edges<'a>(
                 (code.to_owned(), reading.map(ToOwned::to_owned))
             };
             let learned_bucket = match buckets.get(&key) {
-                Some(existing) if same_learned_words(&existing.words, &words) => {
-                    Arc::clone(existing)
-                }
-                Some(_) => LearnedBucket::new(words),
+                Some(existing) if same_learned_words(existing, &words) => Arc::clone(existing),
+                Some(_) => Arc::from(words),
                 None => {
-                    let bucket = LearnedBucket::new(words);
+                    let bucket: Arc<[&'a LearnedWord]> = Arc::from(words);
                     buckets.insert(key, Arc::clone(&bucket));
                     bucket
                 }

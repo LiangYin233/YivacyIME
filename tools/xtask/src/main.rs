@@ -202,12 +202,17 @@ fn build_dictionary(root: &Path, args: &[String]) -> Result<i32, String> {
     let source = root.join(source);
     let out = root.join(out);
     let report = if source.is_dir() {
-        let loaded = yivacy_host::files::read_dictionary_sources(&source)
-            .map_err(|error| format!("failed to read dictionary sources: {error}"))?;
-        yivacy_rime_import::build_sources(
-            yivacy_host::files::dictionary_source_inputs(&loaded),
-            yivacy_rime_import::BuildOptions::default(),
-        )
+        yivacy_host::files::build_dictionary_directory(&source).map_err(|error| match error {
+            yivacy_host::files::DictionaryBuildError::Read(error) => {
+                format!("failed to read dictionary sources: {error}")
+            }
+            yivacy_host::files::DictionaryBuildError::Build(code) => {
+                format!(
+                    "dictionary build failed (error {code}): {}",
+                    source.display()
+                )
+            }
+        })?
     } else {
         let name = source
             .file_name()
@@ -215,15 +220,14 @@ fn build_dictionary(root: &Path, args: &[String]) -> Result<i32, String> {
             .ok_or_else(|| format!("invalid source filename: {}", source.display()))?;
         let bytes = std::fs::read(&source)
             .map_err(|error| format!("failed to read {}: {error}", source.display()))?;
-        yivacy_rime_import::build_source(name, &bytes)
-    }
-    .map_err(|error| {
-        format!(
-            "dictionary build failed (error {}): {}",
-            error.code().as_u32(),
-            source.display()
-        )
-    })?;
+        yivacy_rime_import::build_source(name, &bytes).map_err(|error| {
+            format!(
+                "dictionary build failed (error {}): {}",
+                error.code().as_u32(),
+                source.display()
+            )
+        })?
+    };
     if let Some(diagnostic) = report
         .diagnostics
         .iter()

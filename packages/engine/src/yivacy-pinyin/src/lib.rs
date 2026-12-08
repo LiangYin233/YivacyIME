@@ -21,6 +21,14 @@ pub const MAX_PINYIN_SYLLABLE_LENGTH: usize = PINYIN_RULES.max_syllable_length;
 /// Input code length cap, in Unicode scalar values.
 pub const MAX_CODE_LENGTH: usize = PinyinParameters::DEFAULT_MAX_CODE_LENGTH;
 
+/// Hard cap on the correction edits applied to one whole sentence.
+pub const MAX_SENTENCE_CORRECTION_EDITS: u8 =
+    if PinyinParameters::MAX_SENTENCE_CORRECTION_EDITS > PinyinParameters::CORRECTION_EDIT_LIMIT {
+        PinyinParameters::MAX_SENTENCE_CORRECTION_EDITS
+    } else {
+        PinyinParameters::CORRECTION_EDIT_LIMIT
+    };
+
 pub(crate) static PINYIN_SYLLABLES: LazyLock<HashSet<&'static str>> =
     LazyLock::new(|| PINYIN_RULES.syllables.iter().copied().collect());
 

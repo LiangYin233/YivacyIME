@@ -34,10 +34,12 @@ fn executable_path(name: &str, path_error: &str, missing_error: &str) -> Result<
 }
 
 fn spawn_engine_server(server_path: &Path, root: &DataRoot) -> Result<Child, UiError> {
-    yivacy_host::process::logged_engine_server_command(
+    let log_path = root.logs_dir().join("server.log");
+    yivacy_host::process::engine_server_command(
         server_path,
         server_path.parent().unwrap_or_else(|| Path::new(".")),
         root,
+        Some(&log_path),
     )
     .map_err(|_| UiError::new("engine_log_unavailable"))?
     .spawn()

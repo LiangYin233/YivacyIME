@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
+use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -37,33 +38,11 @@ pub struct ServerOptions {
     pub parameters: yivacy_host::ServerParameters,
 }
 
-#[derive(Debug)]
-pub enum ServerError {
-    Io(std::io::Error),
-}
-
-impl fmt::Display for ServerError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Io(error) => write!(formatter, "{error}"),
-        }
-    }
-}
-
-impl std::error::Error for ServerError {}
-
-impl From<std::io::Error> for ServerError {
-    fn from(error: std::io::Error) -> Self {
-        Self::Io(error)
-    }
-}
-
-impl From<PipeError> for ServerError {
-    fn from(error: PipeError) -> Self {
-        match error {
-            PipeError::Io(io) => Self::Io(io),
-            other => Self::Io(std::io::Error::other(other.to_string())),
-        }
+/// Flattens one [`PipeError`] into the `io::Error` reported by [`serve`].
+fn pipe_to_io(error: PipeError) -> io::Error {
+    match error {
+        PipeError::Io(io) => io,
+        other => io::Error::other(other.to_string()),
     }
 }
 
@@ -192,18 +171,25 @@ struct DictionaryTransfer {
 
 pub(crate) fn encode_ui_push_frames_into(push: &UiPush, out: &mut Vec<u8>) -> Result<(), String> {
     out.clear();
-    if let UiPush::Snapshot(snapshot) = push {
-        if snapshot.visible && snapshot.candidates.len() > CANDIDATES_PER_TRANSFER_PAGE {
-            let (head, tail) = snapshot.candidates.split_at(CANDIDATES_PER_TRANSFER_PAGE);
-            encode_framed_ui_push_snapshot_into(snapshot, head, out)
-                .map_err(|error| format!("encode {}", error.as_u32()))?;
-            encode_framed_ui_push_append_into(tail, out)
-                .map_err(|error| format!("encode {}", error.as_u32()))?;
-            return Ok(());
+    match push {
+        UiPush::Snapshot(snapshot) => {
+            let candidates = snapshot.candidates.as_slice();
+            if snapshot.visible && candidates.len() > CANDIDATES_PER_TRANSFER_PAGE {
+                let (head, tail) = candidates.split_at(CANDIDATES_PER_TRANSFER_PAGE);
+                encode_framed_ui_push_snapshot_into(snapshot, head, out)
+                    .map_err(|error| format!("encode {}", error.as_u32()))?;
+                return encode_framed_ui_push_append_into(tail, out)
+                    .map_err(|error| format!("encode {}", error.as_u32()));
+            }
+            encode_framed_ui_push_snapshot_into(snapshot, candidates, out)
+                .map_err(|error| format!("encode {}", error.as_u32()))
         }
+        UiPush::Append { candidates } => encode_framed_ui_push_append_into(candidates, out)
+            .map_err(|error| format!("encode {}", error.as_u32())),
+        // Metadata-only pushes carry no candidate vector, so the owned encoding is free.
+        other => encode_framed_engine_response_into(0, &EngineResponse::UiPush(other.clone()), out)
+            .map_err(|error| format!("encode {}", error.as_u32())),
     }
-    encode_framed_engine_response_into(0, &EngineResponse::UiPush(push.clone()), out)
-        .map_err(|error| format!("encode {}", error.as_u32()))
 }
 
 fn verify_ui_client_identity(pid: u32) -> bool {
@@ -256,15 +242,15 @@ impl ServerCore {
         logs_dir: Option<PathBuf>,
         host: EngineHost,
         logger: Logger,
-    ) -> Result<Self, ServerError> {
+    ) -> Result<Self, io::Error> {
         let completed_queries = Arc::new(Mutex::new(VecDeque::new()));
-        let query_worker = QueryWorker::spawn(Arc::clone(&completed_queries)).map_err(|error| {
-            logger.log(
-                LogSeverity::Error,
-                "failed to spawn background candidate query worker",
-            );
-            ServerError::Io(error)
-        })?;
+        let query_worker =
+            QueryWorker::spawn(Arc::clone(&completed_queries)).inspect_err(|_| {
+                logger.log(
+                    LogSeverity::Error,
+                    "failed to spawn background candidate query worker",
+                );
+            })?;
         Ok(Self {
             parameters,
             logs_dir,
@@ -554,7 +540,7 @@ impl ReactorHandler for ServerCore {
     }
 }
 
-pub fn serve(host: EngineHost, options: ServerOptions) -> Result<(), ServerError> {
+pub fn serve(host: EngineHost, options: ServerOptions) -> Result<(), io::Error> {
     let logger = Logger::new(options.log_path, &options.log_level);
     logger.log(
         LogSeverity::Info,
@@ -585,7 +571,7 @@ pub fn serve(host: EngineHost, options: ServerOptions) -> Result<(), ServerError
                 ),
             );
         }
-        return Err(ServerError::from(error));
+        return Err(pipe_to_io(error));
     }
     Ok(())
 }

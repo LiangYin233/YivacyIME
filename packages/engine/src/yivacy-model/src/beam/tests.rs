@@ -4,7 +4,8 @@ macro_rules! yivacy_tests {
         use super::*;
         use crate::analysis::SegmentationAnalysis;
         use crate::scoring::{
-            BeamModelSettings, BeamScoreCache, BeamScoringContext, PreparedEntryCache,
+            BeamModelSettings, BeamScoreCache, BeamScoringContext, HistorySnapshot,
+            PathScoringContext, PreparedEntryCache,
         };
         use crate::tests::{
             build_gram_bytes, make_dict, tok, TestLearnedLayer, TestUserContext,
@@ -61,6 +62,22 @@ macro_rules! yivacy_tests {
                 has_reservable_embedded_ascii: false,
                 last_word_id,
                 previous_word_id,
+            }
+        }
+
+        fn path_ctx<'a>(
+            arena: &'a PathArena,
+            path: &'a PartialPath,
+            history: Option<&'a HistorySnapshot>,
+        ) -> PathScoringContext<'a> {
+            PathScoringContext {
+                score_q16: path.score_q16,
+                octagram_score_q16: path.octagram_score_q16,
+                user_score_q16: path.user_score_q16,
+                edge_count: path.edge_count,
+                previous_word: arena.word(path.previous_word_id),
+                last_word: arena.word(path.last_word_id),
+                history,
             }
         }
 
@@ -153,6 +170,11 @@ macro_rules! yivacy_tests {
                 &dict,
                 &analysis,
                 BeamSearchSettings::new(4, 16),
+                &BeamModelSettings::for_dictionary(
+                    &dict,
+                    yivacy_rules::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
+                    yivacy_rules::ranking_defaults::BOUNDARY_PENALTY_UNITS,
+                ),
                 None,
                 &[],
                 None,
@@ -467,11 +489,7 @@ macro_rules! yivacy_tests {
             let hit_path = test_path(&mut arena, &["前"], "", "前", 1_000);
 
             // 1. Root path without initial octagram context stops early at octagram_start_edge_entries (4).
-            let root_ctx = PathScoringContext {
-                arena: &arena,
-                path: &root_path,
-                history: None,
-            };
+            let root_ctx = path_ctx(&arena, &root_path, None);
             let root_status = rank_edge_entries(
                 &EdgeRankRequest {
                     env,
@@ -497,11 +515,7 @@ macro_rules! yivacy_tests {
             );
 
             // 2. Path with non-matching context and !ends_input stops early at max_edge_entries (3).
-            let miss_path_ctx = PathScoringContext {
-                arena: &arena,
-                path: &miss_path,
-                history: None,
-            };
+            let miss_path_ctx = path_ctx(&arena, &miss_path, None);
             let miss_ctx = model.prepare_context_parts("", "无匹配");
             let miss_status = rank_edge_entries(
                 &EdgeRankRequest {
@@ -521,11 +535,7 @@ macro_rules! yivacy_tests {
             assert!(!miss_status.cache_hit);
 
             // 2b. Extreme i64 path scores still reuse the cached relative ranking without rescan.
-            let extreme_path_ctx = PathScoringContext {
-                arena: &arena,
-                path: &extreme_path,
-                history: None,
-            };
+            let extreme_path_ctx = path_ctx(&arena, &extreme_path, None);
             let extreme_status = rank_edge_entries(
                 &EdgeRankRequest {
                     env,
@@ -545,11 +555,7 @@ macro_rules! yivacy_tests {
             assert_eq!(scratch.ranked_entries()[0].entry.text(), "一");
 
             // 3. Matching context node scans all 6 prepared entries and promotes collocation "后".
-            let hit_path_ctx = PathScoringContext {
-                arena: &arena,
-                path: &hit_path,
-                history: None,
-            };
+            let hit_path_ctx = path_ctx(&arena, &hit_path, None);
             let hit_ctx = model.prepare_context_parts("", "前");
             let hit_status = rank_edge_entries(
                 &EdgeRankRequest {
@@ -640,16 +646,8 @@ macro_rules! yivacy_tests {
             let hist_a = arena.history_snapshot(normal_a.node, normal_a.token_count, &[]);
             let hist_b = arena.history_snapshot(normal_b.node, normal_b.token_count, &[]);
             let hist_extreme = arena.history_snapshot(extreme.node, extreme.token_count, &[]);
-            let ctx_a = PathScoringContext {
-                arena: &arena,
-                path: &normal_a,
-                history: Some(&hist_a),
-            };
-            let ctx_b = PathScoringContext {
-                arena: &arena,
-                path: &normal_b,
-                history: Some(&hist_b),
-            };
+            let ctx_a = path_ctx(&arena, &normal_a, Some(&hist_a));
+            let ctx_b = path_ctx(&arena, &normal_b, Some(&hist_b));
             let req_a = EdgeRankRequest {
                 env,
                 path: &ctx_a,
@@ -672,11 +670,7 @@ macro_rules! yivacy_tests {
             assert!(second.cache_eligible);
             assert!(second.cache_hit);
 
-            let ctx_extreme = PathScoringContext {
-                arena: &arena,
-                path: &extreme,
-                history: Some(&hist_extreme),
-            };
+            let ctx_extreme = path_ctx(&arena, &extreme, Some(&hist_extreme));
             let req_extreme = EdgeRankRequest {
                 path: &ctx_extreme,
                 ..req_a
@@ -734,16 +728,8 @@ macro_rules! yivacy_tests {
             let first_path = test_path(&mut arena, &["ǰ"], "", "ǰ", 1_000);
             let mut second_path = first_path.clone();
             second_path.edge_count = first_path.edge_count.saturating_add(1);
-            let first_context = PathScoringContext {
-                arena: &arena,
-                path: &first_path,
-                history: None,
-            };
-            let second_context = PathScoringContext {
-                arena: &arena,
-                path: &second_path,
-                history: None,
-            };
+            let first_context = path_ctx(&arena, &first_path, None);
+            let second_context = path_ctx(&arena, &second_path, None);
             let first = rank_edge_entries(
                 &EdgeRankRequest {
                     env,
@@ -847,11 +833,13 @@ macro_rules! yivacy_tests {
                 }])),
                 ..Default::default()
             };
-            let settings = BeamSearchSettings::new(8, 8).with_context_settings(50, 1, 2);
+            let search = BeamSearchSettings::new(8, 8);
+            let settings = BeamModelSettings::for_dictionary(&dict, 50, 1);
             let decoded = beam_candidates_with_analysis(
                 &dict,
                 &cold,
-                settings,
+                search,
+                &settings,
                 None,
                 &[tok("q", "前", &["qian"])],
                 Some(&ctx),
@@ -860,7 +848,17 @@ macro_rules! yivacy_tests {
             .unwrap();
             assert!(decoded.iter().any(|d| d.candidate.text == "你好" && d.token_path.len() == 2));
             assert!(decoded.iter().any(|d| d.candidate.text == "尼豪"));
-            assert!(beam_candidates_with_analysis(&dict, &cold, settings, None, &[], None, Some(&cancelled)).is_none());
+            assert!(beam_candidates_with_analysis(
+                &dict,
+                &cold,
+                search,
+                &settings,
+                None,
+                &[],
+                None,
+                Some(&cancelled)
+            )
+            .is_none());
         }
 
         #[test]
@@ -873,6 +871,11 @@ macro_rules! yivacy_tests {
                 &dict_b,
                 &analysis,
                 BeamSearchSettings::new(4, 4),
+                &BeamModelSettings::for_dictionary(
+                    &dict_b,
+                    yivacy_rules::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
+                    yivacy_rules::ranking_defaults::BOUNDARY_PENALTY_UNITS,
+                ),
                 None,
                 &[],
                 None,
@@ -896,11 +899,17 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_literal_code("麻科", "make", 50_000),
             ]);
             let settings = BeamSearchSettings::new(8, 16);
+            let model_settings = BeamModelSettings::for_dictionary(
+                &dict,
+                yivacy_rules::ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
+                yivacy_rules::ranking_defaults::BOUNDARY_PENALTY_UNITS,
+            );
 
             let basale = beam_candidates_with_analysis(
                 &dict,
                 &SegmentationAnalysis::new(&dict, "basale", 0),
                 settings,
+                &model_settings,
                 None,
                 &[],
                 None,
@@ -926,6 +935,7 @@ macro_rules! yivacy_tests {
                 &dict,
                 &SegmentationAnalysis::new(&dict, "sale", 0),
                 settings,
+                &model_settings,
                 None,
                 &[],
                 None,
@@ -944,6 +954,7 @@ macro_rules! yivacy_tests {
                 &dict,
                 &SegmentationAnalysis::new(&dict, "ba'sale", 0),
                 settings,
+                &model_settings,
                 None,
                 &[],
                 None,
@@ -962,6 +973,7 @@ macro_rules! yivacy_tests {
                 &dict,
                 &SegmentationAnalysis::new(&dict, "woxiangblue", 0),
                 settings,
+                &model_settings,
                 None,
                 &[],
                 None,
@@ -980,6 +992,7 @@ macro_rules! yivacy_tests {
                 &dict,
                 &SegmentationAnalysis::new(&dict, "woxiangmake", 0),
                 settings,
+                &model_settings,
                 None,
                 &[],
                 None,
@@ -1096,7 +1109,7 @@ macro_rules! yivacy_tests {
             assert!(edges_by_start[0].iter().any(|edge| {
                 edge.learned_bucket
                     .as_ref()
-                    .is_some_and(|bucket| bucket.words().iter().any(|w| w.text == "高优短语"))
+                    .is_some_and(|bucket| bucket.iter().any(|w| w.text == "高优短语"))
             }));
         }
 
@@ -1197,11 +1210,13 @@ macro_rules! yivacy_tests {
             let analysis = SegmentationAnalysis::new(&dict, "tazaikanshu", 0);
             // paths_per_context = 1 collapses 他在看书 / 她在看书 / 它在看书 at intermediate positions,
             // so only Markov recombination K-best can recover 她在看书 and 它在看书 at the end.
-            let settings = BeamSearchSettings::new(4, 8).with_context_settings(0, 16, 1);
+            let settings = BeamSearchSettings::new(4, 8).with_paths_per_context(1);
+            let model_settings = BeamModelSettings::for_dictionary(&dict, 0, 16);
             let decoded = beam_candidates_with_analysis(
                 &dict,
                 &analysis,
                 settings,
+                &model_settings,
                 None,
                 &[],
                 None,

@@ -360,7 +360,7 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                     .routing
                     .lock()
                     .ok()
-                    .and_then(|routing| routing.route_intent(&intent));
+                    .and_then(|routing| routing.route_intent(intent));
                 if let Some(intent) = intent {
                     if let Ok(window) = candidate_window(&target) {
                         let _ = window.emit("candidate-intent", intent);
@@ -432,7 +432,7 @@ pub(crate) fn candidate_finish_exit(
 
 fn arm_hide_fallback(app: &AppHandle, state: &CandidateState) -> u64 {
     let generation = state.visibility_generation.fetch_add(1, Ordering::SeqCst) + 1;
-    let delay = u64::from(app.state::<SettingsStateStore>().candidate_ui().exit_ms);
+    let delay = u64::from(app.state::<SettingsStateStore>().candidate_exit_ms());
     let target = app.clone();
     let current = state.clone();
     tauri::async_runtime::spawn(async move {

@@ -162,6 +162,32 @@ pub fn dictionary_source_inputs(
         .collect()
 }
 
+/// Failure to compile the `*.dict.yaml` sources under one directory.
+#[cfg(feature = "dictionary-build")]
+#[derive(Debug)]
+pub enum DictionaryBuildError {
+    /// A source file could not be read from disk.
+    Read(io::Error),
+    /// The compiler rejected the source set; the payload is its stable error code.
+    Build(u32),
+}
+
+/// Reads every top-level `*.dict.yaml` source under `dir` and compiles them into
+/// one dictionary image plus manifest.
+///
+/// Callers own whatever they persist: the image, the manifest, or both.
+#[cfg(feature = "dictionary-build")]
+pub fn build_dictionary_directory(
+    dir: &Path,
+) -> Result<yivacy_rime_import::BuildReport, DictionaryBuildError> {
+    let loaded = read_dictionary_sources(dir).map_err(DictionaryBuildError::Read)?;
+    yivacy_rime_import::build_sources(
+        dictionary_source_inputs(&loaded),
+        yivacy_rime_import::BuildOptions::default(),
+    )
+    .map_err(|error| DictionaryBuildError::Build(error.code().as_u32()))
+}
+
 /// Computes a lowercase hex SHA-256 digest from an active hasher.
 pub fn sha256_hex(digest: sha2::Sha256) -> String {
     use sha2::Digest;

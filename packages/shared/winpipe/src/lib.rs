@@ -1,4 +1,6 @@
-use std::io::{self, Read, Write};
+use std::io;
+#[cfg(test)]
+use std::io::{Read, Write};
 use std::time::Duration;
 pub mod engine;
 pub mod iocp;
@@ -48,7 +50,10 @@ impl From<io::Error> for PipeError {
     }
 }
 
-pub fn write_frame<W: Write>(writer: &mut W, payload: &[u8]) -> Result<(), PipeError> {
+/// Writes one length-prefixed frame. Test-only: production writers use the
+/// pre-framed timeout path.
+#[cfg(test)]
+fn write_frame<W: Write>(writer: &mut W, payload: &[u8]) -> Result<(), PipeError> {
     let frame = frame_bytes(payload)?;
     writer.write_all(&frame)?;
     writer.flush()?;
@@ -85,12 +90,16 @@ pub fn write_preframed_timeout(
     }
 }
 
-pub fn read_frame<R: Read>(reader: &mut R) -> Result<Option<Vec<u8>>, PipeError> {
+/// Reads one length-prefixed frame. Test-only: production readers use the
+/// timeout and idle paths below.
+#[cfg(test)]
+fn read_frame<R: Read>(reader: &mut R) -> Result<Option<Vec<u8>>, PipeError> {
     read_frame_with(|target| reader.read(target), [0; FRAME_HEADER_BYTES], 0)
 }
 
 /// Builds one length-prefixed frame. Both writers share it so the prefix and
 /// payload layout has a single definition.
+#[cfg(test)]
 fn frame_bytes(payload: &[u8]) -> Result<Vec<u8>, PipeError> {
     let length = frame_length_for_write(payload)?;
     let mut frame = Vec::with_capacity(FRAME_HEADER_BYTES + payload.len());
@@ -104,6 +113,7 @@ fn frame_bytes(payload: &[u8]) -> Result<Vec<u8>, PipeError> {
 /// An EOF at `filled == 0` when `header_filled == 0` is a clean idle boundary (`Ok(None)`);
 /// once at least one header byte is in hand (`header_filled > 0` or `filled > 0`), any EOF
 /// is reported as `PipeError::InvalidFrame`.
+#[cfg(test)]
 fn read_frame_with(
     mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
     mut header: [u8; FRAME_HEADER_BYTES],
@@ -122,10 +132,10 @@ fn read_frame_with(
 
 /// Writes one complete frame before `timeout` expires.
 ///
-/// The deadline covers both the length prefix and the payload, including any
-/// partial writes. This function is available on every platform so callers can
-/// share code; non-Windows builds return [`PipeError::Unsupported`].
-pub fn write_frame_timeout(
+/// Test-only: the deadline covers both the length prefix and the payload,
+/// including any partial writes.
+#[cfg(test)]
+fn write_frame_timeout(
     writer: &mut PipeStream,
     payload: &[u8],
     timeout: Duration,
@@ -166,7 +176,7 @@ pub fn read_frame_timeout(
 }
 
 /// Reads one complete frame into `out` before `timeout` expires.
-pub fn read_frame_timeout_into(
+pub(crate) fn read_frame_timeout_into(
     reader: &mut PipeStream,
     timeout: Duration,
     out: &mut Vec<u8>,
@@ -214,6 +224,7 @@ pub fn read_frame_after_idle_into(
     }
 }
 
+#[cfg(test)]
 fn frame_length_for_write(payload: &[u8]) -> Result<u32, PipeError> {
     if payload.is_empty() || payload.len() > MAX_FRAME_BYTES {
         return Err(PipeError::FrameTooLarge);
@@ -229,6 +240,7 @@ fn frame_length_from_header(header: [u8; FRAME_HEADER_BYTES]) -> Result<usize, P
     Ok(length)
 }
 
+#[cfg(test)]
 fn read_exact_with(
     mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
     buffer: &mut [u8],
@@ -456,8 +468,10 @@ pub(crate) mod windows_pipe {
         CreateFileW, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
         FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_MODE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
     };
+    #[cfg(test)]
+    use windows::Win32::System::Pipes::PeekNamedPipe;
     use windows::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, PeekNamedPipe, WaitNamedPipeW, PIPE_READMODE_BYTE,
+        ConnectNamedPipe, CreateNamedPipeW, WaitNamedPipeW, PIPE_READMODE_BYTE,
         PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
     };
     use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
@@ -694,14 +708,16 @@ pub(crate) mod windows_pipe {
 
     impl PipeStream {
         /// Returns whether the peer still has this pipe connected.
-        pub fn is_connected(&self) -> bool {
+        #[cfg(test)]
+        pub(super) fn is_connected(&self) -> bool {
             !self.handle.closed.load(Ordering::Acquire)
                 && unsafe { PeekNamedPipe(raw_handle(&self.handle.raw), None, 0, None, None, None) }
                     .is_ok()
         }
 
         /// Returns the PID connected to this server pipe instance.
-        pub fn client_process_id(&self) -> io::Result<u32> {
+        #[cfg(test)]
+        pub(super) fn client_process_id(&self) -> io::Result<u32> {
             use windows::Win32::System::Pipes::GetNamedPipeClientProcessId;
 
             let mut process_id = 0;
@@ -752,10 +768,6 @@ pub(crate) mod windows_pipe {
             if !self.handle.closed.swap(true, Ordering::AcqRel) {
                 let _ = unsafe { CancelIoEx(raw_handle(&self.handle.raw), None) };
             }
-        }
-
-        pub fn server(name: &str, first_instance: bool) -> Result<Self, PipeError> {
-            Self::server_until(name, first_instance, InstantDeadline::indefinite())
         }
 
         pub fn server_timeout(
@@ -1216,23 +1228,12 @@ impl PipeStream {
         Err(PipeError::Unsupported)
     }
 
-    pub fn server(_name: &str, _first_instance: bool) -> Result<Self, PipeError> {
-        Err(PipeError::Unsupported)
-    }
-
     pub fn server_timeout(
         _name: &str,
         _first_instance: bool,
         _timeout: std::time::Duration,
     ) -> Result<Self, PipeError> {
         Err(PipeError::Unsupported)
-    }
-
-    pub fn client_process_id(&self) -> io::Result<u32> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "named pipe peer PIDs are only available on Windows",
-        ))
     }
 
     pub fn server_process_id(&self) -> io::Result<u32> {

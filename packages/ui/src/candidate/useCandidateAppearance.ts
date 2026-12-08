@@ -1,6 +1,5 @@
-import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { hasTauri, invokeSettings } from "../ipc";
+import { hasTauri, invokeSettings, listenCandidateTagsChanged, listenCandidateUiChanged } from "../ipc";
 import type { CandidateTagConfig, CandidateUiConfig } from "../types";
 import { DEFAULT_CANDIDATE_TAGS, DEFAULT_CANDIDATE_UI, type CandidateColorMode } from "./appearance";
 
@@ -31,15 +30,16 @@ const readTags = () => invokeSettings("candidate_get_tags", undefined);
  * close a module cycle through the preview bridge.
  */
 export function useCandidateAppearance(): CandidateUiConfig | null {
-  return useCandidateSetting(DEFAULT_CANDIDATE_UI, "candidate-ui-changed", readAppearance, "候选框外观订阅失败", hasTauri);
+  return useCandidateSetting(DEFAULT_CANDIDATE_UI, listenCandidateUiChanged, readAppearance, "候选框外观订阅失败", hasTauri);
 }
 
 export function useCandidateTags(): CandidateTagConfig {
-  return useCandidateSetting(DEFAULT_CANDIDATE_TAGS, "candidate-tags-changed", readTags, "候选标签配置订阅失败") ?? DEFAULT_CANDIDATE_TAGS;
+  return useCandidateSetting(DEFAULT_CANDIDATE_TAGS, listenCandidateTagsChanged, readTags, "候选标签配置订阅失败") ?? DEFAULT_CANDIDATE_TAGS;
 }
 
 function useCandidateSetting<T extends object>(
-  initialValue: T, eventName: string, read: () => Promise<T | undefined>, errorMessage: string,
+  initialValue: T, listen: (handler: (payload: T) => void) => Promise<() => void>,
+  read: () => Promise<T | undefined>, errorMessage: string,
   waitForInitialRead = false,
 ): T | null {
   const [value, setValue] = useState<T | null>(waitForInitialRead ? null : initialValue);
@@ -48,9 +48,9 @@ function useCandidateSetting<T extends object>(
     let disposed = false;
     let unlisten: (() => void) | undefined;
     let receivedChange = false;
-    void listen<T>(eventName, (event) => {
+    void listen((payload) => {
       receivedChange = true;
-      setValue(event.payload);
+      setValue(payload);
     }).then(async (dispose) => {
       if (disposed) { dispose(); return; }
       unlisten = dispose;
@@ -61,6 +61,6 @@ function useCandidateSetting<T extends object>(
       if (!disposed && !receivedChange) setValue(initialValue);
     });
     return () => { disposed = true; unlisten?.(); };
-  }, [eventName, read, errorMessage, initialValue]);
+  }, [listen, read, errorMessage, initialValue]);
   return value;
 }

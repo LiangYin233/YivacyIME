@@ -481,10 +481,6 @@ pub(super) fn request_update(params: UpdateSession<'_>) -> windows::core::Result
     }
 }
 
-pub(super) fn context_key(context: &ITfContext) -> usize {
-    com_identity(context)
-}
-
 /// Focus callbacks may run while the host cannot grant a synchronous write
 /// lock. Keep the old composition slot alive until cancellation can run.
 pub(super) fn request_cancellation(

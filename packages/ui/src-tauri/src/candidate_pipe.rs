@@ -209,10 +209,10 @@ impl CandidateRouting {
         Some(self.revision)
     }
 
-    pub fn route_intent(&self, intent: &CandidateIntent) -> Option<CandidateIntent> {
+    pub fn route_intent(&self, intent: CandidateIntent) -> Option<CandidateIntent> {
         self.snapshot()
             .filter(|snapshot| snapshot.visible)
-            .map(|_| intent.clone())
+            .map(|_| intent)
     }
 
     /// Validates the window's active list before sending selection to `yivacy-server`.

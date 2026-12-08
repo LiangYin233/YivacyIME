@@ -14,8 +14,8 @@ mod rerank;
 use crate::analysis::{CandidateMatchKind, SegmentationAnalysis};
 use crate::recall::PrefixScoreBounds;
 use crate::scoring::{
-    score_dictionary_text_with_context, BeamModelSettings, BeamScoringContext, RootScoringPath,
-    ScoredPathContext,
+    resolve_initial_octagram_words, score_dictionary_text_with_context, BeamModelSettings,
+    BeamScoringContext, HistorySnapshot,
 };
 use crate::timings::CandidateStageTimings;
 pub use finalize::RefreshedCandidate;
@@ -27,6 +27,7 @@ use policy::{
 use rerank::RerankChannel;
 pub(crate) use rerank::RerankerBinding;
 use rustc_hash::FxHashSet as HashSet;
+use std::borrow::Cow;
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::MemoryDictionary;
 use yivacy_lm::PreparedOctagramContext;
@@ -103,7 +104,11 @@ pub(crate) struct CandidateRanker<'a> {
     model_settings: &'a BeamModelSettings,
     scoring: BeamScoringContext<'a>,
     reranker: Option<RerankerBinding<'a>>,
-    root_path: RootScoringPath<'a>,
+    /// Root Octagram context: the two trailing committed words.
+    root_previous_word: Cow<'a, str>,
+    root_last_word: Cow<'a, str>,
+    /// Committed session history every recalled candidate is scored against.
+    root_history: HistorySnapshot,
     root_octagram_context: Option<PreparedOctagramContext>,
     direct_texts: HashSet<String>,
     candidates: Vec<RankedEntry>,
@@ -134,15 +139,26 @@ impl<'a> CandidateRanker<'a> {
             !has_separator && yivacy_pinyin::is_pinyin_syllable(canonical_code);
         let single_syllable_query =
             single_canonical_syllable || (!has_separator && input_code_len == 1);
-        let root_path = RootScoringPath::new(scoring.initial_context, scoring.octagram_context);
-        let root_octagram_context = scoring.prepared_octagram_context(&root_path, None);
+        let (root_previous_word, root_last_word) =
+            resolve_initial_octagram_words(scoring.initial_context, scoring.octagram_context);
+        let root_history = HistorySnapshot::new(
+            scoring
+                .initial_context
+                .iter()
+                .map(|token| token.text.clone())
+                .collect(),
+        );
+        let root_octagram_context =
+            scoring.prepared_octagram_context(0, &root_previous_word, &root_last_word, None);
         Self {
             analysis,
             dictionary,
             model_settings,
             scoring,
             reranker,
-            root_path,
+            root_previous_word,
+            root_last_word,
+            root_history,
             root_octagram_context,
             direct_texts: HashSet::default(),
             candidates: Vec::new(),
@@ -229,12 +245,11 @@ impl<'a> CandidateRanker<'a> {
     }
 
     pub(crate) fn prefix_score_bounds(&self) -> Option<PrefixScoreBounds> {
-        let initial_context = self.scoring.initial_context;
         if self.input_code_len <= 1 {
             return None;
         }
         let user_upper = if let Some(snapshot) = self.scoring.user_context {
-            let history = &self.root_path.history_snapshot(initial_context).tokens;
+            let history = &self.root_history.tokens;
             snapshot.prefix_user_score_upper_bound_q16(
                 history,
                 &yivacy_pinyin::strip_code_separators(self.analysis.code()),
@@ -355,7 +370,9 @@ impl<'a> CandidateRanker<'a> {
             &candidate.text,
             ends_input,
             &self.scoring,
-            &self.root_path,
+            &self.root_previous_word,
+            &self.root_last_word,
+            &self.root_history,
             self.model_settings,
             self.root_octagram_context.as_ref(),
         );

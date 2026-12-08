@@ -621,13 +621,22 @@ macro_rules! yivacy_tests {
             VK_0, VK_1, VK_A, VK_BACK, VK_NUMPAD7, VK_OEM_COMMA, VK_RETURN, VK_SHIFT, VK_SPACE,
         };
 
-        fn preflight_from(mappings: Vec<KeyMapping>) -> KeyPreflight {
-            KeyPreflight::new(Arc::from(
-                mappings
-                    .iter()
-                    .map(KeyMapping::preflight_rule)
-                    .collect::<Vec<_>>(),
-            ))
+        fn preflight_from(mappings: Vec<KeyMapping>) -> Vec<KeyPreflightRule> {
+            mappings
+                .iter()
+                .map(KeyMapping::preflight_rule)
+                .collect()
+        }
+
+        fn eats(
+            rules: &[KeyPreflightRule],
+            stroke: &KeyStroke,
+            mode: InputMode,
+            composing: bool,
+            num_extension_mode: bool,
+        ) -> bool {
+            classify_preflight(rules, stroke, mode, composing, num_extension_mode)
+                == KeyPreflightAction::Consume
         }
 
         fn pattern(
@@ -708,17 +717,17 @@ macro_rules! yivacy_tests {
             let preflight = preflight_from(letters());
             let chinese = InputMode::Chinese;
 
-            assert!(preflight.eats(&stroke(VK_A, Some('a'), 0), chinese, false, false));
+            assert!(eats(&preflight, &stroke(VK_A, Some('a'), 0), chinese, false, false));
             // Shift produces an uppercase scalar and only composing rules match it.
-            assert!(!preflight.eats(
+            assert!(!eats(&preflight, 
                 &stroke(VK_A, Some('A'), KeyModifiers::SHIFT),
                 chinese,
                 false,
                 false
             ));
             // Caps Lock is a pass-through uppercase scalar outside a composition.
-            assert!(!preflight.eats(&stroke(VK_A, Some('A'), 0), chinese, false, false));
-            assert!(preflight.eats(
+            assert!(!eats(&preflight, &stroke(VK_A, Some('A'), 0), chinese, false, false));
+            assert!(eats(&preflight, 
                 &stroke(VK_A, Some('A'), KeyModifiers::SHIFT),
                 chinese,
                 true,
@@ -740,10 +749,10 @@ macro_rules! yivacy_tests {
             ]);
             let chinese = InputMode::Chinese;
 
-            assert!(!preflight.eats(&stroke(VK_1, Some('1'), 0), chinese, false, false));
-            assert!(!preflight.eats(&stroke(VK_0, Some('0'), 0), chinese, false, false));
-            assert!(preflight.eats(&stroke(VK_1, Some('1'), 0), chinese, true, false));
-            assert!(preflight.eats(&stroke(VK_0, Some('0'), 0), chinese, true, false));
+            assert!(!eats(&preflight, &stroke(VK_1, Some('1'), 0), chinese, false, false));
+            assert!(!eats(&preflight, &stroke(VK_0, Some('0'), 0), chinese, false, false));
+            assert!(eats(&preflight, &stroke(VK_1, Some('1'), 0), chinese, true, false));
+            assert!(eats(&preflight, &stroke(VK_0, Some('0'), 0), chinese, true, false));
         }
 
         #[test]
@@ -751,14 +760,14 @@ macro_rules! yivacy_tests {
             let preflight = preflight_from(letters());
             let stroke_a = stroke(VK_A, Some('a'), 0);
 
-            assert!(!preflight.eats(&stroke_a, InputMode::English, false, false));
-            assert!(!preflight.eats(
+            assert!(!eats(&preflight, &stroke_a, InputMode::English, false, false));
+            assert!(!eats(&preflight, 
                 &stroke(VK_A, Some('a'), KeyModifiers::CONTROL),
                 InputMode::Chinese,
                 false,
                 false
             ));
-            assert!(!preflight.eats(
+            assert!(!eats(&preflight, 
                 &stroke(VK_A, Some('a'), KeyModifiers::ALT),
                 InputMode::Chinese,
                 false,
@@ -790,13 +799,13 @@ macro_rules! yivacy_tests {
             ]);
             let chinese = InputMode::Chinese;
 
-            assert!(preflight.eats(&stroke(VK_OEM_COMMA, Some(','), 0), chinese, false, false));
-            assert!(!preflight.eats(&stroke(VK_BACK, None, 0), chinese, false, false));
-            assert!(preflight.eats(&stroke(VK_BACK, None, 0), chinese, true, false));
-            assert!(!preflight.eats(&stroke(VK_SPACE, Some(' '), 0), chinese, false, false));
-            assert!(preflight.eats(&stroke(VK_SPACE, Some(' '), 0), chinese, true, false));
-            assert!(!preflight.eats(&stroke(VK_RETURN, None, 0), chinese, false, false));
-            assert!(preflight.eats(&stroke(VK_RETURN, None, 0), chinese, true, false));
+            assert!(eats(&preflight, &stroke(VK_OEM_COMMA, Some(','), 0), chinese, false, false));
+            assert!(!eats(&preflight, &stroke(VK_BACK, None, 0), chinese, false, false));
+            assert!(eats(&preflight, &stroke(VK_BACK, None, 0), chinese, true, false));
+            assert!(!eats(&preflight, &stroke(VK_SPACE, Some(' '), 0), chinese, false, false));
+            assert!(eats(&preflight, &stroke(VK_SPACE, Some(' '), 0), chinese, true, false));
+            assert!(!eats(&preflight, &stroke(VK_RETURN, None, 0), chinese, false, false));
+            assert!(eats(&preflight, &stroke(VK_RETURN, None, 0), chinese, true, false));
         }
 
         #[test]
@@ -815,7 +824,7 @@ macro_rules! yivacy_tests {
             ]);
 
             assert_eq!(
-                preflight.classify(
+                classify_preflight(&preflight, 
                     &stroke(VK_SHIFT, None, KeyModifiers::SHIFT),
                     InputMode::Chinese,
                     false,
@@ -823,7 +832,7 @@ macro_rules! yivacy_tests {
                 ),
                 KeyPreflightAction::TapToggle
             );
-            assert!(!preflight.eats(
+            assert!(!eats(&preflight, 
                 &stroke(VK_SHIFT, None, KeyModifiers::SHIFT),
                 InputMode::Chinese,
                 false,
@@ -831,7 +840,7 @@ macro_rules! yivacy_tests {
             ));
             // Extension mode does not hijack Shift-tap toggle into eating Shift.
             assert_eq!(
-                preflight.classify(
+                classify_preflight(&preflight, 
                     &stroke(VK_SHIFT, None, KeyModifiers::SHIFT),
                     InputMode::Chinese,
                     false,
@@ -841,12 +850,12 @@ macro_rules! yivacy_tests {
             );
             // Non-toggle Tap mappings stay claimed.
             assert_eq!(
-                preflight.classify(&stroke(VK_0, Some('0'), 0), InputMode::Chinese, false, false),
+                classify_preflight(&preflight, &stroke(VK_0, Some('0'), 0), InputMode::Chinese, false, false),
                 KeyPreflightAction::Consume
             );
             // Unmapped text keys and modifier shortcuts pass through without a false claim.
             assert_eq!(
-                preflight.classify(
+                classify_preflight(&preflight, 
                     &stroke(VK_A, Some('a'), 0),
                     InputMode::Chinese,
                     false,
@@ -854,24 +863,24 @@ macro_rules! yivacy_tests {
                 ),
                 KeyPreflightAction::PassThrough
             );
-            assert!(!preflight.eats(
+            assert!(!eats(&preflight, 
                 &stroke(VK_A, Some('a'), KeyModifiers::CONTROL),
                 InputMode::Chinese,
                 false,
                 true
             ));
-            assert!(!preflight.eats(
+            assert!(!eats(&preflight, 
                 &stroke(VK_A, Some('a'), KeyModifiers::ALT),
                 InputMode::Chinese,
                 false,
                 true
             ));
             assert_eq!(
-                preflight.classify(&stroke(VK_NUMPAD7, None, 0), InputMode::Chinese, true, true),
+                classify_preflight(&preflight, &stroke(VK_NUMPAD7, None, 0), InputMode::Chinese, true, true),
                 KeyPreflightAction::Consume
             );
             assert_eq!(
-                preflight.classify(
+                classify_preflight(&preflight, 
                     &stroke(VK_NUMPAD7, None, KeyModifiers::CONTROL),
                     InputMode::Chinese,
                     true,
@@ -889,13 +898,13 @@ macro_rules! yivacy_tests {
             )]);
             // Composing claims the key so the engine commits the raw input
             // before releasing it to the host.
-            assert!(preflight.eats(
+            assert!(eats(&preflight, 
                 &stroke(VK_1, Some('1'), 0),
                 InputMode::Chinese,
                 true,
                 false
             ));
-            assert!(!preflight.eats(
+            assert!(!eats(&preflight, 
                 &stroke(VK_1, Some('1'), 0),
                 InputMode::Chinese,
                 false,
@@ -912,18 +921,18 @@ macro_rules! yivacy_tests {
             ));
             let chinese = InputMode::Chinese;
 
-            assert!(preflight.eats(&stroke(VK_A, Some('a'), 0), chinese, false, false));
-            assert!(!preflight.eats(&stroke(VK_A, Some('a'), 0), InputMode::English, false, false));
-            assert!(!preflight.eats(&stroke(VK_1, Some('1'), 0), chinese, false, false));
-            assert!(preflight.eats(&stroke(VK_1, Some('1'), 0), chinese, true, false));
-            assert!(!preflight.eats(
+            assert!(eats(&preflight, &stroke(VK_A, Some('a'), 0), chinese, false, false));
+            assert!(!eats(&preflight, &stroke(VK_A, Some('a'), 0), InputMode::English, false, false));
+            assert!(!eats(&preflight, &stroke(VK_1, Some('1'), 0), chinese, false, false));
+            assert!(eats(&preflight, &stroke(VK_1, Some('1'), 0), chinese, true, false));
+            assert!(!eats(&preflight, 
                 &stroke(VK_A, Some('a'), KeyModifiers::CONTROL),
                 chinese,
                 false,
                 false
             ));
-            assert!(!preflight.eats(&stroke(VK_SPACE, Some(' '), 0), chinese, false, false));
-            assert!(preflight.eats(&stroke(VK_SPACE, Some(' '), 0), chinese, true, false));
+            assert!(!eats(&preflight, &stroke(VK_SPACE, Some(' '), 0), chinese, false, false));
+            assert!(eats(&preflight, &stroke(VK_SPACE, Some(' '), 0), chinese, true, false));
         }
 
         #[test]
@@ -939,7 +948,7 @@ macro_rules! yivacy_tests {
                 ),
             ]);
             // While idle, Commit passes through even if a later duplicate rule would Consume.
-            assert!(!preflight.eats(
+            assert!(!eats(&preflight, 
                 &stroke(VK_SPACE, Some(' '), 0),
                 InputMode::Chinese,
                 false,

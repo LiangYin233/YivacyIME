@@ -5,21 +5,20 @@
 //! identity of every input that produced them. Anything that changes an
 //! identity invalidates the snapshot from that position on.
 
-use super::learned::{BeamEdge, LearnedBucket};
+use super::learned::BeamEdge;
 use super::path::{PartialPath, PathArena};
 use super::{BeamDecodeEnv, BeamSearchSettings, StartDiversification};
 use crate::analysis::{SegmentEdge, SegmentationAnalysis};
 use crate::scoring::PreparedEntryCache;
 use std::sync::{Arc, Mutex};
 use yivacy_lm::{OctagramContextCache, OctagramModel};
-use yivacy_types::LearningToken;
+use yivacy_types::{LearnedWord, LearningToken};
 
 pub(super) fn learned_bucket_word_ptrs(
-    learned_bucket: Option<&Arc<LearnedBucket<'_>>>,
+    learned_bucket: Option<&Arc<[&LearnedWord]>>,
 ) -> Option<Vec<usize>> {
     learned_bucket.map(|bucket| {
         bucket
-            .words()
             .iter()
             .map(|&word| std::ptr::from_ref(word) as usize)
             .collect()

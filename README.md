@@ -3,7 +3,7 @@
 </p>
 
 <h1 align="center">Yivacy IME 字在输入法</h1>
-<p align="center">字在本地 拼得自在</p>
+<p align="center">字在本地 拼的自在</p>
 
 Yivacy IME 是基于 Rust 开发的隐私优先、完全离线的中文输入法。为全拼输入而设计。
 

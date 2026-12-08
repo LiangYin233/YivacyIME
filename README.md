@@ -15,11 +15,11 @@ Yivacy IME 是基于 Rust 开发的隐私优先、完全离线的中文输入法
 
 ## 许可证
 
-随包分发的 ONNX模型和表情符号 的各自许可证在 `/assets/reranker/LICENSES``/assets/extensions/LICENSES`。
+随包分发的 ONNX模型和表情符号 的各自许可证在 `/assets/reranker/LICENSES` `/assets/extensions/LICENSES`。
 
-## 参照
+## 鸣谢
 
-本项目的开发参照了以下项目：
+本项目的部分实现或设计参照了以下项目：
 
 - [Rime（中州韵输入法引擎）](https://github.com/rime/librime)
 - [Weasel（小狼毫）](https://github.com/rime/weasel)

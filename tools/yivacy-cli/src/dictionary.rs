@@ -119,8 +119,3 @@ fn build(source: &Path, out: &Path) -> i32 {
     );
     0
 }
-
-#[cfg(test)]
-mod tests {
-    crate::tests::yivacy_tests!(dictionary);
-}

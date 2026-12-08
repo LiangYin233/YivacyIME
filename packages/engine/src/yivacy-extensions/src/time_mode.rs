@@ -1,4 +1,4 @@
-//! Built-in `time\` extension provider backed by an injected local clock.
+//! Built-in time extension provider backed by an injected local clock.
 
 use crate::mode::{ModeCandidate, ModeProvider};
 use std::sync::atomic::AtomicBool;
@@ -6,7 +6,7 @@ use std::sync::Arc;
 pub use yivacy_rules::LocalDateTime;
 use yivacy_types::{is_cancelled, YivacyError};
 
-/// Built-in `time\` extension provider backed by an injected local clock.
+/// Built-in time extension provider backed by an injected local clock.
 pub struct TimeModeProvider {
     clock: Arc<dyn Fn() -> LocalDateTime + Send + Sync>,
 }

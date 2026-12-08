@@ -241,7 +241,7 @@ pub fn build_key_mappings(
         0,
         chinese,
         Down,
-        EnterExtensionOrCommitText {
+        CommitTextAfterComposition {
             text: "、".to_owned(),
         },
     ));

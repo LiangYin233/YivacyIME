@@ -129,8 +129,8 @@ impl SharedState {
                 let num_extension_mode = edit.teardown_policy == TeardownPolicy::CancelComposition
                     && edit
                         .preedit
-                        .split_once('\\')
-                        .is_some_and(|(command, _)| command.eq_ignore_ascii_case("num"));
+                        .get(..4)
+                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("uusz"));
                 (edit.composing, num_extension_mode)
             });
         classify_preflight(

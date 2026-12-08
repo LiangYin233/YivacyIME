@@ -7,8 +7,10 @@ use super::{
 };
 use crate::candidates::{default_commit_candidate, take_candidate_id, CandidateLearning};
 use std::sync::Arc;
+use yivacy_extensions::EXTENSION_ENTRY;
+use yivacy_rules::PinyinParameters;
 use yivacy_types::{
-    Candidate, CandidateSource, CommitResult, ErrorCode, LearningEvent, LearningToken,
+    Action, Candidate, CandidateSource, CommitResult, ErrorCode, LearningEvent, LearningToken,
     PhraseLearningMode, Snapshot, SnapshotStatus, YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
 };
 
@@ -84,6 +86,22 @@ impl Session {
         mode: CompositionMode,
         suffix: &str,
     ) -> Result<Arc<Snapshot>, YivacyError> {
+        if mode.is_selecting() {
+            let selector = self.snapshot.candidates.first().and_then(|candidate| {
+                self.candidate_learning
+                    .mode_options
+                    .get(&candidate.id)
+                    .cloned()
+            });
+            let Some(selector) = selector else {
+                return Ok(self.unchanged());
+            };
+            if suffix.is_empty() {
+                return self.apply_mode_option(&selector);
+            }
+            self.handle(Action::Cancel)?;
+            return self.commit_literal_text(suffix.to_owned(), "");
+        }
         let prepared = self.prepare_default_commit(
             &self.input,
             &self.selection_history,
@@ -92,6 +110,34 @@ impl Session {
             &self.candidate_learning,
         )?;
         self.finish_commit(prepared, suffix)
+    }
+
+    /// Replaces the selector region with `selector` and enters the chosen mode.
+    fn apply_mode_option(&mut self, selector: &str) -> Result<Arc<Snapshot>, YivacyError> {
+        let Some(kind) = self
+            .engine
+            .extension_resources
+            .mode_registry
+            .selector_kind(selector)
+        else {
+            return Ok(self.unchanged());
+        };
+        let prefix_len = EXTENSION_ENTRY.len();
+        let raw_input = self.input.as_string();
+        let prefix = raw_input.get(..prefix_len).unwrap_or(EXTENSION_ENTRY);
+        let mut input = InputBuffer::with_limit(PinyinParameters::DEFAULT_MAX_CODE_LENGTH);
+        input.apply(&Action::InsertText(format!("{prefix}{selector}")))?;
+        self.set_composition(
+            input,
+            Vec::new(),
+            CompositionMode::ExtensionMode {
+                kind,
+                query_start: prefix_len + selector.len(),
+            },
+        );
+        let computation =
+            self.compute_candidates_for(self.input.as_string(), &self.selection_history)?;
+        Ok(self.publish_computation(computation, None))
     }
 
     fn prepare_default_commit(
@@ -392,6 +438,21 @@ impl Session {
         self.ensure_owner_thread()?;
         if !self.candidates_current {
             return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
+        }
+        if self.mode.is_selecting() {
+            let selector = self
+                .candidate_learning
+                .mode_options
+                .get(&candidate_id)
+                .cloned();
+            let Some(selector) = selector else {
+                return Ok(self.unchanged());
+            };
+            if let Some(suffix) = commit_suffix.filter(|suffix| !suffix.is_empty()) {
+                self.handle(Action::Cancel)?;
+                return self.commit_literal_text(suffix.to_owned(), "");
+            }
+            return self.apply_mode_option(&selector);
         }
         let candidate = self
             .snapshot

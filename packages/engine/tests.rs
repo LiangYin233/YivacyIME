@@ -713,7 +713,7 @@ macro_rules! yivacy_tests {
             session.handle(Action::Cancel).unwrap();
 
             // Extension mode activates CancelComposition teardown and skips learning on commit.
-            let time_res = session.handle(Action::InsertText("time\\".into())).unwrap();
+            let time_res = session.handle(Action::InsertText("uusj".into())).unwrap();
             assert_eq!(session.teardown_policy(), TeardownPolicy::CancelComposition);
             assert!(time_res.candidates.iter().any(|c| c.source == CandidateSource::Generated));
             let commit_time = session.handle(Action::Commit).unwrap();
@@ -745,6 +745,91 @@ macro_rules! yivacy_tests {
             let mut sym_disabled_session = sym_disabled_engine.new_session();
             let plain_jia = sym_disabled_session.handle(Action::InsertText("jia".into())).unwrap();
             assert!(!plain_jia.candidates.iter().any(|c| c.text == "+"));
+        }
+
+        #[test]
+        fn extension_entry_uu_menu_selects_modes_without_committing_labels() {
+            let sink = Arc::new(RecordingSink::default());
+            let engine = make_engine(sink, ExtensionConfig::default());
+            let mut session = engine.new_session();
+
+            let menu = session.handle(Action::InsertText("uu".into())).unwrap();
+            assert_eq!(menu.preedit, "uu");
+            assert_eq!(session.teardown_policy(), TeardownPolicy::CancelComposition);
+            assert_eq!(
+                menu.candidates
+                    .iter()
+                    .map(|candidate| candidate.text.as_str())
+                    .collect::<Vec<_>>(),
+                ["时间", "数字"]
+            );
+            assert!(menu.candidates.iter().all(|candidate| candidate.id != 0));
+
+            let filtered = session.handle(Action::InsertText("s".into())).unwrap();
+            assert_eq!(filtered.preedit, "uus");
+            assert_eq!(
+                filtered
+                    .candidates
+                    .iter()
+                    .map(|candidate| candidate.text.as_str())
+                    .collect::<Vec<_>>(),
+                ["时间", "数字"]
+            );
+
+            let time_id = filtered.candidates[0].id;
+            let entered = session.commit_candidate(time_id).unwrap();
+            assert_eq!(entered.preedit, "uusj");
+            assert!(entered.committed.is_none());
+            assert!(entered.candidates.iter().any(|c| c.text.contains("2026")));
+
+            let partial = session.handle(Action::Backspace).unwrap();
+            assert_eq!(partial.preedit, "uus");
+            session.handle(Action::Backspace).unwrap();
+            let normal = session.handle(Action::Backspace).unwrap();
+            assert_eq!(normal.preedit, "u");
+            assert_eq!(session.teardown_policy(), TeardownPolicy::CommitPreedit);
+        }
+
+        #[test]
+        fn extension_menu_commit_and_punctuation_do_not_commit_menu_labels() {
+            let sink = Arc::new(RecordingSink::default());
+            let engine = make_engine(sink, ExtensionConfig::default());
+            let mut session = engine.new_session();
+
+            session.handle(Action::InsertText("uu".into())).unwrap();
+            let entered = session.handle(Action::Commit).unwrap();
+            assert_eq!(entered.preedit, "uusj");
+            assert!(entered.committed.is_none());
+            assert!(entered.candidates.iter().any(|c| c.text.contains("2026")));
+
+            session.handle(Action::Cancel).unwrap();
+            let menu = session.handle(Action::InsertText("uu".into())).unwrap();
+            let num_id = menu
+                .candidates
+                .iter()
+                .find(|candidate| candidate.text == "数字")
+                .unwrap()
+                .id;
+            let with_punctuation = session.commit_candidate_with_suffix(num_id, "，").unwrap();
+            assert_eq!(
+                with_punctuation.committed.as_ref().map(|commit| commit.text.as_str()),
+                Some("，")
+            );
+            assert!(with_punctuation.preedit.is_empty());
+        }
+
+        #[test]
+        fn extension_time_alias_rq_matches_sj_candidates() {
+            let sink = Arc::new(RecordingSink::default());
+            let engine = make_engine(sink, ExtensionConfig::default());
+            let mut session = engine.new_session();
+
+            let sj = session.handle(Action::InsertText("uusj".into())).unwrap();
+            let sj_texts: Vec<_> = sj.candidates.iter().map(|c| c.text.clone()).collect();
+            session.handle(Action::Cancel).unwrap();
+            let rq = session.handle(Action::InsertText("uurq".into())).unwrap();
+            let rq_texts: Vec<_> = rq.candidates.iter().map(|c| c.text.clone()).collect();
+            assert_eq!(sj_texts, rq_texts);
         }
 
         #[test]
@@ -1528,43 +1613,15 @@ macro_rules! yivacy_tests {
                 0
             );
 
-            // `num\` mode accepts numpad digits, decimal, and minus, while main-row `1` selects candidate #1.
-            let num_mappings = vec![
-                KeyMapping {
-                    key: KeyPattern {
-                        virtual_key: key_codes::VK_OEM_5,
-                        scan_code: None,
-                        extended: None,
-                        unicode: None,
-                        modifiers: KeyModifiers(0),
-                        input_mode: Some(InputMode::Chinese),
-                        when_composing: None,
-                    },
-                    trigger: KeyMappingTrigger::Down,
-                    output: KeyOutput::EnterExtensionOrCommitText {
-                        text: "、".to_owned(),
-                    },
-                },
-                numbered_mapping(key_codes::VK_1, 1),
-            ];
+            // `uusz` mode accepts numpad digits, decimal, and minus, while main-row `1` selects candidate #1.
+            let num_mappings = vec![numbered_mapping(key_codes::VK_1, 1)];
             let mut num_session = engine.new_session_with_key_mappings(num_mappings);
             let ctx = KeyRoutingContext {
                 input_mode: InputMode::Chinese,
                 ..KeyRoutingContext::default()
             };
-            num_session.handle(Action::InsertText("num".into())).unwrap();
-            let backslash = KeyStroke::text('\\');
             num_session
-                .route_key_event(
-                    KeyInputEvent {
-                        phase: KeyEventPhase::Down,
-                        stroke: KeyStroke {
-                            virtual_key: key_codes::VK_OEM_5,
-                            ..backslash
-                        },
-                    },
-                    &ctx,
-                )
+                .handle(Action::InsertText("uusz".into()))
                 .unwrap();
 
             for vk in [
@@ -1600,7 +1657,7 @@ macro_rules! yivacy_tests {
             let query_result = query.run().unwrap().unwrap();
             num_session.apply_candidate_query(query_result).unwrap().unwrap();
             let num_snap = num_session.snapshot();
-            assert_eq!(num_snap.preedit, "num\\-100.5");
+            assert_eq!(num_snap.preedit, "uusz-100.5");
             assert_eq!(num_snap.candidates[0].text, "負壹佰點伍");
 
             let select_one = num_session
@@ -1780,7 +1837,6 @@ macro_rules! yivacy_tests {
                 KeyOutput::InsertCode { text: "n".into() },
                 KeyOutput::CommitText { text: "甲".into() },
                 KeyOutput::CommitTextAfterComposition { text: "，".into() },
-                KeyOutput::EnterExtensionOrCommitText { text: "、".into() },
                 KeyOutput::AlternateTextAfterComposition {
                     first: "“".into(),
                     second: "”".into(),
@@ -1945,7 +2001,7 @@ macro_rules! yivacy_tests {
             );
             let num = session.handle(Action::Cancel).unwrap();
             assert!(num.candidates.is_empty());
-            let num_res = session.handle(Action::InsertText("num\\yi".into())).unwrap();
+            let num_res = session.handle(Action::InsertText("uuszyi".into())).unwrap();
             assert!(num_res.candidates.iter().any(|c| c.text == "壹"));
         }
 

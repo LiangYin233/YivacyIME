@@ -147,27 +147,57 @@ macro_rules! yivacy_tests {
             let mut registry = ModeRegistry::new();
             let time = Arc::new(TimeModeProvider::new(sample_clock));
             registry
-                .register("time", Arc::clone(&time) as Arc<dyn ModeProvider>)
+                .register(
+                    "sj",
+                    "时间",
+                    ExtensionModeKind::Time,
+                    Arc::clone(&time) as Arc<dyn ModeProvider>,
+                )
                 .unwrap();
-            registry.register("num", Arc::new(NumModeProvider)).unwrap();
+            registry
+                .register_alias(
+                    "rq",
+                    "sj",
+                    ExtensionModeKind::Time,
+                    Arc::clone(&time) as Arc<dyn ModeProvider>,
+                )
+                .unwrap();
+            registry
+                .register(
+                    "sz",
+                    "数字",
+                    ExtensionModeKind::Num,
+                    Arc::new(NumModeProvider),
+                )
+                .unwrap();
 
             assert_eq!(
                 registry
-                    .register("", Arc::new(NumModeProvider))
+                    .register("", "空", ExtensionModeKind::Num, Arc::new(NumModeProvider))
                     .unwrap_err()
                     .code(),
                 ErrorCode::InvalidInput
             );
             assert_eq!(
                 registry
-                    .register("bad\\cmd", Arc::new(NumModeProvider))
+                    .register(
+                        "bad\\cmd",
+                        "坏",
+                        ExtensionModeKind::Num,
+                        Arc::new(NumModeProvider),
+                    )
                     .unwrap_err()
                     .code(),
                 ErrorCode::InvalidInput
             );
             assert_eq!(
                 registry
-                    .register("num", Arc::new(NumModeProvider))
+                    .register(
+                        "sj",
+                        "重复",
+                        ExtensionModeKind::Num,
+                        Arc::new(NumModeProvider),
+                    )
                     .unwrap_err()
                     .code(),
                 ErrorCode::InvalidInput
@@ -178,8 +208,49 @@ macro_rules! yivacy_tests {
             assert!(time_hits.iter().any(|c| c.text.contains("14:05")));
 
             let builtin = ModeRegistry::builtin_with_clock(sample_clock);
-            assert!(builtin.contains_command("num"));
-            assert!(builtin.contains_command("time"));
+            assert_eq!(builtin.selector_kind("sj"), Some(ExtensionModeKind::Time));
+            assert_eq!(builtin.selector_kind("rq"), Some(ExtensionModeKind::Time));
+            assert_eq!(builtin.selector_kind("sz"), Some(ExtensionModeKind::Num));
+            assert_eq!(builtin.selector_kind("num"), None);
+            assert_eq!(builtin.resolve("uu"), Some(ExtensionTrigger::Selecting {
+                selector_start: 2,
+                selector_prefix: "",
+            }));
+            assert!(matches!(
+                builtin.resolve("uusj"),
+                Some(ExtensionTrigger::Mode {
+                    kind: ExtensionModeKind::Time,
+                    query: "",
+                    query_start: 4,
+                    ..
+                })
+            ));
+            assert!(matches!(
+                builtin.resolve("uurq"),
+                Some(ExtensionTrigger::Mode {
+                    kind: ExtensionModeKind::Time,
+                    ..
+                })
+            ));
+            assert!(matches!(
+                builtin.resolve("uusz"),
+                Some(ExtensionTrigger::Mode {
+                    kind: ExtensionModeKind::Num,
+                    ..
+                })
+            ));
+            assert_eq!(
+                builtin.options("").iter().map(|option| option.selector).collect::<Vec<_>>(),
+                ["sj", "sz"]
+            );
+            assert_eq!(
+                builtin.options("s").iter().map(|option| option.selector).collect::<Vec<_>>(),
+                ["sj", "sz"]
+            );
+            assert_eq!(
+                builtin.options("r").iter().map(|option| option.selector).collect::<Vec<_>>(),
+                ["sj"]
+            );
 
             let cancelled = AtomicBool::new(true);
             assert!(time.query("", Some(&cancelled)).unwrap().is_empty());
@@ -235,12 +306,25 @@ macro_rules! yivacy_tests {
                 unix_seconds: 1_795_000_000,
             };
             let builtin = ExtensionResources::builtin();
-            assert!(builtin.mode_registry.contains_command("num"));
-            assert!(!builtin.mode_registry.contains_command("time"));
+            assert_eq!(
+                builtin.mode_registry.selector_kind("sz"),
+                Some(ExtensionModeKind::Num)
+            );
+            assert_eq!(builtin.mode_registry.selector_kind("sj"), None);
 
             let with_clock = ExtensionResources::builtin_with_clock(clock);
-            assert!(with_clock.mode_registry.contains_command("num"));
-            assert!(with_clock.mode_registry.contains_command("time"));
+            assert_eq!(
+                with_clock.mode_registry.selector_kind("sj"),
+                Some(ExtensionModeKind::Time)
+            );
+            assert_eq!(
+                with_clock.mode_registry.selector_kind("rq"),
+                Some(ExtensionModeKind::Time)
+            );
+            assert_eq!(
+                with_clock.mode_registry.selector_kind("sz"),
+                Some(ExtensionModeKind::Num)
+            );
 
             let loaded = ExtensionResources::from_overrides_with_clock(
                 Some(r#"[{"codes":["tagtest"],"emoji":"✨","label":null}]"#),
@@ -248,16 +332,57 @@ macro_rules! yivacy_tests {
                 clock,
             )
             .unwrap();
-            assert!(loaded.mode_registry.contains_command("time"));
+            assert_eq!(
+                loaded.mode_registry.selector_kind("sj"),
+                Some(ExtensionModeKind::Time)
+            );
             assert_eq!(loaded.emoji_table.lookup("tagtest")[0].text, "✨");
             assert_eq!(loaded.symbol_table.lookup("symtest")[0].text, "§");
 
-            let mode = with_clock.mode_registry.resolve("num\\yibai").unwrap();
             let candidates = with_clock
-                .query_mode_candidates(&mode, "num\\yibai", OpenCcProfile::S2t, None)
+                .query_mode_candidates("sj", "", "uusj", OpenCcProfile::S2t, None)
                 .unwrap()
                 .unwrap();
-            assert!(candidates.iter().any(|c| c.text == "壹佰"));
+            assert!(candidates.iter().any(|c| c.text.contains("2026")));
+
+            let num_candidates = with_clock
+                .query_mode_candidates("sz", "yibai", "uuszyibai", OpenCcProfile::S2t, None)
+                .unwrap()
+                .unwrap();
+            assert!(num_candidates.iter().any(|c| c.text == "壹佰"));
+
+            let menu = with_clock
+                .mode_option_candidates("", "uu", OpenCcProfile::Unchanged, None)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                menu.iter()
+                    .map(|(candidate, selector)| (candidate.text.as_str(), selector.as_str()))
+                    .collect::<Vec<_>>(),
+                [("时间", "sj"), ("数字", "sz")]
+            );
+            let filtered = with_clock
+                .mode_option_candidates("s", "uus", OpenCcProfile::Unchanged, None)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                filtered
+                    .iter()
+                    .map(|(candidate, selector)| (candidate.text.as_str(), selector.as_str()))
+                    .collect::<Vec<_>>(),
+                [("时间", "sj"), ("数字", "sz")]
+            );
+            let alias = with_clock
+                .mode_option_candidates("r", "uur", OpenCcProfile::Unchanged, None)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                alias
+                    .iter()
+                    .map(|(candidate, selector)| (candidate.text.as_str(), selector.as_str()))
+                    .collect::<Vec<_>>(),
+                [("时间", "sj")]
+            );
 
             let disabled = ExtensionConfig {
                 emoji_enabled: false,

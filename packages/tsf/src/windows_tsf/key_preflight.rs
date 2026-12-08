@@ -17,7 +17,7 @@ pub(super) enum KeyPreflightAction {
 /// Classifies a key-down against the pushed preflight rules.
 ///
 /// Toggle tap mappings (`TapToggle`) are tracked locally without claiming
-/// the key from the host. The built-in `num\` extension mode also claims
+/// the key from the host. The built-in `uusz` extension mode also claims
 /// unmodified numpad numeric keys.
 pub(super) fn classify_preflight(
     rules: &[KeyPreflightRule],

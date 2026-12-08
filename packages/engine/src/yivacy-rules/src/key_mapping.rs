@@ -229,7 +229,6 @@ pub enum KeyOutput {
     InsertCode { text: String },
     CommitText { text: String },
     CommitTextAfterComposition { text: String },
-    EnterExtensionOrCommitText { text: String },
     AlternateTextAfterComposition { first: String, second: String },
     MoveCursor { delta: i32 },
     Backspace,
@@ -251,7 +250,6 @@ impl KeyOutput {
             Self::InsertCode { .. }
             | Self::CommitText { .. }
             | Self::CommitTextAfterComposition { .. }
-            | Self::EnterExtensionOrCommitText { .. }
             | Self::AlternateTextAfterComposition { .. }
             | Self::Consume
             | Self::ToggleInputMode => true,

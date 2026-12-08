@@ -16,10 +16,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::Arc;
 use std::thread;
 use std::thread::ThreadId;
-use yivacy_extensions::TeardownPolicy;
+use yivacy_extensions::{ExtensionModeKind, ExtensionTrigger, TeardownPolicy};
 use yivacy_types::{
     Action, Candidate, CandidateSource, CommitResult, ErrorCode, KeyMapping as ConfigKeyMapping,
-    KeyStroke, LearningSelectionSignal, LearningToken, Snapshot, SnapshotStatus, YivacyError,
+    LearningSelectionSignal, LearningToken, Snapshot, SnapshotStatus, YivacyError,
     MAX_PREEDIT_UTF16,
 };
 
@@ -28,14 +28,30 @@ use yivacy_types::{
 enum CompositionMode {
     #[default]
     Normal,
-    Extension {
+    ExtensionSelecting {
+        selector_start: usize,
+    },
+    ExtensionMode {
+        kind: ExtensionModeKind,
         query_start: usize,
     },
 }
 
 impl CompositionMode {
     fn is_extension(self) -> bool {
-        matches!(self, Self::Extension { .. })
+        !matches!(self, Self::Normal)
+    }
+
+    fn is_selecting(self) -> bool {
+        matches!(self, Self::ExtensionSelecting { .. })
+    }
+
+    fn boundary(self) -> Option<usize> {
+        match self {
+            Self::Normal => None,
+            Self::ExtensionSelecting { selector_start } => Some(selector_start),
+            Self::ExtensionMode { query_start, .. } => Some(query_start),
+        }
     }
 }
 
@@ -242,31 +258,6 @@ impl Session {
 
     fn is_composing(&self) -> bool {
         !self.input.is_empty() || !self.selection_history.is_empty()
-    }
-
-    /// Returns whether the current ordinary input is an eligible extension trigger.
-    fn can_enter_extension_mode(&self) -> bool {
-        !self.mode.is_extension()
-            && self.selection_history.is_empty()
-            && self.input.cursor() == self.input.len()
-            && self
-                .engine
-                .extension_resources
-                .mode_registry
-                .contains_command(&self.input.as_string().to_ascii_lowercase())
-    }
-
-    /// Appends the mode separator once and invalidates the old ordinary query.
-    fn enter_extension_mode(&mut self) -> Result<Arc<Snapshot>, YivacyError> {
-        self.ensure_owner_thread()?;
-        if !self.can_enter_extension_mode() {
-            return Err(YivacyError::new(ErrorCode::InvalidInput));
-        }
-        self.input.apply(&Action::Key(KeyStroke::text('\\')))?;
-        let query_start = self.input.len();
-        self.mode = CompositionMode::Extension { query_start };
-        self.input_changed();
-        Ok(self.publish_cleared(None, false, true, Some(SnapshotStatus::Composing), None))
     }
 
     /// Returns the teardown policy matching the current composition mode.
@@ -550,6 +541,7 @@ impl Session {
             prior_utf16_len: selected_utf16_len(selection_history),
             refresh_cache: self.refresh_cache.clone(),
             next_candidate_id: self.candidate_learning.next_id(),
+            allow_extension: selection_history.is_empty(),
         }
     }
 
@@ -718,9 +710,9 @@ impl Session {
         action: Action,
         refresh: CandidateRefresh,
     ) -> Result<(Arc<Snapshot>, bool), YivacyError> {
-        let was_extension = self.mode.is_extension();
+        let was_mode = self.mode;
         let raw_input = self.input.as_string();
-        let Some((action, exits_extension_mode)) = self.normalize_extension_action(action)? else {
+        let Some(action) = self.normalize_extension_action(action)? else {
             return Ok((self.unchanged(), false));
         };
         let cursor_only = matches!(&action, Action::MoveCursor { .. });
@@ -728,17 +720,18 @@ impl Session {
         let (input, effective_history_len) = self.build_composition_draft(action)?;
         let code = input.as_string();
         let next_mode =
-            self.resolve_next_mode(&code, &raw_input, cursor_only, exits_extension_mode);
-        let is_extension = next_mode.is_extension();
-        let clear_refresh_cache = exits_extension_mode
-            || (refresh == CandidateRefresh::Immediate && (code.is_empty() || is_extension));
+            self.resolve_next_mode(&code, &raw_input, cursor_only, effective_history_len);
+        let extension_boundary_crossed = was_mode.is_extension() != next_mode.is_extension();
+        let clear_refresh_cache = extension_boundary_crossed
+            || (refresh == CandidateRefresh::Immediate
+                && (code.is_empty() || next_mode.is_extension()));
         enum PlannedPublish {
             Clear { candidates_current: bool },
             Retain { candidates_current: bool },
             Computed(Box<CandidateComputation>),
         }
 
-        let plan = if exits_extension_mode {
+        let plan = if was_mode.is_extension() && !next_mode.is_extension() {
             PlannedPublish::Clear {
                 candidates_current: false,
             }
@@ -755,12 +748,27 @@ impl Session {
             PlannedPublish::Retain {
                 candidates_current: self.candidates_current,
             }
+        } else if next_mode.is_selecting() {
+            // The mode menu is a small registry projection; compute it on the
+            // foreground path so the clickable selection appears immediately.
+            PlannedPublish::Computed(Box::new(self.compute_candidates_for(
+                code,
+                &self.selection_history[..effective_history_len],
+            )?))
         } else if refresh == CandidateRefresh::Deferred {
-            // Edits arrive on the foreground key path. Keep that path bounded:
-            // both segmentation and candidate ranking run once the input has
-            // settled in `refresh_candidates`.
-            PlannedPublish::Retain {
-                candidates_current: false,
+            if was_mode.is_selecting() {
+                // Leaving the menu for a provider mode: drop the menu labels
+                // immediately instead of showing them as stale candidates.
+                PlannedPublish::Clear {
+                    candidates_current: false,
+                }
+            } else {
+                // Edits arrive on the foreground key path. Keep that path bounded:
+                // both segmentation and candidate ranking run once the input has
+                // settled in `refresh_candidates`.
+                PlannedPublish::Retain {
+                    candidates_current: false,
+                }
             }
         } else {
             PlannedPublish::Computed(Box::new(self.compute_candidates_for(
@@ -787,7 +795,8 @@ impl Session {
                 self.publish_retained(candidates_current, clear_refresh_cache)
             }
         };
-        let candidates_changed = snapshot.preedit.is_empty() || was_extension != is_extension;
+        let candidates_changed =
+            snapshot.preedit.is_empty() || extension_boundary_crossed || was_mode != next_mode;
         Ok((snapshot, candidates_changed))
     }
 
@@ -796,57 +805,59 @@ impl Session {
         code: &str,
         raw_input: &str,
         cursor_only: bool,
-        exits_extension_mode: bool,
+        effective_history_len: usize,
     ) -> CompositionMode {
-        if exits_extension_mode || code.is_empty() {
+        if code.is_empty() {
             CompositionMode::Normal
         } else if cursor_only || code == raw_input {
             self.mode
+        } else if effective_history_len > 0 {
+            CompositionMode::Normal
         } else {
-            self.engine
-                .resolve_mode(code)
-                .map_or(CompositionMode::Normal, |resolved| {
-                    CompositionMode::Extension {
-                        query_start: resolved.command.chars().count() + 1,
-                    }
-                })
+            match self.engine.resolve_extension(code) {
+                Some(ExtensionTrigger::Selecting { selector_start, .. }) => {
+                    CompositionMode::ExtensionSelecting { selector_start }
+                }
+                Some(ExtensionTrigger::Mode {
+                    kind, query_start, ..
+                }) => CompositionMode::ExtensionMode { kind, query_start },
+                None => CompositionMode::Normal,
+            }
         }
     }
 
     fn normalize_extension_action(
         &self,
         mut action: Action,
-    ) -> Result<Option<(Action, bool)>, YivacyError> {
-        let mut exits_extension_mode = false;
-        if let CompositionMode::Extension { query_start } = self.mode {
+    ) -> Result<Option<Action>, YivacyError> {
+        if let Some(boundary) = self.mode.boundary() {
             match &action {
                 Action::MoveCursor { delta } => {
                     let current = self.input.cursor();
                     let requested = (current as i64 + i64::from(*delta))
-                        .clamp(query_start as i64, self.input.len() as i64)
+                        .clamp(boundary as i64, self.input.len() as i64)
                         as usize;
                     action = Action::MoveCursor {
                         delta: requested as i32 - current as i32,
                     };
                 }
-                Action::Backspace if self.input.len() == query_start => {
-                    if self.input.cursor() != query_start {
+                Action::Backspace if self.input.len() == boundary => {
+                    if self.input.cursor() != boundary {
                         return Err(YivacyError::new(ErrorCode::InvalidInput));
                     }
-                    exits_extension_mode = true;
                 }
-                Action::Backspace if self.input.cursor() <= query_start => {
+                Action::Backspace if self.input.cursor() <= boundary => {
                     return Ok(None);
                 }
-                Action::Delete if self.input.cursor() < query_start => {
+                Action::Delete if self.input.cursor() < boundary => {
                     action = Action::MoveCursor {
-                        delta: query_start as i32 - self.input.cursor() as i32,
+                        delta: boundary as i32 - self.input.cursor() as i32,
                     };
                 }
                 _ => {}
             }
         }
-        Ok(Some((action, exits_extension_mode)))
+        Ok(Some(action))
     }
 
     fn build_composition_draft(&self, action: Action) -> Result<(InputBuffer, usize), YivacyError> {

@@ -1,4 +1,4 @@
-//! Built-in `num\` extension provider converting Chinese number pinyin to uppercase numerals.
+//! Built-in number extension provider converting Chinese number pinyin to uppercase numerals.
 
 use crate::mode::{ModeCandidate, ModeProvider};
 use std::collections::BTreeSet;
@@ -65,7 +65,7 @@ const LEXICON: [(&str, Token); 21] = [
     ("fu", Token::Fu),
 ];
 
-/// Built-in `num\` extension provider converting Pinyin number expressions to Chinese uppercase numerals.
+/// Built-in number extension provider converting Pinyin number expressions to Chinese uppercase numerals.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NumModeProvider;
 

@@ -1,9 +1,10 @@
 //! Key routing, tap-gesture tracking, and execution for [`Session`].
 
 use super::commit::CommitSelection;
-use super::Session;
+use super::{CompositionMode, Session};
 use std::collections::HashMap;
 use std::sync::Arc;
+use yivacy_extensions::ExtensionModeKind;
 use yivacy_types::key_codes::*;
 use yivacy_types::{
     Action, CandidateSource, ErrorCode, InputMode as ConfigInputMode, KeyDisposition, KeyEffect,
@@ -158,11 +159,13 @@ impl Session {
     }
 
     fn is_num_extension_mode(&self) -> bool {
-        self.mode.is_extension()
-            && self
-                .engine
-                .resolve_mode(&self.input.as_string().to_ascii_lowercase())
-                .is_some_and(|mode| mode.command == "num")
+        matches!(
+            self.mode,
+            CompositionMode::ExtensionMode {
+                kind: ExtensionModeKind::Num,
+                ..
+            }
+        )
     }
 
     fn event_requires_candidates(&self, event: KeyInputEvent, context: &KeyRoutingContext) -> bool {
@@ -183,14 +186,6 @@ impl Session {
                 else {
                     return false;
                 };
-                if matches!(
-                    mapping.output,
-                    ConfigKeyOutput::EnterExtensionOrCommitText { .. }
-                ) && mapping.trigger == ConfigKeyMappingTrigger::Down
-                    && self.can_enter_extension_mode()
-                {
-                    return false;
-                }
                 mapping.trigger == ConfigKeyMappingTrigger::Down
                     && output_requires_candidates(&mapping.output)
             }
@@ -252,19 +247,6 @@ impl Session {
 
         if trigger == ConfigKeyMappingTrigger::Tap {
             return Ok(self.pass_through(identity));
-        }
-
-        if matches!(output, ConfigKeyOutput::EnterExtensionOrCommitText { .. })
-            && self.can_enter_extension_mode()
-        {
-            let snapshot = self.enter_extension_mode()?;
-            return Ok(self.decision(
-                identity,
-                KeyDisposition::Consume,
-                None,
-                Some(snapshot),
-                true,
-            ));
         }
 
         if composing && !self.candidates_current && output_requires_candidates(&output) {
@@ -339,8 +321,7 @@ impl Session {
             return Ok(self.pass_through(identity));
         }
         match output {
-            ConfigKeyOutput::CommitTextAfterComposition { text }
-            | ConfigKeyOutput::EnterExtensionOrCommitText { text } => self
+            ConfigKeyOutput::CommitTextAfterComposition { text } => self
                 .execute_mapped_text(identity, text, context)
                 .map(|(decision, _)| decision),
             ConfigKeyOutput::AlternateTextAfterComposition { first, second } => {
@@ -724,7 +705,6 @@ fn output_requires_candidates(output: &ConfigKeyOutput) -> bool {
             | ConfigKeyOutput::SelectCandidate
             | ConfigKeyOutput::SelectCandidateAt { .. }
             | ConfigKeyOutput::CommitTextAfterComposition { .. }
-            | ConfigKeyOutput::EnterExtensionOrCommitText { .. }
             | ConfigKeyOutput::AlternateTextAfterComposition { .. }
     )
 }

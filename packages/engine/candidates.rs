@@ -6,7 +6,7 @@ use super::engine::Engine;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use yivacy_extensions::ModeMatch;
+use yivacy_extensions::ExtensionTrigger;
 use yivacy_model::RefreshedCandidate;
 use yivacy_rules::OpenCcProfile;
 use yivacy_types::{
@@ -22,6 +22,7 @@ pub(super) struct CandidateInput {
     pub(super) prior_utf16_len: usize,
     pub(super) refresh_cache: Option<Arc<yivacy_model::RefreshCache>>,
     pub(super) next_candidate_id: u32,
+    pub(super) allow_extension: bool,
 }
 
 pub(super) struct CandidateComputation {
@@ -93,6 +94,7 @@ pub(super) struct CandidateMetadata {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct CandidateLearning {
     pub(super) by_id: BTreeMap<u32, CandidateMetadata>,
+    pub(super) mode_options: BTreeMap<u32, String>,
     pub(super) next_id: u32,
 }
 
@@ -100,6 +102,7 @@ impl CandidateLearning {
     pub(super) fn new(next_id: u32) -> Self {
         Self {
             by_id: BTreeMap::new(),
+            mode_options: BTreeMap::new(),
             next_id,
         }
     }
@@ -136,6 +139,7 @@ impl CandidateLearning {
 
     pub(super) fn clear(&mut self) {
         self.by_id.clear();
+        self.mode_options.clear();
     }
 
     pub(super) fn selection_learning(
@@ -192,26 +196,47 @@ pub(super) fn candidate_selection_signal(
 }
 
 impl Engine {
-    pub(super) fn resolve_mode<'a>(&self, raw_input: &'a str) -> Option<ModeMatch<'a>> {
+    pub(super) fn resolve_extension<'a>(&self, raw_input: &'a str) -> Option<ExtensionTrigger<'a>> {
         self.extension_resources.mode_registry.resolve(raw_input)
     }
 
-    fn rank_extension_candidates(
+    fn extension_computation(
         &self,
-        mode: &ModeMatch<'_>,
+        trigger: &ExtensionTrigger<'_>,
         code: &str,
         next_candidate_id: u32,
         cancellation: Option<&AtomicBool>,
     ) -> Result<Option<CandidateComputation>, YivacyError> {
-        let Some(mut candidates) = self.extension_resources.query_mode_candidates(
-            mode,
-            code,
-            self.extension_config.opencc_profile,
-            cancellation,
-        )?
-        else {
-            return Ok(None);
-        };
+        match trigger {
+            ExtensionTrigger::Selecting {
+                selector_prefix, ..
+            } => {
+                self.mode_option_computation(selector_prefix, code, next_candidate_id, cancellation)
+            }
+            ExtensionTrigger::Mode {
+                selector, query, ..
+            } => {
+                let Some(candidates) = self.extension_resources.query_mode_candidates(
+                    selector,
+                    query,
+                    code,
+                    self.extension_config.opencc_profile,
+                    cancellation,
+                )?
+                else {
+                    return Ok(None);
+                };
+                self.assign_extension_ids(candidates, next_candidate_id, cancellation)
+            }
+        }
+    }
+
+    fn assign_extension_ids(
+        &self,
+        mut candidates: Vec<Candidate>,
+        next_candidate_id: u32,
+        cancellation: Option<&AtomicBool>,
+    ) -> Result<Option<CandidateComputation>, YivacyError> {
         let mut next_id = next_candidate_id;
         for candidate in &mut candidates {
             if is_cancelled(cancellation) {
@@ -227,6 +252,45 @@ impl Engine {
             timings: CandidateStageTimings::default(),
             candidates,
             learning: CandidateLearning::new(next_id),
+            refresh_cache: None,
+        }))
+    }
+
+    fn mode_option_computation(
+        &self,
+        prefix: &str,
+        code: &str,
+        next_candidate_id: u32,
+        cancellation: Option<&AtomicBool>,
+    ) -> Result<Option<CandidateComputation>, YivacyError> {
+        let Some(options) = self.extension_resources.mode_option_candidates(
+            prefix,
+            code,
+            self.extension_config.opencc_profile,
+            cancellation,
+        )?
+        else {
+            return Ok(None);
+        };
+        let mut learning = CandidateLearning::new(next_candidate_id);
+        let mut candidates = Vec::with_capacity(options.len());
+        for (mut candidate, selector) in options {
+            if is_cancelled(cancellation) {
+                return Ok(None);
+            }
+            let id = take_candidate_id(&mut learning.next_id)?;
+            candidate.id = id;
+            learning.mode_options.insert(id, selector);
+            candidates.push(candidate);
+        }
+        if is_cancelled(cancellation) {
+            return Ok(None);
+        }
+        Ok(Some(CandidateComputation {
+            #[cfg(feature = "benchmark-timings")]
+            timings: CandidateStageTimings::default(),
+            candidates,
+            learning,
             refresh_cache: None,
         }))
     }
@@ -249,13 +313,15 @@ impl Engine {
             }));
         }
         let lookup_code = input.code.to_ascii_lowercase();
-        if let Some(mode) = self.resolve_mode(&lookup_code) {
-            return self.rank_extension_candidates(
-                &mode,
-                &lookup_code,
-                input.next_candidate_id,
-                cancellation,
-            );
+        if input.allow_extension {
+            if let Some(trigger) = self.resolve_extension(&lookup_code) {
+                return self.extension_computation(
+                    &trigger,
+                    &lookup_code,
+                    input.next_candidate_id,
+                    cancellation,
+                );
+            }
         }
         let convert = |text: &str| {
             self.extension_resources

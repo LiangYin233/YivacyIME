@@ -6,7 +6,10 @@ mod opencc;
 mod presentation;
 mod time_mode;
 
-pub use mode::{ModeCandidate, ModeMatch, ModeProvider, ModeRegistry};
+pub use mode::{
+    ExtensionModeKind, ExtensionTrigger, ModeCandidate, ModeOption, ModeProvider, ModeRegistry,
+    EXTENSION_ENTRY,
+};
 pub use num_mode::NumModeProvider;
 use opencc::CandidateTextConverter;
 pub use presentation::{PresentationEntry, PresentationKind, PresentationTable};
@@ -42,7 +45,7 @@ impl ExtensionResources {
         }
     }
 
-    /// Creates built-in extension resources (`emoji.json`, `symbol.json`, and `num\` mode).
+    /// Creates built-in extension resources (`emoji.json`, `symbol.json`, and `uusz`).
     #[must_use]
     pub fn builtin() -> Self {
         Self::new(
@@ -52,7 +55,7 @@ impl ExtensionResources {
         )
     }
 
-    /// Creates built-in extension resources including `time\` powered by `clock`.
+    /// Creates built-in extension resources including `uusj`/`uurq` powered by `clock`.
     #[must_use]
     pub fn builtin_with_clock<F>(clock: F) -> Self
     where
@@ -65,7 +68,7 @@ impl ExtensionResources {
         )
     }
 
-    /// Builds extension resources from optional JSON override strings and a `time\` clock.
+    /// Builds extension resources from optional JSON override strings and a time clock.
     ///
     /// # Errors
     ///
@@ -97,7 +100,7 @@ impl ExtensionResources {
         self.text_converter.convert(text, profile)
     }
 
-    /// Queries an active `<command>\` extension mode and applies output projection and deduplication.
+    /// Queries an active `uu<selector>` extension mode and applies output projection and deduplication.
     ///
     /// Returns `Ok(None)` if `cancellation` is signaled.
     ///
@@ -106,12 +109,13 @@ impl ExtensionResources {
     /// Propagates mode provider errors or returns [`ErrorCode::ResourceLimit`] if `code` exceeds `u16` length.
     pub fn query_mode_candidates(
         &self,
-        mode: &ModeMatch<'_>,
+        selector: &str,
+        query: &str,
         code: &str,
         profile: OpenCcProfile,
         cancellation: Option<&AtomicBool>,
     ) -> Result<Option<Vec<Candidate>>, YivacyError> {
-        let results = self.mode_registry.query(mode, cancellation)?;
+        let results = self.mode_registry.query(selector, query, cancellation)?;
         if is_cancelled(cancellation) {
             return Ok(None);
         }
@@ -143,6 +147,54 @@ impl ExtensionResources {
                 attributes: Vec::new(),
                 annotation,
             });
+        }
+        Ok(Some(candidates))
+    }
+
+    /// Builds selectable mode-menu candidates for the current `uu` selector prefix.
+    ///
+    /// Each returned candidate carries the selector it activates so the session can
+    /// replace the selector region instead of committing the menu label.
+    ///
+    /// Returns `Ok(None)` if `cancellation` is signaled.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorCode::ResourceLimit`] if `code` exceeds `u16` length.
+    pub fn mode_option_candidates(
+        &self,
+        prefix: &str,
+        code: &str,
+        profile: OpenCcProfile,
+        cancellation: Option<&AtomicBool>,
+    ) -> Result<Option<Vec<(Candidate, String)>>, YivacyError> {
+        if is_cancelled(cancellation) {
+            return Ok(None);
+        }
+        let consumed_code_len = u16::try_from(code.chars().count())
+            .map_err(|_| YivacyError::new(ErrorCode::ResourceLimit))?;
+        let mut candidates = Vec::new();
+        for option in self.mode_registry.options(prefix) {
+            if is_cancelled(cancellation) {
+                return Ok(None);
+            }
+            let text = self.convert_text(option.label, profile);
+            if text.is_empty() || text.encode_utf16().count() > MAX_COMMIT_UTF16 {
+                continue;
+            }
+            candidates.push((
+                Candidate {
+                    id: 0,
+                    text,
+                    consumed_code_len,
+                    code: code.to_owned(),
+                    source: CandidateSource::Generated,
+                    score_q16: 0,
+                    attributes: Vec::new(),
+                    annotation: Some(option.selector.to_owned()),
+                },
+                option.selector.to_owned(),
+            ));
         }
         Ok(Some(candidates))
     }

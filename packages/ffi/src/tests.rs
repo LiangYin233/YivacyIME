@@ -530,7 +530,7 @@ macro_rules! yivacy_tests {
             // SAFETY: Valid engine and out session.
             assert_eq!(unsafe { yivacy_session_new(engine, &mut session) }, YIVACY_OK);
 
-            let cmd = CString::new("time\\").unwrap();
+            let cmd = CString::new("uusj").unwrap();
             // SAFETY: Valid session and C string.
             assert_eq!(
                 unsafe { yivacy_session_edit_insert_text(session, cmd.as_ptr(), null_mut()) },

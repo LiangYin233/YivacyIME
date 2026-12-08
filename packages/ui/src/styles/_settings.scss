@@ -183,6 +183,13 @@
 .dictionary-import-spinner { width: 34px; height: 34px; margin-bottom: 15px; border: 3px solid #d7ecdf; border-top-color: tokens.$brand; border-radius: 50%; animation: dictionary-import-spin .8s linear infinite; }
 @keyframes dictionary-import-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .dictionary-import-spinner { animation-duration: 2.4s; } }
+.confirm-overlay { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 24px; background: rgba(17, 43, 29, .42); backdrop-filter: blur(3px); }
+.confirm-card {
+  display: grid; gap: 10px; width: min(100%, 390px); padding: 24px 24px 20px; border: 1px solid tokens.$soft-border; border-radius: 15px; background: tokens.$surface; box-shadow: 0 18px 50px rgba(16, 40, 27, .24);
+  h2 { margin: 0; color: tokens.$text-primary; font-size: tokens.$text-lg; }
+  p { margin: 0; color: tokens.$text-secondary; font-size: tokens.$text-sm; line-height: 1.6; }
+}
+.confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 .text-danger {
   display: inline-flex; align-items: center; justify-content: center;
   min-height: 30px; padding: 0 10px; border: 1px solid transparent; border-radius: tokens.$control-radius;

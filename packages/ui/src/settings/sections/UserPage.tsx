@@ -49,6 +49,8 @@ export function UserPage() {
   const { engineGeneration, runUserDictionaryTransfer, showToast } = useSettings();
   const [counts, setCounts] = useState<UserDictionaryCounts | null>(null);
   const [refreshEpoch, setRefreshEpoch] = useState(0);
+  const [confirmingClear, setConfirmingClear] = useState(false);
+  const [clearing, setClearing] = useState(false);
   const countsRequestGeneration = useRef(0);
 
   const refreshCounts = useCallback(async () => {
@@ -69,21 +71,36 @@ export function UserPage() {
 
   useEffect(() => { void refreshCounts(); }, [refreshCounts, engineGeneration]);
 
+  useEffect(() => {
+    if (!confirmingClear) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !clearing) setConfirmingClear(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [confirmingClear, clearing]);
+
   const setLayerCount = useCallback((layer: UserDictionaryLayer, totalCount: number) => {
     const key = LAYER_META[layer].countKey;
     setCounts((current) => current && current[key] !== totalCount ? { ...current, [key]: totalCount } : current);
   }, []);
 
   const clearUserDictionary = async () => {
-    if (!window.confirm("确定清空全部用户词条吗？此操作无法撤销。")) return;
-    const cleared = await invokeSettings(
-      "settings_clear_user_dictionary",
-      { scope: "all" },
-      (message) => showToast(message, "error"),
-    );
-    if (!cleared) return;
-    await refreshCounts();
-    showToast("用户词典已清空");
+    if (clearing) return;
+    setClearing(true);
+    try {
+      const cleared = await invokeSettings(
+        "settings_clear_user_dictionary",
+        { scope: "all" },
+        (message) => showToast(message, "error"),
+      );
+      if (!cleared) return;
+      await refreshCounts();
+      setConfirmingClear(false);
+      showToast("用户词典已清空");
+    } finally {
+      setClearing(false);
+    }
   };
 
   const requireDesktop = (action: string) => {
@@ -161,7 +178,7 @@ export function UserPage() {
           <button className="secondary-button" id="user-dictionary-export" disabled={!counts} onClick={() => void exportDictionary()}>导出词典</button>
           <button className="secondary-button" id="user-export" disabled={!counts} onClick={() => void exportUserData()}>备份用户数据</button>
         </div>
-        <button className="danger-button" id="user-clear" disabled={!counts} onClick={() => void clearUserDictionary()}>清空所有</button>
+        <button className="danger-button" id="user-clear" disabled={!counts} onClick={() => setConfirmingClear(true)}>清空所有</button>
       </section>
 
       {counts ? (
@@ -180,6 +197,37 @@ export function UserPage() {
         <span className="callout-icon"><LockOutlinedIcon fontSize="inherit" /></span>
         <div><strong>数据仅保存在本机</strong><p>词条存储在本机引擎数据库中；未提交的预编辑文本不会进入用户词典或日志。</p></div>
       </section>
+
+      {confirmingClear ? (
+        <div
+          className="confirm-overlay"
+          role="presentation"
+          onClick={() => {
+            if (!clearing) setConfirmingClear(false);
+          }}
+        >
+          <div
+            className="confirm-card"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="clear-user-dictionary-title"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <h2 id="clear-user-dictionary-title">清空全部用户词条？</h2>
+            <p>
+              将删除 {counts?.permanent_count ?? 0} 条永久词条与 {counts?.frequency_count ?? 0} 条调频记录，此操作无法撤销。
+            </p>
+            <div className="confirm-actions">
+              <button className="secondary-button confirm-cancel" type="button" disabled={clearing} onClick={() => setConfirmingClear(false)} autoFocus>
+                取消
+              </button>
+              <button className="danger-button confirm-confirm" type="button" disabled={clearing} onClick={() => void clearUserDictionary()}>
+                {clearing ? "正在清空…" : "确认清空"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

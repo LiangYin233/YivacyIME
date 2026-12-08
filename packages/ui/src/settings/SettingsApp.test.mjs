@@ -316,6 +316,11 @@ test("UserPage imports and exports permanent dictionary files and handles cancel
         assert.equal(args.path, path);
         return 0;
       }
+      if (cmd === "settings_clear_user_dictionary") {
+        assert.equal(args.scope, "all");
+        entries.length = 0;
+        return true;
+      }
       return null;
     },
   });
@@ -351,6 +356,25 @@ test("UserPage imports and exports permanent dictionary files and handles cancel
       await flushUi(4);
       assert.match(mounted.container.textContent, /无法解析词典文件/);
       assert.match(mounted.container.textContent, /自词/);
+
+      const clearButton = mounted.container.querySelector("#user-clear");
+      await clickElement(clearButton);
+      await flushUi(2);
+      assert.ok(mounted.container.querySelector(".confirm-card"));
+      assert.equal(dom.bridge.invokeCalls.some(({ cmd }) => cmd === "settings_clear_user_dictionary"), false);
+
+      await clickElement(mounted.container.querySelector(".confirm-cancel"));
+      await flushUi(2);
+      assert.equal(mounted.container.querySelector(".confirm-card"), null);
+      assert.equal(dom.bridge.invokeCalls.some(({ cmd }) => cmd === "settings_clear_user_dictionary"), false);
+
+      await clickElement(clearButton);
+      await flushUi(2);
+      await clickElement(mounted.container.querySelector(".confirm-confirm"));
+      await flushUi(4);
+      assert.equal(dom.bridge.invokeCalls.some(({ cmd }) => cmd === "settings_clear_user_dictionary"), true);
+      assert.equal(mounted.container.querySelector(".confirm-card"), null);
+      assert.match(mounted.container.textContent, /用户词典已清空/);
     } finally {
       await mounted.unmount();
     }

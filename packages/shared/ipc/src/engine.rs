@@ -37,7 +37,7 @@ pub use yivacy_rules::{
     KeyPattern, KeyPreflightConsume, KeyPreflightRule, KeyRoutingContext, KeyStroke,
     TeardownPolicy, UserDictionaryClearScope, UserDictionaryImportBatch,
     UserDictionaryImportReport, UserDictionaryLayer, UserDictionaryRow as UserDictionaryEntry,
-    UserDictionaryTransferRow,
+    UserDictionarySort, UserDictionaryTransferRow,
 };
 
 fn is_zero_u32(value: &u32) -> bool {
@@ -119,11 +119,17 @@ impl TextEdit {
 }
 
 /// Requests one bounded page from a user dictionary layer.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct UserDictionaryPageRequest {
     pub layer: UserDictionaryLayer,
     pub offset: u64,
     pub page_size: u8,
+    /// Ordering applied before the page window.
+    #[serde(default)]
+    pub sort: UserDictionarySort,
+    /// Case-insensitive substring matched against code and text.
+    #[serde(default)]
+    pub search: String,
 }
 
 /// Identifies one word for deletion from a user dictionary layer.

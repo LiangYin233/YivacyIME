@@ -22,7 +22,9 @@ use yivacy_engine::{
     YivacyError,
 };
 #[cfg(feature = "user-learning")]
-use yivacy_user::{LearningStore, UserDictionaryClearScope, UserDictionaryLayer};
+use yivacy_user::{
+    LearningStore, UserDictionaryClearScope, UserDictionaryLayer, UserDictionarySort,
+};
 
 /// C-compatible local date and time passed from the host clock callback.
 #[repr(C)]
@@ -461,7 +463,13 @@ pub unsafe extern "C" fn yivacy_learning_store_list_entries(
             let layer = parse_user_layer(layer)?;
             // SAFETY: `store` is non-null and valid.
             let store = unsafe { &*store };
-            let page = store.inner.dictionary_page(layer, offset, page_size)?;
+            let page = store.inner.dictionary_page(
+                layer,
+                offset,
+                page_size,
+                UserDictionarySort::default(),
+                String::new(),
+            )?;
             let json =
                 serde_json::to_vec(&page).map_err(|_| YivacyError::new(ErrorCode::Internal))?;
             // SAFETY: `out_json` is valid and writable.

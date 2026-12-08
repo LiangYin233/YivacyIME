@@ -94,6 +94,8 @@ export type OctagramModelItem = {
 
 export type UserDictionaryLayer = "frequency" | "permanent";
 
+export type UserDictionarySort = "frequency" | "insertion" | "alphabetical";
+
 type UserDictionaryEntry = {
   code: string;
   text: string;

@@ -681,7 +681,9 @@ macro_rules! yivacy_tests {
     (learning_store) => {
         yivacy_tests!(support);
         use super::*;
-        use crate::data::{UserDataExport, UserDictionaryClearScope, UserDictionaryLayer};
+        use crate::data::{
+            UserDataExport, UserDictionaryClearScope, UserDictionaryLayer, UserDictionarySort,
+        };
         use crate::policy::StoreLimits;
         use std::sync::atomic::{AtomicU64, Ordering};
         use std::sync::{mpsc, Arc};
@@ -720,6 +722,71 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn dictionary_page_orders_by_frequency_insertion_and_code_and_filters_by_search() {
+            let db = TempDb::new("page-order");
+            let store = LearningStore::open_with_limits(db.path(), fast_retry_limits()).unwrap();
+
+            // Inserted out of code order with distinct counts, so all three orderings
+            // stay distinguishable.
+            for (code, text, times) in [("zhi", "值", 3), ("a", "啊", 1), ("mu", "木", 2)] {
+                for _ in 0..times {
+                    assert!(store.record(plain_event(code, text)));
+                }
+            }
+            store.flush().unwrap();
+
+            let texts = |sort: UserDictionarySort, search: &str| {
+                store
+                    .dictionary_page(
+                        UserDictionaryLayer::Frequency,
+                        0,
+                        8,
+                        sort,
+                        search.to_owned(),
+                    )
+                    .unwrap()
+                    .entries
+                    .iter()
+                    .map(|row| row.text.clone())
+                    .collect::<Vec<_>>()
+            };
+
+            assert_eq!(
+                texts(UserDictionarySort::Alphabetical, ""),
+                ["啊", "木", "值"]
+            );
+            assert_eq!(texts(UserDictionarySort::Frequency, ""), ["值", "木", "啊"]);
+            assert_eq!(texts(UserDictionarySort::Insertion, ""), ["值", "啊", "木"]);
+
+            // Search matches text and code, case-insensitively, and trims the needle.
+            let filtered = store
+                .dictionary_page(
+                    UserDictionaryLayer::Frequency,
+                    0,
+                    8,
+                    UserDictionarySort::Alphabetical,
+                    "木".to_owned(),
+                )
+                .unwrap();
+            assert_eq!(filtered.total_count, 1);
+            assert_eq!(filtered.entries[0].text, "木");
+            assert_eq!(texts(UserDictionarySort::Alphabetical, "ZHI"), ["值"]);
+            assert_eq!(texts(UserDictionarySort::Alphabetical, "  mu  "), ["木"]);
+
+            let empty = store
+                .dictionary_page(
+                    UserDictionaryLayer::Frequency,
+                    0,
+                    8,
+                    UserDictionarySort::Alphabetical,
+                    "没有这个词".to_owned(),
+                )
+                .unwrap();
+            assert_eq!(empty.total_count, 0);
+            assert!(empty.entries.is_empty());
+        }
+
+        #[test]
         fn dictionary_import_rolls_back_rows_and_snapshot_on_database_failure() {
             use yivacy_rules::{UserDictionaryImportBatch, UserDictionaryTransferRow};
 
@@ -748,14 +815,14 @@ macro_rules! yivacy_tests {
             let in_dictionary = |code: &str, text: &str| (code, text) == ("yiyouci", "已有词");
             assert!(store.import_permanent_dictionary(&bytes, in_dictionary).is_err());
             assert_eq!(store.export_permanent_dictionary().unwrap(), b"[]");
-            assert_eq!(store.dictionary_page(UserDictionaryLayer::Frequency, 0, 1).unwrap().total_count, 0);
+            assert_eq!(store.dictionary_page(UserDictionaryLayer::Frequency, 0, 1, UserDictionarySort::Alphabetical, String::new()).unwrap().total_count, 0);
             assert!(!store.context_score_snapshot().unwrap().is_permanent_phrase("chenggong", "成功"));
 
             connection.execute_batch("DROP TRIGGER reject_phrase;").unwrap();
             let report = store.import_permanent_dictionary(&bytes, in_dictionary).unwrap();
             assert_eq!(report.added, 2);
             assert_eq!(report.frequency_updates, 1);
-            let frequency = store.dictionary_page(UserDictionaryLayer::Frequency, 0, 1).unwrap();
+            let frequency = store.dictionary_page(UserDictionaryLayer::Frequency, 0, 1, UserDictionarySort::Alphabetical, String::new()).unwrap();
             assert_eq!(frequency.entries[0].frequency, Some(5));
             assert!(store.context_score_snapshot().unwrap().phrase_bonus_q16("yiyouci", "已有词") > 0);
             assert!(store.context_score_snapshot().unwrap().is_permanent_phrase("chenggong", "成功"));
@@ -798,7 +865,7 @@ macro_rules! yivacy_tests {
                     > learning_defaults::PERMANENT_PREFERENCE_Q16
             );
             assert_eq!(store.overlay().frequency("jiayi", "甲乙"), 3);
-            let freq_page = store.dictionary_page(UserDictionaryLayer::Frequency, 0, 8).unwrap();
+            let freq_page = store.dictionary_page(UserDictionaryLayer::Frequency, 0, 8, UserDictionarySort::Alphabetical, String::new()).unwrap();
             assert_eq!(freq_page.total_count, 0);
             let export: UserDataExport = serde_json::from_slice(&store.export_json().unwrap()).unwrap();
             assert_eq!(export.entries[0].reading, ["jia", "yi"]);
@@ -812,10 +879,10 @@ macro_rules! yivacy_tests {
             };
             let reopened = LearningStore::open_with_limits(db.path(), tighter).unwrap();
             assert_eq!(reopened.overlay().frequency("jiayi", "甲乙"), 1);
-            let page = reopened.dictionary_page(UserDictionaryLayer::Permanent, 0, 8).unwrap();
+            let page = reopened.dictionary_page(UserDictionaryLayer::Permanent, 0, 8, UserDictionarySort::Alphabetical, String::new()).unwrap();
             assert_eq!(page.total_count, 1);
             assert_eq!(page.entries[0].frequency, Some(3));
-            let count_only = reopened.dictionary_page(UserDictionaryLayer::Permanent, 0, 0).unwrap();
+            let count_only = reopened.dictionary_page(UserDictionaryLayer::Permanent, 0, 0, UserDictionarySort::Alphabetical, String::new()).unwrap();
             assert_eq!(count_only.total_count, 1);
             assert!(count_only.entries.is_empty());
             drop(reopened);
@@ -828,11 +895,11 @@ macro_rules! yivacy_tests {
             assert!(reopened.record(follow_up));
             assert!(reopened.record(plain_event("shu", "数")));
             reopened.flush().unwrap();
-            let page = reopened.dictionary_page(UserDictionaryLayer::Permanent, 0, 8).unwrap();
+            let page = reopened.dictionary_page(UserDictionaryLayer::Permanent, 0, 8, UserDictionarySort::Alphabetical, String::new()).unwrap();
             assert_eq!(page.entries[0].frequency, Some(4));
-            assert_eq!(reopened.dictionary_page(UserDictionaryLayer::Frequency, 0, 8).unwrap().total_count, 1);
+            assert_eq!(reopened.dictionary_page(UserDictionaryLayer::Frequency, 0, 8, UserDictionarySort::Alphabetical, String::new()).unwrap().total_count, 1);
             reopened.clear_dictionary(UserDictionaryClearScope::Frequency).unwrap();
-            assert_eq!(reopened.dictionary_page(UserDictionaryLayer::Permanent, 0, 8).unwrap().entries[0].frequency, Some(4));
+            assert_eq!(reopened.dictionary_page(UserDictionaryLayer::Permanent, 0, 8, UserDictionarySort::Alphabetical, String::new()).unwrap().entries[0].frequency, Some(4));
         }
 
         #[test]

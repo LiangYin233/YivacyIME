@@ -149,6 +149,16 @@
 }
 .table-summary { display: flex; align-items: center; gap: 8px; color: tokens.$text-muted; font-size: tokens.$text-sm; }
 .table-summary strong { color: tokens.$text-primary; font-size: tokens.$text-md; }
+.user-table-controls { display: flex; align-items: center; gap: 8px; }
+.user-table-sort, .user-table-search {
+  height: 32px; padding: 0 10px;
+  border: 1px solid #d5e5dc; border-radius: tokens.$control-radius; color: tokens.$text-secondary; background: #fff;
+  font-family: inherit; font-size: tokens.$text-sm;
+  transition: border-color .15s, color .15s;
+  &:hover { border-color: #96cbb0; }
+  &:focus-visible { outline: 2px solid tokens.$brand; outline-offset: 1px; }
+}
+.user-table-search { width: 168px; }
 .dictionary-row {
   display: flex; align-items: center; gap: 12px; min-height: 74px; padding: 10px 19px; border-bottom: 1px solid #eef4ef;
   &:last-child { border-bottom: 0; }

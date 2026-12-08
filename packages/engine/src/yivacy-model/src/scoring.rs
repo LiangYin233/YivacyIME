@@ -267,7 +267,10 @@ impl PreparedEntryMetadata {
         settings: &BeamModelSettings,
         octagram: Option<&OctagramModel>,
     ) -> Self {
-        let score_q16 = settings.weight_scale.score_q16(entry.weight());
+        let score_q16 = match entry {
+            BeamEntry::Image(_) => settings.weight_scale.score_q16(entry.weight()),
+            BeamEntry::Learned(_) => settings.weight_scale.learned_score_q16(),
+        };
         Self {
             score_q16,
             octagram_word: octagram.map(|model| model.prepare_word(entry.text())),
@@ -883,6 +886,7 @@ pub(super) fn score_dictionary_text_with_context(
 pub(crate) struct DictionaryWeightScale {
     total_mass: f64,
     zero_mass: f64,
+    learned_reference_mass: f64,
     score_unit: i32,
 }
 
@@ -891,6 +895,7 @@ impl Default for DictionaryWeightScale {
         Self {
             total_mass: 1.0,
             zero_mass: ranking_defaults::ZERO_WEIGHT_MASS_RATIO,
+            learned_reference_mass: 1.0,
             score_unit: ranking_defaults::Q16_SCORE_UNIT,
         }
     }
@@ -902,16 +907,27 @@ impl DictionaryWeightScale {
             return Self {
                 total_mass: dictionary.candidate_count().max(1) as f64,
                 zero_mass: 1.0,
+                learned_reference_mass: 1.0,
                 score_unit: ranking_defaults::Q16_SCORE_UNIT,
             };
         };
         let zero_mass = f64::from(minimum) * ranking_defaults::ZERO_WEIGHT_MASS_RATIO;
+        // `minimum_positive_weight` is `Some` only while `total_weight > 0`, so at
+        // least one row carries a positive weight and the divisor cannot be zero.
+        let positive_rows = dictionary
+            .candidate_count()
+            .saturating_sub(dictionary.zero_weight_count());
         Self {
             total_mass: dictionary.total_weight() as f64
                 + dictionary.zero_weight_count() as f64 * zero_mass,
             zero_mass,
+            learned_reference_mass: dictionary.total_weight() as f64 / positive_rows as f64,
             score_unit: ranking_defaults::Q16_SCORE_UNIT,
         }
+    }
+
+    fn score_for_mass(self, mass: f64) -> i32 {
+        ((mass / self.total_mass).log2() * f64::from(self.score_unit)).round() as i32
     }
 
     pub(crate) fn score_q16(self, weight: i32) -> i32 {
@@ -920,7 +936,19 @@ impl DictionaryWeightScale {
         } else {
             self.zero_mass
         };
-        ((mass / self.total_mass).log2() * f64::from(self.score_unit)).round() as i32
+        self.score_for_mass(mass)
+    }
+
+    /// Base score for a phrase that exists only in the user's learned layers.
+    ///
+    /// Anchoring to the mean positive weight rather than the zero-weight floor
+    /// puts learned phrases on the same scale as dictionary rows: a learned phrase
+    /// used `f` times carries the implicit mass `mean * (1 + f)`, exactly as a
+    /// dictionary row of weight `W` used `f` times carries `W * (1 + f)`. Because
+    /// the anchor scales with the corpus, the resulting order is invariant under a
+    /// uniform rescaling of every source weight.
+    pub(crate) fn learned_score_q16(self) -> i32 {
+        self.score_for_mass(self.learned_reference_mass)
     }
 }
 

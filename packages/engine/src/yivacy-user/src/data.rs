@@ -3,7 +3,9 @@
 use super::policy::StoreLimits;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-pub use yivacy_rules::{UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryRow};
+pub use yivacy_rules::{
+    UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryRow, UserDictionarySort,
+};
 use yivacy_types::{is_valid_entry_text, CandidateSource, ErrorCode, YivacyError};
 
 /// An explicit user-data export. Export is opt-in and may contain

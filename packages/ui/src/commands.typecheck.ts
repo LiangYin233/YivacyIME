@@ -22,6 +22,8 @@ async function verifyValidCommands() {
     layer: "frequency",
     offset: 0,
     pageSize: 8,
+    sort: "frequency",
+    search: "",
   });
   void page;
 }
@@ -38,7 +40,13 @@ async function verifyInvalidCommands() {
   await invokeSettings("settings_update", { change: { type: "invalid_change" } });
 
   // @ts-expect-error wrong type for pageSize
-  await invokeSettings("settings_get_user_dictionary_page", { layer: "frequency", offset: 0, pageSize: "8" });
+  await invokeSettings("settings_get_user_dictionary_page", { layer: "frequency", offset: 0, pageSize: "8", sort: "frequency", search: "" });
+
+  // @ts-expect-error unknown sort discriminant
+  await invokeSettings("settings_get_user_dictionary_page", { layer: "frequency", offset: 0, pageSize: 8, sort: "by_weight", search: "" });
+
+  // @ts-expect-error missing required `search`
+  await invokeSettings("settings_get_user_dictionary_page", { layer: "frequency", offset: 0, pageSize: 8, sort: "frequency" });
 }
 
 void verifyValidCommands;

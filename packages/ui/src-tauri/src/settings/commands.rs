@@ -15,7 +15,7 @@ use std::process::Command;
 use tauri::{AppHandle, Emitter, State};
 use yivacy_ipc::engine::{
     EngineRequest, EngineStatus, UserDictionaryClearScope, UserDictionaryDeleteRequest,
-    UserDictionaryLayer, UserDictionaryPageResponse,
+    UserDictionaryLayer, UserDictionaryPageResponse, UserDictionarySort,
 };
 
 #[tauri::command]
@@ -105,9 +105,18 @@ pub(crate) async fn settings_get_user_dictionary_page(
     layer: UserDictionaryLayer,
     offset: u64,
     page_size: u8,
+    sort: UserDictionarySort,
+    search: String,
 ) -> Result<UserDictionaryPageResponse, UiError> {
     super::run_blocking("user_dictionary_page_task_failed", move || {
-        exchange_user_dictionary_page("settings-ui-user-dictionary-page", layer, offset, page_size)
+        exchange_user_dictionary_page(
+            "settings-ui-user-dictionary-page",
+            layer,
+            offset,
+            page_size,
+            sort,
+            &search,
+        )
     })
     .await?
 }

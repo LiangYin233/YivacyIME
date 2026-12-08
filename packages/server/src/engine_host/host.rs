@@ -894,7 +894,13 @@ impl EngineHost {
             EngineRequest::UserDictionaryPage(page) => HostStep::reply(
                 connection,
                 request_id,
-                self.user_dictionary_page(page.layer, page.offset, page.page_size),
+                self.user_dictionary_page(
+                    page.layer,
+                    page.offset,
+                    page.page_size,
+                    page.sort,
+                    page.search,
+                ),
             ),
             EngineRequest::UserDictionaryDelete(delete) => HostStep::reply(
                 connection,
@@ -1489,8 +1495,12 @@ impl EngineHost {
         layer: yivacy_ipc::engine::UserDictionaryLayer,
         offset: u64,
         page_size: u8,
+        sort: yivacy_ipc::engine::UserDictionarySort,
+        search: String,
     ) -> EngineResponse {
-        match self.with_learning(|store| store.dictionary_page(layer, offset, page_size)) {
+        match self
+            .with_learning(|store| store.dictionary_page(layer, offset, page_size, sort, search))
+        {
             Ok(page) => EngineResponse::UserDictionaryPage(UserDictionaryPageResponse {
                 layer,
                 offset,

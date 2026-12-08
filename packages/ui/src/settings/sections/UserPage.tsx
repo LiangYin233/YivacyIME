@@ -8,7 +8,22 @@ import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
 import { hasTauri, invokeSettings } from "../../ipc";
 import { MAX_USER_DICTIONARY_PAGE_SIZE } from "../../runtimeContracts";
 import { useSettings } from "../store";
-import type { UserDictionaryCounts, UserDictionaryLayer, UserDictionaryPage as UserDictionaryPageData } from "../../types";
+import type {
+  UserDictionaryCounts, UserDictionaryLayer, UserDictionaryPage as UserDictionaryPageData,
+  UserDictionarySort,
+} from "../../types";
+
+const SORT_OPTIONS: { value: UserDictionarySort; label: string }[] = [
+  { value: "frequency", label: "调频顺序" },
+  { value: "insertion", label: "加入顺序" },
+  { value: "alphabetical", label: "字母顺序" },
+];
+
+const SEARCH_DEBOUNCE_MS = 200;
+
+function isUserDictionarySort(value: string): value is UserDictionarySort {
+  return SORT_OPTIONS.some((option) => option.value === value);
+}
 
 const LAYER_META: Record<UserDictionaryLayer, {
   countKey: keyof UserDictionaryCounts;
@@ -179,9 +194,15 @@ function DictionaryLayerTable({ layer, totalCount, refreshEpoch, onTotalCountCha
   const { showToast } = useSettings();
   const [pageIndex, setPageIndex] = useState(0);
   const [layerReload, setLayerReload] = useState(0);
+  const [sort, setSort] = useState<UserDictionarySort>("frequency");
+  const [search, setSearch] = useState("");
+  const [appliedSearch, setAppliedSearch] = useState("");
   const [page, setPage] = useState<UserDictionaryPageData | null>(null);
   const [loading, setLoading] = useState(true);
-  const pageCount = Math.ceil(totalCount / MAX_USER_DICTIONARY_PAGE_SIZE);
+  // A search narrows the page window, so pagination follows the filtered total
+  // while the layer summary keeps the unfiltered count.
+  const filteredTotal = page?.total_count ?? totalCount;
+  const pageCount = Math.ceil(filteredTotal / MAX_USER_DICTIONARY_PAGE_SIZE);
   const maxPage = Math.max(0, pageCount - 1);
   const effectivePage = Math.min(pageIndex, maxPage);
   const { title } = meta;
@@ -191,20 +212,34 @@ function DictionaryLayerTable({ layer, totalCount, refreshEpoch, onTotalCountCha
   }, [pageIndex, maxPage]);
 
   useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setAppliedSearch(search);
+      setPageIndex(0);
+    }, SEARCH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
     let active = true;
     setLoading(true);
     void invokeSettings(
       "settings_get_user_dictionary_page",
-      { layer, offset: effectivePage * MAX_USER_DICTIONARY_PAGE_SIZE, pageSize: MAX_USER_DICTIONARY_PAGE_SIZE },
+      {
+        layer,
+        offset: effectivePage * MAX_USER_DICTIONARY_PAGE_SIZE,
+        pageSize: MAX_USER_DICTIONARY_PAGE_SIZE,
+        sort,
+        search: appliedSearch,
+      },
       (message) => showToast(message, "error"),
     ).then((result) => {
       if (!active) return;
       setPage(result ?? null);
-      if (result) onTotalCountChange(layer, result.total_count);
+      if (result && appliedSearch === "") onTotalCountChange(layer, result.total_count);
       setLoading(false);
     });
     return () => { active = false; };
-  }, [layer, effectivePage, refreshEpoch, layerReload, onTotalCountChange, showToast]);
+  }, [layer, effectivePage, sort, appliedSearch, refreshEpoch, layerReload, onTotalCountChange, showToast]);
 
   const deleteEntry = async (code: string, text: string) => {
     const deleted = await invokeSettings(
@@ -213,9 +248,9 @@ function DictionaryLayerTable({ layer, totalCount, refreshEpoch, onTotalCountCha
       (message) => showToast(message, "error"),
     );
     if (!deleted) return;
-    const nextTotal = Math.max(0, totalCount - 1);
+    const nextTotal = Math.max(0, filteredTotal - 1);
     const nextMaxPage = Math.max(0, Math.ceil(nextTotal / MAX_USER_DICTIONARY_PAGE_SIZE) - 1);
-    onTotalCountChange(layer, nextTotal);
+    if (appliedSearch === "") onTotalCountChange(layer, nextTotal);
     if (pageIndex > nextMaxPage) setPageIndex(nextMaxPage);
     else setLayerReload((count) => count + 1);
     showToast("词条已删除");
@@ -226,7 +261,7 @@ function DictionaryLayerTable({ layer, totalCount, refreshEpoch, onTotalCountCha
     : page === null
       ? <tr><td colSpan={4} className="empty-state">引擎服务不可用，无法读取这一层。</td></tr>
       : page.entries.length === 0
-        ? <tr><td colSpan={4} className="empty-state">{meta.emptyText}</td></tr>
+        ? <tr><td colSpan={4} className="empty-state">{appliedSearch === "" ? meta.emptyText : "没有匹配的词条"}</td></tr>
         : page.entries.map((entry) => (
           <tr key={`${entry.code}\0${entry.text}`}>
             <td><strong>{entry.text}</strong></td>
@@ -250,6 +285,31 @@ function DictionaryLayerTable({ layer, totalCount, refreshEpoch, onTotalCountCha
       <div className="table-toolbar">
         <div className="table-summary"><strong>{title}</strong></div>
         <span className="nav-count">{totalCount.toLocaleString()} 条</span>
+        <div className="user-table-controls">
+          <select
+            className="user-table-sort"
+            aria-label={`${title}排序方式`}
+            value={sort}
+            onChange={(event) => {
+              if (isUserDictionarySort(event.target.value)) {
+                setSort(event.target.value);
+                setPageIndex(0);
+              }
+            }}
+          >
+            {SORT_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>{option.label}</option>
+            ))}
+          </select>
+          <input
+            className="user-table-search"
+            type="search"
+            aria-label={`搜索${title}词条`}
+            placeholder="搜索词条或编码"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+        </div>
       </div>
       <div className="user-table-wrap">
         <table aria-label={`${title}词条`}>

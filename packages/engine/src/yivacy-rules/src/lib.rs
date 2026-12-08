@@ -47,6 +47,21 @@ pub enum UserDictionaryClearScope {
     All,
 }
 
+/// Ordering applied to one user dictionary page.
+#[derive(
+    Clone, Copy, Debug, Default, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum UserDictionarySort {
+    /// Descending recorded count, then code and text.
+    Frequency,
+    /// Ascending row insertion order within the layer.
+    Insertion,
+    /// Ascending code, then text.
+    #[default]
+    Alphabetical,
+}
+
 /// One word row in a user dictionary page.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct UserDictionaryRow {

@@ -346,6 +346,53 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn learned_anchor_tracks_mean_positive_weight_and_stays_scale_invariant() {
+            let base_dict = make_dict(&[
+                ("yi", "一", 1_000, &["yi"]),
+                ("yi", "乙", 10, &["yi"]),
+                ("yi", "〇", 0, &["yi"]),
+            ]);
+            let scaled_dict = make_dict(&[
+                ("yi", "一", 10_000, &["yi"]),
+                ("yi", "乙", 100, &["yi"]),
+                ("yi", "〇", 0, &["yi"]),
+            ]);
+            let base_scale = DictionaryWeightScale::new(&base_dict);
+            let scaled_scale = DictionaryWeightScale::new(&scaled_dict);
+
+            // The anchor is the mean positive weight (505 and 5050), so it moves with
+            // the corpus and the normalized score stays put across weight scales.
+            assert_eq!(base_scale.learned_score_q16(), scaled_scale.learned_score_q16());
+
+            // A learned phrase starts above the zero-weight floor and below the
+            // heaviest row, instead of at the very bottom of the corpus.
+            assert!(base_scale.learned_score_q16() > base_scale.score_q16(0));
+            assert!(base_scale.learned_score_q16() < base_scale.score_q16(1_000));
+
+            // Equal usage on equal prior weight must rank identically: a learned phrase
+            // and a dictionary row at the mean weight share one scale.
+            assert_eq!(base_scale.learned_score_q16(), base_scale.score_q16(505));
+
+            let learned = LearnedWord {
+                code: "yi".into(),
+                text: "一".into(),
+                reading: vec!["yi".into()],
+                preference_q16: 0,
+                permanent: false,
+            };
+            let learned_meta = PreparedEntryMetadata::new(
+                BeamEntry::Learned(&learned),
+                &BeamModelSettings::for_dictionary(
+                    &base_dict,
+                    ranking_defaults::USER_CONTEXT_WEIGHT_PERCENT,
+                    ranking_defaults::BOUNDARY_PENALTY_UNITS,
+                ),
+                None,
+            );
+            assert_eq!(learned_meta.score_q16, base_scale.learned_score_q16());
+        }
+
+        #[test]
         fn user_history_window_caches_windowed_scores_and_respects_penalties() {
             let mut ctx = TestUserContext {
                 active: true,

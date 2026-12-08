@@ -47,7 +47,7 @@ macro_rules! yivacy_tests {
         use yivacy_ipc::engine::{
             KeyCandidateViewport, KeyRouteRequest, KeyRoutingContext, KeyStroke,
             UserDictionaryClearScope, UserDictionaryDeleteRequest, UserDictionaryLayer,
-            UserDictionaryPageRequest,
+            UserDictionaryPageRequest, UserDictionarySort,
         };
         const VK_SPACE: u16 = 0x20;
         const VK_DOWN: u16 = 0x28;
@@ -735,7 +735,7 @@ macro_rules! yivacy_tests {
                 UserDictionaryImportReport { added: 2, frequency_updates: frequency_matches as u64 + 2, duplicates: 1, unsupported: 2 },
             ));
             let learning = host.learning_store();
-            let first_page = learning.dictionary_page(UserDictionaryLayer::Frequency, 0, 8).unwrap();
+            let first_page = learning.dictionary_page(UserDictionaryLayer::Frequency, 0, 8, UserDictionarySort::Alphabetical, String::new()).unwrap();
             assert_eq!(first_page.total_count, 2);
             let first = first_page.entries.iter().find(|entry| entry.code == "nihao").unwrap();
             assert_eq!(first.text, "你好");
@@ -746,13 +746,13 @@ macro_rules! yivacy_tests {
             assert_eq!(host.handle(1, import), EngineResponse::UserDictionaryImported(
                 UserDictionaryImportReport { added: 0, frequency_updates: frequency_matches as u64 + 1, duplicates: 3, unsupported: 2 },
             ));
-            let second_page = learning.dictionary_page(UserDictionaryLayer::Frequency, 0, 8).unwrap();
+            let second_page = learning.dictionary_page(UserDictionaryLayer::Frequency, 0, 8, UserDictionarySort::Alphabetical, String::new()).unwrap();
             assert_eq!(second_page.entries.iter().find(|entry| entry.code == "nihao").unwrap().frequency, Some(2 * imported_frequency));
             let capped = second_page.entries.iter().find(|entry| entry.code == "hao").unwrap();
             assert_eq!(capped.frequency, Some(1_000_000));
             assert!(learning.context_score_snapshot().unwrap().phrase_bonus_q16("nihao", "你好") > first_bonus);
             assert_eq!(host.handle(1, EngineRequest::UserDictionaryExport { stage: name }), EngineResponse::Ack);
-            let rows = host.learning_store().dictionary_page(UserDictionaryLayer::Permanent, 0, 8).unwrap();
+            let rows = host.learning_store().dictionary_page(UserDictionaryLayer::Permanent, 0, 8, UserDictionarySort::Alphabetical, String::new()).unwrap();
             assert_eq!(rows.total_count, 2);
             assert_eq!(rows.entries.iter().find(|entry| entry.text == "泥嚎").unwrap().frequency, Some(12));
             assert!(std::fs::read_to_string(&payload).unwrap().contains("泥嚎"));
@@ -810,6 +810,8 @@ macro_rules! yivacy_tests {
                     layer: UserDictionaryLayer::Frequency,
                     offset: 0,
                     page_size: 8,
+                    sort: UserDictionarySort::Alphabetical,
+                    search: String::new(),
                 }),
             );
             assert!(matches!(
@@ -856,6 +858,8 @@ macro_rules! yivacy_tests {
                     layer: UserDictionaryLayer::Frequency,
                     offset: 0,
                     page_size: 8,
+                    sort: UserDictionarySort::Alphabetical,
+                    search: String::new(),
                 }),
             );
             assert!(matches!(

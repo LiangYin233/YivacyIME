@@ -10,7 +10,8 @@ use rusqlite::{params, Connection, Transaction};
 use std::path::Path;
 use std::time::Duration;
 use yivacy_rules::{
-    UserDictionaryImportBatch, UserDictionaryImportReport, UserDictionaryTransferRow,
+    UserDictionaryImportBatch, UserDictionaryImportReport, UserDictionarySort,
+    UserDictionaryTransferRow,
 };
 use yivacy_types::{CandidateSource, ErrorCode, YivacyError};
 
@@ -592,40 +593,79 @@ fn layer_table(layer: UserDictionaryLayer) -> &'static str {
     }
 }
 
+fn page_order_by(sort: UserDictionarySort) -> &'static str {
+    match sort {
+        UserDictionarySort::Frequency => "frequency DESC, code, text",
+        UserDictionarySort::Insertion => "rowid",
+        UserDictionarySort::Alphabetical => "code, text",
+    }
+}
+
+fn page_predicate(search: &str) -> Option<&'static str> {
+    (!search.is_empty())
+        .then_some("(instr(lower(code), lower(?1)) > 0 OR instr(lower(text), lower(?1)) > 0)")
+}
+
+fn map_dictionary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<UserDictionaryRow> {
+    let frequency = row.get::<_, Option<i64>>(2)?.map(|value| value as u64);
+    Ok(UserDictionaryRow {
+        code: row.get::<_, String>(0)?,
+        text: row.get::<_, String>(1)?,
+        frequency,
+    })
+}
+
 pub(super) fn read_dictionary_page(
     connection: &Connection,
     layer: UserDictionaryLayer,
     offset: u64,
     page_size: u8,
+    sort: UserDictionarySort,
+    search: &str,
 ) -> Result<UserDictionaryPage, YivacyError> {
     let offset = i64::try_from(offset).map_err(|_| YivacyError::new(ErrorCode::InvalidInput))?;
     let table = layer_table(layer);
-    let total_count: i64 = connection
-        .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-            row.get(0)
-        })
-        .map_err(map_io)?;
+    let search = search.trim();
+    let predicate = page_predicate(search);
+    let total_count: i64 = match predicate {
+        Some(predicate) => connection
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE {predicate}"),
+                params![search],
+                |row| row.get(0),
+            )
+            .map_err(map_io)?,
+        None => connection
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .map_err(map_io)?,
+    };
     if page_size == 0 {
         return Ok(UserDictionaryPage {
             total_count: total_count as u64,
             entries: Vec::new(),
         });
     }
-    let mut statement = connection
-        .prepare(&format!(
-            "SELECT code, text, frequency FROM {table} ORDER BY code, text LIMIT ?1 OFFSET ?2"
-        ))
-        .map_err(map_io)?;
-    let rows = statement
-        .query_map(params![i64::from(page_size), offset], |row| {
-            let frequency = row.get::<_, Option<i64>>(2)?.map(|value| value as u64);
-            Ok(UserDictionaryRow {
-                code: row.get(0)?,
-                text: row.get(1)?,
-                frequency,
-            })
-        })
-        .map_err(map_io)?;
+    let order_by = page_order_by(sort);
+    let mut statement = match predicate {
+        Some(predicate) => connection.prepare(&format!(
+            "SELECT code, text, frequency FROM {table} WHERE {predicate} \
+             ORDER BY {order_by} LIMIT ?2 OFFSET ?3"
+        )),
+        None => connection.prepare(&format!(
+            "SELECT code, text, frequency FROM {table} ORDER BY {order_by} LIMIT ?1 OFFSET ?2"
+        )),
+    }
+    .map_err(map_io)?;
+    let rows = match predicate {
+        Some(_) => statement.query_map(
+            params![search, i64::from(page_size), offset],
+            map_dictionary_row,
+        ),
+        None => statement.query_map(params![i64::from(page_size), offset], map_dictionary_row),
+    }
+    .map_err(map_io)?;
     let entries = rows
         .map(|row| row.map_err(map_io))
         .collect::<Result<Vec<_>, _>>()?;

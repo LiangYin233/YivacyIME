@@ -190,14 +190,14 @@ macro_rules! yivacy_tests {
             session.handle(Action::Cancel).unwrap();
             assert_eq!(
                 store
-                    .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8)
+                    .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
                     .unwrap()
                     .total_count,
                 1
             );
             assert_eq!(
                 store
-                    .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8)
+                    .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
                     .unwrap()
                     .total_count,
                 0
@@ -216,14 +216,14 @@ macro_rules! yivacy_tests {
             store.flush().unwrap();
             assert_eq!(
                 store
-                    .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8)
+                    .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
                     .unwrap()
                     .total_count,
                 1
             );
             assert_eq!(
                 store
-                    .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8)
+                    .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
                     .unwrap()
                     .total_count,
                 0
@@ -265,13 +265,13 @@ macro_rules! yivacy_tests {
             assert_eq!(committed_perm.committed.as_ref().unwrap().text, "你好开心汉语");
             store.flush().unwrap();
             let freq_page = store
-                .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8)
+                .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
                 .unwrap();
             assert_eq!(freq_page.total_count, 2);
             assert!(freq_page.entries.iter().any(|entry| entry.text == "你好开心汉语" && entry.frequency == Some(1)));
             assert_eq!(
                 store
-                    .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8)
+                    .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
                     .unwrap()
                     .total_count,
                 0
@@ -291,7 +291,7 @@ macro_rules! yivacy_tests {
             store.flush().unwrap();
             assert_eq!(
                 store
-                    .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8)
+                    .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
                     .unwrap()
                     .total_count,
                 0
@@ -310,14 +310,14 @@ macro_rules! yivacy_tests {
             session.commit_candidate(third_id).unwrap();
             store.flush().unwrap();
             let perm_page = store
-                .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8)
+                .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
                 .unwrap();
             assert_eq!(perm_page.total_count, 1);
             assert_eq!(perm_page.entries[0].text, "你好开心汉语");
             assert_eq!(perm_page.entries[0].frequency, Some(3));
             assert_eq!(
                 store
-                    .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8)
+                    .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
                     .unwrap()
                     .total_count,
                 1
@@ -336,12 +336,12 @@ macro_rules! yivacy_tests {
             session.commit_candidate(perm_id).unwrap();
             store.flush().unwrap();
             let perm_after = store
-                .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8)
+                .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
                 .unwrap();
             assert_eq!(perm_after.entries[0].frequency, Some(4));
             assert_eq!(
                 store
-                    .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8)
+                    .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
                     .unwrap()
                     .total_count,
                 1
@@ -1515,14 +1515,14 @@ macro_rules! yivacy_tests {
             store.flush().unwrap();
             assert_eq!(
                 store
-                    .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8)
+                    .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
                     .unwrap()
                     .total_count,
                 0
             );
             assert_eq!(
                 store
-                    .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8)
+                    .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
                     .unwrap()
                     .total_count,
                 0

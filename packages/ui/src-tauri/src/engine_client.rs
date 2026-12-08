@@ -5,7 +5,7 @@ use crate::settings::UserDictionaryCounts;
 use std::time::Duration;
 use yivacy_ipc::engine::{
     EngineRequest, EngineResponse, EngineStatus, UserDictionaryLayer, UserDictionaryPageRequest,
-    UserDictionaryPageResponse,
+    UserDictionaryPageResponse, UserDictionarySort,
 };
 use yivacy_winpipe::engine;
 
@@ -66,11 +66,19 @@ pub(crate) fn query_engine_status() -> Result<EngineStatus, UiError> {
     )
 }
 
-fn page_request(layer: UserDictionaryLayer, offset: u64, page_size: u8) -> EngineRequest {
+fn page_request(
+    layer: UserDictionaryLayer,
+    offset: u64,
+    page_size: u8,
+    sort: UserDictionarySort,
+    search: &str,
+) -> EngineRequest {
     EngineRequest::UserDictionaryPage(UserDictionaryPageRequest {
         layer,
         offset,
         page_size,
+        sort,
+        search: search.to_owned(),
     })
 }
 
@@ -86,10 +94,12 @@ pub(crate) fn exchange_user_dictionary_page(
     layer: UserDictionaryLayer,
     offset: u64,
     page_size: u8,
+    sort: UserDictionarySort,
+    search: &str,
 ) -> Result<UserDictionaryPageResponse, UiError> {
     exchange_expect(
         client_id,
-        &page_request(layer, offset, page_size),
+        &page_request(layer, offset, page_size, sort, search),
         DEFAULT_EXCHANGE_TIMEOUT,
         "user_dictionary",
         |response| match response {
@@ -108,8 +118,12 @@ pub(crate) fn query_user_dictionary_counts() -> Result<UserDictionaryCounts, UiE
     .map_err(exchange_error)?;
     let deadline = std::time::Instant::now() + DEFAULT_EXCHANGE_TIMEOUT;
     let mut fetch_total = |layer| -> Result<u64, UiError> {
-        let response = engine::exchange(&mut stream, &page_request(layer, 0, 0), deadline)
-            .map_err(exchange_error)?;
+        let response = engine::exchange(
+            &mut stream,
+            &page_request(layer, 0, 0, UserDictionarySort::default(), ""),
+            deadline,
+        )
+        .map_err(exchange_error)?;
         Ok(expect_page(response)?.total_count)
     };
     Ok(UserDictionaryCounts {

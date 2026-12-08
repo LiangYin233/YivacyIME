@@ -20,7 +20,7 @@ pub use yivacy_types::{LearningEvent, LearningToken, PhraseLearningMode};
 
 pub use data::{
     UserContextBigram, UserContextUnigram, UserDataEntry, UserDataExport, UserDictionaryClearScope,
-    UserDictionaryLayer, UserDictionaryPage, UserDictionaryRow,
+    UserDictionaryLayer, UserDictionaryPage, UserDictionaryRow, UserDictionarySort,
 };
 pub use learning_store::{LearningStore, QueueStats};
 pub use merge::{MergeCounts, UserDataMergeReport};

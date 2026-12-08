@@ -18,7 +18,7 @@ use std::sync::mpsc::SyncSender;
 use std::sync::Arc;
 use std::thread;
 use std::thread::JoinHandle;
-use yivacy_rules::{UserDictionaryImportBatch, UserDictionaryImportReport};
+use yivacy_rules::{UserDictionaryImportBatch, UserDictionaryImportReport, UserDictionarySort};
 use yivacy_types::{ContextScoreSnapshot, ErrorCode, LearningEvent, LearningSink, YivacyError};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -165,9 +165,11 @@ impl LearningStore {
         layer: UserDictionaryLayer,
         offset: u64,
         page_size: u8,
+        sort: UserDictionarySort,
+        search: String,
     ) -> Result<UserDictionaryPage, YivacyError> {
         self.sync(ErrorCode::Internal, move |sync| {
-            read_dictionary_page(sync.connection, layer, offset, page_size)
+            read_dictionary_page(sync.connection, layer, offset, page_size, sort, &search)
         })
     }
 

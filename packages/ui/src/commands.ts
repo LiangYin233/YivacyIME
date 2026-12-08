@@ -2,6 +2,7 @@ import type {
   AbbreviationPresetId, CandidateTagConfig, CandidateUiConfig, ConfigIssue, EngineRuntimeStatus,
   ExtensionConfig, FuzzyPinyinConfig, GuideExternalLink, PagingShortcutId, SettingsSection,
   SettingsState, ToggleShortcutKeyId, UserDictionaryCounts, UserDictionaryLayer, UserDictionaryPage,
+  UserDictionarySort,
 } from "./types";
 
 type SettingsUpdate = Omit<SettingsState, "dictionaries" | "octagram_models">
@@ -35,7 +36,7 @@ export type SettingsCommands = {
   settings_get_engine_status: Command<undefined, EngineRuntimeStatus | null>;
   settings_restart_engine: Command<undefined, EngineRuntimeStatus>;
   settings_get_user_dictionary_counts: Command<undefined, UserDictionaryCounts | null>;
-  settings_get_user_dictionary_page: Command<{ layer: UserDictionaryLayer; offset: number; pageSize: number }, UserDictionaryPage>;
+  settings_get_user_dictionary_page: Command<{ layer: UserDictionaryLayer; offset: number; pageSize: number; sort: UserDictionarySort; search: string }, UserDictionaryPage>;
   settings_delete_user_entry: Command<{ layer: UserDictionaryLayer; code: string; text: string }, boolean>;
   settings_clear_user_dictionary: Command<{ scope: UserDictionaryLayer | "all" }, boolean>;
   settings_export_user_data: Command<{ path: string }, boolean>;

@@ -8,7 +8,10 @@ use crate::{
     YIVACY_OPEN_STAGE_RERANKER,
 };
 #[cfg(feature = "user-learning")]
-use crate::{YIVACY_USER_CLEAR_ALL, YIVACY_USER_CLEAR_FREQUENCY, YIVACY_USER_CLEAR_PERMANENT};
+use crate::{
+    YIVACY_USER_CLEAR_ALL, YIVACY_USER_CLEAR_FREQUENCY, YIVACY_USER_CLEAR_PERMANENT,
+    YIVACY_USER_SORT_ALPHABETICAL, YIVACY_USER_SORT_FREQUENCY, YIVACY_USER_SORT_INSERTION,
+};
 use std::ffi::{c_char, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::null_mut;
@@ -433,18 +436,37 @@ fn parse_user_layer(layer: u32) -> Result<UserDictionaryLayer, YivacyError> {
     }
 }
 
+#[cfg(feature = "user-learning")]
+fn parse_user_sort(sort: u32) -> Result<UserDictionarySort, YivacyError> {
+    match sort {
+        YIVACY_USER_SORT_FREQUENCY => Ok(UserDictionarySort::Frequency),
+        YIVACY_USER_SORT_INSERTION => Ok(UserDictionarySort::Insertion),
+        YIVACY_USER_SORT_ALPHABETICAL => Ok(UserDictionarySort::Alphabetical),
+        _ => Err(YivacyError::new(ErrorCode::InvalidInput)),
+    }
+}
+
 /// Lists user dictionary entries for `layer` (`YIVACY_USER_CLEAR_FREQUENCY` or
 /// `YIVACY_USER_CLEAR_PERMANENT`) as a UTF-8 JSON [`YivacyBuffer`].
 ///
+/// `sort` orders the layer before the page window is taken
+/// (`YIVACY_USER_SORT_FREQUENCY`, `YIVACY_USER_SORT_INSERTION`, or
+/// `YIVACY_USER_SORT_ALPHABETICAL`). `search` is null or a NUL-terminated
+/// UTF-8 needle matched case-insensitively against both code and text after
+/// trimming; the returned `total_count` counts the filtered rows.
+///
 /// # Safety
 ///
-/// `store` must be valid and `out_json` must be a valid writable pointer.
+/// `store` must be valid, `search` must be null or a NUL-terminated UTF-8
+/// string, and `out_json` must be a valid writable pointer.
 #[no_mangle]
 pub unsafe extern "C" fn yivacy_learning_store_list_entries(
     store: *const YivacyLearningStore,
     layer: u32,
     offset: u64,
     page_size: u8,
+    sort: u32,
+    search: *const c_char,
     out_json: *mut *mut YivacyBuffer,
 ) -> u32 {
     ffi_guard(|| {
@@ -461,15 +483,15 @@ pub unsafe extern "C" fn yivacy_learning_store_list_entries(
         #[cfg(feature = "user-learning")]
         {
             let layer = parse_user_layer(layer)?;
+            let sort = parse_user_sort(sort)?;
+            // SAFETY: `search` is null or a NUL-terminated UTF-8 string per contract.
+            let search = unsafe { optional_utf8_str(search) }?.unwrap_or_default();
             // SAFETY: `store` is non-null and valid.
             let store = unsafe { &*store };
-            let page = store.inner.dictionary_page(
-                layer,
-                offset,
-                page_size,
-                UserDictionarySort::default(),
-                String::new(),
-            )?;
+            let page =
+                store
+                    .inner
+                    .dictionary_page(layer, offset, page_size, sort, search.to_owned())?;
             let json =
                 serde_json::to_vec(&page).map_err(|_| YivacyError::new(ErrorCode::Internal))?;
             // SAFETY: `out_json` is valid and writable.
@@ -480,7 +502,7 @@ pub unsafe extern "C" fn yivacy_learning_store_list_entries(
         }
         #[cfg(not(feature = "user-learning"))]
         {
-            let _ = (layer, offset, page_size);
+            let _ = (layer, offset, page_size, sort, search);
             Err(YivacyError::new(ErrorCode::UnsupportedPack))
         }
     })

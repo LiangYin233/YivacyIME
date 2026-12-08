@@ -44,7 +44,10 @@ use std::path::PathBuf;
 use yivacy_engine::{ErrorCode, YivacyError};
 
 /// C ABI version exported by this crate.
-pub const YIVACY_FFI_ABI_VERSION: u32 = 1;
+///
+/// Version 2 added the sort selector and search needle to
+/// [`yivacy_learning_store_list_entries`].
+pub const YIVACY_FFI_ABI_VERSION: u32 = 2;
 
 /// Success return code shared across C ABI entry points.
 pub const YIVACY_OK: u32 = 0;
@@ -82,6 +85,10 @@ pub const YIVACY_TEARDOWN_CANCEL_COMPOSITION: u32 = 1;
 pub const YIVACY_USER_CLEAR_FREQUENCY: u32 = 0;
 pub const YIVACY_USER_CLEAR_PERMANENT: u32 = 1;
 pub const YIVACY_USER_CLEAR_ALL: u32 = 2;
+
+pub const YIVACY_USER_SORT_FREQUENCY: u32 = 0;
+pub const YIVACY_USER_SORT_INSERTION: u32 = 1;
+pub const YIVACY_USER_SORT_ALPHABETICAL: u32 = 2;
 
 const ENGINE_VERSION_LEN: usize = yivacy_engine::VERSION.len() + 1;
 const ENGINE_VERSION_BYTES: [u8; ENGINE_VERSION_LEN] = {

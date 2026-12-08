@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-#define YIVACY_FFI_ABI_VERSION 1u
+#define YIVACY_FFI_ABI_VERSION 2u
 
 /* Error codes (0 = success, non-zero matches yivacy_types::ErrorCode). */
 enum {
@@ -80,6 +80,13 @@ enum {
     YIVACY_USER_CLEAR_FREQUENCY = 0u,
     YIVACY_USER_CLEAR_PERMANENT = 1u,
     YIVACY_USER_CLEAR_ALL = 2u
+};
+
+/* Ordering accepted by yivacy_learning_store_list_entries. */
+enum {
+    YIVACY_USER_SORT_FREQUENCY = 0u,    /* descending count, then code, text */
+    YIVACY_USER_SORT_INSERTION = 1u,    /* ascending insertion order in the layer */
+    YIVACY_USER_SORT_ALPHABETICAL = 2u  /* ascending code, then text */
 };
 
 typedef struct YivacyLearningStore YivacyLearningStore;
@@ -249,12 +256,18 @@ uint32_t yivacy_learning_store_merge_json(
     size_t len
 );
 /* Lists user dictionary entries for a layer (YIVACY_USER_CLEAR_FREQUENCY or
- * YIVACY_USER_CLEAR_PERMANENT) as UTF-8 JSON inside a YivacyBuffer. */
+ * YIVACY_USER_CLEAR_PERMANENT) as UTF-8 JSON inside a YivacyBuffer.
+ * `sort` orders the layer before the page window is taken (YIVACY_USER_SORT_*).
+ * `search` is NULL or a NUL-terminated UTF-8 needle matched case-insensitively
+ * against both code and text after trimming; an empty needle lists every entry.
+ * The response `total_count` counts the rows that survive the filter. */
 uint32_t yivacy_learning_store_list_entries(
     const YivacyLearningStore *store,
     uint32_t layer,
     uint64_t offset,
     uint8_t page_size,
+    uint32_t sort,
+    const char *search,
     YivacyBuffer **out_json
 );
 /* Deletes a single user dictionary entry by scope (FREQUENCY, PERMANENT, or ALL),

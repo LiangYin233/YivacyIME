@@ -637,6 +637,8 @@ macro_rules! yivacy_tests {
                         YIVACY_USER_CLEAR_FREQUENCY,
                         0,
                         20,
+                        YIVACY_USER_SORT_ALPHABETICAL,
+                        null(),
                         &mut list_buf,
                     )
                 },
@@ -675,6 +677,8 @@ macro_rules! yivacy_tests {
                         YIVACY_USER_CLEAR_FREQUENCY,
                         0,
                         20,
+                        YIVACY_USER_SORT_ALPHABETICAL,
+                        null(),
                         &mut after_delete_buf,
                     )
                 },
@@ -707,6 +711,141 @@ macro_rules! yivacy_tests {
                 unsafe { yivacy_session_set_left_context(session, ctx_text.as_ptr()) },
                 YIVACY_OK
             );
+
+            // SAFETY: Destroy handles.
+            unsafe {
+                yivacy_session_destroy(session);
+                yivacy_engine_destroy(engine);
+                yivacy_learning_store_destroy(store);
+            }
+        }
+
+        #[cfg(feature = "user-learning")]
+        #[test]
+        fn learning_store_list_applies_sort_and_search() {
+            let dir = TempDir::new("learning-page");
+            let dict_bytes = test_dictionary_bytes();
+            let db_path = CString::new(dir.0.join("user.db").to_str().unwrap()).unwrap();
+
+            let mut store = null_mut();
+            // SAFETY: Valid path and writable out store.
+            assert_eq!(
+                unsafe { yivacy_learning_store_open(db_path.as_ptr(), &mut store) },
+                YIVACY_OK
+            );
+            let engine = open_test_engine(&dict_bytes, false, null_mut(), store);
+            let mut session = null_mut();
+            // SAFETY: Valid engine and out session.
+            assert_eq!(unsafe { yivacy_session_new(engine, &mut session) }, YIVACY_OK);
+
+            // 世界 is learned first and 你好 twice, so the three orderings disagree.
+            for code in ["shijie", "nihao", "nihao"] {
+                let input = CString::new(code).unwrap();
+                // SAFETY: Valid session and C string.
+                assert_eq!(
+                    unsafe {
+                        yivacy_session_edit_insert_text(session, input.as_ptr(), null_mut())
+                    },
+                    YIVACY_OK
+                );
+                // SAFETY: Valid session.
+                assert_eq!(
+                    unsafe { yivacy_session_refresh_candidates(session, null_mut()) },
+                    YIVACY_OK
+                );
+                // SAFETY: Valid session.
+                assert_eq!(
+                    unsafe { yivacy_session_commit(session, null_mut()) },
+                    YIVACY_OK
+                );
+            }
+            // SAFETY: Valid store.
+            assert_eq!(unsafe { yivacy_learning_store_flush(store) }, YIVACY_OK);
+
+            let texts = |sort: u32, search: *const std::ffi::c_char| -> (Vec<String>, u64) {
+                let mut buf = null_mut();
+                // SAFETY: Valid store, sort selector, nullable search and writable output.
+                assert_eq!(
+                    unsafe {
+                        yivacy_learning_store_list_entries(
+                            store,
+                            YIVACY_USER_CLEAR_FREQUENCY,
+                            0,
+                            20,
+                            sort,
+                            search,
+                            &mut buf,
+                        )
+                    },
+                    YIVACY_OK
+                );
+                assert!(!buf.is_null());
+                // SAFETY: `buf` is valid and NUL-terminated.
+                let page: serde_json::Value = unsafe {
+                    let view = &*yivacy_buffer_view(buf);
+                    let json = CStr::from_ptr(view.data.cast()).to_str().unwrap();
+                    let parsed = serde_json::from_str(json).unwrap();
+                    yivacy_buffer_destroy(buf);
+                    parsed
+                };
+                let rows = page["entries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|row| row["text"].as_str().unwrap().to_owned())
+                    .collect();
+                (rows, page["total_count"].as_u64().unwrap())
+            };
+
+            assert_eq!(
+                texts(YIVACY_USER_SORT_INSERTION, null()),
+                (vec!["世界".to_owned(), "你好".to_owned()], 2)
+            );
+            assert_eq!(
+                texts(YIVACY_USER_SORT_ALPHABETICAL, null()),
+                (vec!["你好".to_owned(), "世界".to_owned()], 2)
+            );
+            assert_eq!(
+                texts(YIVACY_USER_SORT_FREQUENCY, null()),
+                (vec!["你好".to_owned(), "世界".to_owned()], 2)
+            );
+
+            // The needle is trimmed, matches code case-insensitively, and reports the
+            // filtered total.
+            let code_needle = CString::new("  SHI  ").unwrap();
+            assert_eq!(
+                texts(YIVACY_USER_SORT_ALPHABETICAL, code_needle.as_ptr()),
+                (vec!["世界".to_owned()], 1)
+            );
+            let text_needle = CString::new("你").unwrap();
+            assert_eq!(
+                texts(YIVACY_USER_SORT_ALPHABETICAL, text_needle.as_ptr()),
+                (vec!["你好".to_owned()], 1)
+            );
+            let missing_needle = CString::new("zzz").unwrap();
+            assert_eq!(
+                texts(YIVACY_USER_SORT_ALPHABETICAL, missing_needle.as_ptr()),
+                (Vec::new(), 0)
+            );
+
+            // Unknown sort selectors are rejected without writing an output buffer.
+            let mut bad_buf = null_mut();
+            // SAFETY: Valid store and writable output.
+            assert_eq!(
+                unsafe {
+                    yivacy_learning_store_list_entries(
+                        store,
+                        YIVACY_USER_CLEAR_FREQUENCY,
+                        0,
+                        8,
+                        99,
+                        null(),
+                        &mut bad_buf,
+                    )
+                },
+                ErrorCode::InvalidInput.as_u32()
+            );
+            assert!(bad_buf.is_null());
 
             // SAFETY: Destroy handles.
             unsafe {

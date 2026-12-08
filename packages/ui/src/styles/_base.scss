@@ -12,7 +12,23 @@
 *::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 999px; background: #a8cbb6; background-clip: padding-box; }
 *::-webkit-scrollbar-thumb:hover { background: #78ad8d; background-clip: padding-box; }
 *::-webkit-scrollbar-corner { background: transparent; }
-body { margin: 0; min-width: 320px; background: tokens.$page-background; }
+body {
+  margin: 0;
+  min-width: 320px;
+  background: tokens.$page-background;
+  /* The shell is interface, not document: dragging across navigation, labels
+     and cards should not leave a text selection. Form fields and the copyable
+     values below opt back in. */
+  user-select: none;
+}
+input,
+textarea,
+[contenteditable="true"],
+.settings-recovery,
+.user-table-wrap td,
+.setting-line small,
+.status-item strong,
+.guide-file-chip { user-select: text; }
 button, input, select { font: inherit; }
 button { cursor: pointer; }
 button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid tokens.$focus-ring; outline-offset: 2px; }

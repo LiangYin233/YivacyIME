@@ -195,7 +195,7 @@ export type SettingsState = {
   data_dir: string;
   log_level: string;
   dictionaries: DictionaryItem[];
-  octagram_models: OctagramModelItem[];
+  octagram_model: OctagramModelItem | null;
   /** Enabled input-mode toggle preset key ids from config.json. */
   toggle_input_shortcuts: ToggleShortcutKeyId[];
   paging_shortcuts: PagingShortcutId[];

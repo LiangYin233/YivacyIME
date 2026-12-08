@@ -62,7 +62,7 @@ export function createSampleSettings(overrides = {}) {
     data_dir: "C:\\Users\\test\\AppData\\Local\\YivacyIME",
     log_level: "warn",
     dictionaries: [],
-    octagram_models: [],
+    octagram_model: null,
     toggle_input_shortcuts: ["left_shift", "right_shift"],
     paging_shortcuts: ["page_up_down", "minus_equals"],
     ...overrides,

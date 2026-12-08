@@ -65,8 +65,7 @@ export function GuidePage() {
   const totalRows = dictionaries.reduce((sum, item) => sum + (item.rows ?? 0), 0);
   const hasZeroRowDictionary = dictionaries.some((item) => item.rows === 0);
   const hasUsableDictionary = dictionaries.length > 0 && totalRows > 0;
-  const octagramModels = settings.octagram_models;
-  const enabledModel = octagramModels.find((item) => item.enabled) ?? null;
+  const octagramModel = settings.octagram_model;
   const stepIndex = GUIDE_STEPS.findIndex((item) => item.id === step);
 
   useLayoutEffect(() => {
@@ -119,7 +118,7 @@ export function GuidePage() {
             const isDone =
               index < stepIndex ||
               (item.id === "dictionary" && hasUsableDictionary) ||
-              (item.id === "octagram" && enabledModel !== null);
+              (item.id === "octagram" && octagramModel?.enabled === true);
             return (
               <button
                 key={item.id}
@@ -283,15 +282,15 @@ export function GuidePage() {
                 <p>这是可选步骤，当前默认的 YivacyIME-LM 已有较好的效果。根据上下文词语搭配重排候选，提升长句准确率；导入后引擎自动重启生效。</p>
               </header>
 
-              <div className={`guide-action-card ${enabledModel ? "is-selected" : ""}`}>
+              <div className={`guide-action-card ${octagramModel?.enabled ? "is-selected" : ""}`}>
                 <div className="guide-action-copy">
                   <div className="guide-action-title">
-                    <strong>{enabledModel ? `已启用「${enabledModel.name}」` : "选择本地 .gram 搭配模型"}</strong>
-                    {enabledModel ? <CheckCircleRoundedIcon className="guide-selected-icon" /> : null}
+                    <strong>{octagramModel?.enabled ? `已启用「${octagramModel.name}」` : "选择本地 .gram 搭配模型"}</strong>
+                    {octagramModel?.enabled ? <CheckCircleRoundedIcon className="guide-selected-icon" /> : null}
                   </div>
                 </div>
                 <FileImportSection
-                  label={octagramModels.length > 0 ? "更换模型" : "选择模型文件"}
+                  label={octagramModel ? "更换模型" : "选择模型文件"}
                   inputId="guide-octagram-file-input"
                   accept={octagramAccept}
                   disabled={busy}
@@ -331,11 +330,11 @@ export function GuidePage() {
                 </button>
                 <button
                   type="button"
-                  className={enabledModel ? "primary-button guide-cta" : "guide-secondary-btn"}
+                  className={octagramModel?.enabled ? "primary-button guide-cta" : "guide-secondary-btn"}
                   disabled={busy}
                   onClick={() => goToStep("done")}
                 >
-                  <span>{enabledModel ? "下一步" : "跳过此步"}</span>
+                  <span>{octagramModel?.enabled ? "下一步" : "跳过此步"}</span>
                   <ArrowForwardOutlinedIcon fontSize="small" />
                 </button>
               </footer>
@@ -362,12 +361,12 @@ export function GuidePage() {
                       : "尚未导入（可在设置中随时添加）"}
                   </span>
                 </div>
-                <div className={`guide-summary-card ${enabledModel ? "is-selected" : ""}`}>
+                <div className={`guide-summary-card ${octagramModel?.enabled ? "is-selected" : ""}`}>
                   <div className="guide-action-title">
                     <strong>Octagram 搭配模型</strong>
-                    {enabledModel ? <CheckCircleRoundedIcon className="guide-selected-icon" /> : null}
+                    {octagramModel?.enabled ? <CheckCircleRoundedIcon className="guide-selected-icon" /> : null}
                   </div>
-                  <span>{enabledModel ? `已启用 · ${enabledModel.name}` : "未启用（可选配置）"}</span>
+                  <span>{octagramModel?.enabled ? `已启用 · ${octagramModel.name}` : "未启用（可选配置）"}</span>
                 </div>
               </div>
 

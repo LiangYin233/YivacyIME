@@ -10,21 +10,22 @@ export function OctagramPage() {
   const { settings, blocking, update, showToast } = useSettings();
   const busy = blocking !== null;
   const { accept, chooseOctagram, handlePreviewOctagram } = useOctagramImport(update, showToast);
-  const models = settings.octagram_models;
-  const enabledCount = models.filter((item) => item.enabled).length;
+  const model = settings.octagram_model;
+  const statusLabel = model === null ? "尚未导入" : model.enabled ? "已启用" : "已停用";
 
-  const setEnabled = async (item: OctagramModelItem, enabled: boolean) => {
+  const removeModel = async () => {
+    if (!model) return;
+    if (!window.confirm(`确定移除“${model.name}”吗？模型文件将从本机删除；运行中的引擎会自动重启以释放文件。`)) return;
     await update(
-      { type: "octagram_model_enabled", id: item.id, enabled },
-      enabled ? "Octagram 模型已启用，请重启引擎后生效" : "Octagram 模型已停用，请重启引擎后生效",
+      { type: "remove_octagram_model" },
+      "Octagram 模型已移除，设置已更新",
     );
   };
 
-  const removeModel = async (item: OctagramModelItem) => {
-    if (!window.confirm(`确定移除“${item.name}”吗？模型文件将从本机删除；运行中的引擎会自动重启以释放文件。`)) return;
+  const setEnabled = async (enabled: boolean) => {
     await update(
-      { type: "remove_octagram_model", id: item.id },
-      "Octagram 模型已移除，设置已更新",
+      { type: "octagram_model_enabled", enabled },
+      enabled ? "Octagram 模型已启用，请重启引擎后生效" : "Octagram 模型已停用，请重启引擎后生效",
     );
   };
 
@@ -63,16 +64,14 @@ export function OctagramPage() {
         />
       </section>
 
-      <section className="panel table-panel octagram-panel" aria-label="已安装 Octagram 模型">
+      <section className="panel table-panel octagram-panel" aria-label="Octagram 搭配模型">
         <div className="lm-panel-header">
           <div className="lm-panel-heading">
             <h2>Octagram 搭配模型</h2>
-            <div className="table-summary">
-              <strong>{models.length}</strong> 个模型 <span>·</span> {enabledCount} 个已启用
-            </div>
+            <div className="table-summary">{statusLabel}</div>
           </div>
           <FileImportSection
-            label="导入模型"
+            label={model ? "更换模型" : "导入模型"}
             inputId="octagram-file-input"
             accept={accept}
             disabled={busy}
@@ -80,25 +79,16 @@ export function OctagramPage() {
             onPreviewFileSelected={handlePreviewOctagram}
           />
         </div>
-        {models.length ? (
+        {model ? (
           <div className="octagram-list">
-            {models.map((item) => (
-              <OctagramModelRow
-                key={item.id}
-                item={item}
-                disabled={busy}
-                onToggle={(enabled) => void setEnabled(item, enabled)}
-                onRemove={() => void removeModel(item)}
-              />
-            ))}
+            <OctagramModelRow
+              item={model}
+              disabled={busy}
+              onToggle={(enabled) => void setEnabled(enabled)}
+              onRemove={() => void removeModel()}
+            />
           </div>
-        ) : (
-          <div className="empty-state octagram-empty">
-            <HubOutlinedIcon fontSize="large" />
-            <strong>还没有导入搭配模型</strong>
-            <span>导入 Rime::Grammar/1.0 `.gram` 文件后，可在这里切换当前模型。</span>
-          </div>
-        )}
+        ) : null}
         <ContextSetting
           type="octagram_context"
           id="octagram-context-toggle"
@@ -113,7 +103,7 @@ export function OctagramPage() {
         <span className="callout-icon"><InfoOutlinedIcon fontSize="inherit" /></span>
         <div>
           <strong>双模型协同精排长句</strong>
-          <p>Octagram 在解码期按词语搭配提升长句召回，YivacyIME-LM 在候选阶段进行端侧语义精排，两者均不修改词典内容。修改设置或切换模型后请重启引擎生效；删除 Octagram 模型时引擎会自动重启。</p>
+          <p>Octagram 在解码期按词语搭配提升长句召回，YivacyIME-LM 在候选阶段进行端侧语义精排，两者均不修改词典内容。修改设置或更换模型后请重启引擎生效；删除 Octagram 模型时引擎会自动重启。</p>
         </div>
       </section>
     </div>
@@ -168,7 +158,6 @@ function OctagramModelRow({
         <strong>{item.name}</strong>
         <span>{formatFileSize(item.bytes)}</span>
       </div>
-      <span className={`octagram-status ${item.enabled ? "is-enabled" : ""}`}>{item.enabled ? "使用中" : "未启用"}</span>
       <Toggle ariaLabel={`${item.name} 启用 Octagram 模型`} checked={item.enabled} onChange={onToggle} disabled={disabled} className="compact-toggle" />
       <button className="text-danger octagram-remove" type="button" disabled={disabled} onClick={onRemove}>删除</button>
     </div>

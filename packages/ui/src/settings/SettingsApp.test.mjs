@@ -192,7 +192,7 @@ test("SettingsApp shows a single inert overlay for pause-engine updates and User
   }));
   const pageQueries = [];
   let state = createSampleSettings({
-    octagram_models: [{ id: "import-model-1", name: "测试模型", bytes: 1024, enabled: true }],
+    octagram_model: { id: "import-model-1", name: "测试模型", bytes: 1024, enabled: true },
   });
 
   const dom = installUiDom({
@@ -203,7 +203,7 @@ test("SettingsApp shows a single inert overlay for pause-engine updates and User
       if (cmd === "settings_update" && args.change.type === "remove_octagram_model") {
         return new Promise((resolvePromise) => {
           resolveRemove = () => {
-            state = { ...state, octagram_models: [] };
+            state = { ...state, octagram_model: null };
             resolvePromise(structuredClone(state));
           };
         });

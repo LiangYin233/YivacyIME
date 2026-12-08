@@ -113,11 +113,8 @@ pub(crate) enum SettingsChange {
     ImportOctagramModel {
         path: String,
     },
-    RemoveOctagramModel {
-        id: String,
-    },
+    RemoveOctagramModel,
     OctagramModelEnabled {
-        id: String,
         enabled: bool,
     },
     OctagramContext {
@@ -147,8 +144,7 @@ pub(crate) struct SettingsState {
     log_level: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     dictionaries: Option<Vec<DictionaryItem>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    octagram_models: Option<Vec<OctagramModelItem>>,
+    octagram_model: Option<OctagramModelItem>,
     /// Enabled input-mode toggle preset key ids from config.json.
     toggle_input_shortcuts: Vec<ToggleShortcutKey>,
     paging_shortcuts: Vec<PagingShortcut>,

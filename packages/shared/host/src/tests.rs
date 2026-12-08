@@ -341,12 +341,13 @@ macro_rules! yivacy_tests {
             };
             assert!(!unstaged_payload.exists());
 
-            // Staged -> published -> selected in RuntimeConfig -> removed cleanly.
+            // Staged -> replaced (published and selected) -> removed cleanly.
             let staged = root
                 .stage_octagram_model(&b"gram-bytes"[..], &serde_json::json!({"name":"m1"}))
                 .unwrap();
             let mut tx = root.transaction();
-            let (published_id, _) = tx.publish_and_enable_octagram_model(staged).unwrap();
+            let published = tx.replace_octagram_model(staged).unwrap();
+            let published_id = published.octagram_model_id.unwrap();
             assert!(published_id.starts_with("import-"));
             assert_eq!(
                 tx.root.read_runtime_config().unwrap().unwrap().octagram_model_id.as_deref(),
@@ -354,30 +355,40 @@ macro_rules! yivacy_tests {
             );
             assert_eq!(std::fs::read(tx.root.octagram_model(&published_id).unwrap()).unwrap(), b"gram-bytes");
 
-            // Invalid/system id cannot be removed.
+            // Replacing the installed model leaves a single model directory.
+            let staged_replacement = root
+                .stage_octagram_model(&b"gram-replacement"[..], &serde_json::json!({"name":"m2"}))
+                .unwrap();
+            let replaced = tx.replace_octagram_model(staged_replacement).unwrap();
+            let replaced_id = replaced.octagram_model_id.unwrap();
+            assert_ne!(replaced_id, published_id);
+            assert!(!tx.root.octagram_model(&published_id).unwrap().exists());
             assert_eq!(
-                tx.remove_octagram_model("builtin").unwrap_err().kind,
-                DataError::InvalidIdentifier
+                std::fs::read(tx.root.octagram_model(&replaced_id).unwrap()).unwrap(),
+                b"gram-replacement"
             );
 
-            let after_remove = tx.remove_octagram_model(&published_id).unwrap();
-            assert_eq!(after_remove.and_then(|c| c.octagram_model_id), None);
-            assert!(!tx.root.octagram_model(&published_id).unwrap().exists());
-
-            // remove_octagram_model skips an existing non-empty quarantine directory matching the next serial.
-            let staged_retry = root
-                .stage_octagram_model(&b"gram-retry"[..], &serde_json::json!({"name":"m2"}))
-                .unwrap();
-            let published_retry_id = tx.publish_octagram_model(staged_retry).unwrap();
+            // Removal skips an existing non-empty quarantine directory matching the next serial.
             let staging = staging_parent(tx.root).unwrap();
             let colliding_serial = NEXT_STAGE.load(std::sync::atomic::Ordering::Relaxed);
             let colliding_dir = staging.join(format!("remove-{}-{colliding_serial}", std::process::id()));
             std::fs::create_dir_all(&colliding_dir).unwrap();
             std::fs::write(colliding_dir.join("leftover"), b"stale").unwrap();
-            tx.remove_octagram_model(&published_retry_id).unwrap();
-            assert!(!tx.root.octagram_model(&published_retry_id).unwrap().exists());
+            tx.remove_octagram_model().unwrap();
+            assert!(!tx.root.octagram_model(&replaced_id).unwrap().exists());
             assert!(colliding_dir.is_dir());
             let _ = std::fs::remove_dir_all(&colliding_dir);
+
+            // A configured non-import id cannot be removed.
+            tx.update_runtime_config(|config| {
+                config.octagram_model_id = Some("builtin".to_owned());
+                Ok::<(), crate::ConfigError>(())
+            })
+            .unwrap();
+            assert_eq!(
+                tx.remove_octagram_model().unwrap_err().kind,
+                DataError::InvalidIdentifier
+            );
 
             // Dead-PID leftover staging dir is swept while current PID staging dir survives.
             let dead = staging.join("stage-4294967290-99");

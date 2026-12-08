@@ -12,7 +12,7 @@ import {
 test("GuidePage walks step-by-step through welcome, dictionary, octagram, and completion layers", async () => {
   const state = createSampleSettings({
     dictionaries: [{ file: "rime_ice.dict.yaml", name: "rime_ice", rows: 0, stale: false }],
-    octagram_models: [{ id: "m1", name: "万象模型", bytes: 1024, enabled: true }],
+    octagram_model: { id: "m1", name: "万象模型", bytes: 1024, enabled: true },
   });
   const openedLinks = [];
   const dom = installUiDom({

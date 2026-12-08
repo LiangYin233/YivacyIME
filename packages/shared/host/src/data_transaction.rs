@@ -197,82 +197,67 @@ impl DataTransaction<'_> {
         config_file::write(&self.root.ui_preferences_path(), value)
     }
 
-    /// Publishes an Octagram model without selecting it in runtime config.
-    /// Disabling automatic selection lets imports succeed even if `config.json` is malformed.
-    pub fn publish_octagram_model(
+    /// Publishes and selects an Octagram model, replacing the installed one.
+    ///
+    /// Only one model may be installed at a time, so any previously published
+    /// model directory is removed after the new model becomes the referenced one.
+    pub fn replace_octagram_model(
         &mut self,
         staged: StagedResource,
-    ) -> Result<String, ConfigError> {
-        let (id, _) = self.publish_octagram_inner(staged, false)?;
-        Ok(id)
-    }
-
-    /// Publishes an Octagram model and selects it in the persisted runtime config.
-    pub fn publish_and_enable_octagram_model(
-        &mut self,
-        staged: StagedResource,
-    ) -> Result<(String, RuntimeConfig), ConfigError> {
-        let (id, config) = self.publish_octagram_inner(staged, true)?;
-        Ok((
-            id,
-            config.expect("enabled Octagram publication writes runtime config"),
-        ))
-    }
-
-    fn publish_octagram_inner(
-        &mut self,
-        staged: StagedResource,
-        enable: bool,
-    ) -> Result<(String, Option<RuntimeConfig>), ConfigError> {
+    ) -> Result<RuntimeConfig, ConfigError> {
         let resource_root = self.root.octagram_models_dir();
         std::fs::create_dir_all(&resource_root)
             .map_err(|error| ConfigError::new(&resource_root, DataError::Io, error))?;
 
-        let stored_config =
-            match config_file::read::<RuntimeConfig>(&self.root.desired_config_path()) {
-                Ok(config) => config,
-                Err(error)
-                    if !enable
-                        && matches!(error.kind, DataError::Parse | DataError::InvalidConfig) =>
-                {
-                    None
-                }
-                Err(error) => return Err(error),
-            };
-        let reserved = stored_config
-            .as_ref()
-            .map(|config| config.octagram_model_id.as_slice())
-            .unwrap_or(&[]);
-        let id = files::next_import_id(&resource_root, reserved)
+        let mut config = config_file::read::<RuntimeConfig>(&self.root.desired_config_path())?
+            .unwrap_or_default();
+        let id = files::next_import_id(&resource_root, &[])
             .map_err(|error| ConfigError::new(&resource_root, error, "no available import id"))?;
-        let mut config = enable.then(|| stored_config.unwrap_or_default());
         let target = resource_root.join(&id);
         std::fs::rename(&staged.directory, &target)
             .map_err(|error| ConfigError::new(&target, DataError::Io, error))?;
 
-        if let Some(config) = config.as_mut() {
-            config.octagram_model_id = Some(id.clone());
-            if let Err(error) = config_file::write(&self.root.desired_config_path(), config) {
-                let _ = std::fs::remove_dir_all(&target);
-                return Err(error);
+        config.octagram_model_id = Some(id.clone());
+        if let Err(error) = config_file::write(&self.root.desired_config_path(), &config) {
+            let _ = std::fs::remove_dir_all(&target);
+            return Err(error);
+        }
+
+        // The config now references the new model, so older imported directories
+        // are unreferenced. Deletion is best-effort because a running engine may
+        // still hold the previous payload open.
+        if let Ok(entries) = std::fs::read_dir(&resource_root) {
+            for entry in entries.flatten() {
+                let is_other_import = entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with("import-") && name != id);
+                if is_other_import {
+                    let _ = std::fs::remove_dir_all(entry.path());
+                }
             }
         }
-        Ok((id, config))
+        Ok(config)
     }
 
-    pub fn remove_octagram_model(
-        &mut self,
-        id: &str,
-    ) -> Result<Option<RuntimeConfig>, ConfigError> {
+    /// Removes the installed Octagram model and clears its selection.
+    pub fn remove_octagram_model(&mut self) -> Result<Option<RuntimeConfig>, ConfigError> {
         let models_dir = self.root.octagram_models_dir();
-        if !id.starts_with("import-") || !validate_identifier(id) {
+        let mut config = config_file::read::<RuntimeConfig>(&self.root.desired_config_path())?;
+        let Some(id) = config
+            .as_ref()
+            .and_then(|config| config.octagram_model_id.clone())
+        else {
+            return Ok(config);
+        };
+        if !id.starts_with("import-") || !validate_identifier(&id) {
             return Err(ConfigError::new(
                 &models_dir,
                 DataError::InvalidIdentifier,
                 "invalid imported octagram model id",
             ));
         }
-        let target = models_dir.join(id);
+        let target = models_dir.join(&id);
         if !target.is_dir() {
             return Err(ConfigError::new(
                 &target,
@@ -286,15 +271,8 @@ impl DataTransaction<'_> {
         std::fs::create_dir_all(&staging)
             .map_err(|error| ConfigError::new(&staging, DataError::Io, error))?;
 
-        let mut config = config_file::read::<RuntimeConfig>(&self.root.desired_config_path())?;
-        let deselected = config.as_mut().is_some_and(|config| {
-            let matched = config.octagram_model_id.as_deref() == Some(id);
-            if matched {
-                config.octagram_model_id = None;
-            }
-            matched
-        });
-        if let Some(config_ref) = config.as_ref().filter(|_| deselected) {
+        if let Some(config_ref) = config.as_mut() {
+            config_ref.octagram_model_id = None;
             config_file::write(&self.root.desired_config_path(), config_ref)?;
         }
 
@@ -317,8 +295,8 @@ impl DataTransaction<'_> {
                     continue;
                 }
                 Err(error) => {
-                    if let Some(config_mut) = config.as_mut().filter(|_| deselected) {
-                        config_mut.octagram_model_id = Some(id.to_owned());
+                    if let Some(config_mut) = config.as_mut() {
+                        config_mut.octagram_model_id = Some(id.clone());
                         config_file::write(&self.root.desired_config_path(), config_mut)?;
                     }
                     return Err(ConfigError::new(&target, DataError::Io, error));

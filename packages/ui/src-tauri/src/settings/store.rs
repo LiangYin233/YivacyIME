@@ -2,7 +2,7 @@
 
 use crate::error::UiError;
 use crate::settings::abbreviations::{self, AbbreviationPreset};
-use crate::settings::catalog::{discover_dictionaries, discover_octagram_models};
+use crate::settings::catalog::{discover_dictionaries, discover_octagram_model};
 use crate::settings::{dictionaries, octagram, SettingsChange, SettingsState};
 use crate::ui_preferences::{self, CandidateTagConfig, CandidateUiConfig, UiPreferences};
 use yivacy_host::key_mappings::{PagingShortcut, ToggleShortcutKey};
@@ -15,7 +15,6 @@ use yivacy_host::{
 pub(crate) enum SettingsResources {
     None,
     Dictionaries,
-    Octagram,
     All,
 }
 
@@ -78,9 +77,9 @@ impl SettingsStateStore {
             ImportOctagramModel { path } => {
                 octagram::import_octagram_model_from_path(self.root(), std::path::Path::new(&path))
             }
-            RemoveOctagramModel { id } => octagram::remove_octagram_model(self.root(), &id),
-            OctagramModelEnabled { id, enabled } => {
-                octagram::set_octagram_model_enabled(self.root(), &id, enabled)
+            RemoveOctagramModel => octagram::remove_octagram_model(self.root()),
+            OctagramModelEnabled { enabled } => {
+                octagram::set_octagram_model_enabled(self.root(), enabled)
             }
             OctagramContext { enabled } => self.update_engine_parameters(|engine| {
                 engine.octagram.context_enabled = enabled;
@@ -383,7 +382,7 @@ fn settings_from_parts(
         data_dir: root.path().to_string_lossy().into_owned(),
         log_level: config.log_level.clone(),
         dictionaries: None,
-        octagram_models: None,
+        octagram_model: discover_octagram_model(root, config.octagram_model_id.as_deref()),
         paging_shortcuts: config.paging_shortcuts.clone(),
     };
     if matches!(
@@ -391,15 +390,6 @@ fn settings_from_parts(
         SettingsResources::Dictionaries | SettingsResources::All
     ) {
         settings.dictionaries = Some(discover_dictionaries(root));
-    }
-    if matches!(
-        resources,
-        SettingsResources::Octagram | SettingsResources::All
-    ) {
-        settings.octagram_models = Some(discover_octagram_models(
-            root,
-            config.octagram_model_id.as_deref(),
-        ));
     }
     settings
 }

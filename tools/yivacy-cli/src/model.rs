@@ -7,23 +7,16 @@ use yivacy_types::ErrorCode;
 /// Octagram model commands.
 #[derive(Subcommand)]
 pub(super) enum ModelCommand {
-    /// Validate and publish a `.gram` model into the data directory.
+    /// Validate and replace the installed `.gram` model in the data directory.
     Import {
         source: PathBuf,
         #[arg(long)]
         data_dir: PathBuf,
-        /// Select the model after publishing it.
-        #[arg(long)]
-        enable: bool,
     },
 }
 
 pub(super) fn run_model(command: ModelCommand) -> i32 {
-    let ModelCommand::Import {
-        source,
-        data_dir,
-        enable,
-    } = command;
+    let ModelCommand::Import { source, data_dir } = command;
     let source = source.as_path();
     let Ok(root) = DataRoot::from_path(&data_dir) else {
         eprintln!("model import requires an absolute data directory");
@@ -56,25 +49,11 @@ pub(super) fn run_model(command: ModelCommand) -> i32 {
         return if error.code() == ErrorCode::Io { 4 } else { 3 };
     }
     let mut transaction = root.transaction();
-    let published = if enable {
-        transaction
-            .publish_and_enable_octagram_model(staged)
-            .map(|(id, _)| id)
-    } else {
-        transaction.publish_octagram_model(staged)
-    };
-    let id = match published {
-        Ok(id) => id,
-        Err(_) => {
-            eprintln!("Octagram model could not be published");
-            return 4;
-        }
-    };
-    println!(
-        "imported Octagram model {:?} as {id}{}",
-        metadata.name,
-        if enable { " and enabled it" } else { "" }
-    );
+    if transaction.replace_octagram_model(staged).is_err() {
+        eprintln!("Octagram model could not be published");
+        return 4;
+    }
+    println!("imported Octagram model {:?} and enabled it", metadata.name);
     0
 }
 

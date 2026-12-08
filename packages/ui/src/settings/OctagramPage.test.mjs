@@ -10,7 +10,9 @@ import {
 } from "../test-support.mjs";
 
 test("OctagramPage dispatches typed octagram_context and reranker toggle changes", async () => {
-  let state = createSampleSettings();
+  let state = createSampleSettings({
+    octagram_model: { id: "import-model-1", name: "日常模型", bytes: 1024, enabled: true },
+  });
 
   const dom = installUiDom({
     tauri: true,
@@ -21,6 +23,13 @@ test("OctagramPage dispatches typed octagram_context and reranker toggle changes
         const { change } = args;
         if (change.type === "octagram_context") {
           state = { ...state, octagram_context_enabled: change.enabled };
+        } else if (change.type === "octagram_model_enabled") {
+          state = {
+            ...state,
+            octagram_model: state.octagram_model
+              ? { ...state.octagram_model, enabled: change.enabled }
+              : null,
+          };
         } else if (change.type === "reranker") {
           state = { ...state, reranker_enabled: change.enabled };
         } else if (change.type === "reranker_context") {
@@ -87,6 +96,22 @@ test("OctagramPage dispatches typed octagram_context and reranker toggle changes
       // The context switch keeps its stored value but is inert without the main switch.
       assert.equal(contextToggle.checked, false);
       assert.equal(contextToggle.disabled, true);
+
+      const modelToggle = mounted.container.querySelector('.octagram-row input[type="checkbox"]');
+      assert.ok(modelToggle);
+      assert.equal(modelToggle.checked, true);
+      assert.match(mounted.container.querySelector(".table-summary").textContent, /已启用/);
+
+      await clickElement(modelToggle);
+      await flushUi(2);
+
+      const modelToggleAfter = mounted.container.querySelector('.octagram-row input[type="checkbox"]');
+      assert.equal(modelToggleAfter.checked, false);
+      assert.match(mounted.container.querySelector(".table-summary").textContent, /已停用/);
+      const modelUpdate = dom.bridge.invokeCalls
+        .filter((call) => call.cmd === "settings_update")
+        .at(-1);
+      assert.deepEqual(modelUpdate.args.change, { type: "octagram_model_enabled", enabled: false });
     } finally {
       await mounted.unmount();
     }

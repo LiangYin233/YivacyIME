@@ -9,20 +9,12 @@ import type {
   UserDictionaryPage,
 } from "../types";
 
-const PREVIEW_OCTAGRAM_MODELS: OctagramModelItem[] = [
-  {
-    id: "preview-octagram-daily",
-    name: "日常表达搭配",
-    bytes: 3_187_456,
-    enabled: true,
-  },
-  {
-    id: "preview-octagram-news",
-    name: "新闻语料搭配",
-    bytes: 8_460_288,
-    enabled: false,
-  },
-];
+const PREVIEW_OCTAGRAM_MODEL: OctagramModelItem = {
+  id: "preview-octagram-daily",
+  name: "日常表达搭配",
+  bytes: 3_187_456,
+  enabled: true,
+};
 
 const PREVIEW_USER_DICTIONARY_COUNTS: UserDictionaryCounts = {
   permanent_count: 5,
@@ -88,7 +80,7 @@ const defaultSettings: SettingsState = {
   data_dir: previewDataDirectory,
   log_level: "warn",
   dictionaries: [],
-  octagram_models: PREVIEW_OCTAGRAM_MODELS,
+  octagram_model: PREVIEW_OCTAGRAM_MODEL,
   toggle_input_shortcuts: ["left_shift", "right_shift"],
   paging_shortcuts: ["page_up_down", "minus_equals"],
 };
@@ -119,8 +111,8 @@ function loadPreviewSettings(): SettingsState {
       };
       merged.data_dir = previewDataDirectory;
       merged.dictionaries = merged.dictionaries.filter((item) => item.file.endsWith(".dict.yaml"));
-      if (merged.octagram_models.length === 0) {
-        merged.octagram_models = structuredClone(PREVIEW_OCTAGRAM_MODELS);
+      if (merged.octagram_model === undefined) {
+        merged.octagram_model = structuredClone(PREVIEW_OCTAGRAM_MODEL);
       }
       return merged;
     }
@@ -196,23 +188,21 @@ function applyPreviewChange(current: SettingsState, change: SettingsChange): Set
       break;
     case "import_octagram_model": {
       const fileName = change.path.split(/[\\/]/).pop() || change.path;
-      draft.octagram_models = draft.octagram_models.map((model) => ({ ...model, enabled: false }));
-      draft.octagram_models.push({
+      draft.octagram_model = {
         id: `octagram-preview-${Date.now()}`,
         name: fileName.replace(/\.[^.]+$/, ""),
         bytes: 0,
         enabled: true,
-      });
+      };
       break;
     }
     case "remove_octagram_model":
-      draft.octagram_models = draft.octagram_models.filter((model) => model.id !== change.id);
+      draft.octagram_model = null;
       break;
     case "octagram_model_enabled":
-      draft.octagram_models = draft.octagram_models.map((model) => ({
-        ...model,
-        enabled: model.id === change.id && change.enabled,
-      }));
+      if (draft.octagram_model) {
+        draft.octagram_model = { ...draft.octagram_model, enabled: change.enabled };
+      }
       break;
     case "octagram_context":
       draft.octagram_context_enabled = change.enabled;

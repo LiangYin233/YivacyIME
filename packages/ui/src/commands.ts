@@ -5,8 +5,8 @@ import type {
   UserDictionarySort,
 } from "./types";
 
-type SettingsUpdate = Omit<SettingsState, "dictionaries" | "octagram_models">
-  & Partial<Pick<SettingsState, "dictionaries" | "octagram_models">>;
+type SettingsUpdate = Omit<SettingsState, "dictionaries">
+  & Partial<Pick<SettingsState, "dictionaries">>;
 type Command<Args, Result> = { args: Args; result: Result };
 
 export type SettingsChange =
@@ -23,8 +23,8 @@ export type SettingsChange =
   | { type: "remove_dictionary"; file: string }
   | { type: "rebuild_dictionary" }
   | { type: "import_octagram_model"; path: string }
-  | { type: "remove_octagram_model"; id: string }
-  | { type: "octagram_model_enabled"; id: string; enabled: boolean }
+  | { type: "remove_octagram_model" }
+  | { type: "octagram_model_enabled"; enabled: boolean }
   | { type: "octagram_context"; enabled: boolean }
   | { type: "reranker"; enabled: boolean }
   | { type: "reranker_context"; enabled: boolean };

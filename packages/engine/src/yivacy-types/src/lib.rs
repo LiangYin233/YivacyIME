@@ -38,8 +38,8 @@ pub type SharedResourceBytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
 pub const MAX_PREEDIT_UTF16: usize = 256;
 /// Maximum UTF-16 length of one committed string.
 pub const MAX_COMMIT_UTF16: usize = 1024;
-/// Maximum number of Unicode scalar values in a dictionary entry.
-pub const MAX_ENTRY_CHARS: usize = 256;
+/// Maximum number of Unicode scalar values in a dictionary entry or its annotation.
+pub const MAX_ENTRY_CHARS: usize = 32;
 
 /// Checks the text shared by dictionary and user-learning entries.
 pub fn is_valid_entry_text(text: &str) -> bool {

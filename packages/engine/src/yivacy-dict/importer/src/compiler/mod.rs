@@ -360,8 +360,12 @@ impl BuildState {
         };
         let raw_text = fields.text;
         let text = self.to_simplified(raw_text.as_ref()).into_owned();
+        if text.is_empty() {
+            self.error(file, line_number, "text_is_empty");
+            return false;
+        }
         if !is_valid_entry_text(&text) {
-            self.error(file, line_number, "text_is_empty_or_too_long");
+            self.warn(file, line_number, "text_too_long");
             return false;
         }
         let weight = match fields.weight {
@@ -381,7 +385,7 @@ impl BuildState {
             .as_deref()
             .is_some_and(|value| !is_valid_entry_text(value))
         {
-            self.error(file, line_number, "annotation_is_too_long");
+            self.warn(file, line_number, "annotation_too_long");
             return false;
         }
 
@@ -392,9 +396,13 @@ impl BuildState {
             annotation: annotation.as_deref(),
         };
         match fields.code {
-            Some(raw_code) => {
-                self.push_explicit_code_row(target, literal_codes, &text, raw_code.as_ref())
-            }
+            Some(raw_code) => self.push_explicit_code_row(
+                target,
+                literal_codes,
+                raw_text.as_ref(),
+                &text,
+                raw_code.as_ref(),
+            ),
             None => self.push_auto_pinyin_row(target, raw_text.as_ref(), &text),
         }
     }
@@ -403,6 +411,7 @@ impl BuildState {
         &mut self,
         target: RowTarget<'_>,
         literal_codes: bool,
+        raw_text: &str,
         text: &str,
         raw_code: &str,
     ) -> bool {
@@ -411,8 +420,15 @@ impl BuildState {
                 self.push_entry(target, entry);
                 true
             }
-            Err(RowIssue::InvalidLength) => {
-                self.error(target.file, target.line_number, "code_is_empty_or_too_long");
+            Err(RowIssue::Empty) if !literal_codes => {
+                self.push_auto_pinyin_row(target, raw_text, text)
+            }
+            Err(RowIssue::Empty) => {
+                self.warn(target.file, target.line_number, "code_is_empty");
+                false
+            }
+            Err(RowIssue::TooLong) => {
+                self.warn(target.file, target.line_number, "code_too_long");
                 false
             }
             Err(RowIssue::UnsupportedCode) => {
@@ -435,7 +451,7 @@ impl BuildState {
             }
         };
         let Some(entries) = plan.entries(text, target.weight) else {
-            self.error(target.file, target.line_number, "code_is_empty_or_too_long");
+            self.warn(target.file, target.line_number, "code_too_long");
             return false;
         };
         for entry in entries {
@@ -465,7 +481,8 @@ impl BuildState {
 }
 
 enum RowIssue {
-    InvalidLength,
+    Empty,
+    TooLong,
     UnsupportedCode,
 }
 
@@ -494,8 +511,11 @@ fn explicit_entry(
     } else {
         (Vec::new(), Cow::Borrowed(normalized_raw_code.as_str()))
     };
-    if raw_joined.is_empty() || raw_joined.chars().count() > MAX_CODE_LENGTH {
-        return Err(RowIssue::InvalidLength);
+    if raw_joined.is_empty() {
+        return Err(RowIssue::Empty);
+    }
+    if raw_joined.chars().count() > MAX_CODE_LENGTH {
+        return Err(RowIssue::TooLong);
     }
     if !raw_joined.bytes().all(|byte| byte.is_ascii_lowercase()) {
         return Err(RowIssue::UnsupportedCode);

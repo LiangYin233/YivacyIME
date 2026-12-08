@@ -133,7 +133,7 @@ fn compiles_and_merges_yaml_dicts_and_drops_image_when_any_row_errors() {
     let pinyin: Vec<_> = report.dictionary.lookup("pinyin", 10).collect();
     assert_eq!(pinyin[0].text(), "拼音");
 
-    // Invalid weights emit a Warning and skip the row; Error severity (such as invalid code) drops the image.
+    // Invalid weights emit a Warning and skip the row; Error severity (such as empty text) drops the image.
     let skip_weight = "---\nname: skip_weight\n...\n正常\tzheng chang\t10\n百分\tbai fen\t50%\n坏权\thuai quan\t-5\n单位\tdan wei\t10s\n";
     let skipped_report = build_sources(
         [
@@ -198,10 +198,14 @@ fn compiles_and_merges_yaml_dicts_and_drops_image_when_any_row_errors() {
     );
     assert_eq!(warned_report.dictionary.lookup("c", 10).count(), 0);
 
+    // Empty text stays fatal, so the whole image is dropped.
     let failed = build_sources(
         [
             source_input("a.dict.yaml", a),
-            source_input("bad.dict.yaml", "---\nname: bad\n...\n坏码\t\t10\n"),
+            source_input(
+                "bad.dict.yaml",
+                "---\nname: bad\ncolumns: [code, text, weight]\n...\nbad\t\t10\n",
+            ),
         ],
         BuildOptions::default(),
     )
@@ -209,7 +213,7 @@ fn compiles_and_merges_yaml_dicts_and_drops_image_when_any_row_errors() {
     assert!(failed
         .diagnostics
         .iter()
-        .any(|d| d.severity == DiagnosticSeverity::Error));
+        .any(|d| d.severity == DiagnosticSeverity::Error && d.message == "text_is_empty"));
     assert_eq!(failed.dictionary.candidate_count(), 0);
     assert_eq!(failed.manifest.total_rows, 0);
 }
@@ -547,8 +551,8 @@ fn auto_generates_multi_pinyin_for_codeless_columns_and_default_headers() {
     assert_eq!(make[0].text(), "make");
     assert!(!make[0].reading_is_authoritative());
 
-    // Default header without explicit `columns:` supports omitted code rows,
-    // rejects invalid weights with Warning, and drops image if explicit code is empty.
+    // Default header without explicit `columns:` supports omitted code rows and
+    // rejects invalid weights with a Warning.
     let mixed_report = build_source(
         "default_mixed.dict.yaml",
         "---\nname: default_mixed\n...\n\
@@ -695,4 +699,78 @@ fn caps_auto_pinyin_polyphone_expansion_and_converts_traditional_entries_to_simp
     assert_eq!(rows[0].text(), "测试");
     assert_eq!(rows[0].weight(), 90);
     assert_eq!(rows[0].annotation(), Some("繁体注释"));
+}
+
+#[test]
+fn warns_and_skips_overlong_text_code_and_annotation_rows() {
+    use yivacy_types::MAX_ENTRY_CHARS;
+
+    let long_text = "好".repeat(MAX_ENTRY_CHARS + 1);
+    let long_code = "a".repeat(MAX_CODE_LENGTH + 1);
+    let long_annotation = "注".repeat(MAX_ENTRY_CHARS + 1);
+    let report = build_source(
+        "limits.dict.yaml",
+        format!(
+            "---\nname: limits\ncolumns: [text, code, weight, annotation]\n...\n\
+             正常\tzheng chang\t10\t\n\
+             {long_text}\tchang bian ma\t10\t\n\
+             好码\t{long_code}\t10\t\n\
+             好注\thao zhu\t10\t{long_annotation}\n"
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(report.error_count, 0);
+    assert_eq!(report.warning_count, 3);
+    let messages: Vec<&str> = report
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        ["text_too_long", "code_too_long", "annotation_too_long"]
+    );
+    assert_eq!(report.manifest.total_rows, 1);
+    assert_eq!(report.dictionary.lookup("zhengchang", 8).count(), 1);
+
+    // Exactly `MAX_ENTRY_CHARS` is still accepted.
+    let boundary_text = "好".repeat(MAX_ENTRY_CHARS);
+    let boundary = build_source(
+        "boundary.dict.yaml",
+        format!("---\nname: boundary\n...\n{boundary_text}\thao\n").as_bytes(),
+    )
+    .unwrap();
+    assert!(boundary.diagnostics.is_empty());
+    assert_eq!(boundary.dictionary.lookup("hao", 8).count(), 1);
+
+    // An empty explicit code falls back to inferred pinyin instead of failing the build.
+    let inferred = build_source(
+        "empty_code.dict.yaml",
+        "---\nname: empty_code\n...\n补词\t\t4\n".as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(inferred.error_count, 0);
+    assert!(inferred.diagnostics.is_empty());
+    assert_eq!(
+        inferred
+            .dictionary
+            .lookup("buci", 8)
+            .next()
+            .unwrap()
+            .weight(),
+        4
+    );
+
+    // Literal codes cannot be inferred, so an empty one skips the row with a warning.
+    let literal = build_source(
+        "literal_empty.dict.yaml",
+        "---\nname: literal_empty\nyivacy_code_kind: literal\ncolumns: [text, code, weight]\n...\n好\t\t10\n"
+            .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(literal.error_count, 0);
+    assert!(literal.diagnostics.iter().any(|diagnostic| {
+        diagnostic.severity == DiagnosticSeverity::Warning && diagnostic.message == "code_is_empty"
+    }));
 }

@@ -3,7 +3,8 @@ macro_rules! yivacy_tests {
         use super::*;
         use crate::engine::{
             decode_engine_response_frame, encode_framed_engine_response_into,
-            encode_framed_ui_push_append_into, encode_framed_ui_push_snapshot_into, EngineResponse,
+            encode_framed_ui_push_append_into, encode_framed_ui_push_snapshot_into,
+            CandidateOverrideKind, EngineResponse,
         };
 
         #[test]
@@ -232,9 +233,8 @@ macro_rules! yivacy_tests {
             for action in [
                 CandidateAction::Block,
                 CandidateAction::Pin,
-                CandidateAction::Boost,
-                CandidateAction::Lower,
                 CandidateAction::DeleteUserEntry,
+                CandidateAction::AdjustCount { delta: -1 },
             ] {
                 let request = EngineRequest::UiCandidateAction(CandidateActionRequest {
                     candidate_id: 7,
@@ -281,8 +281,8 @@ macro_rules! yivacy_tests {
                     CandidateOverrideRow {
                         code: "zhongguo".into(),
                         text: "中国".into(),
-                        kind: CandidateOverrideKind::Boost,
-                        weight: yivacy_rules::BOOST_Q16,
+                        kind: CandidateOverrideKind::Blocked,
+                        weight: 0,
                     },
                 ],
             });

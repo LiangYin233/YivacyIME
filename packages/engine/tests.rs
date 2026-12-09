@@ -1950,16 +1950,6 @@ macro_rules! yivacy_tests {
             for (action, kind, weight) in [
                 (CandidateAction::Block, CandidateOverrideKind::Blocked, 0),
                 (CandidateAction::Pin, CandidateOverrideKind::Pinned, 0),
-                (
-                    CandidateAction::Boost,
-                    CandidateOverrideKind::Boost,
-                    yivacy_rules::BOOST_Q16,
-                ),
-                (
-                    CandidateAction::Lower,
-                    CandidateOverrideKind::Lower,
-                    yivacy_rules::LOWER_Q16,
-                ),
             ] {
                 let outcome = session.apply_candidate_action(nihao_id, action).unwrap();
                 assert_eq!(outcome.code, "nihao");
@@ -1992,6 +1982,85 @@ macro_rules! yivacy_tests {
                 .entries
                 .iter()
                 .any(|entry| entry.text == "泥嚎" && entry.kind == CandidateOverrideKind::Pinned));
+        }
+
+        #[test]
+        fn adjust_count_action_targets_the_layer_of_the_candidate() {
+            let db = TempDb::new("candidate-action-count");
+            let store = Arc::new(LearningStore::open(db.path()).unwrap());
+            let engine = make_engine(Arc::clone(&store), ExtensionConfig::default());
+            let mut session = engine.new_session();
+
+            let typed = session.handle(Action::InsertText("nihao".into())).unwrap();
+            let nihao_id = typed
+                .candidates
+                .iter()
+                .find(|candidate| candidate.text == "你好")
+                .expect("nihao recalls 你好")
+                .id;
+
+            // A dictionary word counts in the dynamic frequency layer.
+            session
+                .apply_candidate_action(nihao_id, CandidateAction::AdjustCount { delta: 2 })
+                .unwrap();
+            assert_eq!(
+                store
+                    .dictionary_page(
+                        yivacy_user::UserDictionaryLayer::Frequency,
+                        0,
+                        8,
+                        yivacy_user::UserDictionarySort::Alphabetical,
+                        String::new()
+                    )
+                    .unwrap()
+                    .entries[0]
+                    .frequency,
+                Some(2)
+            );
+            assert_eq!(
+                store
+                    .dictionary_page(
+                        yivacy_user::UserDictionaryLayer::Permanent,
+                        0,
+                        8,
+                        yivacy_user::UserDictionarySort::Alphabetical,
+                        String::new()
+                    )
+                    .unwrap()
+                    .total_count,
+                0
+            );
+
+            // The same word becomes a user dictionary word, so it counts there.
+            let bytes = r#"{"entries":[{"code":"nihao","text":"你好","reading":["ni","hao"],"weight":1}],"unsupported":0}"#.as_bytes();
+            store
+                .import_permanent_dictionary(bytes, |_, _| false)
+                .unwrap();
+            session.refresh_candidates().unwrap();
+            let refreshed = session.handle(Action::InsertText("".into())).unwrap();
+            let user_id = refreshed
+                .candidates
+                .iter()
+                .find(|candidate| candidate.text == "你好")
+                .expect("nihao still recalls 你好")
+                .id;
+            session
+                .apply_candidate_action(user_id, CandidateAction::AdjustCount { delta: 3 })
+                .unwrap();
+            assert_eq!(
+                store
+                    .dictionary_page(
+                        yivacy_user::UserDictionaryLayer::Permanent,
+                        0,
+                        8,
+                        yivacy_user::UserDictionarySort::Alphabetical,
+                        String::new()
+                    )
+                    .unwrap()
+                    .entries[0]
+                    .frequency,
+                Some(4)
+            );
         }
 
         #[test]
@@ -2317,9 +2386,7 @@ macro_rules! yivacy_tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         use yivacy_dict::{DictionaryEntry, MemoryDictionary};
         use yivacy_extensions::{ExtensionResources, LocalDateTime};
-        use yivacy_rules::{
-            CandidateOverrideKind, EngineParameters, ExtensionConfig, BOOST_Q16, LOWER_Q16,
-        };
+        use yivacy_rules::{CandidateOverrideKind, EngineParameters, ExtensionConfig};
         use yivacy_user::LearningStore;
 
         struct TempComputeDb(std::path::PathBuf);
@@ -2467,55 +2534,6 @@ macro_rules! yivacy_tests {
                 .map(|candidate| candidate.text.as_str())
                 .collect();
             assert_eq!(rest, expected);
-        }
-
-        #[test]
-        fn boost_and_lower_shift_the_ranking_score_by_their_fixed_offsets() {
-            let db = TempComputeDb::new("weights");
-            let store = Arc::new(LearningStore::open(db.path()).unwrap());
-            let engine = make_compute_engine(Some(Arc::clone(&store)));
-
-            // 你好 is also reachable as 你 + 好, so the winning path may be composed
-            // instead of the dictionary edge; the offset must not depend on that.
-            for (input, text) in [("hanyu", "汉语"), ("nihao", "你好")] {
-                let baseline = engine.compute(&compute_input(input), None).unwrap().unwrap();
-                let code = override_key(&baseline, text);
-                assert_eq!(code, input);
-                let score_of = |computation: &CandidateComputation| {
-                    computation
-                        .candidates
-                        .iter()
-                        .find(|candidate| candidate.text == text)
-                        .unwrap_or_else(|| panic!("{text} stays recalled"))
-                        .score_q16
-                };
-                let baseline_score = score_of(&baseline);
-
-                store
-                    .set_override(
-                        code.clone(),
-                        text.to_owned(),
-                        CandidateOverrideKind::Boost,
-                        BOOST_Q16,
-                    )
-                    .unwrap();
-                let boosted = engine.compute(&compute_input(input), None).unwrap().unwrap();
-                let boosted_score = score_of(&boosted);
-
-                store
-                    .set_override(
-                        code,
-                        text.to_owned(),
-                        CandidateOverrideKind::Lower,
-                        LOWER_Q16,
-                    )
-                    .unwrap();
-                let lowered = engine.compute(&compute_input(input), None).unwrap().unwrap();
-                let lowered_score = score_of(&lowered);
-
-                assert_eq!(boosted_score - baseline_score, BOOST_Q16, "{text}");
-                assert_eq!(lowered_score - baseline_score, LOWER_Q16, "{text}");
-            }
         }
 
         #[test]

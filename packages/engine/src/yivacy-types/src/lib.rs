@@ -494,12 +494,13 @@ pub enum CandidateAction {
     Block,
     /// Move the candidate to the front of every list that recalls it.
     Pin,
-    /// Add the fixed boost offset to the candidate's ranking score.
-    Boost,
-    /// Subtract the fixed lower offset from the candidate's ranking score.
-    Lower,
     /// Remove the candidate's rows from both user dictionary layers.
     DeleteUserEntry,
+    /// Change the candidate's stored usage count by `delta`.
+    ///
+    /// A user dictionary word adjusts its permanent row, any other candidate
+    /// adjusts its dynamic frequency row.
+    AdjustCount { delta: i64 },
 }
 
 /// Result of one applied [`CandidateAction`].
@@ -535,6 +536,20 @@ pub trait LearningSink: Send + Sync {
 
     /// Removes every user dictionary row stored for one canonical reading and text.
     fn delete_user_entry(&self, _code: &str, _text: &str) -> Result<u64, YivacyError> {
+        Err(YivacyError::new(ErrorCode::UnsupportedPack))
+    }
+
+    /// Changes the stored usage count of one canonical reading and text by `delta`.
+    ///
+    /// `permanent` selects the permanent user dictionary layer; otherwise the
+    /// dynamic frequency layer is adjusted.
+    fn adjust_candidate_count(
+        &self,
+        _code: &str,
+        _text: &str,
+        _permanent: bool,
+        _delta: i64,
+    ) -> Result<(), YivacyError> {
         Err(YivacyError::new(ErrorCode::UnsupportedPack))
     }
 }

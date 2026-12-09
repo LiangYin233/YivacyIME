@@ -11,18 +11,18 @@ const OVERRIDE_PAGE_SIZE = 8;
 const KIND_LABELS: Record<CandidateOverrideKind, string> = {
   blocked: "屏蔽",
   pinned: "置顶",
-  boost: "提升排名",
-  lower: "降低排名",
 };
 
-export function CandidateOverridesPage() {
-  const { engineGeneration, showToast } = useSettings();
+/** Stored candidate overrides and the switch that enables the candidate menu. */
+export function CandidateOverridePanel() {
+  const { settings, update, engineGeneration, showToast } = useSettings();
   const [pageIndex, setPageIndex] = useState(0);
   const [page, setPage] = useState<CandidateOverridePage | null>(null);
   const [loading, setLoading] = useState(true);
   const [reload, setReload] = useState(0);
   const [confirmingClear, setConfirmingClear] = useState(false);
   const [clearing, setClearing] = useState(false);
+  const menuEnabled = settings.candidate_ui.candidate_menu_enabled;
 
   const totalCount = page?.total_count ?? 0;
   const pageCount = Math.ceil(totalCount / OVERRIDE_PAGE_SIZE);
@@ -116,10 +116,28 @@ export function CandidateOverridesPage() {
         ));
 
   return (
-    <div className="page-stack">
+    <>
       <section className="section-band compact-band" aria-label="候选干预操作">
         <div className="button-row">
           <button className="secondary-button" onClick={refresh} disabled={loading}>刷新</button>
+          <label className="checkbox-pill" htmlFor="candidate-menu-enabled">
+            <input
+              id="candidate-menu-enabled"
+              type="checkbox"
+              checked={menuEnabled}
+              onChange={(event) => {
+                const candidate_ui = {
+                  ...settings.candidate_ui,
+                  candidate_menu_enabled: event.currentTarget.checked,
+                };
+                void update(
+                  { type: "candidate_ui", config: candidate_ui },
+                  event.currentTarget.checked ? "候选操作菜单已启用" : "候选操作菜单已停用",
+                );
+              }}
+            />
+            <span>启用候选操作菜单</span>
+          </label>
         </div>
         <button className="danger-button" id="overrides-clear" disabled={!page || totalCount === 0} onClick={() => setConfirmingClear(true)}>清空全部</button>
       </section>
@@ -151,7 +169,7 @@ export function CandidateOverridesPage() {
       </section>
 
       <section className="callout">
-        <div><strong>干预作用于候选</strong><p>在候选窗口中右键单击候选即可屏蔽、置顶或调整排名；这里列出全部已保存的干预项。</p></div>
+        <div><strong>干预作用于候选</strong><p>在候选窗口中把指针停在某个候选上约半秒即可打开操作菜单，可屏蔽、置顶、增减次数或删除用户词；这里列出全部已保存的干预项。</p></div>
       </section>
 
       {confirmingClear ? (
@@ -170,7 +188,7 @@ export function CandidateOverridesPage() {
             onClick={(event) => event.stopPropagation()}
           >
             <h2 id="clear-overrides-title">清空全部候选干预？</h2>
-            <p>将解除 {totalCount} 条屏蔽、置顶与排名干预，此操作无法撤销。</p>
+            <p>将解除 {totalCount} 条屏蔽与置顶干预，此操作无法撤销。</p>
             <div className="confirm-actions">
               <button className="secondary-button confirm-cancel" type="button" disabled={clearing} onClick={() => setConfirmingClear(false)} autoFocus>
                 取消
@@ -182,6 +200,6 @@ export function CandidateOverridesPage() {
           </div>
         </div>
       ) : null}
-    </div>
+    </>
   );
 }

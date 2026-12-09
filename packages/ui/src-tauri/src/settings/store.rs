@@ -4,7 +4,9 @@ use crate::error::UiError;
 use crate::settings::abbreviations::{self, AbbreviationPreset};
 use crate::settings::catalog::{discover_dictionaries, discover_octagram_model};
 use crate::settings::{dictionaries, octagram, SettingsChange, SettingsState};
-use crate::ui_preferences::{self, CandidateTagConfig, CandidateUiConfig, UiPreferences};
+use crate::ui_preferences::{
+    self, CandidateLayout, CandidateTagConfig, CandidateUiConfig, UiPreferences,
+};
 use yivacy_host::key_mappings::{PagingShortcut, ToggleShortcutKey};
 use yivacy_host::{
     ConfigError, DataRoot, DataTransaction, EngineConfig, ExtensionConfig,
@@ -120,6 +122,11 @@ impl SettingsStateStore {
     /// Fade-out duration of the candidate window, read without copying the palette.
     pub(crate) fn candidate_exit_ms(&self) -> u16 {
         self.read_ui_preferences(|preferences| preferences.candidate_ui.exit_ms)
+    }
+
+    /// Arrangement of the candidate window, which the action menu follows.
+    pub(crate) fn candidate_layout(&self) -> CandidateLayout {
+        self.read_ui_preferences(|preferences| preferences.candidate_ui.layout)
     }
 
     /// Copies out only what `read` returns, so callers never clone the whole document.

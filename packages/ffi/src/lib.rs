@@ -105,15 +105,11 @@ pub const YIVACY_USER_SORT_ALPHABETICAL: u32 = 2;
 /// Candidate action accepted by `yivacy_session_candidate_action`.
 pub const YIVACY_CANDIDATE_ACTION_BLOCK: u32 = 0;
 pub const YIVACY_CANDIDATE_ACTION_PIN: u32 = 1;
-pub const YIVACY_CANDIDATE_ACTION_BOOST: u32 = 2;
-pub const YIVACY_CANDIDATE_ACTION_LOWER: u32 = 3;
 pub const YIVACY_CANDIDATE_ACTION_DELETE_USER_ENTRY: u32 = 4;
 
 /// Candidate override kind accepted by `yivacy_learning_store_set_override`.
 pub const YIVACY_CANDIDATE_OVERRIDE_BLOCKED: u32 = 1;
 pub const YIVACY_CANDIDATE_OVERRIDE_PINNED: u32 = 2;
-pub const YIVACY_CANDIDATE_OVERRIDE_BOOST: u32 = 3;
-pub const YIVACY_CANDIDATE_OVERRIDE_LOWER: u32 = 4;
 
 const ENGINE_VERSION_LEN: usize = yivacy_engine::VERSION.len() + 1;
 const ENGINE_VERSION_BYTES: [u8; ENGINE_VERSION_LEN] = {

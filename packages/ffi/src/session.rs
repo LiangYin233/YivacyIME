@@ -4,8 +4,7 @@ use crate::engine::YivacyEngine;
 use crate::snapshot::{to_cstring_lossy, YivacySnapshot};
 use crate::{
     destroy_boxed, ffi_guard, required_utf8_str, YIVACY_CANDIDATE_ACTION_BLOCK,
-    YIVACY_CANDIDATE_ACTION_BOOST, YIVACY_CANDIDATE_ACTION_DELETE_USER_ENTRY,
-    YIVACY_CANDIDATE_ACTION_LOWER, YIVACY_CANDIDATE_ACTION_PIN,
+    YIVACY_CANDIDATE_ACTION_DELETE_USER_ENTRY, YIVACY_CANDIDATE_ACTION_PIN,
 };
 use std::ffi::{c_char, CString};
 use std::ptr::{null, null_mut};
@@ -68,8 +67,6 @@ fn parse_candidate_action(action: u32) -> Result<CandidateAction, YivacyError> {
     match action {
         YIVACY_CANDIDATE_ACTION_BLOCK => Ok(CandidateAction::Block),
         YIVACY_CANDIDATE_ACTION_PIN => Ok(CandidateAction::Pin),
-        YIVACY_CANDIDATE_ACTION_BOOST => Ok(CandidateAction::Boost),
-        YIVACY_CANDIDATE_ACTION_LOWER => Ok(CandidateAction::Lower),
         YIVACY_CANDIDATE_ACTION_DELETE_USER_ENTRY => Ok(CandidateAction::DeleteUserEntry),
         _ => Err(YivacyError::new(ErrorCode::InvalidInput)),
     }

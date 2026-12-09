@@ -35,10 +35,25 @@ pub(super) fn open_connection(
         .busy_timeout(Duration::from_millis(limits.sqlite_busy_timeout_ms))
         .map_err(map_io)?;
     create_user_tables(&connection)?;
+    drop_retired_overrides(&connection)?;
     connection
         .pragma_update(None, "journal_mode", "WAL")
         .map_err(map_io)?;
     Ok(connection)
+}
+
+/// Removes overrides stored under a kind the engine no longer supports.
+fn drop_retired_overrides(connection: &Connection) -> Result<(), YivacyError> {
+    connection
+        .execute(
+            "DELETE FROM user_candidate_override WHERE kind NOT IN (?1, ?2)",
+            params![
+                CandidateOverrideKind::Blocked.as_i64(),
+                CandidateOverrideKind::Pinned.as_i64()
+            ],
+        )
+        .map_err(map_io)?;
+    Ok(())
 }
 
 fn create_user_tables(connection: &Connection) -> Result<(), YivacyError> {
@@ -748,6 +763,71 @@ pub(super) fn delete_dictionary_entry(
     Ok((deleted, overlay))
 }
 
+/// Changes the stored usage count of one row in `layer` by `delta`.
+pub(super) fn adjust_dictionary_frequency(
+    connection: &mut Connection,
+    limits: StoreLimits,
+    layer: UserDictionaryLayer,
+    code: &str,
+    text: &str,
+    delta: i64,
+) -> Result<UserOverlay, YivacyError> {
+    if !valid_entry(code, text) {
+        return Err(YivacyError::new(ErrorCode::InvalidInput));
+    }
+    let table = layer_table(layer);
+    let transaction = connection.transaction().map_err(map_io)?;
+    let current = transaction
+        .query_row(
+            &format!(
+                "SELECT frequency, effective_frequency FROM {table} WHERE code = ?1 AND text = ?2"
+            ),
+            params![code, text],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?)),
+        )
+        .ok();
+    let (frequency, effective_frequency) = match current {
+        Some((frequency, effective_frequency)) => (
+            frequency.saturating_add(delta).clamp(0, limits.count_limit),
+            (effective_frequency + delta as f64).clamp(0.0, limits.count_limit as f64),
+        ),
+        None => (
+            delta.clamp(0, limits.count_limit),
+            (delta as f64).clamp(0.0, limits.count_limit as f64),
+        ),
+    };
+    let upsert = match layer {
+        UserDictionaryLayer::Frequency => UPSERT_ENTRY_PRESERVE_READING_SQL,
+        UserDictionaryLayer::Permanent => UPSERT_PERMANENT_PRESERVE_READING_SQL,
+    };
+    match layer {
+        UserDictionaryLayer::Frequency => {
+            transaction
+                .execute(
+                    upsert,
+                    params![
+                        code,
+                        text,
+                        frequency,
+                        effective_frequency,
+                        source_value(CandidateSource::Dictionary),
+                        ""
+                    ],
+                )
+                .map_err(map_io)?;
+        }
+        UserDictionaryLayer::Permanent => {
+            transaction
+                .execute(
+                    upsert,
+                    params![code, text, frequency, effective_frequency, ""],
+                )
+                .map_err(map_io)?;
+        }
+    }
+    commit_with_overlay(transaction, limits)
+}
+
 pub(super) fn upsert_override(
     connection: &mut Connection,
     limits: StoreLimits,
@@ -757,8 +837,7 @@ pub(super) fn upsert_override(
 ) -> Result<UserOverlay, YivacyError> {
     // Stored overrides must stay export-valid: a backup carrying a malformed key
     // or a weight outside its fixed tier would fail validation on the next merge.
-    if !valid_entry(code, text) || candidate_override.kind.offset_q16() != candidate_override.weight
-    {
+    if !valid_entry(code, text) {
         return Err(YivacyError::new(ErrorCode::InvalidInput));
     }
     let transaction = connection.transaction().map_err(map_io)?;

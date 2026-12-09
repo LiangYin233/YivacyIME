@@ -151,12 +151,13 @@ pub enum CandidateAction {
     Block,
     /// Move the candidate to the front of every list that recalls it.
     Pin,
-    /// Add the fixed boost offset to the candidate's ranking score.
-    Boost,
-    /// Subtract the fixed lower offset from the candidate's ranking score.
-    Lower,
     /// Remove the candidate's rows from both user dictionary layers.
     DeleteUserEntry,
+    /// Change the candidate's stored usage count by `delta`.
+    ///
+    /// A user dictionary word adjusts its permanent row, any other candidate
+    /// adjusts its dynamic frequency row.
+    AdjustCount { delta: i64 },
 }
 
 /// One user action on one displayed candidate of the current snapshot.

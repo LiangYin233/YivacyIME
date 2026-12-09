@@ -83,6 +83,9 @@ pub struct CandidateUiConfig {
     pub exit_ms: u16,
     #[garde(range(max = MAX_CANDIDATE_HIGHLIGHT_MS))]
     pub highlight_ms: u16,
+    /// Whether resting the pointer on a candidate opens its action menu.
+    #[garde(skip)]
+    pub candidate_menu_enabled: bool,
 }
 
 impl Default for CandidateUiConfig {
@@ -95,6 +98,7 @@ impl Default for CandidateUiConfig {
             enter_ms: DEFAULT_CANDIDATE_ENTER_MS,
             exit_ms: DEFAULT_CANDIDATE_EXIT_MS,
             highlight_ms: DEFAULT_CANDIDATE_HIGHLIGHT_MS,
+            candidate_menu_enabled: true,
         }
     }
 }

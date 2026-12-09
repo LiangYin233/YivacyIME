@@ -115,10 +115,7 @@ impl UserDataExport {
         }
         let mut override_keys = HashSet::with_capacity(self.overrides.len());
         for row in &self.overrides {
-            if !valid_entry(&row.code, &row.text)
-                || row.kind.offset_q16() != row.weight
-                || !override_keys.insert((&row.code, &row.text))
-            {
+            if !valid_entry(&row.code, &row.text) || !override_keys.insert((&row.code, &row.text)) {
                 return Err(YivacyError::new(ErrorCode::Parse));
             }
         }

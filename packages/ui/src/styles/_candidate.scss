@@ -123,8 +123,6 @@
 .candidate-menu {
   display: flex;
   flex-direction: column;
-  width: 200px;
-  height: 200px;
   padding: 6px;
   border: contracts.$candidate-surface-border solid var(--candidate-border, rgba(177, 215, 193, .8));
   border-radius: 10px;
@@ -132,8 +130,10 @@
   background: var(--candidate-bg, #fff);
   box-shadow: 0 6px 16px rgba(36, 96, 65, .16), 0 1px 4px rgba(36, 96, 65, .08);
 }
+.candidate-menu[data-layout="horizontal"] { flex-direction: row; align-items: center; }
 .candidate-menu-title {
   flex: 0 0 26px;
+  max-width: 160px;
   padding: 0 8px;
   overflow: hidden;
   color: var(--candidate-muted, #84958d);
@@ -152,6 +152,7 @@
   color: inherit;
   font-size: 14px;
   text-align: left;
+  white-space: nowrap;
   background: transparent;
   &:not(:disabled):hover { color: var(--candidate-accent, #087744); background: var(--candidate-selection, #dcf4e5); }
   &:disabled { color: var(--candidate-muted, #8aa095); opacity: .6; cursor: default; }

@@ -514,20 +514,8 @@ impl ContextScoreSnapshot for UserOverlay {
             .flat_map(|(_, entries)| entries.values().map(|state| state.preference_q16))
             .max()
             .unwrap_or_default();
-        let override_upper = self
-            .overrides
-            .range(code_prefix.to_owned()..)
-            .take_while(|(code, _)| code.starts_with(code_prefix))
-            .flat_map(|(_, entries)| entries.values().map(|entry| entry.offset_q16()))
-            .max()
-            .unwrap_or_default()
-            .max(0);
         let weighted_context = context_upper.saturating_mul(i32::from(weight_percent)) / 100;
-        Some(
-            weighted_context
-                .saturating_add(self.max_word_preference_q16.max(phrase_upper))
-                .saturating_add(override_upper),
-        )
+        Some(weighted_context.saturating_add(self.max_word_preference_q16.max(phrase_upper)))
     }
 
     fn learned_word_layer(&self) -> Option<&dyn LearnedWordLayer> {

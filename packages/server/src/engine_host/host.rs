@@ -1616,9 +1616,10 @@ fn engine_candidate_action(action: CandidateAction) -> yivacy_engine::CandidateA
     match action {
         CandidateAction::Block => yivacy_engine::CandidateAction::Block,
         CandidateAction::Pin => yivacy_engine::CandidateAction::Pin,
-        CandidateAction::Boost => yivacy_engine::CandidateAction::Boost,
-        CandidateAction::Lower => yivacy_engine::CandidateAction::Lower,
         CandidateAction::DeleteUserEntry => yivacy_engine::CandidateAction::DeleteUserEntry,
+        CandidateAction::AdjustCount { delta } => {
+            yivacy_engine::CandidateAction::AdjustCount { delta }
+        }
     }
 }
 

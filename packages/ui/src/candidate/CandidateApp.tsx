@@ -1,6 +1,6 @@
 import ChevronLeftRoundedIcon from "@mui/icons-material/ChevronLeftRounded";
 import ChevronRightRoundedIcon from "@mui/icons-material/ChevronRightRounded";
-import { useEffect, useLayoutEffect, useMemo, useReducer, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   candidateAppearanceStyle,
   candidateTagKey,
@@ -88,6 +88,9 @@ const FALLBACK_WINDOW_LIMITS: CandidateWindowLimits = {
 };
 
 type SurfacePhase = "hidden" | "entering" | "shown" | "exiting";
+
+/** How long the pointer rests on a candidate before its action menu opens. */
+export const CANDIDATE_MENU_DWELL_MS = 500;
 
 type CandidateAppState = {
   snapshot: CandidateSnapshot;
@@ -430,10 +433,11 @@ function candidateReducer(state: CandidateAppState, action: CandidateAction): Ca
 }
 
 /** Shared markup keeps the measured page identical to the displayed page. */
-function CandidateSurface({ presentation, candidateTags, selectable, onPageChange, animateHighlight = false }: {
+function CandidateSurface({ presentation, candidateTags, selectable, menuEnabled, onPageChange, animateHighlight = false }: {
   presentation: CandidatePresentation;
   candidateTags: CandidateTagConfig;
   selectable: boolean;
+  menuEnabled: boolean;
   onPageChange?: (delta: -1 | 1) => void;
   animateHighlight?: boolean;
 }) {
@@ -450,6 +454,27 @@ function CandidateSurface({ presentation, candidateTags, selectable, onPageChang
   const singleRowStyle = Number.isFinite(singleRowBudget) ? { maxWidth: singleRowBudget } : undefined;
   const listRef = useRef<HTMLDivElement>(null);
   const highlightRef = useRef<HTMLSpanElement>(null);
+  const [hoveredId, setHoveredId] = useState<number | null>(null);
+
+  // Resting the pointer on a candidate opens its action menu; leaving the row
+  // or receiving a newer snapshot cancels the pending dwell. Correction
+  // candidates stay untouched, so they never open one.
+  useEffect(() => {
+    const revision = snapshot.snapshot_revision;
+    if (hoveredId === null || !selectable || !menuEnabled || revision === undefined) return;
+    const item = snapshot.candidates.find((candidate) => candidate.id === hoveredId);
+    if (!item || item.tags?.includes("correction")) return;
+    const timer = window.setTimeout(() => {
+      openCandidateMenu({
+        candidate_id: item.id,
+        text: item.text,
+        snapshot_revision: revision,
+        actionable: item.actionable,
+        user_entry: item.tags?.includes("user") ?? false,
+      });
+    }, CANDIDATE_MENU_DWELL_MS);
+    return () => window.clearTimeout(timer);
+  }, [hoveredId, selectable, menuEnabled, snapshot]);
 
   useLayoutEffect(() => {
     const list = listRef.current;
@@ -490,18 +515,8 @@ function CandidateSurface({ presentation, candidateTags, selectable, onPageChang
                     event.preventDefault();
                     if (selectable) selectCandidate(item.id, snapshot.snapshot_revision);
                   }}
-                  onContextMenu={(event) => {
-                    // WebView2 would open its own menu over the candidate page.
-                    event.preventDefault();
-                    if (selectable && snapshot.snapshot_revision !== undefined) {
-                      openCandidateMenu({
-                        candidate_id: item.id,
-                        text: item.text,
-                        snapshot_revision: snapshot.snapshot_revision,
-                        actionable: item.actionable,
-                      });
-                    }
-                  }}
+                  onMouseEnter={() => setHoveredId(item.id)}
+                  onMouseLeave={() => setHoveredId((current) => (current === item.id ? null : current))}
                 >
                   <span className="ordinal">{index + 1}.</span>
                   <span className="text" title={item.text}>{item.text}</span>
@@ -547,8 +562,16 @@ export function CandidateApp() {
   const appearanceStyle = candidateAppearanceStyle(appearance, useSystemColorMode());
   const direction = loadedAppearance?.layout;
   const candidateTags = useCandidateTags();
+  const menuEnabled = loadedAppearance?.candidate_menu_enabled ?? DEFAULT_CANDIDATE_UI.candidate_menu_enabled;
   const tagsKey = candidateTagKey(candidateTags);
   useEffect(() => watchCandidateTiming(), []);
+  useEffect(() => {
+    // WebView2 would otherwise show its own menu, which also takes the focus
+    // the host application needs to keep composing.
+    const suppress = (event: Event) => event.preventDefault();
+    document.addEventListener("contextmenu", suppress);
+    return () => document.removeEventListener("contextmenu", suppress);
+  }, []);
   const [state, dispatch] = useReducer(candidateReducer, undefined, initialCandidateState);
   const {
     snapshot,
@@ -831,6 +854,7 @@ export function CandidateApp() {
             presentation={activePresentation}
             candidateTags={candidateTags}
             selectable={displayedSelectable}
+            menuEnabled={menuEnabled}
             onPageChange={(delta) => dispatch({ type: "page_change", delta })}
             animateHighlight={presented && animatedHighlightNavigationId === activePresentation.navigation.navigationId}
           />
@@ -850,7 +874,7 @@ export function CandidateApp() {
           }}
           aria-hidden="true"
         >
-          <CandidateSurface presentation={presentation} candidateTags={candidateTags} selectable={false} />
+          <CandidateSurface presentation={presentation} candidateTags={candidateTags} selectable={false} menuEnabled={false} />
         </div>
       ) : null}
       {/* Off-screen measurement: identical rows give exact pixel widths. */}

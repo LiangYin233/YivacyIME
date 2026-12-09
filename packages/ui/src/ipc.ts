@@ -100,11 +100,19 @@ export function selectCandidate(candidateId: number, snapshotRevision: number | 
   }
 }
 
-/** Opens the standalone menu window on the candidate the pointer right-clicked. */
+/** Opens the standalone menu window on the candidate the pointer rests on. */
 export function openCandidateMenu(target: CandidateMenuTarget) {
   if (hasTauri) {
     void invoke("candidate_menu_open", { target })
       .catch((error) => uiDebug(`candidate menu open failed: ${String(error)}`));
+  }
+}
+
+/** Reports the measured menu size so the native window can be placed and shown. */
+export function reportCandidateMenuSize(menuId: number, width: number, height: number) {
+  if (hasTauri) {
+    void invoke("candidate_menu_size", { menuId, width, height })
+      .catch((error) => uiDebug(`candidate menu size failed: ${String(error)}`));
   }
 }
 

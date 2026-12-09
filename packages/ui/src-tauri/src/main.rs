@@ -112,6 +112,7 @@ fn main() {
             candidate_window::candidate_viewport,
             candidate_window::candidate_action,
             candidate_menu::candidate_menu_open,
+            candidate_menu::candidate_menu_size,
             settings::commands::settings_get_state,
             settings::commands::settings_get_recovery_state,
             settings::commands::settings_restore_config,

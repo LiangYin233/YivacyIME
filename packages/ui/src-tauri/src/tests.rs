@@ -111,28 +111,45 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn popup_position_clamps_inside_the_work_area() {
+        fn beside_position_never_covers_the_candidate_window() {
             let work = ScreenRect {
                 left: 100,
                 top: 50,
                 right: 2020,
                 bottom: 1130,
             };
-            let size = PhysicalSize::new(216, 216);
+            let rect = ScreenRect {
+                left: 400,
+                top: 300,
+                right: 700,
+                bottom: 360,
+            };
+            let size = PhysicalSize::new(216, 120);
 
-            let inside = popup_position_in_work_area((400, 300), work, size);
-            assert_eq!((inside.x, inside.y), (400, 300));
+            // A horizontal candidate window keeps the menu below or above it.
+            let below = beside_position(rect, size, work, false);
+            assert_eq!((below.x, below.y), (400, 360));
+            let near_bottom = ScreenRect {
+                top: 1050,
+                bottom: 1110,
+                ..rect
+            };
+            let above = beside_position(near_bottom, size, work, false);
+            assert_eq!((above.x, above.y), (400, 1050 - 120));
 
-            // Both edges clamp to the work area instead of overflowing it.
-            let bottom_right = popup_position_in_work_area((3000, 2000), work, size);
-            assert_eq!((bottom_right.x, bottom_right.y), (2020 - 216, 1130 - 216));
-
-            let top_left = popup_position_in_work_area((-500, -500), work, size);
-            assert_eq!((top_left.x, top_left.y), (100, 50));
+            // A vertical candidate window keeps the menu beside it.
+            let right = beside_position(rect, size, work, true);
+            assert_eq!((right.x, right.y), (700, 300));
+            let near_right = ScreenRect {
+                left: 1900,
+                right: 1960,
+                ..rect
+            };
+            let left = beside_position(near_right, size, work, true);
+            assert_eq!((left.x, left.y), (1900 - 216, 300));
 
             // A popup larger than the work area stays pinned to its origin.
-            let oversized =
-                popup_position_in_work_area((400, 300), work, PhysicalSize::new(4096, 4096));
+            let oversized = beside_position(rect, PhysicalSize::new(4096, 4096), work, false);
             assert_eq!((oversized.x, oversized.y), (100, 50));
         }
     };
@@ -348,7 +365,7 @@ macro_rules! yivacy_tests {
                 anchor: snapshot(7, true, true).anchor,
             });
             assert_eq!(
-                routing.send_candidate_action(101, snap_rev, CandidateAction::Boost),
+                routing.send_candidate_action(101, snap_rev, CandidateAction::Block),
                 Err(RoutingError::Stale)
             );
         }

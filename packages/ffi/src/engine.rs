@@ -9,8 +9,7 @@ use crate::{
 };
 #[cfg(feature = "user-learning")]
 use crate::{
-    YIVACY_CANDIDATE_OVERRIDE_BLOCKED, YIVACY_CANDIDATE_OVERRIDE_BOOST,
-    YIVACY_CANDIDATE_OVERRIDE_LOWER, YIVACY_CANDIDATE_OVERRIDE_PINNED, YIVACY_USER_CLEAR_ALL,
+    YIVACY_CANDIDATE_OVERRIDE_BLOCKED, YIVACY_CANDIDATE_OVERRIDE_PINNED, YIVACY_USER_CLEAR_ALL,
     YIVACY_USER_CLEAR_FREQUENCY, YIVACY_USER_CLEAR_PERMANENT, YIVACY_USER_SORT_ALPHABETICAL,
     YIVACY_USER_SORT_FREQUENCY, YIVACY_USER_SORT_INSERTION,
 };
@@ -567,8 +566,6 @@ fn parse_override_kind(kind: u32) -> Result<CandidateOverrideKind, YivacyError> 
     match kind {
         YIVACY_CANDIDATE_OVERRIDE_BLOCKED => Ok(CandidateOverrideKind::Blocked),
         YIVACY_CANDIDATE_OVERRIDE_PINNED => Ok(CandidateOverrideKind::Pinned),
-        YIVACY_CANDIDATE_OVERRIDE_BOOST => Ok(CandidateOverrideKind::Boost),
-        YIVACY_CANDIDATE_OVERRIDE_LOWER => Ok(CandidateOverrideKind::Lower),
         _ => Err(YivacyError::new(ErrorCode::InvalidInput)),
     }
 }

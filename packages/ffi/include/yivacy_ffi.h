@@ -93,17 +93,13 @@ enum {
 enum {
     YIVACY_CANDIDATE_ACTION_BLOCK = 0u,
     YIVACY_CANDIDATE_ACTION_PIN = 1u,
-    YIVACY_CANDIDATE_ACTION_BOOST = 2u,
-    YIVACY_CANDIDATE_ACTION_LOWER = 3u,
     YIVACY_CANDIDATE_ACTION_DELETE_USER_ENTRY = 4u
 };
 
 /* Candidate override kind accepted by yivacy_learning_store_set_override. */
 enum {
     YIVACY_CANDIDATE_OVERRIDE_BLOCKED = 1u,
-    YIVACY_CANDIDATE_OVERRIDE_PINNED = 2u,
-    YIVACY_CANDIDATE_OVERRIDE_BOOST = 3u,
-    YIVACY_CANDIDATE_OVERRIDE_LOWER = 4u
+    YIVACY_CANDIDATE_OVERRIDE_PINNED = 2u
 };
 
 typedef struct YivacyLearningStore YivacyLearningStore;

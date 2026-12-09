@@ -181,51 +181,74 @@ pub(super) fn candidate_window_limits_for_display(
     }
 }
 
-/// Clamps a fixed-size popup so it stays inside `work_area` from `point`.
-fn popup_position_in_work_area(
-    point: (i32, i32),
-    work_area: ScreenRect,
+/// Work area of the monitor that shows `rect`.
+pub(super) fn work_area_for_rect(
+    window: &WebviewWindow,
+    rect: ScreenRect,
+) -> Result<ScreenRect, UiError> {
+    let monitors = window.available_monitors().unwrap_or_default();
+    let center = candidate_anchor_center(rect);
+    let monitor = monitors
+        .iter()
+        .find(|monitor| candidate_monitor_contains_point(monitor, center))
+        .cloned()
+        .or_else(|| window.primary_monitor().ok().flatten())
+        .ok_or_else(|| UiError::new("candidate_monitor_missing"))?;
+    Ok(candidate_work_area(&monitor))
+}
+
+/// Places a popup beside `rect` so it never covers it.
+///
+/// A horizontal candidate window keeps the menu above or below it, a vertical
+/// one keeps it beside, and the result stays inside `work_area`.
+pub(super) fn beside_position(
+    rect: ScreenRect,
     size: PhysicalSize<u32>,
+    work_area: ScreenRect,
+    vertical: bool,
 ) -> PhysicalPosition<i32> {
     let width = i64::from(size.width.min(area_width(work_area)).max(1));
     let height = i64::from(size.height.min(area_height(work_area)).max(1));
     let left = i64::from(work_area.left);
     let top = i64::from(work_area.top);
-    let x = i64::from(point.0).clamp(left, (i64::from(work_area.right) - width).max(left));
-    let y = i64::from(point.1).clamp(top, (i64::from(work_area.bottom) - height).max(top));
-    PhysicalPosition::new(x as i32, y as i32)
+    let right = i64::from(work_area.right);
+    let bottom = i64::from(work_area.bottom);
+    let clamp_x = |x: i64| x.clamp(left, (right - width).max(left));
+    let clamp_y = |y: i64| y.clamp(top, (bottom - height).max(top));
+    if vertical {
+        let right_x = i64::from(rect.right);
+        let left_x = i64::from(rect.left) - width;
+        let fits_right = right_x + width <= right;
+        let fits_left = left_x >= left;
+        let x = if fits_right || !fits_left {
+            right_x
+        } else {
+            left_x
+        };
+        PhysicalPosition::new(clamp_x(x) as i32, clamp_y(i64::from(rect.top)) as i32)
+    } else {
+        let below_y = i64::from(rect.bottom);
+        let above_y = i64::from(rect.top) - height;
+        let fits_below = below_y + height <= bottom;
+        let fits_above = above_y >= top;
+        let y = if fits_below || !fits_above {
+            below_y
+        } else {
+            above_y
+        };
+        PhysicalPosition::new(clamp_x(i64::from(rect.left)) as i32, clamp_y(y) as i32)
+    }
 }
 
-/// Places a popup at `point` inside the work area of the monitor that shows it.
-pub(super) fn popup_position(
-    window: &WebviewWindow,
-    point: (i32, i32),
-    size: PhysicalSize<u32>,
-) -> Result<PhysicalPosition<i32>, UiError> {
-    let monitors = window.available_monitors().unwrap_or_default();
-    let monitor = monitors
-        .iter()
-        .find(|monitor| candidate_monitor_contains_point(monitor, point))
-        .cloned()
-        .or_else(|| window.primary_monitor().ok().flatten())
-        .ok_or_else(|| UiError::new("candidate_monitor_missing"))?;
-    Ok(popup_position_in_work_area(
-        point,
-        candidate_work_area(&monitor),
-        size,
-    ))
-}
-
-/// Moves a popup without activating it, so the host application keeps focus.
-pub(super) fn apply_popup_position(
+/// Moves and resizes a popup without activating it.
+pub(super) fn apply_popup_geometry(
     window: &WebviewWindow,
     position: PhysicalPosition<i32>,
+    size: PhysicalSize<u32>,
 ) -> Result<(), UiError> {
     #[cfg(windows)]
     {
-        use windows::Win32::UI::WindowsAndMessaging::{
-            SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-        };
+        use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
 
         let hwnd = window
             .hwnd()
@@ -236,9 +259,9 @@ pub(super) fn apply_popup_position(
                 None,
                 position.x,
                 position.y,
-                0,
-                0,
-                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                size.width as i32,
+                size.height as i32,
+                SWP_NOACTIVATE | SWP_NOZORDER,
             )
         }
         .map_err(|_| UiError::new("candidate_geometry_failed"))?;
@@ -246,6 +269,9 @@ pub(super) fn apply_popup_position(
 
     #[cfg(not(windows))]
     {
+        window
+            .set_size(size)
+            .map_err(|_| UiError::new("candidate_resize_failed"))?;
         window
             .set_position(tauri::Position::Physical(position))
             .map_err(|_| UiError::new("candidate_position_failed"))?;

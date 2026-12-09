@@ -12,9 +12,9 @@ use std::sync::Arc;
 use yivacy_extensions::EXTENSION_ENTRY;
 use yivacy_rules::{CandidateOverride, CandidateOverrideKind, PinyinParameters};
 use yivacy_types::{
-    Action, Candidate, CandidateAction, CandidateActionOutcome, CandidateSource, CommitResult,
-    ErrorCode, LearningEvent, LearningToken, PhraseLearningMode, Snapshot, SnapshotStatus,
-    YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
+    Action, Candidate, CandidateAction, CandidateActionOutcome, CandidateAttribute,
+    CandidateSource, CommitResult, ErrorCode, LearningEvent, LearningSink, LearningToken,
+    PhraseLearningMode, Snapshot, SnapshotStatus, YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
 };
 
 pub(super) enum CommitSelection<'a> {
@@ -433,18 +433,26 @@ impl Session {
             .as_deref()
             .ok_or_else(|| YivacyError::new(ErrorCode::UnsupportedPack))?;
         let mut deleted_entries = 0;
-        let kind = match action {
-            CandidateAction::Block => Some(CandidateOverrideKind::Blocked),
-            CandidateAction::Pin => Some(CandidateOverrideKind::Pinned),
-            CandidateAction::Boost => Some(CandidateOverrideKind::Boost),
-            CandidateAction::Lower => Some(CandidateOverrideKind::Lower),
-            CandidateAction::DeleteUserEntry => None,
-        };
-        match kind {
-            Some(kind) => {
-                sink.set_candidate_override(&code, &text, CandidateOverride::new(kind))?
+        match action {
+            CandidateAction::Block => sink.set_candidate_override(
+                &code,
+                &text,
+                CandidateOverride::new(CandidateOverrideKind::Blocked),
+            )?,
+            CandidateAction::Pin => sink.set_candidate_override(
+                &code,
+                &text,
+                CandidateOverride::new(CandidateOverrideKind::Pinned),
+            )?,
+            CandidateAction::DeleteUserEntry => {
+                deleted_entries = sink.delete_user_entry(&code, &text)?
             }
-            None => deleted_entries = sink.delete_user_entry(&code, &text)?,
+            CandidateAction::AdjustCount { delta } => {
+                // A user dictionary word counts in the permanent layer; every
+                // other candidate counts in the dynamic frequency layer.
+                let permanent = candidate.has_attribute(CandidateAttribute::User);
+                sink.adjust_candidate_count(&code, &text, permanent, delta)?
+            }
         }
         Ok(CandidateActionOutcome {
             code,

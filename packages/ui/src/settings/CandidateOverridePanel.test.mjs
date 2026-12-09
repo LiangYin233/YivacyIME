@@ -9,10 +9,9 @@ import {
   mountReact,
 } from "../test-support.mjs";
 
-test("CandidateOverridesPage lists overrides, clears one row, and clears them all", async () => {
+test("CandidateOverridePanel lists overrides, clears one row, and clears them all", async () => {
   let entries = [
     { code: "nihao", text: "你好", kind: "blocked", weight: 0 },
-    { code: "zhongguo", text: "中国", kind: "boost", weight: 32768 },
     { code: "beijing", text: "北京", kind: "pinned", weight: 0 },
   ];
   const pageQueries = [];
@@ -44,37 +43,33 @@ test("CandidateOverridesPage lists overrides, clears one row, and clears them al
     const React = await import("react");
     const {
       store: { SettingsProvider },
-      app: { SettingsApp },
+      panel: { CandidateOverridePanel },
     } = await loadUiModules({
       store: "src/settings/store.tsx",
-      app: "src/settings/SettingsApp.tsx",
+      panel: "src/settings/sections/CandidateOverridePanel.tsx",
     });
 
     const mounted = await mountReact(
-      React.createElement(SettingsProvider, null, React.createElement(SettingsApp)),
+      React.createElement(SettingsProvider, null, React.createElement(CandidateOverridePanel)),
     );
     try {
-      await flushUi(4);
-      const navButtons = Array.from(mounted.container.querySelectorAll(".settings-nav .nav-item"));
-      await clickElement(navButtons.find((button) => button.textContent?.includes("候选干预")));
       await flushUi(4);
 
       assert.deepEqual(pageQueries.at(-1), { offset: 0, pageSize: 8 });
       const rows = () => Array.from(mounted.container.querySelectorAll(".user-table-wrap tbody tr"));
       assert.deepEqual(
         rows().map((row) => row.querySelector("td")?.textContent),
-        ["屏蔽", "提升排名", "置顶"],
+        ["屏蔽", "置顶"],
       );
-      assert.match(mounted.container.textContent, /3 条/);
+      assert.match(mounted.container.textContent, /2 条/);
 
       await clickElement(mounted.container.querySelector('button[aria-label="解除 你好 的屏蔽"]'));
       await flushUi(4);
-      assert.equal(entries.length, 2);
+      assert.equal(entries.length, 1);
       assert.deepEqual(
         rows().map((row) => row.querySelector("td")?.textContent),
-        ["提升排名", "置顶"],
+        ["置顶"],
       );
-      assert.match(mounted.container.textContent, /已解除/);
 
       const clearButton = mounted.container.querySelector("#overrides-clear");
       await clickElement(clearButton);
@@ -91,6 +86,15 @@ test("CandidateOverridesPage lists overrides, clears one row, and clears them al
       assert.equal(mounted.container.querySelector(".confirm-card"), null);
       assert.match(mounted.container.textContent, /暂无候选干预/);
       assert.equal(mounted.container.querySelector("#overrides-clear").disabled, true);
+
+      // Turning the menu off only stops it from opening; the panel keeps working.
+      const toggle = mounted.container.querySelector("#candidate-menu-enabled");
+      assert.equal(toggle.checked, true);
+      await clickElement(toggle);
+      await flushUi(4);
+      const update = dom.bridge.invokeCalls.filter(({ cmd }) => cmd === "settings_update").at(-1);
+      assert.equal(update.args.change.type, "candidate_ui");
+      assert.equal(update.args.change.config.candidate_menu_enabled, false);
     } finally {
       await mounted.unmount();
     }

@@ -6,6 +6,7 @@ import ArrowForwardOutlinedIcon from "@mui/icons-material/ArrowForwardOutlined";
 import CloseOutlinedIcon from "@mui/icons-material/CloseOutlined";
 import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
 import { hasTauri, invokeSettings } from "../../ipc";
+import { CandidateOverridePanel } from "./CandidateOverridePanel";
 import { MAX_USER_DICTIONARY_PAGE_SIZE } from "../../runtimeContracts";
 import { useSettings } from "../store";
 import type {
@@ -192,6 +193,8 @@ export function UserPage() {
           <button className="text-button" onClick={() => void refreshCounts()}>重新连接</button>
         </section>
       )}
+
+      <CandidateOverridePanel />
 
       <section className="callout">
         <span className="callout-icon"><LockOutlinedIcon fontSize="inherit" /></span>

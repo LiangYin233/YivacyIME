@@ -273,7 +273,7 @@ test("CandidateApp measures pages, navigates via intents, appends tail, and gate
   }
 });
 
-test("CandidateApp opens the candidate menu on right click and reports actionability", async () => {
+test("CandidateApp opens the candidate menu after resting the pointer and reports actionability", async () => {
   const dom = installUiDom({
     tauri: true,
     invokeHandler: async (cmd) => {
@@ -297,15 +297,16 @@ test("CandidateApp opens the candidate menu on right click and reports actionabi
     };
 
     const React = await import("react");
-    const { CandidateApp } = await loadUiModule("src/candidate/CandidateApp.tsx");
+    const { CandidateApp, CANDIDATE_MENU_DWELL_MS } = await loadUiModule("src/candidate/CandidateApp.tsx");
     const mounted = await mountReact(React.createElement(CandidateApp));
 
     try {
       await act(async () => {
         dom.bridge.emit("candidate-snapshot", snapshotPayload({
           candidates: [
-            { id: 11, text: "一", annotation: null, actionable: true },
+            { id: 11, text: "一", annotation: null, actionable: true, tags: ["user"] },
             { id: 12, text: "😊", annotation: null, actionable: false },
+            { id: 13, text: "衣", annotation: null, actionable: true, tags: ["correction"] },
           ],
         }));
       });
@@ -313,30 +314,60 @@ test("CandidateApp opens the candidate menu on right click and reports actionabi
 
       const primarySurface = ".candidate-frame:not(.candidate-stage) > .candidate-surface";
       const rowFor = (id) => mounted.container.querySelector(`${primarySurface} .candidate-row[data-candidate-id="${id}"]`);
-      const rightClick = async (row) => {
-        const event = new dom.window.MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+      const hover = async (row) => {
         await act(async () => {
-          row.dispatchEvent(event);
+          row.dispatchEvent(new dom.window.MouseEvent("mouseover", { bubbles: true, cancelable: true }));
         });
         await flushUi(2);
-        return event;
       };
+      const leave = async (row) => {
+        await act(async () => {
+          row.dispatchEvent(new dom.window.MouseEvent("mouseout", { bubbles: true, cancelable: true }));
+        });
+        await flushUi(2);
+      };
+      const dwell = () => new Promise((resolve) => setTimeout(resolve, CANDIDATE_MENU_DWELL_MS + 100));
       const opens = () => dom.bridge.invokeCalls.filter((call) => call.cmd === "candidate_menu_open");
 
       // WebView2's own context menu must never replace the candidate menu.
-      const event = await rightClick(rowFor(11));
-      assert.equal(event.defaultPrevented, true);
+      const contextMenu = new dom.window.MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+      await act(async () => {
+        rowFor(11).dispatchEvent(contextMenu);
+      });
+      await flushUi(2);
+      assert.equal(contextMenu.defaultPrevented, true);
+      assert.equal(opens().length, 0);
+
+      await hover(rowFor(11));
+      await dwell();
       assert.equal(opens().length, 1);
       assert.deepEqual(opens()[0].args.target, {
         candidate_id: 11,
         text: "一",
         snapshot_revision: 1,
         actionable: true,
+        user_entry: true,
       });
 
-      await rightClick(rowFor(12));
+      await leave(rowFor(11));
+      await hover(rowFor(12));
+      await dwell();
       assert.equal(opens().length, 2);
       assert.equal(opens()[1].args.target.actionable, false);
+      assert.equal(opens()[1].args.target.user_entry, false);
+
+      // A correction candidate must stay untouched.
+      await leave(rowFor(12));
+      await hover(rowFor(13));
+      await dwell();
+      assert.equal(opens().length, 2);
+
+      // Leaving before the dwell elapses keeps the menu closed.
+      await leave(rowFor(12));
+      await hover(rowFor(11));
+      await leave(rowFor(11));
+      await dwell();
+      assert.equal(opens().length, 2);
 
       // A retained but unselectable page keeps the menu closed.
       await act(async () => {
@@ -346,8 +377,69 @@ test("CandidateApp opens the candidate menu on right click and reports actionabi
         });
       });
       await flushUi(2);
-      await rightClick(rowFor(11));
+      await hover(rowFor(11));
+      await dwell();
       assert.equal(opens().length, 2);
+    } finally {
+      await mounted.unmount();
+    }
+  } finally {
+    await dom.cleanup();
+  }
+});
+
+test("CandidateApp keeps the menu closed while the setting disables it", async () => {
+  const dom = installUiDom({
+    tauri: true,
+    invokeHandler: async (cmd) => {
+      if (cmd === "candidate_get_ui_config") {
+        return {
+          ...createDefaultCandidateUi(),
+          candidates_per_page: 3,
+          enter_ms: 0,
+          exit_ms: 10,
+          candidate_menu_enabled: false,
+        };
+      }
+      if (cmd === "candidate_get_tags") return { gram: true, user: true, onnx: true, correction: true };
+      if (cmd === "candidate_content_size") return true;
+      if (cmd === "candidate_timing_enabled") return false;
+      if (cmd === "get_candidate_snapshot") return null;
+      return undefined;
+    },
+  });
+
+  try {
+    dom.window.Element.prototype.getBoundingClientRect = function mockRect() {
+      if (this.classList?.contains("candidate-row")) {
+        return { width: 90, height: 32, top: 0, left: 0, right: 90, bottom: 32 };
+      }
+      return { width: 280, height: 42, top: 0, left: 0, right: 280, bottom: 42 };
+    };
+
+    const React = await import("react");
+    const { CandidateApp, CANDIDATE_MENU_DWELL_MS } = await loadUiModule("src/candidate/CandidateApp.tsx");
+    const mounted = await mountReact(React.createElement(CandidateApp));
+
+    try {
+      await act(async () => {
+        dom.bridge.emit("candidate-snapshot", snapshotPayload());
+      });
+      await flushUi(4);
+
+      const row = mounted.container.querySelector(
+        ".candidate-frame:not(.candidate-stage) > .candidate-surface .candidate-row[data-candidate-id=\"11\"]",
+      );
+      await act(async () => {
+        row.dispatchEvent(new dom.window.MouseEvent("mouseover", { bubbles: true, cancelable: true }));
+      });
+      await flushUi(2);
+      await new Promise((resolve) => setTimeout(resolve, CANDIDATE_MENU_DWELL_MS + 100));
+
+      assert.equal(
+        dom.bridge.invokeCalls.some((call) => call.cmd === "candidate_menu_open"),
+        false,
+      );
     } finally {
       await mounted.unmount();
     }

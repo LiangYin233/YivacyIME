@@ -22,6 +22,7 @@ export const DEFAULT_CANDIDATE_UI: CandidateUiConfig = {
   enter_ms: DEFAULT_CANDIDATE_ENTER_MS,
   exit_ms: DEFAULT_CANDIDATE_EXIT_MS,
   highlight_ms: DEFAULT_CANDIDATE_HIGHLIGHT_MS,
+  candidate_menu_enabled: true,
 };
 
 export const DEFAULT_CANDIDATE_TAGS: CandidateTagConfig = {

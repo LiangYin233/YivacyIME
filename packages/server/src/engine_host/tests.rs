@@ -1035,6 +1035,132 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn ui_candidate_action_reports_overrides_and_adjusts_counts() {
+            let dir = TempDir::new("candidate-action-restore");
+            let root = DataRoot::from_path(dir.path().join("root")).unwrap();
+            root.ensure_layout().unwrap();
+            std::fs::write(
+                root.dictionary_dir().join("base.dict.yaml"),
+                "nihao\t你好\t10\n",
+            )
+            .unwrap();
+            root.transaction()
+                .write_dictionary_build(test_dict().to_image_bytes(), b"{}")
+                .unwrap();
+            let mut host = EngineHost::open(HostOptions::new(root.path().to_owned()))
+                .unwrap()
+                .with_key_mappings(test_key_mappings());
+            let _ = host.handle(
+                2,
+                EngineRequest::Hello {
+                    client_id: "ui".into(),
+                    role: ClientRole::Ui,
+                },
+            );
+            let _ = host.handle(
+                1,
+                EngineRequest::Hello {
+                    client_id: "tsf".into(),
+                    role: ClientRole::Tsf,
+                },
+            );
+            let _ = host.handle(1, EngineRequest::Attach);
+            let _ = host.handle(
+                1,
+                EngineRequest::UpdatePresentation {
+                    anchor: ScreenRect {
+                        left: 10,
+                        top: 20,
+                        right: 30,
+                        bottom: 40,
+                    },
+                    custom_ui: true,
+                },
+            );
+
+            let mut pushed = None;
+            for ch in ['n', 'i', 'h', 'a', 'o'] {
+                for push in host.handle_with_step(1, route_text(ch)).pushes {
+                    if let HostPush::Ui {
+                        push: UiPush::Snapshot(snapshot),
+                        ..
+                    } = push
+                    {
+                        pushed = Some(snapshot);
+                    }
+                }
+            }
+            let snapshot = pushed.expect("composition publishes a candidate snapshot");
+            let candidate = snapshot
+                .candidates
+                .iter()
+                .find(|item| item.text == "你好")
+                .expect("nihao recalls 你好");
+
+            let mut act = |candidate_id, snapshot_revision, action| {
+                host.handle_request(
+                    0,
+                    2,
+                    std::process::id(),
+                    EngineRequest::UiCandidateAction(CandidateActionRequest {
+                        candidate_id,
+                        snapshot_revision,
+                        action,
+                    }),
+                )
+            };
+            let republished = |step: &HostStep| {
+                step.pushes.iter().find_map(|push| match push {
+                    HostPush::Ui {
+                        push: UiPush::Snapshot(snapshot),
+                        ..
+                    } => Some(snapshot.clone()),
+                    _ => None,
+                })
+            };
+
+            let pinned = act(candidate.id, snapshot.revision, CandidateAction::Pin);
+            let pinned = republished(&pinned).expect("pinning republishes the list");
+            let pinned_candidate = pinned
+                .candidates
+                .iter()
+                .find(|item| item.text == "你好")
+                .expect("pinning keeps the candidate");
+
+            // A dictionary word counts in the dynamic frequency layer.
+            let adjusted = act(
+                pinned_candidate.id,
+                pinned.revision,
+                CandidateAction::AdjustCount { delta: 2 },
+            );
+            republished(&adjusted).expect("adjusting republishes the list");
+            let mut frequency = |layer| {
+                host.handle(
+                    1,
+                    EngineRequest::UserDictionaryPage(UserDictionaryPageRequest {
+                        layer,
+                        offset: 0,
+                        page_size: 8,
+                        sort: yivacy_ipc::engine::UserDictionarySort::default(),
+                        search: String::new(),
+                    }),
+                )
+            };
+            assert!(matches!(
+                frequency(yivacy_ipc::engine::UserDictionaryLayer::Frequency),
+                EngineResponse::UserDictionaryPage(ref page)
+                    if page.total_count == 1
+                        && page.entries[0].code == "nihao"
+                        && page.entries[0].text == "你好"
+                        && page.entries[0].frequency == Some(2)
+            ));
+            assert!(matches!(
+                frequency(yivacy_ipc::engine::UserDictionaryLayer::Permanent),
+                EngineResponse::UserDictionaryPage(ref page) if page.total_count == 0
+            ));
+        }
+
+        #[test]
         fn disconnect_detach_and_attach_takeover_fail_deferred_key() {
             let mut host = EngineHost::new(Engine::with_dictionary(test_dict()), None, "c")
                 .with_key_mappings(test_key_mappings());

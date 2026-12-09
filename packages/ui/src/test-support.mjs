@@ -35,6 +35,7 @@ export function createDefaultCandidateUi() {
     enter_ms: 100,
     exit_ms: 100,
     highlight_ms: 140,
+    candidate_menu_enabled: true,
   };
 }
 

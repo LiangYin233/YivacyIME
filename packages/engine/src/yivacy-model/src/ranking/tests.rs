@@ -5,11 +5,8 @@ macro_rules! yivacy_tests {
         use super::*;
         use crate::analysis::SegmentationAnalysis;
         use crate::recall::candidate_order;
-        use crate::tests::{build_gram_bytes, make_dict, tok, TestUserContext};
-        use std::collections::BTreeMap;
+        use crate::tests::{build_gram_bytes, make_dict};
         use yivacy_lm::{encode_unicode, OctagramModel};
-        use yivacy_rules::LOWER_Q16;
-        use yivacy_types::CandidateOverride;
 
         #[test]
         fn rank_final_candidates_deduplicates_sorts_and_limits_corrections() {
@@ -268,123 +265,6 @@ macro_rules! yivacy_tests {
                 !ranked.iter().any(|c| c.text == "西安错"),
                 "exact single-token candidate must participate in ordinary_best and gate weak correction: {ranked:?}"
             );
-        }
-
-        #[test]
-        fn candidate_override_offsets_reach_every_path_that_shares_the_derived_key() {
-            let dict = make_dict(&[
-                ("ni", "你", 1_000, &["ni"]),
-                ("hao", "好", 1_000, &["hao"]),
-                ("nihao", "你好", 200, &["ni", "hao"]),
-            ]);
-            let analysis = SegmentationAnalysis::new(&dict, "nihao", 0);
-            let model_settings = BeamModelSettings::for_dictionary(&dict, 100, 32);
-            let user_context = TestUserContext {
-                active: true,
-                overrides: BTreeMap::from([(
-                    ("nihao".to_owned(), "你好".to_owned()),
-                    CandidateOverride::new(CandidateOverrideKind::Lower),
-                )]),
-                ..Default::default()
-            };
-            let scoring = BeamScoringContext {
-                octagram: None,
-                initial_context: &[],
-                octagram_context: "",
-                user_context: Some(&user_context),
-            };
-            let ranker = CandidateRanker::new(
-                &dict,
-                &analysis,
-                &model_settings,
-                scoring,
-                None,
-                "nihao",
-                false,
-            );
-
-            let candidate = |code: &str, text: &str| Candidate {
-                id: 0,
-                text: text.to_owned(),
-                consumed_code_len: 5,
-                code: code.to_owned(),
-                source: CandidateSource::Dictionary,
-                score_q16: 0,
-                attributes: Vec::new(),
-                annotation: None,
-            };
-            let mut entries = vec![
-                // Whole-word path: one token whose own code already matches.
-                RankedEntry::decoded(
-                    candidate("nihao", "你好"),
-                    CandidateMatchKind::FullSpelling,
-                    vec![tok("nihao", "你好", &["ni", "hao"])],
-                    false,
-                    false,
-                ),
-                // Composed path: no single edge carries the phrase code.
-                RankedEntry::decoded(
-                    candidate("nihao", "你好"),
-                    CandidateMatchKind::FullSpelling,
-                    vec![tok("ni", "你", &["ni"]), tok("hao", "好", &["hao"])],
-                    false,
-                    false,
-                ),
-                // Abbreviated path: only the derived canonical reading matches.
-                RankedEntry::decoded(
-                    candidate("nh", "你好"),
-                    CandidateMatchKind::Abbreviation,
-                    vec![tok("ni", "你", &["ni"]), tok("hao", "好", &["hao"])],
-                    false,
-                    false,
-                ),
-                // Recalled entry without a decoded path falls back to its own code.
-                RankedEntry::recalled(
-                    candidate("nihao", "你好"),
-                    None,
-                    CandidateMatchKind::FullSpelling,
-                ),
-                // Same reading, different text: no override recorded.
-                RankedEntry::decoded(
-                    candidate("nihao", "泥嚎"),
-                    CandidateMatchKind::FullSpelling,
-                    vec![tok("nihao", "泥嚎", &["ni", "hao"])],
-                    false,
-                    false,
-                ),
-                // A correction keys by its own code, so a derived reading that
-                // matches the override must not reach it.
-                RankedEntry::decoded(
-                    Candidate {
-                        attributes: vec![CandidateAttribute::Correction],
-                        ..candidate("nh", "你好")
-                    },
-                    CandidateMatchKind::Abbreviation,
-                    vec![tok("ni", "你", &["ni"]), tok("hao", "好", &["hao"])],
-                    false,
-                    false,
-                ),
-                // A correction whose own code carries the override still gets it.
-                RankedEntry::decoded(
-                    Candidate {
-                        attributes: vec![CandidateAttribute::Correction],
-                        ..candidate("nihao", "你好")
-                    },
-                    CandidateMatchKind::FullSpelling,
-                    vec![tok("ni", "你", &["ni"]), tok("hao", "好", &["hao"])],
-                    false,
-                    false,
-                ),
-            ];
-            ranker.apply_candidate_override_offsets(&mut entries);
-
-            assert_eq!(entries[0].candidate.score_q16, LOWER_Q16);
-            assert_eq!(entries[1].candidate.score_q16, LOWER_Q16);
-            assert_eq!(entries[2].candidate.score_q16, LOWER_Q16);
-            assert_eq!(entries[3].candidate.score_q16, LOWER_Q16);
-            assert_eq!(entries[4].candidate.score_q16, 0);
-            assert_eq!(entries[5].candidate.score_q16, 0);
-            assert_eq!(entries[6].candidate.score_q16, LOWER_Q16);
         }
 
         #[test]

@@ -116,9 +116,13 @@ export type UserDictionaryCounts = {
   permanent_count: number;
 };
 
-export type CandidateActionKind = "block" | "pin" | "boost" | "lower" | "delete_user_entry";
+export type CandidateActionKind =
+  | "block"
+  | "pin"
+  | "delete_user_entry"
+  | { adjust_count: { delta: number } };
 
-export type CandidateOverrideKind = "blocked" | "pinned" | "boost" | "lower";
+export type CandidateOverrideKind = "blocked" | "pinned";
 
 export type CandidateOverrideRow = {
   code: string;
@@ -132,12 +136,16 @@ export type CandidateOverridePage = {
   entries: CandidateOverrideRow[];
 };
 
-/** The candidate the open right-click menu acts on. */
+/** The candidate the open menu acts on. */
 export type CandidateMenuTarget = {
   candidate_id: number;
   text: string;
   snapshot_revision: number;
   actionable: boolean;
+  /** True when the candidate is a user dictionary word. */
+  user_entry: boolean;
+  /** Identifies this opening, echoed back with the measured menu size. */
+  menu_id?: number;
 };
 
 export type EngineRuntimeStatus = {
@@ -170,6 +178,8 @@ export type CandidateUiConfig = {
   enter_ms: number;
   exit_ms: number;
   highlight_ms: number;
+  /** Whether resting the pointer on a candidate opens its action menu. */
+  candidate_menu_enabled: boolean;
 };
 
 export type OpenCcProfile =
@@ -229,4 +239,4 @@ export type SettingsState = {
 
 export type GuideExternalLink = "rime_ice" | "rime_wanxiang" | "rime_wanxiang_data";
 
-export type SettingsSection = "overview" | "appearance" | "dictionaries" | "octagram" | "user" | "overrides" | "system" | "guide";
+export type SettingsSection = "overview" | "appearance" | "dictionaries" | "octagram" | "user" | "system" | "guide";

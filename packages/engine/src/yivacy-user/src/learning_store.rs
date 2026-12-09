@@ -5,9 +5,9 @@ use super::merge::merge_export;
 use super::overlay::{PublishedIndex, UserOverlay};
 use super::policy::StoreLimits;
 use super::storage::{
-    clear_overrides, clear_user_rows, delete_dictionary_entry, delete_override, export_json,
-    import_permanent_dictionary, parse_user_export, read_dictionary_page, read_override_page,
-    read_permanent_dictionary, upsert_override,
+    adjust_dictionary_frequency, clear_overrides, clear_user_rows, delete_dictionary_entry,
+    delete_override, export_json, import_permanent_dictionary, parse_user_export,
+    read_dictionary_page, read_override_page, read_permanent_dictionary, upsert_override,
 };
 use super::writer::{
     enqueue_learning_event, replace_published, writer_loop, WriterMessage, WriterSync,
@@ -72,6 +72,21 @@ impl LearningSink for LearningStore {
 
     fn delete_user_entry(&self, code: &str, text: &str) -> Result<u64, YivacyError> {
         self.delete_dictionary_entry(code.to_owned(), text.to_owned())
+    }
+
+    fn adjust_candidate_count(
+        &self,
+        code: &str,
+        text: &str,
+        permanent: bool,
+        delta: i64,
+    ) -> Result<(), YivacyError> {
+        let layer = if permanent {
+            UserDictionaryLayer::Permanent
+        } else {
+            UserDictionaryLayer::Frequency
+        };
+        self.adjust_dictionary_frequency(layer, code.to_owned(), text.to_owned(), delta)
     }
 }
 
@@ -199,6 +214,27 @@ impl LearningStore {
     pub fn delete_dictionary_entry(&self, code: String, text: String) -> Result<u64, YivacyError> {
         self.sync_and_reload(ErrorCode::Internal, move |sync| {
             delete_dictionary_entry(sync.connection, sync.limits, &code, &text)
+        })
+    }
+
+    /// Changes the stored usage count of one row in `layer` by `delta`.
+    pub fn adjust_dictionary_frequency(
+        &self,
+        layer: UserDictionaryLayer,
+        code: String,
+        text: String,
+        delta: i64,
+    ) -> Result<(), YivacyError> {
+        self.sync_and_reload(ErrorCode::Internal, move |sync| {
+            let reloaded = adjust_dictionary_frequency(
+                sync.connection,
+                sync.limits,
+                layer,
+                &code,
+                &text,
+                delta,
+            )?;
+            Ok(((), reloaded))
         })
     }
 

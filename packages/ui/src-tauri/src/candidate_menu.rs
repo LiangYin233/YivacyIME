@@ -4,6 +4,10 @@
 //! lives in its own non-focusable window placed beside it. It never takes
 //! focus: an outside click is observed with a low-level mouse hook instead of
 //! a focus change, and the click still reaches the host application.
+//!
+//! The menu page registers its event listener asynchronously, so an opening
+//! that arrives earlier waits in `MenuDispatch` and is delivered when the page
+//! reports that listener through `candidate_menu_ready`.
 
 use crate::candidate_geometry::{apply_popup_geometry, beside_position, work_area_for_rect};
 use crate::error::UiError;
@@ -11,6 +15,7 @@ use crate::settings::SettingsStateStore;
 use crate::ui_preferences::CandidateLayout;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use tauri::{AppHandle, Emitter, Manager, PhysicalSize, WebviewWindow};
 use yivacy_ipc::ScreenRect;
 
@@ -33,8 +38,58 @@ pub(crate) struct CandidateMenuTarget {
 }
 
 static NEXT_MENU_ID: AtomicU64 = AtomicU64::new(0);
-/// Opening the menu is waiting for its measured size; zero means none.
-static PENDING_MENU_ID: AtomicU64 = AtomicU64::new(0);
+
+/// Retains an opening until a listening page measures it.
+struct MenuDispatch {
+    /// True once the page registered its listener.
+    ready: bool,
+    /// Newest opening the page has not measured and shown yet.
+    pending: Option<CandidateMenuTarget>,
+}
+
+impl MenuDispatch {
+    const fn new() -> Self {
+        Self {
+            ready: false,
+            pending: None,
+        }
+    }
+
+    /// Stores the newest opening; returns it when the page can receive it now.
+    fn open(&mut self, target: CandidateMenuTarget) -> Option<CandidateMenuTarget> {
+        let deliver = self.ready.then(|| target.clone());
+        self.pending = Some(target);
+        deliver
+    }
+
+    /// Marks the page listening and returns the opening it still needs.
+    fn listener_ready(&mut self) -> Option<CandidateMenuTarget> {
+        self.ready = true;
+        self.pending.clone()
+    }
+
+    /// Takes the opening whose measured size arrived; stale reports change nothing.
+    fn claim_display(&mut self, menu_id: u64) -> bool {
+        if self.pending.as_ref().map(|target| target.menu_id) != Some(menu_id) {
+            return false;
+        }
+        self.pending = None;
+        true
+    }
+
+    /// Drops the opening, so a late readiness or size cannot show an old menu.
+    fn hide(&mut self) {
+        self.pending = None;
+    }
+}
+
+static DISPATCH: Mutex<MenuDispatch> = Mutex::new(MenuDispatch::new());
+
+fn dispatch() -> MutexGuard<'static, MenuDispatch> {
+    DISPATCH
+        .lock()
+        .expect("candidate menu dispatch lock poisoned")
+}
 
 fn menu_window(app: &AppHandle) -> Result<WebviewWindow, UiError> {
     app.get_webview_window(MENU_WINDOW_LABEL)
@@ -65,8 +120,7 @@ fn window_rect(window: &WebviewWindow) -> Result<ScreenRect, UiError> {
     })
 }
 
-/// Opens the menu for one candidate; the menu window reports its measured size
-/// before it is placed and shown.
+/// Queues an opening until the menu page can receive and measure it.
 #[tauri::command]
 pub(crate) fn candidate_menu_open(
     app: AppHandle,
@@ -74,8 +128,24 @@ pub(crate) fn candidate_menu_open(
 ) -> Result<(), UiError> {
     menu_window(&app)?;
     target.menu_id = NEXT_MENU_ID.fetch_add(1, Ordering::Relaxed) + 1;
-    PENDING_MENU_ID.store(target.menu_id, Ordering::Relaxed);
-    app.emit_to(MENU_WINDOW_LABEL, MENU_EVENT, &target)
+    let delivered = dispatch().open(target);
+    if let Some(delivered) = delivered {
+        emit_target(&app, &delivered)?;
+    }
+    Ok(())
+}
+
+/// Delivers the waiting opening once the page registered its listener.
+#[tauri::command]
+pub(crate) fn candidate_menu_ready(app: AppHandle) -> Result<(), UiError> {
+    let Some(target) = dispatch().listener_ready() else {
+        return Ok(());
+    };
+    emit_target(&app, &target)
+}
+
+fn emit_target(app: &AppHandle, target: &CandidateMenuTarget) -> Result<(), UiError> {
+    app.emit_to(MENU_WINDOW_LABEL, MENU_EVENT, target)
         .map_err(|_| UiError::new("candidate_menu_emit_failed"))
 }
 
@@ -87,10 +157,9 @@ pub(crate) fn candidate_menu_size(
     width: u32,
     height: u32,
 ) -> Result<(), UiError> {
-    if PENDING_MENU_ID.load(Ordering::Relaxed) != menu_id {
+    if !dispatch().claim_display(menu_id) {
         return Ok(());
     }
-    PENDING_MENU_ID.store(0, Ordering::Relaxed);
     let window = menu_window(&app)?;
     let candidate = candidate_window(&app)?;
     let scale = window.scale_factor().unwrap_or(1.0);
@@ -120,7 +189,7 @@ pub(crate) fn candidate_menu_size(
 
 /// Hides the menu and stops watching for the click that dismisses it.
 pub(crate) fn hide(app: &AppHandle) {
-    PENDING_MENU_ID.store(0, Ordering::Relaxed);
+    dispatch().hide();
     let was_open = menu_window(app)
         .ok()
         .is_some_and(|window| window.is_visible().unwrap_or(false));
@@ -379,4 +448,9 @@ mod outside_click {
         // SAFETY: forwarding the event to the rest of the hook chain.
         unsafe { CallNextHookEx(None, code, wparam, lparam) }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    crate::tests::yivacy_tests!(candidate_menu);
 }

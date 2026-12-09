@@ -627,7 +627,6 @@ macro_rules! yivacy_tests {
                 slice
             };
 
-            // List and delete single entry from frequency layer.
             let mut list_buf = null_mut();
             // SAFETY: Valid store and writable output.
             assert_eq!(
@@ -656,6 +655,33 @@ macro_rules! yivacy_tests {
             assert_eq!(page["entries"].as_array().unwrap().len(), 1);
             let entry_code = CString::new("nihao").unwrap();
             let entry_text = CString::new("你好").unwrap();
+            let mut missing_rows = 7u64;
+            // SAFETY: Valid store, C strings, and writable output.
+            assert_eq!(
+                unsafe {
+                    yivacy_learning_store_delete_entry(
+                        store,
+                        entry_code.as_ptr(),
+                        entry_text.as_ptr(),
+                        &mut missing_rows,
+                    )
+                },
+                YIVACY_OK
+            );
+            assert_eq!(missing_rows, 0);
+            let permanent = serde_json::to_vec(&serde_json::json!({
+                "entries": [{
+                    "layer": "permanent", "code": "nihao", "text": "你好",
+                    "reading": ["ni", "hao"], "frequency": 3,
+                    "effective_frequency": 3.0, "source": null,
+                }],
+                "context_unigrams": [], "context_bigrams": [],
+            })).unwrap();
+            // SAFETY: Valid store and readable JSON buffer.
+            assert_eq!(
+                unsafe { yivacy_learning_store_merge_json(store, permanent.as_ptr(), permanent.len()) },
+                YIVACY_OK
+            );
             let mut deleted_rows = 0u64;
             // SAFETY: Valid store, C strings, and writable output.
             assert_eq!(
@@ -708,7 +734,7 @@ macro_rules! yivacy_tests {
                 yivacy_buffer_destroy(after_delete_buf);
                 parsed
             };
-            assert!(after_page["entries"].as_array().unwrap().is_empty());
+            assert_eq!(after_page, page);
 
             // SAFETY: Valid store.
             assert_eq!(
@@ -1071,6 +1097,75 @@ macro_rules! yivacy_tests {
 
             // SAFETY: Destroy the engine handle.
             unsafe {
+                yivacy_engine_destroy(engine);
+            }
+        }
+
+        #[test]
+        fn correction_candidates_reject_candidate_actions_with_invalid_input() {
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("北", ["bei"], 1_000),
+                DictionaryEntry::from_syllables("京", ["jing"], 1_000),
+                DictionaryEntry::from_syllables("北京", ["bei", "jing"], 2_000),
+            ]);
+            let dict_bytes = dict.to_image_bytes().to_vec();
+            let engine = open_test_engine(&dict_bytes, false, null_mut(), null());
+
+            let mut session = null_mut();
+            // SAFETY: Valid engine handle and writable out pointer.
+            assert_eq!(unsafe { yivacy_session_new(engine, &mut session) }, YIVACY_OK);
+
+            let input = CString::new("bejiing").unwrap();
+            let mut snap = null_mut();
+            // SAFETY: Valid session, C string, and out snapshot.
+            assert_eq!(
+                unsafe { yivacy_session_edit_insert_text(session, input.as_ptr(), &mut snap) },
+                YIVACY_OK
+            );
+            // SAFETY: Destroy snapshot before reuse.
+            unsafe {
+                yivacy_snapshot_destroy(snap);
+            }
+            // SAFETY: Valid session and writable out snapshot.
+            assert_eq!(
+                unsafe { yivacy_session_refresh_candidates(session, &mut snap) },
+                YIVACY_OK
+            );
+            let correction_id = {
+                // SAFETY: Valid snapshot pointer.
+                let view = unsafe { &*yivacy_snapshot_view(snap) };
+                // SAFETY: `candidates` has `candidate_count` elements.
+                let cands =
+                    unsafe { std::slice::from_raw_parts(view.candidates, view.candidate_count) };
+                cands
+                    .iter()
+                    .find(|c| c.attributes_mask & YIVACY_CANDIDATE_ATTR_CORRECTION != 0)
+                    .map(|c| c.id)
+                    .expect("transposed input should produce a correction candidate")
+            };
+            // SAFETY: Destroy snapshot.
+            unsafe {
+                yivacy_snapshot_destroy(snap);
+            }
+
+            let mut result = null_mut();
+            // SAFETY: Valid session, writable out pointer; the action is rejected.
+            assert_eq!(
+                unsafe {
+                    yivacy_session_candidate_action(
+                        session,
+                        correction_id,
+                        YIVACY_CANDIDATE_ACTION_BLOCK,
+                        &mut result,
+                    )
+                },
+                ErrorCode::InvalidInput.as_u32()
+            );
+            assert!(result.is_null());
+
+            // SAFETY: Clean up remaining handles.
+            unsafe {
+                yivacy_session_destroy(session);
                 yivacy_engine_destroy(engine);
             }
         }

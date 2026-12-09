@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { candidateAction, hasTauri, reportCandidateMenuSize } from "../ipc";
+import { candidateAction, hasTauri, reportCandidateMenuReady, reportCandidateMenuSize } from "../ipc";
 import { candidateAppearanceStyle, DEFAULT_CANDIDATE_UI } from "./appearance";
 import { useCandidateAppearance, useSystemColorMode } from "./useCandidateAppearance";
 import type { CandidateActionKind, CandidateMenuTarget } from "../types";
@@ -31,9 +31,10 @@ function menuItems(target: CandidateMenuTarget): MenuItem[] {
 
 /**
  * The standalone candidate menu window. The native side positions, shows and
- * hides it, so this page renders the last opened target, reports its measured
- * size, and forwards the chosen action. It never takes focus: every press is a
- * mouse press.
+ * hides it, so this page registers its listener, reports that readiness so an
+ * opening that arrived earlier can be delivered, renders that target, reports
+ * its measured size, and forwards the chosen action. It never takes focus:
+ * every press is a mouse press.
  */
 export function CandidateMenu() {
   const [target, setTarget] = useState<CandidateMenuTarget | null>(null);
@@ -58,8 +59,12 @@ export function CandidateMenu() {
       if (!disposed) setTarget(event.payload);
     })
       .then((dispose) => {
-        if (disposed) dispose();
-        else unlisten = dispose;
+        if (disposed) {
+          dispose();
+          return;
+        }
+        unlisten = dispose;
+        reportCandidateMenuReady();
       })
       .catch(() => {
         /* the window stays hidden without a target */

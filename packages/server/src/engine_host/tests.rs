@@ -871,6 +871,126 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn user_dictionary_delete_only_touches_the_requested_layer() {
+            use yivacy_ipc::engine::UserDictionaryPageResponse;
+
+            fn page(
+                host: &mut EngineHost,
+                layer: UserDictionaryLayer,
+            ) -> UserDictionaryPageResponse {
+                match host.handle(
+                    1,
+                    EngineRequest::UserDictionaryPage(UserDictionaryPageRequest {
+                        layer,
+                        offset: 0,
+                        page_size: 8,
+                        sort: UserDictionarySort::Alphabetical,
+                        search: String::new(),
+                    }),
+                ) {
+                    EngineResponse::UserDictionaryPage(page) => page,
+                    other => panic!("unexpected dictionary page response: {other:?}"),
+                }
+            }
+            fn delete(host: &mut EngineHost, layer: UserDictionaryLayer) {
+                assert_eq!(
+                    host.handle(
+                        1,
+                        EngineRequest::UserDictionaryDelete(UserDictionaryDeleteRequest {
+                            layer,
+                            code: "nihao".into(),
+                            text: "你好".into(),
+                        }),
+                    ),
+                    EngineResponse::Ack
+                );
+            }
+            fn only_row(page: &UserDictionaryPageResponse) -> (String, String, Option<u64>) {
+                assert_eq!(page.total_count, 1);
+                let [entry] = page.entries.as_slice() else {
+                    panic!("expected exactly one row");
+                };
+                (entry.code.clone(), entry.text.clone(), entry.frequency)
+            }
+
+            let dir = TempDir::new("dictionary-delete-layer");
+            let root = DataRoot::from_path(dir.path().join("root")).unwrap();
+            root.ensure_layout().unwrap();
+            root.transaction()
+                .write_dictionary_build(test_dict().to_image_bytes(), b"{}")
+                .unwrap();
+            let mut host = EngineHost::open(HostOptions::new(root.path().to_owned())).unwrap();
+            let _ = host.handle(
+                1,
+                EngineRequest::Hello {
+                    client_id: "settings-test".into(),
+                    role: ClientRole::Control,
+                },
+            );
+
+            let learning = host.learning_store();
+            learning
+                .adjust_dictionary_frequency(
+                    UserDictionaryLayer::Frequency,
+                    "nihao".into(),
+                    "你好".into(),
+                    5,
+                )
+                .unwrap();
+            learning
+                .adjust_dictionary_frequency(
+                    UserDictionaryLayer::Permanent,
+                    "nihao".into(),
+                    "你好".into(),
+                    3,
+                )
+                .unwrap();
+            let pair = ("nihao".to_owned(), "你好".to_owned());
+            assert_eq!(
+                only_row(&page(&mut host, UserDictionaryLayer::Frequency)),
+                (pair.0.clone(), pair.1.clone(), Some(5))
+            );
+            assert_eq!(
+                only_row(&page(&mut host, UserDictionaryLayer::Permanent)),
+                (pair.0.clone(), pair.1.clone(), Some(3))
+            );
+
+            delete(&mut host, UserDictionaryLayer::Permanent);
+            assert_eq!(page(&mut host, UserDictionaryLayer::Permanent).total_count, 0);
+            assert_eq!(
+                only_row(&page(&mut host, UserDictionaryLayer::Frequency)),
+                (pair.0.clone(), pair.1.clone(), Some(5))
+            );
+            delete(&mut host, UserDictionaryLayer::Permanent);
+            assert_eq!(page(&mut host, UserDictionaryLayer::Permanent).total_count, 0);
+            assert_eq!(
+                only_row(&page(&mut host, UserDictionaryLayer::Frequency)),
+                (pair.0.clone(), pair.1.clone(), Some(5))
+            );
+
+            learning
+                .adjust_dictionary_frequency(
+                    UserDictionaryLayer::Permanent,
+                    pair.0.clone(),
+                    pair.1.clone(),
+                    3,
+                )
+                .unwrap();
+            delete(&mut host, UserDictionaryLayer::Frequency);
+            assert_eq!(page(&mut host, UserDictionaryLayer::Frequency).total_count, 0);
+            assert_eq!(
+                only_row(&page(&mut host, UserDictionaryLayer::Permanent)),
+                (pair.0.clone(), pair.1.clone(), Some(3))
+            );
+            delete(&mut host, UserDictionaryLayer::Frequency);
+            assert_eq!(page(&mut host, UserDictionaryLayer::Frequency).total_count, 0);
+            assert_eq!(
+                only_row(&page(&mut host, UserDictionaryLayer::Permanent)),
+                (pair.0, pair.1, Some(3))
+            );
+        }
+
+        #[test]
         fn ui_candidate_action_stores_an_override_and_republishes_the_list() {
             let dir = TempDir::new("candidate-action");
             let root = DataRoot::from_path(dir.path().join("root")).unwrap();

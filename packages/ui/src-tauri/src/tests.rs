@@ -154,6 +154,93 @@ macro_rules! yivacy_tests {
         }
     };
 
+    (candidate_menu) => {
+        use super::*;
+
+        fn opening(menu_id: u64) -> CandidateMenuTarget {
+            CandidateMenuTarget {
+                candidate_id: 11,
+                text: "一".into(),
+                snapshot_revision: 4,
+                actionable: true,
+                user_entry: false,
+                menu_id,
+            }
+        }
+
+        fn delivered(dispatch: &mut MenuDispatch) -> Option<u64> {
+            dispatch.listener_ready().map(|target| target.menu_id)
+        }
+
+        #[test]
+        fn opening_waits_until_the_page_listener_is_ready() {
+            let mut dispatch = MenuDispatch::new();
+
+            // The opening lands before the page registers its listener: it waits.
+            assert!(dispatch.open(opening(1)).is_none());
+            // The page asks for the waiting opening once its listener is in place.
+            assert_eq!(delivered(&mut dispatch), Some(1));
+            // Every later opening reaches the listening page right away.
+            assert_eq!(
+                dispatch.open(opening(2)).map(|target| target.menu_id),
+                Some(2)
+            );
+        }
+
+        #[test]
+        fn repeated_ready_redelivers_only_the_unmeasured_opening() {
+            let mut dispatch = MenuDispatch::new();
+            assert_eq!(
+                delivered(&mut dispatch),
+                None,
+                "nothing waits before the first opening"
+            );
+            assert_eq!(
+                dispatch.open(opening(3)).map(|target| target.menu_id),
+                Some(3)
+            );
+
+            // A listener that registers again re-receives the opening the page
+            // has not measured yet, so registration never silently loses it.
+            assert_eq!(delivered(&mut dispatch), Some(3));
+            assert!(dispatch.claim_display(3));
+            assert_eq!(
+                delivered(&mut dispatch),
+                None,
+                "a measured opening is not delivered again"
+            );
+        }
+
+        #[test]
+        fn newest_opening_replaces_the_waiting_one_and_ignores_its_size() {
+            let mut dispatch = MenuDispatch::new();
+            assert!(dispatch.open(opening(5)).is_none());
+            assert!(dispatch.open(opening(6)).is_none());
+            assert_eq!(delivered(&mut dispatch), Some(6));
+
+            // A size report from the replaced opening must not show a menu.
+            assert!(!dispatch.claim_display(5));
+            assert_eq!(delivered(&mut dispatch), Some(6));
+            assert!(dispatch.claim_display(6));
+            assert!(
+                !dispatch.claim_display(6),
+                "one measured size shows one menu"
+            );
+        }
+
+        #[test]
+        fn hiding_drops_the_opening_no_late_report_can_revive() {
+            let mut dispatch = MenuDispatch::new();
+            assert!(dispatch.open(opening(7)).is_none());
+            dispatch.hide();
+
+            // Neither a page that becomes ready later nor the size of the
+            // dropped opening may bring the old menu back.
+            assert_eq!(delivered(&mut dispatch), None);
+            assert!(!dispatch.claim_display(7));
+        }
+    };
+
     (candidate_pipe) => {
         use super::*;
         use std::sync::mpsc;

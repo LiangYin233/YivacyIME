@@ -1211,7 +1211,6 @@ macro_rules! yivacy_tests {
             assert!(store.override_page(0, 8).unwrap().entries.is_empty());
             assert!(!store.context_score_snapshot().unwrap().has_ranking_data());
 
-            // The sink deletes both layers and reports the deleted row count.
             let mut permanent = plain_event("perm", "永久");
             permanent.phrase_mode = PhraseLearningMode::PromoteWhenMature;
             assert!(store.record(permanent.clone()));
@@ -1223,6 +1222,33 @@ macro_rules! yivacy_tests {
                 .context_score_snapshot()
                 .unwrap()
                 .has_learned_phrase("perm", "永久"));
+        }
+
+        #[test]
+        fn dictionary_deletion_preserves_the_other_layer_and_persists() {
+            for layer in [UserDictionaryLayer::Permanent, UserDictionaryLayer::Frequency] {
+                let db = TempDb::new("layer-delete");
+                let store = LearningStore::open(db.path()).unwrap();
+                let bytes = r#"{"entries":[{"code":"nihao","text":"你好","reading":["ni","hao"],"weight":3}],"unsupported":0}"#.as_bytes();
+                store.import_permanent_dictionary(bytes, |_, _| false).unwrap();
+                store.import_permanent_dictionary(bytes, |_, _| true).unwrap();
+                let before: UserDataExport = serde_json::from_slice(&store.export_json().unwrap()).unwrap();
+                assert_eq!(before.entries.len(), 2);
+                let remaining: Vec<_> = before.entries.into_iter().filter(|entry| entry.layer != layer).collect();
+
+                assert_eq!(store.delete_dictionary_entry(layer, "nihao".into(), "你好".into()).unwrap(), 1);
+                assert_eq!(store.delete_dictionary_entry(layer, "nihao".into(), "你好".into()).unwrap(), 0);
+                let after: UserDataExport = serde_json::from_slice(&store.export_json().unwrap()).unwrap();
+                assert_eq!(after.entries, remaining);
+                let snapshot = store.context_score_snapshot().unwrap();
+                assert!(snapshot.has_learned_phrase("nihao", "你好"));
+                assert_eq!(snapshot.is_permanent_phrase("nihao", "你好"), layer == UserDictionaryLayer::Frequency);
+                drop(store);
+
+                let reopened = LearningStore::open(db.path()).unwrap();
+                let persisted: UserDataExport = serde_json::from_slice(&reopened.export_json().unwrap()).unwrap();
+                assert_eq!(persisted.entries, remaining);
+            }
         }
 
         #[test]
@@ -1269,9 +1295,8 @@ macro_rules! yivacy_tests {
             assert_eq!(store.merge_json(bad_json).unwrap_err().code(), ErrorCode::Parse);
             assert_eq!(store.overlay().frequency("shu", "数"), 1);
 
-            // Deleting a user entry removes it from both layers and reports the row count.
-            assert_eq!(store.delete_dictionary_entry("perm".into(), "永久".into()).unwrap(), 1);
-            assert_eq!(store.delete_dictionary_entry("perm".into(), "永久".into()).unwrap(), 0);
+            assert_eq!(store.delete_dictionary_entry(UserDictionaryLayer::Permanent, "perm".into(), "永久".into()).unwrap(), 1);
+            assert_eq!(store.delete_dictionary_entry(UserDictionaryLayer::Permanent, "perm".into(), "永久".into()).unwrap(), 0);
             assert!(!store.context_score_snapshot().unwrap().is_permanent_phrase("perm", "永久"));
             assert_eq!(store.overlay().frequency("shu", "数"), 1);
 

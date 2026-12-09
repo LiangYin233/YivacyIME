@@ -273,6 +273,77 @@ test("CandidateApp measures pages, navigates via intents, appends tail, and gate
   }
 });
 
+test("CandidateApp commits the candidate only on a primary-button press", async () => {
+  const dom = installUiDom({
+    tauri: true,
+    invokeHandler: async (cmd) => {
+      if (cmd === "candidate_get_ui_config") {
+        return { ...createDefaultCandidateUi(), candidates_per_page: 3, enter_ms: 0, exit_ms: 10 };
+      }
+      if (cmd === "candidate_get_tags") return { gram: true, user: true, onnx: true, correction: true };
+      if (cmd === "candidate_content_size") return true;
+      if (cmd === "candidate_timing_enabled") return false;
+      if (cmd === "get_candidate_snapshot") return null;
+      return undefined;
+    },
+  });
+
+  try {
+    dom.window.Element.prototype.getBoundingClientRect = function mockRect() {
+      if (this.classList?.contains("candidate-row")) {
+        return { width: 90, height: 32, top: 0, left: 0, right: 90, bottom: 32 };
+      }
+      return { width: 280, height: 42, top: 0, left: 0, right: 280, bottom: 42 };
+    };
+
+    const React = await import("react");
+    const { CandidateApp } = await loadUiModule("src/candidate/CandidateApp.tsx");
+    const mounted = await mountReact(React.createElement(CandidateApp));
+
+    try {
+      await act(async () => {
+        dom.bridge.emit("candidate-snapshot", snapshotPayload());
+      });
+      await flushUi(4);
+
+      const primarySurface = ".candidate-frame:not(.candidate-stage) > .candidate-surface";
+      const row = mounted.container.querySelector(`${primarySurface} .candidate-row[data-candidate-id="12"]`);
+      const press = async (type, init) => {
+        const event = new dom.window.MouseEvent(type, { bubbles: true, cancelable: true, ...init });
+        await act(async () => {
+          row.dispatchEvent(event);
+        });
+        await flushUi(2);
+        return event;
+      };
+      const selects = () => dom.bridge.invokeCalls.filter((call) => call.cmd === "candidate_select");
+
+      // A right press, its release, and the context-menu event never commit.
+      const rightDown = await press("mousedown", { button: 2 });
+      await press("mouseup", { button: 2 });
+      await press("contextmenu", { button: 2 });
+      // A middle press and its release never commit either.
+      const middleDown = await press("mousedown", { button: 1 });
+      await press("mouseup", { button: 1 });
+      assert.deepEqual(selects(), []);
+      assert.equal(rightDown.defaultPrevented, true, "the press still keeps the editor focus");
+      assert.equal(middleDown.defaultPrevented, true);
+
+      // The primary press commits the candidate under the pointer.
+      const leftDown = await press("mousedown", { button: 0 });
+      await press("mouseup", { button: 0 });
+      assert.deepEqual(selects().map((call) => call.args), [
+        { candidateId: 12, snapshotRevision: 1 },
+      ]);
+      assert.equal(leftDown.defaultPrevented, true);
+    } finally {
+      await mounted.unmount();
+    }
+  } finally {
+    await dom.cleanup();
+  }
+});
+
 test("CandidateApp opens the candidate menu after resting the pointer and reports actionability", async () => {
   const dom = installUiDom({
     tauri: true,

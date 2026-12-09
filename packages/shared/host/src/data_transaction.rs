@@ -218,6 +218,7 @@ impl DataTransaction<'_> {
             .map_err(|error| ConfigError::new(&target, DataError::Io, error))?;
 
         config.octagram_model_id = Some(id.clone());
+        config.octagram_model_enabled = true;
         if let Err(error) = config_file::write(&self.root.desired_config_path(), &config) {
             let _ = std::fs::remove_dir_all(&target);
             return Err(error);

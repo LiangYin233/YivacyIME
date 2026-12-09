@@ -151,7 +151,7 @@ pub enum CandidateAction {
     Block,
     /// Move the candidate to the front of every list that recalls it.
     Pin,
-    /// Remove the candidate's rows from both user dictionary layers.
+    /// Remove the candidate's permanent user dictionary entry.
     DeleteUserEntry,
     /// Change the candidate's stored usage count by `delta`.
     ///

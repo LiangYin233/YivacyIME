@@ -382,7 +382,7 @@ impl<'a> CandidateRanker<'a> {
         }
     }
 
-    /// Final ranking: merge recall sources, apply display tiers/quotas, rerank, and resolve learning paths.
+    /// Merges recall sources, removes blocked candidates, then applies quotas and reranking.
     pub(crate) fn finalize(
         mut self,
         projection: Option<&dyn Fn(&str) -> String>,
@@ -399,8 +399,8 @@ impl<'a> CandidateRanker<'a> {
             }
             _ => None,
         };
+        let all_candidates = std::mem::take(&mut self.candidates);
         let (mut ranked, sentence_limit) = yivacy_rules::measure_stage!(timings, final_merge_ns, {
-            let all_candidates = std::mem::take(&mut self.candidates);
             let full_spelling_best = self
                 .analysis
                 .full_spelling_coverage
@@ -423,6 +423,9 @@ impl<'a> CandidateRanker<'a> {
                 self.analysis.correction_edit_penalty_q16(),
                 full_spelling_best,
             );
+            let Some(merged) = self.retain_unblocked(merged, cancellation) else {
+                return Ok(None);
+            };
             let (tagged, sentence_limit) =
                 self.apply_bucket_quotas(merged, pre_rerank_sentence_limit);
             (self.arrange_candidate_sections(tagged), sentence_limit)

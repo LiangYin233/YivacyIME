@@ -74,11 +74,20 @@ export function installUiDom({ tauri = true, invokeHandler } = {}) {
   const win = new Window({ url: "http://localhost/" });
   const listeners = new Map();
   const invokeCalls = [];
+  const modalDialogs = [];
 
   if (tauri) {
     win.__TAURI_INTERNALS__ = {};
   }
   win.confirm = () => true;
+
+  // happy-dom does not model the native top layer, so track showModal() calls.
+  const dialogPrototype = win.HTMLDialogElement.prototype;
+  const showModal = dialogPrototype.showModal;
+  dialogPrototype.showModal = function () {
+    showModal.call(this);
+    modalDialogs.push(this);
+  };
 
   const bridge = {
     invokeCalls,
@@ -145,6 +154,7 @@ export function installUiDom({ tauri = true, invokeHandler } = {}) {
     window: win,
     document: win.document,
     bridge,
+    modalDialogs,
     async cleanup() {
       await win.happyDOM.close();
       for (const key of globalKeys) {

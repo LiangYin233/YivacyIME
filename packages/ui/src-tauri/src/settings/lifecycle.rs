@@ -126,7 +126,7 @@ pub(crate) fn restart_engine() -> Result<EngineStatus, UiError> {
         return Err(UiError::new("runtime_dictionary_unavailable"));
     }
 
-    if let Some(id) = config.octagram_model_id.as_deref() {
+    if let Some(id) = config.active_octagram_model_id() {
         let model = root
             .octagram_model(id)
             .map_err(|_| UiError::new("runtime_octagram_unavailable"))?;

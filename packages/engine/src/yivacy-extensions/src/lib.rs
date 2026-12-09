@@ -1,4 +1,4 @@
-//! Built-in candidate extensions: Emoji/symbol lookup, `OpenCC` output conversion, and `<command>\` modes.
+//! Built-in candidate extensions: Emoji/symbol lookup, `OpenCC` output conversion, and the `uu` mode selector.
 
 mod mode;
 mod num_mode;

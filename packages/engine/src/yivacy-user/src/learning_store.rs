@@ -71,7 +71,11 @@ impl LearningSink for LearningStore {
     }
 
     fn delete_user_entry(&self, code: &str, text: &str) -> Result<u64, YivacyError> {
-        self.delete_dictionary_entry(code.to_owned(), text.to_owned())
+        self.delete_dictionary_entry(
+            UserDictionaryLayer::Permanent,
+            code.to_owned(),
+            text.to_owned(),
+        )
     }
 
     fn adjust_candidate_count(
@@ -210,10 +214,15 @@ impl LearningStore {
         })
     }
 
-    /// Removes the entry from both user dictionary layers and returns the row count.
-    pub fn delete_dictionary_entry(&self, code: String, text: String) -> Result<u64, YivacyError> {
+    /// Removes one entry from `layer` and returns the deleted row count.
+    pub fn delete_dictionary_entry(
+        &self,
+        layer: UserDictionaryLayer,
+        code: String,
+        text: String,
+    ) -> Result<u64, YivacyError> {
         self.sync_and_reload(ErrorCode::Internal, move |sync| {
-            delete_dictionary_entry(sync.connection, sync.limits, &code, &text)
+            delete_dictionary_entry(sync.connection, sync.limits, layer, &code, &text)
         })
     }
 

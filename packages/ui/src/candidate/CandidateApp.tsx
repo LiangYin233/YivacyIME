@@ -513,7 +513,9 @@ function CandidateSurface({ presentation, candidateTags, selectable, menuEnabled
                   aria-disabled={!selectable}
                   onMouseDown={(event) => {
                     event.preventDefault();
-                    if (selectable) selectCandidate(item.id, snapshot.snapshot_revision);
+                    if (selectable && event.button === 0) {
+                      selectCandidate(item.id, snapshot.snapshot_revision);
+                    }
                   }}
                   onMouseEnter={() => setHoveredId(item.id)}
                   onMouseLeave={() => setHoveredId((current) => (current === item.id ? null : current))}

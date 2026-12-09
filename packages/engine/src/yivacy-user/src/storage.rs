@@ -743,22 +743,18 @@ pub(super) fn read_dictionary_page(
 pub(super) fn delete_dictionary_entry(
     connection: &mut Connection,
     limits: StoreLimits,
+    layer: UserDictionaryLayer,
     code: &str,
     text: &str,
 ) -> Result<(u64, UserOverlay), YivacyError> {
     let transaction = connection.transaction().map_err(map_io)?;
-    let mut deleted = 0u64;
-    for table in [
-        layer_table(UserDictionaryLayer::Frequency),
-        layer_table(UserDictionaryLayer::Permanent),
-    ] {
-        deleted += transaction
-            .execute(
-                &format!("DELETE FROM {table} WHERE code = ?1 AND text = ?2"),
-                params![code, text],
-            )
-            .map_err(map_io)? as u64;
-    }
+    let table = layer_table(layer);
+    let deleted = transaction
+        .execute(
+            &format!("DELETE FROM {table} WHERE code = ?1 AND text = ?2"),
+            params![code, text],
+        )
+        .map_err(map_io)? as u64;
     let overlay = commit_with_overlay(transaction, limits)?;
     Ok((deleted, overlay))
 }

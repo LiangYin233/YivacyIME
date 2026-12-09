@@ -6,6 +6,7 @@ import ArrowForwardOutlinedIcon from "@mui/icons-material/ArrowForwardOutlined";
 import CloseOutlinedIcon from "@mui/icons-material/CloseOutlined";
 import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
 import { hasTauri, invokeSettings } from "../../ipc";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { CandidateOverridePanel } from "./CandidateOverridePanel";
 import { MAX_USER_DICTIONARY_PAGE_SIZE } from "../../runtimeContracts";
 import { useSettings } from "../store";
@@ -71,15 +72,6 @@ export function UserPage() {
   }, [showToast]);
 
   useEffect(() => { void refreshCounts(); }, [refreshCounts, engineGeneration]);
-
-  useEffect(() => {
-    if (!confirmingClear) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !clearing) setConfirmingClear(false);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [confirmingClear, clearing]);
 
   const setLayerCount = useCallback((layer: UserDictionaryLayer, totalCount: number) => {
     const key = LAYER_META[layer].countKey;
@@ -202,34 +194,14 @@ export function UserPage() {
       </section>
 
       {confirmingClear ? (
-        <div
-          className="confirm-overlay"
-          role="presentation"
-          onClick={() => {
-            if (!clearing) setConfirmingClear(false);
-          }}
-        >
-          <div
-            className="confirm-card"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="clear-user-dictionary-title"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <h2 id="clear-user-dictionary-title">清空全部用户词条？</h2>
-            <p>
-              将删除 {counts?.permanent_count ?? 0} 条永久词条与 {counts?.frequency_count ?? 0} 条调频记录，此操作无法撤销。
-            </p>
-            <div className="confirm-actions">
-              <button className="secondary-button confirm-cancel" type="button" disabled={clearing} onClick={() => setConfirmingClear(false)} autoFocus>
-                取消
-              </button>
-              <button className="danger-button confirm-confirm" type="button" disabled={clearing} onClick={() => void clearUserDictionary()}>
-                {clearing ? "正在清空…" : "确认清空"}
-              </button>
-            </div>
-          </div>
-        </div>
+        <ConfirmDialog
+          titleId="clear-user-dictionary-title"
+          title="清空全部用户词条？"
+          description={`将删除 ${counts?.permanent_count ?? 0} 条永久词条与 ${counts?.frequency_count ?? 0} 条调频记录，此操作无法撤销。`}
+          busy={clearing}
+          onCancel={() => setConfirmingClear(false)}
+          onConfirm={() => void clearUserDictionary()}
+        />
       ) : null}
     </div>
   );

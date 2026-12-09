@@ -62,7 +62,7 @@ impl From<YivacyLocalDateTime> for LocalDateTime {
     }
 }
 
-/// Optional host clock callback invoked by the `time\` mode provider.
+/// Optional host clock callback invoked by the `uusj`/`uurq` time mode.
 pub type YivacyClockFn = Option<
     unsafe extern "C" fn(user_data: *mut c_void, out_time: *mut YivacyLocalDateTime) -> bool,
 >;
@@ -510,8 +510,7 @@ pub unsafe extern "C" fn yivacy_learning_store_list_entries(
     })
 }
 
-/// Deletes one user dictionary entry by normalized `code` and surface `text`
-/// from both user layers, writing the deleted row count to `out_deleted_rows`.
+/// Deletes one permanent user dictionary entry and writes its row count to `out_deleted_rows`.
 ///
 /// # Safety
 ///
@@ -542,9 +541,7 @@ pub unsafe extern "C" fn yivacy_learning_store_delete_entry(
         {
             // SAFETY: `store` is non-null and valid.
             let store = unsafe { &*store };
-            let deleted = store
-                .inner
-                .delete_dictionary_entry(code.to_owned(), text.to_owned())?;
+            let deleted = store.inner.delete_user_entry(code, text)?;
             if !out_deleted_rows.is_null() {
                 // SAFETY: `out_deleted_rows` is non-null and writable per contract.
                 unsafe {

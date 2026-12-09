@@ -3,6 +3,7 @@ import ArrowBackOutlinedIcon from "@mui/icons-material/ArrowBackOutlined";
 import ArrowForwardOutlinedIcon from "@mui/icons-material/ArrowForwardOutlined";
 import CloseOutlinedIcon from "@mui/icons-material/CloseOutlined";
 import { invokeSettings } from "../../ipc";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { useSettings } from "../store";
 import type { CandidateOverrideKind, CandidateOverridePage } from "../../types";
 
@@ -32,15 +33,6 @@ export function CandidateOverridePanel() {
   useEffect(() => {
     if (pageIndex > maxPage) setPageIndex(maxPage);
   }, [pageIndex, maxPage]);
-
-  useEffect(() => {
-    if (!confirmingClear) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !clearing) setConfirmingClear(false);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [confirmingClear, clearing]);
 
   useEffect(() => {
     let active = true;
@@ -173,32 +165,14 @@ export function CandidateOverridePanel() {
       </section>
 
       {confirmingClear ? (
-        <div
-          className="confirm-overlay"
-          role="presentation"
-          onClick={() => {
-            if (!clearing) setConfirmingClear(false);
-          }}
-        >
-          <div
-            className="confirm-card"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="clear-overrides-title"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <h2 id="clear-overrides-title">清空全部候选干预？</h2>
-            <p>将解除 {totalCount} 条屏蔽与置顶干预，此操作无法撤销。</p>
-            <div className="confirm-actions">
-              <button className="secondary-button confirm-cancel" type="button" disabled={clearing} onClick={() => setConfirmingClear(false)} autoFocus>
-                取消
-              </button>
-              <button className="danger-button confirm-confirm" type="button" disabled={clearing} onClick={() => void clearAll()}>
-                {clearing ? "正在清空…" : "确认清空"}
-              </button>
-            </div>
-          </div>
-        </div>
+        <ConfirmDialog
+          titleId="clear-overrides-title"
+          title="清空全部候选干预？"
+          description={`将解除 ${totalCount} 条屏蔽与置顶干预，此操作无法撤销。`}
+          busy={clearing}
+          onCancel={() => setConfirmingClear(false)}
+          onConfirm={() => void clearAll()}
+        />
       ) : null}
     </>
   );

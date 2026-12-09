@@ -52,6 +52,27 @@ macro_rules! yivacy_tests {
         use super::*;
 
         #[test]
+        fn model_discovery_uses_installed_identity_while_disabled() {
+            let dir = crate::settings::tests::TempDir::new("catalog-model");
+            let root = DataRoot::from_path(&dir.0).unwrap();
+            root.ensure_layout().unwrap();
+            for id in ["import-1", "import-99"] {
+                let path = root.octagram_model(id).unwrap();
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, b"model").unwrap();
+            }
+            let config = RuntimeConfig {
+                octagram_model_id: Some("import-1".into()),
+                octagram_model_enabled: false,
+                ..RuntimeConfig::default()
+            };
+            let model = discover_octagram_model(&root, &config).unwrap();
+            assert_eq!(model.id, "import-1");
+            assert!(!model.enabled);
+            assert!(discover_octagram_model(&root, &RuntimeConfig::default()).is_none());
+        }
+
+        #[test]
         fn detects_missing_cache_and_source_drift_as_stale() {
             let dir = crate::settings::tests::TempDir::new("catalog");
             let root = DataRoot::from_path(&dir.0).unwrap();
@@ -93,6 +114,60 @@ macro_rules! yivacy_tests {
             .unwrap();
             let drifted = discover_dictionaries(&root);
             assert!(drifted[0].stale);
+        }
+    };
+
+    (octagram) => {
+        use super::*;
+
+        #[test]
+        fn disabling_and_reenabling_preserve_the_installed_model() {
+            let dir = crate::settings::tests::TempDir::new("octagram-toggle");
+            let root = DataRoot::from_path(&dir.0).unwrap();
+            root.ensure_layout().unwrap();
+            let mut bytes = [0u8; 52];
+            let format = b"Rime::Grammar/1.0";
+            bytes[..format.len()].copy_from_slice(format);
+            bytes[36..40].copy_from_slice(&2u32.to_le_bytes());
+            bytes[40..44].copy_from_slice(&4i32.to_le_bytes());
+            bytes[48..52].copy_from_slice(&1u32.to_le_bytes());
+            let staged = root
+                .stage_octagram_model(
+                    &bytes[..],
+                    &OctagramMetadata {
+                        name: "current".into(),
+                    },
+                )
+                .unwrap();
+            let config = root.transaction().replace_octagram_model(staged).unwrap();
+            let id = config.octagram_model_id.unwrap();
+            let leftover = root.octagram_model("import-99").unwrap();
+            std::fs::create_dir_all(leftover.parent().unwrap()).unwrap();
+            std::fs::write(leftover, bytes).unwrap();
+
+            let disabled = set_octagram_model_enabled(&root, false)
+                .unwrap()
+                .octagram_model
+                .unwrap();
+            assert_eq!(disabled.id, id);
+            assert!(!disabled.enabled);
+            let persisted = root.read_runtime_config().unwrap().unwrap();
+            assert_eq!(persisted.octagram_model_id.as_deref(), Some(id.as_str()));
+            assert_eq!(persisted.active_octagram_model_id(), None);
+
+            let enabled = set_octagram_model_enabled(&root, true)
+                .unwrap()
+                .octagram_model
+                .unwrap();
+            assert_eq!(enabled.id, id);
+            assert!(enabled.enabled);
+            assert_eq!(
+                root.read_runtime_config()
+                    .unwrap()
+                    .unwrap()
+                    .active_octagram_model_id(),
+                Some(id.as_str())
+            );
         }
     };
 

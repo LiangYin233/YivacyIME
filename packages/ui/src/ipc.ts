@@ -108,6 +108,14 @@ export function openCandidateMenu(target: CandidateMenuTarget) {
   }
 }
 
+/** Releases the native pending target after the menu listener is installed. */
+export function reportCandidateMenuReady() {
+  if (hasTauri) {
+    void invoke("candidate_menu_ready")
+      .catch((error) => uiDebug(`candidate menu ready failed: ${String(error)}`));
+  }
+}
+
 /** Reports the measured menu size so the native window can be placed and shown. */
 export function reportCandidateMenuSize(menuId: number, width: number, height: number) {
   if (hasTauri) {

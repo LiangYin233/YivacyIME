@@ -4,7 +4,7 @@ macro_rules! yivacy_tests {
         use crate::engine::{
             decode_engine_response_frame, encode_framed_engine_response_into,
             encode_framed_ui_push_append_into, encode_framed_ui_push_snapshot_into,
-            CandidateOverrideKind, EngineResponse,
+            EngineResponse,
         };
 
         #[test]

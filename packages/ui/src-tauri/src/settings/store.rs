@@ -389,7 +389,7 @@ fn settings_from_parts(
         data_dir: root.path().to_string_lossy().into_owned(),
         log_level: config.log_level.clone(),
         dictionaries: None,
-        octagram_model: discover_octagram_model(root, config.octagram_model_id.as_deref()),
+        octagram_model: discover_octagram_model(root, config),
         paging_shortcuts: config.paging_shortcuts.clone(),
     };
     if matches!(

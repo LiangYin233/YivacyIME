@@ -792,6 +792,51 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn extension_entry_lifts_a_mid_buffer_cursor_to_the_selector_boundary() {
+            let sink = Arc::new(RecordingSink::default());
+            let engine = make_engine(sink, ExtensionConfig::default());
+            let mut session = engine.new_session();
+
+            let first = session.handle(Action::InsertText("u".into())).unwrap();
+            assert_eq!(first.preedit, "u");
+            session.handle(Action::MoveCursor { delta: -1 }).unwrap();
+
+            let entered = session.handle(Action::InsertText("u".into())).unwrap();
+            assert_eq!(entered.preedit, "uu");
+            assert_eq!(entered.cursor_utf16, 2);
+            assert_eq!(session.teardown_policy(), TeardownPolicy::CancelComposition);
+
+            let removed = session.handle(Action::Backspace).unwrap();
+            assert_eq!(removed.preedit, "u");
+            assert_eq!(removed.cursor_utf16, 1);
+            assert_eq!(session.teardown_policy(), TeardownPolicy::CommitPreedit);
+        }
+
+        #[test]
+        fn mid_buffer_edits_entering_a_provider_keep_the_query_start_behind_the_caret() {
+            let sink = Arc::new(RecordingSink::default());
+            let engine = make_engine(sink, ExtensionConfig::default());
+            let mut session = engine.new_session();
+
+            session.handle(Action::InsertText("sj".into())).unwrap();
+            let rewound = session.handle(Action::MoveCursor { delta: -2 }).unwrap();
+            assert_eq!(rewound.cursor_utf16, 0);
+
+            let entered = session.handle(Action::InsertText("uu".into())).unwrap();
+            assert_eq!(entered.preedit, "uusj");
+            assert_eq!(entered.cursor_utf16, 4);
+            assert_eq!(session.teardown_policy(), TeardownPolicy::CancelComposition);
+            assert!(entered
+                .candidates
+                .iter()
+                .any(|candidate| candidate.text.contains("2026")));
+
+            let query = session.handle(Action::InsertText("1".into())).unwrap();
+            assert_eq!(query.preedit, "uusj1");
+            assert_eq!(query.cursor_utf16, 5);
+        }
+
+        #[test]
         fn extension_menu_commit_and_punctuation_do_not_commit_menu_labels() {
             let sink = Arc::new(RecordingSink::default());
             let engine = make_engine(sink, ExtensionConfig::default());
@@ -2064,7 +2109,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn delete_user_entry_action_removes_both_layers_and_reports_the_row_count() {
+        fn delete_user_entry_action_preserves_frequency_rows() {
             let db = TempDb::new("candidate-action-delete");
             let store = Arc::new(LearningStore::open(db.path()).unwrap());
             let engine = make_engine(Arc::clone(&store), ExtensionConfig::default());
@@ -2107,14 +2152,12 @@ macro_rules! yivacy_tests {
                 .unwrap();
             assert_eq!(outcome.code, "nihao");
             assert_eq!(outcome.text, "你好");
-            assert_eq!(outcome.deleted_entries, 2);
-            assert_eq!(
-                store
-                    .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
-                    .unwrap()
-                    .total_count,
-                0
-            );
+            assert_eq!(outcome.deleted_entries, 1);
+            let frequency_page = store
+                .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
+                .unwrap();
+            assert_eq!(frequency_page.total_count, 1);
+            assert_eq!(frequency_page.entries[0].frequency, Some(3));
             assert_eq!(
                 store
                     .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
@@ -2123,11 +2166,16 @@ macro_rules! yivacy_tests {
                 0
             );
 
-            // The list is untouched, so repeating the action reports no remaining rows.
             let repeated = session
                 .apply_candidate_action(nihao_id, CandidateAction::DeleteUserEntry)
                 .unwrap();
             assert_eq!(repeated.deleted_entries, 0);
+            assert_eq!(
+                store
+                    .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
+                    .unwrap(),
+                frequency_page
+            );
         }
 
         #[test]
@@ -2171,6 +2219,81 @@ macro_rules! yivacy_tests {
                     .code(),
                 ErrorCode::CandidateOutOfRange
             );
+        }
+
+        #[test]
+        fn correction_candidates_reject_every_candidate_action_without_writing() {
+            let db = TempDb::new("correction-action");
+            let store = Arc::new(LearningStore::open(db.path()).unwrap());
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("北", ["bei"], 1_000),
+                DictionaryEntry::from_syllables("京", ["jing"], 1_000),
+                DictionaryEntry::from_syllables("北京", ["bei", "jing"], 2_000),
+            ]);
+            let engine = Engine::from_parameters(dict, EngineParameters::default())
+                .unwrap()
+                .with_extension_resources(
+                    Arc::new(ExtensionResources::builtin()),
+                    ExtensionConfig {
+                        emoji_enabled: false,
+                        symbol_enabled: false,
+                        opencc_profile: OpenCcProfile::Unchanged,
+                    },
+                )
+                .with_learning_sink(Arc::clone(&store));
+            let mut session = engine.new_session();
+
+            let typed = session.handle(Action::InsertText("bejiing".into())).unwrap();
+            let correction = typed
+                .candidates
+                .iter()
+                .find(|candidate| candidate.is_correction())
+                .expect("a transposed code recalls a correction candidate");
+            let correction_id = correction.id;
+            let correction_text = correction.text.clone();
+
+            // The product exposes no correction overrides, so every action is rejected.
+            for action in [
+                CandidateAction::Block,
+                CandidateAction::Pin,
+                CandidateAction::DeleteUserEntry,
+                CandidateAction::AdjustCount { delta: 1 },
+            ] {
+                assert_eq!(
+                    session
+                        .apply_candidate_action(correction_id, action)
+                        .unwrap_err()
+                        .code(),
+                    ErrorCode::InvalidInput,
+                    "{action:?} must reject a correction candidate"
+                );
+            }
+            assert!(session
+                .snapshot()
+                .candidates
+                .iter()
+                .any(|candidate| candidate.id == correction_id && candidate.text == correction_text));
+
+            // Nothing was written to either dictionary layer or the override table.
+            assert_eq!(store.override_page(0, 8).unwrap().total_count, 0);
+            for layer in [
+                yivacy_user::UserDictionaryLayer::Frequency,
+                yivacy_user::UserDictionaryLayer::Permanent,
+            ] {
+                assert_eq!(
+                    store
+                        .dictionary_page(
+                            layer,
+                            0,
+                            8,
+                            yivacy_user::UserDictionarySort::Alphabetical,
+                            String::new()
+                        )
+                        .unwrap()
+                        .total_count,
+                    0
+                );
+            }
         }
 
         #[test]
@@ -2502,6 +2625,99 @@ macro_rules! yivacy_tests {
                 .map(|candidate| candidate.text.as_str())
                 .collect();
             assert_eq!(remaining, expected);
+        }
+
+        #[test]
+        fn blocked_abbreviations_honor_the_raw_input_override_key() {
+            let db = TempComputeDb::new("block-raw-abbreviation");
+            let store = Arc::new(LearningStore::open(db.path()).unwrap());
+            let engine = make_compute_engine(Some(Arc::clone(&store)));
+            let input = compute_input("nh");
+            let before = engine.compute(&input, None).unwrap().unwrap();
+            let candidate = before.candidates.iter().find(|candidate| candidate.text == "你好").unwrap();
+            assert_eq!(candidate.code, "nh");
+            store.set_override("nh".into(), "你好".into(), CandidateOverrideKind::Blocked, 0).unwrap();
+            let after = engine.compute(&input, None).unwrap().unwrap();
+            assert!(!after.candidates.iter().any(|candidate| candidate.text == "你好"));
+        }
+
+        #[test]
+        fn blocked_candidates_release_their_quota_slot_to_the_next_candidate() {
+            let db = TempComputeDb::new("block-refill");
+            let store = Arc::new(LearningStore::open(db.path()).unwrap());
+            // An unrelated override keeps the user snapshot rankable in both
+            // passes, so only the blocked candidate differs between them.
+            store
+                .set_override("zzz".into(), "无关".into(), CandidateOverrideKind::Blocked, 0)
+                .unwrap();
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("你", ["ni"], 1_000),
+                DictionaryEntry::from_syllables("泥", ["ni"], 1_000),
+                DictionaryEntry::from_syllables("拟", ["ni"], 1_000),
+                DictionaryEntry::from_syllables("好", ["hao"], 1_000),
+                DictionaryEntry::from_syllables("号", ["hao"], 1_000),
+                DictionaryEntry::from_syllables("浩", ["hao"], 1_000),
+            ]);
+            let engine = Engine::from_parameters(dict, EngineParameters::default())
+                .unwrap()
+                .with_extension_resources(
+                    Arc::new(ExtensionResources::builtin()),
+                    ExtensionConfig {
+                        emoji_enabled: false,
+                        symbol_enabled: false,
+                        opencc_profile: OpenCcProfile::Unchanged,
+                    },
+                )
+                .with_learning_sink(Arc::clone(&store));
+
+            let sentences = |computation: &CandidateComputation| -> Vec<String> {
+                computation
+                    .candidates
+                    .iter()
+                    .filter(|candidate| {
+                        usize::from(candidate.consumed_code_len) == 5
+                            && candidate.text.chars().count() == 2
+                    })
+                    .map(|candidate| candidate.text.clone())
+                    .collect()
+            };
+
+            let baseline = engine.compute(&compute_input("nihao"), None).unwrap().unwrap();
+            let before = sentences(&baseline);
+            assert_eq!(
+                before.len(),
+                yivacy_rules::decoder_defaults::MAX_SHORT_SENTENCE_CANDIDATES,
+                "the sentence bucket must be full before the block: {before:?}"
+            );
+
+            // Nine two-character sentences exist, so a blocked member of the
+            // full bucket has unseen candidates behind it.
+            let blocked = before[0].clone();
+            store
+                .set_override(
+                    override_key(&baseline, &blocked),
+                    blocked.clone(),
+                    CandidateOverrideKind::Blocked,
+                    0,
+                )
+                .unwrap();
+            let after = engine.compute(&compute_input("nihao"), None).unwrap().unwrap();
+            let refilled = sentences(&after);
+            assert!(!refilled.contains(&blocked));
+            assert_eq!(
+                refilled.len(),
+                before.len(),
+                "the bucket must stay full after the block: {refilled:?}"
+            );
+            let introduced: Vec<&String> = refilled
+                .iter()
+                .filter(|text| !before.contains(text))
+                .collect();
+            assert_eq!(
+                introduced.len(),
+                1,
+                "exactly one candidate behind the quota must take the freed slot: {refilled:?}"
+            );
         }
 
         #[test]

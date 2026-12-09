@@ -494,7 +494,7 @@ pub enum CandidateAction {
     Block,
     /// Move the candidate to the front of every list that recalls it.
     Pin,
-    /// Remove the candidate's rows from both user dictionary layers.
+    /// Remove the candidate's permanent user dictionary entry.
     DeleteUserEntry,
     /// Change the candidate's stored usage count by `delta`.
     ///
@@ -534,7 +534,7 @@ pub trait LearningSink: Send + Sync {
         Err(YivacyError::new(ErrorCode::UnsupportedPack))
     }
 
-    /// Removes every user dictionary row stored for one canonical reading and text.
+    /// Removes the permanent user dictionary entry for one canonical reading and text.
     fn delete_user_entry(&self, _code: &str, _text: &str) -> Result<u64, YivacyError> {
         Err(YivacyError::new(ErrorCode::UnsupportedPack))
     }

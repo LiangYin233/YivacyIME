@@ -1,9 +1,7 @@
 //! Octagram model import, selection, and removal.
 
 use crate::error::UiError;
-use crate::settings::catalog::{
-    import_file_name, select_octagram_model_id, validate_octagram_file,
-};
+use crate::settings::catalog::{import_file_name, validate_octagram_file};
 use crate::settings::lifecycle::with_engine_paused;
 use crate::settings::store::{self, SettingsResources};
 use crate::settings::SettingsState;
@@ -16,11 +14,11 @@ pub(crate) fn set_octagram_model_enabled(
     root: &DataRoot,
     enabled: bool,
 ) -> Result<SettingsState, UiError> {
-    let active_id = root
+    let mut transaction = root.transaction();
+    let model_id = transaction
         .read_runtime_config()
         .map_err(|_| UiError::new("runtime_config_read_failed"))?
-        .and_then(|config| config.octagram_model_id);
-    let model_id = select_octagram_model_id(root, active_id.as_deref())
+        .and_then(|config| config.octagram_model_id)
         .ok_or_else(|| UiError::new("octagram_model_not_found"))?;
     let model_path = root
         .octagram_model(&model_id)
@@ -32,14 +30,13 @@ pub(crate) fn set_octagram_model_enabled(
         validate_octagram_file(&model_path)?;
     }
 
-    let mut transaction = root.transaction();
     store::project_runtime_change(
         &mut transaction,
         SettingsResources::None,
         move |transaction| {
             transaction
                 .update_runtime_config(|config| {
-                    config.octagram_model_id = enabled.then_some(model_id.clone());
+                    config.octagram_model_enabled = enabled;
                     Ok::<(), ConfigError>(())
                 })
                 .map_err(|error| crate::error::config_access_error(error, "runtime_config"))
@@ -107,4 +104,9 @@ pub(crate) fn remove_octagram_model(root: &DataRoot) -> Result<SettingsState, Ui
             Ok(config)
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    crate::settings::tests::yivacy_tests!(octagram);
 }

@@ -458,19 +458,6 @@ impl Engine {
             .learning_sink
             .as_deref()
             .and_then(|sink| sink.context_score_snapshot());
-        if let Some(snapshot) = overrides.as_deref() {
-            pending.retain(|(candidate, metadata)| {
-                metadata.as_ref().is_none_or(|metadata| {
-                    lookup_override(
-                        snapshot,
-                        &candidate.code,
-                        &metadata.canonical_text,
-                        &metadata.token_path,
-                    )
-                    .is_none_or(|entry| entry.kind != CandidateOverrideKind::Blocked)
-                })
-            });
-        }
         let Some((mut candidates, learning)) =
             CandidateLearning::finalize_candidates(input.next_candidate_id, pending, cancellation)?
         else {

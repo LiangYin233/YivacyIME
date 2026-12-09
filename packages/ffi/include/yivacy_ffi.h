@@ -125,7 +125,7 @@ typedef struct YivacyLocalDateTime {
     int64_t unix_seconds;
 } YivacyLocalDateTime;
 
-/* Optional local-clock callback invoked by the `time\` mode provider.
+/* Optional local-clock callback invoked by the `uusj`/`uurq` time mode.
  * When non-NULL, both this function's code and `clock_user_data` MUST remain
  * valid and thread-safe from `yivacy_engine_open` until
  * `yivacy_engine_close` returns. The callback may run on an engine worker
@@ -304,10 +304,7 @@ uint32_t yivacy_learning_store_list_entries(
     const char *search,
     YivacyBuffer **out_json
 );
-/* Deletes one user dictionary entry by normalized `code` and surface `text`
- * from both user layers, writing the deleted row count to `out_deleted_rows`.
- * `out_deleted_rows` may be NULL; it is zeroed before the call validates its
- * other arguments. */
+/* Deletes one permanent user entry; optional `out_deleted_rows` is zeroed before validation. */
 uint32_t yivacy_learning_store_delete_entry(
     const YivacyLearningStore *store,
     const char *code,

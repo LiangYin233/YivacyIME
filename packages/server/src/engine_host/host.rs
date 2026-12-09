@@ -913,8 +913,8 @@ impl EngineHost {
                 connection,
                 request_id,
                 self.with_learning(|store| {
-                    let UserDictionaryDeleteRequest { code, text, .. } = delete;
-                    store.delete_dictionary_entry(code, text)
+                    let UserDictionaryDeleteRequest { layer, code, text } = delete;
+                    store.delete_dictionary_entry(layer, code, text)
                 })
                 .map_or_else(|response| response, |_| EngineResponse::Ack),
             ),

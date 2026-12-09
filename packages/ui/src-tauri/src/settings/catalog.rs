@@ -6,7 +6,7 @@ use crate::settings::lifecycle::engine_server_path;
 use crate::settings::{DictionaryItem, OctagramModelItem};
 use std::path::Path;
 use yivacy_host::files::{discover_dictionary_sources, DictionarySourceFile};
-use yivacy_host::{BuildManifest, DataRoot, OctagramMetadata};
+use yivacy_host::{BuildManifest, DataRoot, OctagramMetadata, RuntimeConfig};
 
 pub(crate) fn import_file_name<'a>(
     path: &'a Path,
@@ -87,40 +87,17 @@ fn manifest_matches_sources(sources: &[DictionarySourceFile], manifest: &BuildMa
     current == recorded
 }
 
-/// The installed model the settings view should manage: the active one when it
-/// still exists, otherwise the newest imported directory.
-pub(crate) fn select_octagram_model_id(root: &DataRoot, active_id: Option<&str>) -> Option<String> {
-    if let Some(id) = active_id {
-        if root.octagram_model(id).is_ok_and(|path| path.is_file()) {
-            return Some(id.to_owned());
-        }
-    }
-    let entries = std::fs::read_dir(root.octagram_models_dir()).ok()?;
-    entries
-        .flatten()
-        .filter_map(|entry| {
-            if !entry.file_type().ok()?.is_dir() {
-                return None;
-            }
-            let id = entry.file_name().to_str()?.to_owned();
-            let serial = id.strip_prefix("import-")?.parse::<u64>().ok()?;
-            Some((serial, id))
-        })
-        .max_by_key(|(serial, _)| *serial)
-        .map(|(_, id)| id)
-}
-
 pub(crate) fn discover_octagram_model(
     root: &DataRoot,
-    active_id: Option<&str>,
+    config: &RuntimeConfig,
 ) -> Option<OctagramModelItem> {
-    let id = select_octagram_model_id(root, active_id)?;
-    let model_path = root.octagram_model(&id).ok()?;
+    let id = config.octagram_model_id.as_ref()?;
+    let model_path = root.octagram_model(id).ok()?;
     let bytes = std::fs::metadata(&model_path)
         .ok()
         .map_or(0, |metadata| metadata.len());
     let name = root
-        .octagram_model_metadata(&id)
+        .octagram_model_metadata(id)
         .ok()
         .and_then(|metadata_path| std::fs::read(metadata_path).ok())
         .and_then(|bytes| serde_json::from_slice::<OctagramMetadata>(&bytes).ok())
@@ -128,8 +105,8 @@ pub(crate) fn discover_octagram_model(
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| id.trim_start_matches("import-").to_owned());
     Some(OctagramModelItem {
-        enabled: active_id == Some(id.as_str()),
-        id,
+        enabled: config.octagram_model_enabled,
+        id: id.clone(),
         name,
         bytes,
     })

@@ -717,10 +717,18 @@ impl Session {
         };
         let cursor_only = matches!(&action, Action::MoveCursor { .. });
         let resets_session = matches!(&action, Action::Reset);
-        let (input, effective_history_len) = self.build_composition_draft(action)?;
+        let (mut input, effective_history_len) = self.build_composition_draft(action)?;
         let code = input.as_string();
         let next_mode =
             self.resolve_next_mode(&code, &raw_input, cursor_only, effective_history_len);
+        if let Some(boundary) = next_mode.boundary() {
+            if input.cursor() < boundary {
+                // Mid-buffer edits can complete a mode prefix ahead of the caret.
+                input.apply(&Action::MoveCursor {
+                    delta: (boundary - input.cursor()) as i32,
+                })?;
+            }
+        }
         let extension_boundary_crossed = was_mode.is_extension() != next_mode.is_extension();
         let clear_refresh_cache = extension_boundary_crossed
             || (refresh == CandidateRefresh::Immediate

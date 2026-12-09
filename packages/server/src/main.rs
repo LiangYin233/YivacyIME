@@ -211,7 +211,7 @@ fn run(options: Options) -> ExitCode {
         Ok(config) => {
             server_options.log_level = config.log_level.clone();
             host_options.debug_logging = yivacy_host::is_debug_log_level(&config.log_level);
-            host_options.octagram_model_id = config.octagram_model_id;
+            host_options.octagram_model_id = config.active_octagram_model_id().map(str::to_owned);
             host_options.key_mappings = yivacy_host::key_mappings::build_key_mappings(
                 &config.toggle_input_shortcuts,
                 &config.paging_shortcuts,

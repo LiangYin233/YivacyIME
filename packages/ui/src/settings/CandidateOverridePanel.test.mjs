@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { act } from "react";
 import {
   clickElement,
   createSampleSettings,
@@ -9,12 +10,14 @@ import {
   mountReact,
 } from "../test-support.mjs";
 
-test("CandidateOverridePanel lists overrides, clears one row, and clears them all", async () => {
+test("CandidateOverridePanel lists overrides, clears one row, and gates clearing them all", async () => {
   let entries = [
     { code: "nihao", text: "你好", kind: "blocked", weight: 0 },
     { code: "beijing", text: "北京", kind: "pinned", weight: 0 },
   ];
   const pageQueries = [];
+  let pendingClearAll = null;
+  let clearAllCalls = 0;
   const dom = installUiDom({
     tauri: true,
     invokeHandler: async (cmd, args) => {
@@ -32,8 +35,10 @@ test("CandidateOverridePanel lists overrides, clears one row, and clears them al
         return true;
       }
       if (cmd === "settings_clear_all_candidate_overrides") {
-        entries = [];
-        return true;
+        clearAllCalls += 1;
+        return new Promise((resolve) => {
+          pendingClearAll = resolve;
+        });
       }
       return undefined;
     },
@@ -72,20 +77,100 @@ test("CandidateOverridePanel lists overrides, clears one row, and clears them al
       );
 
       const clearButton = mounted.container.querySelector("#overrides-clear");
-      await clickElement(clearButton);
-      await flushUi(2);
-      assert.ok(mounted.container.querySelector(".confirm-card"));
-      assert.equal(
-        dom.bridge.invokeCalls.some(({ cmd }) => cmd === "settings_clear_all_candidate_overrides"),
-        false,
-      );
+      const dialog = () => mounted.container.querySelector("dialog.confirm-dialog");
+      const focusIs = (element) => dom.document.activeElement === element;
+      // happy-dom does not focus a button on click, so mirror the browser by
+      // focusing the trigger before it opens; the dialog restores that element.
+      const openDialog = async () => {
+        await act(async () => {
+          clearButton.focus();
+          clearButton.click();
+        });
+        await flushUi(2);
+      };
+      const dispatchCancel = async () => {
+        await act(async () => {
+          dialog().dispatchEvent(new dom.window.Event("cancel", { cancelable: true }));
+        });
+        await flushUi(2);
+      };
 
-      await clickElement(mounted.container.querySelector(".confirm-confirm"));
-      await flushUi(4);
+      await openDialog();
+      assert.equal(dialog().tagName, "DIALOG");
+      assert.equal(dialog().open, true);
+      // Modality comes from showModal(): the dialog sits in the top layer, so the
+      // page behind it is inert instead of merely covered by a role="dialog" div.
+      assert.ok(dom.modalDialogs.includes(dialog()));
+      assert.ok(!mounted.container.querySelector('[aria-modal="true"]'), "no aria-modal stand-in");
+      assert.ok(focusIs(dialog().querySelector(".confirm-cancel")), "the dialog opens with focus on cancel");
+      assert.equal(clearAllCalls, 0);
+
+      // Escape and the cancel button both close without clearing, and focus
+      // returns to the button that opened the dialog.
+      await dispatchCancel();
+      assert.ok(!dialog(), "the dialog closes");
+      assert.ok(focusIs(clearButton), "Escape returns focus to the trigger");
+      assert.equal(clearAllCalls, 0);
+
+      await openDialog();
+      await clickElement(dialog().querySelector(".confirm-cancel"));
+      assert.ok(!dialog(), "the dialog closes");
+      assert.ok(focusIs(clearButton), "cancel returns focus to the trigger");
+      assert.equal(clearAllCalls, 0);
+
+      await openDialog();
+      await act(async () => {
+        dialog().click();
+      });
+      await flushUi(2);
+      assert.ok(!dialog(), "the dialog closes");
+      assert.equal(clearAllCalls, 0);
+
+      // A double click submits once; the busy dialog refuses Escape and cancel.
+      await openDialog();
+      const confirmButton = dialog().querySelector(".confirm-confirm");
+      await act(async () => {
+        confirmButton.click();
+        confirmButton.click();
+      });
+      await flushUi(2);
+      assert.equal(clearAllCalls, 1);
+      assert.equal(confirmButton.textContent, "正在清空…");
+      assert.equal(dialog().querySelector(".confirm-cancel").disabled, true);
+      await dispatchCancel();
+      assert.ok(dialog());
+      await clickElement(dialog().querySelector(".confirm-cancel"));
+      assert.ok(dialog());
+
+      // A failed clear keeps the dialog open with fresh buttons so it can retry.
+      const finishClearAll = async (cleared) => {
+        if (cleared) entries = [];
+        const resolve = pendingClearAll;
+        pendingClearAll = null;
+        await act(async () => {
+          resolve(cleared);
+        });
+        await flushUi(4);
+      };
+      await finishClearAll(false);
+      assert.equal(clearAllCalls, 1);
+      assert.equal(dialog().tagName, "DIALOG");
+      assert.equal(entries.length, 1);
+      const retryButton = dialog().querySelector(".confirm-confirm");
+      assert.equal(retryButton.disabled, false);
+      assert.equal(retryButton.textContent, "确认清空");
+
+      await act(async () => {
+        retryButton.click();
+      });
+      await flushUi(2);
+      assert.equal(clearAllCalls, 2);
+      await finishClearAll(true);
+      assert.equal(clearAllCalls, 2);
+      assert.ok(!dialog(), "the dialog closes");
       assert.equal(entries.length, 0);
-      assert.equal(mounted.container.querySelector(".confirm-card"), null);
       assert.match(mounted.container.textContent, /暂无候选干预/);
-      assert.equal(mounted.container.querySelector("#overrides-clear").disabled, true);
+      assert.ok(mounted.container.querySelector("#overrides-clear").disabled);
 
       // Turning the menu off only stops it from opening; the panel keeps working.
       const toggle = mounted.container.querySelector("#candidate-menu-enabled");

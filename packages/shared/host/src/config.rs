@@ -25,10 +25,13 @@ pub fn is_debug_log_level(level: &str) -> bool {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeConfig {
-    /// Optional Octagram `.gram` model selected for candidate reranking.
+    /// Installed Octagram `.gram` model, retained while reranking is disabled.
     #[serde(default)]
     #[garde(inner(custom(valid_identifier)))]
     pub octagram_model_id: Option<String>,
+    #[serde(default = "default_octagram_model_enabled")]
+    #[garde(skip)]
+    pub octagram_model_enabled: bool,
     #[garde(custom(valid_log_level))]
     pub log_level: String,
     /// Input-mode toggle shortcuts enabled in settings.
@@ -45,10 +48,23 @@ pub struct RuntimeConfig {
     pub extensions: ExtensionConfig,
 }
 
+fn default_octagram_model_enabled() -> bool {
+    true
+}
+
+impl RuntimeConfig {
+    pub fn active_octagram_model_id(&self) -> Option<&str> {
+        self.octagram_model_id
+            .as_deref()
+            .filter(|_| self.octagram_model_enabled)
+    }
+}
+
 impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
             octagram_model_id: None,
+            octagram_model_enabled: default_octagram_model_enabled(),
             log_level: "warn".to_owned(),
             toggle_input_shortcuts: default_toggle_input_shortcuts(),
             paging_shortcuts: default_paging_shortcuts(),

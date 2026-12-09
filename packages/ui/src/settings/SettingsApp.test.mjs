@@ -190,7 +190,9 @@ test("SettingsApp shows a single inert overlay for pause-engine updates and User
     text: `词${index + 1}`,
     frequency: 10 - index,
   }));
+  let frequencyEntries = [{ code: "c1", text: "词1", frequency: 5 }];
   const pageQueries = [];
+  const deleteRequests = [];
   let state = createSampleSettings({
     octagram_model: { id: "import-model-1", name: "测试模型", bytes: 1024, enabled: true },
   });
@@ -209,7 +211,7 @@ test("SettingsApp shows a single inert overlay for pause-engine updates and User
         });
       }
       if (cmd === "settings_get_user_dictionary_counts") {
-        return { permanent_count: permanentEntries.length, frequency_count: 1 };
+        return { permanent_count: permanentEntries.length, frequency_count: frequencyEntries.length };
       }
       if (cmd === "settings_get_user_dictionary_page") {
         pageQueries.push({ layer: args.layer, offset: args.offset });
@@ -224,14 +226,15 @@ test("SettingsApp shows a single inert overlay for pause-engine updates and User
         return {
           layer: "frequency",
           offset: args.offset,
-          total_count: 1,
-          entries: [{ code: "ni", text: "你", frequency: 5 }],
+          total_count: frequencyEntries.length,
+          entries: frequencyEntries.slice(args.offset, args.offset + args.pageSize),
         };
       }
-      if (cmd === "settings_delete_user_entry" && args.layer === "permanent") {
-        permanentEntries = permanentEntries.filter(
-          (entry) => !(entry.code === args.code && entry.text === args.text),
-        );
+      if (cmd === "settings_delete_user_entry") {
+        deleteRequests.push(args);
+        const retain = (entry) => !(entry.code === args.code && entry.text === args.text);
+        if (args.layer === "permanent") permanentEntries = permanentEntries.filter(retain);
+        else frequencyEntries = frequencyEntries.filter(retain);
         return true;
       }
       return undefined;
@@ -278,7 +281,17 @@ test("SettingsApp shows a single inert overlay for pause-engine updates and User
       await clickElement(mounted.container.querySelector('button[aria-label="删除用户词典记忆词条 词9"]'));
       await flushUi(4);
       assert.deepEqual(pageQueries, [{ layer: "permanent", offset: 0 }]);
+      assert.deepEqual(deleteRequests, [{ layer: "permanent", code: "c9", text: "词9" }]);
       assert.match(mounted.container.textContent, /第 1 \/ 1 页/);
+
+      pageQueries.length = 0;
+      await clickElement(mounted.container.querySelector('button[aria-label="删除智能调频记忆词条 词1"]'));
+      await flushUi(4);
+      assert.deepEqual(pageQueries, [{ layer: "frequency", offset: 0 }]);
+      assert.deepEqual(deleteRequests[1], { layer: "frequency", code: "c1", text: "词1" });
+      assert.ok(mounted.container.querySelector('button[aria-label="删除用户词典记忆词条 词1"]'));
+      assert.equal(mounted.container.querySelector('button[aria-label="删除智能调频记忆词条 词1"]'), null);
+      assert.equal(permanentEntries.length, 8);
     } finally {
       await mounted.unmount();
     }
@@ -287,11 +300,13 @@ test("SettingsApp shows a single inert overlay for pause-engine updates and User
   }
 });
 
-test("UserPage imports and exports permanent dictionary files and handles cancel and errors", async () => {
+test("UserPage imports and exports permanent dictionary files and gates the clear confirmation", async () => {
   const path = "C:\\词典\\用户.dict.yaml";
   const entries = [];
   let selected = null;
   let failImport = false;
+  let resolveClear = null;
+  let clearCalls = 0;
   const dom = installUiDom({
     invokeHandler: async (cmd, args) => {
       if (cmd === "settings_get_state") return createSampleSettings();
@@ -318,8 +333,13 @@ test("UserPage imports and exports permanent dictionary files and handles cancel
       }
       if (cmd === "settings_clear_user_dictionary") {
         assert.equal(args.scope, "all");
-        entries.length = 0;
-        return true;
+        clearCalls += 1;
+        return new Promise((resolve) => {
+          resolveClear = () => {
+            entries.length = 0;
+            resolve(true);
+          };
+        });
       }
       return null;
     },
@@ -358,23 +378,79 @@ test("UserPage imports and exports permanent dictionary files and handles cancel
       assert.match(mounted.container.textContent, /自词/);
 
       const clearButton = mounted.container.querySelector("#user-clear");
-      await clickElement(clearButton);
-      await flushUi(2);
-      assert.ok(mounted.container.querySelector(".confirm-card"));
-      assert.equal(dom.bridge.invokeCalls.some(({ cmd }) => cmd === "settings_clear_user_dictionary"), false);
+      const dialog = () => mounted.container.querySelector("dialog.confirm-dialog");
+      const focusIs = (element) => dom.document.activeElement === element;
+      // happy-dom does not focus a button on click, so mirror the browser by
+      // focusing the trigger before it opens; the dialog restores that element.
+      const openDialog = async () => {
+        await act(async () => {
+          clearButton.focus();
+          clearButton.click();
+        });
+        await flushUi(2);
+      };
+      const dispatchCancel = async () => {
+        await act(async () => {
+          dialog().dispatchEvent(new dom.window.Event("cancel", { cancelable: true }));
+        });
+        await flushUi(2);
+      };
 
-      await clickElement(mounted.container.querySelector(".confirm-cancel"));
-      await flushUi(2);
-      assert.equal(mounted.container.querySelector(".confirm-card"), null);
-      assert.equal(dom.bridge.invokeCalls.some(({ cmd }) => cmd === "settings_clear_user_dictionary"), false);
+      await openDialog();
+      assert.equal(dialog().tagName, "DIALOG");
+      assert.equal(dialog().open, true);
+      // Modality comes from showModal(): the dialog sits in the top layer, so the
+      // page behind it is inert instead of merely covered by a role="dialog" div.
+      assert.ok(dom.modalDialogs.includes(dialog()));
+      assert.ok(!mounted.container.querySelector('[aria-modal="true"]'), "no aria-modal stand-in");
+      assert.ok(focusIs(dialog().querySelector(".confirm-cancel")), "the dialog opens with focus on cancel");
+      assert.equal(clearCalls, 0);
 
-      await clickElement(clearButton);
+      // Escape closes without clearing and hands focus back to the trigger.
+      await dispatchCancel();
+      assert.ok(!dialog(), "the dialog closes");
+      assert.ok(focusIs(clearButton), "Escape returns focus to the trigger");
+      assert.equal(clearCalls, 0);
+
+      await openDialog();
+      await clickElement(dialog().querySelector(".confirm-cancel"));
+      assert.ok(!dialog(), "the dialog closes");
+      assert.ok(focusIs(clearButton), "cancel returns focus to the trigger");
+      assert.equal(clearCalls, 0);
+
+      await openDialog();
+      await act(async () => {
+        dialog().click();
+      });
       await flushUi(2);
-      await clickElement(mounted.container.querySelector(".confirm-confirm"));
+      assert.ok(!dialog(), "the dialog closes");
+      assert.equal(clearCalls, 0);
+
+      // A double click submits once; the busy dialog refuses Escape and cancel.
+      await openDialog();
+      const confirmButton = dialog().querySelector(".confirm-confirm");
+      await act(async () => {
+        confirmButton.click();
+        confirmButton.click();
+      });
+      await flushUi(2);
+      assert.equal(clearCalls, 1);
+      assert.equal(confirmButton.textContent, "正在清空…");
+      assert.equal(dialog().querySelector(".confirm-cancel").disabled, true);
+      await dispatchCancel();
+      assert.ok(dialog());
+      await clickElement(dialog().querySelector(".confirm-cancel"));
+      assert.ok(dialog());
+
+      await act(async () => {
+        resolveClear();
+      });
       await flushUi(4);
-      assert.equal(dom.bridge.invokeCalls.some(({ cmd }) => cmd === "settings_clear_user_dictionary"), true);
-      assert.equal(mounted.container.querySelector(".confirm-card"), null);
+      assert.equal(clearCalls, 1);
+      assert.ok(!dialog(), "the dialog closes");
+      assert.ok(focusIs(clearButton), "success returns focus to the trigger");
       assert.match(mounted.container.textContent, /用户词典已清空/);
+      assert.doesNotMatch(mounted.container.textContent, /自词/);
     } finally {
       await mounted.unmount();
     }

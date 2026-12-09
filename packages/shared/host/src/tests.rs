@@ -78,6 +78,18 @@ macro_rules! yivacy_tests {
             let runtime = RuntimeConfig::default();
             Validate::validate(&runtime).unwrap();
             assert_eq!(runtime.log_level, "warn");
+            assert!(runtime.octagram_model_enabled);
+            assert_eq!(runtime.active_octagram_model_id(), None);
+            let mut model = RuntimeConfig {
+                octagram_model_id: Some("import-1".into()),
+                ..runtime.clone()
+            };
+            assert_eq!(model.active_octagram_model_id(), Some("import-1"));
+            model.octagram_model_enabled = false;
+            assert_eq!(model.active_octagram_model_id(), None);
+            let decoded: RuntimeConfig = serde_json::from_slice(&serde_json::to_vec(&model).unwrap()).unwrap();
+            assert_eq!(decoded, model);
+            assert_eq!(decoded.octagram_model_id.as_deref(), Some("import-1"));
             assert_eq!(
                 runtime.toggle_input_shortcuts,
                 vec![ToggleShortcutKey::LeftShift, ToggleShortcutKey::RightShift]
@@ -367,6 +379,15 @@ macro_rules! yivacy_tests {
                 std::fs::read(tx.root.octagram_model(&replaced_id).unwrap()).unwrap(),
                 b"gram-replacement"
             );
+
+            tx.update_runtime_config(|config| {
+                config.octagram_model_enabled = false;
+                Ok::<(), crate::ConfigError>(())
+            })
+            .unwrap();
+            let disabled = tx.root.read_runtime_config().unwrap().unwrap();
+            assert_eq!(disabled.octagram_model_id.as_deref(), Some(replaced_id.as_str()));
+            assert_eq!(disabled.active_octagram_model_id(), None);
 
             // Removal skips an existing non-empty quarantine directory matching the next serial.
             let staging = staging_parent(tx.root).unwrap();

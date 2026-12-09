@@ -13,8 +13,8 @@ use yivacy_extensions::EXTENSION_ENTRY;
 use yivacy_rules::{CandidateOverride, CandidateOverrideKind, PinyinParameters};
 use yivacy_types::{
     Action, Candidate, CandidateAction, CandidateActionOutcome, CandidateAttribute,
-    CandidateSource, CommitResult, ErrorCode, LearningEvent, LearningSink, LearningToken,
-    PhraseLearningMode, Snapshot, SnapshotStatus, YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
+    CandidateSource, CommitResult, ErrorCode, LearningEvent, LearningToken, PhraseLearningMode,
+    Snapshot, SnapshotStatus, YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
 };
 
 pub(super) enum CommitSelection<'a> {
@@ -404,7 +404,7 @@ impl Session {
     /// # Errors
     ///
     /// Returns [`YivacyError`] if called off the session owner thread, if the
-    /// candidate is stale, out of range, or carries no decoded metadata, or if
+    /// candidate is stale, out of range, a correction, or carries no decoded metadata, or if
     /// the attached learning sink does not support the action.
     pub fn apply_candidate_action(
         &mut self,
@@ -421,6 +421,9 @@ impl Session {
             .iter()
             .find(|candidate| candidate.id == candidate_id)
             .ok_or_else(|| YivacyError::new(ErrorCode::CandidateOutOfRange))?;
+        if candidate.is_correction() {
+            return Err(YivacyError::new(ErrorCode::InvalidInput));
+        }
         let metadata = self
             .candidate_learning
             .metadata(candidate_id)

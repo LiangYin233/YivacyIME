@@ -418,6 +418,8 @@ test("CandidateApp opens the candidate menu after resting the pointer and report
         snapshot_revision: 1,
         actionable: true,
         user_entry: true,
+        anchor_x: 45,
+        anchor_y: 16,
       });
 
       await leave(rowFor(11));

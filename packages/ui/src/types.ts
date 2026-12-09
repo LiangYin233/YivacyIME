@@ -144,6 +144,9 @@ export type CandidateMenuTarget = {
   actionable: boolean;
   /** True when the candidate is a user dictionary word. */
   user_entry: boolean;
+  /** Center of the candidate card, in the candidate window's CSS pixels. */
+  anchor_x: number;
+  anchor_y: number;
   /** Identifies this opening, echoed back with the measured menu size. */
   menu_id?: number;
 };

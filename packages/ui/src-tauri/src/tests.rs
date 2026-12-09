@@ -111,7 +111,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn beside_position_never_covers_the_candidate_window() {
+        fn beside_position_centers_the_menu_on_its_candidate_card() {
             let work = ScreenRect {
                 left: 100,
                 top: 50,
@@ -125,32 +125,68 @@ macro_rules! yivacy_tests {
                 bottom: 360,
             };
             let size = PhysicalSize::new(216, 120);
+            let anchor = (550, 330);
+            let gap = 4;
 
-            // A horizontal candidate window keeps the menu below or above it.
-            let below = beside_position(rect, size, work, false);
-            assert_eq!((below.x, below.y), (400, 360));
+            // A horizontal candidate window keeps the menu below or above it,
+            // centered on the card the pointer opened it from.
+            let below = beside_position(rect, anchor, size, work, false, gap);
+            assert_eq!((below.x, below.y), (550 - 216 / 2, 360 + gap));
             let near_bottom = ScreenRect {
                 top: 1050,
                 bottom: 1110,
                 ..rect
             };
-            let above = beside_position(near_bottom, size, work, false);
-            assert_eq!((above.x, above.y), (400, 1050 - 120));
+            let above = beside_position(near_bottom, anchor, size, work, false, gap);
+            assert_eq!((above.x, above.y), (550 - 216 / 2, 1050 - gap - 120));
 
-            // A vertical candidate window keeps the menu beside it.
-            let right = beside_position(rect, size, work, true);
-            assert_eq!((right.x, right.y), (700, 300));
+            // A vertical candidate window keeps the menu beside it, centered on
+            // the same card.
+            let right = beside_position(rect, anchor, size, work, true, gap);
+            assert_eq!((right.x, right.y), (700 + gap, 330 - 120 / 2));
             let near_right = ScreenRect {
                 left: 1900,
                 right: 1960,
                 ..rect
             };
-            let left = beside_position(near_right, size, work, true);
-            assert_eq!((left.x, left.y), (1900 - 216, 300));
+            let left = beside_position(near_right, anchor, size, work, true, gap);
+            assert_eq!((left.x, left.y), (1900 - gap - 216, 330 - 120 / 2));
 
             // A popup larger than the work area stays pinned to its origin.
-            let oversized = beside_position(rect, PhysicalSize::new(4096, 4096), work, false);
+            let oversized = beside_position(
+                rect,
+                anchor,
+                PhysicalSize::new(4096, 4096),
+                work,
+                false,
+                gap,
+            );
             assert_eq!((oversized.x, oversized.y), (100, 50));
+        }
+
+        #[test]
+        fn menu_long_axis_never_exceeds_the_candidate_window() {
+            let rect = ScreenRect {
+                left: 400,
+                top: 300,
+                right: 700,
+                bottom: 360,
+            };
+            let oversized = PhysicalSize::new(500, 500);
+
+            assert_eq!(
+                menu_size_within_candidate(oversized, rect, false),
+                PhysicalSize::new(300, 500)
+            );
+            assert_eq!(
+                menu_size_within_candidate(oversized, rect, true),
+                PhysicalSize::new(500, 60)
+            );
+            // A menu that already fits keeps its measured size.
+            assert_eq!(
+                menu_size_within_candidate(PhysicalSize::new(120, 40), rect, false),
+                PhysicalSize::new(120, 40)
+            );
         }
     };
 
@@ -164,6 +200,8 @@ macro_rules! yivacy_tests {
                 snapshot_revision: 4,
                 actionable: true,
                 user_entry: false,
+                anchor_x: 0.0,
+                anchor_y: 0.0,
                 menu_id,
             }
         }
@@ -203,7 +241,7 @@ macro_rules! yivacy_tests {
             // A listener that registers again re-receives the opening the page
             // has not measured yet, so registration never silently loses it.
             assert_eq!(delivered(&mut dispatch), Some(3));
-            assert!(dispatch.claim_display(3));
+            assert!(dispatch.claim_display(3).is_some());
             assert_eq!(
                 delivered(&mut dispatch),
                 None,
@@ -219,11 +257,11 @@ macro_rules! yivacy_tests {
             assert_eq!(delivered(&mut dispatch), Some(6));
 
             // A size report from the replaced opening must not show a menu.
-            assert!(!dispatch.claim_display(5));
+            assert!(dispatch.claim_display(5).is_none());
             assert_eq!(delivered(&mut dispatch), Some(6));
-            assert!(dispatch.claim_display(6));
+            assert!(dispatch.claim_display(6).is_some());
             assert!(
-                !dispatch.claim_display(6),
+                dispatch.claim_display(6).is_none(),
                 "one measured size shows one menu"
             );
         }
@@ -237,7 +275,7 @@ macro_rules! yivacy_tests {
             // Neither a page that becomes ready later nor the size of the
             // dropped opening may bring the old menu back.
             assert_eq!(delivered(&mut dispatch), None);
-            assert!(!dispatch.claim_display(7));
+            assert!(dispatch.claim_display(7).is_none());
         }
     };
 

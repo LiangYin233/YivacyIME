@@ -123,14 +123,24 @@
 .candidate-menu {
   display: flex;
   flex-direction: column;
+  max-width: 100%;
+  max-height: calc(100vh - 16px);
   padding: 6px;
+  overflow: hidden;
   border: contracts.$candidate-surface-border solid var(--candidate-border, rgba(177, 215, 193, .8));
   border-radius: 10px;
   color: var(--candidate-fg, #202d28);
   background: var(--candidate-bg, #fff);
   box-shadow: 0 6px 16px rgba(36, 96, 65, .16), 0 1px 4px rgba(36, 96, 65, .08);
 }
-.candidate-menu[data-layout="horizontal"] { flex-direction: row; align-items: center; }
+/* The native side never grows the menu past the candidate window, so an item
+   shrinks with its label ellipsized instead of spilling out of the box. */
+.candidate-menu[data-layout="horizontal"] {
+  flex-direction: row;
+  align-items: center;
+  .candidate-menu-item { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+}
+.candidate-menu[data-layout="vertical"] .candidate-menu-item { flex: 0 1 32px; min-height: 0; overflow: hidden; }
 .candidate-menu-title {
   flex: 0 0 26px;
   max-width: 160px;

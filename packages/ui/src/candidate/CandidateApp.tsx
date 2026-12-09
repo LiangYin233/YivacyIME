@@ -465,12 +465,21 @@ function CandidateSurface({ presentation, candidateTags, selectable, menuEnabled
     const item = snapshot.candidates.find((candidate) => candidate.id === hoveredId);
     if (!item || item.tags?.includes("correction")) return;
     const timer = window.setTimeout(() => {
+      // The menu is centered on the card the pointer rests on, so the native
+      // side receives that card's center in this window's CSS pixels.
+      const row = listRef.current?.querySelector<HTMLElement>(
+        `[data-candidate-id="${item.id}"]`,
+      );
+      if (!row) return;
+      const bounds = row.getBoundingClientRect();
       openCandidateMenu({
         candidate_id: item.id,
         text: item.text,
         snapshot_revision: revision,
         actionable: item.actionable,
         user_entry: item.tags?.includes("user") ?? false,
+        anchor_x: bounds.left + bounds.width / 2,
+        anchor_y: bounds.top + bounds.height / 2,
       });
     }, CANDIDATE_MENU_DWELL_MS);
     return () => window.clearTimeout(timer);

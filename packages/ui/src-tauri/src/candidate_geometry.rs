@@ -197,15 +197,35 @@ pub(super) fn work_area_for_rect(
     Ok(candidate_work_area(&monitor))
 }
 
+/// Keeps the menu's long axis within the candidate window's.
+///
+/// A horizontal menu is never wider than a horizontal candidate window, and a
+/// vertical menu is never taller than a vertical one.
+pub(super) fn menu_size_within_candidate(
+    size: PhysicalSize<u32>,
+    rect: ScreenRect,
+    vertical: bool,
+) -> PhysicalSize<u32> {
+    if vertical {
+        PhysicalSize::new(size.width, size.height.min(area_height(rect).max(1)))
+    } else {
+        PhysicalSize::new(size.width.min(area_width(rect).max(1)), size.height)
+    }
+}
+
 /// Places a popup beside `rect` so it never covers it.
 ///
-/// A horizontal candidate window keeps the menu above or below it, a vertical
-/// one keeps it beside, and the result stays inside `work_area`.
+/// The popup is centered on `anchor`, the candidate card the pointer opened it
+/// from: a horizontal candidate window keeps the menu above or below it, a
+/// vertical one keeps it beside, `gap` separates the two windows, and the
+/// result stays inside `work_area`.
 pub(super) fn beside_position(
     rect: ScreenRect,
+    anchor: (i32, i32),
     size: PhysicalSize<u32>,
     work_area: ScreenRect,
     vertical: bool,
+    gap: i32,
 ) -> PhysicalPosition<i32> {
     let width = i64::from(size.width.min(area_width(work_area)).max(1));
     let height = i64::from(size.height.min(area_height(work_area)).max(1));
@@ -215,9 +235,10 @@ pub(super) fn beside_position(
     let bottom = i64::from(work_area.bottom);
     let clamp_x = |x: i64| x.clamp(left, (right - width).max(left));
     let clamp_y = |y: i64| y.clamp(top, (bottom - height).max(top));
+    let gap = i64::from(gap);
     if vertical {
-        let right_x = i64::from(rect.right);
-        let left_x = i64::from(rect.left) - width;
+        let right_x = i64::from(rect.right) + gap;
+        let left_x = i64::from(rect.left) - gap - width;
         let fits_right = right_x + width <= right;
         let fits_left = left_x >= left;
         let x = if fits_right || !fits_left {
@@ -225,10 +246,11 @@ pub(super) fn beside_position(
         } else {
             left_x
         };
-        PhysicalPosition::new(clamp_x(x) as i32, clamp_y(i64::from(rect.top)) as i32)
+        let centered_y = i64::from(anchor.1) - height / 2;
+        PhysicalPosition::new(clamp_x(x) as i32, clamp_y(centered_y) as i32)
     } else {
-        let below_y = i64::from(rect.bottom);
-        let above_y = i64::from(rect.top) - height;
+        let below_y = i64::from(rect.bottom) + gap;
+        let above_y = i64::from(rect.top) - gap - height;
         let fits_below = below_y + height <= bottom;
         let fits_above = above_y >= top;
         let y = if fits_below || !fits_above {
@@ -236,7 +258,8 @@ pub(super) fn beside_position(
         } else {
             above_y
         };
-        PhysicalPosition::new(clamp_x(i64::from(rect.left)) as i32, clamp_y(y) as i32)
+        let centered_x = i64::from(anchor.0) - width / 2;
+        PhysicalPosition::new(clamp_x(centered_x) as i32, clamp_y(y) as i32)
     }
 }
 

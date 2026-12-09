@@ -9,7 +9,9 @@
 //! that arrives earlier waits in `MenuDispatch` and is delivered when the page
 //! reports that listener through `candidate_menu_ready`.
 
-use crate::candidate_geometry::{apply_popup_geometry, beside_position, work_area_for_rect};
+use crate::candidate_geometry::{
+    apply_popup_geometry, beside_position, menu_size_within_candidate, work_area_for_rect,
+};
 use crate::error::UiError;
 use crate::settings::SettingsStateStore;
 use crate::ui_preferences::CandidateLayout;
@@ -23,6 +25,9 @@ const MENU_WINDOW_LABEL: &str = "candidate-menu";
 const CANDIDATE_WINDOW_LABEL: &str = "candidate";
 const MENU_EVENT: &str = "candidate-menu-open";
 
+/// Space kept between the menu window and the candidate window, in CSS pixels.
+const MENU_GAP_PX: f64 = 4.0;
+
 /// The candidate the open menu acts on.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct CandidateMenuTarget {
@@ -32,6 +37,9 @@ pub(crate) struct CandidateMenuTarget {
     pub(crate) actionable: bool,
     /// True when the candidate is a user dictionary word.
     pub(crate) user_entry: bool,
+    /// Center of the candidate card, in the candidate window's CSS pixels.
+    pub(crate) anchor_x: f64,
+    pub(crate) anchor_y: f64,
     /// Identifies this opening, so a late size report cannot show a stale menu.
     #[serde(default)]
     pub(crate) menu_id: u64,
@@ -69,12 +77,11 @@ impl MenuDispatch {
     }
 
     /// Takes the opening whose measured size arrived; stale reports change nothing.
-    fn claim_display(&mut self, menu_id: u64) -> bool {
+    fn claim_display(&mut self, menu_id: u64) -> Option<CandidateMenuTarget> {
         if self.pending.as_ref().map(|target| target.menu_id) != Some(menu_id) {
-            return false;
+            return None;
         }
-        self.pending = None;
-        true
+        self.pending.take()
     }
 
     /// Drops the opening, so a late readiness or size cannot show an old menu.
@@ -157,9 +164,9 @@ pub(crate) fn candidate_menu_size(
     width: u32,
     height: u32,
 ) -> Result<(), UiError> {
-    if !dispatch().claim_display(menu_id) {
+    let Some(target) = dispatch().claim_display(menu_id) else {
         return Ok(());
-    }
+    };
     let window = menu_window(&app)?;
     let candidate = candidate_window(&app)?;
     let scale = window.scale_factor().unwrap_or(1.0);
@@ -168,17 +175,29 @@ pub(crate) fn candidate_menu_size(
     } else {
         1.0
     };
-    let size = PhysicalSize::new(
-        ((f64::from(width) * scale).round() as u32).max(1),
-        ((f64::from(height) * scale).round() as u32).max(1),
-    );
+    let scale_extent = |value: f64| ((value * scale).round() as u32).max(1);
     let rect = window_rect(&candidate)?;
-    let work_area = work_area_for_rect(&window, rect)?;
     let vertical =
         app.state::<SettingsStateStore>().candidate_layout() == CandidateLayout::Vertical;
+    let size = menu_size_within_candidate(
+        PhysicalSize::new(
+            scale_extent(f64::from(width)),
+            scale_extent(f64::from(height)),
+        ),
+        rect,
+        vertical,
+    );
+    let anchor = (
+        rect.left
+            .saturating_add((target.anchor_x * scale).round() as i32),
+        rect.top
+            .saturating_add((target.anchor_y * scale).round() as i32),
+    );
+    let work_area = work_area_for_rect(&window, rect)?;
+    let gap = (MENU_GAP_PX * scale).round() as i32;
     apply_popup_geometry(
         &window,
-        beside_position(rect, size, work_area, vertical),
+        beside_position(rect, anchor, size, work_area, vertical, gap),
         size,
     )?;
     show_menu(&app, &window)?;

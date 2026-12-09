@@ -25,7 +25,7 @@ macro_rules! yivacy_tests {
         yivacy_tests!(support);
         use super::*;
         use crate::policy::{preference_q16, Counters};
-        use yivacy_rules::learning_defaults;
+        use yivacy_rules::{learning_defaults, CandidateOverrideKind, BOOST_Q16, LOWER_Q16};
         use yivacy_types::{ContextScoreSnapshot, LearningSelectionSignal};
 
         fn reference_score_q16(
@@ -369,6 +369,72 @@ macro_rules! yivacy_tests {
                 }
             }
         }
+
+        #[test]
+        fn candidate_overrides_expose_offsets_and_widen_the_prefix_upper_bound() {
+            let mut overlay = UserOverlay::default();
+            assert!(!overlay.has_ranking_data());
+            assert_eq!(overlay.candidate_override("nihao", "你好"), None);
+            assert_eq!(
+                overlay
+                    .prefix_user_score_upper_bound_q16(&[], "nihao", 100)
+                    .unwrap(),
+                0
+            );
+
+            overlay.insert_loaded_override(
+                "nihao".to_owned(),
+                "你好".to_owned(),
+                CandidateOverride::new(CandidateOverrideKind::Boost),
+            );
+            overlay.insert_loaded_override(
+                "nihaoshijie".to_owned(),
+                "你好世界".to_owned(),
+                CandidateOverride::new(CandidateOverrideKind::Lower),
+            );
+
+            assert!(overlay.has_ranking_data());
+            assert_eq!(
+                overlay.candidate_override("nihao", "你好"),
+                Some(CandidateOverride::new(CandidateOverrideKind::Boost))
+            );
+            assert_eq!(
+                overlay
+                    .candidate_override("nihao", "你好")
+                    .map(CandidateOverride::offset_q16),
+                Some(BOOST_Q16)
+            );
+            assert_eq!(
+                overlay
+                    .candidate_override("nihaoshijie", "你好世界")
+                    .map(CandidateOverride::offset_q16),
+                Some(LOWER_Q16)
+            );
+
+            // A boosted override must never be pruned by the prefix bound.
+            assert_eq!(
+                overlay
+                    .prefix_user_score_upper_bound_q16(&[], "nihao", 100)
+                    .unwrap(),
+                BOOST_Q16
+            );
+            assert_eq!(
+                overlay
+                    .prefix_user_score_upper_bound_q16(&[], "nihaoshi", 100)
+                    .unwrap(),
+                0
+            );
+            assert_eq!(
+                overlay
+                    .prefix_user_score_upper_bound_q16(&[], "shijie", 100)
+                    .unwrap(),
+                0
+            );
+
+            overlay.clear();
+            assert!(!overlay.has_ranking_data());
+            assert_eq!(overlay.candidate_override("nihao", "你好"), None);
+        }
     };
     (merge) => {
         yivacy_tests!(support);
@@ -475,6 +541,60 @@ macro_rules! yivacy_tests {
             backup.context_unigrams[0].word = "字".into();
             let err = merge_export(&mut conn, backup, &limits).unwrap_err();
             assert_eq!(err.code(), ErrorCode::ResourceLimit);
+        }
+
+        #[test]
+        fn merge_export_keeps_local_overrides_and_adds_missing_rows() {
+            use crate::storage::{load_overlay, upsert_override};
+            use yivacy_rules::{CandidateOverride, CandidateOverrideKind, CandidateOverrideRow};
+            use yivacy_types::ContextScoreSnapshot;
+
+            let db = TempMergeDb::new();
+            let limits = StoreLimits::DEFAULT;
+            let mut conn = open_connection(&limits, &db.0).unwrap();
+            upsert_override(
+                &mut conn,
+                limits,
+                "nihao",
+                "你好",
+                CandidateOverride::new(CandidateOverrideKind::Blocked),
+            )
+            .unwrap();
+
+            let backup = UserDataExport {
+                entries: Vec::new(),
+                context_unigrams: Vec::new(),
+                context_bigrams: Vec::new(),
+                overrides: vec![
+                    // A stale backup must never unblock or repin a local decision.
+                    CandidateOverrideRow {
+                        code: "nihao".into(),
+                        text: "你好".into(),
+                        kind: CandidateOverrideKind::Pinned,
+                        weight: 0,
+                    },
+                    CandidateOverrideRow {
+                        code: "shijie".into(),
+                        text: "世界".into(),
+                        kind: CandidateOverrideKind::Boost,
+                        weight: yivacy_rules::BOOST_Q16,
+                    },
+                ],
+            };
+
+            let (report, _) = merge_export(&mut conn, backup, &limits).unwrap();
+            assert_eq!(report.overrides.added, 1);
+            assert_eq!(report.overrides.unchanged, 1);
+
+            let reloaded = load_overlay(&conn, limits).unwrap();
+            assert_eq!(
+                reloaded.candidate_override("nihao", "你好"),
+                Some(CandidateOverride::new(CandidateOverrideKind::Blocked))
+            );
+            assert_eq!(
+                reloaded.candidate_override("shijie", "世界"),
+                Some(CandidateOverride::new(CandidateOverrideKind::Boost))
+            );
         }
     };
     (storage) => {
@@ -676,6 +796,120 @@ macro_rules! yivacy_tests {
 
             assert_eq!(load_overlay(&conn, limits).unwrap_err().code(), ErrorCode::Io);
             assert_eq!(export_json(&conn, &limits).unwrap_err().code(), ErrorCode::Io);
+        }
+
+        #[test]
+        fn override_rows_round_trip_through_pages_overlay_export_and_clear() {
+            use yivacy_rules::{BOOST_Q16, LOWER_Q16};
+            use yivacy_types::ContextScoreSnapshot;
+
+            let db = TempStorageDb::new();
+            let limits = StoreLimits::DEFAULT;
+            let mut conn = open_connection(&limits, &db.0).unwrap();
+
+            upsert_override(
+                &mut conn,
+                limits,
+                "nihao",
+                "你好",
+                CandidateOverride::new(CandidateOverrideKind::Boost),
+            )
+            .unwrap();
+            upsert_override(
+                &mut conn,
+                limits,
+                "nihao",
+                "你号",
+                CandidateOverride::new(CandidateOverrideKind::Blocked),
+            )
+            .unwrap();
+
+            let page = read_override_page(&conn, 0, 8).unwrap();
+            assert_eq!(page.total_count, 2);
+            assert_eq!(page.entries.len(), 2);
+            let row = |text: &str| {
+                page.entries
+                    .iter()
+                    .find(|entry| entry.text == text)
+                    .unwrap()
+                    .clone()
+            };
+            assert_eq!(row("你好").code, "nihao");
+            assert_eq!(row("你好").kind, CandidateOverrideKind::Boost);
+            assert_eq!(row("你好").weight, BOOST_Q16);
+            assert_eq!(row("你号").kind, CandidateOverrideKind::Blocked);
+            assert_eq!(row("你号").weight, 0);
+
+            // One row per key: re-upserting replaces the stored kind and weight.
+            upsert_override(
+                &mut conn,
+                limits,
+                "nihao",
+                "你好",
+                CandidateOverride::new(CandidateOverrideKind::Lower),
+            )
+            .unwrap();
+            let replaced = read_override_page(&conn, 0, 8).unwrap();
+            assert_eq!(replaced.total_count, 2);
+            assert_eq!(replaced.entries.len(), 2);
+            let replaced_row = replaced
+                .entries
+                .iter()
+                .find(|entry| entry.text == "你好")
+                .unwrap();
+            assert_eq!(replaced_row.kind, CandidateOverrideKind::Lower);
+            assert_eq!(replaced_row.weight, LOWER_Q16);
+
+            // Malformed keys and off-tier weights never reach the table.
+            assert_eq!(
+                upsert_override(
+                    &mut conn,
+                    limits,
+                    "",
+                    "你好",
+                    CandidateOverride::new(CandidateOverrideKind::Lower)
+                )
+                .unwrap_err()
+                .code(),
+                ErrorCode::InvalidInput
+            );
+            assert_eq!(
+                upsert_override(
+                    &mut conn,
+                    limits,
+                    "nihao",
+                    "你好",
+                    CandidateOverride {
+                        kind: CandidateOverrideKind::Lower,
+                        weight: 1
+                    }
+                )
+                .unwrap_err()
+                .code(),
+                ErrorCode::InvalidInput
+            );
+
+            // Export carries the rows and a fresh overlay republishes them.
+            let export = parse_user_export(&export_json(&conn, &limits).unwrap()).unwrap();
+            assert_eq!(export.overrides.len(), 2);
+            let reloaded = load_overlay(&conn, limits).unwrap();
+            assert_eq!(
+                reloaded.candidate_override("nihao", "你好"),
+                Some(CandidateOverride::new(CandidateOverrideKind::Lower))
+            );
+            assert_eq!(
+                reloaded.candidate_override("nihao", "你号"),
+                Some(CandidateOverride::new(CandidateOverrideKind::Blocked))
+            );
+
+            delete_override(&mut conn, limits, "nihao", "你号").unwrap();
+            assert_eq!(read_override_page(&conn, 0, 8).unwrap().total_count, 1);
+
+            clear_user_rows(&mut conn, limits, UserDictionaryClearScope::All).unwrap();
+            let cleared = read_override_page(&conn, 0, 8).unwrap();
+            assert_eq!(cleared.total_count, 0);
+            assert!(cleared.entries.is_empty());
+            assert_eq!(load_overlay(&conn, limits).unwrap().candidate_override("nihao", "你好"), None);
         }
     };
     (learning_store) => {
@@ -903,6 +1137,139 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn candidate_overrides_persist_and_publish_through_the_store() {
+            use yivacy_rules::{BOOST_Q16, LOWER_Q16};
+
+            let db = TempDb::new("override");
+            let store = LearningStore::open_with_limits(db.path(), fast_retry_limits()).unwrap();
+            assert!(!store.context_score_snapshot().unwrap().has_ranking_data());
+
+            store
+                .set_override(
+                    "nihao".into(),
+                    "你好".into(),
+                    CandidateOverrideKind::Boost,
+                    BOOST_Q16,
+                )
+                .unwrap();
+            store
+                .set_override(
+                    "shijie".into(),
+                    "世界".into(),
+                    CandidateOverrideKind::Blocked,
+                    0,
+                )
+                .unwrap();
+
+            let snapshot = store.context_score_snapshot().unwrap();
+            assert!(snapshot.has_ranking_data());
+            assert_eq!(
+                snapshot.candidate_override("nihao", "你好"),
+                Some(CandidateOverride::new(CandidateOverrideKind::Boost))
+            );
+            assert_eq!(
+                snapshot
+                    .candidate_override("nihao", "你好")
+                    .map(CandidateOverride::offset_q16),
+                Some(BOOST_Q16)
+            );
+            assert_eq!(
+                snapshot.candidate_override("shijie", "世界"),
+                Some(CandidateOverride::new(CandidateOverrideKind::Blocked))
+            );
+
+            let page = store.override_page(0, 8).unwrap();
+            assert_eq!(page.total_count, 2);
+            assert_eq!(
+                page.entries.iter().map(|row| row.code.as_str()).collect::<Vec<_>>(),
+                ["nihao", "shijie"]
+            );
+            let count_only = store.override_page(0, 0).unwrap();
+            assert_eq!(count_only.total_count, 2);
+            assert!(count_only.entries.is_empty());
+
+            // Re-writing a key keeps one row and republishes the new kind.
+            store
+                .set_override(
+                    "nihao".into(),
+                    "你好".into(),
+                    CandidateOverrideKind::Lower,
+                    LOWER_Q16,
+                )
+                .unwrap();
+            assert_eq!(store.override_page(0, 8).unwrap().total_count, 2);
+            assert_eq!(
+                store
+                    .context_score_snapshot()
+                    .unwrap()
+                    .candidate_override("nihao", "你好")
+                    .map(CandidateOverride::offset_q16),
+                Some(LOWER_Q16)
+            );
+
+            // The sink writes the same rows with the fixed tier of its kind.
+            store
+                .set_candidate_override(
+                    "nihao",
+                    "你好",
+                    CandidateOverride::new(CandidateOverrideKind::Pinned),
+                )
+                .unwrap();
+            assert_eq!(
+                store
+                    .context_score_snapshot()
+                    .unwrap()
+                    .candidate_override("nihao", "你好"),
+                Some(CandidateOverride::new(CandidateOverrideKind::Pinned))
+            );
+
+            // Off-tier weights and malformed keys are rejected without mutating state.
+            assert_eq!(
+                store
+                    .set_override(
+                        "nihao".into(),
+                        "你好".into(),
+                        CandidateOverrideKind::Pinned,
+                        5
+                    )
+                    .unwrap_err()
+                    .code(),
+                ErrorCode::InvalidInput
+            );
+            assert_eq!(
+                store
+                    .set_override(
+                        String::new(),
+                        "你好".into(),
+                        CandidateOverrideKind::Pinned,
+                        0
+                    )
+                    .unwrap_err()
+                    .code(),
+                ErrorCode::InvalidInput
+            );
+
+            store.clear_override("nihao".into(), "你好".into()).unwrap();
+            assert_eq!(store.override_page(0, 8).unwrap().total_count, 1);
+            store.clear_all_overrides().unwrap();
+            assert!(store.override_page(0, 8).unwrap().entries.is_empty());
+            assert!(!store.context_score_snapshot().unwrap().has_ranking_data());
+
+            // The sink deletes both layers and reports the deleted row count.
+            let mut permanent = plain_event("perm", "永久");
+            permanent.phrase_mode = PhraseLearningMode::PromoteWhenMature;
+            assert!(store.record(permanent.clone()));
+            assert!(store.record(permanent));
+            store.flush().unwrap();
+            assert_eq!(store.delete_user_entry("perm", "永久").unwrap(), 1);
+            assert_eq!(store.delete_user_entry("perm", "永久").unwrap(), 0);
+            assert!(!store
+                .context_score_snapshot()
+                .unwrap()
+                .has_learned_phrase("perm", "永久"));
+        }
+
+        #[test]
         fn dictionary_management_and_snapshots_stay_consistent_and_reject_bad_imports() {
             let db = TempDb::new("mgmt");
             let store = LearningStore::open_with_limits(db.path(), fast_retry_limits()).unwrap();
@@ -946,7 +1313,9 @@ macro_rules! yivacy_tests {
             assert_eq!(store.merge_json(bad_json).unwrap_err().code(), ErrorCode::Parse);
             assert_eq!(store.overlay().frequency("shu", "数"), 1);
 
-            store.delete_dictionary_entry(UserDictionaryLayer::Permanent, "perm".into(), "永久".into()).unwrap();
+            // Deleting a user entry removes it from both layers and reports the row count.
+            assert_eq!(store.delete_dictionary_entry("perm".into(), "永久".into()).unwrap(), 1);
+            assert_eq!(store.delete_dictionary_entry("perm".into(), "永久".into()).unwrap(), 0);
             assert!(!store.context_score_snapshot().unwrap().is_permanent_phrase("perm", "永久"));
             assert_eq!(store.overlay().frequency("shu", "数"), 1);
 
@@ -1033,6 +1402,44 @@ macro_rules! yivacy_tests {
             assert!(store.merge_json(&serde_json::to_vec(&incoming).unwrap()).is_err());
             assert_eq!(store.export_json().unwrap(), before);
             conn.execute_batch("DROP TRIGGER reject_merge;").unwrap();
+        }
+
+        #[test]
+        fn exported_backups_merge_back_into_an_empty_store() {
+            use yivacy_rules::BOOST_Q16;
+
+            let source_db = TempDb::new("roundtrip-source");
+            let source =
+                LearningStore::open_with_limits(source_db.path(), fast_retry_limits()).unwrap();
+            assert!(source.record(plain_event("nihao", "你好")));
+            let mut permanent = plain_event("perm", "永久");
+            permanent.phrase_mode = PhraseLearningMode::PromoteWhenMature;
+            assert!(source.record(permanent.clone()));
+            assert!(source.record(permanent));
+            source
+                .set_override(
+                    "nihao".into(),
+                    "你好".into(),
+                    CandidateOverrideKind::Boost,
+                    BOOST_Q16,
+                )
+                .unwrap();
+            source.flush().unwrap();
+            let backup = source.export_json().unwrap();
+
+            let target_db = TempDb::new("roundtrip-target");
+            let target =
+                LearningStore::open_with_limits(target_db.path(), fast_retry_limits()).unwrap();
+            target.merge_json(&backup).unwrap();
+            target.flush().unwrap();
+
+            let snapshot = target.context_score_snapshot().unwrap();
+            assert!(snapshot.has_learned_phrase("nihao", "你好"));
+            assert!(snapshot.is_permanent_phrase("perm", "永久"));
+            assert_eq!(
+                snapshot.candidate_override("nihao", "你好"),
+                Some(CandidateOverride::new(CandidateOverrideKind::Boost))
+            );
         }
 
         #[test]

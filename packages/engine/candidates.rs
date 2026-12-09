@@ -8,10 +8,10 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_extensions::ExtensionTrigger;
 use yivacy_model::RefreshedCandidate;
-use yivacy_rules::OpenCcProfile;
+use yivacy_rules::{CandidateOverride, CandidateOverrideKind, OpenCcProfile};
 use yivacy_types::{
-    is_cancelled, Candidate, CandidateSource, ErrorCode, LearningSelectionSignal, LearningToken,
-    YivacyError,
+    authoritative_reading, is_cancelled, learning_phrase_code, Candidate, CandidateSource,
+    ContextScoreSnapshot, ErrorCode, LearningSelectionSignal, LearningToken, YivacyError,
 };
 
 pub(super) struct CandidateInput {
@@ -111,6 +111,11 @@ impl CandidateLearning {
         self.next_id
     }
 
+    /// Returns the decoded metadata recorded for `candidate_id`.
+    pub(super) fn metadata(&self, candidate_id: u32) -> Option<&CandidateMetadata> {
+        self.by_id.get(&candidate_id)
+    }
+
     fn finalize_candidates(
         next_id: u32,
         pending: Vec<(Candidate, Option<CandidateMetadata>)>,
@@ -162,6 +167,36 @@ pub(super) fn take_candidate_id(next_id: &mut u32) -> Result<u32, YivacyError> {
     Ok(id)
 }
 
+/// Recomputes the canonical reading that keys one candidate's override.
+///
+/// Mirrors the writer's `learning_phrase_code`, so a stored override and a
+/// freshly derived key agree for the same decoded token path.
+pub(super) fn override_code(raw_code: &str, token_path: &[LearningToken]) -> String {
+    let tokens: Vec<&LearningToken> = token_path.iter().collect();
+    learning_phrase_code(
+        &raw_code.to_ascii_lowercase(),
+        &authoritative_reading(&tokens),
+    )
+}
+
+/// Looks a candidate's override up under its canonical reading, then its raw code.
+pub(super) fn lookup_override(
+    snapshot: &dyn ContextScoreSnapshot,
+    raw_code: &str,
+    canonical_text: &str,
+    token_path: &[LearningToken],
+) -> Option<CandidateOverride> {
+    let code = override_code(raw_code, token_path);
+    let raw_code = raw_code.to_ascii_lowercase();
+    snapshot
+        .candidate_override(&code, canonical_text)
+        .or_else(|| {
+            (code != raw_code)
+                .then(|| snapshot.candidate_override(&raw_code, canonical_text))
+                .flatten()
+        })
+}
+
 pub(super) fn default_commit_candidate(
     candidates: &[Candidate],
     input_code_len: usize,
@@ -193,6 +228,41 @@ pub(super) fn candidate_selection_signal(
         rank: u16::try_from(rank).unwrap_or(u16::MAX),
         changed_default: default_candidate_id != Some(candidate_id),
     })
+}
+
+/// Stably moves every pinned candidate to the front, leaving the rest in order.
+fn promote_pinned(
+    snapshot: &dyn ContextScoreSnapshot,
+    candidates: &mut Vec<Candidate>,
+    learning: &CandidateLearning,
+) {
+    let is_pinned = |candidate: &Candidate| {
+        learning
+            .metadata(candidate.id)
+            .and_then(|metadata| {
+                lookup_override(
+                    snapshot,
+                    &candidate.code,
+                    &metadata.canonical_text,
+                    &metadata.token_path,
+                )
+            })
+            .is_some_and(|entry| entry.kind == CandidateOverrideKind::Pinned)
+    };
+    if !candidates.iter().any(is_pinned) {
+        return;
+    }
+    let mut pinned = Vec::new();
+    let mut rest = Vec::with_capacity(candidates.len());
+    for candidate in candidates.drain(..) {
+        if is_pinned(&candidate) {
+            pinned.push(candidate);
+        } else {
+            rest.push(candidate);
+        }
+    }
+    pinned.append(&mut rest);
+    *candidates = pinned;
 }
 
 impl Engine {
@@ -384,11 +454,31 @@ impl Engine {
         )? {
             return Ok(None);
         }
-        let Some((candidates, learning)) =
+        let overrides = self
+            .learning_sink
+            .as_deref()
+            .and_then(|sink| sink.context_score_snapshot());
+        if let Some(snapshot) = overrides.as_deref() {
+            pending.retain(|(candidate, metadata)| {
+                metadata.as_ref().is_none_or(|metadata| {
+                    lookup_override(
+                        snapshot,
+                        &candidate.code,
+                        &metadata.canonical_text,
+                        &metadata.token_path,
+                    )
+                    .is_none_or(|entry| entry.kind != CandidateOverrideKind::Blocked)
+                })
+            });
+        }
+        let Some((mut candidates, learning)) =
             CandidateLearning::finalize_candidates(input.next_candidate_id, pending, cancellation)?
         else {
             return Ok(None);
         };
+        if let Some(snapshot) = overrides.as_deref() {
+            promote_pinned(snapshot, &mut candidates, &learning);
+        }
         Ok(Some(CandidateComputation {
             #[cfg(feature = "benchmark-timings")]
             timings: output.timings,
@@ -481,4 +571,10 @@ impl Engine {
         }
         Ok(true)
     }
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(candidates);
 }

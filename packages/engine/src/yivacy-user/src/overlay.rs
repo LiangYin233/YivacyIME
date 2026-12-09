@@ -8,7 +8,7 @@ use super::policy::{
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
-use yivacy_rules::learning_defaults;
+use yivacy_rules::{learning_defaults, CandidateOverride};
 use yivacy_types::{
     CandidateSource, ContextScoreSnapshot, LearnedWord, LearnedWordLayer, LearningEvent,
     PhraseLearningMode,
@@ -136,6 +136,7 @@ pub struct UserOverlay {
     pub(super) max_word_preference_q16: i32,
     pub(super) outgoing: BTreeMap<String, OutgoingContext>,
     pub(super) bigram_count: usize,
+    pub(super) overrides: BTreeMap<String, BTreeMap<String, CandidateOverride>>,
     pub(super) learned_word_index: LearnedWordIndex,
 }
 
@@ -150,6 +151,7 @@ impl Default for UserOverlay {
             max_word_preference_q16: 0,
             outgoing: BTreeMap::new(),
             bigram_count: 0,
+            overrides: BTreeMap::new(),
             learned_word_index: LearnedWordIndex::default(),
         }
     }
@@ -356,6 +358,18 @@ impl UserOverlay {
         out.count += effective;
     }
 
+    pub(super) fn insert_loaded_override(
+        &mut self,
+        code: String,
+        text: String,
+        candidate_override: CandidateOverride,
+    ) {
+        self.overrides
+            .entry(code)
+            .or_default()
+            .insert(text, candidate_override);
+    }
+
     pub(super) fn rebuild_learned_word_index(&mut self) {
         let mut words = Vec::new();
         for (code, by_text) in &self.phrases {
@@ -406,6 +420,7 @@ impl UserOverlay {
         self.max_word_preference_q16 = 0;
         self.outgoing.clear();
         self.bigram_count = 0;
+        self.overrides.clear();
         self.owner_id = next_user_overlay_owner_id();
         self.learned_word_index = LearnedWordIndex::default();
     }
@@ -417,7 +432,10 @@ impl ContextScoreSnapshot for UserOverlay {
     }
 
     fn has_ranking_data(&self) -> bool {
-        !self.unigrams.is_empty() || !self.outgoing.is_empty() || !self.phrases.is_empty()
+        !self.unigrams.is_empty()
+            || !self.outgoing.is_empty()
+            || !self.phrases.is_empty()
+            || !self.overrides.is_empty()
     }
 
     fn context_history_window(&self, history: &[String]) -> Option<usize> {
@@ -496,8 +514,20 @@ impl ContextScoreSnapshot for UserOverlay {
             .flat_map(|(_, entries)| entries.values().map(|state| state.preference_q16))
             .max()
             .unwrap_or_default();
+        let override_upper = self
+            .overrides
+            .range(code_prefix.to_owned()..)
+            .take_while(|(code, _)| code.starts_with(code_prefix))
+            .flat_map(|(_, entries)| entries.values().map(|entry| entry.offset_q16()))
+            .max()
+            .unwrap_or_default()
+            .max(0);
         let weighted_context = context_upper.saturating_mul(i32::from(weight_percent)) / 100;
-        Some(weighted_context.saturating_add(self.max_word_preference_q16.max(phrase_upper)))
+        Some(
+            weighted_context
+                .saturating_add(self.max_word_preference_q16.max(phrase_upper))
+                .saturating_add(override_upper),
+        )
     }
 
     fn learned_word_layer(&self) -> Option<&dyn LearnedWordLayer> {
@@ -516,6 +546,13 @@ impl ContextScoreSnapshot for UserOverlay {
             .get(code)
             .and_then(|entries| entries.get(text))
             .is_some()
+    }
+
+    fn candidate_override(&self, code: &str, text: &str) -> Option<CandidateOverride> {
+        self.overrides
+            .get(code)
+            .and_then(|entries| entries.get(text))
+            .copied()
     }
 }
 

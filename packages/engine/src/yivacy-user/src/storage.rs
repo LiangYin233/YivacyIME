@@ -10,10 +10,11 @@ use rusqlite::{params, Connection, Transaction};
 use std::path::Path;
 use std::time::Duration;
 use yivacy_rules::{
+    CandidateOverride, CandidateOverrideKind, CandidateOverridePage, CandidateOverrideRow,
     UserDictionaryImportBatch, UserDictionaryImportReport, UserDictionarySort,
     UserDictionaryTransferRow,
 };
-use yivacy_types::{CandidateSource, ErrorCode, YivacyError};
+use yivacy_types::{valid_reading, CandidateSource, ErrorCode, YivacyError};
 
 pub(super) fn parse_user_export(bytes: &[u8]) -> Result<UserDataExport, YivacyError> {
     serde_json::from_slice(bytes).map_err(|_| YivacyError::new(ErrorCode::Parse))
@@ -63,6 +64,11 @@ fn create_user_tables(connection: &Connection) -> Result<(), YivacyError> {
                previous_word TEXT NOT NULL, next_word TEXT NOT NULL,\
                frequency INTEGER NOT NULL, effective_frequency REAL NOT NULL DEFAULT 0.0,\
                PRIMARY KEY(previous_word, next_word)\
+             );\
+             CREATE TABLE IF NOT EXISTS user_candidate_override (\
+               code TEXT NOT NULL, text TEXT NOT NULL,\
+               kind INTEGER NOT NULL, weight INTEGER NOT NULL DEFAULT 0,\
+               PRIMARY KEY(code, text)\
              );",
         )
         .map_err(map_io)
@@ -133,7 +139,7 @@ pub(super) fn import_permanent_dictionary(
             .map_err(map_io)?;
         for row in batch.entries {
             if !valid_entry(&row.code, &row.text)
-                || !super::data::valid_reading(&row.reading)
+                || !valid_reading(&row.reading)
                 || row.reading.is_empty()
                 || row.reading.concat() != row.code
             {
@@ -298,6 +304,34 @@ fn visit_context_bigram_rows(
     Ok(())
 }
 
+fn visit_override_rows(
+    connection: &Connection,
+    mut visit: impl FnMut(CandidateOverrideRow),
+) -> Result<(), YivacyError> {
+    let mut statement = connection
+        .prepare(
+            "SELECT code, text, kind, weight \
+             FROM user_candidate_override ORDER BY code, text",
+        )
+        .map_err(map_io)?;
+    let mut rows = statement.query([]).map_err(map_io)?;
+    while let Some(row) = rows.next().map_err(map_io)? {
+        visit(map_override_row(row)?);
+    }
+    Ok(())
+}
+
+fn map_override_row(row: &rusqlite::Row<'_>) -> Result<CandidateOverrideRow, YivacyError> {
+    let kind = row.get::<_, i64>(2).map_err(map_io)?;
+    Ok(CandidateOverrideRow {
+        code: row.get(0).map_err(map_io)?,
+        text: row.get(1).map_err(map_io)?,
+        kind: CandidateOverrideKind::from_i64(kind)
+            .ok_or_else(|| YivacyError::new(ErrorCode::Io))?,
+        weight: row.get(3).map_err(map_io)?,
+    })
+}
+
 fn read_export_data(
     connection: &Connection,
     limits: &StoreLimits,
@@ -346,10 +380,14 @@ fn read_export_data(
         });
     })?;
 
+    let mut overrides = Vec::new();
+    visit_override_rows(connection, |row| overrides.push(row))?;
+
     Ok(UserDataExport {
         entries,
         context_unigrams,
         context_bigrams,
+        overrides,
     })
 }
 
@@ -390,6 +428,16 @@ pub(super) fn load_overlay(
     })?;
     visit_context_bigram_rows(connection, &limits, |previous_word, next_word, counters| {
         overlay.insert_loaded_bigram(previous_word, next_word, counters);
+    })?;
+    visit_override_rows(connection, |row| {
+        overlay.insert_loaded_override(
+            row.code,
+            row.text,
+            CandidateOverride {
+                kind: row.kind,
+                weight: row.weight,
+            },
+        );
     })?;
     overlay.rebuild_learned_word_index();
     Ok(overlay)
@@ -547,11 +595,13 @@ pub(super) fn write_mutations(
 
 const FREQUENCY_TABLES: [&str; 3] = ["user_entry", "user_context_unigram", "user_context_bigram"];
 const PERMANENT_TABLES: [&str; 1] = ["user_permanent_entry"];
-const ALL_TABLES: [&str; 4] = [
+const OVERRIDE_TABLES: [&str; 1] = ["user_candidate_override"];
+const ALL_TABLES: [&str; 5] = [
     "user_entry",
     "user_permanent_entry",
     "user_context_unigram",
     "user_context_bigram",
+    "user_candidate_override",
 ];
 
 fn clear_tables(transaction: &Transaction<'_>, tables: &[&str]) -> Result<(), YivacyError> {
@@ -678,19 +728,116 @@ pub(super) fn read_dictionary_page(
 pub(super) fn delete_dictionary_entry(
     connection: &mut Connection,
     limits: StoreLimits,
-    layer: UserDictionaryLayer,
     code: &str,
     text: &str,
+) -> Result<(u64, UserOverlay), YivacyError> {
+    let transaction = connection.transaction().map_err(map_io)?;
+    let mut deleted = 0u64;
+    for table in [
+        layer_table(UserDictionaryLayer::Frequency),
+        layer_table(UserDictionaryLayer::Permanent),
+    ] {
+        deleted += transaction
+            .execute(
+                &format!("DELETE FROM {table} WHERE code = ?1 AND text = ?2"),
+                params![code, text],
+            )
+            .map_err(map_io)? as u64;
+    }
+    let overlay = commit_with_overlay(transaction, limits)?;
+    Ok((deleted, overlay))
+}
+
+pub(super) fn upsert_override(
+    connection: &mut Connection,
+    limits: StoreLimits,
+    code: &str,
+    text: &str,
+    candidate_override: CandidateOverride,
 ) -> Result<UserOverlay, YivacyError> {
-    let table = layer_table(layer);
+    // Stored overrides must stay export-valid: a backup carrying a malformed key
+    // or a weight outside its fixed tier would fail validation on the next merge.
+    if !valid_entry(code, text) || candidate_override.kind.offset_q16() != candidate_override.weight
+    {
+        return Err(YivacyError::new(ErrorCode::InvalidInput));
+    }
     let transaction = connection.transaction().map_err(map_io)?;
     transaction
         .execute(
-            &format!("DELETE FROM {table} WHERE code = ?1 AND text = ?2"),
+            "INSERT INTO user_candidate_override(code, text, kind, weight) \
+             VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(code, text) DO UPDATE SET \
+               kind = excluded.kind, weight = excluded.weight",
+            params![
+                code,
+                text,
+                candidate_override.kind.as_i64(),
+                candidate_override.weight
+            ],
+        )
+        .map_err(map_io)?;
+    commit_with_overlay(transaction, limits)
+}
+
+pub(super) fn delete_override(
+    connection: &mut Connection,
+    limits: StoreLimits,
+    code: &str,
+    text: &str,
+) -> Result<UserOverlay, YivacyError> {
+    let transaction = connection.transaction().map_err(map_io)?;
+    transaction
+        .execute(
+            "DELETE FROM user_candidate_override WHERE code = ?1 AND text = ?2",
             params![code, text],
         )
         .map_err(map_io)?;
     commit_with_overlay(transaction, limits)
+}
+
+pub(super) fn clear_overrides(
+    connection: &mut Connection,
+    limits: StoreLimits,
+) -> Result<UserOverlay, YivacyError> {
+    let transaction = connection.transaction().map_err(map_io)?;
+    clear_tables(&transaction, &OVERRIDE_TABLES)?;
+    commit_with_overlay(transaction, limits)
+}
+
+pub(super) fn read_override_page(
+    connection: &Connection,
+    offset: u64,
+    page_size: u8,
+) -> Result<CandidateOverridePage, YivacyError> {
+    let offset = i64::try_from(offset).map_err(|_| YivacyError::new(ErrorCode::InvalidInput))?;
+    let total_count: i64 = connection
+        .query_row("SELECT COUNT(*) FROM user_candidate_override", [], |row| {
+            row.get(0)
+        })
+        .map_err(map_io)?;
+    if page_size == 0 {
+        return Ok(CandidateOverridePage {
+            total_count: total_count as u64,
+            entries: Vec::new(),
+        });
+    }
+    let mut statement = connection
+        .prepare(
+            "SELECT code, text, kind, weight FROM user_candidate_override \
+             ORDER BY code, text LIMIT ?1 OFFSET ?2",
+        )
+        .map_err(map_io)?;
+    let mut rows = statement
+        .query(params![i64::from(page_size), offset])
+        .map_err(map_io)?;
+    let mut entries = Vec::new();
+    while let Some(row) = rows.next().map_err(map_io)? {
+        entries.push(map_override_row(row)?);
+    }
+    Ok(CandidateOverridePage {
+        total_count: total_count as u64,
+        entries,
+    })
 }
 
 pub(super) fn source_value(source: CandidateSource) -> i64 {

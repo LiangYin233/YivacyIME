@@ -36,6 +36,7 @@ pub struct UserDataMergeReport {
     pub frequency: MergeCounts,
     pub context_unigrams: MergeCounts,
     pub context_bigrams: MergeCounts,
+    pub overrides: MergeCounts,
     pub reading_conflicts: u64,
 }
 
@@ -324,6 +325,25 @@ pub(super) fn merge_export(
             limits,
             &mut report.context_bigrams,
         )?;
+
+        // A local override always wins: a backup must never revive a candidate the
+        // user blocked, pinned, or reweighted after the backup was written.
+        let mut insert_override = transaction
+            .prepare_cached(
+                "INSERT INTO user_candidate_override(code, text, kind, weight) \
+                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT(code, text) DO NOTHING",
+            )
+            .map_err(map_io)?;
+        for row in backup.overrides {
+            let added = insert_override
+                .execute(params![row.code, row.text, row.kind.as_i64(), row.weight])
+                .map_err(map_io)?;
+            if added == 0 {
+                report.overrides.unchanged += 1;
+            } else {
+                report.overrides.added += 1;
+            }
+        }
     }
 
     let overlay = commit_with_overlay(transaction, *limits)?;

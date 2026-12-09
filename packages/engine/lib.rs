@@ -26,7 +26,8 @@ pub use engine::{
 };
 pub use session::{EditResult, Session};
 pub use yivacy_types::{
-    Action, Candidate, CandidateAttribute, CandidateNav as ConfigCandidateNav, CandidateSource,
+    Action, Candidate, CandidateAction, CandidateActionOutcome, CandidateAttribute,
+    CandidateNav as ConfigCandidateNav, CandidateOverride, CandidateOverrideKind, CandidateSource,
     CommitResult, ContextScoreSnapshot, ErrorCode, InputMode as ConfigInputMode,
     KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent,
     KeyMapping as ConfigKeyMapping, KeyMappingTrigger as ConfigKeyMappingTrigger,

@@ -64,7 +64,7 @@ pub struct YivacySnapshot {
     _candidates: Box<[YivacyCandidateView]>,
 }
 
-fn to_cstring_lossy(value: &str) -> CString {
+pub(crate) fn to_cstring_lossy(value: &str) -> CString {
     match CString::new(value) {
         Ok(cstr) => cstr,
         Err(_) => {

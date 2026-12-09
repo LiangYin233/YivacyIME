@@ -19,7 +19,7 @@ use yivacy_ipc::candidate::{key_candidate_viewport, page_for, page_starts, valid
 use yivacy_ipc::engine::{
     error_code, ClientRole, EngineHello, EngineRequest, EngineResponse, EngineStatus, InputMode,
     KeyCandidateViewport, KeyDecisionResponse, KeyEffect, KeyPreflightRule, KeyRouteRequest,
-    TextEdit, UserDictionaryPageResponse,
+    TextEdit, UserDictionaryDeleteRequest, UserDictionaryPageResponse,
 };
 use yivacy_ipc::{
     validate_identifier, CandidateIntent, CandidateItem, CandidateNav, CandidateSnapshot,
@@ -731,11 +731,9 @@ impl EngineHost {
         open_options.parameters = Arc::clone(&options.parameters);
         open_options.extension_config = options.extensions;
         open_options.extension_resources = options.extension_resources;
-        if options.parameters.learning.enabled {
-            open_options.learning_sink = learning
-                .as_ref()
-                .map(|store| Arc::clone(store) as Arc<dyn LearningSink>);
-        }
+        open_options.learning_sink = learning
+            .as_ref()
+            .map(|store| Arc::clone(store) as Arc<dyn LearningSink>);
         let engine = Engine::open(open_options).map_err(HostError::Open)?;
         let key_preflight = options
             .key_mappings
@@ -906,9 +904,10 @@ impl EngineHost {
                 connection,
                 request_id,
                 self.with_learning(|store| {
-                    store.delete_dictionary_entry(delete.layer, delete.code, delete.text)
+                    let UserDictionaryDeleteRequest { code, text, .. } = delete;
+                    store.delete_dictionary_entry(code, text)
                 })
-                .map_or_else(|response| response, |()| EngineResponse::Ack),
+                .map_or_else(|response| response, |_| EngineResponse::Ack),
             ),
             EngineRequest::UserDictionaryClear { scope } => HostStep::reply(
                 connection,

@@ -70,6 +70,102 @@ pub struct UserDictionaryRow {
     pub frequency: Option<u64>,
 }
 
+/// Fixed ranking offset applied by a [`CandidateOverrideKind::Boost`] override.
+pub const BOOST_Q16: i32 = 32_768;
+
+/// Fixed ranking offset applied by a [`CandidateOverrideKind::Lower`] override.
+pub const LOWER_Q16: i32 = -32_768;
+
+/// What the user asked the engine to do with one displayed candidate.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateOverrideKind {
+    /// Keep the candidate out of every candidate list; learning still records it.
+    Blocked,
+    /// Move the candidate to the front of every list that recalls it.
+    Pinned,
+    /// Add a fixed ranking offset.
+    Boost,
+    /// Subtract a fixed ranking offset.
+    Lower,
+}
+
+impl CandidateOverrideKind {
+    /// Returns the stable integer stored in SQLite.
+    #[must_use]
+    pub const fn as_i64(self) -> i64 {
+        match self {
+            Self::Blocked => 1,
+            Self::Pinned => 2,
+            Self::Boost => 3,
+            Self::Lower => 4,
+        }
+    }
+
+    /// Returns the kind stored as `value`, or `None` for an unknown encoding.
+    #[must_use]
+    pub const fn from_i64(value: i64) -> Option<Self> {
+        match value {
+            1 => Some(Self::Blocked),
+            2 => Some(Self::Pinned),
+            3 => Some(Self::Boost),
+            4 => Some(Self::Lower),
+            _ => None,
+        }
+    }
+
+    /// Returns the fixed ranking offset this kind contributes.
+    #[must_use]
+    pub const fn offset_q16(self) -> i32 {
+        match self {
+            Self::Blocked | Self::Pinned => 0,
+            Self::Boost => BOOST_Q16,
+            Self::Lower => LOWER_Q16,
+        }
+    }
+}
+
+/// One stored user override for a canonical reading and text pair.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CandidateOverride {
+    pub kind: CandidateOverrideKind,
+    /// Fixed ranking offset in Q16 score units; zero for `Blocked` and `Pinned`.
+    pub weight: i32,
+}
+
+impl CandidateOverride {
+    /// Returns the override stored for `kind` at its fixed tier.
+    #[must_use]
+    pub const fn new(kind: CandidateOverrideKind) -> Self {
+        Self {
+            kind,
+            weight: kind.offset_q16(),
+        }
+    }
+
+    /// Returns the fixed ranking offset this override contributes.
+    #[must_use]
+    pub const fn offset_q16(self) -> i32 {
+        self.weight
+    }
+}
+
+/// One stored override row exchanged with hosts and export documents.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CandidateOverrideRow {
+    pub code: String,
+    pub text: String,
+    pub kind: CandidateOverrideKind,
+    pub weight: i32,
+}
+
+/// A bounded page and database count for stored candidate overrides.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct CandidateOverridePage {
+    pub total_count: u64,
+    pub entries: Vec<CandidateOverrideRow>,
+}
+
 /// One permanent dictionary entry exchanged with the source-file converter.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct UserDictionaryTransferRow {

@@ -5,13 +5,16 @@ use super::{
     collect_selected_code, collect_selected_text, selected_utf16_len, CandidateRefresh,
     CompositionMode, PartialSelection, Session,
 };
-use crate::candidates::{default_commit_candidate, take_candidate_id, CandidateLearning};
+use crate::candidates::{
+    default_commit_candidate, override_code, take_candidate_id, CandidateLearning,
+};
 use std::sync::Arc;
 use yivacy_extensions::EXTENSION_ENTRY;
-use yivacy_rules::PinyinParameters;
+use yivacy_rules::{CandidateOverride, CandidateOverrideKind, PinyinParameters};
 use yivacy_types::{
-    Action, Candidate, CandidateSource, CommitResult, ErrorCode, LearningEvent, LearningToken,
-    PhraseLearningMode, Snapshot, SnapshotStatus, YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
+    Action, Candidate, CandidateAction, CandidateActionOutcome, CandidateSource, CommitResult,
+    ErrorCode, LearningEvent, LearningToken, PhraseLearningMode, Snapshot, SnapshotStatus,
+    YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
 };
 
 pub(super) enum CommitSelection<'a> {
@@ -294,7 +297,7 @@ impl Session {
             .engine
             .learning_sink
             .as_deref()
-            .filter(|_| !skip_learning && !is_correction)
+            .filter(|_| self.engine.parameters.learning.enabled && !skip_learning && !is_correction)
             .and_then(|sink| {
                 let mut code = collect_selected_code(selection_history);
                 code.push_str(&input.as_string());
@@ -390,6 +393,64 @@ impl Session {
             let _ = sink.record(event);
         }
         Ok(result)
+    }
+
+    /// Applies one user action to the candidate identified by `candidate_id`.
+    ///
+    /// The override key is recomputed here from the candidate's decoded token
+    /// path; callers never supply it. This never recomputes candidates, so the
+    /// caller decides whether to follow up with [`Session::refresh_candidates`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`YivacyError`] if called off the session owner thread, if the
+    /// candidate is stale, out of range, or carries no decoded metadata, or if
+    /// the attached learning sink does not support the action.
+    pub fn apply_candidate_action(
+        &mut self,
+        candidate_id: u32,
+        action: CandidateAction,
+    ) -> Result<CandidateActionOutcome, YivacyError> {
+        self.ensure_owner_thread()?;
+        if !self.candidates_current {
+            return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
+        }
+        let candidate = self
+            .snapshot
+            .candidates
+            .iter()
+            .find(|candidate| candidate.id == candidate_id)
+            .ok_or_else(|| YivacyError::new(ErrorCode::CandidateOutOfRange))?;
+        let metadata = self
+            .candidate_learning
+            .metadata(candidate_id)
+            .ok_or_else(|| YivacyError::new(ErrorCode::InvalidInput))?;
+        let code = override_code(&candidate.code, &metadata.token_path);
+        let text = metadata.canonical_text.clone();
+        let sink = self
+            .engine
+            .learning_sink
+            .as_deref()
+            .ok_or_else(|| YivacyError::new(ErrorCode::UnsupportedPack))?;
+        let mut deleted_entries = 0;
+        let kind = match action {
+            CandidateAction::Block => Some(CandidateOverrideKind::Blocked),
+            CandidateAction::Pin => Some(CandidateOverrideKind::Pinned),
+            CandidateAction::Boost => Some(CandidateOverrideKind::Boost),
+            CandidateAction::Lower => Some(CandidateOverrideKind::Lower),
+            CandidateAction::DeleteUserEntry => None,
+        };
+        match kind {
+            Some(kind) => {
+                sink.set_candidate_override(&code, &text, CandidateOverride::new(kind))?
+            }
+            None => deleted_entries = sink.delete_user_entry(&code, &text)?,
+        }
+        Ok(CandidateActionOutcome {
+            code,
+            text,
+            deleted_entries,
+        })
     }
 
     /// Selects a candidate when present; partial spans stay composing and full spans commit.

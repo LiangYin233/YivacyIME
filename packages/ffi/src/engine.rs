@@ -9,8 +9,10 @@ use crate::{
 };
 #[cfg(feature = "user-learning")]
 use crate::{
-    YIVACY_USER_CLEAR_ALL, YIVACY_USER_CLEAR_FREQUENCY, YIVACY_USER_CLEAR_PERMANENT,
-    YIVACY_USER_SORT_ALPHABETICAL, YIVACY_USER_SORT_FREQUENCY, YIVACY_USER_SORT_INSERTION,
+    YIVACY_CANDIDATE_OVERRIDE_BLOCKED, YIVACY_CANDIDATE_OVERRIDE_BOOST,
+    YIVACY_CANDIDATE_OVERRIDE_LOWER, YIVACY_CANDIDATE_OVERRIDE_PINNED, YIVACY_USER_CLEAR_ALL,
+    YIVACY_USER_CLEAR_FREQUENCY, YIVACY_USER_CLEAR_PERMANENT, YIVACY_USER_SORT_ALPHABETICAL,
+    YIVACY_USER_SORT_FREQUENCY, YIVACY_USER_SORT_INSERTION,
 };
 use std::ffi::{c_char, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -26,7 +28,8 @@ use yivacy_engine::{
 };
 #[cfg(feature = "user-learning")]
 use yivacy_user::{
-    LearningStore, UserDictionaryClearScope, UserDictionaryLayer, UserDictionarySort,
+    CandidateOverride, CandidateOverrideKind, LearningStore, UserDictionaryClearScope,
+    UserDictionaryLayer, UserDictionarySort,
 };
 
 /// C-compatible local date and time passed from the host clock callback.
@@ -508,16 +511,121 @@ pub unsafe extern "C" fn yivacy_learning_store_list_entries(
     })
 }
 
-/// Deletes a single user dictionary entry by `scope` (`FREQUENCY`, `PERMANENT`, or `ALL`),
-/// normalized `code`, and surface `text`.
+/// Deletes one user dictionary entry by normalized `code` and surface `text`
+/// from both user layers, writing the deleted row count to `out_deleted_rows`.
 ///
 /// # Safety
 ///
-/// `store` must be valid, and `code` and `text` must be valid NUL-terminated UTF-8 strings.
+/// `store` must be valid, `code` and `text` must be valid NUL-terminated UTF-8
+/// strings, and `out_deleted_rows` must be null or a valid writable pointer.
 #[no_mangle]
 pub unsafe extern "C" fn yivacy_learning_store_delete_entry(
     store: *const YivacyLearningStore,
-    scope: u32,
+    code: *const c_char,
+    text: *const c_char,
+    out_deleted_rows: *mut u64,
+) -> u32 {
+    ffi_guard(|| {
+        if !out_deleted_rows.is_null() {
+            // SAFETY: `out_deleted_rows` is non-null and writable per contract.
+            unsafe {
+                *out_deleted_rows = 0;
+            }
+        }
+        if store.is_null() {
+            return Err(YivacyError::new(ErrorCode::InvalidHandle));
+        }
+        // SAFETY: `code` and `text` are checked by `required_utf8_str`.
+        let code = unsafe { required_utf8_str(code) }?;
+        // SAFETY: `text` is checked by `required_utf8_str`.
+        let text = unsafe { required_utf8_str(text) }?;
+        #[cfg(feature = "user-learning")]
+        {
+            // SAFETY: `store` is non-null and valid.
+            let store = unsafe { &*store };
+            let deleted = store
+                .inner
+                .delete_dictionary_entry(code.to_owned(), text.to_owned())?;
+            if !out_deleted_rows.is_null() {
+                // SAFETY: `out_deleted_rows` is non-null and writable per contract.
+                unsafe {
+                    *out_deleted_rows = deleted;
+                }
+            }
+            Ok(())
+        }
+        #[cfg(not(feature = "user-learning"))]
+        {
+            let _ = (code, text);
+            Err(YivacyError::new(ErrorCode::UnsupportedPack))
+        }
+    })
+}
+
+#[cfg(feature = "user-learning")]
+fn parse_override_kind(kind: u32) -> Result<CandidateOverrideKind, YivacyError> {
+    match kind {
+        YIVACY_CANDIDATE_OVERRIDE_BLOCKED => Ok(CandidateOverrideKind::Blocked),
+        YIVACY_CANDIDATE_OVERRIDE_PINNED => Ok(CandidateOverrideKind::Pinned),
+        YIVACY_CANDIDATE_OVERRIDE_BOOST => Ok(CandidateOverrideKind::Boost),
+        YIVACY_CANDIDATE_OVERRIDE_LOWER => Ok(CandidateOverrideKind::Lower),
+        _ => Err(YivacyError::new(ErrorCode::InvalidInput)),
+    }
+}
+
+/// Records or replaces the candidate override stored for `code` and `text`.
+///
+/// `kind` is one of `YIVACY_CANDIDATE_OVERRIDE_*`; the ranking offset always
+/// comes from the kind's fixed tier.
+///
+/// # Safety
+///
+/// `store` must be valid, and `code` and `text` must be valid NUL-terminated
+/// UTF-8 strings.
+#[no_mangle]
+pub unsafe extern "C" fn yivacy_learning_store_set_override(
+    store: *const YivacyLearningStore,
+    code: *const c_char,
+    text: *const c_char,
+    kind: u32,
+) -> u32 {
+    ffi_guard(|| {
+        if store.is_null() {
+            return Err(YivacyError::new(ErrorCode::InvalidHandle));
+        }
+        // SAFETY: `code` and `text` are checked by `required_utf8_str`.
+        let code = unsafe { required_utf8_str(code) }?;
+        // SAFETY: `text` is checked by `required_utf8_str`.
+        let text = unsafe { required_utf8_str(text) }?;
+        #[cfg(feature = "user-learning")]
+        {
+            let kind = parse_override_kind(kind)?;
+            // SAFETY: `store` is non-null and valid.
+            let store = unsafe { &*store };
+            store.inner.set_override(
+                code.to_owned(),
+                text.to_owned(),
+                kind,
+                CandidateOverride::new(kind).weight,
+            )
+        }
+        #[cfg(not(feature = "user-learning"))]
+        {
+            let _ = (code, text, kind);
+            Err(YivacyError::new(ErrorCode::UnsupportedPack))
+        }
+    })
+}
+
+/// Removes the candidate override stored for `code` and `text`.
+///
+/// # Safety
+///
+/// `store` must be valid, and `code` and `text` must be valid NUL-terminated
+/// UTF-8 strings.
+#[no_mangle]
+pub unsafe extern "C" fn yivacy_learning_store_clear_override(
+    store: *const YivacyLearningStore,
     code: *const c_char,
     text: *const c_char,
 ) -> u32 {
@@ -531,37 +639,84 @@ pub unsafe extern "C" fn yivacy_learning_store_delete_entry(
         let text = unsafe { required_utf8_str(text) }?;
         #[cfg(feature = "user-learning")]
         {
-            let scope = parse_clear_scope(scope)?;
             // SAFETY: `store` is non-null and valid.
             let store = unsafe { &*store };
-            match scope {
-                UserDictionaryClearScope::Frequency => store.inner.delete_dictionary_entry(
-                    UserDictionaryLayer::Frequency,
-                    code.to_owned(),
-                    text.to_owned(),
-                ),
-                UserDictionaryClearScope::Permanent => store.inner.delete_dictionary_entry(
-                    UserDictionaryLayer::Permanent,
-                    code.to_owned(),
-                    text.to_owned(),
-                ),
-                UserDictionaryClearScope::All => {
-                    store.inner.delete_dictionary_entry(
-                        UserDictionaryLayer::Frequency,
-                        code.to_owned(),
-                        text.to_owned(),
-                    )?;
-                    store.inner.delete_dictionary_entry(
-                        UserDictionaryLayer::Permanent,
-                        code.to_owned(),
-                        text.to_owned(),
-                    )
-                }
-            }
+            store.inner.clear_override(code.to_owned(), text.to_owned())
         }
         #[cfg(not(feature = "user-learning"))]
         {
-            let _ = (scope, code, text);
+            let _ = (code, text);
+            Err(YivacyError::new(ErrorCode::UnsupportedPack))
+        }
+    })
+}
+
+/// Removes every stored candidate override.
+///
+/// # Safety
+///
+/// `store` must be a valid handle obtained from [`yivacy_learning_store_open`].
+#[no_mangle]
+pub unsafe extern "C" fn yivacy_learning_store_clear_all_overrides(
+    store: *const YivacyLearningStore,
+) -> u32 {
+    ffi_guard(|| {
+        if store.is_null() {
+            return Err(YivacyError::new(ErrorCode::InvalidHandle));
+        }
+        #[cfg(feature = "user-learning")]
+        {
+            // SAFETY: `store` is non-null and valid.
+            let store = unsafe { &*store };
+            store.inner.clear_all_overrides()
+        }
+        #[cfg(not(feature = "user-learning"))]
+        {
+            Err(YivacyError::new(ErrorCode::UnsupportedPack))
+        }
+    })
+}
+
+/// Lists one bounded page of stored candidate overrides as a UTF-8 JSON
+/// [`YivacyBuffer`].
+///
+/// # Safety
+///
+/// `store` must be valid, and `out_json` must be a valid writable pointer.
+#[no_mangle]
+pub unsafe extern "C" fn yivacy_learning_store_list_overrides(
+    store: *const YivacyLearningStore,
+    offset: u64,
+    page_size: u8,
+    out_json: *mut *mut YivacyBuffer,
+) -> u32 {
+    ffi_guard(|| {
+        if out_json.is_null() {
+            return Err(YivacyError::new(ErrorCode::InvalidInput));
+        }
+        // SAFETY: `out_json` is non-null and writable per contract.
+        unsafe {
+            *out_json = null_mut();
+        }
+        if store.is_null() {
+            return Err(YivacyError::new(ErrorCode::InvalidHandle));
+        }
+        #[cfg(feature = "user-learning")]
+        {
+            // SAFETY: `store` is non-null and valid.
+            let store = unsafe { &*store };
+            let page = store.inner.override_page(offset, page_size)?;
+            let json =
+                serde_json::to_vec(&page).map_err(|_| YivacyError::new(ErrorCode::Internal))?;
+            // SAFETY: `out_json` is valid and writable.
+            unsafe {
+                *out_json = boxed_json_buffer(json);
+            }
+            Ok(())
+        }
+        #[cfg(not(feature = "user-learning"))]
+        {
+            let _ = (offset, page_size);
             Err(YivacyError::new(ErrorCode::UnsupportedPack))
         }
     })

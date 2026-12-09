@@ -33,7 +33,8 @@ use yivacy_dict::MemoryDictionary;
 use yivacy_lm::PreparedOctagramContext;
 use yivacy_rules::ranking_defaults;
 use yivacy_types::{
-    is_cancelled, Candidate, CandidateAttribute, CandidateSource, LearningToken, YivacyError,
+    authoritative_reading, is_cancelled, learning_phrase_code, Candidate, CandidateAttribute,
+    CandidateOverrideKind, CandidateSource, LearningToken, YivacyError,
 };
 
 const MAX_RESERVED_FRONT_ASCII_WORDS: usize = 2;
@@ -382,6 +383,49 @@ impl<'a> CandidateRanker<'a> {
         }
     }
 
+    /// Applies each candidate's stored Boost/Lower offset to its ranking score.
+    ///
+    /// The key is derived from the candidate's decoded token path, so an override
+    /// reaches every path that produces the same canonical reading and text
+    /// instead of only the edge whose own code happens to match.
+    ///
+    /// Corrections and non-dictionary candidates resolve with an empty token path
+    /// in `resolve_final_candidates`, so the write and block/pin paths key them by
+    /// their own code; this mirrors that rule to keep all three keys identical.
+    fn apply_candidate_override_offsets(&self, entries: &mut [RankedEntry]) {
+        let Some(snapshot) = self.scoring.user_context else {
+            return;
+        };
+        for entry in entries {
+            let raw_code = entry.candidate.code.to_ascii_lowercase();
+            let text = entry.candidate.text.as_str();
+            let code = if entry.candidate.is_correction()
+                || entry.candidate.source != CandidateSource::Dictionary
+            {
+                raw_code.clone()
+            } else {
+                let token_refs: Vec<&LearningToken> = entry.token_path.iter().collect();
+                learning_phrase_code(&entry.candidate.code, &authoritative_reading(&token_refs))
+            };
+            let Some(candidate_override) = snapshot.candidate_override(&code, text).or_else(|| {
+                (code != raw_code)
+                    .then(|| snapshot.candidate_override(&raw_code, text))
+                    .flatten()
+            }) else {
+                continue;
+            };
+            if matches!(
+                candidate_override.kind,
+                CandidateOverrideKind::Boost | CandidateOverrideKind::Lower
+            ) {
+                entry.candidate.score_q16 = entry
+                    .candidate
+                    .score_q16
+                    .saturating_add(candidate_override.offset_q16());
+            }
+        }
+    }
+
     /// Final ranking: merge recall sources, apply display tiers/quotas, rerank, and resolve learning paths.
     pub(crate) fn finalize(
         mut self,
@@ -400,7 +444,8 @@ impl<'a> CandidateRanker<'a> {
             _ => None,
         };
         let (mut ranked, sentence_limit) = yivacy_rules::measure_stage!(timings, final_merge_ns, {
-            let all_candidates = std::mem::take(&mut self.candidates);
+            let mut all_candidates = std::mem::take(&mut self.candidates);
+            self.apply_candidate_override_offsets(&mut all_candidates);
             let full_spelling_best = self
                 .analysis
                 .full_spelling_coverage

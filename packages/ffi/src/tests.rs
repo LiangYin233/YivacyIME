@@ -656,18 +656,34 @@ macro_rules! yivacy_tests {
             assert_eq!(page["entries"].as_array().unwrap().len(), 1);
             let entry_code = CString::new("nihao").unwrap();
             let entry_text = CString::new("你好").unwrap();
-            // SAFETY: Valid store and C strings.
+            let mut deleted_rows = 0u64;
+            // SAFETY: Valid store, C strings, and writable output.
             assert_eq!(
                 unsafe {
                     yivacy_learning_store_delete_entry(
                         store,
-                        YIVACY_USER_CLEAR_ALL,
                         entry_code.as_ptr(),
                         entry_text.as_ptr(),
+                        &mut deleted_rows,
                     )
                 },
                 YIVACY_OK
             );
+            assert_eq!(deleted_rows, 1);
+            let mut repeated_rows = 7u64;
+            // SAFETY: Valid store, C strings, and writable output.
+            assert_eq!(
+                unsafe {
+                    yivacy_learning_store_delete_entry(
+                        store,
+                        entry_code.as_ptr(),
+                        entry_text.as_ptr(),
+                        &mut repeated_rows,
+                    )
+                },
+                YIVACY_OK
+            );
+            assert_eq!(repeated_rows, 0);
             let mut after_delete_buf = null_mut();
             // SAFETY: Valid store and writable output.
             assert_eq!(

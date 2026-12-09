@@ -4,9 +4,12 @@ use super::policy::StoreLimits;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 pub use yivacy_rules::{
-    UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryRow, UserDictionarySort,
+    CandidateOverrideRow, UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryRow,
+    UserDictionarySort,
 };
-use yivacy_types::{is_valid_entry_text, CandidateSource, ErrorCode, YivacyError};
+use yivacy_types::{
+    is_valid_entry_text, valid_entry_code, valid_reading, CandidateSource, ErrorCode, YivacyError,
+};
 
 /// An explicit user-data export. Export is opt-in and may contain
 /// committed text; the runtime never writes this structure to its diagnostics.
@@ -16,6 +19,9 @@ pub struct UserDataExport {
     pub entries: Vec<UserDataEntry>,
     pub context_unigrams: Vec<UserContextUnigram>,
     pub context_bigrams: Vec<UserContextBigram>,
+    /// Documents written before candidate overrides existed parse as empty.
+    #[serde(default)]
+    pub overrides: Vec<CandidateOverrideRow>,
 }
 
 /// One persisted learning row in an export or import document.
@@ -107,26 +113,21 @@ impl UserDataExport {
                 return Err(YivacyError::new(ErrorCode::Parse));
             }
         }
+        let mut override_keys = HashSet::with_capacity(self.overrides.len());
+        for row in &self.overrides {
+            if !valid_entry(&row.code, &row.text)
+                || row.kind.offset_q16() != row.weight
+                || !override_keys.insert((&row.code, &row.text))
+            {
+                return Err(YivacyError::new(ErrorCode::Parse));
+            }
+        }
         Ok(())
     }
 }
 
 fn valid_effective_frequency(limits: &StoreLimits, value: f64) -> bool {
     value.is_finite() && (0.0..=limits.count_limit as f64).contains(&value)
-}
-
-pub(super) fn valid_reading(reading: &[String]) -> bool {
-    reading.len() <= 256
-        && reading.iter().map(String::len).sum::<usize>() <= 1_024
-        && reading.iter().all(|syllable| {
-            !syllable.is_empty()
-                && syllable.len() <= 64
-                && !syllable.chars().any(char::is_whitespace)
-        })
-}
-
-pub(super) fn valid_entry_code(code: &str) -> bool {
-    !code.is_empty() && code.len() <= 256
 }
 
 pub(super) fn valid_entry(code: &str, text: &str) -> bool {

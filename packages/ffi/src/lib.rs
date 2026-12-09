@@ -16,10 +16,12 @@ pub use dictionary::{
 pub use engine::{
     yivacy_buffer_destroy, yivacy_buffer_view, yivacy_engine_destroy,
     yivacy_engine_dictionary_size, yivacy_engine_open, yivacy_engine_open_options_init,
-    yivacy_learning_store_clear, yivacy_learning_store_delete_entry, yivacy_learning_store_destroy,
-    yivacy_learning_store_export_json, yivacy_learning_store_flush,
-    yivacy_learning_store_list_entries, yivacy_learning_store_merge_json,
-    yivacy_learning_store_open, YivacyBuffer, YivacyBufferReleaseFn, YivacyBufferView,
+    yivacy_learning_store_clear, yivacy_learning_store_clear_all_overrides,
+    yivacy_learning_store_clear_override, yivacy_learning_store_delete_entry,
+    yivacy_learning_store_destroy, yivacy_learning_store_export_json, yivacy_learning_store_flush,
+    yivacy_learning_store_list_entries, yivacy_learning_store_list_overrides,
+    yivacy_learning_store_merge_json, yivacy_learning_store_open,
+    yivacy_learning_store_set_override, YivacyBuffer, YivacyBufferReleaseFn, YivacyBufferView,
     YivacyBytesView, YivacyClockFn, YivacyEngine, YivacyEngineOpenOptions, YivacyExtensionConfig,
     YivacyLearningStore, YivacyLocalDateTime,
 };
@@ -28,15 +30,17 @@ pub use prediction::{
     YivacyPrediction, YivacyPredictionListView, YivacyPredictionView,
 };
 pub use session::{
+    yivacy_candidate_action_result_destroy, yivacy_candidate_action_result_view,
     yivacy_query_destroy, yivacy_query_result_destroy, yivacy_query_run,
     yivacy_session_apply_query, yivacy_session_cancel, yivacy_session_cancel_query,
-    yivacy_session_commit, yivacy_session_commit_candidate, yivacy_session_commit_text,
-    yivacy_session_destroy, yivacy_session_edit_backspace, yivacy_session_edit_char,
-    yivacy_session_edit_delete, yivacy_session_edit_insert_text, yivacy_session_edit_move_cursor,
-    yivacy_session_new, yivacy_session_prepare_query, yivacy_session_refresh_candidates,
-    yivacy_session_reset, yivacy_session_select_candidate_deferred,
-    yivacy_session_set_left_context, yivacy_session_snapshot, YivacyCandidateQuery,
-    YivacyCandidateQueryResult, YivacySession,
+    yivacy_session_candidate_action, yivacy_session_commit, yivacy_session_commit_candidate,
+    yivacy_session_commit_text, yivacy_session_destroy, yivacy_session_edit_backspace,
+    yivacy_session_edit_char, yivacy_session_edit_delete, yivacy_session_edit_insert_text,
+    yivacy_session_edit_move_cursor, yivacy_session_new, yivacy_session_prepare_query,
+    yivacy_session_refresh_candidates, yivacy_session_reset,
+    yivacy_session_select_candidate_deferred, yivacy_session_set_left_context,
+    yivacy_session_snapshot, YivacyCandidateActionResult, YivacyCandidateActionView,
+    YivacyCandidateQuery, YivacyCandidateQueryResult, YivacySession,
 };
 pub use snapshot::{
     yivacy_snapshot_destroy, yivacy_snapshot_view, YivacyCandidateView, YivacyCommitView,
@@ -52,7 +56,10 @@ use yivacy_engine::{ErrorCode, YivacyError};
 ///
 /// Version 2 added the sort selector and search needle to
 /// [`yivacy_learning_store_list_entries`].
-pub const YIVACY_FFI_ABI_VERSION: u32 = 2;
+///
+/// Version 3 replaced the layer scope of [`yivacy_learning_store_delete_entry`]
+/// with an out-parameter reporting the deleted row count.
+pub const YIVACY_FFI_ABI_VERSION: u32 = 3;
 
 /// Success return code shared across C ABI entry points.
 pub const YIVACY_OK: u32 = 0;
@@ -94,6 +101,19 @@ pub const YIVACY_USER_CLEAR_ALL: u32 = 2;
 pub const YIVACY_USER_SORT_FREQUENCY: u32 = 0;
 pub const YIVACY_USER_SORT_INSERTION: u32 = 1;
 pub const YIVACY_USER_SORT_ALPHABETICAL: u32 = 2;
+
+/// Candidate action accepted by `yivacy_session_candidate_action`.
+pub const YIVACY_CANDIDATE_ACTION_BLOCK: u32 = 0;
+pub const YIVACY_CANDIDATE_ACTION_PIN: u32 = 1;
+pub const YIVACY_CANDIDATE_ACTION_BOOST: u32 = 2;
+pub const YIVACY_CANDIDATE_ACTION_LOWER: u32 = 3;
+pub const YIVACY_CANDIDATE_ACTION_DELETE_USER_ENTRY: u32 = 4;
+
+/// Candidate override kind accepted by `yivacy_learning_store_set_override`.
+pub const YIVACY_CANDIDATE_OVERRIDE_BLOCKED: u32 = 1;
+pub const YIVACY_CANDIDATE_OVERRIDE_PINNED: u32 = 2;
+pub const YIVACY_CANDIDATE_OVERRIDE_BOOST: u32 = 3;
+pub const YIVACY_CANDIDATE_OVERRIDE_LOWER: u32 = 4;
 
 const ENGINE_VERSION_LEN: usize = yivacy_engine::VERSION.len() + 1;
 const ENGINE_VERSION_BYTES: [u8; ENGINE_VERSION_LEN] = {

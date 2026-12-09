@@ -74,6 +74,53 @@ pub fn text_unit_len(text: &str) -> usize {
     units.max(usize::from(!text.is_empty()))
 }
 
+/// Checks the canonical syllables attached to a learned phrase or dictionary entry.
+#[must_use]
+pub fn valid_reading(reading: &[String]) -> bool {
+    reading.len() <= 256
+        && reading.iter().map(String::len).sum::<usize>() <= 1_024
+        && reading.iter().all(|syllable| {
+            !syllable.is_empty()
+                && syllable.len() <= 64
+                && !syllable.chars().any(char::is_whitespace)
+        })
+}
+
+/// Checks the code that keys a learned phrase or a candidate override.
+#[must_use]
+pub fn valid_entry_code(code: &str) -> bool {
+    !code.is_empty() && code.len() <= 256
+}
+
+/// Returns the canonical reading of a decoded token path, or empty when any
+/// token lacks one or the joined reading is malformed.
+#[must_use]
+pub fn authoritative_reading(tokens: &[&LearningToken]) -> Vec<String> {
+    if tokens.is_empty() || tokens.iter().any(|token| token.reading.is_empty()) {
+        return Vec::new();
+    }
+    let reading: Vec<_> = tokens
+        .iter()
+        .flat_map(|token| token.reading.iter().cloned())
+        .collect();
+    if valid_reading(&reading) {
+        reading
+    } else {
+        Vec::new()
+    }
+}
+
+/// Returns the phrase code every learning writer and override key uses.
+#[must_use]
+pub fn learning_phrase_code(raw_code: &str, reading: &[String]) -> String {
+    let canonical_code = reading.concat();
+    if valid_entry_code(&canonical_code) {
+        canonical_code
+    } else {
+        raw_code.to_owned()
+    }
+}
+
 /// Stable, machine-readable error codes. Values are part of the C ABI contract.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[repr(u32)]
@@ -432,6 +479,38 @@ pub trait ContextScoreSnapshot: Send + Sync {
     fn has_learned_phrase(&self, _code: &str, _text: &str) -> bool {
         false
     }
+
+    /// Returns the user override recorded for one canonical reading and text.
+    fn candidate_override(&self, _code: &str, _text: &str) -> Option<CandidateOverride> {
+        None
+    }
+}
+
+/// A user action applied to one displayed candidate.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateAction {
+    /// Keep the candidate out of every candidate list.
+    Block,
+    /// Move the candidate to the front of every list that recalls it.
+    Pin,
+    /// Add the fixed boost offset to the candidate's ranking score.
+    Boost,
+    /// Subtract the fixed lower offset from the candidate's ranking score.
+    Lower,
+    /// Remove the candidate's rows from both user dictionary layers.
+    DeleteUserEntry,
+}
+
+/// Result of one applied [`CandidateAction`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CandidateActionOutcome {
+    /// Canonical reading the engine recomputed for the candidate.
+    pub code: String,
+    /// Canonical text the engine recomputed for the candidate.
+    pub text: String,
+    /// User dictionary rows removed by [`CandidateAction::DeleteUserEntry`].
+    pub deleted_entries: u64,
 }
 
 /// Thread-safe, non-blocking consumer for successful commit events.
@@ -442,6 +521,21 @@ pub trait LearningSink: Send + Sync {
     /// should avoid blocking; the beam only calls the returned in-memory scorer.
     fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {
         None
+    }
+
+    /// Records or replaces the override stored for one canonical reading and text.
+    fn set_candidate_override(
+        &self,
+        _code: &str,
+        _text: &str,
+        _candidate_override: CandidateOverride,
+    ) -> Result<(), YivacyError> {
+        Err(YivacyError::new(ErrorCode::UnsupportedPack))
+    }
+
+    /// Removes every user dictionary row stored for one canonical reading and text.
+    fn delete_user_entry(&self, _code: &str, _text: &str) -> Result<u64, YivacyError> {
+        Err(YivacyError::new(ErrorCode::UnsupportedPack))
     }
 }
 
@@ -486,9 +580,9 @@ pub struct KeyRoutingDecision {
 }
 
 pub use yivacy_rules::{
-    key_codes, CandidateNav, InputMode, KeyCandidateViewport, KeyDisposition, KeyEffect,
-    KeyEventPhase, KeyIdentity, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
-    KeyRoutingContext, KeyStroke,
+    key_codes, CandidateNav, CandidateOverride, CandidateOverrideKind, InputMode,
+    KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase, KeyIdentity, KeyMapping,
+    KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern, KeyRoutingContext, KeyStroke,
 };
 
 #[cfg(test)]

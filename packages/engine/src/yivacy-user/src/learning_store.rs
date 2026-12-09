@@ -5,8 +5,9 @@ use super::merge::merge_export;
 use super::overlay::{PublishedIndex, UserOverlay};
 use super::policy::StoreLimits;
 use super::storage::{
-    clear_user_rows, delete_dictionary_entry, export_json, import_permanent_dictionary,
-    parse_user_export, read_dictionary_page, read_permanent_dictionary,
+    clear_overrides, clear_user_rows, delete_dictionary_entry, delete_override, export_json,
+    import_permanent_dictionary, parse_user_export, read_dictionary_page, read_override_page,
+    read_permanent_dictionary, upsert_override,
 };
 use super::writer::{
     enqueue_learning_event, replace_published, writer_loop, WriterMessage, WriterSync,
@@ -18,7 +19,10 @@ use std::sync::mpsc::SyncSender;
 use std::sync::Arc;
 use std::thread;
 use std::thread::JoinHandle;
-use yivacy_rules::{UserDictionaryImportBatch, UserDictionaryImportReport, UserDictionarySort};
+use yivacy_rules::{
+    CandidateOverride, CandidateOverrideKind, CandidateOverridePage, UserDictionaryImportBatch,
+    UserDictionaryImportReport, UserDictionarySort,
+};
 use yivacy_types::{ContextScoreSnapshot, ErrorCode, LearningEvent, LearningSink, YivacyError};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -50,6 +54,24 @@ impl LearningSink for LearningStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         Some(snapshot)
+    }
+
+    fn set_candidate_override(
+        &self,
+        code: &str,
+        text: &str,
+        candidate_override: CandidateOverride,
+    ) -> Result<(), YivacyError> {
+        self.set_override(
+            code.to_owned(),
+            text.to_owned(),
+            candidate_override.kind,
+            candidate_override.weight,
+        )
+    }
+
+    fn delete_user_entry(&self, code: &str, text: &str) -> Result<u64, YivacyError> {
+        self.delete_dictionary_entry(code.to_owned(), text.to_owned())
     }
 }
 
@@ -173,16 +195,57 @@ impl LearningStore {
         })
     }
 
-    pub fn delete_dictionary_entry(
+    /// Removes the entry from both user dictionary layers and returns the row count.
+    pub fn delete_dictionary_entry(&self, code: String, text: String) -> Result<u64, YivacyError> {
+        self.sync_and_reload(ErrorCode::Internal, move |sync| {
+            delete_dictionary_entry(sync.connection, sync.limits, &code, &text)
+        })
+    }
+
+    /// Records or replaces the override stored for one canonical reading and text.
+    pub fn set_override(
         &self,
-        layer: UserDictionaryLayer,
         code: String,
         text: String,
+        kind: CandidateOverrideKind,
+        weight: i32,
     ) -> Result<(), YivacyError> {
         self.sync_and_reload(ErrorCode::Internal, move |sync| {
-            let reloaded =
-                delete_dictionary_entry(sync.connection, sync.limits, layer, &code, &text)?;
+            let reloaded = upsert_override(
+                sync.connection,
+                sync.limits,
+                &code,
+                &text,
+                CandidateOverride { kind, weight },
+            )?;
             Ok(((), reloaded))
+        })
+    }
+
+    /// Removes the override stored for one canonical reading and text.
+    pub fn clear_override(&self, code: String, text: String) -> Result<(), YivacyError> {
+        self.sync_and_reload(ErrorCode::Internal, move |sync| {
+            let reloaded = delete_override(sync.connection, sync.limits, &code, &text)?;
+            Ok(((), reloaded))
+        })
+    }
+
+    /// Removes every stored candidate override.
+    pub fn clear_all_overrides(&self) -> Result<(), YivacyError> {
+        self.sync_and_reload(ErrorCode::Internal, move |sync| {
+            let reloaded = clear_overrides(sync.connection, sync.limits)?;
+            Ok(((), reloaded))
+        })
+    }
+
+    /// Lists one bounded page of stored candidate overrides.
+    pub fn override_page(
+        &self,
+        offset: u64,
+        page_size: u8,
+    ) -> Result<CandidateOverridePage, YivacyError> {
+        self.sync(ErrorCode::Internal, move |sync| {
+            read_override_page(sync.connection, offset, page_size)
         })
     }
 

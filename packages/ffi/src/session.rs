@@ -1,15 +1,19 @@
 //! Thread-pinned session editing, selection, and cancellable candidate queries.
 
 use crate::engine::YivacyEngine;
-use crate::snapshot::YivacySnapshot;
-use crate::{destroy_boxed, ffi_guard, required_utf8_str};
-use std::ffi::c_char;
-use std::ptr::null_mut;
+use crate::snapshot::{to_cstring_lossy, YivacySnapshot};
+use crate::{
+    destroy_boxed, ffi_guard, required_utf8_str, YIVACY_CANDIDATE_ACTION_BLOCK,
+    YIVACY_CANDIDATE_ACTION_BOOST, YIVACY_CANDIDATE_ACTION_DELETE_USER_ENTRY,
+    YIVACY_CANDIDATE_ACTION_LOWER, YIVACY_CANDIDATE_ACTION_PIN,
+};
+use std::ffi::{c_char, CString};
+use std::ptr::{null, null_mut};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_engine::{
-    Action, CandidateQuery, CandidateQueryResult, EditResult, ErrorCode, KeyStroke, Session,
-    Snapshot, YivacyError,
+    Action, CandidateAction, CandidateActionOutcome, CandidateQuery, CandidateQueryResult,
+    EditResult, ErrorCode, KeyStroke, Session, Snapshot, YivacyError,
 };
 
 /// Opaque handle owning a single-thread-pinned [`Session`].
@@ -25,6 +29,50 @@ pub struct YivacyCandidateQuery {
 /// Opaque handle owning a completed [`CandidateQueryResult`].
 pub struct YivacyCandidateQueryResult {
     inner: CandidateQueryResult,
+}
+
+/// C-compatible projection of one applied candidate action.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct YivacyCandidateActionView {
+    pub code: *const c_char,
+    pub text: *const c_char,
+    pub deleted_entries: u64,
+}
+
+/// Opaque handle keeping the outcome strings alive until destroyed.
+pub struct YivacyCandidateActionResult {
+    view: YivacyCandidateActionView,
+    _code: CString,
+    _text: CString,
+}
+
+impl YivacyCandidateActionResult {
+    fn new(outcome: CandidateActionOutcome) -> Self {
+        let code = to_cstring_lossy(&outcome.code);
+        let text = to_cstring_lossy(&outcome.text);
+        let view = YivacyCandidateActionView {
+            code: code.as_ptr(),
+            text: text.as_ptr(),
+            deleted_entries: outcome.deleted_entries,
+        };
+        Self {
+            view,
+            _code: code,
+            _text: text,
+        }
+    }
+}
+
+fn parse_candidate_action(action: u32) -> Result<CandidateAction, YivacyError> {
+    match action {
+        YIVACY_CANDIDATE_ACTION_BLOCK => Ok(CandidateAction::Block),
+        YIVACY_CANDIDATE_ACTION_PIN => Ok(CandidateAction::Pin),
+        YIVACY_CANDIDATE_ACTION_BOOST => Ok(CandidateAction::Boost),
+        YIVACY_CANDIDATE_ACTION_LOWER => Ok(CandidateAction::Lower),
+        YIVACY_CANDIDATE_ACTION_DELETE_USER_ENTRY => Ok(CandidateAction::DeleteUserEntry),
+        _ => Err(YivacyError::new(ErrorCode::InvalidInput)),
+    }
 }
 
 /// # Safety
@@ -637,6 +685,83 @@ pub unsafe extern "C" fn yivacy_session_apply_query(
         }
         Ok(())
     })
+}
+
+/// Applies one candidate action (`YIVACY_CANDIDATE_ACTION_*`) to `candidate_id`.
+///
+/// The engine recomputes the canonical reading and text from its own candidate
+/// metadata, persists the result, and does not refresh candidates; call
+/// [`yivacy_session_refresh_candidates`] afterwards to see the new ranking.
+///
+/// # Safety
+///
+/// `session` must be valid on its creator thread, and `out_result` must be null
+/// or a valid writable pointer.
+#[no_mangle]
+pub unsafe extern "C" fn yivacy_session_candidate_action(
+    session: *mut YivacySession,
+    candidate_id: u32,
+    action: u32,
+    out_result: *mut *mut YivacyCandidateActionResult,
+) -> u32 {
+    ffi_guard(|| {
+        if !out_result.is_null() {
+            // SAFETY: `out_result` is non-null and writable per contract.
+            unsafe {
+                *out_result = null_mut();
+            }
+        }
+        if session.is_null() {
+            return Err(YivacyError::new(ErrorCode::InvalidHandle));
+        }
+        let action = parse_candidate_action(action)?;
+        // SAFETY: `session` is non-null and uniquely borrowed for this call.
+        let session = unsafe { &mut *session };
+        let outcome = session.inner.apply_candidate_action(candidate_id, action)?;
+        if !out_result.is_null() {
+            let boxed = Box::into_raw(Box::new(YivacyCandidateActionResult::new(outcome)));
+            // SAFETY: `out_result` is non-null and writable per contract.
+            unsafe {
+                *out_result = boxed;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Returns the read-only C view backed by `result`, or null if `result` is null.
+///
+/// # Safety
+///
+/// `result` must be null or a valid pointer returned by
+/// [`yivacy_session_candidate_action`]. The returned pointer stays valid until
+/// [`yivacy_candidate_action_result_destroy`] is called.
+#[no_mangle]
+pub unsafe extern "C" fn yivacy_candidate_action_result_view(
+    result: *const YivacyCandidateActionResult,
+) -> *const YivacyCandidateActionView {
+    if result.is_null() {
+        return null();
+    }
+    // SAFETY: `result` is non-null and valid for the duration of the call.
+    let result = unsafe { &*result };
+    &result.view as *const YivacyCandidateActionView
+}
+
+/// Destroys a [`YivacyCandidateActionResult`] handle.
+///
+/// # Safety
+///
+/// `result` must be null or a unique pointer returned by
+/// [`yivacy_session_candidate_action`].
+#[no_mangle]
+pub unsafe extern "C" fn yivacy_candidate_action_result_destroy(
+    result: *mut YivacyCandidateActionResult,
+) {
+    // SAFETY: Caller passes null or a unique handle returned by `yivacy_session_candidate_action`.
+    unsafe {
+        destroy_boxed(result);
+    }
 }
 
 /// Destroys an unconsumed [`YivacyCandidateQueryResult`] handle.

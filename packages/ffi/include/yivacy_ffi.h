@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-#define YIVACY_FFI_ABI_VERSION 2u
+#define YIVACY_FFI_ABI_VERSION 3u
 
 /* Error codes (0 = success, non-zero matches yivacy_types::ErrorCode). */
 enum {
@@ -89,12 +89,30 @@ enum {
     YIVACY_USER_SORT_ALPHABETICAL = 2u  /* ascending code, then text */
 };
 
+/* Candidate action accepted by yivacy_session_candidate_action. */
+enum {
+    YIVACY_CANDIDATE_ACTION_BLOCK = 0u,
+    YIVACY_CANDIDATE_ACTION_PIN = 1u,
+    YIVACY_CANDIDATE_ACTION_BOOST = 2u,
+    YIVACY_CANDIDATE_ACTION_LOWER = 3u,
+    YIVACY_CANDIDATE_ACTION_DELETE_USER_ENTRY = 4u
+};
+
+/* Candidate override kind accepted by yivacy_learning_store_set_override. */
+enum {
+    YIVACY_CANDIDATE_OVERRIDE_BLOCKED = 1u,
+    YIVACY_CANDIDATE_OVERRIDE_PINNED = 2u,
+    YIVACY_CANDIDATE_OVERRIDE_BOOST = 3u,
+    YIVACY_CANDIDATE_OVERRIDE_LOWER = 4u
+};
+
 typedef struct YivacyLearningStore YivacyLearningStore;
 typedef struct YivacyEngine YivacyEngine;
 typedef struct YivacySession YivacySession;
 typedef struct YivacySnapshot YivacySnapshot;
 typedef struct YivacyCandidateQuery YivacyCandidateQuery;
 typedef struct YivacyCandidateQueryResult YivacyCandidateQueryResult;
+typedef struct YivacyCandidateActionResult YivacyCandidateActionResult;
 typedef struct YivacyBuffer YivacyBuffer;
 typedef struct YivacyDictCompileResult YivacyDictCompileResult;
 typedef struct YivacyPrediction YivacyPrediction;
@@ -207,6 +225,15 @@ typedef struct YivacyBufferView {
     size_t len;
 } YivacyBufferView;
 
+/* Read-only projection of one applied candidate action. `code` and `text` are
+ * NUL-terminated UTF-8 and stay valid until the owning
+ * YivacyCandidateActionResult is destroyed. */
+typedef struct YivacyCandidateActionView {
+    const char *code;
+    const char *text;
+    uint64_t deleted_entries;
+} YivacyCandidateActionView;
+
 typedef struct YivacyPredictionView {
     const char *text; /* NUL-terminated UTF-8 single character */
     float logit;      /* unnormalized model score: descending, may be negative */
@@ -281,13 +308,40 @@ uint32_t yivacy_learning_store_list_entries(
     const char *search,
     YivacyBuffer **out_json
 );
-/* Deletes a single user dictionary entry by scope (FREQUENCY, PERMANENT, or ALL),
- * normalized code, and surface text. */
+/* Deletes one user dictionary entry by normalized `code` and surface `text`
+ * from both user layers, writing the deleted row count to `out_deleted_rows`.
+ * `out_deleted_rows` may be NULL; it is zeroed before the call validates its
+ * other arguments. */
 uint32_t yivacy_learning_store_delete_entry(
     const YivacyLearningStore *store,
-    uint32_t scope,
+    const char *code,
+    const char *text,
+    uint64_t *out_deleted_rows
+);
+/* Records or replaces the candidate override stored for `code` and `text`.
+ * `kind` is one of YIVACY_CANDIDATE_OVERRIDE_*; the ranking offset always
+ * comes from the kind's fixed tier. */
+uint32_t yivacy_learning_store_set_override(
+    const YivacyLearningStore *store,
+    const char *code,
+    const char *text,
+    uint32_t kind
+);
+/* Removes the candidate override stored for `code` and `text`. */
+uint32_t yivacy_learning_store_clear_override(
+    const YivacyLearningStore *store,
     const char *code,
     const char *text
+);
+/* Removes every stored candidate override. */
+uint32_t yivacy_learning_store_clear_all_overrides(const YivacyLearningStore *store);
+/* Lists one bounded page of stored candidate overrides as UTF-8 JSON inside a
+ * YivacyBuffer. */
+uint32_t yivacy_learning_store_list_overrides(
+    const YivacyLearningStore *store,
+    uint64_t offset,
+    uint8_t page_size,
+    YivacyBuffer **out_json
 );
 uint32_t yivacy_learning_store_clear(const YivacyLearningStore *store, uint32_t scope);
 void yivacy_learning_store_destroy(YivacyLearningStore *store);
@@ -362,6 +416,27 @@ uint32_t yivacy_session_select_candidate_deferred(
     uint32_t candidate_id,
     YivacySnapshot **out_snapshot
 );
+
+/* Applies one candidate action (YIVACY_CANDIDATE_ACTION_*) to `candidate_id`.
+ * The engine recomputes the canonical reading and text from its own candidate
+ * metadata, persists the result, and does not refresh candidates; call
+ * yivacy_session_refresh_candidates afterwards to see the new ranking.
+ * `out_result` may be NULL; when non-NULL it receives an owned
+ * YivacyCandidateActionResult that must be released with
+ * yivacy_candidate_action_result_destroy. */
+uint32_t yivacy_session_candidate_action(
+    YivacySession *session,
+    uint32_t candidate_id,
+    uint32_t action,
+    YivacyCandidateActionResult **out_result
+);
+/* Returns the read-only view backed by `result`, or NULL when `result` is NULL.
+ * The returned pointer stays valid until yivacy_candidate_action_result_destroy
+ * is called. */
+const YivacyCandidateActionView *yivacy_candidate_action_result_view(
+    const YivacyCandidateActionResult *result
+);
+void yivacy_candidate_action_result_destroy(YivacyCandidateActionResult *result);
 
 /* Cancellable off-thread candidate query pipeline. */
 uint32_t yivacy_session_prepare_query(

@@ -1,9 +1,10 @@
 //! Shared learning counter rules, limits, and scoring math.
 
-use super::data::{valid_entry, valid_entry_code, valid_reading};
+use super::data::valid_entry;
 use yivacy_rules::learning_defaults;
 use yivacy_types::{
-    is_valid_entry_text, CandidateSource, LearningEvent, LearningToken, PhraseLearningMode,
+    authoritative_reading, is_valid_entry_text, learning_phrase_code, CandidateSource,
+    LearningEvent, LearningToken, PhraseLearningMode,
 };
 
 /// Internal learning storage and queue bounds, defaulting to [`learning_defaults`].
@@ -186,28 +187,4 @@ pub(super) fn learning_tokens(event: &LearningEvent) -> Vec<&LearningToken> {
         .iter()
         .filter(|token| valid_entry(&token.code, &token.text))
         .collect()
-}
-
-pub(super) fn authoritative_reading(tokens: &[&LearningToken]) -> Vec<String> {
-    if tokens.is_empty() || tokens.iter().any(|token| token.reading.is_empty()) {
-        return Vec::new();
-    }
-    let reading: Vec<_> = tokens
-        .iter()
-        .flat_map(|token| token.reading.iter().cloned())
-        .collect();
-    if valid_reading(&reading) {
-        reading
-    } else {
-        Vec::new()
-    }
-}
-
-pub(super) fn learning_phrase_code(raw_code: &str, reading: &[String]) -> String {
-    let canonical_code = reading.concat();
-    if valid_entry_code(&canonical_code) {
-        canonical_code
-    } else {
-        raw_code.to_owned()
-    }
 }

@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, HashSet};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 use yivacy_pinyin::{ReadingTrie, SyllableTrie};
 use yivacy_types::{
-    ContextScoreSnapshot, LearnedWord, LearnedWordGroup, LearnedWordLayer, LearningToken,
+    CandidateOverride, ContextScoreSnapshot, LearnedWord, LearnedWordGroup, LearnedWordLayer,
+    LearningToken,
 };
 
 #[derive(Clone, Default)]
@@ -75,6 +76,7 @@ pub(crate) struct TestUserContext {
     pub(crate) word_prefs: BTreeMap<String, i32>,
     pub(crate) phrase_bonuses: BTreeMap<(String, String), i32>,
     pub(crate) permanent: BTreeMap<(String, String), bool>,
+    pub(crate) overrides: BTreeMap<(String, String), CandidateOverride>,
     pub(crate) learned_words: Option<TestLearnedLayer>,
     pub(crate) active: bool,
 }
@@ -172,6 +174,12 @@ impl ContextScoreSnapshot for TestUserContext {
             .get(&(code.to_owned(), text.to_owned()))
             .copied()
             .unwrap_or(false)
+    }
+
+    fn candidate_override(&self, code: &str, text: &str) -> Option<CandidateOverride> {
+        self.overrides
+            .get(&(code.to_owned(), text.to_owned()))
+            .copied()
     }
 }
 

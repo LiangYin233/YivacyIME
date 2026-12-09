@@ -1,6 +1,7 @@
 use super::{
-    is_single_candidate_char, text_unit_len, Action, Candidate, CandidateAttribute,
-    CandidateSource, ErrorCode, KeyModifiers, KeyStroke,
+    authoritative_reading, is_single_candidate_char, learning_phrase_code, text_unit_len,
+    valid_entry_code, valid_reading, Action, Candidate, CandidateAttribute, CandidateSource,
+    ErrorCode, KeyModifiers, KeyStroke, LearningToken,
 };
 
 #[test]
@@ -82,4 +83,43 @@ fn candidate_text_metrics_match_contract() {
     assert_eq!(text_unit_len("Bluetooth耳机"), 3);
     assert_eq!(text_unit_len("哆啦A梦"), 4);
     assert_eq!(text_unit_len("Model S"), 2);
+}
+
+#[test]
+fn learning_key_derivation_keeps_readings_authoritative_and_falls_back_to_raw_code() {
+    let token = |code: &str, text: &str, reading: &[&str]| LearningToken {
+        code: code.to_owned(),
+        text: text.to_owned(),
+        reading: reading.iter().map(|part| (*part).to_owned()).collect(),
+    };
+
+    assert!(valid_reading(&["ni".to_owned(), "hao".to_owned()]));
+    assert!(valid_reading(&[]));
+    assert!(!valid_reading(&["ni hao".to_owned()]));
+    assert!(!valid_reading(&[String::new()]));
+    assert!(!valid_reading(&["ni".repeat(33)]));
+
+    assert!(valid_entry_code("nihao"));
+    assert!(!valid_entry_code(""));
+    assert!(!valid_entry_code(&"a".repeat(257)));
+
+    let tokens = [token("ni", "你", &["ni"]), token("hao", "好", &["hao"])];
+    let refs: Vec<&LearningToken> = tokens.iter().collect();
+    assert_eq!(authoritative_reading(&refs), ["ni", "hao"]);
+    // The reading wins over the raw abbreviation whenever it is usable.
+    assert_eq!(
+        learning_phrase_code("nihao", &["ni".to_owned(), "hao".to_owned()]),
+        "nihao"
+    );
+    assert_eq!(
+        learning_phrase_code("nh", &["ni".to_owned(), "hao".to_owned()]),
+        "nihao"
+    );
+
+    // An unusable token path keeps the raw code as the key.
+    let empty = [token("ni", "你", &[])];
+    let empty_refs: Vec<&LearningToken> = empty.iter().collect();
+    assert!(authoritative_reading(&empty_refs).is_empty());
+    assert_eq!(learning_phrase_code("nihao", &[]), "nihao");
+    assert_eq!(learning_phrase_code("nh", &[]), "nh");
 }

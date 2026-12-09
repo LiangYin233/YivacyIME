@@ -6,15 +6,16 @@ macro_rules! yivacy_tests {
         use yivacy_dict::{DictionaryEntry, MemoryDictionary};
         use yivacy_extensions::{ExtensionResources, LocalDateTime, OpenCcProfile, TeardownPolicy};
         use yivacy_rules::{
-            key_codes, EngineParameters, ExtensionConfig, InputMode, KeyMapping, KeyMappingTrigger,
-            KeyModifiers, KeyOutput, KeyPattern, CandidateNav,
+            key_codes, CandidateOverrideKind, EngineParameters, ExtensionConfig, InputMode,
+            KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern, CandidateNav,
         };
         #[cfg(feature = "neural-reranker")]
         use yivacy_types::CandidateAttribute;
         use yivacy_types::{
-            Action, CandidateSource, ErrorCode, KeyCandidateViewport, KeyDisposition, KeyEffect,
-            KeyEventPhase, KeyInputEvent, KeyRoutingContext, KeyRoutingDecision, KeyStroke,
-            LearningEvent, LearningSink, SnapshotStatus, MAX_PREEDIT_UTF16,
+            Action, CandidateAction, CandidateSource, ErrorCode, KeyCandidateViewport,
+            KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent, KeyRoutingContext,
+            KeyRoutingDecision, KeyStroke, LearningEvent, LearningSink, SnapshotStatus,
+            MAX_PREEDIT_UTF16,
         };
         use yivacy_user::LearningStore;
 
@@ -1928,6 +1929,234 @@ macro_rules! yivacy_tests {
                 }
             }
         }
+
+        #[test]
+        fn candidate_actions_store_overrides_under_the_recomputed_reading() {
+            let db = TempDb::new("candidate-action-override");
+            let store = Arc::new(LearningStore::open(db.path()).unwrap());
+            let engine = make_engine(Arc::clone(&store), ExtensionConfig::default());
+            let mut session = engine.new_session();
+
+            let typed = session.handle(Action::InsertText("nihao".into())).unwrap();
+            let nihao_id = typed
+                .candidates
+                .iter()
+                .find(|candidate| candidate.text == "你好")
+                .expect("nihao recalls 你好")
+                .id;
+
+            // Each override action persists exactly one row under the reading the
+            // engine recomputed from the candidate's own decoded token path.
+            for (action, kind, weight) in [
+                (CandidateAction::Block, CandidateOverrideKind::Blocked, 0),
+                (CandidateAction::Pin, CandidateOverrideKind::Pinned, 0),
+                (
+                    CandidateAction::Boost,
+                    CandidateOverrideKind::Boost,
+                    yivacy_rules::BOOST_Q16,
+                ),
+                (
+                    CandidateAction::Lower,
+                    CandidateOverrideKind::Lower,
+                    yivacy_rules::LOWER_Q16,
+                ),
+            ] {
+                let outcome = session.apply_candidate_action(nihao_id, action).unwrap();
+                assert_eq!(outcome.code, "nihao");
+                assert_eq!(outcome.text, "你好");
+                assert_eq!(outcome.deleted_entries, 0);
+
+                let page = store.override_page(0, 8).unwrap();
+                assert_eq!(page.total_count, 1);
+                assert_eq!(page.entries[0].code, "nihao");
+                assert_eq!(page.entries[0].text, "你好");
+                assert_eq!(page.entries[0].kind, kind);
+                assert_eq!(page.entries[0].weight, weight);
+            }
+
+            // An override is keyed by reading and text, so a homophone keeps its own row.
+            let nihao_homophone = typed
+                .candidates
+                .iter()
+                .find(|candidate| candidate.text == "泥嚎")
+                .expect("nihao recalls 泥嚎")
+                .id;
+            let homophone = session
+                .apply_candidate_action(nihao_homophone, CandidateAction::Pin)
+                .unwrap();
+            assert_eq!(homophone.code, "nihao");
+            assert_eq!(homophone.text, "泥嚎");
+            let page = store.override_page(0, 8).unwrap();
+            assert_eq!(page.total_count, 2);
+            assert!(page
+                .entries
+                .iter()
+                .any(|entry| entry.text == "泥嚎" && entry.kind == CandidateOverrideKind::Pinned));
+        }
+
+        #[test]
+        fn delete_user_entry_action_removes_both_layers_and_reports_the_row_count() {
+            let db = TempDb::new("candidate-action-delete");
+            let store = Arc::new(LearningStore::open(db.path()).unwrap());
+            let engine = make_engine(Arc::clone(&store), ExtensionConfig::default());
+            let mut session = engine.new_session();
+
+            // Seed the same reading and text in both user layers.
+            let bytes = r#"{"entries":[{"code":"nihao","text":"你好","reading":["ni","hao"],"weight":3}],"unsupported":0}"#.as_bytes();
+            let permanent = store
+                .import_permanent_dictionary(bytes, |_, _| false)
+                .unwrap();
+            assert_eq!(permanent.added, 1);
+            let frequency = store
+                .import_permanent_dictionary(bytes, |_, _| true)
+                .unwrap();
+            assert_eq!(frequency.frequency_updates, 1);
+            assert_eq!(
+                store
+                    .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
+                    .unwrap()
+                    .total_count,
+                1
+            );
+            assert_eq!(
+                store
+                    .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
+                    .unwrap()
+                    .total_count,
+                1
+            );
+
+            let typed = session.handle(Action::InsertText("nihao".into())).unwrap();
+            let nihao_id = typed
+                .candidates
+                .iter()
+                .find(|candidate| candidate.text == "你好")
+                .expect("nihao recalls 你好")
+                .id;
+            let outcome = session
+                .apply_candidate_action(nihao_id, CandidateAction::DeleteUserEntry)
+                .unwrap();
+            assert_eq!(outcome.code, "nihao");
+            assert_eq!(outcome.text, "你好");
+            assert_eq!(outcome.deleted_entries, 2);
+            assert_eq!(
+                store
+                    .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
+                    .unwrap()
+                    .total_count,
+                0
+            );
+            assert_eq!(
+                store
+                    .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
+                    .unwrap()
+                    .total_count,
+                0
+            );
+
+            // The list is untouched, so repeating the action reports no remaining rows.
+            let repeated = session
+                .apply_candidate_action(nihao_id, CandidateAction::DeleteUserEntry)
+                .unwrap();
+            assert_eq!(repeated.deleted_entries, 0);
+        }
+
+        #[test]
+        fn candidate_actions_reject_stale_unknown_and_undecoded_candidates() {
+            let sink = Arc::new(RecordingSink::default());
+            let engine = make_engine(Arc::clone(&sink), ExtensionConfig::default());
+            let mut session = engine.new_session();
+
+            // A presentation candidate carries no decoded metadata.
+            let typed = session.handle(Action::InsertText("kaixin".into())).unwrap();
+            let emoji_id = typed
+                .candidates
+                .iter()
+                .find(|candidate| candidate.text == "😊")
+                .expect("kaixin recalls the 😊 presentation candidate")
+                .id;
+            assert_eq!(
+                session
+                    .apply_candidate_action(emoji_id, CandidateAction::Block)
+                    .unwrap_err()
+                    .code(),
+                ErrorCode::InvalidInput
+            );
+
+            // An identifier that no candidate ever took never resolves.
+            assert_eq!(
+                session
+                    .apply_candidate_action(u32::MAX, CandidateAction::Block)
+                    .unwrap_err()
+                    .code(),
+                ErrorCode::CandidateOutOfRange
+            );
+
+            // A deferred edit leaves the published list stale.
+            let _ = session.edit(Action::InsertText("x".into())).unwrap();
+            assert!(!session.candidates_current());
+            assert_eq!(
+                session
+                    .apply_candidate_action(emoji_id, CandidateAction::Block)
+                    .unwrap_err()
+                    .code(),
+                ErrorCode::CandidateOutOfRange
+            );
+        }
+
+        #[test]
+        fn disabled_learning_stops_new_writes_but_keeps_learned_ranking() {
+            let db = TempDb::new("learning-switch");
+            let store = Arc::new(LearningStore::open(db.path()).unwrap());
+            let enabled = make_engine(Arc::clone(&store), ExtensionConfig::default());
+            let mut session = enabled.new_session();
+
+            let typed = session.handle(Action::InsertText("nihao".into())).unwrap();
+            assert_ne!(typed.candidates[0].text, "泥嚎");
+            let target = typed
+                .candidates
+                .iter()
+                .find(|candidate| candidate.text == "泥嚎")
+                .expect("nihao recalls 泥嚎")
+                .id;
+            session.commit_candidate(target).unwrap();
+            store.flush().unwrap();
+            let learned = store
+                .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
+                .unwrap();
+            assert_eq!(learned.total_count, 1);
+            let learned_frequency = learned.entries[0].frequency;
+            let accepted_before = store.stats().accepted;
+
+            let mut parameters = EngineParameters::default();
+            parameters.learning.enabled = false;
+            let disabled = make_engine_with_parameters(
+                Arc::clone(&store),
+                ExtensionConfig::default(),
+                parameters,
+            );
+            let mut session = disabled.new_session();
+
+            // Already-learned content still recalls and still ranks first.
+            let typed = session.handle(Action::InsertText("nihao".into())).unwrap();
+            assert_eq!(typed.candidates[0].text, "泥嚎");
+            let nihao_id = typed
+                .candidates
+                .iter()
+                .find(|candidate| candidate.text == "你好")
+                .expect("nihao recalls 你好")
+                .id;
+            session.commit_candidate(nihao_id).unwrap();
+            store.flush().unwrap();
+
+            // No learning event was produced, so no row and no frequency changed.
+            assert_eq!(store.stats().accepted, accepted_before);
+            let after = store
+                .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
+                .unwrap();
+            assert_eq!(after.total_count, 1);
+            assert_eq!(after.entries[0].frequency, learned_frequency);
+        }
     };
     (engine) => {
         use super::*;
@@ -2081,6 +2310,231 @@ macro_rules! yivacy_tests {
                 .predict_next_characters("今天天气", 0)
                 .unwrap()
                 .is_empty());
+        }
+    };
+    (candidates) => {
+        use super::*;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use yivacy_dict::{DictionaryEntry, MemoryDictionary};
+        use yivacy_extensions::{ExtensionResources, LocalDateTime};
+        use yivacy_rules::{
+            CandidateOverrideKind, EngineParameters, ExtensionConfig, BOOST_Q16, LOWER_Q16,
+        };
+        use yivacy_user::LearningStore;
+
+        struct TempComputeDb(std::path::PathBuf);
+        impl TempComputeDb {
+            fn new(label: &str) -> Self {
+                static NEXT: AtomicU64 = AtomicU64::new(1);
+                Self(std::env::temp_dir().join(format!(
+                    "yivacy-engine-compute-{label}-{}-{}.db",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::Relaxed)
+                )))
+            }
+            fn path(&self) -> &std::path::Path {
+                &self.0
+            }
+        }
+        impl Drop for TempComputeDb {
+            fn drop(&mut self) {
+                for ext in ["db", "db-wal", "db-shm"] {
+                    let _ = std::fs::remove_file(self.0.with_extension(ext));
+                }
+            }
+        }
+
+        fn make_compute_engine(sink: Option<Arc<LearningStore>>) -> Engine {
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("你", ["ni"], 1_000),
+                DictionaryEntry::from_syllables("好", ["hao"], 1_000),
+                DictionaryEntry::from_syllables("泥嚎", ["ni", "hao"], 100),
+                DictionaryEntry::from_syllables("你好", ["ni", "hao"], 200),
+                DictionaryEntry::from_syllables("汉语", ["han", "yu"], 2_000),
+            ]);
+            let resources = Arc::new(ExtensionResources::builtin_with_clock(|| LocalDateTime {
+                year: 2026,
+                month: 4,
+                day: 15,
+                weekday: 3,
+                hour: 9,
+                minute: 30,
+                second: 0,
+                utc_offset_minutes: 480,
+                unix_seconds: 1_776_216_600,
+            }));
+            let engine = Engine::from_parameters(dict, EngineParameters::default())
+                .unwrap()
+                .with_extension_resources(
+                    resources,
+                    ExtensionConfig {
+                        emoji_enabled: false,
+                        symbol_enabled: false,
+                        opencc_profile: OpenCcProfile::Unchanged,
+                    },
+                );
+            match sink {
+                Some(sink) => engine.with_learning_sink(sink),
+                None => engine,
+            }
+        }
+
+        fn compute_input(code: &str) -> CandidateInput {
+            CandidateInput {
+                code: code.to_owned(),
+                context: Vec::new(),
+                octagram_context: String::new(),
+                reranker_context: String::new(),
+                prior_utf16_len: 0,
+                refresh_cache: None,
+                next_candidate_id: 1,
+                allow_extension: false,
+            }
+        }
+
+        /// Returns the canonical override key the engine derives for one candidate.
+        fn override_key(computation: &CandidateComputation, text: &str) -> String {
+            let candidate = computation
+                .candidates
+                .iter()
+                .find(|candidate| candidate.text == text)
+                .unwrap_or_else(|| panic!("{text} must be recalled"));
+            let metadata = computation
+                .learning
+                .metadata(candidate.id)
+                .expect("dictionary candidates carry decoded metadata");
+            override_code(&candidate.code, &metadata.token_path)
+        }
+
+        #[test]
+        fn blocked_candidates_leave_the_computed_list() {
+            let db = TempComputeDb::new("blocked");
+            let store = Arc::new(LearningStore::open(db.path()).unwrap());
+            let engine = make_compute_engine(Some(Arc::clone(&store)));
+
+            let baseline = engine.compute(&compute_input("nihao"), None).unwrap().unwrap();
+            assert!(baseline.candidates.iter().any(|c| c.text == "你好"));
+            let code = override_key(&baseline, "你好");
+            assert_eq!(code, "nihao");
+
+            store
+                .set_override(code, "你好".to_owned(), CandidateOverrideKind::Blocked, 0)
+                .unwrap();
+            let after = engine.compute(&compute_input("nihao"), None).unwrap().unwrap();
+            assert!(!after.candidates.iter().any(|c| c.text == "你好"));
+
+            let expected: Vec<&str> = baseline
+                .candidates
+                .iter()
+                .map(|candidate| candidate.text.as_str())
+                .filter(|text| *text != "你好")
+                .collect();
+            let remaining: Vec<&str> = after
+                .candidates
+                .iter()
+                .map(|candidate| candidate.text.as_str())
+                .collect();
+            assert_eq!(remaining, expected);
+        }
+
+        #[test]
+        fn pinned_candidates_move_to_the_front_without_reordering_the_rest() {
+            let db = TempComputeDb::new("pinned");
+            let store = Arc::new(LearningStore::open(db.path()).unwrap());
+            let engine = make_compute_engine(Some(Arc::clone(&store)));
+
+            let baseline = engine.compute(&compute_input("nihao"), None).unwrap().unwrap();
+            assert_ne!(baseline.candidates[0].text, "泥嚎");
+            let code = override_key(&baseline, "泥嚎");
+            assert_eq!(code, "nihao");
+
+            store
+                .set_override(code, "泥嚎".to_owned(), CandidateOverrideKind::Pinned, 0)
+                .unwrap();
+            let after = engine.compute(&compute_input("nihao"), None).unwrap().unwrap();
+            assert_eq!(after.candidates[0].text, "泥嚎");
+
+            let expected: Vec<&str> = baseline
+                .candidates
+                .iter()
+                .map(|candidate| candidate.text.as_str())
+                .filter(|text| *text != "泥嚎")
+                .collect();
+            let rest: Vec<&str> = after
+                .candidates
+                .iter()
+                .skip(1)
+                .map(|candidate| candidate.text.as_str())
+                .collect();
+            assert_eq!(rest, expected);
+        }
+
+        #[test]
+        fn boost_and_lower_shift_the_ranking_score_by_their_fixed_offsets() {
+            let db = TempComputeDb::new("weights");
+            let store = Arc::new(LearningStore::open(db.path()).unwrap());
+            let engine = make_compute_engine(Some(Arc::clone(&store)));
+
+            // 你好 is also reachable as 你 + 好, so the winning path may be composed
+            // instead of the dictionary edge; the offset must not depend on that.
+            for (input, text) in [("hanyu", "汉语"), ("nihao", "你好")] {
+                let baseline = engine.compute(&compute_input(input), None).unwrap().unwrap();
+                let code = override_key(&baseline, text);
+                assert_eq!(code, input);
+                let score_of = |computation: &CandidateComputation| {
+                    computation
+                        .candidates
+                        .iter()
+                        .find(|candidate| candidate.text == text)
+                        .unwrap_or_else(|| panic!("{text} stays recalled"))
+                        .score_q16
+                };
+                let baseline_score = score_of(&baseline);
+
+                store
+                    .set_override(
+                        code.clone(),
+                        text.to_owned(),
+                        CandidateOverrideKind::Boost,
+                        BOOST_Q16,
+                    )
+                    .unwrap();
+                let boosted = engine.compute(&compute_input(input), None).unwrap().unwrap();
+                let boosted_score = score_of(&boosted);
+
+                store
+                    .set_override(
+                        code,
+                        text.to_owned(),
+                        CandidateOverrideKind::Lower,
+                        LOWER_Q16,
+                    )
+                    .unwrap();
+                let lowered = engine.compute(&compute_input(input), None).unwrap().unwrap();
+                let lowered_score = score_of(&lowered);
+
+                assert_eq!(boosted_score - baseline_score, BOOST_Q16, "{text}");
+                assert_eq!(lowered_score - baseline_score, LOWER_Q16, "{text}");
+            }
+        }
+
+        #[test]
+        fn an_empty_override_table_computes_exactly_like_no_learning_sink() {
+            let db = TempComputeDb::new("empty");
+            let store = Arc::new(LearningStore::open(db.path()).unwrap());
+            let with_empty_store = make_compute_engine(Some(store));
+            let without_sink = make_compute_engine(None);
+
+            let empty = with_empty_store
+                .compute(&compute_input("nihao"), None)
+                .unwrap()
+                .unwrap();
+            let none = without_sink
+                .compute(&compute_input("nihao"), None)
+                .unwrap()
+                .unwrap();
+            assert!(!empty.candidates.is_empty());
+            assert_eq!(empty.candidates, none.candidates);
         }
     };
 }

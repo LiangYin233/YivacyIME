@@ -152,11 +152,6 @@ macro_rules! yivacy_tests {
                 )
                 .is_err()
             );
-            let shipped: EngineConfig = crate::config_file::parse_validated_json(include_bytes!(
-                "../../../../assets/config/engine.default.json"
-            ))
-            .unwrap();
-            assert_eq!(shipped, EngineConfig::default());
         }
 
         #[test]

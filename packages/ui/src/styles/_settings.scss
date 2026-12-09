@@ -65,7 +65,7 @@
 .compact-band { padding: 20px 24px; }
 .user-dictionary-band { flex-wrap: wrap; gap: 12px; padding: 14px 18px; }
 .user-dictionary-actions { flex-wrap: wrap; white-space: nowrap; }
-.section-copy h2, .panel h2 { margin: 5px 0 6px; color: tokens.$text-primary; font-size: tokens.$text-lg; letter-spacing: 0; }
+.panel h2 { margin: 5px 0 6px; color: tokens.$text-primary; font-size: tokens.$text-lg; letter-spacing: 0; }
 .settings-select-wrap {
   position: relative; display: inline-flex; align-items: center; min-width: 0;
 }
@@ -317,13 +317,6 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
   strong { color: tokens.$text-primary; font-size: tokens.$text-sm; font-weight: 600; line-height: 1.35; }
   span { margin-top: 2px; color: tokens.$text-secondary; font-size: tokens.$text-xs; line-height: 1.5; }
 }
-.privacy-state {
-  display: flex; align-items: center; gap: 7px; margin-bottom: 12px; padding: 8px 10px;
-  border: 1px solid #d5ecdd; border-radius: 9px; color: tokens.$text-accent; background: #f0faf4; font-size: tokens.$text-xs;
-  &.is-paused { border-color: tokens.$soft-border; color: tokens.$text-secondary; background: #f6faf7; }
-}
-.privacy-state-dot { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: tokens.$brand; }
-.privacy-state.is-paused .privacy-state-dot { background: #7f9a8a; }
 .privacy-actions {
   padding-top: 11px; border-top: 1px solid #eaf2ed;
 }

@@ -248,6 +248,7 @@ impl PinyinGraph {
 
     /// Returns whether any input position begins a complete or terminal-partial
     /// literal match for `token`.
+    #[cfg(test)]
     #[must_use]
     pub fn has_literal_token_match(&self, token: &str) -> bool {
         (0..self.input_len).any(|position| {

@@ -47,7 +47,7 @@ export type CandidateWindowLimits = {
 };
 
 /** One navigation key the bridge forwards; the window owns the page breaks. */
-export type CandidateNav = { move: { delta: number } } | { page: { delta: number } };
+type CandidateNav = { move: { delta: number } } | { page: { delta: number } };
 
 export type CandidateIntent = {
   navigation_id: number;
@@ -126,7 +126,7 @@ export type CandidateActionKind =
 
 export type CandidateOverrideKind = "blocked" | "pinned";
 
-export type CandidateOverrideRow = {
+type CandidateOverrideRow = {
   code: string;
   text: string;
   kind: CandidateOverrideKind;

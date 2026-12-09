@@ -87,6 +87,7 @@ impl EngineOpenOptions {
     }
 
     /// Creates open options targeting compiled in-memory dictionary image bytes.
+    #[cfg(test)]
     #[must_use]
     pub fn with_dictionary_bytes(dictionary_bytes: SharedResourceBytes) -> Self {
         let mut options = Self::new();
@@ -212,6 +213,7 @@ impl Engine {
     }
 
     /// Attaches shared immutable extension resources and their runtime options.
+    #[cfg(test)]
     #[must_use]
     pub fn with_extension_resources(
         mut self,

@@ -1,4 +1,4 @@
-export interface CalligraphyStroke {
+interface CalligraphyStroke {
   id: string;
   d: string;
   x: number;

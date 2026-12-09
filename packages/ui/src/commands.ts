@@ -29,7 +29,7 @@ export type SettingsChange =
   | { type: "reranker"; enabled: boolean }
   | { type: "reranker_context"; enabled: boolean };
 
-export type SettingsCommands = {
+type SettingsCommands = {
   settings_get_state: Command<undefined, SettingsState>;
   settings_get_recovery_state: Command<undefined, ConfigIssue[]>;
   settings_restore_config: Command<{ file: ConfigIssue["file"] }, { backup_path: string | null; engine_applied: boolean }>;

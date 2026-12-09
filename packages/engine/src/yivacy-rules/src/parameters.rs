@@ -284,7 +284,6 @@ pub mod ranking_defaults {
     pub const SEGMENT_BOUNDARY_Q16_PER_UNIT: i32 = 1_024;
     pub const Q16_SCORE_UNIT: i32 = 4_096;
     pub const ZERO_WEIGHT_MASS_RATIO: f64 = 0.5;
-    pub const UNKNOWN_CONTEXT_PENALTY_Q16: i32 = -196_608;
     pub const INCOMPLETE_CODE_PENALTY_Q16: i32 = 131_072;
     pub const MAX_USER_CONTEXT_WEIGHT_PERCENT: u8 = 50;
     pub const MAX_BOUNDARY_PENALTY_UNITS: u8 = 64;

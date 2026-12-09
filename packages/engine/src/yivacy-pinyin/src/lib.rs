@@ -76,6 +76,7 @@ pub fn normalize_code_char(ch: char) -> char {
 }
 
 /// Splits one normalized full-Pinyin code into its longest valid syllable path.
+#[cfg(test)]
 pub fn split_pinyin(code: &str) -> Option<Vec<String>> {
     if code.is_empty() || !code.chars().all(|ch| ch.is_ascii_lowercase()) {
         return None;
@@ -84,6 +85,7 @@ pub fn split_pinyin(code: &str) -> Option<Vec<String>> {
     split_from(code, 0, &mut memo)
 }
 
+#[cfg(test)]
 fn split_from(
     code: &str,
     offset: usize,

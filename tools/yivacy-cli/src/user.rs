@@ -1,7 +1,5 @@
 use clap::Subcommand;
 use std::path::{Path, PathBuf};
-use yivacy_ipc::engine::UserDictionaryTransferRow;
-use yivacy_rime_import::{parse_user_dictionary, render_user_dictionary};
 use yivacy_types::ErrorCode;
 use yivacy_user::LearningStore;
 
@@ -12,50 +10,13 @@ pub(super) enum UserCommand {
     Export { database: PathBuf, output: PathBuf },
     /// Merge a JSON export into the learning database.
     Import { database: PathBuf, input: PathBuf },
-    #[command(hide = true)]
-    ParseDictionary { input: PathBuf, output: PathBuf },
-    #[command(hide = true)]
-    RenderDictionary { input: PathBuf, output: PathBuf },
 }
 
 pub(super) fn run_user(command: UserCommand) -> i32 {
     match command {
         UserCommand::Export { database, output } => export_user_data(&database, &output),
         UserCommand::Import { database, input } => import_user_data(&database, &input),
-        UserCommand::ParseDictionary { input, output } => parse_dictionary_file(&input, &output),
-        UserCommand::RenderDictionary { input, output } => render_dictionary_file(&input, &output),
     }
-}
-
-fn parse_dictionary_file(input: &Path, output: &Path) -> i32 {
-    let Ok(bytes) = std::fs::read(input) else {
-        return 4;
-    };
-    let Ok(batch) = parse_user_dictionary(&bytes) else {
-        return 3;
-    };
-    let Ok(bytes) = serde_json::to_vec(&batch) else {
-        return 4;
-    };
-    if crate::host_file::write_atomic(output, &bytes).is_err() {
-        return 4;
-    }
-    0
-}
-
-fn render_dictionary_file(input: &Path, output: &Path) -> i32 {
-    let Ok(bytes) = std::fs::read(input) else {
-        return 4;
-    };
-    let Ok(entries) = serde_json::from_slice::<Vec<UserDictionaryTransferRow>>(&bytes) else {
-        return 4;
-    };
-    let (dictionary, skipped) = render_user_dictionary(entries);
-    if crate::host_file::write_atomic(output, dictionary.as_bytes()).is_err() {
-        return 4;
-    }
-    println!("{skipped}");
-    0
 }
 
 fn export_user_data(database: &Path, output: &Path) -> i32 {

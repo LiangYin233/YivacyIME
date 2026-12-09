@@ -15,6 +15,7 @@ pub enum OpenCcProfile {
 
 impl OpenCcProfile {
     /// Every supported output profile in canonical order.
+    #[cfg(test)]
     pub const ALL: [Self; 6] = [
         Self::Unchanged,
         Self::S2t,

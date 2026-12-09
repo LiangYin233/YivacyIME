@@ -87,9 +87,6 @@ macro_rules! with_virtual_keys {
 macro_rules! define_virtual_keys {
     ($($name:ident = $value:expr;)*) => {
         $(pub const $name: u16 = $value;)*
-
-        /// Named values exported to the settings frontend.
-        pub const VIRTUAL_KEYS: &[(&str, u16)] = &[$((stringify!($name), $name)),*];
     };
 }
 
@@ -100,4 +97,3 @@ pub const SC_LSHIFT: u16 = 0x2a;
 pub const SC_RSHIFT: u16 = 0x36;
 pub const SC_CONTROL: u16 = 0x1d;
 pub const SC_ALT: u16 = 0x38;
-pub const SC_COMMA: u16 = 0x33;

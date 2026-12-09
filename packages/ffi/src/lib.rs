@@ -52,15 +52,6 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use yivacy_engine::{ErrorCode, YivacyError};
 
-/// C ABI version exported by this crate.
-///
-/// Version 2 added the sort selector and search needle to
-/// [`yivacy_learning_store_list_entries`].
-///
-/// Version 3 replaced the layer scope of [`yivacy_learning_store_delete_entry`]
-/// with an out-parameter reporting the deleted row count.
-pub const YIVACY_FFI_ABI_VERSION: u32 = 3;
-
 /// Success return code shared across C ABI entry points.
 pub const YIVACY_OK: u32 = 0;
 
@@ -122,12 +113,6 @@ const ENGINE_VERSION_BYTES: [u8; ENGINE_VERSION_LEN] = {
     }
     out
 };
-
-/// Returns the C ABI version number implemented by this library.
-#[no_mangle]
-pub extern "C" fn yivacy_ffi_abi_version() -> u32 {
-    YIVACY_FFI_ABI_VERSION
-}
 
 /// Returns a static NUL-terminated UTF-8 string with the linked engine version.
 #[no_mangle]

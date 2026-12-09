@@ -194,7 +194,6 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn versions_and_engine_open_validation_work() {
-            assert_eq!(yivacy_ffi_abi_version(), YIVACY_FFI_ABI_VERSION);
             // SAFETY: Static NUL-terminated UTF-8 string returned by FFI.
             let ver = unsafe { CStr::from_ptr(yivacy_ffi_engine_version()) }
                 .to_str()

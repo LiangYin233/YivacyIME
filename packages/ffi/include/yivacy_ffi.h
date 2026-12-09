@@ -9,8 +9,6 @@
 extern "C" {
 #endif
 
-#define YIVACY_FFI_ABI_VERSION 3u
-
 /* Error codes (0 = success, non-zero matches yivacy_types::ErrorCode). */
 enum {
     YIVACY_OK = 0u,
@@ -247,7 +245,6 @@ typedef struct YivacyDictCompileView {
     size_t report_json_len;
 } YivacyDictCompileView;
 
-uint32_t yivacy_ffi_abi_version(void);
 const char *yivacy_ffi_engine_version(void);
 
 void yivacy_engine_open_options_init(YivacyEngineOpenOptions *out_options);
@@ -348,8 +345,7 @@ uint32_t yivacy_engine_open(
 size_t yivacy_engine_dictionary_size(const YivacyEngine *engine);
 void yivacy_engine_destroy(YivacyEngine *engine);
 
-/* Next-character prediction. Appended after ABI version 2: no existing layout or
- * signature changed.
+/* Next-character prediction.
  * - `left_context` is NULL or NUL-terminated UTF-8; NULL means an empty context.
  * - `top_k == 0` returns YIVACY_OK with an empty list.
  * - `logit` is unnormalized, descending, and may be negative.

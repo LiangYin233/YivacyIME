@@ -350,6 +350,36 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn backspace_restores_every_locked_segment_to_the_raw_code() {
+            let sink = Arc::new(RecordingSink::default());
+            let engine = make_engine(sink, ExtensionConfig::default());
+            let mut session = engine.new_session();
+
+            // Lock two segments and keep "ni" as trailing raw code.
+            let res = session.handle(Action::InsertText("nihaoni".into())).unwrap();
+            let ni_id = res.candidates.iter().find(|c| c.text == "你").unwrap().id;
+            let partial = session.select_candidate_deferred(ni_id).unwrap();
+            assert_eq!(partial.preedit, "你haoni");
+            let refreshed = session.refresh_candidates().unwrap();
+            let hao_id = refreshed.candidates.iter().find(|c| c.text == "好").unwrap().id;
+            let partial = session.select_candidate_deferred(hao_id).unwrap();
+            assert_eq!(partial.preedit, "你好ni");
+
+            // One backspace drops all locked segments and restarts from the raw code.
+            let restored = session.edit(Action::Backspace).unwrap();
+            assert_eq!(restored.snapshot.preedit, "nihaoni");
+            assert_eq!(restored.snapshot.cursor_utf16, 7);
+            assert!(!session.candidates_current());
+            let refreshed = session.refresh_candidates().unwrap();
+            assert_eq!(refreshed.preedit, "nihaoni");
+            assert!(refreshed.candidates.iter().any(|c| c.text == "你"));
+
+            // Without locked segments the next backspace deletes a raw character.
+            let deleted = session.edit(Action::Backspace).unwrap();
+            assert_eq!(deleted.snapshot.preedit, "nihaon");
+        }
+
+        #[test]
         fn learning_upper_bound_dictionary_dedup_structural_filter_and_cross_commit_bigram_work() {
             let dict = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("你", ["ni"], 100),

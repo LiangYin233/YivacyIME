@@ -876,13 +876,13 @@ impl Session {
             Action::Key(_) | Action::InsertText(_) | Action::Delete | Action::MoveCursor { .. } => {
                 input.apply(&action)?;
             }
-            Action::Backspace if input.cursor() == 0 => {
-                if let Some(selection) = self.selection_history.last() {
-                    input.prepend(&selection.code)?;
-                    history_len -= 1;
-                } else {
-                    input.apply(&Action::Backspace)?;
-                }
+            Action::Backspace if !self.selection_history.is_empty() => {
+                // Restore every committed segment into the raw code so the caret
+                // returns to segmented candidate selection instead of deleting a
+                // character from the trailing pinyin.
+                let restored = collect_selected_code(&self.selection_history);
+                input.prepend(&restored)?;
+                history_len = 0;
             }
             Action::Backspace => {
                 input.apply(&Action::Backspace)?;

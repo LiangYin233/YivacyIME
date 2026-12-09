@@ -4,8 +4,8 @@ use crate::error::UiError;
 use crate::settings::UserDictionaryCounts;
 use std::time::Duration;
 use yivacy_ipc::engine::{
-    EngineRequest, EngineResponse, EngineStatus, UserDictionaryLayer, UserDictionaryPageRequest,
-    UserDictionaryPageResponse, UserDictionarySort,
+    CandidateOverridePageResponse, EngineRequest, EngineResponse, EngineStatus,
+    UserDictionaryLayer, UserDictionaryPageRequest, UserDictionaryPageResponse, UserDictionarySort,
 };
 use yivacy_winpipe::engine;
 
@@ -104,6 +104,23 @@ pub(crate) fn exchange_user_dictionary_page(
         "user_dictionary",
         |response| match response {
             EngineResponse::UserDictionaryPage(page) => Some(page),
+            _ => None,
+        },
+    )
+}
+
+pub(crate) fn exchange_candidate_override_page(
+    client_id: &str,
+    offset: u64,
+    page_size: u8,
+) -> Result<CandidateOverridePageResponse, UiError> {
+    exchange_expect(
+        client_id,
+        &EngineRequest::CandidateOverridePage { offset, page_size },
+        DEFAULT_EXCHANGE_TIMEOUT,
+        "candidate_override",
+        |response| match response {
+            EngineResponse::CandidateOverridePage(page) => Some(page),
             _ => None,
         },
     )

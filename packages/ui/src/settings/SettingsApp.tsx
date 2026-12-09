@@ -8,6 +8,7 @@ import LibraryBooksOutlinedIcon from "@mui/icons-material/LibraryBooksOutlined";
 import PersonOutlinedIcon from "@mui/icons-material/PersonOutlined";
 import RestartAltOutlinedIcon from "@mui/icons-material/RestartAltOutlined";
 import SettingsOutlinedIcon from "@mui/icons-material/SettingsOutlined";
+import TuneOutlinedIcon from "@mui/icons-material/TuneOutlined";
 import logoUrl from "../../../../assets/logoWithoutBg.svg?no-inline";
 import type { SettingsSection } from "../types";
 import { useSettings } from "./store";
@@ -16,6 +17,7 @@ import { OverviewPage } from "./sections/OverviewPage";
 import { DictionariesPage } from "./sections/DictionariesPage";
 import { OctagramPage } from "./sections/OctagramPage";
 import { UserPage } from "./sections/UserPage";
+import { CandidateOverridesPage } from "./sections/CandidateOverridesPage";
 import { SystemPage } from "./sections/SystemPage";
 import { GuidePage } from "./sections/GuidePage";
 
@@ -31,6 +33,7 @@ const SECTIONS: Record<SidebarSection, {
   dictionaries: { title: "词典管理", Icon: LibraryBooksOutlinedIcon, Page: DictionariesPage },
   octagram: { title: "语言模型", Icon: HubOutlinedIcon, Page: OctagramPage },
   user: { title: "用户词典", Icon: PersonOutlinedIcon, Page: UserPage },
+  overrides: { title: "候选干预", Icon: TuneOutlinedIcon, Page: CandidateOverridesPage },
   system: { title: "系统设置", Icon: SettingsOutlinedIcon, Page: SystemPage },
 };
 

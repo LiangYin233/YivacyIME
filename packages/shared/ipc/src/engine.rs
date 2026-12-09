@@ -32,12 +32,12 @@ pub mod error_code {
 }
 
 pub use yivacy_rules::{
-    key_codes, with_virtual_keys, ExtensionConfig, InputMode, KeyCandidateViewport, KeyDisposition,
-    KeyEffect, KeyEventPhase, KeyIdentity, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput,
-    KeyPattern, KeyPreflightConsume, KeyPreflightRule, KeyRoutingContext, KeyStroke,
-    TeardownPolicy, UserDictionaryClearScope, UserDictionaryImportBatch,
-    UserDictionaryImportReport, UserDictionaryLayer, UserDictionaryRow as UserDictionaryEntry,
-    UserDictionarySort, UserDictionaryTransferRow,
+    key_codes, with_virtual_keys, CandidateOverrideKind, CandidateOverrideRow, ExtensionConfig,
+    InputMode, KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase, KeyIdentity,
+    KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern, KeyPreflightConsume,
+    KeyPreflightRule, KeyRoutingContext, KeyStroke, TeardownPolicy, UserDictionaryClearScope,
+    UserDictionaryImportBatch, UserDictionaryImportReport, UserDictionaryLayer,
+    UserDictionaryRow as UserDictionaryEntry, UserDictionarySort, UserDictionaryTransferRow,
 };
 
 fn is_zero_u32(value: &u32) -> bool {
@@ -140,6 +140,33 @@ pub struct UserDictionaryDeleteRequest {
     pub text: String,
 }
 
+/// A user action applied to one displayed candidate.
+///
+/// Mirrors `yivacy_types::CandidateAction` so this contract stays linkable by
+/// the TSF bridge, which must not depend on an engine crate.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateAction {
+    /// Keep the candidate out of every candidate list.
+    Block,
+    /// Move the candidate to the front of every list that recalls it.
+    Pin,
+    /// Add the fixed boost offset to the candidate's ranking score.
+    Boost,
+    /// Subtract the fixed lower offset from the candidate's ranking score.
+    Lower,
+    /// Remove the candidate's rows from both user dictionary layers.
+    DeleteUserEntry,
+}
+
+/// One user action on one displayed candidate of the current snapshot.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CandidateActionRequest {
+    pub candidate_id: u32,
+    pub snapshot_revision: u64,
+    pub action: CandidateAction,
+}
+
 /// Clears one or both user dictionary layers.
 /// One request or one-way notification (`request_id == 0`) sent to the engine server.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -170,6 +197,8 @@ pub enum EngineRequest {
         candidate_id: u32,
         snapshot_revision: u64,
     },
+    /// One-way UI candidate action notification (`request_id == 0`).
+    UiCandidateAction(CandidateActionRequest),
     /// One-way UI viewport measurement notification (`request_id == 0`).
     UiViewport(CandidateViewport),
     /// Returns a bounded page and the current total for one dictionary layer.
@@ -180,6 +209,18 @@ pub enum EngineRequest {
     UserDictionaryClear {
         scope: UserDictionaryClearScope,
     },
+    /// Returns a bounded page and the current total for stored candidate overrides.
+    CandidateOverridePage {
+        offset: u64,
+        page_size: u8,
+    },
+    /// Removes the override stored for one canonical reading and text.
+    CandidateOverrideClear {
+        code: String,
+        text: String,
+    },
+    /// Removes every stored candidate override.
+    CandidateOverrideClearAll,
     /// Writes a complete learning export to a caller-selected file.
     UserDataExport {
         path: String,
@@ -234,6 +275,8 @@ pub enum EngineResponse {
     Ack,
     /// One bounded user dictionary page.
     UserDictionaryPage(UserDictionaryPageResponse),
+    /// One bounded page of stored candidate overrides.
+    CandidateOverridePage(CandidateOverridePageResponse),
     Shutdown,
     /// Counts from a completed permanent dictionary import.
     UserDictionaryImported(UserDictionaryImportReport),
@@ -246,6 +289,13 @@ pub struct UserDictionaryPageResponse {
     pub offset: u64,
     pub total_count: u64,
     pub entries: Vec<UserDictionaryEntry>,
+}
+
+/// A bounded page of stored candidate overrides.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CandidateOverridePageResponse {
+    pub total_count: u64,
+    pub entries: Vec<CandidateOverrideRow>,
 }
 
 /// Result of routing one key. A pass-through result may carry a `TextEdit` that

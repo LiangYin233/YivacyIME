@@ -1,8 +1,8 @@
 import type {
-  AbbreviationPresetId, CandidateTagConfig, CandidateUiConfig, ConfigIssue, EngineRuntimeStatus,
-  ExtensionConfig, FuzzyPinyinConfig, GuideExternalLink, PagingShortcutId, SettingsSection,
-  SettingsState, ToggleShortcutKeyId, UserDictionaryCounts, UserDictionaryLayer, UserDictionaryPage,
-  UserDictionarySort,
+  AbbreviationPresetId, CandidateOverridePage, CandidateTagConfig, CandidateUiConfig, ConfigIssue,
+  EngineRuntimeStatus, ExtensionConfig, FuzzyPinyinConfig, GuideExternalLink, PagingShortcutId,
+  SettingsSection, SettingsState, ToggleShortcutKeyId, UserDictionaryCounts, UserDictionaryLayer,
+  UserDictionaryPage, UserDictionarySort,
 } from "./types";
 
 type SettingsUpdate = Omit<SettingsState, "dictionaries">
@@ -39,6 +39,9 @@ export type SettingsCommands = {
   settings_get_user_dictionary_page: Command<{ layer: UserDictionaryLayer; offset: number; pageSize: number; sort: UserDictionarySort; search: string }, UserDictionaryPage>;
   settings_delete_user_entry: Command<{ layer: UserDictionaryLayer; code: string; text: string }, boolean>;
   settings_clear_user_dictionary: Command<{ scope: UserDictionaryLayer | "all" }, boolean>;
+  settings_get_candidate_override_page: Command<{ offset: number; pageSize: number }, CandidateOverridePage>;
+  settings_clear_candidate_override: Command<{ code: string; text: string }, boolean>;
+  settings_clear_all_candidate_overrides: Command<undefined, boolean>;
   settings_export_user_data: Command<{ path: string }, boolean>;
   settings_import_user_dictionary: Command<{ path: string }, { added: number; frequency_updates: number; duplicates: number; unsupported: number }>;
   settings_export_user_dictionary: Command<{ path: string }, number>;

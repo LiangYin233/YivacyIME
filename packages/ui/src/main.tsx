@@ -1,11 +1,13 @@
 import { createRoot } from "react-dom/client";
 import "./style.scss";
 import { CandidateApp } from "./candidate/CandidateApp";
+import { CandidateMenu } from "./candidate/CandidateMenu";
 import { SettingsApp } from "./settings/SettingsApp";
 import { SettingsProvider } from "./settings/store";
 
 const params = new URLSearchParams(window.location.search);
-const isSettings = params.has("settings") || params.has("guide");
+const isMenu = params.has("candidate-menu");
+const isSettings = !isMenu && (params.has("settings") || params.has("guide"));
 
 // Apply the candidate window's transparent document mode before its first
 // paint so the measured candidate page appears on a transparent native window.
@@ -15,7 +17,9 @@ if (!isSettings) {
 }
 
 createRoot(document.getElementById("app-root")!).render(
-  isSettings
-    ? <SettingsProvider><SettingsApp /></SettingsProvider>
-    : <CandidateApp />,
+  isMenu
+    ? <CandidateMenu />
+    : isSettings
+      ? <SettingsProvider><SettingsApp /></SettingsProvider>
+      : <CandidateApp />,
 );

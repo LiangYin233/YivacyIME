@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+use yivacy_ipc::engine::CandidateAction;
 #[cfg(windows)]
 use yivacy_ipc::UiPush;
 use yivacy_ipc::{CandidateSnapshot, CandidateStateUpdate, CandidateViewport, ScreenRect};
@@ -219,6 +220,25 @@ pub(crate) fn candidate_viewport(
         .map_err(routing_error)
 }
 
+/// Applies one user action to a displayed candidate and closes the menu.
+#[tauri::command]
+pub(crate) fn candidate_action(
+    app: AppHandle,
+    state: State<'_, CandidateState>,
+    candidate_id: u32,
+    snapshot_revision: u64,
+    action: CandidateAction,
+) -> Result<(), UiError> {
+    let sent = state
+        .routing
+        .lock()
+        .map_err(|_| UiError::new("state_lock"))?
+        .send_candidate_action(candidate_id, snapshot_revision, action)
+        .map_err(routing_error);
+    crate::candidate_menu::hide(&app);
+    sent
+}
+
 fn routing_error(error: RoutingError) -> UiError {
     UiError::new(match error {
         RoutingError::Invalid => "candidate_message_invalid",
@@ -334,6 +354,7 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                     Some((native_revision, !state.visible || empty_selectable))
                 });
                 if let Some((native_revision, should_hide)) = state_update {
+                    crate::candidate_menu::hide(&target);
                     let Ok(window) = candidate_window(&target) else {
                         return;
                     };
@@ -465,6 +486,7 @@ fn emit_candidate_hide_current(app: &AppHandle, state: &CandidateState) {
 }
 
 pub(crate) fn emit_candidate_hide(app: &AppHandle, state: &CandidateState, native_revision: u64) {
+    crate::candidate_menu::hide(app);
     let generation = arm_hide_fallback(app, state);
     if let Ok(window) = candidate_window(app) {
         if let Err(error) = window.emit(
@@ -519,6 +541,7 @@ fn render_candidate_snapshot(
     snapshot: &CandidateSnapshot,
     revision: u64,
 ) -> Result<(), UiError> {
+    crate::candidate_menu::hide(app);
     let window = candidate_window(app)?;
     let was_visible = window.is_visible().ok();
     let should_hide = !snapshot.visible || (snapshot.selectable && snapshot.candidates.is_empty());

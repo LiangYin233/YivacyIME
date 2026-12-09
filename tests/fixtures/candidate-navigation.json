@@ -7,11 +7,11 @@
     "selectable": true,
     "anchor": { "left": 100, "top": 200, "right": 120, "bottom": 220 },
     "candidates": [
-      { "id": 101, "text": "一", "annotation": null },
-      { "id": 102, "text": "二", "annotation": "user" },
-      { "id": 103, "text": "三", "annotation": null },
-      { "id": 104, "text": "四", "annotation": null },
-      { "id": 105, "text": "五", "annotation": null }
+      { "id": 101, "text": "一", "annotation": null, "actionable": true },
+      { "id": 102, "text": "二", "annotation": "user", "actionable": true },
+      { "id": 103, "text": "三", "annotation": null, "actionable": true },
+      { "id": 104, "text": "四", "annotation": null, "actionable": true },
+      { "id": 105, "text": "五", "annotation": null, "actionable": true }
     ]
   },
   "initial": { "page_starts": [0, 2, 4], "navigation_id": 0, "page_index": 0, "generation": 1, "selected_index": 1 },

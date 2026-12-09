@@ -303,7 +303,8 @@
               {
                 "id": 1,
                 "text": "书",
-                "annotation": null
+                "annotation": null,
+                "actionable": true
               }
             ],
             "selectable": true
@@ -324,7 +325,8 @@
               {
                 "id": 2,
                 "text": "数",
-                "annotation": null
+                "annotation": null,
+                "actionable": true
               }
             ]
           }
@@ -636,7 +638,8 @@
           {
             "id": 1,
             "text": "书",
-            "annotation": null
+            "annotation": null,
+            "actionable": true
           }
         ],
         "selectable": true,

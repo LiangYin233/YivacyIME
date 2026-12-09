@@ -11,6 +11,7 @@ import { useCandidateAppearance, useCandidateTags, useSystemColorMode } from "./
 import {
   hasTauri,
   finishCandidateExit,
+  openCandidateMenu,
   selectCandidate,
   sendCandidateTimingMark,
   sendViewport,
@@ -488,6 +489,18 @@ function CandidateSurface({ presentation, candidateTags, selectable, onPageChang
                   onMouseDown={(event) => {
                     event.preventDefault();
                     if (selectable) selectCandidate(item.id, snapshot.snapshot_revision);
+                  }}
+                  onContextMenu={(event) => {
+                    // WebView2 would open its own menu over the candidate page.
+                    event.preventDefault();
+                    if (selectable && snapshot.snapshot_revision !== undefined) {
+                      openCandidateMenu({
+                        candidate_id: item.id,
+                        text: item.text,
+                        snapshot_revision: snapshot.snapshot_revision,
+                        actionable: item.actionable,
+                      });
+                    }
                   }}
                 >
                   <span className="ordinal">{index + 1}.</span>

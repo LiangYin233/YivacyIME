@@ -4,8 +4,10 @@ import type { CommandArgs, CommandResult, SettingsCommand } from "./commands";
 import { MAX_DICTIONARY_SOURCE_MIB } from "./runtimeContracts";
 import { invokePreviewSettings } from "./settings/previewData";
 import type {
+  CandidateActionKind,
   CandidateAppendEvent,
   CandidateIntent,
+  CandidateMenuTarget,
   CandidateSnapshot,
   CandidateStateEvent,
   CandidateTagConfig,
@@ -95,6 +97,26 @@ export function selectCandidate(candidateId: number, snapshotRevision: number | 
   if (hasTauri && snapshotRevision !== undefined) {
     void invoke("candidate_select", { candidateId, snapshotRevision })
       .catch((error) => uiDebug(`candidate select failed: ${String(error)}`));
+  }
+}
+
+/** Opens the standalone menu window on the candidate the pointer right-clicked. */
+export function openCandidateMenu(target: CandidateMenuTarget) {
+  if (hasTauri) {
+    void invoke("candidate_menu_open", { target })
+      .catch((error) => uiDebug(`candidate menu open failed: ${String(error)}`));
+  }
+}
+
+/** Applies one user action to a displayed candidate; the new list arrives as a snapshot. */
+export function candidateAction(
+  candidateId: number,
+  snapshotRevision: number,
+  action: CandidateActionKind,
+) {
+  if (hasTauri) {
+    void invoke("candidate_action", { candidateId, snapshotRevision, action })
+      .catch((error) => uiDebug(`candidate action failed: ${String(error)}`));
   }
 }
 

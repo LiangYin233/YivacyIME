@@ -17,9 +17,10 @@ use yivacy_host::files::{mmap_file, RerankerFilePaths};
 use yivacy_host::{DataRoot, DataTransaction, ExtensionConfig};
 use yivacy_ipc::candidate::{key_candidate_viewport, page_for, page_starts, valid_page_starts};
 use yivacy_ipc::engine::{
-    error_code, ClientRole, EngineHello, EngineRequest, EngineResponse, EngineStatus, InputMode,
-    KeyCandidateViewport, KeyDecisionResponse, KeyEffect, KeyPreflightRule, KeyRouteRequest,
-    TextEdit, UserDictionaryDeleteRequest, UserDictionaryPageResponse,
+    error_code, CandidateAction, CandidateOverridePageResponse, ClientRole, EngineHello,
+    EngineRequest, EngineResponse, EngineStatus, InputMode, KeyCandidateViewport,
+    KeyDecisionResponse, KeyEffect, KeyPreflightRule, KeyRouteRequest, TextEdit,
+    UserDictionaryDeleteRequest, UserDictionaryPageResponse,
 };
 use yivacy_ipc::{
     validate_identifier, CandidateIntent, CandidateItem, CandidateNav, CandidateSnapshot,
@@ -881,6 +882,14 @@ impl EngineHost {
                 candidate_id,
                 snapshot_revision,
             ),
+            EngineRequest::UiCandidateAction(action) => self.ui_candidate_action(
+                request_id,
+                connection,
+                role,
+                action.candidate_id,
+                action.snapshot_revision,
+                action.action,
+            ),
             EngineRequest::UiViewport(viewport) => {
                 self.ui_viewport(request_id, connection, role, viewport)
             }
@@ -913,6 +922,23 @@ impl EngineHost {
                 connection,
                 request_id,
                 self.with_learning(|store| store.clear_dictionary(scope))
+                    .map_or_else(|response| response, |()| EngineResponse::Ack),
+            ),
+            EngineRequest::CandidateOverridePage { offset, page_size } => HostStep::reply(
+                connection,
+                request_id,
+                self.candidate_override_page(offset, page_size),
+            ),
+            EngineRequest::CandidateOverrideClear { code, text } => HostStep::reply(
+                connection,
+                request_id,
+                self.with_learning(|store| store.clear_override(code, text))
+                    .map_or_else(|response| response, |()| EngineResponse::Ack),
+            ),
+            EngineRequest::CandidateOverrideClearAll => HostStep::reply(
+                connection,
+                request_id,
+                self.with_learning(LearningStore::clear_all_overrides)
                     .map_or_else(|response| response, |()| EngineResponse::Ack),
             ),
             EngineRequest::UserDataExport { path } => {
@@ -1460,6 +1486,56 @@ impl EngineHost {
         step
     }
 
+    /// Applies one user action to a displayed candidate and republishes the list.
+    ///
+    /// The engine recomputes the override key from the candidate itself, so the
+    /// window only identifies the row. `refresh_candidates` runs synchronously
+    /// here and blocks this request thread for the candidate computation.
+    fn ui_candidate_action(
+        &mut self,
+        request_id: u64,
+        connection: ConnectionId,
+        role: ClientRole,
+        candidate_id: u32,
+        snapshot_revision: u64,
+        action: CandidateAction,
+    ) -> HostStep {
+        let mut step = HostStep::reply(connection, request_id, EngineResponse::Ack);
+        if role != ClientRole::Ui || self.ui_connection != Some(connection) {
+            return step;
+        }
+        let Some(active) = self.session.as_mut() else {
+            return step;
+        };
+        if !active.custom_ui()
+            || !active.projection.visible
+            || !active.projection.selectable
+            || active.projection.snapshot_revision != snapshot_revision
+            || !active.session.candidates_current()
+            || !active.projection.contains_candidate(candidate_id)
+        {
+            return step;
+        }
+        if active
+            .session
+            .apply_candidate_action(candidate_id, engine_candidate_action(action))
+            .is_err()
+        {
+            return step;
+        }
+        let Ok(snapshot) = active.session.refresh_candidates() else {
+            return step;
+        };
+        let (edit, composition_ended) =
+            active.apply_text_update(&snapshot, &mut self.next_snapshot_revision);
+        step.pushes.push(HostPush::Tsf {
+            connection: active.owner,
+            response: EngineResponse::PushEdit(edit),
+        });
+        self.reconcile_after_snapshot(composition_ended, &mut step);
+        step
+    }
+
     fn ui_viewport(
         &mut self,
         request_id: u64,
@@ -1510,6 +1586,16 @@ impl EngineHost {
         }
     }
 
+    fn candidate_override_page(&self, offset: u64, page_size: u8) -> EngineResponse {
+        match self.with_learning(|store| store.override_page(offset, page_size)) {
+            Ok(page) => EngineResponse::CandidateOverridePage(CandidateOverridePageResponse {
+                total_count: page.total_count,
+                entries: page.entries,
+            }),
+            Err(response) => response,
+        }
+    }
+
     fn export_user_data(&self, path: &str) -> EngineResponse {
         let bytes = match self.with_learning(LearningStore::export_json) {
             Ok(bytes) => bytes,
@@ -1524,6 +1610,16 @@ impl EngineHost {
 
 fn is_composition_ended(snapshot: &Snapshot) -> bool {
     matches!(snapshot.status, SnapshotStatus::Idle) || snapshot.preedit.is_empty()
+}
+
+fn engine_candidate_action(action: CandidateAction) -> yivacy_engine::CandidateAction {
+    match action {
+        CandidateAction::Block => yivacy_engine::CandidateAction::Block,
+        CandidateAction::Pin => yivacy_engine::CandidateAction::Pin,
+        CandidateAction::Boost => yivacy_engine::CandidateAction::Boost,
+        CandidateAction::Lower => yivacy_engine::CandidateAction::Lower,
+        CandidateAction::DeleteUserEntry => yivacy_engine::CandidateAction::DeleteUserEntry,
+    }
 }
 
 fn key_decision_response(session: &Session, decision: &KeyRoutingDecision) -> KeyDecisionResponse {

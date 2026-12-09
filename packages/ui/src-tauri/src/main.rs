@@ -2,6 +2,7 @@
 
 mod application;
 mod candidate_geometry;
+mod candidate_menu;
 mod candidate_pipe;
 mod candidate_window;
 mod diagnostics;
@@ -44,18 +45,21 @@ fn preview_snapshot() -> CandidateSnapshot {
                 text: "你好".to_owned(),
                 tags: Vec::new(),
                 annotation: Some("preview".to_owned()),
+                actionable: true,
             },
             yivacy_ipc::CandidateItem {
                 id: 2,
                 text: "中国".to_owned(),
                 tags: Vec::new(),
                 annotation: Some("preview".to_owned()),
+                actionable: true,
             },
             yivacy_ipc::CandidateItem {
                 id: 3,
                 text: "中".to_owned(),
                 tags: Vec::new(),
                 annotation: Some("preview".to_owned()),
+                actionable: true,
             },
         ],
     }
@@ -106,6 +110,8 @@ fn main() {
             candidate_window::candidate_timing_mark,
             candidate_window::candidate_select,
             candidate_window::candidate_viewport,
+            candidate_window::candidate_action,
+            candidate_menu::candidate_menu_open,
             settings::commands::settings_get_state,
             settings::commands::settings_get_recovery_state,
             settings::commands::settings_restore_config,
@@ -122,6 +128,9 @@ fn main() {
             settings::commands::settings_get_user_dictionary_page,
             settings::commands::settings_delete_user_entry,
             settings::commands::settings_clear_user_dictionary,
+            settings::commands::settings_get_candidate_override_page,
+            settings::commands::settings_clear_candidate_override,
+            settings::commands::settings_clear_all_candidate_overrides,
             settings::commands::settings_export_user_data,
             settings::commands::settings_import_user_dictionary,
             settings::commands::settings_export_user_dictionary,
@@ -173,6 +182,17 @@ fn main() {
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();
                         let _ = settings_window.hide();
+                    }
+                });
+            }
+            if let Some(window) = app.get_webview_window("candidate-menu") {
+                window.set_focusable(false)?;
+                window.set_always_on_top(true)?;
+                let menu_app = app.handle().clone();
+                window.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        candidate_menu::hide(&menu_app);
                     }
                 });
             }

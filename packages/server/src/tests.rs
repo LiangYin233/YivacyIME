@@ -132,6 +132,7 @@ macro_rules! yivacy_tests {
                         text: format!("候{id}"),
                         tags: Vec::new(),
                         annotation: None,
+                        actionable: true,
                     })
                     .collect(),
             }

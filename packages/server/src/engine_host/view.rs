@@ -1,6 +1,6 @@
 //! Projection from internal session state onto the single-pipe engine contract.
 
-use yivacy_engine::{Candidate, CandidateAttribute, Snapshot, SnapshotStatus};
+use yivacy_engine::{Candidate, CandidateAttribute, CandidateSource, Snapshot, SnapshotStatus};
 use yivacy_ipc::engine::{TeardownPolicy, TextEdit};
 use yivacy_ipc::{CandidateItem, CandidateTag, HostCandidateBatch, HostCandidateItem};
 
@@ -49,6 +49,9 @@ fn candidate_item(candidate: &Candidate) -> CandidateItem {
         text: candidate.text.clone(),
         tags: display_tags(candidate),
         annotation: candidate.annotation.clone(),
+        // Extension and presentation rows carry no decoded reading, so the
+        // engine cannot recompute an override key for them.
+        actionable: candidate.source != CandidateSource::Generated,
     }
 }
 

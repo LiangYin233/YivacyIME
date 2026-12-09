@@ -9,6 +9,8 @@ export type CandidateItem = {
   text: string;
   tags?: CandidateTag[];
   annotation?: string | null;
+  /** False when the engine cannot apply user actions to this row. */
+  actionable: boolean;
 };
 
 /**
@@ -114,6 +116,30 @@ export type UserDictionaryCounts = {
   permanent_count: number;
 };
 
+export type CandidateActionKind = "block" | "pin" | "boost" | "lower" | "delete_user_entry";
+
+export type CandidateOverrideKind = "blocked" | "pinned" | "boost" | "lower";
+
+export type CandidateOverrideRow = {
+  code: string;
+  text: string;
+  kind: CandidateOverrideKind;
+  weight: number;
+};
+
+export type CandidateOverridePage = {
+  total_count: number;
+  entries: CandidateOverrideRow[];
+};
+
+/** The candidate the open right-click menu acts on. */
+export type CandidateMenuTarget = {
+  candidate_id: number;
+  text: string;
+  snapshot_revision: number;
+  actionable: boolean;
+};
+
 export type EngineRuntimeStatus = {
   engine_version: string;
   engine_commit: string;
@@ -203,4 +229,4 @@ export type SettingsState = {
 
 export type GuideExternalLink = "rime_ice" | "rime_wanxiang" | "rime_wanxiang_data";
 
-export type SettingsSection = "overview" | "appearance" | "dictionaries" | "octagram" | "user" | "system" | "guide";
+export type SettingsSection = "overview" | "appearance" | "dictionaries" | "octagram" | "user" | "overrides" | "system" | "guide";

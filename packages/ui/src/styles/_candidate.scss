@@ -118,6 +118,45 @@
   .candidate-row + .candidate-row { margin-left: 0; }
 }
 
+/* The menu owns its window, so the frame padding only holds the shadow. */
+.candidate-menu-frame { padding: 8px; }
+.candidate-menu {
+  display: flex;
+  flex-direction: column;
+  width: 200px;
+  height: 200px;
+  padding: 6px;
+  border: contracts.$candidate-surface-border solid var(--candidate-border, rgba(177, 215, 193, .8));
+  border-radius: 10px;
+  color: var(--candidate-fg, #202d28);
+  background: var(--candidate-bg, #fff);
+  box-shadow: 0 6px 16px rgba(36, 96, 65, .16), 0 1px 4px rgba(36, 96, 65, .08);
+}
+.candidate-menu-title {
+  flex: 0 0 26px;
+  padding: 0 8px;
+  overflow: hidden;
+  color: var(--candidate-muted, #84958d);
+  font-size: 12px;
+  line-height: 26px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.candidate-menu-item {
+  display: flex;
+  flex: 0 0 32px;
+  align-items: center;
+  padding: 0 8px;
+  border: 0;
+  border-radius: tokens.$control-radius;
+  color: inherit;
+  font-size: 14px;
+  text-align: left;
+  background: transparent;
+  &:not(:disabled):hover { color: var(--candidate-accent, #087744); background: var(--candidate-selection, #dcf4e5); }
+  &:disabled { color: var(--candidate-muted, #8aa095); opacity: .6; cursor: default; }
+}
+
 /* Candidate colors come from ui.json; preset swatches come from the shared
    palette catalogue. Both are supplied as inline CSS properties. */
 

@@ -87,6 +87,9 @@ pub struct CandidateItem {
     pub tags: Vec<CandidateTag>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub annotation: Option<String>,
+    /// False when the engine cannot apply user actions to this row, because an
+    /// extension or presentation candidate carries no decoded reading.
+    pub actionable: bool,
 }
 
 /// Compact candidate entry pushed to TSF only when `custom_ui == false` (UIless host).

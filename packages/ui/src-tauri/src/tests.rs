@@ -109,11 +109,38 @@ macro_rules! yivacy_tests {
                 (100 + 960, 50 + 540)
             );
         }
+
+        #[test]
+        fn popup_position_clamps_inside_the_work_area() {
+            let work = ScreenRect {
+                left: 100,
+                top: 50,
+                right: 2020,
+                bottom: 1130,
+            };
+            let size = PhysicalSize::new(216, 216);
+
+            let inside = popup_position_in_work_area((400, 300), work, size);
+            assert_eq!((inside.x, inside.y), (400, 300));
+
+            // Both edges clamp to the work area instead of overflowing it.
+            let bottom_right = popup_position_in_work_area((3000, 2000), work, size);
+            assert_eq!((bottom_right.x, bottom_right.y), (2020 - 216, 1130 - 216));
+
+            let top_left = popup_position_in_work_area((-500, -500), work, size);
+            assert_eq!((top_left.x, top_left.y), (100, 50));
+
+            // A popup larger than the work area stays pinned to its origin.
+            let oversized =
+                popup_position_in_work_area((400, 300), work, PhysicalSize::new(4096, 4096));
+            assert_eq!((oversized.x, oversized.y), (100, 50));
+        }
     };
 
     (candidate_pipe) => {
         use super::*;
         use std::sync::mpsc;
+        use yivacy_ipc::engine::{CandidateAction, CandidateActionRequest};
         use yivacy_ipc::{CandidateItem, ScreenRect};
 
         fn test_sender(capacity: usize) -> (UiSender, mpsc::Receiver<EngineRequest>) {
@@ -140,12 +167,14 @@ macro_rules! yivacy_tests {
                         text: "一".into(),
                         tags: Vec::new(),
                         annotation: None,
+                        actionable: true,
                     },
                     CandidateItem {
                         id: 102,
                         text: "二".into(),
                         tags: vec![yivacy_ipc::CandidateTag::User],
                         annotation: None,
+                        actionable: false,
                     },
                 ],
             }
@@ -169,6 +198,7 @@ macro_rules! yivacy_tests {
                     text: "三".into(),
                     tags: Vec::new(),
                     annotation: None,
+                    actionable: true,
                 }])
                 .expect("tail append should succeed");
             assert!(append_rev > layout_rev);
@@ -275,6 +305,53 @@ macro_rules! yivacy_tests {
                 Err(RoutingError::Disconnected)
             );
         }
+
+        #[test]
+        fn routing_validates_candidate_actions_before_sending_them() {
+            let mut routing = CandidateRouting::default();
+            let (sender, rx) = test_sender(2);
+            assert_eq!(
+                routing.send_candidate_action(101, 1, CandidateAction::Block),
+                Err(RoutingError::Unavailable)
+            );
+
+            routing.connected(sender);
+            routing.apply_snapshot(&snapshot(7, true, true));
+            let snap_rev = routing.snapshot_revision();
+
+            assert_eq!(
+                routing.send_candidate_action(101, snap_rev + 1, CandidateAction::Pin),
+                Err(RoutingError::Stale)
+            );
+            assert_eq!(
+                routing.send_candidate_action(999, snap_rev, CandidateAction::Pin),
+                Err(RoutingError::Invalid)
+            );
+
+            assert_eq!(
+                routing.send_candidate_action(102, snap_rev, CandidateAction::DeleteUserEntry),
+                Ok(())
+            );
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(EngineRequest::UiCandidateAction(CandidateActionRequest {
+                    candidate_id: 102,
+                    snapshot_revision: 7,
+                    action: CandidateAction::DeleteUserEntry,
+                }))
+            ));
+
+            // A retained but unselectable list rejects actions like selection.
+            routing.apply_state(CandidateStateUpdate {
+                visible: true,
+                selectable: false,
+                anchor: snapshot(7, true, true).anchor,
+            });
+            assert_eq!(
+                routing.send_candidate_action(101, snap_rev, CandidateAction::Boost),
+                Err(RoutingError::Stale)
+            );
+        }
     };
 
     (candidate_window) => {
@@ -295,6 +372,7 @@ macro_rules! yivacy_tests {
                     text: "测".into(),
                     tags: Vec::new(),
                     annotation: None,
+                    actionable: true,
                 }],
             };
             // Tail append opened layout at rev 5 and advanced current revision to 6: both are valid.

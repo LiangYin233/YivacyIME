@@ -181,6 +181,78 @@ pub(super) fn candidate_window_limits_for_display(
     }
 }
 
+/// Clamps a fixed-size popup so it stays inside `work_area` from `point`.
+fn popup_position_in_work_area(
+    point: (i32, i32),
+    work_area: ScreenRect,
+    size: PhysicalSize<u32>,
+) -> PhysicalPosition<i32> {
+    let width = i64::from(size.width.min(area_width(work_area)).max(1));
+    let height = i64::from(size.height.min(area_height(work_area)).max(1));
+    let left = i64::from(work_area.left);
+    let top = i64::from(work_area.top);
+    let x = i64::from(point.0).clamp(left, (i64::from(work_area.right) - width).max(left));
+    let y = i64::from(point.1).clamp(top, (i64::from(work_area.bottom) - height).max(top));
+    PhysicalPosition::new(x as i32, y as i32)
+}
+
+/// Places a popup at `point` inside the work area of the monitor that shows it.
+pub(super) fn popup_position(
+    window: &WebviewWindow,
+    point: (i32, i32),
+    size: PhysicalSize<u32>,
+) -> Result<PhysicalPosition<i32>, UiError> {
+    let monitors = window.available_monitors().unwrap_or_default();
+    let monitor = monitors
+        .iter()
+        .find(|monitor| candidate_monitor_contains_point(monitor, point))
+        .cloned()
+        .or_else(|| window.primary_monitor().ok().flatten())
+        .ok_or_else(|| UiError::new("candidate_monitor_missing"))?;
+    Ok(popup_position_in_work_area(
+        point,
+        candidate_work_area(&monitor),
+        size,
+    ))
+}
+
+/// Moves a popup without activating it, so the host application keeps focus.
+pub(super) fn apply_popup_position(
+    window: &WebviewWindow,
+    position: PhysicalPosition<i32>,
+) -> Result<(), UiError> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+        };
+
+        let hwnd = window
+            .hwnd()
+            .map_err(|_| UiError::new("candidate_geometry_failed"))?;
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                None,
+                position.x,
+                position.y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        }
+        .map_err(|_| UiError::new("candidate_geometry_failed"))?;
+    }
+
+    #[cfg(not(windows))]
+    {
+        window
+            .set_position(tauri::Position::Physical(position))
+            .map_err(|_| UiError::new("candidate_position_failed"))?;
+    }
+    Ok(())
+}
+
 fn candidate_window_position(
     anchor: ScreenRect,
     work_area: ScreenRect,

@@ -2,12 +2,12 @@ use std::sync::{mpsc, Arc, Mutex};
 #[cfg(windows)]
 use std::time::Duration;
 
-use yivacy_ipc::engine::EngineRequest;
 #[cfg(windows)]
 use yivacy_ipc::engine::{
     decode_engine_response_frame, encode_framed_engine_request_into, ClientRole, EngineResponse,
     ENGINE_PIPE_NAME,
 };
+use yivacy_ipc::engine::{CandidateAction, CandidateActionRequest, EngineRequest};
 use yivacy_ipc::{
     CandidateIntent, CandidateSnapshot, CandidateStateUpdate, CandidateViewport, UiPush,
 };
@@ -239,6 +239,34 @@ impl CandidateRouting {
             candidate_id,
             snapshot_revision: snapshot.revision,
         })
+    }
+
+    /// Validates the window's active list before sending one user action to `yivacy-server`.
+    pub fn send_candidate_action(
+        &self,
+        candidate_id: u32,
+        snapshot_revision: u64,
+        action: CandidateAction,
+    ) -> Result<(), RoutingError> {
+        let snapshot = self.snapshot.as_ref().ok_or(RoutingError::Unavailable)?;
+        if !snapshot.visible || !snapshot.selectable {
+            return Err(RoutingError::Stale);
+        }
+        if snapshot_revision != self.snapshot_revision {
+            return Err(RoutingError::Stale);
+        }
+        if !snapshot
+            .candidates
+            .iter()
+            .any(|item| item.id == candidate_id)
+        {
+            return Err(RoutingError::Invalid);
+        }
+        self.send_engine_request(EngineRequest::UiCandidateAction(CandidateActionRequest {
+            candidate_id,
+            snapshot_revision: snapshot.revision,
+            action,
+        }))
     }
 
     pub fn send_candidate_viewport(&self, viewport: CandidateViewport) -> Result<(), RoutingError> {

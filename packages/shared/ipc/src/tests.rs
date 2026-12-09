@@ -47,12 +47,14 @@ macro_rules! yivacy_tests {
                     text: "甲".into(),
                     tags: Vec::new(),
                     annotation: None,
+                    actionable: true,
                 },
                 CandidateItem {
                     id: 2,
                     text: "乙".into(),
                     tags: vec![CandidateTag::Onnx, CandidateTag::User],
                     annotation: Some("user".into()),
+                    actionable: false,
                 },
             ];
             let anchor = ScreenRect {
@@ -223,6 +225,69 @@ macro_rules! yivacy_tests {
             );
             assert!(crate::validate_identifier("tsf-2a_1"));
             assert!(!crate::validate_identifier("UPPER"));
+        }
+
+        #[test]
+        fn candidate_action_and_override_management_frames_round_trip() {
+            for action in [
+                CandidateAction::Block,
+                CandidateAction::Pin,
+                CandidateAction::Boost,
+                CandidateAction::Lower,
+                CandidateAction::DeleteUserEntry,
+            ] {
+                let request = EngineRequest::UiCandidateAction(CandidateActionRequest {
+                    candidate_id: 7,
+                    snapshot_revision: 3,
+                    action,
+                });
+                let bytes = encode_engine_request(&request).unwrap();
+                assert_eq!(decode_engine_request(&bytes).unwrap(), request);
+                let mut framed = Vec::new();
+                encode_framed_engine_request_into(0, &request, &mut framed).unwrap();
+                assert_eq!(
+                    decode_engine_request_frame(&framed[crate::FRAME_HEADER_BYTES..]).unwrap(),
+                    (0, request)
+                );
+            }
+
+            let page_request = EngineRequest::CandidateOverridePage {
+                offset: 8,
+                page_size: 4,
+            };
+            let bytes = encode_engine_request(&page_request).unwrap();
+            assert_eq!(decode_engine_request(&bytes).unwrap(), page_request);
+
+            let clear = EngineRequest::CandidateOverrideClear {
+                code: "nihao".into(),
+                text: "你好".into(),
+            };
+            let bytes = encode_engine_request(&clear).unwrap();
+            assert_eq!(decode_engine_request(&bytes).unwrap(), clear);
+
+            let clear_all = EngineRequest::CandidateOverrideClearAll;
+            let bytes = encode_engine_request(&clear_all).unwrap();
+            assert_eq!(decode_engine_request(&bytes).unwrap(), clear_all);
+
+            let response = EngineResponse::CandidateOverridePage(CandidateOverridePageResponse {
+                total_count: 2,
+                entries: vec![
+                    CandidateOverrideRow {
+                        code: "nihao".into(),
+                        text: "你好".into(),
+                        kind: CandidateOverrideKind::Pinned,
+                        weight: 0,
+                    },
+                    CandidateOverrideRow {
+                        code: "zhongguo".into(),
+                        text: "中国".into(),
+                        kind: CandidateOverrideKind::Boost,
+                        weight: yivacy_rules::BOOST_Q16,
+                    },
+                ],
+            });
+            let bytes = encode_engine_response(&response).unwrap();
+            assert_eq!(decode_engine_response(&bytes).unwrap(), response);
         }
     };
 }

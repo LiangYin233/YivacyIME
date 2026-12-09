@@ -1,8 +1,8 @@
 //! Desktop settings and user-dictionary commands.
 
 use crate::engine_client::{
-    exchange_user_dictionary_ack, exchange_user_dictionary_page, optional_engine_result,
-    query_engine_status, query_user_dictionary_counts,
+    exchange_candidate_override_page, exchange_user_dictionary_ack, exchange_user_dictionary_page,
+    optional_engine_result, query_engine_status, query_user_dictionary_counts,
 };
 use crate::error::UiError;
 use crate::settings::lifecycle::restart_engine;
@@ -14,8 +14,9 @@ use serde::Deserialize;
 use std::process::Command;
 use tauri::{AppHandle, Emitter, State};
 use yivacy_ipc::engine::{
-    EngineRequest, EngineStatus, UserDictionaryClearScope, UserDictionaryDeleteRequest,
-    UserDictionaryLayer, UserDictionaryPageResponse, UserDictionarySort,
+    CandidateOverridePageResponse, EngineRequest, EngineStatus, UserDictionaryClearScope,
+    UserDictionaryDeleteRequest, UserDictionaryLayer, UserDictionaryPageResponse,
+    UserDictionarySort,
 };
 
 #[tauri::command]
@@ -229,6 +230,40 @@ pub(crate) async fn settings_clear_user_dictionary(
         EngineRequest::UserDictionaryClear { scope },
         "settings-ui-user-dictionary-clear",
         "user_dictionary_clear_task_failed",
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn settings_get_candidate_override_page(
+    offset: u64,
+    page_size: u8,
+) -> Result<CandidateOverridePageResponse, UiError> {
+    super::run_blocking("candidate_override_page_task_failed", move || {
+        exchange_candidate_override_page("settings-ui-candidate-override-page", offset, page_size)
+    })
+    .await?
+}
+
+#[tauri::command]
+pub(crate) async fn settings_clear_candidate_override(
+    code: String,
+    text: String,
+) -> Result<bool, UiError> {
+    send_user_request(
+        EngineRequest::CandidateOverrideClear { code, text },
+        "settings-ui-candidate-override-clear",
+        "candidate_override_clear_task_failed",
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn settings_clear_all_candidate_overrides() -> Result<bool, UiError> {
+    send_user_request(
+        EngineRequest::CandidateOverrideClearAll,
+        "settings-ui-candidate-override-clear-all",
+        "candidate_override_clear_all_task_failed",
     )
     .await
 }

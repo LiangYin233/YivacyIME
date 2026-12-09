@@ -45,9 +45,10 @@ macro_rules! yivacy_tests {
             ConfigKeyOutput as KeyOutput, ConfigKeyPattern as KeyPattern, KeyEventPhase,
         };
         use yivacy_ipc::engine::{
-            KeyCandidateViewport, KeyRouteRequest, KeyRoutingContext, KeyStroke,
-            UserDictionaryClearScope, UserDictionaryDeleteRequest, UserDictionaryLayer,
-            UserDictionaryPageRequest, UserDictionarySort,
+            CandidateAction, CandidateActionRequest, CandidateOverrideKind, KeyCandidateViewport,
+            KeyRouteRequest, KeyRoutingContext, KeyStroke, UserDictionaryClearScope,
+            UserDictionaryDeleteRequest, UserDictionaryLayer, UserDictionaryPageRequest,
+            UserDictionarySort,
         };
         const VK_SPACE: u16 = 0x20;
         const VK_DOWN: u16 = 0x28;
@@ -339,6 +340,7 @@ macro_rules! yivacy_tests {
                     text: id.to_string(),
                     tags: Vec::new(),
                     annotation: None,
+                    actionable: true,
                 })
                 .collect();
             proj.visible = true;
@@ -865,6 +867,170 @@ macro_rules! yivacy_tests {
             assert!(matches!(
                 cleared,
                 EngineResponse::UserDictionaryPage(ref p) if p.total_count == 0
+            ));
+        }
+
+        #[test]
+        fn ui_candidate_action_stores_an_override_and_republishes_the_list() {
+            let dir = TempDir::new("candidate-action");
+            let root = DataRoot::from_path(dir.path().join("root")).unwrap();
+            root.ensure_layout().unwrap();
+            std::fs::write(
+                root.dictionary_dir().join("base.dict.yaml"),
+                "nihao\t你好\t10\n",
+            )
+            .unwrap();
+            root.transaction()
+                .write_dictionary_build(test_dict().to_image_bytes(), b"{}")
+                .unwrap();
+            let mut host = EngineHost::open(HostOptions::new(root.path().to_owned()))
+                .unwrap()
+                .with_key_mappings(test_key_mappings());
+            let _ = host.handle(
+                2,
+                EngineRequest::Hello {
+                    client_id: "ui".into(),
+                    role: ClientRole::Ui,
+                },
+            );
+            let _ = host.handle(
+                1,
+                EngineRequest::Hello {
+                    client_id: "tsf".into(),
+                    role: ClientRole::Tsf,
+                },
+            );
+            let _ = host.handle(1, EngineRequest::Attach);
+            let _ = host.handle(
+                1,
+                EngineRequest::UpdatePresentation {
+                    anchor: ScreenRect {
+                        left: 10,
+                        top: 20,
+                        right: 30,
+                        bottom: 40,
+                    },
+                    custom_ui: true,
+                },
+            );
+
+            let mut pushed = None;
+            for ch in ['n', 'i', 'h', 'a', 'o'] {
+                for push in host.handle_with_step(1, route_text(ch)).pushes {
+                    if let HostPush::Ui {
+                        push: UiPush::Snapshot(snapshot),
+                        ..
+                    } = push
+                    {
+                        pushed = Some(snapshot);
+                    }
+                }
+            }
+            let snapshot = pushed.expect("composition publishes a candidate snapshot");
+            let candidate = snapshot
+                .candidates
+                .iter()
+                .find(|item| item.text == "你好")
+                .expect("nihao recalls 你好");
+            let action = |candidate_id, snapshot_revision, action| {
+                EngineRequest::UiCandidateAction(CandidateActionRequest {
+                    candidate_id,
+                    snapshot_revision,
+                    action,
+                })
+            };
+
+            // A connection that is not the subscribed UI cannot act on candidates.
+            let from_tsf = host.handle_request(
+                0,
+                1,
+                std::process::id(),
+                action(candidate.id, snapshot.revision, CandidateAction::Block),
+            );
+            assert!(from_tsf.pushes.is_empty());
+
+            let blocked = host.handle_request(
+                0,
+                2,
+                std::process::id(),
+                action(candidate.id, snapshot.revision, CandidateAction::Block),
+            );
+            assert!(blocked.pushes.iter().any(|push| matches!(
+                push,
+                HostPush::Tsf {
+                    connection: 1,
+                    response: EngineResponse::PushEdit(_),
+                }
+            )));
+            assert!(blocked.pushes.iter().any(|push| matches!(
+                push,
+                HostPush::Ui {
+                    connection: 2,
+                    push: UiPush::Snapshot(republished),
+                } if republished.revision != snapshot.revision
+                    && republished.candidates.iter().all(|item| item.text != "你好")
+            )));
+
+            let page = host.handle(
+                1,
+                EngineRequest::CandidateOverridePage {
+                    offset: 0,
+                    page_size: 8,
+                },
+            );
+            assert!(matches!(
+                page,
+                EngineResponse::CandidateOverridePage(ref page)
+                    if page.total_count == 1
+                        && page.entries[0].code == "nihao"
+                        && page.entries[0].text == "你好"
+                        && page.entries[0].kind == CandidateOverrideKind::Blocked
+            ));
+
+            // The republished list moved the revision on, so the old one is stale.
+            let stale = host.handle_request(
+                0,
+                2,
+                std::process::id(),
+                action(candidate.id, snapshot.revision, CandidateAction::Pin),
+            );
+            assert!(stale.pushes.is_empty());
+
+            assert_eq!(
+                host.handle(
+                    1,
+                    EngineRequest::CandidateOverrideClear {
+                        code: "nihao".into(),
+                        text: "你好".into(),
+                    },
+                ),
+                EngineResponse::Ack
+            );
+            let page = host.handle(
+                1,
+                EngineRequest::CandidateOverridePage {
+                    offset: 0,
+                    page_size: 8,
+                },
+            );
+            assert!(matches!(
+                page,
+                EngineResponse::CandidateOverridePage(ref page) if page.total_count == 0
+            ));
+
+            assert_eq!(
+                host.handle(1, EngineRequest::CandidateOverrideClearAll),
+                EngineResponse::Ack
+            );
+            assert!(matches!(
+                host.handle(
+                    1,
+                    EngineRequest::CandidateOverridePage {
+                        offset: 0,
+                        page_size: 8,
+                    },
+                ),
+                EngineResponse::CandidateOverridePage(ref page) if page.total_count == 0
             ));
         }
 

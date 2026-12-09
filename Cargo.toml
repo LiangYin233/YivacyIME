@@ -13,22 +13,22 @@ members = [
 exclude = ["packages/engine", "packages/engine/src/*", "packages/ffi", "packages/server"]
 
 [workspace.package]
-version = "0.36.1"
+version = "0.36.2"
 edition = "2021"
 rust-version = "1.96"
 license = "MIT"
 
 [workspace.dependencies]
 yivacy-rules = { path = "packages/engine/src/yivacy-rules" }
-yivacy-host = { path = "packages/shared/host", version = "0.36.1" }
+yivacy-host = { path = "packages/shared/host", version = "0.36.2" }
 yivacy-types = { path = "packages/engine/src/yivacy-types" }
 yivacy-dict = { path = "packages/engine/src/yivacy-dict" }
 yivacy-lm = { path = "packages/engine/src/yivacy-lm" }
 yivacy-user = { path = "packages/engine/src/yivacy-user" }
 yivacy-engine = { path = "packages/engine" }
-yivacy-ipc = { path = "packages/shared/ipc", version = "0.36.1" }
-yivacy-winpipe = { path = "packages/shared/winpipe", version = "0.36.1" }
-yivacy-winres = { path = "packages/shared/winres", version = "0.36.1" }
+yivacy-ipc = { path = "packages/shared/ipc", version = "0.36.2" }
+yivacy-winpipe = { path = "packages/shared/winpipe", version = "0.36.2" }
+yivacy-winres = { path = "packages/shared/winres", version = "0.36.2" }
 yivacy-rime-import = { path = "packages/engine/src/yivacy-dict/importer", default-features = false }
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 clap = { version = "=4.6.7", features = ["derive"] }

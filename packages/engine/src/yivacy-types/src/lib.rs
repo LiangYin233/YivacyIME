@@ -488,22 +488,7 @@ pub trait ContextScoreSnapshot: Send + Sync {
     }
 }
 
-/// A user action applied to one displayed candidate.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CandidateAction {
-    /// Keep the candidate out of every candidate list.
-    Block,
-    /// Move the candidate to the front of every list that recalls it.
-    Pin,
-    /// Remove the candidate's permanent user dictionary entry.
-    DeleteUserEntry,
-    /// Change the candidate's stored usage count by `delta`.
-    ///
-    /// A user dictionary word adjusts its permanent row, any other candidate
-    /// adjusts its dynamic frequency row.
-    AdjustCount { delta: i64 },
-}
+pub use yivacy_rules::CandidateAction;
 
 /// Result of one applied [`CandidateAction`].
 #[derive(Clone, Debug, Eq, PartialEq)]

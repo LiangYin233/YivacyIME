@@ -32,12 +32,13 @@ pub mod error_code {
 }
 
 pub use yivacy_rules::{
-    key_codes, with_virtual_keys, CandidateOverrideKind, CandidateOverrideRow, ExtensionConfig,
-    InputMode, KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase, KeyIdentity,
-    KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern, KeyPreflightConsume,
-    KeyPreflightRule, KeyRoutingContext, KeyStroke, TeardownPolicy, UserDictionaryClearScope,
-    UserDictionaryImportBatch, UserDictionaryImportReport, UserDictionaryLayer,
-    UserDictionaryRow as UserDictionaryEntry, UserDictionarySort, UserDictionaryTransferRow,
+    key_codes, with_virtual_keys, CandidateAction, CandidateOverrideKind, CandidateOverrideRow,
+    ExtensionConfig, InputMode, KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase,
+    KeyIdentity, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
+    KeyPreflightConsume, KeyPreflightRule, KeyRoutingContext, KeyStroke, TeardownPolicy,
+    UserDictionaryClearScope, UserDictionaryImportBatch, UserDictionaryImportReport,
+    UserDictionaryLayer, UserDictionaryRow as UserDictionaryEntry, UserDictionarySort,
+    UserDictionaryTransferRow,
 };
 
 fn is_zero_u32(value: &u32) -> bool {
@@ -138,26 +139,6 @@ pub struct UserDictionaryDeleteRequest {
     pub layer: UserDictionaryLayer,
     pub code: String,
     pub text: String,
-}
-
-/// A user action applied to one displayed candidate.
-///
-/// Mirrors `yivacy_types::CandidateAction` so this contract stays linkable by
-/// the TSF bridge, which must not depend on an engine crate.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CandidateAction {
-    /// Keep the candidate out of every candidate list.
-    Block,
-    /// Move the candidate to the front of every list that recalls it.
-    Pin,
-    /// Remove the candidate's permanent user dictionary entry.
-    DeleteUserEntry,
-    /// Change the candidate's stored usage count by `delta`.
-    ///
-    /// A user dictionary word adjusts its permanent row, any other candidate
-    /// adjusts its dynamic frequency row.
-    AdjustCount { delta: i64 },
 }
 
 /// One user action on one displayed candidate of the current snapshot.

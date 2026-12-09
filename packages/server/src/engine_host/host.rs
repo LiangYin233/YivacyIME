@@ -1518,7 +1518,7 @@ impl EngineHost {
         }
         if active
             .session
-            .apply_candidate_action(candidate_id, engine_candidate_action(action))
+            .apply_candidate_action(candidate_id, action)
             .is_err()
         {
             return step;
@@ -1610,17 +1610,6 @@ impl EngineHost {
 
 fn is_composition_ended(snapshot: &Snapshot) -> bool {
     matches!(snapshot.status, SnapshotStatus::Idle) || snapshot.preedit.is_empty()
-}
-
-fn engine_candidate_action(action: CandidateAction) -> yivacy_engine::CandidateAction {
-    match action {
-        CandidateAction::Block => yivacy_engine::CandidateAction::Block,
-        CandidateAction::Pin => yivacy_engine::CandidateAction::Pin,
-        CandidateAction::DeleteUserEntry => yivacy_engine::CandidateAction::DeleteUserEntry,
-        CandidateAction::AdjustCount { delta } => {
-            yivacy_engine::CandidateAction::AdjustCount { delta }
-        }
-    }
 }
 
 fn key_decision_response(session: &Session, decision: &KeyRoutingDecision) -> KeyDecisionResponse {

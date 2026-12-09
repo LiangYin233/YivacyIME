@@ -13,4 +13,4 @@ pub use octagram::{
     OctagramScoringContextKey, PreparedOctagramContext, PreparedOctagramWord,
     OCTAGRAM_CONTEXT_CHARS,
 };
-pub use reranker::{NeuralReranker, RERANKER_CONTEXT_CHARS};
+pub use reranker::{CharPrediction, NeuralReranker, RERANKER_CONTEXT_CHARS};

@@ -885,5 +885,178 @@ macro_rules! yivacy_tests {
             assert_eq!(stage, YIVACY_OPEN_STAGE_RERANKER);
             assert!(engine.is_null());
         }
+
+        #[cfg(feature = "neural-reranker")]
+        fn open_test_engine_with_reranker(dict_bytes: &[u8]) -> *mut YivacyEngine {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let dir = root.join("assets/reranker");
+            let dylib = std::env::var_os("ORT_DYLIB_PATH")
+                .map(PathBuf::from)
+                .filter(|path| path.is_file())
+                .or_else(|| {
+                    let staged = root.join("build/onnxruntime/onnxruntime.dll");
+                    staged.is_file().then_some(staged)
+                });
+            let dylib = dylib.map(|path| CString::new(path.to_str().unwrap()).unwrap());
+            let onnx = std::fs::read(dir.join("yivacyime_lm_v2.int8.onnx")).unwrap();
+            let tokenizer = std::fs::read(dir.join("tokenizer.json")).unwrap();
+            let weights = std::fs::read(dir.join("reranker.json")).unwrap();
+
+            let mut opts = default_open_options();
+            opts.dictionary = YivacyBytesView {
+                data: dict_bytes.as_ptr(),
+                len: dict_bytes.len(),
+                release: None,
+                user_data: null_mut(),
+            };
+            opts.reranker_onnx = YivacyBytesView {
+                data: onnx.as_ptr(),
+                len: onnx.len(),
+                release: None,
+                user_data: null_mut(),
+            };
+            opts.reranker_tokenizer = YivacyBytesView {
+                data: tokenizer.as_ptr(),
+                len: tokenizer.len(),
+                release: None,
+                user_data: null_mut(),
+            };
+            opts.reranker_weights = YivacyBytesView {
+                data: weights.as_ptr(),
+                len: weights.len(),
+                release: None,
+                user_data: null_mut(),
+            };
+            opts.ort_dylib_path = dylib.as_ref().map_or(null(), |path| path.as_ptr());
+
+            let mut engine = null_mut();
+            let mut stage = 99;
+            // SAFETY: Valid initialized options and writable output pointers.
+            let code = unsafe { yivacy_engine_open(&opts, &mut engine, &mut stage) };
+            assert_eq!(code, YIVACY_OK);
+            assert_eq!(stage, YIVACY_OPEN_STAGE_NONE);
+            assert!(!engine.is_null());
+            engine
+        }
+
+        #[test]
+        fn prediction_rejects_null_and_invalid_arguments() {
+            let dict_bytes = test_dictionary_bytes();
+            let engine = open_test_engine(&dict_bytes, false, null_mut(), null());
+
+            // A null output slot is rejected.
+            // SAFETY: Deliberately testing a null output slot.
+            assert_eq!(
+                unsafe { yivacy_engine_predict_next(engine, null(), 4, null_mut()) },
+                ErrorCode::InvalidInput.as_u32()
+            );
+
+            // A null engine is rejected after the output slot is cleared.
+            let mut prediction = null_mut();
+            // SAFETY: Writable out pointer with a null engine.
+            assert_eq!(
+                unsafe { yivacy_engine_predict_next(null(), null(), 4, &mut prediction) },
+                ErrorCode::InvalidHandle.as_u32()
+            );
+            assert!(prediction.is_null());
+
+            // Context bytes that are not UTF-8 are rejected.
+            let invalid = CString::new([0x80u8]).unwrap();
+            // SAFETY: Valid engine and writable out pointer; `invalid` is not UTF-8.
+            assert_eq!(
+                unsafe { yivacy_engine_predict_next(engine, invalid.as_ptr(), 4, &mut prediction) },
+                ErrorCode::InvalidInput.as_u32()
+            );
+            assert!(prediction.is_null());
+
+            // An engine without a reranker model cannot predict.
+            let context = CString::new("今天天气").unwrap();
+            // SAFETY: Valid engine, UTF-8 context, and writable out pointer.
+            assert_eq!(
+                unsafe { yivacy_engine_predict_next(engine, context.as_ptr(), 4, &mut prediction) },
+                ErrorCode::UnsupportedPack.as_u32()
+            );
+            assert!(prediction.is_null());
+
+            // Null views and destroys are no-ops.
+            // SAFETY: Null handles are accepted by both accessors.
+            unsafe {
+                assert!(yivacy_prediction_view(null()).is_null());
+                yivacy_prediction_destroy(null_mut());
+            }
+
+            // SAFETY: Destroy the engine handle.
+            unsafe {
+                yivacy_engine_destroy(engine);
+            }
+        }
+
+        #[cfg(feature = "neural-reranker")]
+        #[test]
+        fn prediction_round_trips_ranked_characters() {
+            let dict_bytes = test_dictionary_bytes();
+            let engine = open_test_engine_with_reranker(&dict_bytes);
+            let context = CString::new("今天天气").unwrap();
+
+            let mut prediction = null_mut();
+            // SAFETY: Valid engine, UTF-8 context, and writable out pointer.
+            assert_eq!(
+                unsafe { yivacy_engine_predict_next(engine, context.as_ptr(), 5, &mut prediction) },
+                YIVACY_OK
+            );
+            // SAFETY: Non-null handle returned by `yivacy_engine_predict_next`.
+            let list = unsafe { &*yivacy_prediction_view(prediction) };
+            assert!(list.count > 0);
+            assert!(list.count <= 5);
+            // SAFETY: `list.predictions` has `list.count` elements.
+            let views = unsafe { std::slice::from_raw_parts(list.predictions, list.count) };
+            let mut logits = Vec::new();
+            for view in views {
+                // SAFETY: `text` is a NUL-terminated UTF-8 single character.
+                let text = unsafe { CStr::from_ptr(view.text) }.to_str().unwrap();
+                assert_eq!(text.chars().count(), 1);
+                logits.push(view.logit);
+            }
+            assert!(logits.windows(2).all(|pair| pair[0] >= pair[1]));
+            // SAFETY: Destroy the prediction handle.
+            unsafe {
+                yivacy_prediction_destroy(prediction);
+            }
+
+            // `top_k == 0` returns an empty list with a null array.
+            let mut empty = null_mut();
+            // SAFETY: Valid engine and writable out pointer.
+            assert_eq!(
+                unsafe { yivacy_engine_predict_next(engine, context.as_ptr(), 0, &mut empty) },
+                YIVACY_OK
+            );
+            // SAFETY: Non-null handle returned by `yivacy_engine_predict_next`.
+            let list = unsafe { &*yivacy_prediction_view(empty) };
+            assert_eq!(list.count, 0);
+            assert!(list.predictions.is_null());
+            // SAFETY: Destroy the prediction handle.
+            unsafe {
+                yivacy_prediction_destroy(empty);
+            }
+
+            // A null context predicts from an empty context.
+            let mut bare = null_mut();
+            // SAFETY: Null context is an empty context and the out pointer is writable.
+            assert_eq!(
+                unsafe { yivacy_engine_predict_next(engine, null(), 3, &mut bare) },
+                YIVACY_OK
+            );
+            // SAFETY: Non-null handle returned by `yivacy_engine_predict_next`.
+            assert_eq!(unsafe { &*yivacy_prediction_view(bare) }.count, 3);
+            // SAFETY: Destroy the prediction handle.
+            unsafe {
+                yivacy_prediction_destroy(bare);
+            }
+
+            // SAFETY: Destroy the engine handle.
+            unsafe {
+                yivacy_engine_destroy(engine);
+            }
+        }
     };
 }

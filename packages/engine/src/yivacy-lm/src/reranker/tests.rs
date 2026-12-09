@@ -390,6 +390,105 @@ macro_rules! yivacy_tests {
             assert!(ort_backend::token_nll(&[0.0, f32::INFINITY], 0).is_none());
             assert!(ort_backend::token_nll(&[0.0], 1).is_none());
         }
+
+        #[test]
+        fn select_top_k_orders_descending_with_token_id_tie_breaks() {
+            let ids = [(0usize, '你'), (1, '好'), (2, '世'), (3, '界')];
+            let row = [0.5f32, 2.0, 0.5, -1.0];
+            assert_eq!(
+                ort_backend::select_top_k(&row, &ids, 3),
+                vec![
+                    CharPrediction { ch: '好', logit: 2.0 },
+                    CharPrediction { ch: '你', logit: 0.5 },
+                    CharPrediction { ch: '世', logit: 0.5 },
+                ]
+            );
+            // `top_k >= len` ranks every entry, and ids past the row width are skipped.
+            assert_eq!(ort_backend::select_top_k(&row, &ids, 9).len(), 4);
+            let wide = [(0usize, '你'), (9usize, '好')];
+            assert_eq!(
+                ort_backend::select_top_k(&[1.0], &wide, 2),
+                vec![CharPrediction { ch: '你', logit: 1.0 }]
+            );
+        }
+
+        #[test]
+        fn cjk_char_ids_lists_single_character_vocabulary_entries() {
+            let tok = BpeTokenizer::from_bytes(&reranker_test_assets().tokenizer_bytes).unwrap();
+            let ids = tok.cjk_char_ids();
+            assert!(ids.len() > 1_000);
+            let mut previous_id = None;
+            for &(id, ch) in ids {
+                assert!(is_unified_cjk(ch), "{ch} must be a unified CJK character");
+                assert!(id < tok.min_vocab_size());
+                assert_eq!(tok.token_id(ch.encode_utf8(&mut [0u8; 4])), Some(id));
+                assert!(previous_id.is_none_or(|previous| previous < id));
+                previous_id = Some(id);
+            }
+            // The four special tokens are not characters and must be absent.
+            assert!(ids.iter().all(|&(id, _)| id > tok.eos_id as usize));
+        }
+
+        #[test]
+        fn predict_next_returns_descending_single_cjk_characters() {
+            let reranker = open_test_reranker();
+            let predictions = reranker
+                .predict_next("今天天气", 8, None)
+                .expect("prediction should succeed");
+            assert!(!predictions.is_empty());
+            assert!(predictions.len() <= 8);
+            for prediction in &predictions {
+                assert!(is_unified_cjk(prediction.ch));
+            }
+            for pair in predictions.windows(2) {
+                assert!(pair[0].logit >= pair[1].logit);
+            }
+
+            // The prediction reads the same last position as the candidate scoring path.
+            let mut buffer = [0u8; 4];
+            let top_text: &str = predictions[0].ch.encode_utf8(&mut buffer);
+            let logit = reranker
+                .inner
+                .scorer
+                .score_next_characters("今天天气", std::iter::once(top_text), None)
+                .expect("scoring should succeed")[0];
+            assert_close(logit, predictions[0].logit, 1e-5, "top logit");
+        }
+
+        #[test]
+        fn predict_next_conditions_on_left_context() {
+            let reranker = open_test_reranker();
+            let female = reranker.predict_next("小红对小明说", 5, None).unwrap();
+            let male = reranker.predict_next("小明对小红说", 5, None).unwrap();
+            assert_ne!(female, male);
+        }
+
+        #[test]
+        fn predict_next_handles_empty_zero_and_unbounded_top_k() {
+            let reranker = open_test_reranker();
+            assert!(!reranker.predict_next("", 4, None).unwrap().is_empty());
+            assert!(reranker.predict_next("今天天气", 0, None).unwrap().is_empty());
+            let all = reranker.predict_next("今天天气", usize::MAX, None).unwrap();
+            assert!(all.len() > 1_000);
+            assert!(all.iter().all(|prediction| is_unified_cjk(prediction.ch)));
+            for pair in all.windows(2) {
+                assert!(pair[0].logit >= pair[1].logit);
+            }
+        }
+
+        #[test]
+        fn predict_next_keeps_only_the_trailing_context_window() {
+            let reranker = open_test_reranker();
+            let long: String = "一二三四五六七八九十".repeat(4);
+            let tail: String = long
+                .chars()
+                .skip(long.chars().count() - RERANKER_CONTEXT_CHARS)
+                .collect();
+            assert_eq!(
+                reranker.predict_next(&long, 5, None),
+                reranker.predict_next(&tail, 5, None)
+            );
+        }
     };
     (reranker_disabled) => {
         use super::*;
@@ -400,6 +499,7 @@ macro_rules! yivacy_tests {
                 NeuralReranker::open_from_bytes(&[], &[], &[], None).unwrap_err(),
                 YivacyError::new(ErrorCode::UnsupportedPack)
             );
+            assert!(NeuralReranker.predict_next("今天天气", 4, None).is_none());
         }
     };
 }

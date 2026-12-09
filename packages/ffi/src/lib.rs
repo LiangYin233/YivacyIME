@@ -2,6 +2,7 @@
 
 mod dictionary;
 mod engine;
+mod prediction;
 mod session;
 mod snapshot;
 
@@ -21,6 +22,10 @@ pub use engine::{
     yivacy_learning_store_open, YivacyBuffer, YivacyBufferReleaseFn, YivacyBufferView,
     YivacyBytesView, YivacyClockFn, YivacyEngine, YivacyEngineOpenOptions, YivacyExtensionConfig,
     YivacyLearningStore, YivacyLocalDateTime,
+};
+pub use prediction::{
+    yivacy_engine_predict_next, yivacy_prediction_destroy, yivacy_prediction_view,
+    YivacyPrediction, YivacyPredictionListView, YivacyPredictionView,
 };
 pub use session::{
     yivacy_query_destroy, yivacy_query_result_destroy, yivacy_query_run,

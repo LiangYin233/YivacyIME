@@ -2038,5 +2038,49 @@ macro_rules! yivacy_tests {
             assert_eq!(result.source, yivacy_types::CandidateSource::Dictionary);
             assert_eq!(result.text, "唐装吗");
         }
+
+        #[test]
+        fn predict_next_characters_requires_a_reranker_model() {
+            let engine = Engine::new();
+            assert_eq!(
+                engine
+                    .predict_next_characters("今天天气", 4)
+                    .unwrap_err()
+                    .code(),
+                ErrorCode::UnsupportedPack
+            );
+        }
+
+        #[cfg(feature = "neural-reranker")]
+        #[test]
+        fn predict_next_characters_delegates_to_the_reranker_model() {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let dylib = std::env::var_os("ORT_DYLIB_PATH")
+                .map(std::path::PathBuf::from)
+                .filter(|path| path.is_file())
+                .or_else(|| {
+                    let staged = root.join("build/onnxruntime/onnxruntime.dll");
+                    staged.is_file().then_some(staged)
+                });
+            let dir = root.join("assets/reranker");
+            let reranker = yivacy_lm::NeuralReranker::open_from_bytes(
+                &std::fs::read(dir.join("yivacyime_lm_v2.int8.onnx")).unwrap(),
+                &std::fs::read(dir.join("tokenizer.json")).unwrap(),
+                &std::fs::read(dir.join("reranker.json")).unwrap(),
+                dylib.as_deref(),
+            )
+            .unwrap();
+            let engine = Engine::new().with_reranker_model(Arc::new(reranker));
+
+            let predictions = engine.predict_next_characters("今天天气", 3).unwrap();
+            assert_eq!(predictions.len(), 3);
+            let all = engine.predict_next_characters("今天天气", 64).unwrap();
+            assert!(all.len() > predictions.len());
+            assert_eq!(&all[..predictions.len()], predictions.as_slice());
+            assert!(engine
+                .predict_next_characters("今天天气", 0)
+                .unwrap()
+                .is_empty());
+        }
     };
 }

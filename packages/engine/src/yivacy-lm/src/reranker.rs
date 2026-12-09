@@ -27,6 +27,14 @@ use yivacy_types::{Candidate, YivacyError};
 /// Trailing committed characters conditioned on by the neural reranker.
 pub const RERANKER_CONTEXT_CHARS: usize = 24;
 
+/// One predicted next character. `logit` is the unnormalized model score at the
+/// context's last position: descending order, may be negative, not a probability.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CharPrediction {
+    pub ch: char,
+    pub logit: f32,
+}
+
 #[cfg(feature = "neural-reranker")]
 pub(super) fn is_unified_cjk(ch: char) -> bool {
     ('\u{4e00}'..='\u{9fff}').contains(&ch)
@@ -131,6 +139,20 @@ impl NeuralReranker {
             .collect();
         features::stable_rank_indices(&scores)
     }
+
+    /// Predicts the `top_k` most likely next characters after `left_context`.
+    ///
+    /// Returns `None` if inference fails or the prediction is cancelled.
+    pub fn predict_next(
+        &self,
+        left_context: &str,
+        top_k: usize,
+        cancellation: Option<&AtomicBool>,
+    ) -> Option<Vec<CharPrediction>> {
+        self.inner
+            .scorer
+            .predict_next_characters(left_context, top_k, cancellation)
+    }
 }
 
 #[cfg(not(feature = "neural-reranker"))]
@@ -170,6 +192,16 @@ impl NeuralReranker {
         _cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<usize>> {
         Some((0..candidates.len()).collect())
+    }
+
+    /// Returns `None` when compiled without `neural-reranker`.
+    pub fn predict_next(
+        &self,
+        _left_context: &str,
+        _top_k: usize,
+        _cancellation: Option<&AtomicBool>,
+    ) -> Option<Vec<CharPrediction>> {
+        None
     }
 }
 

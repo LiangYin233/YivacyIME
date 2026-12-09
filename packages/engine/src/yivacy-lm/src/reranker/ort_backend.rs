@@ -1,6 +1,7 @@
 //! Batched ONNX Runtime TinyLM scoring backend with bounded NLL cache.
 
 use super::tokenizer::BpeTokenizer;
+use super::CharPrediction;
 use ort::environment::Environment;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
@@ -156,6 +157,27 @@ impl OrtLmScorer {
             texts
                 .map(|text| last_position.get(self.tokenizer.token_id(text)?).copied())
                 .collect()
+        })
+    }
+
+    /// Predicts the `top_k` most likely next characters after `left_context`.
+    pub(super) fn predict_next_characters(
+        &self,
+        left_context: &str,
+        top_k: usize,
+        cancellation: Option<&AtomicBool>,
+    ) -> Option<Vec<CharPrediction>> {
+        if top_k == 0 {
+            return Some(Vec::new());
+        }
+        let (mut prefix, prefix_len) =
+            self.tokenizer
+                .encode_with_context(left_context, "", MAX_SEQ_LEN)?;
+        prefix.truncate(prefix_len);
+        let char_ids = self.tokenizer.cjk_char_ids();
+        self.with_logits(prefix, 1, prefix_len, cancellation, |logits, vocab_size| {
+            let last_position = &logits[(prefix_len - 1) * vocab_size..prefix_len * vocab_size];
+            Some(select_top_k(last_position, char_ids, top_k))
         })
     }
 
@@ -333,6 +355,32 @@ fn validate_input_shape(session: &Session) -> Result<(), YivacyError> {
         return Err(YivacyError::new(ErrorCode::UnsupportedPack));
     }
     Ok(())
+}
+
+/// Ranks `ids` by their logit in `row`, descending with token-id tie-breaks.
+///
+/// `ids` is iterated instead of `0..row.len()` because the model row can be
+/// wider than the tokenizer vocabulary.
+pub(super) fn select_top_k(
+    row: &[f32],
+    ids: &[(usize, char)],
+    top_k: usize,
+) -> Vec<CharPrediction> {
+    let mut scored: Vec<(f32, usize, char)> = ids
+        .iter()
+        .filter_map(|&(id, ch)| row.get(id).map(|&logit| (logit, id, ch)))
+        .collect();
+    let descending =
+        |a: &(f32, usize, char), b: &(f32, usize, char)| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1));
+    if top_k < scored.len() {
+        scored.select_nth_unstable_by(top_k - 1, descending);
+        scored.truncate(top_k);
+    }
+    scored.sort_unstable_by(descending);
+    scored
+        .into_iter()
+        .map(|(logit, _, ch)| CharPrediction { ch, logit })
+        .collect()
 }
 
 pub(super) fn token_nll(logits: &[f32], target_id: usize) -> Option<f64> {

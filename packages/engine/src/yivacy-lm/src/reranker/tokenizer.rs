@@ -24,6 +24,7 @@ struct RawBpeModel {
 pub(crate) struct BpeTokenizer {
     vocab: HashMap<String, i64>,
     merges: HashMap<(String, String), usize>,
+    cjk_char_ids: Vec<(usize, char)>,
     min_vocab_size: usize,
     pub(crate) pad_id: i64,
     pub(crate) unk_id: i64,
@@ -59,14 +60,22 @@ impl BpeTokenizer {
         let mut token_ids =
             HashSet::with_capacity_and_hasher(raw.model.vocab.len(), Default::default());
         let mut max_token_id = 0usize;
-        for &token_id in raw.model.vocab.values() {
+        let mut cjk_char_ids = Vec::new();
+        for (token, &token_id) in &raw.model.vocab {
             let token_id =
                 usize::try_from(token_id).map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?;
             if !token_ids.insert(token_id) {
                 return Err(YivacyError::new(ErrorCode::CorruptPack));
             }
             max_token_id = max_token_id.max(token_id);
+            let mut chars = token.chars();
+            if let (Some(ch), None) = (chars.next(), chars.next()) {
+                if super::is_unified_cjk(ch) {
+                    cjk_char_ids.push((token_id, ch));
+                }
+            }
         }
+        cjk_char_ids.sort_unstable_by_key(|&(token_id, _)| token_id);
         let min_vocab_size = max_token_id
             .checked_add(1)
             .ok_or_else(|| YivacyError::new(ErrorCode::CorruptPack))?;
@@ -83,6 +92,7 @@ impl BpeTokenizer {
         Ok(Self {
             vocab: raw.model.vocab,
             merges,
+            cjk_char_ids,
             min_vocab_size,
             pad_id,
             unk_id,
@@ -93,6 +103,11 @@ impl BpeTokenizer {
 
     pub(crate) fn min_vocab_size(&self) -> usize {
         self.min_vocab_size
+    }
+
+    /// Single-character CJK vocabulary entries ordered by token id.
+    pub(crate) fn cjk_char_ids(&self) -> &[(usize, char)] {
+        &self.cjk_char_ids
     }
 
     pub(crate) fn token_id(&self, token: &str) -> Option<usize> {

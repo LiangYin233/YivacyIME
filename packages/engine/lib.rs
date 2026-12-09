@@ -13,7 +13,7 @@ pub use yivacy_extensions::{
     ExtensionResources, LocalDateTime, ModeRegistry, OpenCcProfile, PresentationEntry,
     PresentationKind, PresentationTable, TeardownPolicy,
 };
-pub use yivacy_lm::{validate_octagram_bytes, NeuralReranker, OctagramModel};
+pub use yivacy_lm::{validate_octagram_bytes, CharPrediction, NeuralReranker, OctagramModel};
 
 mod candidates;
 mod engine;

@@ -97,6 +97,7 @@ typedef struct YivacyCandidateQuery YivacyCandidateQuery;
 typedef struct YivacyCandidateQueryResult YivacyCandidateQueryResult;
 typedef struct YivacyBuffer YivacyBuffer;
 typedef struct YivacyDictCompileResult YivacyDictCompileResult;
+typedef struct YivacyPrediction YivacyPrediction;
 
 typedef struct YivacyLocalDateTime {
     int32_t year;
@@ -206,6 +207,16 @@ typedef struct YivacyBufferView {
     size_t len;
 } YivacyBufferView;
 
+typedef struct YivacyPredictionView {
+    const char *text; /* NUL-terminated UTF-8 single character */
+    float logit;      /* unnormalized model score: descending, may be negative */
+} YivacyPredictionView;
+
+typedef struct YivacyPredictionListView {
+    const YivacyPredictionView *predictions; /* NULL when count == 0 */
+    size_t count;
+} YivacyPredictionListView;
+
 typedef struct YivacyDictCompileView {
     const uint8_t *image_data; /* NULL when compilation failed with row errors */
     size_t image_len;
@@ -289,6 +300,23 @@ uint32_t yivacy_engine_open(
 );
 size_t yivacy_engine_dictionary_size(const YivacyEngine *engine);
 void yivacy_engine_destroy(YivacyEngine *engine);
+
+/* Next-character prediction. Appended after ABI version 2: no existing layout or
+ * signature changed.
+ * - `left_context` is NULL or NUL-terminated UTF-8; NULL means an empty context.
+ * - `top_k == 0` returns YIVACY_OK with an empty list.
+ * - `logit` is unnormalized, descending, and may be negative.
+ * - Engines opened without a reranker model return YIVACY_ERR_UNSUPPORTED_PACK.
+ * Inspect via yivacy_prediction_view and free with yivacy_prediction_destroy;
+ * the view pointers stay valid until then. */
+uint32_t yivacy_engine_predict_next(
+    const YivacyEngine *engine,
+    const char *left_context,
+    size_t top_k,
+    YivacyPrediction **out_prediction
+);
+const YivacyPredictionListView *yivacy_prediction_view(const YivacyPrediction *prediction);
+void yivacy_prediction_destroy(YivacyPrediction *prediction);
 
 /* Session lifecycle and foreground operations (pinned to creator thread). */
 uint32_t yivacy_session_new(const YivacyEngine *engine, YivacySession **out_session);

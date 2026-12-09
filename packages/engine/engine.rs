@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use yivacy_dict::MemoryDictionary;
 use yivacy_extensions::ExtensionResources;
-pub use yivacy_lm::{NeuralReranker, OctagramModel};
+pub use yivacy_lm::{CharPrediction, NeuralReranker, OctagramModel};
 pub use yivacy_model::CandidateStageTimings;
 pub use yivacy_rules::{default_engine_parameters, EngineParameters, ExtensionConfig};
 use yivacy_types::{ErrorCode, KeyMapping as ConfigKeyMapping, LearningSink, YivacyError};
@@ -252,6 +252,30 @@ impl Engine {
     {
         self.learning_sink = Some(sink);
         self
+    }
+
+    /// Predicts the most likely next characters after `left_context`.
+    ///
+    /// The rerank gates (`context_enabled`, `min_chars`, `min_code_len`) do not
+    /// apply: any loaded reranker model can predict. The call holds the shared
+    /// ONNX session, so it blocks concurrent reranking for one short forward pass.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorCode::UnsupportedPack`] when no reranker model is loaded and
+    /// [`ErrorCode::Internal`] when inference fails.
+    pub fn predict_next_characters(
+        &self,
+        left_context: &str,
+        max_candidates: usize,
+    ) -> Result<Vec<CharPrediction>, YivacyError> {
+        let model = self
+            .reranker_model
+            .as_ref()
+            .ok_or_else(|| YivacyError::new(ErrorCode::UnsupportedPack))?;
+        model
+            .predict_next(left_context, max_candidates, None)
+            .ok_or_else(|| YivacyError::new(ErrorCode::Internal))
     }
 
     /// Opens one session pinned to the caller thread without host key mappings.

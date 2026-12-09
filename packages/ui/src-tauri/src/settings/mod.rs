@@ -75,7 +75,7 @@ pub(crate) struct UserDictionaryCounts {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum SettingsChange {
     CandidateUi {
-        config: CandidateUiConfig,
+        config: Box<CandidateUiConfig>,
     },
     Learning {
         enabled: bool,

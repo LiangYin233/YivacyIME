@@ -478,6 +478,7 @@ function CandidateSurface({ presentation, candidateTags, selectable, menuEnabled
         snapshot_revision: revision,
         actionable: item.actionable,
         user_entry: item.tags?.includes("user") ?? false,
+        pinned: item.pinned === true,
         anchor_x: bounds.left + bounds.width / 2,
         anchor_y: bounds.top + bounds.height / 2,
       });

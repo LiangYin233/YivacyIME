@@ -118,13 +118,13 @@
   .candidate-row + .candidate-row { margin-left: 0; }
 }
 
-/* The menu owns its window, so the frame padding only holds the shadow. */
+/* The menu owns its window, so the frame padding only holds the shadow. The
+   menu sizes to its content regardless of the window's current width. */
 .candidate-menu-frame { padding: 8px; }
 .candidate-menu {
   display: flex;
   flex-direction: column;
-  max-width: 100%;
-  max-height: calc(100vh - 16px);
+  width: max-content;
   padding: 6px;
   overflow: hidden;
   border: contracts.$candidate-surface-border solid var(--candidate-border, rgba(177, 215, 193, .8));
@@ -132,9 +132,12 @@
   color: var(--candidate-fg, #202d28);
   background: var(--candidate-bg, #fff);
   box-shadow: 0 6px 16px rgba(36, 96, 65, .16), 0 1px 4px rgba(36, 96, 65, .08);
+  /* Opacity only: the measured box must keep its layout size while entering. */
+  animation: candidate-menu-enter var(--candidate-enter, 100ms) cubic-bezier(.2, .75, .25, 1) both;
 }
-/* The native side never grows the menu past the candidate window, so an item
-   shrinks with its label ellipsized instead of spilling out of the box. */
+@keyframes candidate-menu-enter { from { opacity: 0; } to { opacity: 1; } }
+/* The candidate window bounds the menu's long axis, so an item shrinks with its
+   label ellipsized instead of spilling out of the box. */
 .candidate-menu[data-layout="horizontal"] {
   flex-direction: row;
   align-items: center;
@@ -142,7 +145,8 @@
 }
 .candidate-menu[data-layout="vertical"] .candidate-menu-item { flex: 0 1 32px; min-height: 0; overflow: hidden; }
 .candidate-menu-title {
-  flex: 0 0 26px;
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 160px;
   padding: 0 8px;
   overflow: hidden;
@@ -167,6 +171,9 @@
   &:not(:disabled):hover { color: var(--candidate-accent, #087744); background: var(--candidate-selection, #dcf4e5); }
   &:disabled { color: var(--candidate-muted, #8aa095); opacity: .6; cursor: default; }
 }
+/* A pinned candidate keeps its preview text but marks the pin that cancels it. */
+.candidate-menu-item:not(:disabled)[data-pinned="true"] { color: var(--candidate-accent, #087744); }
+.candidate-menu-mark { margin-left: 4px; font-size: 11px; }
 
 /* Candidate colors come from ui.json; preset swatches come from the shared
    palette catalogue. Both are supplied as inline CSS properties. */
@@ -174,4 +181,5 @@
 @media (prefers-reduced-motion: reduce) {
   .candidate-row { transition-duration: 0ms; }
   .candidate-list-wrap.is-animating-highlight .candidate-highlight { transition-duration: 0ms; }
+  .candidate-menu { animation-duration: 1ms; }
 }

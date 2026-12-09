@@ -349,7 +349,9 @@ macro_rules! yivacy_tests {
             let mut ui = store.candidate_ui();
             ui.candidates_per_page = 5;
             let state = store
-                .apply(SettingsChange::CandidateUi { config: ui.clone() })
+                .apply(SettingsChange::CandidateUi {
+                    config: Box::new(ui.clone()),
+                })
                 .unwrap();
             assert_eq!(store.candidate_ui().candidates_per_page, 5);
             assert_eq!(state.candidate_tags, custom_tags);
@@ -372,7 +374,9 @@ macro_rules! yivacy_tests {
             ui.colors.accent = "bad".into();
             assert_eq!(
                 store
-                    .apply(SettingsChange::CandidateUi { config: ui })
+                    .apply(SettingsChange::CandidateUi {
+                        config: Box::new(ui)
+                    })
                     .unwrap_err()
                     .code,
                 "invalid_candidate_ui"
@@ -390,7 +394,9 @@ macro_rules! yivacy_tests {
             updated_ui.candidates_per_page = 6;
             assert_eq!(
                 broken_store
-                    .apply(SettingsChange::CandidateUi { config: updated_ui })
+                    .apply(SettingsChange::CandidateUi {
+                        config: Box::new(updated_ui),
+                    })
                     .unwrap_err()
                     .code,
                 "runtime_config_read_failed"

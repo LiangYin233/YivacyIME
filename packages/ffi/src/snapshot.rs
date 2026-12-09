@@ -113,13 +113,16 @@ fn teardown_to_u32(policy: TeardownPolicy) -> u32 {
 fn attributes_mask(attributes: &[CandidateAttribute]) -> u32 {
     let mut mask = 0u32;
     for attribute in attributes {
-        mask |= match attribute {
+        let bit = match attribute {
             CandidateAttribute::Abbreviation => YIVACY_CANDIDATE_ATTR_ABBREVIATION,
             CandidateAttribute::Gram => YIVACY_CANDIDATE_ATTR_GRAM,
             CandidateAttribute::Onnx => YIVACY_CANDIDATE_ATTR_ONNX,
             CandidateAttribute::User => YIVACY_CANDIDATE_ATTR_USER,
             CandidateAttribute::Correction => YIVACY_CANDIDATE_ATTR_CORRECTION,
+            // Pinned only drives the custom candidate menu.
+            CandidateAttribute::Pinned => 0,
         };
+        mask |= bit;
     }
     mask
 }

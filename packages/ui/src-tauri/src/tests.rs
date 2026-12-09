@@ -188,6 +188,35 @@ macro_rules! yivacy_tests {
                 PhysicalSize::new(120, 40)
             );
         }
+
+        #[test]
+        fn candidate_surface_rect_drops_the_shadow_padding() {
+            let rect = ScreenRect {
+                left: 100,
+                top: 50,
+                right: 500,
+                bottom: 300,
+            };
+
+            assert_eq!(
+                candidate_surface_rect(rect, 1.0),
+                ScreenRect {
+                    left: 120,
+                    top: 68,
+                    right: 480,
+                    bottom: 272,
+                }
+            );
+            assert_eq!(
+                candidate_surface_rect(rect, 2.0),
+                ScreenRect {
+                    left: 140,
+                    top: 86,
+                    right: 460,
+                    bottom: 244,
+                }
+            );
+        }
     };
 
     (candidate_menu) => {
@@ -200,8 +229,11 @@ macro_rules! yivacy_tests {
                 snapshot_revision: 4,
                 actionable: true,
                 user_entry: false,
+                pinned: false,
                 anchor_x: 0.0,
                 anchor_y: 0.0,
+                max_width: 0.0,
+                max_height: 0.0,
                 menu_id,
             }
         }
@@ -310,6 +342,7 @@ macro_rules! yivacy_tests {
                         tags: Vec::new(),
                         annotation: None,
                         actionable: true,
+                        pinned: false,
                     },
                     CandidateItem {
                         id: 102,
@@ -317,6 +350,7 @@ macro_rules! yivacy_tests {
                         tags: vec![yivacy_ipc::CandidateTag::User],
                         annotation: None,
                         actionable: false,
+                        pinned: false,
                     },
                 ],
             }
@@ -341,6 +375,7 @@ macro_rules! yivacy_tests {
                     tags: Vec::new(),
                     annotation: None,
                     actionable: true,
+                    pinned: false,
                 }])
                 .expect("tail append should succeed");
             assert!(append_rev > layout_rev);
@@ -515,6 +550,7 @@ macro_rules! yivacy_tests {
                     tags: Vec::new(),
                     annotation: None,
                     actionable: true,
+                    pinned: false,
                 }],
             };
             // Tail append opened layout at rev 5 and advanced current revision to 6: both are valid.

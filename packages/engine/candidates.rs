@@ -10,8 +10,9 @@ use yivacy_extensions::ExtensionTrigger;
 use yivacy_model::RefreshedCandidate;
 use yivacy_rules::{CandidateOverride, CandidateOverrideKind, OpenCcProfile};
 use yivacy_types::{
-    authoritative_reading, is_cancelled, learning_phrase_code, Candidate, CandidateSource,
-    ContextScoreSnapshot, ErrorCode, LearningSelectionSignal, LearningToken, YivacyError,
+    authoritative_reading, is_cancelled, learning_phrase_code, Candidate, CandidateAttribute,
+    CandidateSource, ContextScoreSnapshot, ErrorCode, LearningSelectionSignal, LearningToken,
+    YivacyError,
 };
 
 pub(super) struct CandidateInput {
@@ -180,20 +181,25 @@ pub(super) fn override_code(raw_code: &str, token_path: &[LearningToken]) -> Str
 }
 
 /// Looks a candidate's override up under its canonical reading, then its raw code.
+///
+/// Returns the stored reading together with the override, so a caller can clear
+/// exactly the row the lookup found.
 pub(super) fn lookup_override(
     snapshot: &dyn ContextScoreSnapshot,
     raw_code: &str,
     canonical_text: &str,
     token_path: &[LearningToken],
-) -> Option<CandidateOverride> {
+) -> Option<(String, CandidateOverride)> {
     let code = override_code(raw_code, token_path);
     let raw_code = raw_code.to_ascii_lowercase();
     snapshot
         .candidate_override(&code, canonical_text)
+        .map(|entry| (code.clone(), entry))
         .or_else(|| {
             (code != raw_code)
                 .then(|| snapshot.candidate_override(&raw_code, canonical_text))
                 .flatten()
+                .map(|entry| (raw_code, entry))
         })
 }
 
@@ -231,6 +237,9 @@ pub(super) fn candidate_selection_signal(
 }
 
 /// Stably moves every pinned candidate to the front, leaving the rest in order.
+///
+/// Promoted rows also carry [`CandidateAttribute::Pinned`], so the UI can mark
+/// them and offer the action that unpins them.
 fn promote_pinned(
     snapshot: &dyn ContextScoreSnapshot,
     candidates: &mut Vec<Candidate>,
@@ -247,15 +256,16 @@ fn promote_pinned(
                     &metadata.token_path,
                 )
             })
-            .is_some_and(|entry| entry.kind == CandidateOverrideKind::Pinned)
+            .is_some_and(|(_, entry)| entry.kind == CandidateOverrideKind::Pinned)
     };
     if !candidates.iter().any(is_pinned) {
         return;
     }
     let mut pinned = Vec::new();
     let mut rest = Vec::with_capacity(candidates.len());
-    for candidate in candidates.drain(..) {
+    for mut candidate in candidates.drain(..) {
         if is_pinned(&candidate) {
+            candidate.attributes.push(CandidateAttribute::Pinned);
             pinned.push(candidate);
         } else {
             rest.push(candidate);

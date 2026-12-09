@@ -227,6 +227,8 @@ pub enum CandidateAttribute {
     Onnx,
     User,
     Correction,
+    /// Kept at the front of every list that recalls it.
+    Pinned,
 }
 
 /// A value candidate, valid only in the snapshot that produced it.
@@ -531,6 +533,11 @@ pub trait LearningSink: Send + Sync {
         _text: &str,
         _candidate_override: CandidateOverride,
     ) -> Result<(), YivacyError> {
+        Err(YivacyError::new(ErrorCode::UnsupportedPack))
+    }
+
+    /// Removes the override stored for one canonical reading and text.
+    fn clear_candidate_override(&self, _code: &str, _text: &str) -> Result<(), YivacyError> {
         Err(YivacyError::new(ErrorCode::UnsupportedPack))
     }
 

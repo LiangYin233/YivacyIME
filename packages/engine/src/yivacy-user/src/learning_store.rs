@@ -70,6 +70,10 @@ impl LearningSink for LearningStore {
         )
     }
 
+    fn clear_candidate_override(&self, code: &str, text: &str) -> Result<(), YivacyError> {
+        self.clear_override(code.to_owned(), text.to_owned())
+    }
+
     fn delete_user_entry(&self, code: &str, text: &str) -> Result<u64, YivacyError> {
         self.delete_dictionary_entry(
             UserDictionaryLayer::Permanent,

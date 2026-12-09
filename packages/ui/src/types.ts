@@ -11,6 +11,8 @@ export type CandidateItem = {
   annotation?: string | null;
   /** False when the engine cannot apply user actions to this row. */
   actionable: boolean;
+  /** True while the engine keeps this row pinned to the front of every list. */
+  pinned?: boolean;
 };
 
 /**
@@ -144,9 +146,14 @@ export type CandidateMenuTarget = {
   actionable: boolean;
   /** True when the candidate is a user dictionary word. */
   user_entry: boolean;
+  /** True while the candidate is pinned to the front of every list. */
+  pinned: boolean;
   /** Center of the candidate card, in the candidate window's CSS pixels. */
   anchor_x: number;
   anchor_y: number;
+  /** Longest side the menu may use, in menu page pixels; the native side fills both. */
+  max_width?: number;
+  max_height?: number;
   /** Identifies this opening, echoed back with the measured menu size. */
   menu_id?: number;
 };

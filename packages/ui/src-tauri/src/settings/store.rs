@@ -46,7 +46,7 @@ impl SettingsStateStore {
     pub(crate) fn apply(&self, change: SettingsChange) -> Result<SettingsState, UiError> {
         use SettingsChange::*;
         match change {
-            CandidateUi { config } => self.update_candidate_ui(config),
+            CandidateUi { config } => self.update_candidate_ui(*config),
             Learning { enabled } => self.update_engine_parameters(|engine| {
                 engine.learning.enabled = enabled;
                 Ok(())

@@ -2030,6 +2030,48 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn pinning_a_pinned_candidate_clears_the_override() {
+            let db = TempDb::new("candidate-action-unpin");
+            let store = Arc::new(LearningStore::open(db.path()).unwrap());
+            let engine = make_engine(Arc::clone(&store), ExtensionConfig::default());
+            let mut session = engine.new_session();
+
+            let typed = session.handle(Action::InsertText("nihao".into())).unwrap();
+            let nihao_id = typed
+                .candidates
+                .iter()
+                .find(|candidate| candidate.text == "你好")
+                .expect("nihao recalls 你好")
+                .id;
+
+            session
+                .apply_candidate_action(nihao_id, CandidateAction::Pin)
+                .unwrap();
+            let pinned = session.refresh_candidates().unwrap();
+            let pinned_candidate = pinned
+                .candidates
+                .iter()
+                .find(|candidate| candidate.text == "你好")
+                .expect("a pinned candidate stays recalled");
+            assert!(pinned_candidate.has_attribute(yivacy_types::CandidateAttribute::Pinned));
+            assert_eq!(
+                pinned.candidates[0].text, "你好",
+                "a pinned candidate moves to the front"
+            );
+
+            // The same action on an already pinned candidate cancels the pin.
+            let pinned_id = pinned_candidate.id;
+            session
+                .apply_candidate_action(pinned_id, CandidateAction::Pin)
+                .unwrap();
+            assert_eq!(store.override_page(0, 8).unwrap().total_count, 0);
+            let unpinned = session.refresh_candidates().unwrap();
+            assert!(unpinned.candidates.iter().all(|candidate| {
+                !candidate.has_attribute(yivacy_types::CandidateAttribute::Pinned)
+            }));
+        }
+
+        #[test]
         fn adjust_count_action_targets_the_layer_of_the_candidate() {
             let db = TempDb::new("candidate-action-count");
             let store = Arc::new(LearningStore::open(db.path()).unwrap());

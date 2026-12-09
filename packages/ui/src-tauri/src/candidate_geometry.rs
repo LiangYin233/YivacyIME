@@ -23,12 +23,31 @@ pub(super) struct CandidateWindowLimits {
     max_window_height: u32,
 }
 
-fn area_width(area: ScreenRect) -> u32 {
+pub(super) fn area_width(area: ScreenRect) -> u32 {
     (i64::from(area.right) - i64::from(area.left)).clamp(0, i64::from(u32::MAX)) as u32
 }
 
-fn area_height(area: ScreenRect) -> u32 {
+pub(super) fn area_height(area: ScreenRect) -> u32 {
     (i64::from(area.bottom) - i64::from(area.top)).clamp(0, i64::from(u32::MAX)) as u32
+}
+
+/// Visible surface of a candidate window, without its shadow padding.
+pub(super) fn candidate_surface_rect(rect: ScreenRect, scale_factor: f64) -> ScreenRect {
+    let scale = |value: u32| (f64::from(value) * scale_factor).round() as i32;
+    ScreenRect {
+        left: rect
+            .left
+            .saturating_add(scale(CANDIDATE_SHADOW_PADDING_X_PX)),
+        top: rect
+            .top
+            .saturating_add(scale(CANDIDATE_SHADOW_PADDING_TOP_PX)),
+        right: rect
+            .right
+            .saturating_sub(scale(CANDIDATE_SHADOW_PADDING_X_PX)),
+        bottom: rect
+            .bottom
+            .saturating_sub(scale(CANDIDATE_SHADOW_PADDING_BOTTOM_PX)),
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -217,8 +236,8 @@ pub(super) fn menu_size_within_candidate(
 ///
 /// The popup is centered on `anchor`, the candidate card the pointer opened it
 /// from: a horizontal candidate window keeps the menu above or below it, a
-/// vertical one keeps it beside, `gap` separates the two windows, and the
-/// result stays inside `work_area`.
+/// vertical one keeps it beside, `gap` offsets the popup window from `rect`
+/// (negative allowed), and the result stays inside `work_area`.
 pub(super) fn beside_position(
     rect: ScreenRect,
     anchor: (i32, i32),

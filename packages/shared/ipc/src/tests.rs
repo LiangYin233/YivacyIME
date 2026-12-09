@@ -49,6 +49,7 @@ macro_rules! yivacy_tests {
                     tags: Vec::new(),
                     annotation: None,
                     actionable: true,
+                    pinned: false,
                 },
                 CandidateItem {
                     id: 2,
@@ -56,6 +57,7 @@ macro_rules! yivacy_tests {
                     tags: vec![CandidateTag::Onnx, CandidateTag::User],
                     annotation: Some("user".into()),
                     actionable: false,
+                    pinned: true,
                 },
             ];
             let anchor = ScreenRect {

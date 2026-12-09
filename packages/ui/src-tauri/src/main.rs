@@ -46,6 +46,7 @@ fn preview_snapshot() -> CandidateSnapshot {
                 tags: Vec::new(),
                 annotation: Some("preview".to_owned()),
                 actionable: true,
+                pinned: false,
             },
             yivacy_ipc::CandidateItem {
                 id: 2,
@@ -53,6 +54,7 @@ fn preview_snapshot() -> CandidateSnapshot {
                 tags: Vec::new(),
                 annotation: Some("preview".to_owned()),
                 actionable: true,
+                pinned: false,
             },
             yivacy_ipc::CandidateItem {
                 id: 3,
@@ -60,6 +62,7 @@ fn preview_snapshot() -> CandidateSnapshot {
                 tags: Vec::new(),
                 annotation: Some("preview".to_owned()),
                 actionable: true,
+                pinned: false,
             },
         ],
     }

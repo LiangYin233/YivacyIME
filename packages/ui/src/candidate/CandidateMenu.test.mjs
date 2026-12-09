@@ -16,6 +16,7 @@ const target = {
   snapshot_revision: 4,
   actionable: true,
   user_entry: true,
+  pinned: false,
   menu_id: 7,
 };
 
@@ -195,6 +196,44 @@ test("CandidateMenu adjusts the count of the layer the candidate belongs to", as
         action: { adjust_count: { delta: 1 } },
       });
       assert.deepEqual(actions[1].args.action, { adjust_count: { delta: -1 } });
+    } finally {
+      await mounted.unmount();
+    }
+  } finally {
+    await dom.cleanup();
+  }
+});
+
+test("CandidateMenu marks the pin action of an already pinned candidate", async () => {
+  const dom = installUiDom({
+    tauri: true,
+    invokeHandler: async (cmd) => {
+      if (cmd === "candidate_get_ui_config") return createDefaultCandidateUi();
+      return undefined;
+    },
+  });
+
+  try {
+    const React = await import("react");
+    const { CandidateMenu } = await loadUiModule("src/candidate/CandidateMenu.tsx");
+    const mounted = await mountReact(React.createElement(CandidateMenu));
+
+    try {
+      await act(async () => {
+        dom.bridge.emit("candidate-menu-open", { ...target, pinned: true });
+      });
+      await flushUi(3);
+
+      const pin = mounted.container.querySelector('.candidate-menu-item[data-pinned="true"]');
+      assert.ok(pin, "only the pin action carries the pinned mark");
+      assert.equal(pin.textContent, "置顶✓");
+      assert.equal(pin.getAttribute("aria-pressed"), "true");
+      assert.equal(pin.title, "再次点击取消置顶");
+
+      // The same action toggles the pin off, so it must state the pin action.
+      await clickElement(pin);
+      const actions = dom.bridge.invokeCalls.filter((call) => call.cmd === "candidate_action");
+      assert.deepEqual(actions[0].args.action, "pin");
     } finally {
       await mounted.unmount();
     }

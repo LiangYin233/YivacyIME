@@ -52,6 +52,7 @@ fn candidate_item(candidate: &Candidate) -> CandidateItem {
         // Extension and presentation rows carry no decoded reading, so the
         // engine cannot recompute an override key for them.
         actionable: candidate.source != CandidateSource::Generated,
+        pinned: candidate.has_attribute(CandidateAttribute::Pinned),
     }
 }
 
@@ -66,6 +67,8 @@ fn display_tags(candidate: &Candidate) -> Vec<CandidateTag> {
             CandidateAttribute::Gram => Some(CandidateTag::Gram),
             CandidateAttribute::Onnx => Some(CandidateTag::Onnx),
             CandidateAttribute::User => Some(CandidateTag::User),
+            // Pinned is state, not provenance, so it is carried by its own field.
+            CandidateAttribute::Pinned => None,
         })
         .collect()
 }

@@ -27,6 +27,9 @@ pub struct EvaluationCase {
     pub learning_events: Vec<EvaluationLearningEvent>,
     #[serde(default)]
     pub before: Vec<ReplayStep>,
+    /// Left context committed before the caret, injected via `set_left_context`.
+    #[serde(default)]
+    pub context: String,
     pub pair: Option<String>,
 }
 
@@ -745,6 +748,9 @@ fn evaluate_engine_inner(
     for case in cases {
         let case_engine = engine_for_case(engine, &case.learning_events);
         let mut session = case_engine.new_session();
+        if !case.context.is_empty() {
+            session.set_left_context(&case.context)?;
+        }
         let replay = replay_before(&mut session, &case.before, incremental)
             .map_err(|error| format!("replay for {}: {error}", case.id))?;
         let ready = replay.iter().all(|check| check.missing_candidate.is_none())

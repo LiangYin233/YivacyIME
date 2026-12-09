@@ -90,6 +90,9 @@ pub struct CandidateItem {
     /// False when the engine cannot apply user actions to this row, because an
     /// extension or presentation candidate carries no decoded reading.
     pub actionable: bool,
+    /// True while the engine keeps this row pinned to the front of every list.
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 /// Compact candidate entry pushed to TSF only when `custom_ui == false` (UIless host).

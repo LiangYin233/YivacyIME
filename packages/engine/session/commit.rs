@@ -6,7 +6,7 @@ use super::{
     CompositionMode, PartialSelection, Session,
 };
 use crate::candidates::{
-    default_commit_candidate, override_code, take_candidate_id, CandidateLearning,
+    default_commit_candidate, lookup_override, override_code, take_candidate_id, CandidateLearning,
 };
 use std::sync::Arc;
 use yivacy_extensions::EXTENSION_ENTRY;
@@ -442,11 +442,28 @@ impl Session {
                 &text,
                 CandidateOverride::new(CandidateOverrideKind::Blocked),
             )?,
-            CandidateAction::Pin => sink.set_candidate_override(
-                &code,
-                &text,
-                CandidateOverride::new(CandidateOverrideKind::Pinned),
-            )?,
+            CandidateAction::Pin => {
+                let pinned = sink
+                    .context_score_snapshot()
+                    .and_then(|snapshot| {
+                        lookup_override(
+                            snapshot.as_ref(),
+                            &candidate.code,
+                            &text,
+                            &metadata.token_path,
+                        )
+                    })
+                    .filter(|(_, entry)| entry.kind == CandidateOverrideKind::Pinned);
+                match pinned {
+                    // Pinning an already pinned candidate toggles it back out.
+                    Some((reading, _)) => sink.clear_candidate_override(&reading, &text)?,
+                    None => sink.set_candidate_override(
+                        &code,
+                        &text,
+                        CandidateOverride::new(CandidateOverrideKind::Pinned),
+                    )?,
+                }
+            }
             CandidateAction::DeleteUserEntry => {
                 deleted_entries = sink.delete_user_entry(&code, &text)?
             }

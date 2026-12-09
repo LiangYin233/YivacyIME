@@ -418,6 +418,7 @@ test("CandidateApp opens the candidate menu after resting the pointer and report
         snapshot_revision: 1,
         actionable: true,
         user_entry: true,
+        pinned: false,
         anchor_x: 45,
         anchor_y: 16,
       });

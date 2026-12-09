@@ -68,6 +68,7 @@ macro_rules! yivacy_tests {
                         changed_default: true,
                     }],
                     before: Vec::new(),
+                    context: String::new(),
                     pair: None,
                 },
                 EvaluationCase {
@@ -77,6 +78,7 @@ macro_rules! yivacy_tests {
                     tag: "base".into(),
                     learning_events: Vec::new(),
                     before: Vec::new(),
+                    context: String::new(),
                     pair: None,
                 },
             ];
@@ -133,6 +135,7 @@ macro_rules! yivacy_tests {
                         expected: Some("背景".into()),
                     },
                 ],
+                context: String::new(),
                 pair: None,
             }];
 

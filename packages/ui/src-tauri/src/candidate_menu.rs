@@ -10,7 +10,8 @@
 //! reports that listener through `candidate_menu_ready`.
 
 use crate::candidate_geometry::{
-    apply_popup_geometry, beside_position, menu_size_within_candidate, work_area_for_rect,
+    apply_popup_geometry, area_height, area_width, beside_position, candidate_surface_rect,
+    menu_size_within_candidate, work_area_for_rect,
 };
 use crate::error::UiError;
 use crate::settings::SettingsStateStore;
@@ -25,8 +26,11 @@ const MENU_WINDOW_LABEL: &str = "candidate-menu";
 const CANDIDATE_WINDOW_LABEL: &str = "candidate";
 const MENU_EVENT: &str = "candidate-menu-open";
 
-/// Space kept between the menu window and the candidate window, in CSS pixels.
-const MENU_GAP_PX: f64 = 4.0;
+/// Visible space kept between the candidate surface and the menu box, in CSS pixels.
+const MENU_GAP_PX: f64 = 6.0;
+
+/// Transparent padding of the menu page frame around the visible box, in CSS pixels.
+const MENU_FRAME_PADDING_PX: f64 = 8.0;
 
 /// The candidate the open menu acts on.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -37,9 +41,18 @@ pub(crate) struct CandidateMenuTarget {
     pub(crate) actionable: bool,
     /// True when the candidate is a user dictionary word.
     pub(crate) user_entry: bool,
+    /// True while the candidate is pinned to the front of every list.
+    pub(crate) pinned: bool,
     /// Center of the candidate card, in the candidate window's CSS pixels.
     pub(crate) anchor_x: f64,
     pub(crate) anchor_y: f64,
+    /// Longest side the menu may use, in the menu page's CSS pixels.
+    ///
+    /// Filled by the native side; zero keeps the measured size.
+    #[serde(default)]
+    pub(crate) max_width: f64,
+    #[serde(default)]
+    pub(crate) max_height: f64,
     /// Identifies this opening, so a late size report cannot show a stale menu.
     #[serde(default)]
     pub(crate) menu_id: u64,
@@ -127,6 +140,15 @@ fn window_rect(window: &WebviewWindow) -> Result<ScreenRect, UiError> {
     })
 }
 
+fn window_scale(window: &WebviewWindow) -> f64 {
+    let scale = window.scale_factor().unwrap_or(1.0);
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    }
+}
+
 /// Queues an opening until the menu page can receive and measure it.
 #[tauri::command]
 pub(crate) fn candidate_menu_open(
@@ -134,6 +156,13 @@ pub(crate) fn candidate_menu_open(
     mut target: CandidateMenuTarget,
 ) -> Result<(), UiError> {
     menu_window(&app)?;
+    let candidate = candidate_window(&app)?;
+    let scale = window_scale(&candidate);
+    let rect = window_rect(&candidate)?;
+    // The menu page bounds its layout with the candidate window's size, so the
+    // measured menu already fits before the window is clamped to the same size.
+    target.max_width = f64::from(area_width(rect)) / scale;
+    target.max_height = f64::from(area_height(rect)) / scale;
     target.menu_id = NEXT_MENU_ID.fetch_add(1, Ordering::Relaxed) + 1;
     let delivered = dispatch().open(target);
     if let Some(delivered) = delivered {
@@ -169,12 +198,7 @@ pub(crate) fn candidate_menu_size(
     };
     let window = menu_window(&app)?;
     let candidate = candidate_window(&app)?;
-    let scale = window.scale_factor().unwrap_or(1.0);
-    let scale = if scale.is_finite() && scale > 0.0 {
-        scale
-    } else {
-        1.0
-    };
+    let scale = window_scale(&candidate);
     let scale_extent = |value: f64| ((value * scale).round() as u32).max(1);
     let rect = window_rect(&candidate)?;
     let vertical =
@@ -194,10 +218,19 @@ pub(crate) fn candidate_menu_size(
             .saturating_add((target.anchor_y * scale).round() as i32),
     );
     let work_area = work_area_for_rect(&window, rect)?;
-    let gap = (MENU_GAP_PX * scale).round() as i32;
+    // The menu window carries transparent padding, so the surface-relative gap
+    // shrinks by that padding to keep the visible boxes `MENU_GAP_PX` apart.
+    let gap = ((MENU_GAP_PX - MENU_FRAME_PADDING_PX) * scale).round() as i32;
     apply_popup_geometry(
         &window,
-        beside_position(rect, anchor, size, work_area, vertical, gap),
+        beside_position(
+            candidate_surface_rect(rect, scale),
+            anchor,
+            size,
+            work_area,
+            vertical,
+            gap,
+        ),
         size,
     )?;
     show_menu(&app, &window)?;

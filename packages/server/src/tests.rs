@@ -133,6 +133,7 @@ macro_rules! yivacy_tests {
                         tags: Vec::new(),
                         annotation: None,
                         actionable: true,
+                        pinned: false,
                     })
                     .collect(),
             }

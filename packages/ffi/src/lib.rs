@@ -33,11 +33,11 @@ pub use session::{
     yivacy_candidate_action_result_destroy, yivacy_candidate_action_result_view,
     yivacy_query_destroy, yivacy_query_result_destroy, yivacy_query_run,
     yivacy_session_apply_query, yivacy_session_cancel, yivacy_session_cancel_query,
-    yivacy_session_candidate_action, yivacy_session_commit, yivacy_session_commit_candidate,
-    yivacy_session_commit_text, yivacy_session_destroy, yivacy_session_edit_backspace,
-    yivacy_session_edit_char, yivacy_session_edit_delete, yivacy_session_edit_insert_text,
-    yivacy_session_edit_move_cursor, yivacy_session_new, yivacy_session_prepare_query,
-    yivacy_session_refresh_candidates, yivacy_session_reset,
+    yivacy_session_candidate_action, yivacy_session_candidate_adjust_count, yivacy_session_commit,
+    yivacy_session_commit_candidate, yivacy_session_commit_text, yivacy_session_destroy,
+    yivacy_session_edit_backspace, yivacy_session_edit_char, yivacy_session_edit_delete,
+    yivacy_session_edit_insert_text, yivacy_session_edit_move_cursor, yivacy_session_new,
+    yivacy_session_prepare_query, yivacy_session_refresh_candidates, yivacy_session_reset,
     yivacy_session_select_candidate_deferred, yivacy_session_set_left_context,
     yivacy_session_snapshot, YivacyCandidateActionResult, YivacyCandidateActionView,
     YivacyCandidateQuery, YivacyCandidateQueryResult, YivacySession,
@@ -74,6 +74,7 @@ pub const YIVACY_CANDIDATE_ATTR_GRAM: u32 = 1 << 1;
 pub const YIVACY_CANDIDATE_ATTR_ONNX: u32 = 1 << 2;
 pub const YIVACY_CANDIDATE_ATTR_USER: u32 = 1 << 3;
 pub const YIVACY_CANDIDATE_ATTR_CORRECTION: u32 = 1 << 4;
+pub const YIVACY_CANDIDATE_ATTR_PINNED: u32 = 1 << 5;
 
 pub const YIVACY_OPENCC_UNCHANGED: u32 = 0;
 pub const YIVACY_OPENCC_S2T: u32 = 1;

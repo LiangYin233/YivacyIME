@@ -1168,5 +1168,211 @@ macro_rules! yivacy_tests {
                 yivacy_engine_destroy(engine);
             }
         }
+
+        #[cfg(feature = "user-learning")]
+        #[test]
+        fn pinned_candidates_report_the_pinned_attribute_after_refresh() {
+            let dir = TempDir::new("pin-attribute");
+            let dict_bytes = test_dictionary_bytes();
+            let db_path = CString::new(dir.0.join("user.db").to_str().unwrap()).unwrap();
+
+            let mut store = null_mut();
+            // SAFETY: Valid path and writable out store.
+            assert_eq!(
+                unsafe { yivacy_learning_store_open(db_path.as_ptr(), &mut store) },
+                YIVACY_OK
+            );
+            let engine = open_test_engine(&dict_bytes, false, null_mut(), store);
+            let mut session = null_mut();
+            // SAFETY: Valid engine and out session.
+            assert_eq!(unsafe { yivacy_session_new(engine, &mut session) }, YIVACY_OK);
+
+            let input = CString::new("nihao").unwrap();
+            // SAFETY: Valid session and C string.
+            assert_eq!(
+                unsafe { yivacy_session_edit_insert_text(session, input.as_ptr(), null_mut()) },
+                YIVACY_OK
+            );
+            let mut snap = null_mut();
+            // SAFETY: Valid session and writable out snapshot.
+            assert_eq!(
+                unsafe { yivacy_session_refresh_candidates(session, &mut snap) },
+                YIVACY_OK
+            );
+            let find_nihao = |snap: *const YivacySnapshot| {
+                // SAFETY: `snap` is a valid snapshot for the duration of the call.
+                let view = unsafe { &*yivacy_snapshot_view(snap) };
+                // SAFETY: `candidates` has `candidate_count` elements.
+                let candidates =
+                    unsafe { std::slice::from_raw_parts(view.candidates, view.candidate_count) };
+                candidates
+                    .iter()
+                    .find(|candidate| {
+                        // SAFETY: Candidate text is NUL-terminated for the snapshot lifetime.
+                        unsafe { CStr::from_ptr(candidate.text) }.to_bytes() == "你好".as_bytes()
+                    })
+                    .map(|candidate| candidate.id)
+                    .expect("nihao should recall 你好")
+            };
+            let candidate_id = find_nihao(snap);
+            // SAFETY: Destroy snapshot before reuse.
+            unsafe {
+                yivacy_snapshot_destroy(snap);
+            }
+
+            // SAFETY: Valid session; the action is applied to its own candidate.
+            assert_eq!(
+                unsafe {
+                    yivacy_session_candidate_action(
+                        session,
+                        candidate_id,
+                        YIVACY_CANDIDATE_ACTION_PIN,
+                        null_mut(),
+                    )
+                },
+                YIVACY_OK
+            );
+            // SAFETY: Valid session and writable out snapshot.
+            assert_eq!(
+                unsafe { yivacy_session_refresh_candidates(session, &mut snap) },
+                YIVACY_OK
+            );
+            assert_eq!(find_nihao(snap), {
+                // SAFETY: Valid snapshot pointer.
+                let view = unsafe { &*yivacy_snapshot_view(snap) };
+                // SAFETY: A pinned nonempty list has at least one candidate.
+                unsafe { (*view.candidates).id }
+            });
+            // SAFETY: Valid snapshot pointer.
+            let view = unsafe { &*yivacy_snapshot_view(snap) };
+            // SAFETY: `candidates` has `candidate_count` elements.
+            let candidates =
+                unsafe { std::slice::from_raw_parts(view.candidates, view.candidate_count) };
+            assert_ne!(candidates[0].attributes_mask & YIVACY_CANDIDATE_ATTR_PINNED, 0);
+
+            // SAFETY: Clean up remaining handles.
+            unsafe {
+                yivacy_snapshot_destroy(snap);
+                yivacy_session_destroy(session);
+                yivacy_engine_destroy(engine);
+                yivacy_learning_store_destroy(store);
+            }
+        }
+
+        #[cfg(feature = "user-learning")]
+        #[test]
+        fn candidate_adjust_count_writes_the_dynamic_frequency_layer() {
+            let dir = TempDir::new("adjust-count");
+            let dict_bytes = test_dictionary_bytes();
+            let db_path = CString::new(dir.0.join("user.db").to_str().unwrap()).unwrap();
+
+            let mut store = null_mut();
+            // SAFETY: Valid path and writable out store.
+            assert_eq!(
+                unsafe { yivacy_learning_store_open(db_path.as_ptr(), &mut store) },
+                YIVACY_OK
+            );
+            let engine = open_test_engine(&dict_bytes, false, null_mut(), store);
+            let mut session = null_mut();
+            // SAFETY: Valid engine and out session.
+            assert_eq!(unsafe { yivacy_session_new(engine, &mut session) }, YIVACY_OK);
+
+            let input = CString::new("nihao").unwrap();
+            // SAFETY: Valid session and C string.
+            assert_eq!(
+                unsafe { yivacy_session_edit_insert_text(session, input.as_ptr(), null_mut()) },
+                YIVACY_OK
+            );
+            let mut snap = null_mut();
+            // SAFETY: Valid session and writable out snapshot.
+            assert_eq!(
+                unsafe { yivacy_session_refresh_candidates(session, &mut snap) },
+                YIVACY_OK
+            );
+            let candidate_id = {
+                // SAFETY: Valid snapshot pointer.
+                let view = unsafe { &*yivacy_snapshot_view(snap) };
+                // SAFETY: `candidates` has `candidate_count` elements.
+                let candidates =
+                    unsafe { std::slice::from_raw_parts(view.candidates, view.candidate_count) };
+                candidates
+                    .iter()
+                    .find(|candidate| {
+                        // SAFETY: Candidate text is NUL-terminated for the snapshot lifetime.
+                        unsafe { CStr::from_ptr(candidate.text) }.to_bytes() == "你好".as_bytes()
+                    })
+                    .map(|candidate| candidate.id)
+                    .expect("nihao should recall 你好")
+            };
+            // SAFETY: Destroy snapshot before reuse.
+            unsafe {
+                yivacy_snapshot_destroy(snap);
+            }
+
+            let adjust = |delta: i64| {
+                let mut result = null_mut();
+                // SAFETY: Valid session and writable out pointer.
+                assert_eq!(
+                    unsafe {
+                        yivacy_session_candidate_adjust_count(
+                            session,
+                            candidate_id,
+                            delta,
+                            &mut result,
+                        )
+                    },
+                    YIVACY_OK
+                );
+                // SAFETY: `result` is an owned action result for this call.
+                unsafe {
+                    let view = &*yivacy_candidate_action_result_view(result);
+                    assert_eq!(CStr::from_ptr(view.code).to_bytes(), b"nihao");
+                    assert_eq!(CStr::from_ptr(view.text).to_bytes(), "你好".as_bytes());
+                    assert_eq!(view.deleted_entries, 0);
+                    yivacy_candidate_action_result_destroy(result);
+                }
+                // SAFETY: Valid store.
+                assert_eq!(unsafe { yivacy_learning_store_flush(store) }, YIVACY_OK);
+                let search = CString::new("nihao").unwrap();
+                let mut list_buf = null_mut();
+                // SAFETY: Valid store, C string, and writable output.
+                assert_eq!(
+                    unsafe {
+                        yivacy_learning_store_list_entries(
+                            store,
+                            YIVACY_USER_CLEAR_FREQUENCY,
+                            0,
+                            20,
+                            YIVACY_USER_SORT_ALPHABETICAL,
+                            search.as_ptr(),
+                            &mut list_buf,
+                        )
+                    },
+                    YIVACY_OK
+                );
+                // SAFETY: `list_buf` is valid and NUL-terminated.
+                let page: serde_json::Value = unsafe {
+                    let view = &*yivacy_buffer_view(list_buf);
+                    let json = CStr::from_ptr(view.data.cast()).to_str().unwrap();
+                    let parsed = serde_json::from_str(json).unwrap();
+                    yivacy_buffer_destroy(list_buf);
+                    parsed
+                };
+                let entries = page["entries"].as_array().unwrap();
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0]["text"], "你好");
+                entries[0]["frequency"].as_u64().unwrap()
+            };
+
+            assert_eq!(adjust(1), 1);
+            assert_eq!(adjust(-1), 0);
+
+            // SAFETY: Clean up remaining handles.
+            unsafe {
+                yivacy_session_destroy(session);
+                yivacy_engine_destroy(engine);
+                yivacy_learning_store_destroy(store);
+            }
+        }
     };
 }

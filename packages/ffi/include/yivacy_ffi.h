@@ -54,7 +54,8 @@ enum {
     YIVACY_CANDIDATE_ATTR_GRAM = 1u << 1,
     YIVACY_CANDIDATE_ATTR_ONNX = 1u << 2,
     YIVACY_CANDIDATE_ATTR_USER = 1u << 3,
-    YIVACY_CANDIDATE_ATTR_CORRECTION = 1u << 4
+    YIVACY_CANDIDATE_ATTR_CORRECTION = 1u << 4,
+    YIVACY_CANDIDATE_ATTR_PINNED = 1u << 5
 };
 
 /* OpenCC candidate output profile. */
@@ -417,6 +418,19 @@ uint32_t yivacy_session_candidate_action(
     YivacySession *session,
     uint32_t candidate_id,
     uint32_t action,
+    YivacyCandidateActionResult **out_result
+);
+/* Changes the stored usage count of `candidate_id` by `delta`; a negative
+ * value lowers the count. A user dictionary word adjusts its permanent row,
+ * any other candidate adjusts its dynamic frequency row. The engine recomputes
+ * the canonical reading and text from its own candidate metadata and persists
+ * the result; it does not refresh candidates. `out_result` may be NULL; when
+ * non-NULL it receives an owned YivacyCandidateActionResult that must be
+ * released with yivacy_candidate_action_result_destroy. */
+uint32_t yivacy_session_candidate_adjust_count(
+    YivacySession *session,
+    uint32_t candidate_id,
+    int64_t delta,
     YivacyCandidateActionResult **out_result
 );
 /* Returns the read-only view backed by `result`, or NULL when `result` is NULL.

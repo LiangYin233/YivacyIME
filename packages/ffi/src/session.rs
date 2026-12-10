@@ -726,6 +726,54 @@ pub unsafe extern "C" fn yivacy_session_candidate_action(
     })
 }
 
+/// Changes the stored usage count of `candidate_id` by `delta`.
+///
+/// A user dictionary word adjusts its permanent row; every other candidate
+/// adjusts its dynamic frequency row. The engine recomputes the canonical
+/// reading and text from its own candidate metadata and persists the result;
+/// it does not refresh candidates, so call
+/// [`yivacy_session_refresh_candidates`] afterwards to see the new ranking.
+/// `out_result` may be NULL; when non-NULL it receives an owned
+/// [`YivacyCandidateActionResult`] that must be released with
+/// [`yivacy_candidate_action_result_destroy`].
+///
+/// # Safety
+///
+/// `session` must be valid on its creator thread, and `out_result` must be
+/// null or a valid writable pointer.
+#[no_mangle]
+pub unsafe extern "C" fn yivacy_session_candidate_adjust_count(
+    session: *mut YivacySession,
+    candidate_id: u32,
+    delta: i64,
+    out_result: *mut *mut YivacyCandidateActionResult,
+) -> u32 {
+    ffi_guard(|| {
+        if !out_result.is_null() {
+            // SAFETY: `out_result` is non-null and writable per contract.
+            unsafe {
+                *out_result = null_mut();
+            }
+        }
+        if session.is_null() {
+            return Err(YivacyError::new(ErrorCode::InvalidHandle));
+        }
+        // SAFETY: `session` is non-null and uniquely borrowed for this call.
+        let session = unsafe { &mut *session };
+        let outcome = session
+            .inner
+            .apply_candidate_action(candidate_id, CandidateAction::AdjustCount { delta })?;
+        if !out_result.is_null() {
+            let boxed = Box::into_raw(Box::new(YivacyCandidateActionResult::new(outcome)));
+            // SAFETY: `out_result` is non-null and writable per contract.
+            unsafe {
+                *out_result = boxed;
+            }
+        }
+        Ok(())
+    })
+}
+
 /// Returns the read-only C view backed by `result`, or null if `result` is null.
 ///
 /// # Safety

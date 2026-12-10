@@ -473,7 +473,7 @@ macro_rules! yivacy_tests {
             let freq_entry = backup
                 .entries
                 .iter_mut()
-                .find(|e| e.layer == UserDictionaryLayer::Frequency)
+                .find(|e| e.layer == UserDictionaryLayer::Frequency && e.text == "数")
                 .unwrap();
             freq_entry.frequency = 10;
             freq_entry.effective_frequency = 5.0;
@@ -510,7 +510,7 @@ macro_rules! yivacy_tests {
             // Idempotent re-merge reports unchanged.
             let current_export = parse_user_export(&export_json(&conn, &limits).unwrap()).unwrap();
             let (second, _) = merge_export(&mut conn, current_export, &limits).unwrap();
-            assert_eq!(second.frequency.unchanged, 1);
+            assert_eq!(second.frequency.unchanged, 3);
             assert_eq!(second.frequency.updated, 0);
             assert_eq!(second.permanent.unchanged, 1);
             assert_eq!(second.permanent.updated, 0);
@@ -1077,10 +1077,18 @@ macro_rules! yivacy_tests {
             );
             assert_eq!(store.overlay().frequency("jiayi", "甲乙"), 3);
             let freq_page = store.dictionary_page(UserDictionaryLayer::Frequency, 0, 8, UserDictionarySort::Alphabetical, String::new()).unwrap();
-            assert_eq!(freq_page.total_count, 0);
+            // Each token of the multi-token phrase also keeps its own frequency row.
+            assert_eq!(freq_page.total_count, 2);
+            assert!(freq_page.entries.iter().any(|entry| entry.text == "甲" && entry.frequency == Some(3)));
+            assert!(freq_page.entries.iter().any(|entry| entry.text == "乙" && entry.frequency == Some(3)));
             let export: UserDataExport = serde_json::from_slice(&store.export_json().unwrap()).unwrap();
-            assert_eq!(export.entries[0].reading, ["jia", "yi"]);
-            assert_eq!(export.entries[0].frequency, 3);
+            let permanent_export = export
+                .entries
+                .iter()
+                .find(|entry| entry.layer == UserDictionaryLayer::Permanent && entry.text == "甲乙")
+                .expect("the promoted phrase keeps its permanent row");
+            assert_eq!(permanent_export.reading, ["jia", "yi"]);
+            assert_eq!(permanent_export.frequency, 3);
             drop(store);
 
             // Reopening with tighter count_limit clamps loaded overlay and preserves data.
@@ -1098,7 +1106,8 @@ macro_rules! yivacy_tests {
             assert!(count_only.entries.is_empty());
             drop(reopened);
 
-            // Follow-up FrequencyOnly commit increments permanent frequency without writing to user_entry,
+            // Follow-up FrequencyOnly commit increments permanent frequency, keeps the
+            // phrase out of user_entry, and only bumps the token rows,
             // and clearing Frequency preserves permanent frequency.
             let reopened = LearningStore::open_with_limits(db.path(), fast_retry_limits()).unwrap();
             let mut follow_up = path_event("jy", "甲乙", &[("j", "甲", &["jia"]), ("y", "乙", &["yi"])]);
@@ -1108,7 +1117,7 @@ macro_rules! yivacy_tests {
             reopened.flush().unwrap();
             let page = reopened.dictionary_page(UserDictionaryLayer::Permanent, 0, 8, UserDictionarySort::Alphabetical, String::new()).unwrap();
             assert_eq!(page.entries[0].frequency, Some(4));
-            assert_eq!(reopened.dictionary_page(UserDictionaryLayer::Frequency, 0, 8, UserDictionarySort::Alphabetical, String::new()).unwrap().total_count, 1);
+            assert_eq!(reopened.dictionary_page(UserDictionaryLayer::Frequency, 0, 8, UserDictionarySort::Alphabetical, String::new()).unwrap().total_count, 3);
             reopened.clear_dictionary(UserDictionaryClearScope::Frequency).unwrap();
             assert_eq!(reopened.dictionary_page(UserDictionaryLayer::Permanent, 0, 8, UserDictionarySort::Alphabetical, String::new()).unwrap().entries[0].frequency, Some(4));
         }

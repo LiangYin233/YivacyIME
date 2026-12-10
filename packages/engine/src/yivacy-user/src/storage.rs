@@ -527,7 +527,7 @@ pub(super) fn write_mutations(
             .map_err(map_io)?;
 
         for mutation in mutations {
-            if let Some(phrase) = &mutation.phrase {
+            for phrase in &mutation.phrases {
                 match phrase {
                     PhraseMutation::UpsertFrequency {
                         code,

@@ -546,6 +546,10 @@ fn extend_text_hash(mut hash: u64, text: &str) -> u64 {
     hash
 }
 
+/// Returns whether the whole candidate is one permanent user entry.
+///
+/// A composed sentence may contain user-word tokens, but only the complete
+/// candidate counts: partial matches never mark a composition as a user word.
 pub(super) fn candidate_has_permanent_user_entry(
     model: Option<&dyn ContextScoreSnapshot>,
     candidate_code: &str,
@@ -565,9 +569,6 @@ pub(super) fn candidate_has_permanent_user_entry(
         model.is_permanent_phrase(candidate_code, candidate_text)
             || (!canonical_reading_code.is_empty()
                 && model.is_permanent_phrase(&canonical_reading_code, candidate_text))
-            || token_path
-                .iter()
-                .any(|token| model.is_permanent_phrase(&token.code, &token.text))
     })
 }
 

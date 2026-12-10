@@ -204,8 +204,9 @@ macro_rules! yivacy_tests {
                 0
             );
 
-            // One-shot commit of a non-dictionary composed sentence ("你好汉语") does not enter
-            // Frequency or Permanent, but still records its internal context unigrams & bigrams.
+            // One-shot commit of a non-dictionary composed sentence ("你好汉语") adds one
+            // frequency row per token but no whole-sentence row, while still recording its
+            // internal context unigrams & bigrams.
             let composed = session.handle(Action::InsertText("nihaohanyu".into())).unwrap();
             let composed_id = composed
                 .candidates
@@ -215,13 +216,13 @@ macro_rules! yivacy_tests {
                 .id;
             session.commit_candidate(composed_id).unwrap();
             store.flush().unwrap();
-            assert_eq!(
-                store
-                    .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
-                    .unwrap()
-                    .total_count,
-                1
-            );
+            let composed_freq = store
+                .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
+                .unwrap();
+            assert_eq!(composed_freq.total_count, 3);
+            assert!(composed_freq.entries.iter().any(|entry| entry.text == "你好" && entry.frequency == Some(1)));
+            assert!(composed_freq.entries.iter().any(|entry| entry.text == "汉语" && entry.frequency == Some(1)));
+            assert!(!composed_freq.entries.iter().any(|entry| entry.text == "你好汉语"));
             assert_eq!(
                 store
                     .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
@@ -268,8 +269,11 @@ macro_rules! yivacy_tests {
             let freq_page = store
                 .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
                 .unwrap();
-            assert_eq!(freq_page.total_count, 2);
+            assert_eq!(freq_page.total_count, 5);
             assert!(freq_page.entries.iter().any(|entry| entry.text == "你好开心汉语" && entry.frequency == Some(1)));
+            assert!(freq_page.entries.iter().any(|entry| entry.text == "你好" && entry.frequency == Some(2)));
+            assert!(freq_page.entries.iter().any(|entry| entry.text == "开心" && entry.frequency == Some(1)));
+            assert!(freq_page.entries.iter().any(|entry| entry.text == "汉语" && entry.frequency == Some(2)));
             assert_eq!(
                 store
                     .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
@@ -321,7 +325,7 @@ macro_rules! yivacy_tests {
                     .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
                     .unwrap()
                     .total_count,
-                1
+                4
             );
 
             // Follow-up one-shot commit of the already-permanent phrase increments Permanent frequency.
@@ -340,6 +344,68 @@ macro_rules! yivacy_tests {
                 .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
                 .unwrap();
             assert_eq!(perm_after.entries[0].frequency, Some(4));
+            assert_eq!(
+                store
+                    .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
+                    .unwrap()
+                    .total_count,
+                4
+            );
+        }
+
+        #[test]
+        fn composed_sentence_counts_each_token_without_becoming_user_entry() {
+            let db = TempDb::new("token-frequency");
+            let store = Arc::new(LearningStore::open(db.path()).unwrap());
+            let engine = make_engine(Arc::clone(&store), ExtensionConfig::default());
+            let mut session = engine.new_session();
+
+            // Seed a permanent user word that also appears inside a composed sentence.
+            let bytes = r#"{"entries":[{"code":"nihao","text":"你好","reading":["ni","hao"],"weight":1}],"unsupported":0}"#.as_bytes();
+            store.import_permanent_dictionary(bytes, |_, _| false).unwrap();
+
+            let composed = session.handle(Action::InsertText("nihaohanyu".into())).unwrap();
+            let composed_candidate = composed
+                .candidates
+                .iter()
+                .find(|c| c.text == "你好汉语")
+                .expect("nihaohanyu composes 你好汉语");
+            // Only a whole user entry carries the User attribute; a composition of
+            // user-word tokens must not be marked as one.
+            assert!(!composed_candidate.has_attribute(yivacy_types::CandidateAttribute::User));
+            session.commit_candidate(composed_candidate.id).unwrap();
+            store.flush().unwrap();
+
+            // The user-word token keeps counting in its permanent row.
+            let permanent = store
+                .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
+                .unwrap();
+            assert_eq!(permanent.total_count, 1);
+            assert_eq!(permanent.entries[0].text, "你好");
+            assert_eq!(permanent.entries[0].frequency, Some(2));
+
+            // The ordinary dictionary token gains its own frequency row.
+            let frequency = store
+                .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
+                .unwrap();
+            assert_eq!(frequency.total_count, 1);
+            assert_eq!(frequency.entries[0].text, "汉语");
+            assert_eq!(frequency.entries[0].frequency, Some(1));
+
+            // A whole user word still carries the attribute and counts once, not twice.
+            let word = session.handle(Action::InsertText("nihao".into())).unwrap();
+            let user_word = word
+                .candidates
+                .iter()
+                .find(|c| c.text == "你好")
+                .expect("nihao recalls the user word");
+            assert!(user_word.has_attribute(yivacy_types::CandidateAttribute::User));
+            session.commit_candidate(user_word.id).unwrap();
+            store.flush().unwrap();
+            let permanent = store
+                .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
+                .unwrap();
+            assert_eq!(permanent.entries[0].frequency, Some(3));
             assert_eq!(
                 store
                     .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())

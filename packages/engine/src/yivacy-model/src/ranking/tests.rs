@@ -359,7 +359,7 @@ macro_rules! yivacy_tests {
                     staged.is_file().then_some(staged)
                 });
             NeuralReranker::open_from_bytes(
-                &std::fs::read(dir.join("yivacyime_lm_v2.int8.onnx")).unwrap(),
+                &std::fs::read(dir.join("yivacyime_lm_v3.int8.onnx")).unwrap(),
                 &std::fs::read(dir.join("tokenizer.json")).unwrap(),
                 &std::fs::read(dir.join("reranker.json")).unwrap(),
                 dylib.as_deref(),
@@ -471,6 +471,7 @@ macro_rules! yivacy_tests {
             ]);
             let mut parameters = EngineParameters::default();
             parameters.reranker.context_enabled = true;
+            parameters.reranker.min_code_len = 16;
             let params = Arc::new(parameters);
             let run = |context: &str| {
                 crate::refresh::refresh(
@@ -521,6 +522,7 @@ macro_rules! yivacy_tests {
             ]);
             let mut parameters = EngineParameters::default();
             parameters.reranker.context_enabled = true;
+            parameters.reranker.min_code_len = 16;
             let params = Arc::new(parameters);
             let out = crate::refresh::refresh(
                 &dict,
@@ -628,7 +630,9 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_syllables("今田天起", ["jin", "tian", "tian", "qi"], 120_000),
                 DictionaryEntry::from_syllables("今天天气", ["jin", "tian", "tian", "qi"], 100_000),
             ]);
-            let params = Arc::new(EngineParameters::default());
+            let mut parameters = EngineParameters::default();
+            parameters.reranker.min_code_len = 16;
+            let params = Arc::new(parameters);
 
             let short_out = crate::refresh::refresh(
                 &dict,

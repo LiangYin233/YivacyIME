@@ -29,7 +29,7 @@ macro_rules! yivacy_tests {
                     staged.is_file().then_some(staged)
                 });
             RerankerTestAssets {
-                onnx_bytes: std::fs::read(dir.join("yivacyime_lm_v2.int8.onnx")).unwrap(),
+                onnx_bytes: std::fs::read(dir.join("yivacyime_lm_v3.int8.onnx")).unwrap(),
                 tokenizer_bytes: std::fs::read(dir.join("tokenizer.json")).unwrap(),
                 weights_bytes: std::fs::read(dir.join("reranker.json")).unwrap(),
                 dylib_path,
@@ -247,13 +247,13 @@ macro_rules! yivacy_tests {
             }
             assert_close(
                 weights.score(&rows[0]).expect("finite features should score"),
-                17.8902,
+                8.853351,
                 1e-3,
                 "score0",
             );
             assert_close(
                 weights.score(&rows[1]).expect("finite features should score"),
-                24.8678,
+                14.127453,
                 1e-3,
                 "score1",
             );
@@ -281,8 +281,8 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn lm_score_cache_evicts_oldest_entries_and_keys_on_context() {
-            // Bounded FIFO eviction in LmScoreCache drops only oldest entries instead of clearing all.
+        fn lm_score_cache_evicts_least_recently_used_entries_and_keys_on_context() {
+            // Bounded LRU eviction in LmScoreCache drops only the least recently used entries.
             let mut cache = ort_backend::LmScoreCache::default();
             for i in 0..(ort_backend::MAX_NLL_CACHE_ENTRIES + 2) {
                 cache.insert((String::new(), format!("s{i}")), (i as f32, i as f32));
@@ -293,6 +293,13 @@ macro_rules! yivacy_tests {
             assert!(cache
                 .get("", &format!("s{}", ort_backend::MAX_NLL_CACHE_ENTRIES + 1))
                 .is_some());
+
+            // A read refreshes recency, so `s3` outlives the never-read `s4`.
+            assert!(cache.get("", "s3").is_some());
+            cache.insert((String::new(), "x0".to_owned()), (0.0, 0.0));
+            cache.insert((String::new(), "x1".to_owned()), (0.0, 0.0));
+            assert!(cache.get("", "s3").is_some());
+            assert!(cache.get("", "s4").is_none());
 
             // The same candidate under different left contexts must not share a cache entry.
             cache.insert(("上文".to_owned(), "候选".to_owned()), (1.0, 2.0));

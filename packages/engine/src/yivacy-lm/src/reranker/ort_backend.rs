@@ -8,7 +8,6 @@ use ort::session::Session;
 use ort::value::Tensor;
 use rustc_hash::FxHashMap as HashMap;
 use std::borrow::Borrow;
-use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -67,30 +66,49 @@ impl Hash for dyn CacheKey + '_ {
     }
 }
 
+#[derive(Clone, Copy)]
+struct CacheEntry {
+    score: (f32, f32),
+    last_used: u64,
+}
+
 #[derive(Default)]
 pub(super) struct LmScoreCache {
-    entries: HashMap<(String, String), (f32, f32)>,
-    order: VecDeque<(String, String)>,
+    entries: HashMap<(String, String), CacheEntry>,
+    tick: u64,
 }
 
 impl LmScoreCache {
-    pub(super) fn get(&self, left_context: &str, text: &str) -> Option<(f32, f32)> {
+    pub(super) fn get(&mut self, left_context: &str, text: &str) -> Option<(f32, f32)> {
         let lookup = (left_context, text);
-        self.entries.get(&lookup as &dyn CacheKey).copied()
+        self.tick += 1;
+        let tick = self.tick;
+        let entry = self.entries.get_mut(&lookup as &dyn CacheKey)?;
+        entry.last_used = tick;
+        Some(entry.score)
     }
 
     pub(super) fn insert(&mut self, key: (String, String), score: (f32, f32)) {
+        self.tick += 1;
+        let entry = CacheEntry {
+            score,
+            last_used: self.tick,
+        };
         if let Some(existing) = self.entries.get_mut(&key) {
-            *existing = score;
+            *existing = entry;
             return;
         }
         if self.entries.len() >= MAX_NLL_CACHE_ENTRIES {
-            if let Some(evicted) = self.order.pop_front() {
-                self.entries.remove(&evicted);
+            let victim = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(key, _)| key.clone());
+            if let Some(victim) = victim {
+                self.entries.remove(&victim);
             }
         }
-        self.order.push_back(key.clone());
-        self.entries.insert(key, score);
+        self.entries.insert(key, entry);
     }
 }
 
@@ -196,7 +214,7 @@ impl OrtLmScorer {
         let mut uncached_texts: Vec<&str> = Vec::new();
 
         {
-            let cache = self
+            let mut cache = self
                 .cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);

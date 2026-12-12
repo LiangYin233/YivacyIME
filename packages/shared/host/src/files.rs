@@ -8,7 +8,7 @@ use std::sync::Arc;
 use tempfile::NamedTempFile;
 use yivacy_rime_import::{dictionary_source_parts, DictionarySourceInput};
 
-pub const RERANKER_ONNX_FILE: &str = "yivacyime_lm_v2.int8.onnx";
+pub const RERANKER_ONNX_FILE: &str = "yivacyime_lm_v3.int8.onnx";
 pub const RERANKER_TOKENIZER_FILE: &str = "tokenizer.json";
 pub const RERANKER_WEIGHTS_FILE: &str = "reranker.json";
 

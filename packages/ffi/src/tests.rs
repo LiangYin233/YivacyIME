@@ -939,7 +939,7 @@ macro_rules! yivacy_tests {
                     staged.is_file().then_some(staged)
                 });
             let dylib = dylib.map(|path| CString::new(path.to_str().unwrap()).unwrap());
-            let onnx = std::fs::read(dir.join("yivacyime_lm_v2.int8.onnx")).unwrap();
+            let onnx = std::fs::read(dir.join("yivacyime_lm_v3.int8.onnx")).unwrap();
             let tokenizer = std::fs::read(dir.join("tokenizer.json")).unwrap();
             let weights = std::fs::read(dir.join("reranker.json")).unwrap();
 

@@ -1223,7 +1223,7 @@ macro_rules! yivacy_tests {
                 });
             let dir = root.join("assets/reranker");
             let reranker = yivacy_lm::NeuralReranker::open_from_bytes(
-                &std::fs::read(dir.join("yivacyime_lm_v2.int8.onnx")).unwrap(),
+                &std::fs::read(dir.join("yivacyime_lm_v3.int8.onnx")).unwrap(),
                 &std::fs::read(dir.join("tokenizer.json")).unwrap(),
                 &std::fs::read(dir.join("reranker.json")).unwrap(),
                 dylib.as_deref(),
@@ -2623,7 +2623,7 @@ macro_rules! yivacy_tests {
                 });
             let dir = root.join("assets/reranker");
             let reranker = yivacy_lm::NeuralReranker::open_from_bytes(
-                &std::fs::read(dir.join("yivacyime_lm_v2.int8.onnx")).unwrap(),
+                &std::fs::read(dir.join("yivacyime_lm_v3.int8.onnx")).unwrap(),
                 &std::fs::read(dir.join("tokenizer.json")).unwrap(),
                 &std::fs::read(dir.join("reranker.json")).unwrap(),
                 dylib.as_deref(),

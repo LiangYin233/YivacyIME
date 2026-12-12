@@ -1,29 +1,38 @@
-### 1. ONNX Runtime (onnxruntime.dll)
+### 1. LCCC (Large-scale Cleaned Chinese Conversation)
 
-- Project: https://github.com/microsoft/onnxruntime
-- Copyright: Microsoft Corporation
-- License: MIT License
+- Source: https://huggingface.co/datasets/silver/lccc
+- License: MIT
 
-### 2. YivacyIME-LM Training Corpora
+### 2. Fineweb-Edu-Chinese-V2.1
 
-The bundled `yivacyime_lm_v2.int8.onnx` language model was trained on the following open datasets:
+- Source: https://huggingface.co/datasets/opencsg/Fineweb-Edu-Chinese-V2.1
+- License: Apache-2.0
 
-- **LCCC (Large-scale Cleaned Chinese Conversation)**
-  - Source: https://huggingface.co/datasets/silver/lccc
-  - License: MIT
-- **Fineweb-Edu-Chinese-V2.1**
-  - Source: https://huggingface.co/datasets/opencsg/Fineweb-Edu-Chinese-V2.1
-  - License: Apache-2.0
-- **SmolTalk-Chinese (everyday subset)**
-  - Source: https://huggingface.co/datasets/OpenCSG/SmolTalk-Chinese
-  - License: Apache-2.0
-- **Chinese Wikipedia (20231101.zh)**
-  - Source: https://huggingface.co/datasets/wikimedia/wikipedia
-  - License: CC BY-SA 3.0 (https://creativecommons.org/licenses/by-sa/3.0/)
-  - Attribution: text from Wikipedia contributors, https://zh.wikipedia.org; contributor lists are available in each article's page history.
+### 3. SmolTalk-Chinese (everyday subset)
 
-### 3. License terms for the training corpora
+- Source: https://huggingface.co/datasets/OpenCSG/SmolTalk-Chinese
+- License: Apache-2.0
 
-- LCCC is licensed under the MIT License; the corpus authors retain their copyright.
-- Fineweb-Edu-Chinese-V2.1 and SmolTalk-Chinese are licensed under the Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0); they are credited to OpenCSG.
-- Chinese Wikipedia text is licensed under CC BY-SA 3.0. The model file `yivacyime_lm_v2.int8.onnx` is a model trained on this data. The model file is distributed under CC BY-SA 3.0 (the rest of YivacyIME stays under the MIT License).
+### 4. Chinese Wikipedia (20231101.zh)
+
+- Source: https://huggingface.co/datasets/wikimedia/wikipedia
+- License: CC BY-SA 3.0
+- Attribution: Wikipedia contributors, Wikimedia Foundation
+
+### 4.1 pinyin-data（多音字读音表）
+
+- Source: https://github.com/mozillazg/pinyin-data
+- License: MIT
+- Usage: data/pinyin_data.txt 与 Rust pinyin crate 0.11.0 使用同一份读音数据，
+  用于 Python 特征工程与引擎多音字解析 100% 对齐。
+
+### 5. Wanxiang Pinyin dictionaries (万象拼音)
+
+- Source: https://github.com/amzxyz/rime-wanxiang-data and https://github.com/amzxyz/RIME-LMDG
+- License: CC-BY-4.0
+- Attribution: rime-wanxiang (万象拼音) by amzxyz and contributors
+
+### 6. Wanxiang grammar model
+- Source: https://github.com/amzxyz/rime_wanxiang
+- License: CC-BY-4.0
+- Attribution: rime-wanxiang (万象拼音) by amzxyz and contributors

@@ -294,10 +294,15 @@ impl<'a> CandidateRanker<'a> {
     }
 
     pub(super) fn classify_candidate(&self, entry: &RankedEntry) -> CandidateRole {
-        let candidate = &entry.candidate;
-        if yivacy_types::is_single_candidate_char(&candidate.text) {
+        if yivacy_types::is_single_candidate_char(&entry.candidate.text) {
             return CandidateRole::SingleChar;
         }
+        self.classify_structural_role(entry)
+    }
+
+    /// Never yields [`CandidateRole::SingleChar`].
+    fn classify_structural_role(&self, entry: &RankedEntry) -> CandidateRole {
+        let candidate = &entry.candidate;
         if candidate.is_correction() {
             return CandidateRole::Correction;
         }
@@ -531,7 +536,12 @@ impl<'a> CandidateRanker<'a> {
                 }
             }
             CandidateRole::PartialWord => 5,
-            CandidateRole::SingleChar => 6,
+            CandidateRole::SingleChar => self.display_tier(
+                entry,
+                self.classify_structural_role(entry),
+                has_complete_exact_non_abbr,
+                demote_corrections,
+            ),
         }
     }
 

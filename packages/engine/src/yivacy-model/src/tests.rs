@@ -1975,8 +1975,23 @@ macro_rules! yivacy_tests {
             let xian_split_texts = texts(&xian_split);
             assert_eq!(xian_split_texts[0], "西安");
 
-            // Multi-letter abbreviations and multi-syllable queries retain non-single-first, single-last.
-            for code in ["nh", "sh", "nihaoma"] {
+            // Single characters tier with their structural role: a full-coverage single
+            // char leads alongside exact words, while single chars covering only part of
+            // the input stay behind every word.
+            let sh = run("sh", None);
+            let sh_texts = texts(&sh);
+            assert_eq!(sh_texts[0], "是", "got {sh_texts:?}");
+            let last_word = sh_texts
+                .iter()
+                .rposition(|t| t.chars().count() > 1)
+                .unwrap();
+            assert!(
+                sh_texts[last_word + 1..].iter().all(|t| t.chars().count() == 1),
+                "got {sh_texts:?}"
+            );
+
+            // Queries whose single characters only cover part of the input keep words ahead.
+            for code in ["nh", "nihaoma"] {
                 let out = run(code, None);
                 let out_texts = texts(&out);
                 let first_single = out_texts
@@ -1985,10 +2000,6 @@ macro_rules! yivacy_tests {
                     .unwrap();
                 assert!(
                     out_texts[..first_single].iter().all(|t| t.chars().count() > 1),
-                    "code={code} got {out_texts:?}"
-                );
-                assert!(
-                    out_texts[first_single..].iter().all(|t| t.chars().count() == 1),
                     "code={code} got {out_texts:?}"
                 );
             }

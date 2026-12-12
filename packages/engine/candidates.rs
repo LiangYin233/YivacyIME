@@ -7,10 +7,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_extensions::ExtensionTrigger;
-use yivacy_model::RefreshedCandidate;
-use yivacy_rules::{CandidateOverride, CandidateOverrideKind, OpenCcProfile};
+use yivacy_rules::{CandidateOverrideKind, OpenCcProfile};
 use yivacy_types::{
-    authoritative_reading, is_cancelled, learning_phrase_code, Candidate, CandidateAttribute,
+    is_cancelled, lookup_candidate_override, Candidate, CandidateAttribute, CandidateMetadata,
     CandidateSource, ContextScoreSnapshot, ErrorCode, LearningSelectionSignal, LearningToken,
     YivacyError,
 };
@@ -84,12 +83,6 @@ impl CandidateQuery {
             cancellation: self.cancellation,
         }))
     }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct CandidateMetadata {
-    pub(super) canonical_text: String,
-    pub(super) token_path: Vec<LearningToken>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -168,41 +161,6 @@ pub(super) fn take_candidate_id(next_id: &mut u32) -> Result<u32, YivacyError> {
     Ok(id)
 }
 
-/// Recomputes the canonical reading that keys one candidate's override.
-///
-/// Mirrors the writer's `learning_phrase_code`, so a stored override and a
-/// freshly derived key agree for the same decoded token path.
-pub(super) fn override_code(raw_code: &str, token_path: &[LearningToken]) -> String {
-    let tokens: Vec<&LearningToken> = token_path.iter().collect();
-    learning_phrase_code(
-        &raw_code.to_ascii_lowercase(),
-        &authoritative_reading(&tokens),
-    )
-}
-
-/// Looks a candidate's override up under its canonical reading, then its raw code.
-///
-/// Returns the stored reading together with the override, so a caller can clear
-/// exactly the row the lookup found.
-pub(super) fn lookup_override(
-    snapshot: &dyn ContextScoreSnapshot,
-    raw_code: &str,
-    canonical_text: &str,
-    token_path: &[LearningToken],
-) -> Option<(String, CandidateOverride)> {
-    let code = override_code(raw_code, token_path);
-    let raw_code = raw_code.to_ascii_lowercase();
-    snapshot
-        .candidate_override(&code, canonical_text)
-        .map(|entry| (code.clone(), entry))
-        .or_else(|| {
-            (code != raw_code)
-                .then(|| snapshot.candidate_override(&raw_code, canonical_text))
-                .flatten()
-                .map(|entry| (raw_code, entry))
-        })
-}
-
 pub(super) fn default_commit_candidate(
     candidates: &[Candidate],
     input_code_len: usize,
@@ -249,7 +207,7 @@ fn promote_pinned(
         learning
             .metadata(candidate.id)
             .and_then(|metadata| {
-                lookup_override(
+                lookup_candidate_override(
                     snapshot,
                     &candidate.code,
                     &metadata.canonical_text,
@@ -435,26 +393,15 @@ impl Engine {
         }
         let mut pending: Vec<(Candidate, Option<CandidateMetadata>)> =
             Vec::with_capacity(output.candidates.len() + 1);
-        for refreshed in output.candidates {
-            let RefreshedCandidate {
-                mut candidate,
-                mut canonical_text,
-                token_path,
-            } = refreshed;
+        for (mut candidate, mut metadata) in output.candidates {
             if candidate.source == CandidateSource::Fallback
                 && usize::from(candidate.consumed_code_len) == input.code.chars().count()
                 && candidate.text.eq_ignore_ascii_case(&input.code)
             {
                 candidate.text = input.code.clone();
-                canonical_text = input.code.clone();
+                metadata.canonical_text = input.code.clone();
             }
-            pending.push((
-                candidate,
-                Some(CandidateMetadata {
-                    canonical_text,
-                    token_path,
-                }),
-            ));
+            pending.push((candidate, Some(metadata)));
         }
         if !self.inject_presentation_candidates(
             &mut pending,

@@ -2648,6 +2648,7 @@ macro_rules! yivacy_tests {
         use yivacy_dict::{DictionaryEntry, MemoryDictionary};
         use yivacy_extensions::{ExtensionResources, LocalDateTime};
         use yivacy_rules::{CandidateOverrideKind, EngineParameters, ExtensionConfig};
+        use yivacy_types::candidate_override_code;
         use yivacy_user::LearningStore;
 
         struct TempComputeDb(std::path::PathBuf);
@@ -2731,7 +2732,7 @@ macro_rules! yivacy_tests {
                 .learning
                 .metadata(candidate.id)
                 .expect("dictionary candidates carry decoded metadata");
-            override_code(&candidate.code, &metadata.token_path)
+            candidate_override_code(&candidate.code, &metadata.token_path)
         }
 
         #[test]

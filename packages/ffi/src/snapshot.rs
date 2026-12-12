@@ -12,7 +12,7 @@ use crate::{
 use std::ffi::{c_char, CString};
 use std::ptr::null;
 use yivacy_engine::{
-    CandidateAttribute, CandidateSource, CommitResult, Snapshot, SnapshotStatus, TeardownPolicy,
+    CandidateAttribute, CandidateSource, Snapshot, SnapshotStatus, TeardownPolicy,
 };
 
 /// C-compatible projection of one candidate row.
@@ -130,7 +130,6 @@ fn attributes_mask(attributes: &[CandidateAttribute]) -> u32 {
 impl YivacySnapshot {
     pub(crate) fn from_engine(
         snapshot: &Snapshot,
-        committed: Option<&CommitResult>,
         candidates_current: bool,
         candidates_changed: bool,
         teardown_policy: TeardownPolicy,
@@ -139,6 +138,7 @@ impl YivacySnapshot {
         let preedit_ptr = preedit_cstr.as_ptr();
         let cursor_utf8_bytes = utf16_to_utf8_offset(&snapshot.preedit, snapshot.cursor_utf16);
 
+        let committed = snapshot.committed.as_ref();
         let committed_cstr = committed.map(|c| to_cstring_lossy(&c.text));
         let committed_view = match (committed, committed_cstr.as_ref()) {
             (Some(c), Some(cstr)) => YivacyCommitView {

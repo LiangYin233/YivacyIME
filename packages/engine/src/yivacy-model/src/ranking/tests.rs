@@ -417,7 +417,7 @@ macro_rules! yivacy_tests {
 
             let default_params = Arc::new(EngineParameters::default());
             let baseline = run(None, &default_params);
-            assert_eq!(baseline.candidates[0].candidate.text, "今天天气真豪");
+            assert_eq!(baseline.candidates[0].0.text, "今天天气真豪");
 
             // Check both the default cap and a tight cap (max_candidates <= sentence_limit)
             // so post-rerank stem deduplication runs regardless of max_candidates.
@@ -425,19 +425,19 @@ macro_rules! yivacy_tests {
             tight.reranker.max_candidates = 2;
             for params in [default_params, Arc::new(tight)] {
                 let reranked = run(Some(&reranker), &params);
-                assert_eq!(reranked.candidates[0].candidate.text, "今天天气真好");
+                assert_eq!(reranked.candidates[0].0.text, "今天天气真好");
                 assert!(reranked.candidates[0]
-                    .candidate
+                    .0
                     .has_attribute(CandidateAttribute::Onnx));
 
                 let sentences: Vec<&str> = reranked
                     .candidates
                     .iter()
                     .filter(|entry| {
-                        entry.candidate.consumed_code_len == 20
-                            && entry.candidate.text.chars().count() == 6
+                        entry.0.consumed_code_len == 20
+                            && entry.0.text.chars().count() == 6
                     })
-                    .map(|entry| entry.candidate.text.as_str())
+                    .map(|entry| entry.0.text.as_str())
                     .collect();
                 assert!(
                     sentences.len()
@@ -500,14 +500,14 @@ macro_rules! yivacy_tests {
             assert!(!plain
                 .candidates
                 .iter()
-                .any(|entry| entry.candidate.has_attribute(CandidateAttribute::Onnx)));
+                .any(|entry| entry.0.has_attribute(CandidateAttribute::Onnx)));
 
             // With one, the ambiguous phrase is reranked.
             let conditioned = run("我们刚才在讨论");
             assert!(conditioned
                 .candidates
                 .iter()
-                .any(|entry| entry.candidate.has_attribute(CandidateAttribute::Onnx)));
+                .any(|entry| entry.0.has_attribute(CandidateAttribute::Onnx)));
         }
 
         #[cfg(feature = "neural-reranker")]
@@ -543,11 +543,11 @@ macro_rules! yivacy_tests {
             )
             .unwrap()
             .unwrap();
-            assert_eq!(out.candidates[0].candidate.text, "今田天起");
+            assert_eq!(out.candidates[0].0.text, "今田天起");
             assert!(!out
                 .candidates
                 .iter()
-                .any(|entry| entry.candidate.has_attribute(CandidateAttribute::Onnx)));
+                .any(|entry| entry.0.has_attribute(CandidateAttribute::Onnx)));
         }
 
         #[cfg(feature = "neural-reranker")]
@@ -653,9 +653,9 @@ macro_rules! yivacy_tests {
             )
             .unwrap()
             .unwrap();
-            assert_eq!(short_out.candidates[0].candidate.text, "拟好");
+            assert_eq!(short_out.candidates[0].0.text, "拟好");
             assert!(!short_out.candidates[0]
-                .candidate
+                .0
                 .has_attribute(CandidateAttribute::Onnx));
 
             // A 4-char phrase (code_len = 14) only reranks when a left context is
@@ -679,9 +679,9 @@ macro_rules! yivacy_tests {
             )
             .unwrap()
             .unwrap();
-            assert_eq!(phrase_out.candidates[0].candidate.text, "今田天起");
+            assert_eq!(phrase_out.candidates[0].0.text, "今田天起");
             assert!(!phrase_out.candidates[0]
-                .candidate
+                .0
                 .has_attribute(CandidateAttribute::Onnx));
 
             let baseline_sent = crate::refresh::refresh(
@@ -703,9 +703,9 @@ macro_rules! yivacy_tests {
             )
             .unwrap()
             .unwrap();
-            assert_eq!(baseline_sent.candidates[0].candidate.text, "今田天起真好");
+            assert_eq!(baseline_sent.candidates[0].0.text, "今田天起真好");
             assert!(!baseline_sent.candidates[0]
-                .candidate
+                .0
                 .has_attribute(CandidateAttribute::Onnx));
 
             let sent_out = crate::refresh::refresh(
@@ -727,9 +727,9 @@ macro_rules! yivacy_tests {
             )
             .unwrap()
             .unwrap();
-            assert_eq!(sent_out.candidates[0].candidate.text, "今天天气真好");
+            assert_eq!(sent_out.candidates[0].0.text, "今天天气真好");
             assert!(sent_out.candidates[0]
-                .candidate
+                .0
                 .has_attribute(CandidateAttribute::Onnx));
         }
 
@@ -770,15 +770,15 @@ macro_rules! yivacy_tests {
             )
             .unwrap()
             .unwrap();
-            assert_eq!(full_out.candidates[0].candidate.text, "今天天气真好");
+            assert_eq!(full_out.candidates[0].0.text, "今天天气真好");
             assert!(full_out.candidates[0]
-                .candidate
+                .0
                 .has_attribute(CandidateAttribute::Onnx));
             let composed_sentences: Vec<_> = full_out
                 .candidates
                 .iter()
                 .filter(|c| {
-                    c.candidate.consumed_code_len == 20 && c.candidate.text.chars().count() == 6
+                    c.0.consumed_code_len == 20 && c.0.text.chars().count() == 6
                 })
                 .collect();
             assert!(
@@ -844,10 +844,10 @@ macro_rules! yivacy_tests {
             let user_entry = user_out
                 .candidates
                 .iter()
-                .find(|c| c.candidate.text == "今田天起真好")
+                .find(|c| c.0.text == "今田天起真好")
                 .expect("user phrase should remain in output");
-            assert!(user_entry.candidate.has_attribute(CandidateAttribute::User));
-            assert!(!user_entry.candidate.has_attribute(CandidateAttribute::Onnx));
+            assert!(user_entry.0.has_attribute(CandidateAttribute::User));
+            assert!(!user_entry.0.has_attribute(CandidateAttribute::Onnx));
 
             // Incomplete spelling (>= 20 chars) must not trigger ONNX reranker.
             let incomplete_out = crate::refresh::refresh(
@@ -872,7 +872,7 @@ macro_rules! yivacy_tests {
             assert!(!incomplete_out
                 .candidates
                 .iter()
-                .any(|c| c.candidate.has_attribute(CandidateAttribute::Onnx)));
+                .any(|c| c.0.has_attribute(CandidateAttribute::Onnx)));
 
         }
     };

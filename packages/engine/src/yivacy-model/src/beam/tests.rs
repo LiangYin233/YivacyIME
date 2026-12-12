@@ -208,13 +208,13 @@ macro_rules! yivacy_tests {
             )
             .unwrap()
             .unwrap();
-            assert_eq!(refreshed.candidates[0].candidate.text, "唐装吗");
+            assert_eq!(refreshed.candidates[0].0.text, "唐装吗");
             assert_eq!(
-                usize::from(refreshed.candidates[0].candidate.consumed_code_len),
+                usize::from(refreshed.candidates[0].0.consumed_code_len),
                 "tangzhuangma".len()
             );
             assert!(!refreshed.candidates[0]
-                .candidate
+                .0
                 .attributes
                 .contains(&yivacy_types::CandidateAttribute::Correction));
 
@@ -243,19 +243,19 @@ macro_rules! yivacy_tests {
             )
             .unwrap()
             .unwrap();
-            assert_eq!(refreshed_gram.candidates[0].candidate.text, "唐装吗");
+            assert_eq!(refreshed_gram.candidates[0].0.text, "唐装吗");
             assert!(!refreshed_gram.candidates[0]
-                .candidate
+                .0
                 .attributes
                 .contains(&yivacy_types::CandidateAttribute::Correction));
             for item in &refreshed_gram.candidates {
                 if item
-                    .candidate
+                    .0
                     .attributes
                     .contains(&yivacy_types::CandidateAttribute::Correction)
                 {
                     assert!(!item
-                        .candidate
+                        .0
                         .attributes
                         .contains(&yivacy_types::CandidateAttribute::Abbreviation));
                 }
@@ -1276,7 +1276,7 @@ macro_rules! yivacy_tests {
             )
             .unwrap()
             .unwrap();
-            assert_eq!(baseline.candidates[0].candidate.text, "添气");
+            assert_eq!(baseline.candidates[0].0.text, "添气");
 
             let reranked = crate::refresh::refresh(
                 &dict,
@@ -1297,9 +1297,9 @@ macro_rules! yivacy_tests {
             )
             .unwrap()
             .unwrap();
-            assert_eq!(reranked.candidates[0].candidate.text, "天气");
+            assert_eq!(reranked.candidates[0].0.text, "天气");
             assert!(reranked.candidates[0]
-                .candidate
+                .0
                 .attributes
                 .contains(&CandidateAttribute::Gram));
         }

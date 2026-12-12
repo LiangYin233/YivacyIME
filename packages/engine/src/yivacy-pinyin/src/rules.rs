@@ -9,10 +9,10 @@ use yivacy_rules::{ranking_defaults, AbbreviationConfig, EngineParameters, Fuzzy
 /// Compiled runtime spelling rules consumed by pinyin graphs and dictionary queries.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SpellingRules {
-    abbreviation_configs: Vec<AbbreviationConfig>,
     pub(crate) fuzzy: FuzzyPinyinConfig,
     pub(crate) fuzzy_penalty_q16: i32,
     pub(crate) abbreviations: BTreeMap<&'static str, Vec<&'static str>>,
+    pub(crate) abbreviation_prefix_lengths: HashMap<&'static str, Vec<usize>>,
     pub(crate) one_edit_variants: HashMap<String, Vec<(&'static str, i32)>>,
     pub(crate) fuzzy_equivalents: HashMap<&'static str, Vec<&'static str>>,
 }
@@ -21,13 +21,19 @@ impl SpellingRules {
     /// Builds runtime spelling and correction tables from `parameters`.
     pub fn new(parameters: &EngineParameters) -> Self {
         let mut abbreviations = BTreeMap::<&'static str, Vec<&'static str>>::new();
+        let mut abbreviation_prefix_lengths = HashMap::<&'static str, Vec<usize>>::new();
         for syllable in PINYIN_RULES.syllables.iter().copied() {
+            let mut lengths = Vec::new();
             Self::visit_prefixes(&parameters.pinyin.abbreviations, syllable, |length| {
+                lengths.push(length);
                 abbreviations
                     .entry(&syllable[..length])
                     .or_default()
                     .push(syllable);
             });
+            if !lengths.is_empty() {
+                abbreviation_prefix_lengths.insert(syllable, lengths);
+            }
         }
         for targets in abbreviations.values_mut() {
             targets.sort_unstable();
@@ -38,10 +44,10 @@ impl SpellingRules {
         let fuzzy_equivalents = build_fuzzy_equivalents(fuzzy);
         let fuzzy_penalty_q16 = (ranking_defaults::CORRECTION_EDIT_PENALTY_Q16 / 4).max(1);
         Self {
-            abbreviation_configs: parameters.pinyin.abbreviations.clone(),
             fuzzy,
             fuzzy_penalty_q16,
             abbreviations,
+            abbreviation_prefix_lengths,
             one_edit_variants,
             fuzzy_equivalents,
         }
@@ -63,8 +69,11 @@ impl SpellingRules {
         }
     }
 
+    /// Visits the abbreviation prefix lengths of one canonical syllable.
     pub fn for_each_abbreviation_prefix(&self, syllable: &str, visit: impl FnMut(usize)) {
-        Self::visit_prefixes(&self.abbreviation_configs, syllable, visit)
+        if let Some(lengths) = self.abbreviation_prefix_lengths.get(syllable) {
+            lengths.iter().copied().for_each(visit);
+        }
     }
 
     pub fn fuzzy_equivalents(&self, syllable: &str) -> &[&'static str] {

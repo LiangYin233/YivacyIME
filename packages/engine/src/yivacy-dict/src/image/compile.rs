@@ -56,7 +56,7 @@ impl DictionaryBuilder {
             }
         }
         entry.weight = entry.weight.max(0);
-        if entry.reading_is_authoritative {
+        if !entry.syllables.is_empty() {
             let canonical: Vec<String> = entry
                 .syllables
                 .iter()

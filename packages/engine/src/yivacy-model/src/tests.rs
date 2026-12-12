@@ -53,7 +53,6 @@ pub(crate) fn make_dict(rows: &[(&str, &str, i32, &[&str])]) -> MemoryDictionary
                 text: (*text).to_owned(),
                 code: (*code).to_owned(),
                 syllables: reading.iter().map(|s| (*s).to_owned()).collect(),
-                reading_is_authoritative: !reading.is_empty(),
                 weight: *weight,
                 annotation: None,
             }),
@@ -722,7 +721,6 @@ macro_rules! yivacy_tests {
                     text: format!("词{i:02}"),
                     code: format!("ni{}", char::from(b'a' + (i % 26) as u8)),
                     syllables: Vec::new(),
-                    reading_is_authoritative: false,
                     weight: (1 + (i % 10)) as i32,
                     annotation: None,
                 })
@@ -731,7 +729,6 @@ macro_rules! yivacy_tests {
                 text: "你好".into(),
                 code: "nihao".into(),
                 syllables: vec!["ni".into(), "hao".into()],
-                reading_is_authoritative: true,
                 weight: 10_000,
                 annotation: None,
             });
@@ -898,9 +895,9 @@ macro_rules! yivacy_tests {
             .unwrap()
             .unwrap();
 
-            assert!(out.candidates.iter().any(|c| c.candidate.text == "你好" && !c.token_path.is_empty()));
-            assert!(out.candidates.iter().any(|c| c.candidate.text == "泥嚎"));
-            assert!(!out.candidates.iter().any(|c| c.candidate.text == "你好吗"));
+            assert!(out.candidates.iter().any(|c| c.0.text == "你好" && !c.1.token_path.is_empty()));
+            assert!(out.candidates.iter().any(|c| c.0.text == "泥嚎"));
+            assert!(!out.candidates.iter().any(|c| c.0.text == "你好吗"));
 
             let incomplete_out = refresh(
                 &dict,
@@ -921,8 +918,8 @@ macro_rules! yivacy_tests {
             )
             .unwrap()
             .unwrap();
-            assert!(incomplete_out.candidates.iter().any(|c| c.candidate.text == "你好吗"));
-            assert!(incomplete_out.candidates.iter().any(|c| c.candidate.text == "拟好"));
+            assert!(incomplete_out.candidates.iter().any(|c| c.0.text == "你好吗"));
+            assert!(incomplete_out.candidates.iter().any(|c| c.0.text == "拟好"));
 
             let fallback = refresh(
                 &dict,
@@ -944,7 +941,7 @@ macro_rules! yivacy_tests {
             .unwrap()
             .unwrap();
             assert_eq!(fallback.candidates.len(), 1);
-            assert_eq!(fallback.candidates[0].candidate.source, yivacy_types::CandidateSource::Fallback);
+            assert_eq!(fallback.candidates[0].0.source, yivacy_types::CandidateSource::Fallback);
 
             let cancelled = AtomicBool::new(true);
             assert!(refresh(
@@ -1003,7 +1000,7 @@ macro_rules! yivacy_tests {
             let full_texts: Vec<_> = full
                 .candidates
                 .iter()
-                .map(|c| c.candidate.text.as_str())
+                .map(|c| c.0.text.as_str())
                 .collect();
             assert!(full_texts.contains(&"随报"), "got {full_texts:?}");
             assert!(full_texts.contains(&"随"), "clean boundary partial char kept: {full_texts:?}");
@@ -1034,7 +1031,7 @@ macro_rules! yivacy_tests {
             let incomplete_texts: Vec<_> = incomplete
                 .candidates
                 .iter()
-                .map(|c| c.candidate.text.as_str())
+                .map(|c| c.0.text.as_str())
                 .collect();
             assert!(incomplete_texts.contains(&"随报"), "got {incomplete_texts:?}");
             assert!(incomplete_texts.contains(&"随便"), "got {incomplete_texts:?}");
@@ -1091,21 +1088,21 @@ macro_rules! yivacy_tests {
             .unwrap()
             .unwrap();
 
-            let texts: Vec<_> = out.candidates.iter().map(|c| c.candidate.text.as_str()).collect();
+            let texts: Vec<_> = out.candidates.iter().map(|c| c.0.text.as_str()).collect();
             let sentence_count = out
                 .candidates
                 .iter()
-                .filter(|c| c.candidate.consumed_code_len == 7 && c.candidate.text.chars().count() == 3)
+                .filter(|c| c.0.consumed_code_len == 7 && c.0.text.chars().count() == 3)
                 .count();
             let partial_count = out
                 .candidates
                 .iter()
-                .filter(|c| c.candidate.consumed_code_len < 7 && c.candidate.text.chars().count() > 1)
+                .filter(|c| c.0.consumed_code_len < 7 && c.0.text.chars().count() > 1)
                 .count();
             let single_count = out
                 .candidates
                 .iter()
-                .filter(|c| c.candidate.text.chars().count() == 1 && c.candidate.consumed_code_len == 2)
+                .filter(|c| c.0.text.chars().count() == 1 && c.0.consumed_code_len == 2)
                 .count();
 
             assert_eq!(
@@ -1143,10 +1140,10 @@ macro_rules! yivacy_tests {
             )
             .unwrap()
             .unwrap();
-            assert_eq!(single_syllable.candidates[0].candidate.text, "你");
+            assert_eq!(single_syllable.candidates[0].0.text, "你");
             assert!(single_syllable.candidates[..7]
                 .iter()
-                .all(|c| c.candidate.text.chars().count() == 1));
+                .all(|c| c.0.text.chars().count() == 1));
 
             // An exact full-input word leading at rank 0 limits front composed sentences to 1.
             let exact_dict = make_dict(&[
@@ -1181,7 +1178,7 @@ macro_rules! yivacy_tests {
             let exact_texts: Vec<_> = exact_out
                 .candidates
                 .iter()
-                .map(|c| c.candidate.text.as_str())
+                .map(|c| c.0.text.as_str())
                 .collect();
             assert_eq!(exact_texts[0], "你好吗");
             assert!(exact_texts.iter().any(|t| *t == "你好"));
@@ -1242,7 +1239,7 @@ macro_rules! yivacy_tests {
                 .candidates
                 .iter()
                 .filter(|c| {
-                    c.candidate.consumed_code_len == 5 && c.candidate.text.starts_with("词组")
+                    c.0.consumed_code_len == 5 && c.0.text.starts_with("词组")
                 })
                 .count();
             assert_eq!(exact_word_count, 40);
@@ -1251,7 +1248,7 @@ macro_rules! yivacy_tests {
             let short_sentence_count = short_out
                 .candidates
                 .iter()
-                .filter(|c| c.candidate.consumed_code_len == 12 && c.token_path.len() > 1)
+                .filter(|c| c.0.consumed_code_len == 12 && c.1.token_path.len() > 1)
                 .count();
             assert_eq!(
                 short_sentence_count,
@@ -1262,7 +1259,7 @@ macro_rules! yivacy_tests {
             let long_sentence_count = long_out
                 .candidates
                 .iter()
-                .filter(|c| c.candidate.consumed_code_len == 15 && c.token_path.len() > 1)
+                .filter(|c| c.0.consumed_code_len == 15 && c.1.token_path.len() > 1)
                 .count();
             assert_eq!(
                 long_sentence_count,
@@ -1332,73 +1329,73 @@ macro_rules! yivacy_tests {
 
             // Exact & abbreviated mixed recall + literal apostrophe matches.
             for code in ["adgainai", "ad'gai'nai", "adgn"] {
-                assert!(run(code, None).candidates.iter().any(|c| c.candidate.text == "AD钙奶"), "code={code}");
+                assert!(run(code, None).candidates.iter().any(|c| c.0.text == "AD钙奶"), "code={code}");
             }
             for code in ["bzhan", "bzh"] {
-                assert!(run(code, None).candidates.iter().any(|c| c.candidate.text == "B站"), "code={code}");
+                assert!(run(code, None).candidates.iter().any(|c| c.0.text == "B站"), "code={code}");
             }
             for code in ["wug", "wu'g"] {
-                assert!(run(code, None).candidates.iter().any(|c| c.candidate.text == "5G"), "code={code}");
+                assert!(run(code, None).candidates.iter().any(|c| c.0.text == "5G"), "code={code}");
             }
             for code in ["wugshouji", "wu'g'shou'ji"] {
-                assert!(run(code, None).candidates.iter().any(|c| c.candidate.text == "5G手机"), "code={code}");
+                assert!(run(code, None).candidates.iter().any(|c| c.0.text == "5G手机"), "code={code}");
             }
             assert!(run("bluetootherji", None)
                 .candidates
                 .iter()
-                .any(|c| c.candidate.text == "Bluetooth耳机"));
+                .any(|c| c.0.text == "Bluetooth耳机"));
             for code in ["models", "model's"] {
-                assert!(run(code, None).candidates.iter().any(|c| c.candidate.text == "Model S"), "code={code}");
+                assert!(run(code, None).candidates.iter().any(|c| c.0.text == "Model S"), "code={code}");
             }
-            assert_eq!(run("blue", None).candidates[0].candidate.text, "blue");
+            assert_eq!(run("blue", None).candidates[0].0.text, "blue");
 
             // Free composition of Chinese words + mixed/literal dictionary words.
             assert!(run("woyaoheadgainai", None)
                 .candidates
                 .iter()
-                .any(|c| c.candidate.text == "我要喝AD钙奶"));
+                .any(|c| c.0.text == "我要喝AD钙奶"));
             assert!(run("woxiangmake", None)
                 .candidates
                 .iter()
-                .any(|c| c.candidate.text == "我想make"));
+                .any(|c| c.0.text == "我想make"));
             assert!(run("ad'bug", None)
                 .candidates
                 .iter()
-                .any(|c| c.candidate.text == "ADbug"));
+                .any(|c| c.0.text == "ADbug"));
 
             // Chinese stays #1 while exact ASCII/mixed words survive >32 word caps onto page 1.
             let make_out = run("make", None);
-            assert_eq!(make_out.candidates[0].candidate.text, "中文码00");
+            assert_eq!(make_out.candidates[0].0.text, "中文码00");
             assert!(make_out
                 .candidates
                 .iter()
                 .take(5)
-                .any(|c| c.candidate.text == "make"));
+                .any(|c| c.0.text == "make"));
 
             let agu_out = run("agu", None);
-            assert_eq!(agu_out.candidates[0].candidate.text, "啊鼓");
+            assert_eq!(agu_out.candidates[0].0.text, "啊鼓");
             assert!(agu_out
                 .candidates
                 .iter()
                 .take(5)
-                .any(|c| c.candidate.text == "A股"));
+                .any(|c| c.0.text == "A股"));
 
             let ai_out = run("ai", None);
-            assert_eq!(ai_out.candidates[0].candidate.text, "爱");
+            assert_eq!(ai_out.candidates[0].0.text, "爱");
             assert!(ai_out
                 .candidates
                 .iter()
                 .take(5)
-                .any(|c| c.candidate.text == "AI"));
+                .any(|c| c.0.text == "AI"));
 
             // Literal entries emit non-empty reading tokens and recall from LearnedWordIndex.
             let make_item = make_out
                 .candidates
                 .iter()
-                .find(|c| c.candidate.text == "make")
+                .find(|c| c.0.text == "make")
                 .unwrap();
-            assert_eq!(make_item.token_path.len(), 1);
-            assert_eq!(make_item.token_path[0].reading, ["make"]);
+            assert_eq!(make_item.1.token_path.len(), 1);
+            assert_eq!(make_item.1.token_path[0].reading, ["make"]);
 
             let ctx = TestUserContext {
                 active: true,
@@ -1431,15 +1428,15 @@ macro_rules! yivacy_tests {
             assert!(run("adgainaizhenhaohe", Some(&sink))
                 .candidates
                 .iter()
-                .any(|c| c.candidate.text == "AD钙奶真好喝"));
+                .any(|c| c.0.text == "AD钙奶真好喝"));
             assert!(run("makexiangmu", Some(&sink))
                 .candidates
                 .iter()
-                .any(|c| c.candidate.text == "make项目"));
+                .any(|c| c.0.text == "make项目"));
             assert!(run("woyaowug", Some(&sink))
                 .candidates
                 .iter()
-                .any(|c| c.candidate.text == "我要5G"));
+                .any(|c| c.0.text == "我要5G"));
         }
 
         #[test]
@@ -1499,19 +1496,19 @@ macro_rules! yivacy_tests {
                 .unwrap()
                 .unwrap();
                 assert_eq!(
-                    output.candidates.first().map(|c| c.candidate.text.as_str()),
+                    output.candidates.first().map(|c| c.0.text.as_str()),
                     Some(expected),
                     "code={code}, got={:?}",
                     output
                         .candidates
                         .iter()
                         .take(5)
-                        .map(|c| (&c.candidate.text, c.candidate.score_q16))
+                        .map(|c| (&c.0.text, c.0.score_q16))
                         .collect::<Vec<_>>()
                 );
                 assert_eq!(
                     output.candidates[0]
-                        .candidate
+                        .0
                         .attributes
                         .contains(&yivacy_types::CandidateAttribute::Correction),
                     expect_correction
@@ -1544,7 +1541,7 @@ macro_rules! yivacy_tests {
             assert!(!output
                 .candidates
                 .iter()
-                .any(|c| c.candidate.text == "这是个纠错"));
+                .any(|c| c.0.text == "这是个纠错"));
         }
 
         #[test]
@@ -1596,9 +1593,9 @@ macro_rules! yivacy_tests {
             };
 
             // Chinese wins in full-pinyin sentences where high-weight ASCII words overlap pinyin.
-            assert_eq!(run("basale", &params).candidates[0].candidate.text, "吧萨了");
-            assert_eq!(run("kepai", &params).candidates[0].candidate.text, "可拍");
-            assert_eq!(run("manlin", &params).candidates[0].candidate.text, "慢林");
+            assert_eq!(run("basale", &params).candidates[0].0.text, "吧萨了");
+            assert_eq!(run("kepai", &params).candidates[0].0.text, "可拍");
+            assert_eq!(run("manlin", &params).candidates[0].0.text, "慢林");
 
             // The embedded literal edge ("sale") is flagged for embedded ASCII penalty.
             let basale = run("basale", &params);
@@ -1610,12 +1607,12 @@ macro_rules! yivacy_tests {
 
             // Whole-input literal, apostrophe-delimited literal, non-pinyin embedded literal, and
             // non-ASCII literal entries remain unpenalized.
-            assert_eq!(run("sale", &params).candidates[0].candidate.text, "sale");
-            assert_eq!(run("ba'sale", &params).candidates[0].candidate.text, "吧sale");
-            assert_eq!(run("ad'bug", &params).candidates[0].candidate.text, "adbug");
+            assert_eq!(run("sale", &params).candidates[0].0.text, "sale");
+            assert_eq!(run("ba'sale", &params).candidates[0].0.text, "吧sale");
+            assert_eq!(run("ad'bug", &params).candidates[0].0.text, "adbug");
 
             let mixed_blue = run("woxiangblue", &params);
-            assert_eq!(mixed_blue.candidates[0].candidate.text, "我想blue");
+            assert_eq!(mixed_blue.candidates[0].0.text, "我想blue");
             assert!(mixed_blue
                 .cache.analysis
                 .edges
@@ -1623,11 +1620,11 @@ macro_rules! yivacy_tests {
                 .any(|edge| edge.code_str(&dict) == "blue" && !edge.penalize_embedded_ascii));
 
             let mixed_make = run("woxiangmake", &params);
-            assert_eq!(mixed_make.candidates[0].candidate.text, "我想麻科");
+            assert_eq!(mixed_make.candidates[0].0.text, "我想麻科");
             assert!(mixed_make
                 .candidates
                 .iter()
-                .any(|c| c.candidate.text == "我想make"));
+                .any(|c| c.0.text == "我想make"));
 
             // Penalized embedded-literal sentences must be excluded from best_complete_score /
             // best_full_pinyin_score so they cannot inflate the cap for prefix completions.
@@ -1661,8 +1658,8 @@ macro_rules! yivacy_tests {
             )
             .unwrap()
             .unwrap();
-            assert_eq!(full_basale.candidates[0].candidate.text, "吧萨了");
-            assert!(!full_basale.candidates.iter().any(|c| c.candidate.text == "吧萨了哦"));
+            assert_eq!(full_basale.candidates[0].0.text, "吧萨了");
+            assert!(!full_basale.candidates.iter().any(|c| c.0.text == "吧萨了哦"));
 
             // Incomplete multi-syllable spelling (`basalem`) keeps prefix completion below the full-pinyin sentence
             // even when a penalized embedded-literal path scores higher.
@@ -1688,17 +1685,17 @@ macro_rules! yivacy_tests {
             let pos_exact = capped
                 .candidates
                 .iter()
-                .position(|c| c.candidate.text == "吧萨了吗")
+                .position(|c| c.0.text == "吧萨了吗")
                 .unwrap();
             let pos_prefix = capped
                 .candidates
                 .iter()
-                .position(|c| c.candidate.text == "吧萨了吗哦")
+                .position(|c| c.0.text == "吧萨了吗哦")
                 .unwrap();
             assert!(
                 pos_exact < pos_prefix,
                 "prefix completion must stay below full-pinyin sentence even when penalized literal path scores higher: {:?}",
-                capped.candidates.iter().map(|c| (&c.candidate.text, c.candidate.score_q16)).collect::<Vec<_>>()
+                capped.candidates.iter().map(|c| (&c.0.text, c.0.score_q16)).collect::<Vec<_>>()
             );
         }
 
@@ -1736,8 +1733,8 @@ macro_rules! yivacy_tests {
             };
 
             let defaults = Arc::new(EngineParameters::default());
-            assert_eq!(run(None, &defaults).candidates[0].candidate.text, "命令性");
-            assert_eq!(run(Some(&model), &defaults).candidates[0].candidate.text, "命令行");
+            assert_eq!(run(None, &defaults).candidates[0].0.text, "命令性");
+            assert_eq!(run(Some(&model), &defaults).candidates[0].0.text, "命令行");
 
             let high_boundary = beam_candidates_with_analysis(
                 &dict,
@@ -1798,7 +1795,7 @@ macro_rules! yivacy_tests {
             )
             .unwrap()
             .unwrap();
-            assert_ne!(non_start_out.candidates[0].candidate.text, "我巴西的");
+            assert_ne!(non_start_out.candidates[0].0.text, "我巴西的");
 
             // At sentence start, octagram_start_edge_entries (24) retains the 21st entry ("巴西").
             let start_out = refresh(
@@ -1820,7 +1817,7 @@ macro_rules! yivacy_tests {
             )
             .unwrap()
             .unwrap();
-            assert_eq!(start_out.candidates[0].candidate.text, "巴西的");
+            assert_eq!(start_out.candidates[0].0.text, "巴西的");
         }
 
         #[test]
@@ -1905,7 +1902,7 @@ macro_rules! yivacy_tests {
             fn texts(out: &CandidateOutput) -> Vec<&str> {
                 out.candidates
                     .iter()
-                    .map(|c| c.candidate.text.as_str())
+                    .map(|c| c.0.text.as_str())
                     .collect()
             }
 
@@ -2015,7 +2012,7 @@ macro_rules! yivacy_tests {
             );
 
             let bengtai = run("bengtai", None);
-            assert_eq!(bengtai.candidates[0].candidate.text, "本港台");
+            assert_eq!(bengtai.candidates[0].0.text, "本港台");
         }
 
         #[test]
@@ -2052,8 +2049,8 @@ macro_rules! yivacy_tests {
             )
             .unwrap()
             .unwrap();
-            assert_eq!(luer.candidates[0].candidate.text, "卢尔");
-            assert_eq!(luer.candidates[0].candidate.code, "luer");
+            assert_eq!(luer.candidates[0].0.text, "卢尔");
+            assert_eq!(luer.candidates[0].0.code, "luer");
 
             let lueshi = refresh(
                 &dict,
@@ -2074,8 +2071,8 @@ macro_rules! yivacy_tests {
             )
             .unwrap()
             .unwrap();
-            assert_eq!(lueshi.candidates[0].candidate.text, "略施");
-            assert_eq!(lueshi.candidates[0].candidate.code, "lueshi");
+            assert_eq!(lueshi.candidates[0].0.text, "略施");
+            assert_eq!(lueshi.candidates[0].0.code, "lueshi");
 
             // Cross-boundary transposition remains reachable even under accidental full_spelling_coverage.
             let bejiing = refresh(
@@ -2100,7 +2097,7 @@ macro_rules! yivacy_tests {
             assert!(bejiing
                 .candidates
                 .iter()
-                .any(|c| c.candidate.text == "背景" && c.candidate.is_correction()));
+                .any(|c| c.0.text == "背景" && c.0.is_correction()));
 
             // Fuzzy pinyin disabled: `zidao` keeps `自导` only; enabled (`zh_z`): `知道` surfaces as FullSpelling.
             let mut fuzzy_raw = EngineParameters::default();
@@ -2128,10 +2125,10 @@ macro_rules! yivacy_tests {
             let zhidao = fuzzy
                 .candidates
                 .iter()
-                .find(|c| c.candidate.text == "知道")
+                .find(|c| c.0.text == "知道")
                 .expect("fuzzy zh_z should surface 知道 for zidao");
-            assert!(!zhidao.candidate.is_abbreviation());
-            assert!(!zhidao.candidate.is_correction());
+            assert!(!zhidao.0.is_abbreviation());
+            assert!(!zhidao.0.is_correction());
         }
 
         #[test]
@@ -2185,8 +2182,8 @@ macro_rules! yivacy_tests {
             let full_texts: Vec<_> = sent
                 .candidates
                 .iter()
-                .filter(|c| c.candidate.consumed_code_len == 12)
-                .map(|c| c.candidate.text.as_str())
+                .filter(|c| c.0.consumed_code_len == 12)
+                .map(|c| c.0.text.as_str())
                 .collect();
             assert!(full_texts.contains(&"你好吗我们"));
             assert!(!full_texts.contains(&"你好吗我门"));
@@ -2228,14 +2225,14 @@ macro_rules! yivacy_tests {
             let first_corr = full_vs_corr
                 .candidates
                 .iter()
-                .position(|c| c.candidate.is_correction());
+                .position(|c| c.0.is_correction());
             let last_full = full_vs_corr
                 .candidates
                 .iter()
                 .rposition(|c| {
-                    c.candidate.consumed_code_len == 13
-                        && !c.candidate.is_correction()
-                        && !c.candidate.is_abbreviation()
+                    c.0.consumed_code_len == 13
+                        && !c.0.is_correction()
+                        && !c.0.is_abbreviation()
                 });
             if let (Some(corr_idx), Some(full_idx)) = (first_corr, last_full) {
                 assert!(full_idx < corr_idx, "got {:?}", full_vs_corr.candidates);
@@ -2299,17 +2296,17 @@ macro_rules! yivacy_tests {
             let mingtian = typo_only
                 .candidates
                 .iter()
-                .find(|c| c.candidate.text == "明天")
+                .find(|c| c.0.text == "明天")
                 .unwrap();
             let mingtian_no_user = typo_no_user
                 .candidates
                 .iter()
-                .find(|c| c.candidate.text == "明天")
+                .find(|c| c.0.text == "明天")
                 .unwrap();
-            assert!(mingtian.candidate.is_correction());
-            assert_eq!(mingtian.candidate.score_q16, mingtian_no_user.candidate.score_q16);
+            assert!(mingtian.0.is_correction());
+            assert_eq!(mingtian.0.score_q16, mingtian_no_user.0.score_q16);
             assert!(!mingtian
-                .candidate
+                .0
                 .attributes
                 .contains(&yivacy_types::CandidateAttribute::User));
         }
@@ -2344,7 +2341,7 @@ macro_rules! yivacy_tests {
             )
             .unwrap()
             .unwrap();
-            assert_eq!(single.candidates[0].candidate.text, "这");
+            assert_eq!(single.candidates[0].0.text, "这");
 
             // Multi-word transition `bai + zhe` rebates particle "着" against boundary penalty.
             let sentence = refresh(
@@ -2366,7 +2363,7 @@ macro_rules! yivacy_tests {
             )
             .unwrap()
             .unwrap();
-            assert_eq!(sentence.candidates[0].candidate.text, "摆着");
+            assert_eq!(sentence.candidates[0].0.text, "摆着");
         }
 
         #[test]
@@ -2509,18 +2506,18 @@ macro_rules! yivacy_tests {
 
             // 1. Embedded ASCII word survives >32 Chinese competitors in beam while Chinese stays #1.
             let woxihuanmake = run("woxihuanmake", None);
-            assert!(woxihuanmake.candidates[0].candidate.text.starts_with("我喜欢"));
+            assert!(woxihuanmake.candidates[0].0.text.starts_with("我喜欢"));
             assert!(woxihuanmake
                 .candidates
                 .iter()
-                .any(|c| c.candidate.text == "我喜欢make"));
+                .any(|c| c.0.text == "我喜欢make"));
 
             // 2. Non-pinyin cross-boundary English word ("go" after "-eng") is rescued via reserve.
             let woxihuango = run("woxihuango", None);
             assert!(woxihuango
                 .candidates
                 .iter()
-                .any(|c| c.candidate.text == "我喜欢go"));
+                .any(|c| c.0.text == "我喜欢go"));
 
             // 3. Octagram boundary penalty does not doubly penalize explicit Chinese->ASCII transition.
             let mut key = encode_unicode("我");
@@ -2550,15 +2547,15 @@ macro_rules! yivacy_tests {
             )
             .unwrap()
             .unwrap();
-            assert_eq!(wo_make.candidates[0].candidate.text, "我make");
+            assert_eq!(wo_make.candidates[0].0.text, "我make");
 
             // 4. Mixed-sentence homophone flooding ("握喜欢rust" etc.) is capped.
             let rust_out = run("woxihuanrust", None);
             let rust_texts: Vec<_> = rust_out
                 .candidates
                 .iter()
-                .filter(|c| c.candidate.text.to_ascii_lowercase().ends_with("rust"))
-                .map(|c| c.candidate.text.as_str())
+                .filter(|c| c.0.text.to_ascii_lowercase().ends_with("rust"))
+                .map(|c| c.0.text.as_str())
                 .collect();
             assert!(rust_texts.contains(&"我喜欢rust"));
             assert!(
@@ -2567,13 +2564,13 @@ macro_rules! yivacy_tests {
             );
 
             // 5. Sub-word fragments lose to whole English words.
-            assert_eq!(run("kanyixiaword", None).candidates[0].candidate.text, "看一下word");
-            assert_eq!(run("nihaohello", None).candidates[0].candidate.text, "你好hello");
+            assert_eq!(run("kanyixiaword", None).candidates[0].0.text, "看一下word");
+            assert_eq!(run("nihaohello", None).candidates[0].0.text, "你好hello");
 
             // 6. Full-spelling "womaiagu" keeps "我买A股" ahead of terminal-partial abbreviation "爱国".
             let agu_out = run("womaiagu", None);
-            assert!(agu_out.candidates.iter().any(|c| c.candidate.text == "我买A股"));
-            assert!(!agu_out.candidates.iter().any(|c| c.candidate.text == "我买爱国"));
+            assert!(agu_out.candidates.iter().any(|c| c.0.text == "我买A股"));
+            assert!(!agu_out.candidates.iter().any(|c| c.0.text == "我买爱国"));
         }
 
         #[test]
@@ -2645,8 +2642,8 @@ macro_rules! yivacy_tests {
             };
 
             let pure_zh = run("wozhendetebieaini");
-            assert_eq!(pure_zh.candidates[0].candidate.text, "我真的特别爱你");
-            assert!(!pure_zh.candidates.iter().any(|c| c.candidate.text.contains("Ni")));
+            assert_eq!(pure_zh.candidates[0].0.text, "我真的特别爱你");
+            assert!(!pure_zh.candidates.iter().any(|c| c.0.text.contains("Ni")));
             assert!(pure_zh
                 .cache
                 .analysis
@@ -2658,7 +2655,7 @@ macro_rules! yivacy_tests {
             assert!(explicit
                 .candidates
                 .iter()
-                .any(|c| c.candidate.text == "我真的特别爱Ni"));
+                .any(|c| c.0.text == "我真的特别爱Ni"));
             assert!(explicit
                 .cache
                 .analysis
@@ -2667,23 +2664,23 @@ macro_rules! yivacy_tests {
                 .any(|e| e.code_str(&dict) == "ni" && !e.penalize_embedded_ascii && e.reserve_embedded_ascii));
 
             let partial = run("tafeichang");
-            assert!(!partial.candidates.iter().any(|c| c.candidate.text == "Ta"));
+            assert!(!partial.candidates.iter().any(|c| c.0.text == "Ta"));
 
             let bug_mixed = run("jintianbughenduo");
-            assert!(bug_mixed.candidates.iter().any(|c| c.candidate.text == "今天bug很多"));
+            assert!(bug_mixed.candidates.iter().any(|c| c.0.text == "今天bug很多"));
 
             let women_zh = run("womendouhenxihuanta");
             assert!(!women_zh
                 .candidates
                 .iter()
-                .any(|c| c.candidate.text.contains("women")));
+                .any(|c| c.0.text.contains("women")));
 
             let typo_in = run("indutongzhi");
-            assert_eq!(typo_in.candidates[0].candidate.text, "进度通知");
+            assert_eq!(typo_in.candidates[0].0.text, "进度通知");
 
             let typo_jinf = run("jinfyingfanwei");
             assert!(!typo_jinf.cache.analysis.full_spelling_coverage);
-            assert_eq!(typo_jinf.candidates[0].candidate.text, "经营范围");
+            assert_eq!(typo_jinf.candidates[0].0.text, "经营范围");
         }
     };
     (analysis) => {

@@ -54,11 +54,6 @@ impl LearnedWordIndex {
         self.groups.is_empty()
     }
 
-    #[must_use]
-    pub fn group(&self, group_index: usize) -> Option<&LearnedWordGroup> {
-        self.groups.get(group_index)
-    }
-
     /// Inserts or updates a single learned phrase in place, preserving all invariants.
     pub fn upsert(&mut self, word: LearnedWord) {
         if word.code.is_empty() || !is_valid_entry_text(&word.text) {
@@ -102,6 +97,6 @@ impl LearnedWordLayer for LearnedWordIndex {
     }
 
     fn group(&self, group_index: usize) -> Option<&LearnedWordGroup> {
-        Self::group(self, group_index)
+        self.groups.get(group_index)
     }
 }

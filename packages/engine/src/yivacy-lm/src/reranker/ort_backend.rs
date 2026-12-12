@@ -115,7 +115,6 @@ impl LmScoreCache {
 pub(crate) struct OrtLmScorer {
     session: Mutex<Session>,
     tokenizer: BpeTokenizer,
-    min_vocab_size: usize,
     cache: Mutex<LmScoreCache>,
 }
 
@@ -144,11 +143,9 @@ impl OrtLmScorer {
             .map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?;
 
         validate_input_shape(&session)?;
-        let min_vocab_size = tokenizer.min_vocab_size();
         Ok(Self {
             session: Mutex::new(session),
             tokenizer,
-            min_vocab_size,
             cache: Mutex::new(LmScoreCache::default()),
         })
     }
@@ -346,7 +343,10 @@ impl OrtLmScorer {
         let out_batch = usize::try_from(dims[0]).ok()?;
         let out_seq = usize::try_from(dims[1]).ok()?;
         let out_vocab = usize::try_from(dims[2]).ok()?;
-        if out_batch != batch_size || out_seq != seq_len || out_vocab < self.min_vocab_size {
+        if out_batch != batch_size
+            || out_seq != seq_len
+            || out_vocab < self.tokenizer.min_vocab_size()
+        {
             return None;
         }
         let expected_len = out_batch.checked_mul(out_seq)?.checked_mul(out_vocab)?;

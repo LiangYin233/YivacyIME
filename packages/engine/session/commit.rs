@@ -5,16 +5,15 @@ use super::{
     collect_selected_code, collect_selected_text, selected_utf16_len, CandidateRefresh,
     CompositionMode, PartialSelection, Session,
 };
-use crate::candidates::{
-    default_commit_candidate, lookup_override, override_code, take_candidate_id, CandidateLearning,
-};
+use crate::candidates::{default_commit_candidate, take_candidate_id, CandidateLearning};
 use std::sync::Arc;
 use yivacy_extensions::EXTENSION_ENTRY;
 use yivacy_rules::{CandidateOverride, CandidateOverrideKind, PinyinParameters};
 use yivacy_types::{
-    Action, Candidate, CandidateAction, CandidateActionOutcome, CandidateAttribute,
-    CandidateSource, CommitResult, ErrorCode, LearningEvent, LearningToken, PhraseLearningMode,
-    Snapshot, SnapshotStatus, YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
+    candidate_override_code, lookup_candidate_override, Action, Candidate, CandidateAction,
+    CandidateActionOutcome, CandidateAttribute, CandidateSource, CommitResult, ErrorCode,
+    LearningEvent, LearningToken, PhraseLearningMode, Snapshot, SnapshotStatus, YivacyError,
+    MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
 };
 
 pub(super) enum CommitSelection<'a> {
@@ -428,7 +427,7 @@ impl Session {
             .candidate_learning
             .metadata(candidate_id)
             .ok_or_else(|| YivacyError::new(ErrorCode::InvalidInput))?;
-        let code = override_code(&candidate.code, &metadata.token_path);
+        let code = candidate_override_code(&candidate.code, &metadata.token_path);
         let text = metadata.canonical_text.clone();
         let sink = self
             .engine
@@ -446,7 +445,7 @@ impl Session {
                 let pinned = sink
                     .context_score_snapshot()
                     .and_then(|snapshot| {
-                        lookup_override(
+                        lookup_candidate_override(
                             snapshot.as_ref(),
                             &candidate.code,
                             &text,

@@ -272,6 +272,15 @@ impl Candidate {
     }
 }
 
+/// Decoded data the engine keeps for one displayed candidate.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CandidateMetadata {
+    /// Dictionary text before display projection.
+    pub canonical_text: String,
+    /// Word-level decode selected for this candidate, in composition order.
+    pub token_path: Vec<LearningToken>,
+}
+
 /// Segment recognition class.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -486,6 +495,43 @@ pub trait ContextScoreSnapshot: Send + Sync {
     fn candidate_override(&self, _code: &str, _text: &str) -> Option<CandidateOverride> {
         None
     }
+}
+
+/// Returns the phrase code that keys one candidate's override.
+///
+/// Mirrors the learning writer's key, so a stored override and a freshly
+/// derived key agree for the same decoded token path.
+#[must_use]
+pub fn candidate_override_code(raw_code: &str, token_path: &[LearningToken]) -> String {
+    let tokens: Vec<&LearningToken> = token_path.iter().collect();
+    learning_phrase_code(
+        &raw_code.to_ascii_lowercase(),
+        &authoritative_reading(&tokens),
+    )
+}
+
+/// Looks a candidate's override up under its canonical reading, then its raw code.
+///
+/// Returns the stored code together with the override, so a caller can clear
+/// exactly the row the lookup found.
+#[must_use]
+pub fn lookup_candidate_override(
+    snapshot: &dyn ContextScoreSnapshot,
+    raw_code: &str,
+    canonical_text: &str,
+    token_path: &[LearningToken],
+) -> Option<(String, CandidateOverride)> {
+    let code = candidate_override_code(raw_code, token_path);
+    let raw_code = raw_code.to_ascii_lowercase();
+    snapshot
+        .candidate_override(&code, canonical_text)
+        .map(|entry| (code.clone(), entry))
+        .or_else(|| {
+            (code != raw_code)
+                .then(|| snapshot.candidate_override(&raw_code, canonical_text))
+                .flatten()
+                .map(|entry| (raw_code, entry))
+        })
 }
 
 pub use yivacy_rules::CandidateAction;

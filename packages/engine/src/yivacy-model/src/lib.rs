@@ -13,5 +13,5 @@ mod timings;
 pub(crate) mod tests;
 
 pub use beam::BeamStageTimings;
-pub use refresh::{refresh, CandidateInput, CandidateOutput, RefreshCache, RefreshedCandidate};
+pub use refresh::{refresh, CandidateInput, CandidateOutput, RefreshCache};
 pub use timings::CandidateStageTimings;

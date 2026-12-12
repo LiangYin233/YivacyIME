@@ -3,40 +3,11 @@
 use super::{CandidateRanker, RankedEntry};
 use rustc_hash::FxHashSet as HashSet;
 use std::sync::atomic::AtomicBool;
-use yivacy_rules::{CandidateOverride, CandidateOverrideKind};
+use yivacy_rules::CandidateOverrideKind;
 use yivacy_types::{
-    authoritative_reading, is_cancelled, learning_phrase_code, Candidate, CandidateSource,
-    ContextScoreSnapshot, LearningToken, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
+    is_cancelled, lookup_candidate_override, Candidate, CandidateMetadata, CandidateSource,
+    LearningToken, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
 };
-
-/// One candidate with the learning data resolved for it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RefreshedCandidate {
-    /// The display text and score this candidate is ranked by.
-    pub candidate: Candidate,
-    /// The dictionary text before text projection.
-    pub canonical_text: String,
-    pub token_path: Vec<LearningToken>,
-}
-
-/// Uses the same canonical-reading and raw-code keys as candidate actions.
-fn candidate_override(
-    snapshot: &dyn ContextScoreSnapshot,
-    raw_code: &str,
-    canonical_text: &str,
-    token_path: &[LearningToken],
-) -> Option<CandidateOverride> {
-    let tokens: Vec<&LearningToken> = token_path.iter().collect();
-    let raw_code = raw_code.to_ascii_lowercase();
-    let code = learning_phrase_code(&raw_code, &authoritative_reading(&tokens));
-    snapshot
-        .candidate_override(&code, canonical_text)
-        .or_else(|| {
-            (code != raw_code)
-                .then(|| snapshot.candidate_override(&raw_code, canonical_text))
-                .flatten()
-        })
-}
 
 impl<'a> CandidateRanker<'a> {
     /// Filters normalized candidate keys before blocked entries can consume bucket quotas.
@@ -49,15 +20,24 @@ impl<'a> CandidateRanker<'a> {
             return Some(entries);
         };
         let mut retained = Vec::with_capacity(entries.len());
-        for entry in entries {
-            let canonical_text = entry.candidate.text.as_str();
-            let token_path =
-                self.resolve_candidate_token_path(&entry, canonical_text, cancellation)?;
-            if candidate_override(snapshot, &entry.candidate.code, canonical_text, &token_path)
-                .is_some_and(|entry| entry.kind == CandidateOverrideKind::Blocked)
-            {
-                continue;
-            }
+        for mut entry in entries {
+            let token_path = {
+                let canonical_text = entry.candidate.text.as_str();
+                let token_path =
+                    self.resolve_candidate_token_path(&entry, canonical_text, cancellation)?;
+                if lookup_candidate_override(
+                    snapshot,
+                    &entry.candidate.code,
+                    canonical_text,
+                    &token_path,
+                )
+                .is_some_and(|(_, stored)| stored.kind == CandidateOverrideKind::Blocked)
+                {
+                    continue;
+                }
+                token_path
+            };
+            entry.token_path = token_path;
             retained.push(entry);
         }
         Some(retained)
@@ -70,7 +50,7 @@ impl<'a> CandidateRanker<'a> {
         prior_utf16_len: usize,
         code: &str,
         cancellation: Option<&AtomicBool>,
-    ) -> Option<Vec<RefreshedCandidate>> {
+    ) -> Option<Vec<(Candidate, CandidateMetadata)>> {
         let mut final_candidates = Vec::with_capacity(ranked.len());
         let mut displayed = projection
             .is_some()
@@ -115,11 +95,13 @@ impl<'a> CandidateRanker<'a> {
             }
             let token_path =
                 self.resolve_candidate_token_path(&entry, &canonical_text, cancellation)?;
-            final_candidates.push(RefreshedCandidate {
-                candidate: entry.candidate,
-                canonical_text,
-                token_path,
-            });
+            final_candidates.push((
+                entry.candidate,
+                CandidateMetadata {
+                    canonical_text,
+                    token_path,
+                },
+            ));
         }
         Some(final_candidates)
     }

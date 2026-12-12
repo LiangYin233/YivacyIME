@@ -10,8 +10,7 @@ use yivacy_types::{
     Action, CandidateSource, ErrorCode, InputMode as ConfigInputMode, KeyDisposition, KeyEffect,
     KeyEventPhase, KeyIdentity, KeyInputEvent, KeyMapping as ConfigKeyMapping,
     KeyMappingTrigger as ConfigKeyMappingTrigger, KeyModifiers, KeyOutput as ConfigKeyOutput,
-    KeyPattern as ConfigKeyPattern, KeyRoutingContext, KeyRoutingDecision, KeyStroke, Snapshot,
-    YivacyError,
+    KeyRoutingContext, KeyRoutingDecision, KeyStroke, Snapshot, YivacyError,
 };
 
 #[derive(Default)]
@@ -94,7 +93,7 @@ impl KeyRouteState {
         self.key_mappings
             .iter()
             .enumerate()
-            .find(|(_, mapping)| key_matches(&mapping.key, stroke, mode, composing))
+            .find(|(_, mapping)| mapping.key.matches(stroke, mode, composing))
     }
 
     fn toggle_alternating(&mut self, mapping_index: usize) {
@@ -687,15 +686,6 @@ fn num_mode_numpad_text(virtual_key: u16) -> Option<&'static str> {
         VK_SUBTRACT => Some("-"),
         _ => None,
     }
-}
-
-fn key_matches(
-    key: &ConfigKeyPattern,
-    stroke: KeyStroke,
-    mode: ConfigInputMode,
-    composing: bool,
-) -> bool {
-    key.matches(stroke, mode, composing)
 }
 
 fn output_requires_candidates(output: &ConfigKeyOutput) -> bool {

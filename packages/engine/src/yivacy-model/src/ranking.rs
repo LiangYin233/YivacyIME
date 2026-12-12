@@ -18,7 +18,6 @@ use crate::scoring::{
     BeamScoringContext, HistorySnapshot,
 };
 use crate::timings::CandidateStageTimings;
-pub use finalize::RefreshedCandidate;
 use merge::merge_regular_and_corrections;
 use policy::{
     apply_incomplete_code_penalty, apply_prefix_penalties, candidate_has_learning_preference,
@@ -33,7 +32,8 @@ use yivacy_dict::MemoryDictionary;
 use yivacy_lm::PreparedOctagramContext;
 use yivacy_rules::ranking_defaults;
 use yivacy_types::{
-    is_cancelled, Candidate, CandidateAttribute, CandidateSource, LearningToken, YivacyError,
+    is_cancelled, Candidate, CandidateAttribute, CandidateMetadata, CandidateSource, LearningToken,
+    YivacyError,
 };
 
 const MAX_RESERVED_FRONT_ASCII_WORDS: usize = 2;
@@ -390,7 +390,7 @@ impl<'a> CandidateRanker<'a> {
         cancellation: Option<&AtomicBool>,
         #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
         timings: &mut CandidateStageTimings,
-    ) -> Result<Option<Vec<RefreshedCandidate>>, YivacyError> {
+    ) -> Result<Option<Vec<(Candidate, CandidateMetadata)>>, YivacyError> {
         let code = self.analysis.code();
         let rerank_channel = self.rerank_channel();
         let pre_rerank_sentence_limit = match rerank_channel {

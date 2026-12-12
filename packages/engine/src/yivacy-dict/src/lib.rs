@@ -14,10 +14,9 @@ pub struct DictionaryEntry {
     pub text: String,
     /// Canonical flattened spelling used by exact lookups.
     pub code: String,
-    /// Canonical pronunciation syllables; empty for literal codes.
+    /// Canonical pronunciation syllables; empty marks a literal code that is
+    /// not a pinyin reading.
     pub syllables: Vec<String>,
-    /// True when the row represents a pinyin reading with known boundaries.
-    pub reading_is_authoritative: bool,
     /// Non-negative source frequency or rank, normalized against the loaded corpus.
     pub weight: i32,
     /// Optional candidate display annotation carried from the source dictionary.
@@ -40,7 +39,6 @@ impl DictionaryEntry {
             text: text.into(),
             code,
             syllables,
-            reading_is_authoritative: true,
             weight,
             annotation: None,
         }
@@ -59,7 +57,6 @@ impl DictionaryEntry {
             text: text.into(),
             code: strip_code_separators(&code.into()),
             syllables: Vec::new(),
-            reading_is_authoritative: false,
             weight,
             annotation: None,
         }

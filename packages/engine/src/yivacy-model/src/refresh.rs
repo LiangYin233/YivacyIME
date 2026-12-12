@@ -12,7 +12,6 @@ use crate::beam::{
     BeamDecodeEnv, BeamLattice, BeamPrefixCache, BeamSearchSettings, BeamStageTimings,
 };
 use crate::ranking::CandidateRanker;
-pub use crate::ranking::RefreshedCandidate;
 use crate::recall::{
     abbreviation_candidates, exact_candidates_and_texts_with_analysis, prefix_candidates,
     prefix_unit_candidates_with_ranking, RecallOptions,
@@ -25,7 +24,9 @@ use yivacy_dict::MemoryDictionary;
 use yivacy_lm::{NeuralReranker, OctagramModel};
 use yivacy_pinyin::{can_split_pinyin, canonicalize_code, is_single_vowel_syllable};
 use yivacy_rules::{decoder_defaults, ranking_defaults, EngineParameters, PinyinParameters};
-use yivacy_types::{is_cancelled, LearningSink, LearningToken, YivacyError};
+use yivacy_types::{
+    is_cancelled, Candidate, CandidateMetadata, LearningSink, LearningToken, YivacyError,
+};
 
 /// Everything one refresh needs from its caller.
 pub struct CandidateInput<'a> {
@@ -52,7 +53,7 @@ pub struct RefreshCache {
 /// A finished refresh.
 pub struct CandidateOutput {
     pub cache: RefreshCache,
-    pub candidates: Vec<RefreshedCandidate>,
+    pub candidates: Vec<(Candidate, CandidateMetadata)>,
     pub timings: CandidateStageTimings,
 }
 
@@ -142,7 +143,7 @@ pub fn refresh(
     }))
 }
 
-type RankedCandidateBatch = (Vec<RefreshedCandidate>, Option<BeamPrefixCache>);
+type RankedCandidateBatch = (Vec<(Candidate, CandidateMetadata)>, Option<BeamPrefixCache>);
 
 #[allow(clippy::too_many_arguments)]
 fn rank_candidates(

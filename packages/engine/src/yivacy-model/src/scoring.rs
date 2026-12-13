@@ -71,6 +71,24 @@ pub(super) struct HistorySnapshot {
 }
 
 impl HistorySnapshot {
+    pub(super) fn from_context<'a>(
+        user_context_word: Option<&str>,
+        initial_context: &[LearningToken],
+        extra_words: impl ExactSizeIterator<Item = &'a str>,
+    ) -> Self {
+        let user_word = user_context_word.filter(|w| !w.is_empty());
+        let mut tokens = Vec::with_capacity(
+            usize::from(user_word.is_some())
+                + initial_context.len().saturating_add(extra_words.len()),
+        );
+        if let Some(word) = user_word {
+            tokens.push(word.to_owned());
+        }
+        tokens.extend(initial_context.iter().map(|token| token.text.clone()));
+        tokens.extend(extra_words.map(str::to_owned));
+        Self::new(tokens)
+    }
+
     pub(super) fn new(tokens: Vec<String>) -> Self {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         tokens.hash(&mut hasher);
@@ -183,6 +201,7 @@ pub(super) struct BeamScoringContext<'a> {
     pub(super) initial_context: &'a [LearningToken],
     pub(super) octagram_context: &'a str,
     pub(super) user_context: Option<&'a dyn ContextScoreSnapshot>,
+    pub(super) user_context_word: Option<&'a str>,
 }
 
 pub(super) fn function_word_bonus_q16(text: &str, code: &str) -> i32 {
@@ -461,7 +480,7 @@ impl PreparedEntryCache {
         edge: &SegmentEdge,
         settings: &BeamModelSettings,
         octagram: Option<&OctagramModel>,
-        has_user_context: bool,
+        user_context: Option<&dyn ContextScoreSnapshot>,
     ) -> PreparedBeamBucket {
         let resolved_key_id = edge.key_id().or_else(|| {
             let (code, reading) = edge.owned_parts()?;
@@ -483,14 +502,9 @@ impl PreparedEntryCache {
         }
 
         let (entries, sorted_by_static_score) = match resolved_key_id {
-            Some(key_id) => prepare_bucket_entries(
-                dictionary,
-                key_id,
-                edge,
-                settings,
-                octagram,
-                has_user_context,
-            ),
+            Some(key_id) => {
+                prepare_bucket_entries(dictionary, key_id, edge, settings, octagram, user_context)
+            }
             None => (Vec::new(), true),
         };
         #[cfg(feature = "benchmark-timings")]
@@ -535,23 +549,39 @@ fn prepare_bucket_entries(
     edge: &SegmentEdge,
     settings: &BeamModelSettings,
     octagram: Option<&OctagramModel>,
-    has_user_context: bool,
+    user_context: Option<&dyn ContextScoreSnapshot>,
 ) -> (Vec<PreparedBeamEntry>, bool) {
     let limit = if octagram.is_some() {
         Some(octagram_bucket_limit(edge, settings))
-    } else if !has_user_context {
+    } else if user_context.is_none() {
         Some(settings.max_edge_entries)
     } else {
         None
     };
-    let mut entries: Vec<_> = dictionary
-        .lookup_key(key_id, limit.unwrap_or(usize::MAX))
-        .map(|entry| PreparedBeamEntry {
-            key_id,
-            row_id: entry.row_id(),
-            metadata: PreparedEntryMetadata::new(BeamEntry::Image(entry), settings, octagram),
-        })
-        .collect();
+    let build_entry = |entry: DictionaryEntryView<'_>| PreparedBeamEntry {
+        key_id,
+        row_id: entry.row_id(),
+        metadata: PreparedEntryMetadata::new(BeamEntry::Image(entry), settings, octagram),
+    };
+    let mut entries: Vec<_> = match (limit, octagram.is_some(), user_context) {
+        (Some(limit), true, Some(snapshot)) => {
+            let mut all_rows = dictionary.lookup_key(key_id, usize::MAX);
+            let mut selected: Vec<_> = all_rows.by_ref().take(limit).map(&build_entry).collect();
+            selected.extend(
+                all_rows
+                    .filter(|entry| {
+                        snapshot.word_preference_q16(entry.text()) > 0
+                            || snapshot.phrase_bonus_q16(entry.code(), entry.text()) > 0
+                    })
+                    .map(&build_entry),
+            );
+            selected
+        }
+        _ => dictionary
+            .lookup_key(key_id, limit.unwrap_or(usize::MAX))
+            .map(&build_entry)
+            .collect(),
+    };
     if limit.is_none() {
         return (entries, false);
     }

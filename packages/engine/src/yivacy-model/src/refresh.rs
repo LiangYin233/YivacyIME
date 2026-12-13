@@ -35,6 +35,8 @@ pub struct CandidateInput<'a> {
     pub context: &'a [LearningToken],
     /// Trailing committed text from earlier commits in this session, fed only to Octagram.
     pub octagram_context: &'a str,
+    /// Last committed dictionary word in the same sentence, fed only to user learning context.
+    pub user_context_word: Option<&'a str>,
     /// Trailing committed text used to condition neural reranking on the left context.
     pub reranker_context: &'a str,
     /// Display width already consumed by committed selections, in UTF-16 units.
@@ -190,6 +192,7 @@ fn rank_candidates(
         initial_context: input.context,
         octagram_context: input.octagram_context,
         user_context: user_context_for_ranking,
+        user_context_word: input.user_context_word,
     };
     let mut ranker = CandidateRanker::new(
         dictionary,

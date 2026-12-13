@@ -466,6 +466,13 @@ pub(super) fn is_zero_penalty_full_spelling_edge(edge: &SegmentEdge) -> bool {
         && !edge.is_fuzzy
 }
 
+pub(super) fn is_exact_fuzzy_edge(edge: &SegmentEdge) -> bool {
+    edge.kind == SegmentKind::Exact
+        && edge.correction_edits == 0
+        && !edge.is_abbreviation
+        && edge.is_fuzzy
+}
+
 fn edge_reading_is_pure_pinyin(dictionary: &MemoryDictionary, edge: &SegmentEdge) -> bool {
     edge.reading_iter(dictionary)
         .is_some_and(|mut syllables| syllables.all(yivacy_pinyin::is_pinyin_syllable))
@@ -745,22 +752,55 @@ fn retain_full_spelling_budget(
     max_segment_edges: usize,
     cancellation: Option<&AtomicBool>,
 ) -> Option<(Vec<SegmentEdge>, bool)> {
-    let (mut primary, secondary): (Vec<_>, Vec<_>) = ranked_edges
-        .into_iter()
-        .partition(is_zero_penalty_full_spelling_edge);
-    if primary.len() <= max_segment_edges {
+    let mut primary = Vec::new();
+    let mut fuzzy_exact = Vec::new();
+    let mut other_secondary = Vec::new();
+    for edge in ranked_edges {
+        if is_zero_penalty_full_spelling_edge(&edge) {
+            primary.push(edge);
+        } else if is_exact_fuzzy_edge(&edge) {
+            fuzzy_exact.push(edge);
+        } else {
+            other_secondary.push(edge);
+        }
+    }
+    if primary.len() + fuzzy_exact.len() <= max_segment_edges {
+        primary.extend(fuzzy_exact);
         let remaining = max_segment_edges - primary.len();
-        primary.extend(secondary.into_iter().take(remaining));
+        primary.extend(other_secondary.into_iter().take(remaining));
         return Some((primary, false));
     }
-    let pruned = prune_mixed_segment_edges(
-        dictionary,
-        primary,
-        input_len,
-        max_segment_edges,
-        cancellation,
-    )?;
-    Some((pruned, true))
+    let min_fuzzy_budget = (max_segment_edges / 4).min(fuzzy_exact.len());
+    let (mut kept, pruned_primary) = if primary.len() + min_fuzzy_budget <= max_segment_edges {
+        (primary, false)
+    } else {
+        let primary_budget = max_segment_edges - min_fuzzy_budget;
+        (
+            prune_mixed_segment_edges(
+                dictionary,
+                primary,
+                input_len,
+                primary_budget,
+                cancellation,
+            )?,
+            true,
+        )
+    };
+    let fuzzy_budget = max_segment_edges.saturating_sub(kept.len());
+    if !fuzzy_exact.is_empty() && fuzzy_budget > 0 {
+        if fuzzy_exact.len() <= fuzzy_budget {
+            kept.extend(fuzzy_exact);
+        } else {
+            kept.extend(prune_mixed_segment_edges(
+                dictionary,
+                fuzzy_exact,
+                input_len,
+                fuzzy_budget,
+                cancellation,
+            )?);
+        }
+    }
+    Some((kept, pruned_primary))
 }
 
 pub(super) fn prune_mixed_segment_edges(

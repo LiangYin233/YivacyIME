@@ -93,6 +93,10 @@ impl ContextScoreSnapshot for TestUserContext {
         self.history_window
     }
 
+    fn max_context_history_window(&self) -> Option<usize> {
+        self.history_window
+    }
+
     fn score_q16(&self, previous_word: &str, next_word: &str) -> i32 {
         self.bigrams
             .get(&(previous_word.to_owned(), next_word.to_owned()))
@@ -440,6 +444,7 @@ macro_rules! yivacy_tests {
                 octagram: None,
                 initial_context: &[],
                 octagram_context: "",
+                user_context_word: None,
                 user_context: Some(&ctx),
             };
             let score_a = windowed.extension_score_parts_q16(
@@ -497,6 +502,7 @@ macro_rules! yivacy_tests {
                 octagram: None,
                 initial_context: &[],
                 octagram_context: "",
+                user_context_word: None,
                 user_context: Some(&unwindowed_ctx),
             };
             let history_a2 = HistorySnapshot::new(vec!["远A".into(), "前".into()]);
@@ -884,6 +890,7 @@ macro_rules! yivacy_tests {
                     code: "nihao",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -908,6 +915,7 @@ macro_rules! yivacy_tests {
                     code: "nihaom",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -930,6 +938,7 @@ macro_rules! yivacy_tests {
                     code: "zzz",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -953,6 +962,7 @@ macro_rules! yivacy_tests {
                     code: "nihao",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -987,6 +997,7 @@ macro_rules! yivacy_tests {
                     code: "suibao",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -1018,6 +1029,7 @@ macro_rules! yivacy_tests {
                     code: "suib",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -1077,6 +1089,7 @@ macro_rules! yivacy_tests {
                     code: "nihaoma",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -1130,6 +1143,7 @@ macro_rules! yivacy_tests {
                     code: "ni",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -1165,6 +1179,7 @@ macro_rules! yivacy_tests {
                     code: "nihaoma",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -1222,6 +1237,7 @@ macro_rules! yivacy_tests {
                         code,
                         context: &[],
                         octagram_context: "",
+                        user_context_word: None,
                         reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: &params,
@@ -1315,6 +1331,7 @@ macro_rules! yivacy_tests {
                         code,
                         context: &[],
                         octagram_context: "",
+                        user_context_word: None,
                         reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: &params,
@@ -1485,6 +1502,7 @@ macro_rules! yivacy_tests {
                         code,
                         context: &[],
                         octagram_context: "",
+                        user_context_word: None,
                         reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: &params,
@@ -1528,6 +1546,7 @@ macro_rules! yivacy_tests {
                     code: "zehhsigejuicuo",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &disabled,
@@ -1580,6 +1599,7 @@ macro_rules! yivacy_tests {
                         code,
                         context: &[],
                         octagram_context: "",
+                        user_context_word: None,
                         reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: custom_params,
@@ -1648,6 +1668,7 @@ macro_rules! yivacy_tests {
                     code: "basale",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &cap_params,
@@ -1672,6 +1693,7 @@ macro_rules! yivacy_tests {
                     code: "basalem",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &cap_params,
@@ -1720,6 +1742,7 @@ macro_rules! yivacy_tests {
                         code: "minglingxing",
                         context: &[],
                         octagram_context: "",
+                        user_context_word: None,
                         reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: params,
@@ -1785,6 +1808,7 @@ macro_rules! yivacy_tests {
                     code: "wobaxide",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -1807,6 +1831,7 @@ macro_rules! yivacy_tests {
                     code: "baxide",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -1888,6 +1913,7 @@ macro_rules! yivacy_tests {
                         code,
                         context: &[],
                         octagram_context: "",
+                        user_context_word: None,
                         reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: &params,
@@ -2039,6 +2065,7 @@ macro_rules! yivacy_tests {
                     code: "luer",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -2061,6 +2088,7 @@ macro_rules! yivacy_tests {
                     code: "lueshi",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -2084,6 +2112,7 @@ macro_rules! yivacy_tests {
                     code: "bejiing",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -2112,6 +2141,7 @@ macro_rules! yivacy_tests {
                     code: "zidao",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &fuzzy_params,
@@ -2129,6 +2159,91 @@ macro_rules! yivacy_tests {
                 .expect("fuzzy zh_z should surface 知道 for zidao");
             assert!(!zhidao.0.is_abbreviation());
             assert!(!zhidao.0.is_correction());
+
+            // Multi-word fuzzy decoding under full-spelling coverage (`wozidao` -> `我知道`,
+            // `woxihuanzongguo` -> `我喜欢中国`) must not be dropped by `build_beam_edges`.
+            let multi_dict = make_dict(&[
+                ("wo", "我", 10_000, &["wo"]),
+                ("zi", "自", 1_000, &["zi"]),
+                ("dao", "道", 1_000, &["dao"]),
+                ("zidao", "自导", 2_000, &["zi", "dao"]),
+                ("zhidao", "知道", 9_000, &["zhi", "dao"]),
+                ("xihuan", "喜欢", 9_000, &["xi", "huan"]),
+                ("xi", "西", 500, &["xi"]),
+                ("huan", "欢", 500, &["huan"]),
+                ("zong", "总", 500, &["zong"]),
+                ("guo", "国", 500, &["guo"]),
+                ("zhongguo", "中国", 9_000, &["zhong", "guo"]),
+            ]);
+            let wozidao = refresh(
+                &multi_dict,
+                None,
+                None,
+                None,
+                &CandidateInput {
+                    code: "wozidao",
+                    context: &[],
+                    octagram_context: "",
+                    user_context_word: None,
+                    reranker_context: "",
+                    prior_utf16_len: 0,
+                    parameters: &fuzzy_params,
+                    previous_cache: None,
+                    cancellation: None,
+                },
+                None,
+            )
+            .unwrap()
+            .unwrap();
+            assert!(
+                wozidao.candidates.iter().any(|c| c.0.text == "我知道"),
+                "multi-word fuzzy candidate 我知道 should be decoded under full-spelling coverage: {:?}",
+                wozidao.candidates
+            );
+            let woxihuanzongguo = refresh(
+                &multi_dict,
+                None,
+                None,
+                None,
+                &CandidateInput {
+                    code: "woxihuanzongguo",
+                    context: &[],
+                    octagram_context: "",
+                    user_context_word: None,
+                    reranker_context: "",
+                    prior_utf16_len: 0,
+                    parameters: &fuzzy_params,
+                    previous_cache: None,
+                    cancellation: None,
+                },
+                None,
+            )
+            .unwrap()
+            .unwrap();
+            assert!(
+                woxihuanzongguo.candidates.iter().any(|c| c.0.text == "我喜欢中国"),
+                "multi-word fuzzy candidate 我喜欢中国 should be decoded: {:?}",
+                woxihuanzongguo.candidates
+            );
+
+            // Budget pruning under tight `max_segment_edges` must retain fuzzy edges.
+            let budget_analysis = crate::analysis::SegmentationAnalysis::new_incremental_with_max_edges(
+                &multi_dict,
+                "woxihuanzongguo",
+                0,
+                None,
+                Arc::clone(&fuzzy_params),
+                4,
+                None,
+            )
+            .unwrap();
+            assert!(
+                budget_analysis
+                    .edges
+                    .iter()
+                    .any(|edge| crate::analysis::is_exact_fuzzy_edge(edge)),
+                "retain_full_spelling_budget should reserve slots for fuzzy edges"
+            );
         }
 
         #[test]
@@ -2169,6 +2284,7 @@ macro_rules! yivacy_tests {
                     code: "nihaomawomen",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -2212,6 +2328,7 @@ macro_rules! yivacy_tests {
                     code: "baoxiuhuanxin",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -2264,6 +2381,7 @@ macro_rules! yivacy_tests {
                     code: "migntian",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -2283,6 +2401,7 @@ macro_rules! yivacy_tests {
                     code: "migntian",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -2331,6 +2450,7 @@ macro_rules! yivacy_tests {
                     code: "zhe",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -2353,6 +2473,7 @@ macro_rules! yivacy_tests {
                     code: "baizhe",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -2404,6 +2525,7 @@ macro_rules! yivacy_tests {
                         code: prefix,
                         context: &[],
                         octagram_context: "",
+                        user_context_word: None,
                         reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: &params,
@@ -2423,6 +2545,7 @@ macro_rules! yivacy_tests {
                         code: prefix,
                         context: &[],
                         octagram_context: "",
+                        user_context_word: None,
                         reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: &params,
@@ -2492,6 +2615,7 @@ macro_rules! yivacy_tests {
                         code,
                         context: &[],
                         octagram_context: "",
+                        user_context_word: None,
                         reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: &params,
@@ -2537,6 +2661,7 @@ macro_rules! yivacy_tests {
                     code: "wo'make",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -2629,6 +2754,7 @@ macro_rules! yivacy_tests {
                         code,
                         context: &[],
                         octagram_context: "",
+                        user_context_word: None,
                         reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: &params,

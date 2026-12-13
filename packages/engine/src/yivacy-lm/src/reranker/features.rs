@@ -3,6 +3,7 @@
 use pinyin::{ToPinyin, ToPinyinMulti};
 use rustc_hash::FxHashMap as HashMap;
 use serde::Deserialize;
+use yivacy_rules::{fuzzy_syllable_equivalents, FuzzyPinyinConfig};
 use yivacy_types::{Candidate, CandidateAttribute, CandidateSource, ErrorCode, YivacyError};
 
 pub(crate) const FEATURE_COUNT: usize = 33;
@@ -152,7 +153,11 @@ fn char_pinyin_options(ch: char) -> Vec<String> {
 }
 
 /// Resolves polyphonic Pinyin readings against `code`, returning `(syllables, seg_match, seg_full_ratio)`.
-pub(crate) fn resolve_syllables_for_code(code: &str, text: &str) -> (Vec<String>, f64, f64) {
+pub(crate) fn resolve_syllables_for_code(
+    code: &str,
+    text: &str,
+    fuzzy: FuzzyPinyinConfig,
+) -> (Vec<String>, f64, f64) {
     let options_per_char: Vec<Vec<String>> = text
         .chars()
         .map(char_pinyin_options)
@@ -162,36 +167,58 @@ pub(crate) fn resolve_syllables_for_code(code: &str, text: &str) -> (Vec<String>
         return (Vec::new(), 0.0, 0.0);
     }
 
-    let mut curr: HashMap<usize, usize> = HashMap::default();
-    curr.insert(0, 0);
-    let mut steps: Vec<HashMap<usize, (usize, usize)>> = Vec::with_capacity(options_per_char.len());
+    type BacktrackStep = HashMap<usize, (usize, usize, Option<&'static str>)>;
+    let fuzzy_enabled = fuzzy.is_any_enabled();
+    let mut curr: HashMap<usize, (usize, usize)> = HashMap::default();
+    curr.insert(0, (0, 0));
+    let mut steps: Vec<BacktrackStep> = Vec::with_capacity(options_per_char.len());
 
     for options in &options_per_char {
-        let mut positions: Vec<(usize, usize)> = curr.iter().map(|(&p, &c)| (p, c)).collect();
+        let mut positions: Vec<(usize, (usize, usize))> =
+            curr.iter().map(|(&p, &c)| (p, c)).collect();
         positions.sort_unstable_by_key(|&(pos, _)| pos);
-        let mut next: HashMap<usize, usize> = HashMap::default();
-        let mut step_back: HashMap<usize, (usize, usize)> = HashMap::default();
+        let mut next: HashMap<usize, (usize, usize)> = HashMap::default();
+        let mut step_back = BacktrackStep::default();
+        let mut relax = |end: usize,
+                         cand: (usize, usize),
+                         pos: usize,
+                         opt_idx: usize,
+                         fuzzy_variant: Option<&'static str>| {
+            if next.get(&end).is_none_or(|&best| cand > best) {
+                next.insert(end, cand);
+                step_back.insert(end, (pos, opt_idx, fuzzy_variant));
+            }
+        };
 
-        for (pos, full_count) in positions {
+        for (pos, (full_count, exact_count)) in positions {
             let Some(rest) = code.get(pos..) else {
                 continue;
             };
             for (opt_idx, syllable) in options.iter().enumerate() {
                 if rest.starts_with(syllable.as_str()) {
-                    let end = pos + syllable.len();
-                    let cand_full = full_count + 1;
-                    if next.get(&end).is_none_or(|&best| cand_full > best) {
-                        next.insert(end, cand_full);
-                        step_back.insert(end, (pos, opt_idx));
+                    relax(
+                        pos + syllable.len(),
+                        (full_count + 1, exact_count + 1),
+                        pos,
+                        opt_idx,
+                        None,
+                    );
+                }
+                if fuzzy_enabled {
+                    for variant in fuzzy_syllable_equivalents(syllable, fuzzy) {
+                        if rest.starts_with(variant) {
+                            relax(
+                                pos + variant.len(),
+                                (full_count + 1, exact_count),
+                                pos,
+                                opt_idx,
+                                Some(variant),
+                            );
+                        }
                     }
                 }
                 if syllable.len() > 1 && rest.starts_with(&syllable[..1]) {
-                    let end = pos + 1;
-                    let cand_full = full_count;
-                    if next.get(&end).is_none_or(|&best| cand_full > best) {
-                        next.insert(end, cand_full);
-                        step_back.insert(end, (pos, opt_idx));
-                    }
+                    relax(pos + 1, (full_count, exact_count), pos, opt_idx, None);
                 }
             }
         }
@@ -203,12 +230,16 @@ pub(crate) fn resolve_syllables_for_code(code: &str, text: &str) -> (Vec<String>
     }
 
     if steps.len() == options_per_char.len() {
-        if let Some(&best_full) = curr.get(&code.len()) {
+        if let Some(&(best_full, _)) = curr.get(&code.len()) {
             let mut chosen = Vec::with_capacity(options_per_char.len());
             let mut pos = code.len();
             for (i, step_back) in steps.iter().enumerate().rev() {
-                let &(prev_pos, opt_idx) = &step_back[&pos];
-                chosen.push(options_per_char[i][opt_idx].clone());
+                let &(prev_pos, opt_idx, fuzzy_variant) = &step_back[&pos];
+                let syllable = match fuzzy_variant {
+                    Some(variant) => variant.to_owned(),
+                    None => options_per_char[i][opt_idx].clone(),
+                };
+                chosen.push(syllable);
                 pos = prev_pos;
             }
             chosen.reverse();
@@ -249,6 +280,7 @@ pub(crate) fn build_feature_rows(
     code: &str,
     candidates: &[&Candidate],
     lm_scores: &[(f32, f32)],
+    fuzzy: FuzzyPinyinConfig,
 ) -> Vec<[f32; FEATURE_COUNT]> {
     let n = candidates.len();
     if n == 0 {
@@ -281,7 +313,8 @@ pub(crate) fn build_feature_rows(
 
     let mut rows = Vec::with_capacity(n);
     for (index, cand) in candidates.iter().enumerate() {
-        let (syllables, seg, seg_ratio) = resolve_syllables_for_code(&code_stripped, &cand.text);
+        let (syllables, seg, seg_ratio) =
+            resolve_syllables_for_code(&code_stripped, &cand.text, fuzzy);
         let full: String = syllables.concat();
         let initials: String = syllables.iter().filter_map(|s| s.chars().next()).collect();
         let consumed_code_len = usize::from(cand.consumed_code_len);

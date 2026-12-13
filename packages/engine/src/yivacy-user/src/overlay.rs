@@ -481,6 +481,10 @@ impl ContextScoreSnapshot for UserOverlay {
         }) as usize)
     }
 
+    fn max_context_history_window(&self) -> Option<usize> {
+        Some(usize::from(!self.outgoing.is_empty()))
+    }
+
     fn score_q16(&self, previous_word: &str, next_word: &str) -> i32 {
         if previous_word.is_empty() {
             return 0;

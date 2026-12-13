@@ -279,6 +279,7 @@ macro_rules! yivacy_tests {
                 octagram: Some(&model),
                 initial_context: &[],
                 octagram_context: "中国",
+                user_context_word: None,
                 user_context: None,
             };
             let ranker = CandidateRanker::new(
@@ -310,6 +311,7 @@ macro_rules! yivacy_tests {
                 octagram: None,
                 initial_context: &committed,
                 octagram_context: "喜欢",
+                user_context_word: None,
                 user_context: None,
             };
             let ranker =
@@ -403,6 +405,7 @@ macro_rules! yivacy_tests {
                         code: "jintiantianqizhenhao",
                         context: &[],
                         octagram_context: "",
+                        user_context_word: None,
                         reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: params,
@@ -483,6 +486,7 @@ macro_rules! yivacy_tests {
                         code: "jintiantianqi",
                         context: &[],
                         octagram_context: "",
+                        user_context_word: None,
                         reranker_context: context,
                         prior_utf16_len: 0,
                         parameters: &params,
@@ -533,6 +537,7 @@ macro_rules! yivacy_tests {
                     code: "jintiantianqi",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "我们刚才在讨论",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -576,7 +581,13 @@ macro_rules! yivacy_tests {
                 annotation: None,
             };
             let order = reranker
-                .rerank_order("jintiantianqizhenhao", "", &[&cand_bad, &cand_good], None)
+                .rerank_order(
+                    "jintiantianqizhenhao",
+                    "",
+                    &[&cand_bad, &cand_good],
+                    yivacy_rules::FuzzyPinyinConfig::default(),
+                    None,
+                )
                 .unwrap();
             assert_eq!(order, vec![1, 0]);
 
@@ -605,6 +616,7 @@ macro_rules! yivacy_tests {
                     "rengongzhinengdefazhanfeichangxunsu",
                     "",
                     &[&ai_bad, &ai_good],
+                    yivacy_rules::FuzzyPinyinConfig::default(),
                     None,
                 )
                 .unwrap();
@@ -613,7 +625,13 @@ macro_rules! yivacy_tests {
             // Cancellation returns None before scoring.
             let cancelled = AtomicBool::new(true);
             assert!(reranker
-                .rerank_order("jintiantianqizhenhao", "", &[&cand_bad, &cand_good], Some(&cancelled))
+                .rerank_order(
+                    "jintiantianqizhenhao",
+                    "",
+                    &[&cand_bad, &cand_good],
+                    yivacy_rules::FuzzyPinyinConfig::default(),
+                    Some(&cancelled),
+                )
                 .is_none());
 
             // End-to-end refresh test: without left context, inputs below the long
@@ -643,6 +661,7 @@ macro_rules! yivacy_tests {
                     code: "nihao",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -669,6 +688,7 @@ macro_rules! yivacy_tests {
                     code: "jintiantianqi",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -693,6 +713,7 @@ macro_rules! yivacy_tests {
                     code: "jintiantianqizhenhao",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -717,6 +738,7 @@ macro_rules! yivacy_tests {
                     code: "jintiantianqizhenhao",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -760,6 +782,7 @@ macro_rules! yivacy_tests {
                     code: "jintiantianqizhenhao",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -831,6 +854,7 @@ macro_rules! yivacy_tests {
                     code: "jintiantianqizhenhao",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -859,6 +883,7 @@ macro_rules! yivacy_tests {
                     code: "jintiantianqizhenhaom",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,

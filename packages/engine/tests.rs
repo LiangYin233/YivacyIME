@@ -538,6 +538,56 @@ macro_rules! yivacy_tests {
             store.flush().unwrap();
             assert!(store.context_score_snapshot().unwrap().score_q16("你好", "开心") > 0);
 
+            // Re-commit "你好" and query "kaixin": cross-commit bigram must boost "开心"
+            // above a higher-static-weight homophone, and Action::Reset must clear it.
+            let boost_dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("你好", ["ni", "hao"], 10),
+                DictionaryEntry::from_syllables("开新", ["kai", "xin"], 13),
+                DictionaryEntry::from_syllables("开心", ["kai", "xin"], 10),
+            ]);
+            let boost_db = TempDb::new("cross-commit-boost");
+            let boost_store = Arc::new(LearningStore::open(boost_db.path()).unwrap());
+            let boost_engine =
+                Engine::with_dictionary(boost_dict).with_learning_sink(Arc::clone(&boost_store));
+            let mut boost_session = boost_engine.new_session();
+            for _ in 0..2 {
+                boost_session.handle(Action::Reset).unwrap();
+                commit_steps(&mut boost_session, "kaixin", &["开新"]);
+            }
+            boost_session.handle(Action::Reset).unwrap();
+            commit_steps(&mut boost_session, "nihao", &["你好"]);
+            commit_steps(&mut boost_session, "kaixin", &["开心"]);
+            boost_store.flush().unwrap();
+
+            boost_session.handle(Action::Reset).unwrap();
+            let baseline = boost_session
+                .handle(Action::InsertText("kaixin".into()))
+                .unwrap();
+            assert_eq!(baseline.candidates[0].text, "开新");
+            boost_session.handle(Action::Cancel).unwrap();
+
+            commit_steps(&mut boost_session, "nihao", &["你好"]);
+            let boosted = boost_session
+                .handle(Action::InsertText("kaixin".into()))
+                .unwrap();
+            assert_eq!(
+                boosted.candidates[0].text, "开心",
+                "boosted={:?}",
+                boosted.candidates
+            );
+            assert!(
+                !boosted.candidates[0]
+                    .attributes
+                    .contains(&yivacy_types::CandidateAttribute::Gram),
+                "cross-commit user_context_word must not trigger Octagram Gram attribute"
+            );
+
+            boost_session.handle(Action::Reset).unwrap();
+            let after_reset = boost_session
+                .handle(Action::InsertText("kaixin".into()))
+                .unwrap();
+            assert_eq!(after_reset.candidates[0].text, "开新");
+
             session.handle(Action::Reset).unwrap();
             commit_steps(&mut session, "bing", &["丙"]);
             store.flush().unwrap();
@@ -2713,6 +2763,7 @@ macro_rules! yivacy_tests {
                 code: code.to_owned(),
                 context: Vec::new(),
                 octagram_context: String::new(),
+                user_context_word: None,
                 reranker_context: String::new(),
                 prior_utf16_len: 0,
                 refresh_cache: None,

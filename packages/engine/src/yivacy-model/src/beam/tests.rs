@@ -198,6 +198,7 @@ macro_rules! yivacy_tests {
                     code: "tangzhuangma",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -233,6 +234,7 @@ macro_rules! yivacy_tests {
                     code: "tangzhuangma",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -316,7 +318,7 @@ macro_rules! yivacy_tests {
                 reserve_embedded_ascii: false,
             };
             let yi_bucket =
-                cache_gram.get_or_prepare_bucket(&dict, &yi_edge, &settings, Some(&model), false);
+                cache_gram.get_or_prepare_bucket(&dict, &yi_edge, &settings, Some(&model), None);
             assert_eq!(yi_bucket.entries.len(), 4);
             assert!(yi_bucket.sorted_by_static_score);
             assert_eq!(
@@ -347,8 +349,17 @@ macro_rules! yivacy_tests {
                 penalize_embedded_ascii: false,
                 reserve_embedded_ascii: false,
             };
-            let yishi_bucket =
-                cache_gram.get_or_prepare_bucket(&dict, &yishi_edge, &settings, Some(&model), true);
+            let no_tail_pref_ctx = TestUserContext {
+                active: true,
+                ..Default::default()
+            };
+            let yishi_bucket = cache_gram.get_or_prepare_bucket(
+                &dict,
+                &yishi_edge,
+                &settings,
+                Some(&model),
+                Some(&no_tail_pref_ctx),
+            );
             assert_eq!(yishi_bucket.entries.len(), 3);
             assert!(yishi_bucket.sorted_by_static_score);
             assert_eq!(
@@ -379,7 +390,7 @@ macro_rules! yivacy_tests {
                 reserve_embedded_ascii: false,
             };
             let xian_bucket =
-                cache_gram.get_or_prepare_bucket(&dict, &xian_edge, &settings, Some(&model), false);
+                cache_gram.get_or_prepare_bucket(&dict, &xian_edge, &settings, Some(&model), None);
             assert_eq!(xian_bucket.entries.len(), 4);
             assert!(xian_bucket.sorted_by_static_score);
             assert_eq!(
@@ -391,7 +402,7 @@ macro_rules! yivacy_tests {
             // Non-uniform bucket without octagram/user context truncates to max_edge_entries by static score.
             let mut cache_plain = PreparedEntryCache::default();
             let xian_plain =
-                cache_plain.get_or_prepare_bucket(&dict, &xian_edge, &settings, None, false);
+                cache_plain.get_or_prepare_bucket(&dict, &xian_edge, &settings, None, None);
             assert_eq!(xian_plain.entries.len(), 2);
             assert!(xian_plain.sorted_by_static_score);
             assert_eq!(
@@ -401,6 +412,45 @@ macro_rules! yivacy_tests {
                     .map(|r| dict.entry_view(r.key_id, r.row_id).text())
                     .collect::<Vec<_>>(),
                 vec!["西安", "先"]
+            );
+
+            // Tail entry beyond octagram_bucket_limit with user preference must be retained.
+            let mut tail_pref_ctx = TestUserContext {
+                active: true,
+                ..Default::default()
+            };
+            tail_pref_ctx.word_prefs.insert("易".into(), 24_576);
+            tail_pref_ctx
+                .phrase_bonuses
+                .insert(("yishi".into(), "遗失".into()), 24_576);
+            let mut tail_cache = PreparedEntryCache::default();
+            let yi_with_pref = tail_cache.get_or_prepare_bucket(
+                &dict,
+                &yi_edge,
+                &settings,
+                Some(&model),
+                Some(&tail_pref_ctx),
+            );
+            assert!(
+                yi_with_pref
+                    .entries
+                    .iter()
+                    .any(|r| dict.entry_view(r.key_id, r.row_id).text() == "易"),
+                "tail entry 易 with word_preference_q16 > 0 must be retained in octagram bucket"
+            );
+            let yishi_with_pref = tail_cache.get_or_prepare_bucket(
+                &dict,
+                &yishi_edge,
+                &settings,
+                Some(&model),
+                Some(&tail_pref_ctx),
+            );
+            assert!(
+                yishi_with_pref
+                    .entries
+                    .iter()
+                    .any(|r| dict.entry_view(r.key_id, r.row_id).text() == "遗失"),
+                "tail entry 遗失 with phrase_bonus_q16 > 0 must be retained in octagram bucket"
             );
         }
 
@@ -458,7 +508,7 @@ macro_rules! yivacy_tests {
             };
             let mut prepared_cache = PreparedEntryCache::default();
             let dict_bucket =
-                prepared_cache.get_or_prepare_bucket(&dict, &seg_edge, &settings, Some(&model), false);
+                prepared_cache.get_or_prepare_bucket(&dict, &seg_edge, &settings, Some(&model), None);
             assert_eq!(dict_bucket.entries.len(), 6);
             let prepared_edge = super::learned::PreparedBeamEdgeData {
                 dictionary_entries: dict_bucket,
@@ -469,6 +519,7 @@ macro_rules! yivacy_tests {
                 octagram: Some(&model),
                 initial_context: &[],
                 octagram_context: "",
+                user_context_word: None,
                 user_context: None,
             };
             let env = BeamDecodeEnv {
@@ -610,23 +661,23 @@ macro_rules! yivacy_tests {
             };
             let settings = BeamModelSettings::default_test();
             let mut prepared_cache = PreparedEntryCache::default();
-            let dict_bucket =
-                prepared_cache.get_or_prepare_bucket(&dict, &seg_edge, &settings, None, true);
-            let prepared_edge = super::learned::PreparedBeamEdgeData {
-                dictionary_entries: dict_bucket,
-                learned_metadata: Vec::new(),
-            };
-
             let mut ctx = TestUserContext {
                 active: true,
                 history_window: Some(1),
                 ..Default::default()
             };
             ctx.history_scores.insert((vec!["前".into()], "一".into()), 2_000);
+            let dict_bucket =
+                prepared_cache.get_or_prepare_bucket(&dict, &seg_edge, &settings, None, Some(&ctx));
+            let prepared_edge = super::learned::PreparedBeamEdgeData {
+                dictionary_entries: dict_bucket,
+                learned_metadata: Vec::new(),
+            };
             let scoring = BeamScoringContext {
                 octagram: None,
                 initial_context: &[],
                 octagram_context: "",
+                user_context_word: None,
                 user_context: Some(&ctx),
             };
             let env = BeamDecodeEnv {
@@ -643,9 +694,9 @@ macro_rules! yivacy_tests {
             let normal_a = test_path(&mut arena, &["远A", "前"], "远A", "前", 1_000);
             let normal_b = test_path(&mut arena, &["远B", "前"], "远B", "前", 2_000);
             let extreme = test_path(&mut arena, &["远A", "前"], "远A", "前", i64::from(i32::MIN) + 10);
-            let hist_a = arena.history_snapshot(normal_a.node, normal_a.token_count, &[]);
-            let hist_b = arena.history_snapshot(normal_b.node, normal_b.token_count, &[]);
-            let hist_extreme = arena.history_snapshot(extreme.node, extreme.token_count, &[]);
+            let hist_a = arena.history_snapshot(normal_a.node, normal_a.token_count, None, &[]);
+            let hist_b = arena.history_snapshot(normal_b.node, normal_b.token_count, None, &[]);
+            let hist_extreme = arena.history_snapshot(extreme.node, extreme.token_count, None, &[]);
             let ctx_a = path_ctx(&arena, &normal_a, Some(&hist_a));
             let ctx_b = path_ctx(&arena, &normal_b, Some(&hist_b));
             let req_a = EdgeRankRequest {
@@ -703,8 +754,17 @@ macro_rules! yivacy_tests {
             };
             let settings = BeamModelSettings::default_test();
             let mut prepared_cache = PreparedEntryCache::default();
-            let dict_bucket =
-                prepared_cache.get_or_prepare_bucket(&dict, &seg_edge, &settings, None, true);
+            let dummy_ctx = TestUserContext {
+                active: true,
+                ..Default::default()
+            };
+            let dict_bucket = prepared_cache.get_or_prepare_bucket(
+                &dict,
+                &seg_edge,
+                &settings,
+                None,
+                Some(&dummy_ctx),
+            );
             let prepared_edge = super::learned::PreparedBeamEdgeData {
                 dictionary_entries: dict_bucket,
                 learned_metadata: Vec::new(),
@@ -713,6 +773,7 @@ macro_rules! yivacy_tests {
                 octagram: None,
                 initial_context: &[],
                 octagram_context: "",
+                user_context_word: None,
                 user_context: None,
             };
             let env = BeamDecodeEnv {
@@ -1043,6 +1104,7 @@ macro_rules! yivacy_tests {
                 octagram: None,
                 initial_context: &[],
                 octagram_context: "",
+                user_context_word: None,
                 user_context: Some(&user_context),
             };
             let edges_by_start = build_beam_edges(&dict, &analysis, 2, 0, &scoring, None).unwrap();
@@ -1102,6 +1164,7 @@ macro_rules! yivacy_tests {
                 octagram: None,
                 initial_context: &[],
                 octagram_context: "",
+                user_context_word: None,
                 user_context: Some(&user_context),
             };
             let edges_by_start =
@@ -1227,6 +1290,55 @@ macro_rules! yivacy_tests {
             assert!(texts.contains(&"他在看书"), "{texts:?}");
             assert!(texts.contains(&"她在看书"), "{texts:?}");
             assert!(texts.contains(&"它在看书"), "{texts:?}");
+
+            // Bounded 1-word user context (e.g. UserOverlay) keeps Markov recombination enabled,
+            // whereas unbounded or multi-word windows conservatively disable it.
+            let mut bounded_ctx = TestUserContext {
+                active: true,
+                history_window: Some(1),
+                ..Default::default()
+            };
+            bounded_ctx.word_prefs.insert("在".into(), 1_000);
+            let decoded_bounded = beam_candidates_with_analysis(
+                &dict,
+                &analysis,
+                settings,
+                &model_settings,
+                None,
+                &[],
+                Some(&bounded_ctx),
+                None,
+            )
+            .unwrap();
+            let bounded_texts: Vec<_> = decoded_bounded
+                .iter()
+                .map(|d| d.candidate.text.as_str())
+                .collect();
+            assert!(bounded_texts.contains(&"它在看书"), "{bounded_texts:?}");
+
+            for window in [None, Some(2)] {
+                let unbounded_ctx = TestUserContext {
+                    active: true,
+                    history_window: window,
+                    ..Default::default()
+                };
+                let decoded_unbounded = beam_candidates_with_analysis(
+                    &dict,
+                    &analysis,
+                    settings,
+                    &model_settings,
+                    None,
+                    &[],
+                    Some(&unbounded_ctx),
+                    None,
+                )
+                .unwrap();
+                assert_eq!(
+                    decoded_unbounded.len(),
+                    1,
+                    "window={window:?} must disable recombination and keep 1 path"
+                );
+            }
         }
 
         #[test]
@@ -1266,6 +1378,7 @@ macro_rules! yivacy_tests {
                     code: "tianqi",
                     context: &[],
                     octagram_context: "",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -1287,6 +1400,7 @@ macro_rules! yivacy_tests {
                     code: "tianqi",
                     context: &[],
                     octagram_context: "今天",
+                    user_context_word: None,
                     reranker_context: "",
                     prior_utf16_len: 0,
                     parameters: &params,
@@ -1349,6 +1463,7 @@ macro_rules! yivacy_tests {
                             code: prefix,
                             context: &[],
                             octagram_context: "",
+                            user_context_word: None,
                             reranker_context: "",
                             prior_utf16_len: 0,
                             parameters: &params,
@@ -1368,6 +1483,7 @@ macro_rules! yivacy_tests {
                             code: prefix,
                             context: &[],
                             octagram_context: "",
+                            user_context_word: None,
                             reranker_context: "",
                             prior_utf16_len: 0,
                             parameters: &params,
@@ -1395,6 +1511,7 @@ macro_rules! yivacy_tests {
                         code: "womenxiawuqutushugua",
                         context: &[],
                         octagram_context: "",
+                        user_context_word: None,
                         reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: &params,
@@ -1414,6 +1531,7 @@ macro_rules! yivacy_tests {
                         code: "womenxiawuqutushugua",
                         context: &[],
                         octagram_context: "",
+                        user_context_word: None,
                         reranker_context: "",
                         prior_utf16_len: 0,
                         parameters: &params,
@@ -1426,6 +1544,120 @@ macro_rules! yivacy_tests {
                 .unwrap();
                 assert_eq!(backspaced.candidates, fresh_back.candidates);
             }
+        }
+
+        #[test]
+        fn learned_word_on_ambiguous_seam_is_not_marked_abbreviation() {
+            let dict = make_dict(&[
+                ("xi", "西", 1_000, &["xi"]),
+                ("an", "安", 1_000, &["an"]),
+                ("xian", "先", 500, &["xian"]),
+            ]);
+            let analysis = SegmentationAnalysis::new(&dict, "xian", 0);
+            let ctx = TestUserContext {
+                learned_words: Some(TestLearnedLayer::new(vec![LearnedWord {
+                    code: "xian".into(),
+                    text: "西安".into(),
+                    reading: vec!["xi".into(), "an".into()],
+                    preference_q16: 16_384,
+                    permanent: true,
+                }])),
+                active: true,
+                ..Default::default()
+            };
+            let settings = BeamModelSettings::for_dictionary(&dict, 20, 32);
+            let decoded = beam_candidates_with_analysis(
+                &dict,
+                &analysis,
+                BeamSearchSettings::new(16, 16),
+                &settings,
+                None,
+                &[],
+                Some(&ctx),
+                None,
+            )
+            .unwrap();
+            let xian = decoded
+                .iter()
+                .find(|entry| entry.candidate.text == "西安")
+                .expect("learned 西安 should be decoded");
+            assert!(
+                !xian.candidate.is_abbreviation(),
+                "ambiguous seam learned word must not be marked Abbreviation: {:?}",
+                xian.candidate
+            );
+        }
+
+        #[test]
+        fn beam_prefix_cache_invalidates_when_user_context_word_changes() {
+            struct Sink(Arc<dyn ContextScoreSnapshot>);
+            impl yivacy_types::LearningSink for Sink {
+                fn record(&self, _event: yivacy_types::LearningEvent) -> bool {
+                    false
+                }
+                fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {
+                    Some(Arc::clone(&self.0))
+                }
+            }
+
+            let dict = make_dict(&[
+                ("kai", "开", 1_000, &["kai"]),
+                ("xin", "新", 1_000, &["xin"]),
+                ("kaixin", "开新", 5_000, &["kai", "xin"]),
+                ("kaixin", "开心", 1_000, &["kai", "xin"]),
+            ]);
+            let params = Arc::new(EngineParameters::default());
+            let mut ctx = TestUserContext {
+                active: true,
+                history_window: Some(1),
+                ..Default::default()
+            };
+            ctx.bigrams.insert(("你好".into(), "开心".into()), 80_000);
+            let sink = Sink(Arc::new(ctx));
+
+            let first = crate::refresh::refresh(
+                &dict,
+                None,
+                None,
+                Some(&sink),
+                &crate::refresh::CandidateInput {
+                    code: "kaixin",
+                    context: &[],
+                    octagram_context: "",
+                    user_context_word: None,
+                    reranker_context: "",
+                    prior_utf16_len: 0,
+                    parameters: &params,
+                    previous_cache: None,
+                    cancellation: None,
+                },
+                None,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(first.candidates[0].0.text, "开新");
+
+            let second = crate::refresh::refresh(
+                &dict,
+                None,
+                None,
+                Some(&sink),
+                &crate::refresh::CandidateInput {
+                    code: "kaixin",
+                    context: &[],
+                    octagram_context: "",
+                    user_context_word: Some("你好"),
+                    reranker_context: "",
+                    prior_utf16_len: 0,
+                    parameters: &params,
+                    previous_cache: Some(&first.cache),
+                    cancellation: None,
+                },
+                None,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(second.candidates[0].0.text, "开心");
         }
     };
 }

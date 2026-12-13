@@ -311,10 +311,7 @@ impl PinyinGraphSearchScratch {
                     correction_syllables: edge.correction_syllables,
                     match_penalty: edge.match_penalty,
                     is_partial: edge.is_partial,
-                    is_abbreviation: !edge.is_fuzzy
-                        && !edge.is_partial
-                        && !edge.is_ambiguous_seam
-                        && edge.match_penalty > 0,
+                    is_abbreviation: edge.is_abbreviation,
                     is_fuzzy: edge.is_fuzzy,
                     syllable,
                 });

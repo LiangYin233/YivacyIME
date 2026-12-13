@@ -537,6 +537,13 @@ impl Session {
             code,
             context: selected_token_context(selection_history),
             octagram_context: self.gram_context().to_owned(),
+            user_context_word: self
+                .engine
+                .parameters
+                .learning
+                .enabled
+                .then(|| self.last_committed_learning_word.clone())
+                .flatten(),
             reranker_context: self.reranker_context(selection_history),
             prior_utf16_len: selected_utf16_len(selection_history),
             refresh_cache: self.refresh_cache.clone(),

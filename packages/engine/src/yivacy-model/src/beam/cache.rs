@@ -32,6 +32,7 @@ pub(super) struct BeamPrefixSnapshot {
     pub(super) user_context_owner_id: Option<u64>,
     pub(super) initial_context: Vec<LearningToken>,
     pub(super) octagram_context: String,
+    pub(super) user_context_word: Option<String>,
     pub(super) search: BeamSearchSettings,
     pub(super) full_spelling_coverage: bool,
     pub(super) max_correction_edits: u8,
@@ -83,6 +84,7 @@ pub(super) fn compute_reusable_horizon(
         || prev.user_context_owner_id != user_context_identity(env.scoring.user_context)
         || prev.initial_context != env.scoring.initial_context
         || prev.octagram_context != env.scoring.octagram_context
+        || prev.user_context_word.as_deref() != env.scoring.user_context_word
         || prev.search != search
         || prev.full_spelling_coverage != analysis.full_spelling_coverage
         || prev.max_correction_edits != analysis.max_sentence_correction_edits

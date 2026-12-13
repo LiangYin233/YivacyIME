@@ -474,3 +474,32 @@ fn ambiguous_seam_penalizes_unseparated_triangle_only_and_matches_incremental() 
     let inc = PinyinGraph::new_incremental("wozaixianren", 0, Some(&base));
     assert_eq!(inc, cold);
 }
+
+#[test]
+fn ambiguous_seam_and_correction_trie_matches_are_not_abbreviations() {
+    let xian = PinyinGraph::new("xian", 0);
+    let xian_matches = match_single_reading(&xian, &["xi", "an"], 0, 0, 128);
+    let xian_exact = xian_matches
+        .iter()
+        .find(|m| m.start == 0 && m.end == 4 && !m.is_partial)
+        .expect("xi+an should match xian");
+    assert!(!xian_exact.used_abbreviation);
+
+    // Cross-row neighbor substitution ("beijint" -> "beijing", g/t cross-row).
+    let corr = PinyinGraph::new("beijint", 1);
+    let corr_matches = match_single_reading(&corr, &["bei", "jing"], 1, 1, 128);
+    let corr_exact = corr_matches
+        .iter()
+        .find(|m| m.start == 0 && m.end == 7 && m.correction_edits == 1)
+        .expect("cross-row neighbor correction should match beijing");
+    assert!(!corr_exact.used_abbreviation);
+
+    // Omission correction ("beijng" -> "beijing") also has match_penalty > 0 without being an abbreviation.
+    let omit = PinyinGraph::new("beijng", 1);
+    let omit_matches = match_single_reading(&omit, &["bei", "jing"], 1, 1, 128);
+    let omit_exact = omit_matches
+        .iter()
+        .find(|m| m.start == 0 && m.end == 6 && m.correction_edits == 1)
+        .expect("omission correction should match beijing");
+    assert!(!omit_exact.used_abbreviation);
+}

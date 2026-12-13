@@ -20,6 +20,7 @@ use std::sync::Arc;
 use tokenizer::BpeTokenizer;
 #[cfg(feature = "neural-reranker")]
 use yivacy_rules::ranking_defaults::Q16_SCORE_UNIT;
+use yivacy_rules::FuzzyPinyinConfig;
 #[cfg(not(feature = "neural-reranker"))]
 use yivacy_types::ErrorCode;
 use yivacy_types::{Candidate, YivacyError};
@@ -92,6 +93,7 @@ impl NeuralReranker {
         code: &str,
         left_context: &str,
         candidates: &[&Candidate],
+        fuzzy: FuzzyPinyinConfig,
         cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<usize>> {
         if candidates.len() < 2 {
@@ -102,7 +104,7 @@ impl NeuralReranker {
             .inner
             .scorer
             .score_texts(left_context, &texts, cancellation)?;
-        let feature_rows = build_feature_rows(code, candidates, &lm_scores);
+        let feature_rows = build_feature_rows(code, candidates, &lm_scores, fuzzy);
         let linear_scores: Vec<f32> = feature_rows
             .iter()
             .map(|row| self.inner.weights.score(row))
@@ -173,6 +175,7 @@ impl NeuralReranker {
         _code: &str,
         _left_context: &str,
         candidates: &[&Candidate],
+        _fuzzy: FuzzyPinyinConfig,
         _cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<usize>> {
         Some((0..candidates.len()).collect())

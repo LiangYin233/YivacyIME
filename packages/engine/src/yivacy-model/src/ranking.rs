@@ -141,12 +141,10 @@ impl<'a> CandidateRanker<'a> {
             single_canonical_syllable || (!has_separator && input_code_len == 1);
         let (root_previous_word, root_last_word) =
             resolve_initial_octagram_words(scoring.initial_context, scoring.octagram_context);
-        let root_history = HistorySnapshot::new(
-            scoring
-                .initial_context
-                .iter()
-                .map(|token| token.text.clone())
-                .collect(),
+        let root_history = HistorySnapshot::from_context(
+            scoring.user_context_word,
+            scoring.initial_context,
+            std::iter::empty(),
         );
         let root_octagram_context =
             scoring.prepared_octagram_context(0, &root_previous_word, &root_last_word, None);

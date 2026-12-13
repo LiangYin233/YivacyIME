@@ -31,6 +31,8 @@ pub struct PinyinGraphEdge {
     pub is_partial: bool,
     /// True when produced by an enabled fuzzy-pinyin equivalence.
     pub is_fuzzy: bool,
+    /// True when produced by a configured abbreviation rule.
+    pub is_abbreviation: bool,
     /// True when this full-spelling syllable participates in an ambiguous split seam.
     pub is_ambiguous_seam: bool,
 }
@@ -45,6 +47,7 @@ impl PinyinGraphEdge {
         match_penalty: i32,
         is_partial: bool,
         is_fuzzy: bool,
+        is_abbreviation: bool,
     ) -> Self {
         Self {
             start,
@@ -55,6 +58,7 @@ impl PinyinGraphEdge {
             match_penalty,
             is_partial,
             is_fuzzy,
+            is_abbreviation,
             is_ambiguous_seam: false,
         }
     }
@@ -444,8 +448,7 @@ impl PinyinGraph {
                         }
                         continue;
                     }
-                    let next_used_abbreviation =
-                        used_abbreviation || (!edge.is_fuzzy && edge.match_penalty > 0);
+                    let next_used_abbreviation = used_abbreviation || edge.is_abbreviation;
                     scratch.schedule(
                         &mut scheduled,
                         (edge.end, child_node, next_corrected_syllables),
@@ -564,6 +567,7 @@ fn build_graph_edges_for_start(
             0,
             false,
             false,
+            false,
         ));
         return (edges, abbreviation_edges);
     }
@@ -606,6 +610,7 @@ fn build_graph_edges_for_start(
                     match_penalty,
                     false,
                     false,
+                    false,
                 ));
                 if correction_edits == 0 && rules.fuzzy.is_any_enabled() {
                     for &fuzzy_target in rules.fuzzy_equivalents(syllable) {
@@ -617,6 +622,7 @@ fn build_graph_edges_for_start(
                             rules.fuzzy_penalty_q16,
                             false,
                             true,
+                            false,
                         ));
                     }
                 }
@@ -633,6 +639,7 @@ fn build_graph_edges_for_start(
                             ranking_defaults::SPELLING_ABBREVIATION_PENALTY_Q16,
                             false,
                             false,
+                            true,
                         ));
                     }
                 }
@@ -651,6 +658,7 @@ fn build_graph_edges_for_start(
                                 .saturating_add(ranking_defaults::PARTIAL_PREFIX_PENALTY_Q16)
                                 .saturating_add(match_penalty),
                             true,
+                            false,
                             false,
                         ));
                     }

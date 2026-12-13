@@ -1,10 +1,13 @@
 //! Compiled runtime spelling rules consumed by pinyin graphs and dictionary queries.
 
 use crate::correction::build_one_edit_table;
-use crate::{intern_syllable, is_erased_spelling, PINYIN_RULES};
+use crate::{is_erased_spelling, PINYIN_RULES};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock};
-use yivacy_rules::{ranking_defaults, AbbreviationConfig, EngineParameters, FuzzyPinyinConfig};
+use yivacy_rules::{
+    fuzzy_syllable_equivalents, ranking_defaults, AbbreviationConfig, EngineParameters,
+    FuzzyPinyinConfig,
+};
 
 /// Compiled runtime spelling rules consumed by pinyin graphs and dictionary queries.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -76,6 +79,10 @@ impl SpellingRules {
         }
     }
 
+    pub fn fuzzy(&self) -> FuzzyPinyinConfig {
+        self.fuzzy
+    }
+
     pub fn fuzzy_equivalents(&self, syllable: &str) -> &[&'static str] {
         self.fuzzy_equivalents
             .get(syllable)
@@ -92,106 +99,12 @@ fn build_fuzzy_equivalents(fuzzy: FuzzyPinyinConfig) -> HashMap<&'static str, Ve
         if is_erased_spelling(syllable) {
             continue;
         }
-        let mut initial_variants = [Some(syllable.to_owned()), None];
-        let mut initial_count = 1usize;
-        if let Some(swapped) = swap_fuzzy_initial(syllable, fuzzy) {
-            initial_variants[1] = Some(swapped);
-            initial_count = 2;
-        }
-        let mut targets = Vec::new();
-        for variant in initial_variants.into_iter().take(initial_count).flatten() {
-            if let Some(canonical) = intern_syllable(&variant) {
-                if canonical != syllable && !is_erased_spelling(canonical) {
-                    targets.push(canonical);
-                }
-            }
-            if let Some(final_swapped) = swap_fuzzy_final(&variant, fuzzy) {
-                if let Some(canonical) = intern_syllable(&final_swapped) {
-                    if canonical != syllable && !is_erased_spelling(canonical) {
-                        targets.push(canonical);
-                    }
-                }
-            }
-        }
+        let targets = fuzzy_syllable_equivalents(syllable, fuzzy);
         if !targets.is_empty() {
-            targets.sort_unstable();
-            targets.dedup();
             map.insert(syllable, targets);
         }
     }
     map
-}
-
-fn swap_fuzzy_initial(syllable: &str, fuzzy: FuzzyPinyinConfig) -> Option<String> {
-    if fuzzy.zh_z {
-        if let Some(rest) = syllable.strip_prefix("zh") {
-            return Some(format!("z{rest}"));
-        }
-        if let Some(rest) = syllable.strip_prefix('z') {
-            return Some(format!("zh{rest}"));
-        }
-    }
-    if fuzzy.ch_c {
-        if let Some(rest) = syllable.strip_prefix("ch") {
-            return Some(format!("c{rest}"));
-        }
-        if let Some(rest) = syllable.strip_prefix('c') {
-            return Some(format!("ch{rest}"));
-        }
-    }
-    if fuzzy.sh_s {
-        if let Some(rest) = syllable.strip_prefix("sh") {
-            return Some(format!("s{rest}"));
-        }
-        if let Some(rest) = syllable.strip_prefix('s') {
-            return Some(format!("sh{rest}"));
-        }
-    }
-    if fuzzy.n_l {
-        if let Some(rest) = syllable.strip_prefix('n') {
-            return Some(format!("l{rest}"));
-        }
-        if let Some(rest) = syllable.strip_prefix('l') {
-            return Some(format!("n{rest}"));
-        }
-    }
-    if fuzzy.f_h {
-        if let Some(rest) = syllable.strip_prefix('f') {
-            return Some(format!("h{rest}"));
-        }
-        if let Some(rest) = syllable.strip_prefix('h') {
-            return Some(format!("f{rest}"));
-        }
-    }
-    None
-}
-
-fn swap_fuzzy_final(syllable: &str, fuzzy: FuzzyPinyinConfig) -> Option<String> {
-    if fuzzy.an_ang {
-        if let Some(stem) = syllable.strip_suffix("ang") {
-            return Some(format!("{stem}an"));
-        }
-        if let Some(stem) = syllable.strip_suffix("an") {
-            return Some(format!("{stem}ang"));
-        }
-    }
-    if fuzzy.en_eng {
-        if let Some(stem) = syllable.strip_suffix("eng") {
-            return Some(format!("{stem}en"));
-        }
-        if let Some(stem) = syllable.strip_suffix("en") {
-            return Some(format!("{stem}eng"));
-        }
-    }
-    if fuzzy.in_ing {
-        if let Some(stem) = syllable.strip_suffix("ing") {
-            return Some(format!("{stem}in"));
-        }
-        if let Some(stem) = syllable.strip_suffix("in") {
-            return Some(format!("{stem}ing"));
-        }
-    }
-    None
 }
 
 impl Default for SpellingRules {

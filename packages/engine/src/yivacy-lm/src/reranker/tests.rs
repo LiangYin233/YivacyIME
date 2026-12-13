@@ -134,7 +134,13 @@ macro_rules! yivacy_tests {
             let refs: Vec<&Candidate> = candidates.iter().collect();
             let top = |context: &str| {
                 let order = reranker
-                    .rerank_order("shishi", context, &refs, None)
+                    .rerank_order(
+                        "shishi",
+                        context,
+                        &refs,
+                        yivacy_rules::FuzzyPinyinConfig::default(),
+                        None,
+                    )
                     .expect("rerank should succeed");
                 candidates[order[0]].text.clone()
             };
@@ -171,8 +177,13 @@ macro_rules! yivacy_tests {
             let assets = reranker_test_assets();
             let weights = LinearRerankerWeights::from_bytes(&assets.weights_bytes).unwrap();
 
+            let default_fuzzy = yivacy_rules::FuzzyPinyinConfig::default();
             assert_eq!(
-                features::resolve_syllables_for_code("nvshilvxinggonglve", "女士旅行攻略"),
+                features::resolve_syllables_for_code(
+                    "nvshilvxinggonglve",
+                    "女士旅行攻略",
+                    default_fuzzy,
+                ),
                 (
                     vec![
                         "nv".to_owned(),
@@ -187,11 +198,16 @@ macro_rules! yivacy_tests {
                 )
             );
             assert_eq!(
-                features::resolve_syllables_for_code("jintiantianqizhenhao", "今天天气真好").1,
+                features::resolve_syllables_for_code(
+                    "jintiantianqizhenhao",
+                    "今天天气真好",
+                    default_fuzzy,
+                )
+                .1,
                 1.0
             );
             assert_eq!(
-                features::resolve_syllables_for_code("jttqzh", "今天天气真好"),
+                features::resolve_syllables_for_code("jttqzh", "今天天气真好", default_fuzzy),
                 (
                     vec![
                         "jin".to_owned(),
@@ -230,6 +246,7 @@ macro_rules! yivacy_tests {
                 "jintiantianqizhenhao",
                 &[&cand_bad, &cand_good],
                 &[(5.000956, 25.004782), (3.463903, 13.855612)],
+                default_fuzzy,
             );
             let golden0: [f32; 33] = [
                 -1.0, 0.0, -1.0, 1.0, 0.0, 5.000956, 25.004782, 1.0, 1.0, 1.0, 1.0, 1.0, 6.0,
@@ -273,11 +290,43 @@ macro_rules! yivacy_tests {
                     attributes: Vec::new(),
                     annotation: None,
                 };
-                let poly_rows = features::build_feature_rows(code, &[&cand], &[(4.0, 20.0)]);
+                let poly_rows =
+                    features::build_feature_rows(code, &[&cand], &[(4.0, 20.0)], default_fuzzy);
                 assert_close(poly_rows[0][17], 1.0, 1e-6, "poly full_pinyin_match");
                 assert_close(poly_rows[0][22], 1.0, 1e-6, "poly seg_match");
                 assert_close(poly_rows[0][23], 1.0, 1e-6, "poly seg_full_ratio");
             }
+
+            // Fuzzy pinyin alignment resolves typed fuzzy syllables when enabled.
+            let mut fuzzy_zh_z = default_fuzzy;
+            fuzzy_zh_z.zh_z = true;
+            assert_eq!(
+                features::resolve_syllables_for_code(
+                    "woxihuanzongguo",
+                    "我喜欢中国",
+                    default_fuzzy,
+                )
+                .1,
+                0.0
+            );
+            let (fuzzy_syllables, fuzzy_seg, fuzzy_ratio) = features::resolve_syllables_for_code(
+                "woxihuanzongguo",
+                "我喜欢中国",
+                fuzzy_zh_z,
+            );
+            assert_eq!(
+                fuzzy_syllables,
+                vec!["wo", "xi", "huan", "zong", "guo"]
+            );
+            assert_close(fuzzy_seg as f32, 1.0, 1e-6, "fuzzy seg_match");
+            assert_close(fuzzy_ratio as f32, 1.0, 1e-6, "fuzzy seg_full_ratio");
+
+            let mut fuzzy_in_ing = default_fuzzy;
+            fuzzy_in_ing.in_ing = true;
+            assert_eq!(
+                features::resolve_syllables_for_code("jingtian", "今天", fuzzy_in_ing),
+                (vec!["jing".to_owned(), "tian".to_owned()], 1.0, 1.0)
+            );
         }
 
         #[test]

@@ -524,17 +524,15 @@ impl PathArena {
         &self,
         node: u32,
         token_count: usize,
+        user_context_word: Option<&str>,
         initial_context: &[LearningToken],
     ) -> HistorySnapshot {
         let nodes = self.token_nodes(node, token_count);
-        let mut history = Vec::with_capacity(initial_context.len().saturating_add(nodes.len()));
-        history.extend(initial_context.iter().map(|token| token.text.clone()));
-        history.extend(
-            nodes
-                .into_iter()
-                .map(|item| self.word(item.word_id).to_owned()),
-        );
-        HistorySnapshot::new(history)
+        HistorySnapshot::from_context(
+            user_context_word,
+            initial_context,
+            nodes.into_iter().map(|item| self.word(item.word_id)),
+        )
     }
 }
 

@@ -10,7 +10,7 @@ use crate::analysis::CandidateMatchKind;
 use crate::timings::CandidateStageTimings;
 use std::sync::atomic::AtomicBool;
 use yivacy_lm::NeuralReranker;
-use yivacy_rules::{decoder_defaults, ranking_defaults, RerankerParameters};
+use yivacy_rules::{decoder_defaults, ranking_defaults, FuzzyPinyinConfig, RerankerParameters};
 use yivacy_types::{Candidate, CandidateAttribute, CandidateSource};
 
 const MAX_RERANK_WORD_CHARS: usize = 4;
@@ -65,6 +65,7 @@ fn apply_rerank_order(
     binding: RerankerBinding<'_>,
     scoring: RerankScoring,
     code: &str,
+    fuzzy: FuzzyPinyinConfig,
     entries: &mut [RankedEntry],
     indices: &[usize],
     cancellation: Option<&AtomicBool>,
@@ -76,9 +77,11 @@ fn apply_rerank_order(
         ""
     };
     let order = match scoring {
-        RerankScoring::Linear => binding
-            .model
-            .rerank_order(code, context, &selected, cancellation),
+        RerankScoring::Linear => {
+            binding
+                .model
+                .rerank_order(code, context, &selected, fuzzy, cancellation)
+        }
         RerankScoring::NextCharacter => {
             binding
                 .model
@@ -282,9 +285,18 @@ impl<'a> CandidateRanker<'a> {
         let Some((binding, channel)) = rerank_channel else {
             return true;
         };
+        let fuzzy = self.analysis.spelling_rules().fuzzy();
         if let Some((selected, scoring)) = self.rerank_batch(binding, channel, ranked) {
             let completed = yivacy_rules::measure_stage!(timings, rerank_ns, {
-                apply_rerank_order(binding, scoring, code, ranked, &selected, cancellation)
+                apply_rerank_order(
+                    binding,
+                    scoring,
+                    code,
+                    fuzzy,
+                    ranked,
+                    &selected,
+                    cancellation,
+                )
             });
             if !completed {
                 return false;

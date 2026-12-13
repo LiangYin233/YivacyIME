@@ -1,3 +1,5 @@
+use crate::FuzzyPinyinConfig;
+
 pub struct UvAliasRule {
     pub initials: &'static str,
     pub typed_vowel: char,
@@ -82,3 +84,112 @@ const PINYIN_INITIALS: &[&str] = &[
     "zh", "ch", "sh", "b", "p", "m", "f", "d", "t", "n", "l", "g", "k", "h", "j", "q", "x", "r",
     "z", "c", "s", "y", "w",
 ];
+
+fn intern_canonical_syllable(syllable: &str) -> Option<&'static str> {
+    if PINYIN_RULES.erased_spellings.contains(&syllable) {
+        return None;
+    }
+    PINYIN_RULES
+        .syllables
+        .iter()
+        .copied()
+        .find(|&candidate| candidate == syllable)
+}
+
+/// Returns all distinct canonical fuzzy-pinyin equivalents for `syllable` under `fuzzy`.
+#[must_use]
+pub fn fuzzy_syllable_equivalents(syllable: &str, fuzzy: FuzzyPinyinConfig) -> Vec<&'static str> {
+    if !fuzzy.is_any_enabled() || PINYIN_RULES.erased_spellings.contains(&syllable) {
+        return Vec::new();
+    }
+    let swapped_initial = swap_fuzzy_initial(syllable, fuzzy);
+    let mut targets = Vec::new();
+    let mut push_if_valid = |candidate: &str| {
+        if candidate != syllable {
+            if let Some(canonical) = intern_canonical_syllable(candidate) {
+                targets.push(canonical);
+            }
+        }
+    };
+    for variant in std::iter::once(syllable).chain(swapped_initial.as_deref()) {
+        push_if_valid(variant);
+        if let Some(final_swapped) = swap_fuzzy_final(variant, fuzzy) {
+            push_if_valid(&final_swapped);
+        }
+    }
+    targets.sort_unstable();
+    targets.dedup();
+    targets
+}
+
+fn swap_fuzzy_initial(syllable: &str, fuzzy: FuzzyPinyinConfig) -> Option<String> {
+    if fuzzy.zh_z {
+        if let Some(rest) = syllable.strip_prefix("zh") {
+            return Some(format!("z{rest}"));
+        }
+        if let Some(rest) = syllable.strip_prefix('z') {
+            return Some(format!("zh{rest}"));
+        }
+    }
+    if fuzzy.ch_c {
+        if let Some(rest) = syllable.strip_prefix("ch") {
+            return Some(format!("c{rest}"));
+        }
+        if let Some(rest) = syllable.strip_prefix('c') {
+            return Some(format!("ch{rest}"));
+        }
+    }
+    if fuzzy.sh_s {
+        if let Some(rest) = syllable.strip_prefix("sh") {
+            return Some(format!("s{rest}"));
+        }
+        if let Some(rest) = syllable.strip_prefix('s') {
+            return Some(format!("sh{rest}"));
+        }
+    }
+    if fuzzy.n_l {
+        if let Some(rest) = syllable.strip_prefix('n') {
+            return Some(format!("l{rest}"));
+        }
+        if let Some(rest) = syllable.strip_prefix('l') {
+            return Some(format!("n{rest}"));
+        }
+    }
+    if fuzzy.f_h {
+        if let Some(rest) = syllable.strip_prefix('f') {
+            return Some(format!("h{rest}"));
+        }
+        if let Some(rest) = syllable.strip_prefix('h') {
+            return Some(format!("f{rest}"));
+        }
+    }
+    None
+}
+
+fn swap_fuzzy_final(syllable: &str, fuzzy: FuzzyPinyinConfig) -> Option<String> {
+    if fuzzy.an_ang {
+        if let Some(stem) = syllable.strip_suffix("ang") {
+            return Some(format!("{stem}an"));
+        }
+        if let Some(stem) = syllable.strip_suffix("an") {
+            return Some(format!("{stem}ang"));
+        }
+    }
+    if fuzzy.en_eng {
+        if let Some(stem) = syllable.strip_suffix("eng") {
+            return Some(format!("{stem}en"));
+        }
+        if let Some(stem) = syllable.strip_suffix("en") {
+            return Some(format!("{stem}eng"));
+        }
+    }
+    if fuzzy.in_ing {
+        if let Some(stem) = syllable.strip_suffix("ing") {
+            return Some(format!("{stem}in"));
+        }
+        if let Some(stem) = syllable.strip_suffix("in") {
+            return Some(format!("{stem}ing"));
+        }
+    }
+    None
+}

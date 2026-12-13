@@ -13,7 +13,7 @@ mod parameters;
 pub mod pinyin;
 pub use parameters::*;
 
-pub use pinyin::PINYIN_RULES;
+pub use pinyin::{fuzzy_syllable_equivalents, PINYIN_RULES};
 
 /// Local calendar date, wall-clock time, UTC offset, and Unix seconds sampled from one instant.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

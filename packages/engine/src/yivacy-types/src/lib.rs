@@ -440,6 +440,12 @@ pub trait ContextScoreSnapshot: Send + Sync {
         None
     }
 
+    /// Upper bound on trailing history words that can affect `score_context_q16`
+    /// across every history in this snapshot, or `None` if unbounded.
+    fn max_context_history_window(&self) -> Option<usize> {
+        None
+    }
+
     /// Returns an unweighted, fixed-point log probability-ratio score.
     fn score_q16(&self, previous_word: &str, next_word: &str) -> i32;
 

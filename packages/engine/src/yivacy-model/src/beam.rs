@@ -10,8 +10,8 @@ mod path;
 mod ranking;
 
 use crate::analysis::{
-    edge_order, is_zero_penalty_full_spelling_edge, CandidateMatchKind, SegmentEdge,
-    SegmentationAnalysis,
+    edge_order, is_exact_fuzzy_edge, is_zero_penalty_full_spelling_edge, CandidateMatchKind,
+    SegmentEdge, SegmentationAnalysis,
 };
 use crate::ranking::RankedEntry;
 use crate::scoring::{
@@ -507,7 +507,10 @@ impl BeamLattice {
             env.scoring.octagram_context,
             &mut initial_arena,
         );
-        let allow_recombination = env.scoring.user_context.is_none();
+        let allow_recombination = env
+            .scoring
+            .user_context
+            .is_none_or(|model| model.max_context_history_window().is_some_and(|w| w <= 1));
         let mut lattice = Self::new(
             code_len,
             search,
@@ -550,6 +553,7 @@ impl BeamLattice {
             user_context_owner_id,
             initial_context: env.scoring.initial_context.to_vec(),
             octagram_context: env.scoring.octagram_context.to_owned(),
+            user_context_word: env.scoring.user_context_word.map(str::to_owned),
             search,
             full_spelling_coverage: analysis.full_spelling_coverage,
             max_correction_edits,
@@ -779,7 +783,7 @@ impl BeamLattice {
                     &search_edge.edge,
                     env.settings,
                     env.scoring.octagram,
-                    env.scoring.user_context.is_some(),
+                    env.scoring.user_context,
                 );
                 let learned_metadata = prepare_learned_metadata(
                     search_edge.learned_bucket.as_ref(),
@@ -803,6 +807,7 @@ impl BeamLattice {
                 self.arena.history_snapshot(
                     path.node,
                     path.token_count,
+                    env.scoring.user_context_word,
                     env.scoring.initial_context,
                 )
             });
@@ -1158,6 +1163,7 @@ pub(crate) fn beam_candidates_with_analysis(
         initial_context,
         octagram_context: "",
         user_context,
+        user_context_word: None,
     };
     let mut timings = BeamStageTimings::default();
     BeamLattice::decode(
@@ -1192,6 +1198,7 @@ fn build_beam_edges<'user>(
         }
         if full_spelling_coverage
             && !is_zero_penalty_full_spelling_edge(&edge)
+            && !is_exact_fuzzy_edge(&edge)
             && (!edge.ends_input_with_reading(code_len) || edge.is_abbreviation)
         {
             continue;

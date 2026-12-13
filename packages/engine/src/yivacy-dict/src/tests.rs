@@ -647,6 +647,22 @@ macro_rules! yivacy_tests {
                     .any(|m| dict.key_code(m.key_id) == "adgainai" && m.correction_edits == 1),
                 "mixed entry should participate in correction graph search: {corr_matches:?}"
             );
+
+            // Cross-row neighbor and omission corrections must not be tagged as abbreviations.
+            let dict_corr = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("北京", ["bei", "jing"], 5_000),
+            ]);
+            for (typed, len) in [("beijint", 7), ("beijng", 6)] {
+                let g = PinyinGraph::new(typed, 1);
+                let (m, _) = dict_corr
+                    .correction_codes_matching_pinyin_graph(&g, 1, 128, 32, None, None)
+                    .unwrap();
+                let hit = m
+                    .iter()
+                    .find(|item| dict_corr.key_code(item.key_id) == "beijing" && item.end == len)
+                    .expect("correction match should exist");
+                assert!(!hit.is_abbreviation, "typed={typed} hit={hit:?}");
+            }
         }
     };
 }

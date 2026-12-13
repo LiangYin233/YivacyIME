@@ -8,10 +8,11 @@ use ort::session::Session;
 use ort::value::Tensor;
 use rustc_hash::FxHashMap as HashMap;
 use std::borrow::Borrow;
+use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use yivacy_types::{is_cancelled, ErrorCode, YivacyError};
 
 const MAX_SEQ_LEN: usize = 128;
@@ -75,40 +76,60 @@ struct CacheEntry {
 #[derive(Default)]
 pub(super) struct LmScoreCache {
     entries: HashMap<(String, String), CacheEntry>,
+    lru_queue: VecDeque<((String, String), u64)>,
     tick: u64,
 }
 
 impl LmScoreCache {
+    fn maybe_compact_queue(&mut self) {
+        if self.lru_queue.len() > 2 * MAX_NLL_CACHE_ENTRIES {
+            self.lru_queue.retain(|(key, stamp)| {
+                self.entries
+                    .get(key)
+                    .is_some_and(|entry| entry.last_used == *stamp)
+            });
+        }
+    }
+
     pub(super) fn get(&mut self, left_context: &str, text: &str) -> Option<(f32, f32)> {
         let lookup = (left_context, text);
+        let entry = self.entries.get_mut(&lookup as &dyn CacheKey)?;
         self.tick += 1;
         let tick = self.tick;
-        let entry = self.entries.get_mut(&lookup as &dyn CacheKey)?;
         entry.last_used = tick;
-        Some(entry.score)
+        let score = entry.score;
+        self.lru_queue
+            .push_back(((left_context.to_owned(), text.to_owned()), tick));
+        self.maybe_compact_queue();
+        Some(score)
     }
 
     pub(super) fn insert(&mut self, key: (String, String), score: (f32, f32)) {
         self.tick += 1;
+        let tick = self.tick;
         let entry = CacheEntry {
             score,
-            last_used: self.tick,
+            last_used: tick,
         };
         if let Some(existing) = self.entries.get_mut(&key) {
             *existing = entry;
+            self.lru_queue.push_back((key, tick));
+            self.maybe_compact_queue();
             return;
         }
         if self.entries.len() >= MAX_NLL_CACHE_ENTRIES {
-            let victim = self
-                .entries
-                .iter()
-                .min_by_key(|(_, entry)| entry.last_used)
-                .map(|(key, _)| key.clone());
-            if let Some(victim) = victim {
-                self.entries.remove(&victim);
+            while let Some((victim, stamp)) = self.lru_queue.pop_front() {
+                if let Some(victim_entry) = self.entries.get(&victim) {
+                    if victim_entry.last_used == stamp {
+                        self.entries.remove(&victim);
+                        break;
+                    }
+                }
             }
         }
+        self.lru_queue.push_back((key.clone(), tick));
         self.entries.insert(key, entry);
+        self.maybe_compact_queue();
     }
 }
 
@@ -116,6 +137,20 @@ pub(crate) struct OrtLmScorer {
     session: Mutex<Session>,
     tokenizer: BpeTokenizer,
     cache: Mutex<LmScoreCache>,
+    active_cancellable_run: Mutex<Option<Arc<ort::session::RunOptions>>>,
+}
+
+struct ActiveRunGuard<'a> {
+    slot: &'a Mutex<Option<Arc<ort::session::RunOptions>>>,
+}
+
+impl Drop for ActiveRunGuard<'_> {
+    fn drop(&mut self) {
+        *self
+            .slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
 }
 
 impl OrtLmScorer {
@@ -147,7 +182,19 @@ impl OrtLmScorer {
             session: Mutex::new(session),
             tokenizer,
             cache: Mutex::new(LmScoreCache::default()),
+            active_cancellable_run: Mutex::new(None),
         })
+    }
+
+    pub(super) fn terminate_cancellable_run(&self) {
+        let run_options = self
+            .active_cancellable_run
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(opts) = run_options {
+            let _ = opts.terminate();
+        }
     }
 
     pub(super) fn knows_char(&self, ch: char) -> bool {
@@ -259,11 +306,13 @@ impl OrtLmScorer {
         if is_cancelled(cancellation) {
             return None;
         }
+        let context_ids =
+            (!left_context.is_empty()).then(|| self.tokenizer.encode_raw(left_context));
         let encoded: Vec<(Vec<i64>, usize)> = texts
             .iter()
             .map(|text| {
                 self.tokenizer
-                    .encode_with_context(left_context, text, MAX_SEQ_LEN)
+                    .encode_with_context_ids(context_ids.as_deref(), text, MAX_SEQ_LEN)
             })
             .collect::<Option<Vec<_>>>()?;
         let seq_len = encoded.iter().map(|(tokens, _)| tokens.len()).max()?;
@@ -333,7 +382,28 @@ impl OrtLmScorer {
         if is_cancelled(cancellation) {
             return None;
         }
-        let outputs = session.run(ort::inputs![input_tensor]).ok()?;
+        let _active_run: Option<Arc<ort::session::RunOptions>>;
+        let outputs = if cancellation.is_some() {
+            let run_options = Arc::new(ort::session::RunOptions::new().ok()?);
+            *self
+                .active_cancellable_run
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some(Arc::clone(&run_options));
+            let _guard = ActiveRunGuard {
+                slot: &self.active_cancellable_run,
+            };
+            if is_cancelled(cancellation) {
+                return None;
+            }
+            _active_run = Some(run_options);
+            let run_options = _active_run.as_deref()?;
+            session
+                .run_with_options(ort::inputs![input_tensor], run_options)
+                .ok()?
+        } else {
+            session.run(ort::inputs![input_tensor]).ok()?
+        };
         let output = outputs.values().next()?;
         let (shape, logits) = output.try_extract_tensor::<f32>().ok()?;
         let dims: &[i64] = shape;

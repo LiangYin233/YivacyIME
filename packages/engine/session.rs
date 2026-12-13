@@ -290,6 +290,7 @@ impl Session {
     pub fn cancel_candidate_query(&mut self) {
         if let Some(token) = self.refresh_cancellation.take() {
             token.store(true, AtomicOrdering::Release);
+            self.engine.terminate_cancellable_rerank();
         }
     }
 
@@ -311,6 +312,12 @@ impl Session {
         self.candidate_learning
             .metadata(candidate_id)
             .map(|metadata| metadata.token_path.as_slice())
+    }
+
+    /// Returns the current input revision counter.
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Returns whether the candidate list belongs to the current input.

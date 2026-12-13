@@ -61,6 +61,19 @@ fn is_auto_learnable_phrase(
     !fragmented_singles
 }
 
+fn is_direct_selection_auto_learnable(
+    canonical_text: &str,
+    token_path: &[LearningToken],
+    selection_signals: &[yivacy_types::LearningSelectionSignal],
+) -> bool {
+    selection_signals
+        .iter()
+        .any(|signal| signal.changed_default)
+        && token_path.len() >= 2
+        && (2..=yivacy_rules::learning_defaults::SHORT_PHRASE_PROMOTION_MAX_CHARS)
+            .contains(&canonical_text.chars().count())
+}
+
 fn matches_phrase_code(
     phrase_code: &str,
     raw_code: &str,
@@ -319,7 +332,13 @@ impl Session {
                 });
                 let phrase_mode = if in_dictionary || already_permanent {
                     Some(PhraseLearningMode::FrequencyOnly)
-                } else if (partial_selection || already_learned)
+                } else if (partial_selection
+                    || already_learned
+                    || is_direct_selection_auto_learnable(
+                        &canonical_text,
+                        &token_path,
+                        &selection_signals,
+                    ))
                     && is_auto_learnable_phrase(
                         &canonical_text,
                         &token_path,

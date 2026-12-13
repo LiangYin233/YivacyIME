@@ -204,9 +204,9 @@ macro_rules! yivacy_tests {
                 0
             );
 
-            // One-shot commit of a non-dictionary composed sentence ("你好汉语") adds one
-            // frequency row per token but no whole-sentence row, while still recording its
-            // internal context unigrams & bigrams.
+            // One-shot non-default commit of a 4-char non-dictionary composed phrase ("你好汉语",
+            // ranked after boosted "泥嚎汉语") adds one frequency row per token plus a probation
+            // row for the short phrase, while still recording its internal context unigrams & bigrams.
             let composed = session.handle(Action::InsertText("nihaohanyu".into())).unwrap();
             let composed_id = composed
                 .candidates
@@ -219,10 +219,10 @@ macro_rules! yivacy_tests {
             let composed_freq = store
                 .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
                 .unwrap();
-            assert_eq!(composed_freq.total_count, 3);
+            assert_eq!(composed_freq.total_count, 4);
             assert!(composed_freq.entries.iter().any(|entry| entry.text == "你好" && entry.frequency == Some(1)));
             assert!(composed_freq.entries.iter().any(|entry| entry.text == "汉语" && entry.frequency == Some(1)));
-            assert!(!composed_freq.entries.iter().any(|entry| entry.text == "你好汉语"));
+            assert!(composed_freq.entries.iter().any(|entry| entry.text == "你好汉语" && entry.frequency == Some(1)));
             assert_eq!(
                 store
                     .dictionary_page(yivacy_user::UserDictionaryLayer::Permanent, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
@@ -269,7 +269,7 @@ macro_rules! yivacy_tests {
             let freq_page = store
                 .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
                 .unwrap();
-            assert_eq!(freq_page.total_count, 5);
+            assert_eq!(freq_page.total_count, 6);
             assert!(freq_page.entries.iter().any(|entry| entry.text == "你好开心汉语" && entry.frequency == Some(1)));
             assert!(freq_page.entries.iter().any(|entry| entry.text == "你好" && entry.frequency == Some(2)));
             assert!(freq_page.entries.iter().any(|entry| entry.text == "开心" && entry.frequency == Some(1)));
@@ -325,7 +325,7 @@ macro_rules! yivacy_tests {
                     .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
                     .unwrap()
                     .total_count,
-                4
+                5
             );
 
             // Follow-up one-shot commit of the already-permanent phrase increments Permanent frequency.
@@ -349,7 +349,7 @@ macro_rules! yivacy_tests {
                     .dictionary_page(yivacy_user::UserDictionaryLayer::Frequency, 0, 8, yivacy_user::UserDictionarySort::Alphabetical, String::new())
                     .unwrap()
                     .total_count,
-                4
+                5
             );
         }
 
@@ -412,6 +412,228 @@ macro_rules! yivacy_tests {
                     .unwrap()
                     .total_count,
                 1
+            );
+        }
+
+        #[test]
+        fn direct_non_default_selection_auto_learns_short_phrases_only() {
+            // 1. Verify emitted PhraseLearningMode via RecordingSink across all 4 cases.
+            let sink = Arc::new(RecordingSink::default());
+            let sink_engine = make_engine(Arc::clone(&sink), ExtensionConfig::default());
+            let mut sink_session = sink_engine.new_session();
+
+            // (b) Default candidate #1 (changed_default == false) for a 4-char composed phrase -> ContextOnly.
+            let snap = sink_session
+                .handle(Action::InsertText("nihaohanyu".into()))
+                .unwrap();
+            assert_eq!(snap.candidates[0].text, "你好汉语");
+            sink_session.commit_candidate(snap.candidates[0].id).unwrap();
+            let events = sink.take();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].text, "你好汉语");
+            assert_eq!(events[0].phrase_mode, yivacy_types::PhraseLearningMode::ContextOnly);
+            assert!(events[0].selection_signals.iter().all(|s| !s.changed_default));
+
+            // (a) Direct non-default selection (changed_default == true) for a 4-char composed phrase -> PromoteWhenMature.
+            let snap = sink_session
+                .handle(Action::InsertText("nihaohanyu".into()))
+                .unwrap();
+            let non_default_short = snap
+                .candidates
+                .iter()
+                .enumerate()
+                .find(|(idx, c)| *idx > 0 && c.text == "泥嚎汉语")
+                .map(|(_, c)| c.id)
+                .expect("nihaohanyu offers non-default 泥嚎汉语");
+            sink_session.commit_candidate(non_default_short).unwrap();
+            let events = sink.take();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].text, "泥嚎汉语");
+            assert_eq!(
+                events[0].phrase_mode,
+                yivacy_types::PhraseLearningMode::PromoteWhenMature
+            );
+            assert!(events[0].selection_signals.iter().any(|s| s.changed_default));
+
+            // (c) Direct non-default selection for a 6-char composed sentence (no partial_selection) -> ContextOnly.
+            let snap = sink_session
+                .handle(Action::InsertText("nihaokaixinhanyu".into()))
+                .unwrap();
+            let non_default_long = snap
+                .candidates
+                .iter()
+                .enumerate()
+                .find(|(idx, c)| *idx > 0 && c.text == "泥嚎开心汉语")
+                .map(|(_, c)| c.id)
+                .expect("nihaokaixinhanyu offers non-default 泥嚎开心汉语");
+            sink_session.commit_candidate(non_default_long).unwrap();
+            let events = sink.take();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].text, "泥嚎开心汉语");
+            assert_eq!(events[0].phrase_mode, yivacy_types::PhraseLearningMode::ContextOnly);
+            assert!(events[0].selection_signals.iter().any(|s| s.changed_default));
+
+            // (d) Partial selection for a 6-char phrase still emits PromoteWhenMature.
+            let step0 = sink_session
+                .handle(Action::InsertText("nihaokaixinhanyu".into()))
+                .unwrap();
+            let nihao_id = step0.candidates.iter().find(|c| c.text == "你好").unwrap().id;
+            let step1 = sink_session.commit_candidate(nihao_id).unwrap();
+            let kaixin_id = step1.candidates.iter().find(|c| c.text == "开心").unwrap().id;
+            let step2 = sink_session.commit_candidate(kaixin_id).unwrap();
+            let hanyu_id = step2.candidates.iter().find(|c| c.text == "汉语").unwrap().id;
+            sink_session.commit_candidate(hanyu_id).unwrap();
+            let events = sink.take();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].text, "你好开心汉语");
+            assert_eq!(
+                events[0].phrase_mode,
+                yivacy_types::PhraseLearningMode::PromoteWhenMature
+            );
+
+            // 2. Verify LearningStore persistence & promotion threshold end-to-end.
+            let db = TempDb::new("direct-non-default-learn");
+            let store = Arc::new(LearningStore::open(db.path()).unwrap());
+            let engine = make_engine(Arc::clone(&store), ExtensionConfig::default());
+            let mut session = engine.new_session();
+
+            // (b) Default #1 commit of 4-char composed phrase does not enter Frequency or Permanent.
+            let snap = session.handle(Action::InsertText("nihaohanyu".into())).unwrap();
+            assert_eq!(snap.candidates[0].text, "你好汉语");
+            session.commit_candidate(snap.candidates[0].id).unwrap();
+            store.flush().unwrap();
+            let freq = store
+                .dictionary_page(
+                    yivacy_user::UserDictionaryLayer::Frequency,
+                    0,
+                    16,
+                    yivacy_user::UserDictionarySort::Alphabetical,
+                    String::new(),
+                )
+                .unwrap();
+            assert!(!freq.entries.iter().any(|e| e.text == "你好汉语"));
+            assert_eq!(
+                store
+                    .dictionary_page(
+                        yivacy_user::UserDictionaryLayer::Permanent,
+                        0,
+                        16,
+                        yivacy_user::UserDictionarySort::Alphabetical,
+                        String::new(),
+                    )
+                    .unwrap()
+                    .total_count,
+                0
+            );
+
+            // (c) Non-default 6-char composed sentence does not enter Frequency or Permanent.
+            let snap = session
+                .handle(Action::InsertText("nihaokaixinhanyu".into()))
+                .unwrap();
+            let non_default_long = snap
+                .candidates
+                .iter()
+                .enumerate()
+                .find(|(idx, c)| *idx > 0 && c.text == "泥嚎开心汉语")
+                .map(|(_, c)| c.id)
+                .unwrap();
+            session.commit_candidate(non_default_long).unwrap();
+            store.flush().unwrap();
+            let freq = store
+                .dictionary_page(
+                    yivacy_user::UserDictionaryLayer::Frequency,
+                    0,
+                    16,
+                    yivacy_user::UserDictionarySort::Alphabetical,
+                    String::new(),
+                )
+                .unwrap();
+            assert!(!freq.entries.iter().any(|e| e.text == "泥嚎开心汉语"));
+            assert_eq!(
+                store
+                    .dictionary_page(
+                        yivacy_user::UserDictionaryLayer::Permanent,
+                        0,
+                        16,
+                        yivacy_user::UserDictionarySort::Alphabetical,
+                        String::new(),
+                    )
+                    .unwrap()
+                    .total_count,
+                0
+            );
+
+            // (a) Non-default 4-char composed phrase stages in Frequency on 1st commit and promotes
+            // to Permanent on reaching SHORT_PHRASE_PROMOTION_THRESHOLD (2).
+            let db_short = TempDb::new("direct-non-default-short");
+            let store_short = Arc::new(LearningStore::open(db_short.path()).unwrap());
+            let engine_short = make_engine(Arc::clone(&store_short), ExtensionConfig::default());
+            let mut session_short = engine_short.new_session();
+
+            let snap = session_short
+                .handle(Action::InsertText("nihaohanyu".into()))
+                .unwrap();
+            let non_default_short = snap
+                .candidates
+                .iter()
+                .enumerate()
+                .find(|(idx, c)| *idx > 0 && c.text == "泥嚎汉语")
+                .map(|(_, c)| c.id)
+                .unwrap();
+            session_short.commit_candidate(non_default_short).unwrap();
+            store_short.flush().unwrap();
+            let freq = store_short
+                .dictionary_page(
+                    yivacy_user::UserDictionaryLayer::Frequency,
+                    0,
+                    16,
+                    yivacy_user::UserDictionarySort::Alphabetical,
+                    String::new(),
+                )
+                .unwrap();
+            assert!(freq
+                .entries
+                .iter()
+                .any(|e| e.text == "泥嚎汉语" && e.frequency == Some(1)));
+            assert_eq!(
+                store_short
+                    .dictionary_page(
+                        yivacy_user::UserDictionaryLayer::Permanent,
+                        0,
+                        16,
+                        yivacy_user::UserDictionarySort::Alphabetical,
+                        String::new(),
+                    )
+                    .unwrap()
+                    .total_count,
+                0
+            );
+
+            let snap2 = session_short
+                .handle(Action::InsertText("nihaohanyu".into()))
+                .unwrap();
+            let promoted_id = snap2
+                .candidates
+                .iter()
+                .find(|c| c.text == "泥嚎汉语")
+                .unwrap()
+                .id;
+            session_short.commit_candidate(promoted_id).unwrap();
+            store_short.flush().unwrap();
+            let perm = store_short
+                .dictionary_page(
+                    yivacy_user::UserDictionaryLayer::Permanent,
+                    0,
+                    16,
+                    yivacy_user::UserDictionarySort::Alphabetical,
+                    String::new(),
+                )
+                .unwrap();
+            assert_eq!(perm.total_count, 1);
+            assert_eq!(perm.entries[0].text, "泥嚎汉语");
+            assert_eq!(
+                perm.entries[0].frequency,
+                Some(yivacy_rules::learning_defaults::SHORT_PHRASE_PROMOTION_THRESHOLD as u64)
             );
         }
 
@@ -2536,6 +2758,68 @@ macro_rules! yivacy_tests {
                 .unwrap();
             assert_eq!(after.total_count, 1);
             assert_eq!(after.entries[0].frequency, learned_frequency);
+        }
+
+        #[test]
+        fn composed_prefix_partial_selection_recovers_tail_character_and_learns() {
+            let sink = Arc::new(RecordingSink::default());
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("今天", ["jin", "tian"], 10_000),
+                DictionaryEntry::from_syllables("天气", ["tian", "qi"], 10_000),
+                DictionaryEntry::from_syllables("真", ["zhen"], 5_000),
+                DictionaryEntry::from_syllables("好", ["hao"], 10_000),
+                DictionaryEntry::from_syllables("号", ["hao"], 5_000),
+            ]);
+            let engine = Engine::from_parameters(dict, EngineParameters::default())
+                .unwrap()
+                .with_learning_sink(Arc::clone(&sink));
+            let mut session = engine.new_session();
+
+            let typed = session
+                .handle(Action::InsertText("jin'tian'tian'qi'zhen'hao".into()))
+                .unwrap();
+            assert_eq!(typed.candidates[0].text, "今天天气真好");
+            let prefix_id = typed
+                .candidates
+                .iter()
+                .find(|candidate| candidate.text == "今天天气真")
+                .expect("expected composed prefix partial candidate")
+                .id;
+
+            let partial = session.commit_candidate(prefix_id).unwrap();
+            assert!(partial.committed.is_none());
+            assert_eq!(partial.status, SnapshotStatus::CandidateVisible);
+            assert_eq!(partial.preedit, "今天天气真hao");
+
+            let tail_id = partial
+                .candidates
+                .iter()
+                .find(|candidate| candidate.text == "号")
+                .expect("expected alternate tail character candidate")
+                .id;
+            let committed = session.commit_candidate(tail_id).unwrap();
+            assert_eq!(
+                committed.committed.as_ref().map(|item| item.text.as_str()),
+                Some("今天天气真号")
+            );
+
+            let events = sink.take();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].text, "今天天气真号");
+            assert_eq!(events[0].code, "jin'tian'tian'qi'zhen'hao");
+            assert_eq!(
+                events[0]
+                    .token_path
+                    .iter()
+                    .map(|token| (token.text.as_str(), token.code.as_str()))
+                    .collect::<Vec<_>>(),
+                vec![
+                    ("今天", "jintian"),
+                    ("天气", "tianqi"),
+                    ("真", "zhen"),
+                    ("号", "hao"),
+                ]
+            );
         }
     };
     (engine) => {

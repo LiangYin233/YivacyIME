@@ -54,7 +54,7 @@ impl WriterWorker {
         }
         let batch_len = self.pending.len().min(self.limits.event_publication_batch);
         let batch = &self.pending.make_contiguous()[..batch_len];
-        match write_mutations(&mut self.connection, batch) {
+        match write_mutations(&mut self.connection, &self.limits, batch) {
             Ok(()) => {
                 self.pending.drain(..batch_len);
                 self.available.store(true, Ordering::Release);

@@ -312,6 +312,10 @@ pub mod octagram_defaults {
 pub mod learning_defaults {
     pub const COUNT_LIMIT: i64 = 1_000_000;
     pub const MAX_CONTEXT_ENTRIES: usize = 65_536;
+    pub const DECAY_INTERVAL_EVENTS: u64 = 512;
+    pub const DECAY_FACTOR: f64 = 0.95;
+    pub const MIN_EFFECTIVE_FREQUENCY: f64 = 1e-3;
+    pub const CONTEXT_EVICTION_BATCH_PERCENT: usize = 5;
     pub const CONTEXT_Q16_PER_LOG2_POINT: f64 = 4096.0;
     pub const DEFAULT_SELECTION_WEIGHT: f64 = 1.0;
     pub const CHANGED_DEFAULT_SELECTION_WEIGHT: f64 = 2.0;

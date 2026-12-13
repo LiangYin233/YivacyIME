@@ -377,17 +377,20 @@ impl<'a> CandidateRanker<'a> {
             let order = yivacy_rules::measure_stage!(timings, rerank_ns, {
                 self.rerank_order(binding, scoring, ranked, &selected, cancellation)
             });
-            let Some(order) = order else {
-                return false;
-            };
-            if order.iter().enumerate().any(|(pos, &orig)| pos != orig) {
-                permute_selected_in_place(ranked, &selected, &order);
-            }
-            for &index in &selected {
-                append_attribute(
-                    &mut ranked[index].candidate.attributes,
-                    CandidateAttribute::Onnx,
-                );
+            match order {
+                Some(order) => {
+                    if order.iter().enumerate().any(|(pos, &orig)| pos != orig) {
+                        permute_selected_in_place(ranked, &selected, &order);
+                    }
+                    for &index in &selected {
+                        append_attribute(
+                            &mut ranked[index].candidate.attributes,
+                            CandidateAttribute::Onnx,
+                        );
+                    }
+                }
+                None if yivacy_types::is_cancelled(cancellation) => return false,
+                None => {}
             }
         }
         if channel == RerankChannel::Long {

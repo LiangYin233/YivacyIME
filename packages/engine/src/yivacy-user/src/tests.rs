@@ -464,7 +464,7 @@ macro_rules! yivacy_tests {
                     perm,
                 ],
             );
-            crate::storage::write_mutations(&mut conn, &mutations).unwrap();
+            crate::storage::write_mutations(&mut conn, &limits, &mutations).unwrap();
 
             let bytes = export_json(&conn, &limits).unwrap();
             let mut backup: UserDataExport = parse_user_export(&bytes).unwrap();
@@ -757,7 +757,7 @@ macro_rules! yivacy_tests {
             assert_eq!(actual.unigrams.len(), limits.max_context_entries);
             assert_eq!(actual.bigram_count, limits.max_context_entries);
             assert!(!actual.unigrams.contains_key("甲"));
-            assert!(!actual.outgoing.contains_key("甲"));
+            assert!(!actual.outgoing.contains_key("乙"));
         }
 
         #[test]
@@ -1480,6 +1480,136 @@ macro_rules! yivacy_tests {
                 .query_row("SELECT COUNT(*) FROM user_context_unigram", [], |row| row.get(0))
                 .unwrap();
             assert_eq!(post_clear_unigrams, 2);
+        }
+
+        #[test]
+        fn periodic_decay_reduces_stale_entries_and_persists_across_reload() {
+            let db = TempDb::new("decay");
+            let limits = StoreLimits {
+                decay_interval_events: 4,
+                decay_factor: 0.25,
+                min_effective_frequency: 0.2,
+                ..fast_retry_limits()
+            };
+            let store = LearningStore::open_with_limits(db.path(), limits).unwrap();
+
+            let old_ev = path_event("lao", "老词", &[("l", "老", &["lao"]), ("c", "词", &["ci"])]);
+            let new_ev = path_event("xin", "新词", &[("x", "新", &["xin"]), ("c", "语", &["yu"])]);
+
+            // 3 events for "老词" (events_since_decay = 3), then 1st event for "新词" triggers
+            // decay BEFORE recording "新词": "老词" decays 3.0 -> 0.75, "新词" gets 1.0.
+            for _ in 0..3 {
+                assert!(store.record(old_ev.clone()));
+            }
+            assert!(store.record(new_ev.clone()));
+            store.flush().unwrap();
+
+            {
+                let overlay = store.overlay();
+                assert_eq!(overlay.frequency("laoci", "老词"), 3);
+                assert!((overlay.ranked_frequency("laoci", "老词") - 0.75).abs() < 1e-12);
+                assert_eq!(overlay.frequency("xinyu", "新词"), 1);
+                assert!((overlay.ranked_frequency("xinyu", "新词") - 1.0).abs() < 1e-12);
+                let snap = store.context_score_snapshot().unwrap();
+                assert!(snap.phrase_bonus_q16("xinyu", "新词") > snap.phrase_bonus_q16("laoci", "老词"));
+                assert!(snap.word_preference_q16("新") > snap.word_preference_q16("老"));
+            }
+
+            // 4 more events for "新词" trigger a second decay: "老词" decays 0.75 * 0.25 = 0.1875 < 0.2 -> 0.0.
+            for _ in 0..4 {
+                assert!(store.record(new_ev.clone()));
+            }
+            store.flush().unwrap();
+
+            let expected_new_eff = 4.0 * 0.25 + 1.0;
+            {
+                let overlay = store.overlay();
+                assert!((overlay.ranked_frequency("laoci", "老词") - 0.0).abs() < 1e-12);
+                assert!((overlay.ranked_frequency("xinyu", "新词") - expected_new_eff).abs() < 1e-12);
+                assert_eq!(overlay.context_score_snapshot().word_preference_q16("老"), 0);
+                assert!((overlay.outgoing["老"].count - 0.0).abs() < 1e-12);
+                assert!(
+                    (overlay.outgoing["老"].transitions["词"].effective_frequency - 0.0).abs()
+                        < 1e-12
+                );
+                assert!(overlay.score_q16("新", "语") > 0);
+            }
+            drop(store);
+
+            let reopened = LearningStore::open_with_limits(db.path(), limits).unwrap();
+            let overlay = reopened.overlay();
+            assert_eq!(overlay.frequency("laoci", "老词"), 3);
+            assert!((overlay.ranked_frequency("laoci", "老词") - 0.0).abs() < 1e-12);
+            assert_eq!(overlay.frequency("xinyu", "新词"), 5);
+            assert!((overlay.ranked_frequency("xinyu", "新词") - expected_new_eff).abs() < 1e-12);
+            assert_eq!(overlay.word_preference_q16("老"), 0);
+            assert!(overlay.word_preference_q16("新") > 0);
+            assert!(overlay.score_q16("新", "语") > 0);
+        }
+
+        #[test]
+        fn context_capacity_eviction_removes_coldest_entries_and_persists_across_reload() {
+            let db = TempDb::new("eviction");
+            let limits = StoreLimits {
+                max_context_entries: 4,
+                context_eviction_batch_percent: 50,
+                decay_interval_events: 0,
+                ..fast_retry_limits()
+            };
+            let store = LearningStore::open_with_limits(db.path(), limits).unwrap();
+
+            let ab = path_event("ab", "甲乙", &[("a", "甲", &["jia"]), ("b", "乙", &["yi"])]);
+            for _ in 0..3 {
+                assert!(store.record(ab.clone()));
+            }
+            let cd = path_event("cd", "丙丁", &[("c", "丙", &["bing"]), ("d", "丁", &["ding"])]);
+            assert!(store.record(cd));
+
+            let mut ac = path_event("c", "丙", &[("c", "丙", &["bing"])]);
+            ac.phrase_mode = PhraseLearningMode::ContextOnly;
+            ac.previous_word = Some("甲".to_owned());
+            for _ in 0..2 {
+                assert!(store.record(ac.clone()));
+            }
+
+            let mut bd = path_event("d", "丁", &[("d", "丁", &["ding"])]);
+            bd.phrase_mode = PhraseLearningMode::ContextOnly;
+            bd.previous_word = Some("乙".to_owned());
+            assert!(store.record(bd));
+
+            // Now unigrams (4): 甲=3, 乙=3, 丙=3, 丁=2.
+            // Bigrams (4): (甲,乙)=3, (甲,丙)=2, (丙,丁)=1, (乙,丁)=1.
+            // Recording 戊己 (2 new unigrams, 1 new bigram) evicts coldest 2 unigrams (丁, 丙)
+            // and coldest 2 bigrams ((丙,丁), (乙,丁)), then admits 戊, 己, and (戊,己).
+            let ef = path_event("ef", "戊己", &[("e", "戊", &["wu"]), ("f", "己", &["ji"])]);
+            assert!(store.record(ef));
+            store.flush().unwrap();
+
+            let assert_state = |overlay: &UserOverlay| {
+                assert_eq!(overlay.unigrams.len(), 4);
+                assert!(overlay.unigrams.contains_key("甲"));
+                assert!(overlay.unigrams.contains_key("乙"));
+                assert!(overlay.unigrams.contains_key("戊"));
+                assert!(overlay.unigrams.contains_key("己"));
+                assert!(!overlay.unigrams.contains_key("丙"));
+                assert!(!overlay.unigrams.contains_key("丁"));
+                assert!((overlay.total_unigrams - 8.0).abs() < 1e-12);
+
+                assert_eq!(overlay.bigram_count, 3);
+                assert!(overlay.outgoing["甲"].transitions.contains_key("乙"));
+                assert!(overlay.outgoing["甲"].transitions.contains_key("丙"));
+                assert!((overlay.outgoing["甲"].count - 5.0).abs() < 1e-12);
+                assert!(overlay.outgoing["戊"].transitions.contains_key("己"));
+                assert!((overlay.outgoing["戊"].count - 1.0).abs() < 1e-12);
+                assert!(!overlay.outgoing.contains_key("丙"));
+                assert!(!overlay.outgoing.contains_key("乙"));
+            };
+
+            assert_state(&store.overlay());
+            drop(store);
+
+            let reopened = LearningStore::open_with_limits(db.path(), limits).unwrap();
+            assert_state(&reopened.overlay());
         }
     };
 }

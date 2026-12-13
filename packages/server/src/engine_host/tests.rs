@@ -1345,6 +1345,85 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn blind_typing_defers_space_across_cancelled_query_and_commits_after_fresh_query() {
+            let mut host = EngineHost::new(Engine::with_dictionary(test_dict()), None, "blind")
+                .with_key_mappings(test_key_mappings());
+            let _ = host.handle(
+                1,
+                EngineRequest::Hello {
+                    client_id: "c1".into(),
+                    role: ClientRole::Tsf,
+                },
+            );
+            let _ = host.handle(1, EngineRequest::Attach);
+
+            let mut step1 = host.handle_request(10, 1, std::process::id(), route_text('n'));
+            let work1 = step1.work.take().expect("first query scheduled");
+
+            // Rapid second key cancels `work1` and advances the session revision.
+            let step2 = host.handle_request(11, 1, std::process::id(), route_text('i'));
+            assert!(step2.work.is_none());
+
+            // Space while stale `work1` is still in flight must defer instead of computing sync.
+            let step3 = host.handle_request(
+                12,
+                1,
+                std::process::id(),
+                EngineRequest::RouteKeyEvent(route_space()),
+            );
+            assert!(step3.replies.is_empty());
+            assert!(step3.work.is_none());
+
+            // Completing stale `work1` re-parks Space and launches one fresh query for `ni`.
+            let step4 = host.finish_query(work1.owner, work1.query_id, work1.query.run());
+            assert!(step4.replies.is_empty());
+            let work2 = step4.work.expect("fresh query scheduled for latest revision");
+
+            // Completing `work2` replays the deferred Space key and commits "你".
+            let step5 = host.finish_query(work2.owner, work2.query_id, work2.query.run());
+            assert!(matches!(
+                step5.replies.as_slice(),
+                [(ReplyTarget { request_id: 12, .. }, EngineResponse::KeyDecision(ref d))]
+                    if d.edit.as_ref().and_then(|e| e.commit.as_deref()) == Some("你")
+            ));
+        }
+
+        #[test]
+        fn deferred_key_still_replies_when_current_revision_query_fails() {
+            let mut host = EngineHost::new(Engine::with_dictionary(test_dict()), None, "err")
+                .with_key_mappings(test_key_mappings());
+            let _ = host.handle(
+                1,
+                EngineRequest::Hello {
+                    client_id: "c1".into(),
+                    role: ClientRole::Tsf,
+                },
+            );
+            let _ = host.handle(1, EngineRequest::Attach);
+
+            let mut step1 = host.handle_request(10, 1, std::process::id(), route_text('n'));
+            let work1 = step1.work.take().expect("first query scheduled");
+
+            let step2 = host.handle_request(
+                11,
+                1,
+                std::process::id(),
+                EngineRequest::RouteKeyEvent(route_space()),
+            );
+            assert!(step2.replies.is_empty());
+
+            let step3 = host.finish_query(
+                work1.owner,
+                work1.query_id,
+                Err(YivacyError::new(yivacy_engine::ErrorCode::Internal)),
+            );
+            assert!(matches!(
+                step3.replies.as_slice(),
+                [(ReplyTarget { request_id: 11, .. }, EngineResponse::KeyDecision(_))]
+            ));
+        }
+
+        #[test]
         fn missing_dictionary_guide_triggers_once_when_chinese_composition_begins() {
             let dir = TempDir::new("guide-empty");
             let data_dir = dir.path().join("root");

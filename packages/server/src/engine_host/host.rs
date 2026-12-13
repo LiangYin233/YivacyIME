@@ -434,7 +434,7 @@ impl CandidateProjection {
 struct ActiveSession {
     owner: ConnectionId,
     session: Session,
-    query_in_flight: Option<QueryId>,
+    query_in_flight: Option<(QueryId, u64)>,
     deferred_key: Option<(u64, KeyRouteRequest)>,
     presentation: Option<PresentationState>,
     projection: CandidateProjection,
@@ -1022,7 +1022,10 @@ impl EngineHost {
         let Some(active) = self.session.as_mut().filter(|active| active.owner == owner) else {
             return step;
         };
-        if active.query_in_flight != Some(query_id) {
+        let Some((in_flight_id, query_revision)) = active.query_in_flight else {
+            return step;
+        };
+        if in_flight_id != query_id {
             return step;
         }
         active.query_in_flight = None;
@@ -1044,6 +1047,14 @@ impl EngineHost {
         if let Some((key_request_id, route)) = deferred_key {
             if composition_ended {
                 active.presentation = None;
+            }
+            if !active.session.candidates_current()
+                && query_revision != active.session.revision()
+                && !active.session.snapshot().preedit.is_empty()
+            {
+                active.deferred_key = Some((key_request_id, route));
+                self.reconcile_active_session(&mut step);
+                return step;
             }
             let key_step = self.start_route_key(key_request_id, owner, route);
             step.replies.extend(key_step.replies);
@@ -1236,9 +1247,10 @@ impl EngineHost {
             return;
         };
         let owner = active.owner;
+        let revision = active.session.revision();
         let query_id = self.allocate_query_id();
         if let Some(active) = self.session.as_mut() {
-            active.query_in_flight = Some(query_id);
+            active.query_in_flight = Some((query_id, revision));
         }
         step.work = Some(HostWork {
             owner,
@@ -1280,7 +1292,7 @@ impl EngineHost {
             && active.deferred_key.is_none()
             && active
                 .session
-                .can_join_pending_query_for_key(event, &route.context)
+                .event_requires_candidates(event, &route.context)
         {
             active.deferred_key = Some((request_id, route));
             return HostStep::default();

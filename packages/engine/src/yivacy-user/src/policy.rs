@@ -8,10 +8,14 @@ use yivacy_types::{
 };
 
 /// Internal learning storage and queue bounds, defaulting to [`learning_defaults`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct StoreLimits {
     pub(super) count_limit: i64,
     pub(super) max_context_entries: usize,
+    pub(super) decay_interval_events: u64,
+    pub(super) decay_factor: f64,
+    pub(super) min_effective_frequency: f64,
+    pub(super) context_eviction_batch_percent: usize,
     pub(super) max_pending_events: usize,
     pub(super) event_publication_batch: usize,
     pub(super) sqlite_busy_timeout_ms: u64,
@@ -24,6 +28,10 @@ impl StoreLimits {
     pub(super) const DEFAULT: Self = Self {
         count_limit: learning_defaults::COUNT_LIMIT,
         max_context_entries: learning_defaults::MAX_CONTEXT_ENTRIES,
+        decay_interval_events: learning_defaults::DECAY_INTERVAL_EVENTS,
+        decay_factor: learning_defaults::DECAY_FACTOR,
+        min_effective_frequency: learning_defaults::MIN_EFFECTIVE_FREQUENCY,
+        context_eviction_batch_percent: learning_defaults::CONTEXT_EVICTION_BATCH_PERCENT,
         max_pending_events: learning_defaults::MAX_PENDING_EVENTS,
         event_publication_batch: learning_defaults::EVENT_PUBLICATION_BATCH,
         sqlite_busy_timeout_ms: learning_defaults::SQLITE_BUSY_TIMEOUT_MS,
@@ -60,6 +68,19 @@ impl Counters {
             frequency: self.frequency.saturating_add(1).min(limits.count_limit),
             effective_frequency: (self.effective_frequency.max(0.0) + weight)
                 .min(limits.count_limit as f64),
+        }
+    }
+
+    /// Decays `effective_frequency` by `factor`, snapping values below `min_effective_frequency` to `0.0`.
+    pub(super) fn decayed(self, factor: f64, min_effective_frequency: f64) -> Self {
+        let decayed = self.effective_frequency * factor;
+        Self {
+            frequency: self.frequency,
+            effective_frequency: if decayed < min_effective_frequency {
+                0.0
+            } else {
+                decayed
+            },
         }
     }
 }

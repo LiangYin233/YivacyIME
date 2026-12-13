@@ -280,6 +280,12 @@ impl Engine {
             .ok_or_else(|| YivacyError::new(ErrorCode::Internal))
     }
 
+    pub(crate) fn terminate_cancellable_rerank(&self) {
+        if let Some(reranker) = &self.reranker_model {
+            reranker.terminate_cancellable_run();
+        }
+    }
+
     /// Opens one session pinned to the caller thread without host key mappings.
     #[must_use]
     pub fn new_session(&self) -> Session {

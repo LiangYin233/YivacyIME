@@ -83,6 +83,7 @@ pub(super) struct OutgoingContext {
 /// Persisted SQLite row mutations derived from a single accepted [`LearningEvent`].
 #[derive(Clone, Debug)]
 pub(super) struct EventMutation {
+    pub(super) decay_factor: Option<f64>,
     pub(super) phrases: Vec<PhraseMutation>,
     pub(super) contexts: Vec<ContextMutation>,
 }
@@ -121,6 +122,13 @@ pub(super) enum ContextMutation {
         next_word: String,
         counters: Counters,
     },
+    DeleteUnigram {
+        word: String,
+    },
+    DeleteBigram {
+        previous_word: String,
+        next_word: String,
+    },
 }
 
 /// Single in-memory index of learned phrases and context frequencies.
@@ -131,6 +139,7 @@ pub(super) enum ContextMutation {
 pub struct UserOverlay {
     pub(super) owner_id: u64,
     pub(super) limits: StoreLimits,
+    pub(super) events_since_decay: u64,
     pub(super) phrases: BTreeMap<String, BTreeMap<String, PhraseState>>,
     pub(super) unigrams: BTreeMap<String, UnigramState>,
     pub(super) total_unigrams: f64,
@@ -146,6 +155,7 @@ impl Default for UserOverlay {
         Self {
             owner_id: next_user_overlay_owner_id(),
             limits: StoreLimits::default(),
+            events_since_decay: 0,
             phrases: BTreeMap::new(),
             unigrams: BTreeMap::new(),
             total_unigrams: 0.0,
@@ -252,10 +262,149 @@ impl UserOverlay {
         phrase_mutation
     }
 
+    fn apply_decay(&mut self) {
+        let factor = self.limits.decay_factor;
+        let min_eff = self.limits.min_effective_frequency;
+        for by_text in self.phrases.values_mut() {
+            for state in by_text.values_mut() {
+                if let Some(freq) = state.frequency.as_mut() {
+                    freq.counters = freq.counters.decayed(factor, min_eff);
+                }
+                if let Some(perm) = state.permanent.as_mut() {
+                    perm.counters = perm.counters.decayed(factor, min_eff);
+                }
+                state.refresh_preference();
+            }
+        }
+        self.rebuild_learned_word_index();
+
+        let mut total_unigrams = 0.0;
+        let mut max_word_preference_q16 = 0;
+        for slot in self.unigrams.values_mut() {
+            slot.counters = slot.counters.decayed(factor, min_eff);
+            let eff = slot.counters.effective_frequency.max(0.0);
+            slot.preference_q16 = preference_q16(eff);
+            total_unigrams += eff;
+            max_word_preference_q16 = max_word_preference_q16.max(slot.preference_q16);
+        }
+        self.total_unigrams = total_unigrams;
+        self.max_word_preference_q16 = max_word_preference_q16;
+
+        for out in self.outgoing.values_mut() {
+            let mut count = 0.0;
+            for counters in out.transitions.values_mut() {
+                *counters = counters.decayed(factor, min_eff);
+                count += counters.effective_frequency.max(0.0);
+            }
+            out.count = count;
+        }
+    }
+
+    fn evict_coldest_unigrams(&mut self, contexts: &mut Vec<ContextMutation>) {
+        if self.unigrams.is_empty() {
+            return;
+        }
+        let evict_count =
+            (self.limits.max_context_entries * self.limits.context_eviction_batch_percent / 100)
+                .max(1)
+                .min(self.unigrams.len());
+        let mut candidates: Vec<(f64, i64, String)> = self
+            .unigrams
+            .iter()
+            .map(|(word, state)| {
+                (
+                    state.counters.effective_frequency,
+                    state.counters.frequency,
+                    word.clone(),
+                )
+            })
+            .collect();
+        candidates.select_nth_unstable_by(evict_count - 1, |a, b| {
+            a.0.total_cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
+        for (_, _, victim) in candidates.into_iter().take(evict_count) {
+            self.unigrams.remove(&victim);
+            contexts.push(ContextMutation::DeleteUnigram { word: victim });
+        }
+        self.total_unigrams = self
+            .unigrams
+            .values()
+            .map(|slot| slot.counters.effective_frequency.max(0.0))
+            .sum();
+        self.max_word_preference_q16 = self
+            .unigrams
+            .values()
+            .map(|slot| slot.preference_q16)
+            .max()
+            .unwrap_or(0);
+    }
+
+    fn evict_coldest_bigrams(&mut self, contexts: &mut Vec<ContextMutation>) {
+        if self.bigram_count == 0 {
+            return;
+        }
+        let evict_count =
+            (self.limits.max_context_entries * self.limits.context_eviction_batch_percent / 100)
+                .max(1)
+                .min(self.bigram_count);
+        let mut candidates: Vec<(f64, i64, String, String)> = self
+            .outgoing
+            .iter()
+            .flat_map(|(prev, out)| {
+                out.transitions.iter().map(move |(next, counters)| {
+                    (
+                        counters.effective_frequency,
+                        counters.frequency,
+                        prev.clone(),
+                        next.clone(),
+                    )
+                })
+            })
+            .collect();
+        candidates.select_nth_unstable_by(evict_count - 1, |a, b| {
+            a.0.total_cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| a.3.cmp(&b.3))
+        });
+        for (_, _, prev, next) in candidates.into_iter().take(evict_count) {
+            if let Some(out) = self.outgoing.get_mut(&prev) {
+                if out.transitions.remove(&next).is_some() {
+                    self.bigram_count -= 1;
+                    if out.transitions.is_empty() {
+                        self.outgoing.remove(&prev);
+                    } else {
+                        out.count = out
+                            .transitions
+                            .values()
+                            .map(|c| c.effective_frequency.max(0.0))
+                            .sum();
+                    }
+                    contexts.push(ContextMutation::DeleteBigram {
+                        previous_word: prev,
+                        next_word: next,
+                    });
+                }
+            }
+        }
+    }
+
     pub(super) fn apply_event(&mut self, event: &LearningEvent) -> Option<EventMutation> {
         if !is_admissible_event(event) {
             return None;
         }
+        self.events_since_decay += 1;
+        let mut decay_factor = None;
+        if self.limits.decay_interval_events > 0
+            && self.events_since_decay >= self.limits.decay_interval_events
+        {
+            self.events_since_decay = 0;
+            self.apply_decay();
+            decay_factor = Some(self.limits.decay_factor);
+        }
+
         let plan = EventPlan::new(event);
         let mut phrases = Vec::new();
         match plan.phrase_mode {
@@ -298,7 +447,10 @@ impl UserOverlay {
                     if !self.unigrams.contains_key(word)
                         && self.unigrams.len() >= self.limits.max_context_entries
                     {
-                        continue;
+                        if self.limits.max_context_entries == 0 {
+                            continue;
+                        }
+                        self.evict_coldest_unigrams(&mut contexts);
                     }
                     let slot = self.unigrams.entry(word.to_owned()).or_default();
                     let old_effective = slot.counters.effective_frequency.max(0.0);
@@ -320,7 +472,10 @@ impl UserOverlay {
                         .get(previous)
                         .is_some_and(|out| out.transitions.contains_key(next));
                     if !exists && self.bigram_count >= self.limits.max_context_entries {
-                        continue;
+                        if self.limits.max_context_entries == 0 {
+                            continue;
+                        }
+                        self.evict_coldest_bigrams(&mut contexts);
                     }
                     let out = self.outgoing.entry(previous.to_owned()).or_default();
                     let prev_counters = out.transitions.get(next).copied().unwrap_or_default();
@@ -342,7 +497,11 @@ impl UserOverlay {
         }
 
         self.owner_id = next_user_overlay_owner_id();
-        Some(EventMutation { phrases, contexts })
+        Some(EventMutation {
+            decay_factor,
+            phrases,
+            contexts,
+        })
     }
 
     pub(super) fn insert_loaded_phrase(
@@ -451,6 +610,7 @@ impl UserOverlay {
 
     #[cfg(test)]
     pub(super) fn clear(&mut self) {
+        self.events_since_decay = 0;
         self.phrases.clear();
         self.unigrams.clear();
         self.total_unigrams = 0.0;

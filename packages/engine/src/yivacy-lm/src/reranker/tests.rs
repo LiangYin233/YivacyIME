@@ -108,6 +108,43 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn encode_with_context_ids_matches_encode_with_context() {
+            let tok = BpeTokenizer::from_bytes(&reranker_test_assets().tokenizer_bytes).unwrap();
+            assert_eq!(tok.encode_with_context_ids(None, "你好", 0), None);
+            assert_eq!(tok.encode_with_context_ids(Some(&[]), "你好", 0), None);
+
+            // Empty left_context (`None`) allows `max_seq_len - 1` candidate tokens,
+            // whereas non-empty context (`Some(...)`) reserves EOS (`max_seq_len - 2`)
+            // even if `context_ids` is empty.
+            assert_eq!(
+                tok.encode_with_context_ids(None, "你好", 3),
+                tok.encode_with_context("", "你好", 3)
+            );
+            assert!(tok.encode_with_context_ids(None, "你好", 3).is_some());
+            assert_eq!(tok.encode_with_context_ids(Some(&[]), "你好", 3), None);
+
+            for max_seq_len in [2, 3, 8, 128] {
+                for candidate in ["", "你", "你好", "今天天气真好"] {
+                    assert_eq!(
+                        tok.encode_with_context_ids(None, candidate, max_seq_len),
+                        tok.encode_with_context("", candidate, max_seq_len),
+                        "empty context mismatch for candidate={candidate} max_seq_len={max_seq_len}"
+                    );
+                }
+                for context in ["上文", "我们下午去了图书馆然后"] {
+                    let context_ids = tok.encode_raw(context);
+                    for candidate in ["", "你", "看书", "今天天气真好"] {
+                        assert_eq!(
+                            tok.encode_with_context_ids(Some(&context_ids), candidate, max_seq_len),
+                            tok.encode_with_context(context, candidate, max_seq_len),
+                            "context mismatch for context={context} candidate={candidate} max_seq_len={max_seq_len}"
+                        );
+                    }
+                }
+            }
+        }
+
+        #[test]
         fn character_prior_uses_natural_log_units() {
             assert!((character_score(4096, -1.0) + 0.757_398_5).abs() < 1e-6);
         }
@@ -465,6 +502,25 @@ macro_rules! yivacy_tests {
             cache.insert(("另一段".to_owned(), "候选".to_owned()), (3.0, 4.0));
             assert_eq!(cache.get("上文", "候选"), Some((1.0, 2.0)));
             assert_eq!(cache.get("另一段", "候选"), Some((3.0, 4.0)));
+
+            // Updating an existing key via `insert` refreshes its recency, and repeated
+            // refreshes beyond 2 * MAX_NLL_CACHE_ENTRIES trigger compaction without losing LRU order.
+            let mut compact_cache = ort_backend::LmScoreCache::default();
+            for i in 0..ort_backend::MAX_NLL_CACHE_ENTRIES {
+                compact_cache.insert((String::new(), format!("k{i}")), (i as f32, 0.0));
+            }
+            for round in 0..3 {
+                for i in 0..ort_backend::MAX_NLL_CACHE_ENTRIES {
+                    let val = (i + round * 10_000) as f32;
+                    compact_cache.insert((String::new(), format!("k{i}")), (val, 1.0));
+                }
+            }
+            // Refresh k0 via `insert` so k1 becomes the least-recently-used entry.
+            compact_cache.insert((String::new(), "k0".to_owned()), (99.0, 99.0));
+            compact_cache.insert((String::new(), "new".to_owned()), (1.0, 1.0));
+            assert_eq!(compact_cache.get("", "k0"), Some((99.0, 99.0)));
+            assert_eq!(compact_cache.get("", "k1"), None);
+            assert_eq!(compact_cache.get("", "new"), Some((1.0, 1.0)));
         }
 
         fn tokenizer_bytes(vocab: &[(&str, i64)]) -> Vec<u8> {
@@ -654,6 +710,29 @@ macro_rules! yivacy_tests {
                 reranker.predict_next(&long, 5, None),
                 reranker.predict_next(&tail, 5, None)
             );
+        }
+
+        #[test]
+        fn top1_hysteresis_preserves_incumbent_only_below_margin() {
+            // Winner 2 beats incumbent 0 by less than TOP1_HYSTERESIS_MARGIN:
+            // incumbent 0 moves to slot 0 while relative order of others (2, 3, 1) stays intact.
+            let below_scores = [0.0_f32, -0.5, TOP1_HYSTERESIS_MARGIN * 0.5, -0.2];
+            let mut below_order = features::stable_rank_indices(&below_scores).unwrap();
+            assert_eq!(below_order, vec![2, 0, 3, 1]);
+            apply_top1_hysteresis(&mut below_order, &below_scores, TOP1_HYSTERESIS_MARGIN);
+            assert_eq!(below_order, vec![0, 2, 3, 1]);
+
+            // Winner 2 beats incumbent 0 by exactly TOP1_HYSTERESIS_MARGIN: flipped to 2.
+            let at_scores = [0.0_f32, -0.5, TOP1_HYSTERESIS_MARGIN, -0.2];
+            let mut at_order = features::stable_rank_indices(&at_scores).unwrap();
+            apply_top1_hysteresis(&mut at_order, &at_scores, TOP1_HYSTERESIS_MARGIN);
+            assert_eq!(at_order, vec![2, 0, 3, 1]);
+
+            // Winner 2 beats incumbent 0 by more than TOP1_HYSTERESIS_MARGIN: flipped to 2.
+            let above_scores = [0.0_f32, -0.5, TOP1_HYSTERESIS_MARGIN * 2.0, -0.2];
+            let mut above_order = features::stable_rank_indices(&above_scores).unwrap();
+            apply_top1_hysteresis(&mut above_order, &above_scores, TOP1_HYSTERESIS_MARGIN);
+            assert_eq!(above_order, vec![2, 0, 3, 1]);
         }
     };
     (reranker_disabled) => {

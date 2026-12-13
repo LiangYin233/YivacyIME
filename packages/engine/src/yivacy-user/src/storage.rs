@@ -276,7 +276,7 @@ fn visit_context_unigram_rows(
     let mut statement = connection
         .prepare(
             "SELECT word, frequency, effective_frequency \
-             FROM user_context_unigram ORDER BY word LIMIT ?1",
+             FROM user_context_unigram ORDER BY effective_frequency DESC, word LIMIT ?1",
         )
         .map_err(map_io)?;
     let mut rows = statement.query(params![limit]).map_err(map_io)?;
@@ -300,7 +300,7 @@ fn visit_context_bigram_rows(
     let mut statement = connection
         .prepare(
             "SELECT previous_word, next_word, frequency, effective_frequency \
-             FROM user_context_bigram ORDER BY previous_word, next_word LIMIT ?1",
+             FROM user_context_bigram ORDER BY effective_frequency DESC, previous_word, next_word LIMIT ?1",
         )
         .map_err(map_io)?;
     let mut rows = statement.query(params![limit]).map_err(map_io)?;
@@ -503,13 +503,41 @@ pub(super) const UPSERT_CONTEXT_BIGRAM_SQL: &str = "\
       frequency = excluded.frequency, effective_frequency = excluded.effective_frequency";
 
 const DELETE_ENTRY_SQL: &str = "DELETE FROM user_entry WHERE code = ?1 AND text = ?2";
+const DELETE_CONTEXT_UNIGRAM_SQL: &str = "DELETE FROM user_context_unigram WHERE word = ?1";
+const DELETE_CONTEXT_BIGRAM_SQL: &str =
+    "DELETE FROM user_context_bigram WHERE previous_word = ?1 AND next_word = ?2";
+const DECAY_ENTRY_SQL: &str = "\
+    UPDATE user_entry SET effective_frequency = \
+    CASE WHEN effective_frequency * ?1 < ?2 THEN 0.0 ELSE effective_frequency * ?1 END";
+const DECAY_PERMANENT_SQL: &str = "\
+    UPDATE user_permanent_entry SET effective_frequency = \
+    CASE WHEN effective_frequency * ?1 < ?2 THEN 0.0 ELSE effective_frequency * ?1 END";
+const DECAY_CONTEXT_UNIGRAM_SQL: &str = "\
+    UPDATE user_context_unigram SET effective_frequency = \
+    CASE WHEN effective_frequency * ?1 < ?2 THEN 0.0 ELSE effective_frequency * ?1 END";
+const DECAY_CONTEXT_BIGRAM_SQL: &str = "\
+    UPDATE user_context_bigram SET effective_frequency = \
+    CASE WHEN effective_frequency * ?1 < ?2 THEN 0.0 ELSE effective_frequency * ?1 END";
 
 pub(super) fn write_mutations(
     connection: &mut Connection,
+    limits: &StoreLimits,
     mutations: &[EventMutation],
 ) -> Result<(), YivacyError> {
     let transaction = connection.transaction().map_err(map_io)?;
     {
+        let mut decay_entry_stmt = transaction
+            .prepare_cached(DECAY_ENTRY_SQL)
+            .map_err(map_io)?;
+        let mut decay_perm_stmt = transaction
+            .prepare_cached(DECAY_PERMANENT_SQL)
+            .map_err(map_io)?;
+        let mut decay_unigram_stmt = transaction
+            .prepare_cached(DECAY_CONTEXT_UNIGRAM_SQL)
+            .map_err(map_io)?;
+        let mut decay_bigram_stmt = transaction
+            .prepare_cached(DECAY_CONTEXT_BIGRAM_SQL)
+            .map_err(map_io)?;
         let mut entry_stmt = transaction
             .prepare_cached(UPSERT_ENTRY_PRESERVE_READING_SQL)
             .map_err(map_io)?;
@@ -525,8 +553,29 @@ pub(super) fn write_mutations(
         let mut bigram_stmt = transaction
             .prepare_cached(UPSERT_CONTEXT_BIGRAM_SQL)
             .map_err(map_io)?;
+        let mut delete_unigram_stmt = transaction
+            .prepare_cached(DELETE_CONTEXT_UNIGRAM_SQL)
+            .map_err(map_io)?;
+        let mut delete_bigram_stmt = transaction
+            .prepare_cached(DELETE_CONTEXT_BIGRAM_SQL)
+            .map_err(map_io)?;
 
         for mutation in mutations {
+            if let Some(factor) = mutation.decay_factor {
+                let min_eff = limits.min_effective_frequency;
+                decay_entry_stmt
+                    .execute(params![factor, min_eff])
+                    .map_err(map_io)?;
+                decay_perm_stmt
+                    .execute(params![factor, min_eff])
+                    .map_err(map_io)?;
+                decay_unigram_stmt
+                    .execute(params![factor, min_eff])
+                    .map_err(map_io)?;
+                decay_bigram_stmt
+                    .execute(params![factor, min_eff])
+                    .map_err(map_io)?;
+            }
             for phrase in &mutation.phrases {
                 match phrase {
                     PhraseMutation::UpsertFrequency {
@@ -599,6 +648,17 @@ pub(super) fn write_mutations(
                                 counters.frequency,
                                 counters.effective_frequency,
                             ])
+                            .map_err(map_io)?;
+                    }
+                    ContextMutation::DeleteUnigram { word } => {
+                        delete_unigram_stmt.execute(params![word]).map_err(map_io)?;
+                    }
+                    ContextMutation::DeleteBigram {
+                        previous_word,
+                        next_word,
+                    } => {
+                        delete_bigram_stmt
+                            .execute(params![previous_word, next_word])
                             .map_err(map_io)?;
                     }
                 }

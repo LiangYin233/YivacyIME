@@ -357,6 +357,86 @@ macro_rules! yivacy_tests {
             // composition's Octagram context.
             assert_eq!(ranker.root_history.tokens, ["吃".to_owned()].into());
         }
+
+        #[test]
+        fn composed_prefix_partial_candidate_is_synthesized_at_front_of_partial_section() {
+            let dict = make_dict(&[
+                ("jintian", "今天", 10_000, &["jin", "tian"] as &[&str]),
+                ("tianqi", "天气", 10_000, &["tian", "qi"]),
+                ("zhen", "真", 5_000, &["zhen"]),
+                ("hao", "好", 10_000, &["hao"]),
+                ("hao", "号", 5_000, &["hao"]),
+            ]);
+            let run = |code: &str| {
+                crate::refresh::refresh(
+                    &dict,
+                    None,
+                    None,
+                    None,
+                    &crate::refresh::CandidateInput {
+                        code,
+                        context: &[],
+                        octagram_context: "",
+                        user_context_word: None,
+                        reranker_context: "",
+                        prior_utf16_len: 0,
+                        parameters: &Default::default(),
+                        previous_cache: None,
+                        cancellation: None,
+                    },
+                    None,
+                )
+                .unwrap()
+                .unwrap()
+            };
+
+            let plain = run("jintiantianqizhenhao");
+            assert_eq!(plain.candidates[0].0.text, "今天天气真好");
+            let prefix_idx = plain
+                .candidates
+                .iter()
+                .position(|(candidate, _)| candidate.text == "今天天气真")
+                .expect("expected synthesized composed prefix candidate");
+            let (prefix_candidate, prefix_meta) = &plain.candidates[prefix_idx];
+            assert_eq!(prefix_candidate.consumed_code_len, 17);
+            assert_eq!(prefix_candidate.code, "jintiantianqizhen");
+            assert_eq!(
+                prefix_meta
+                    .token_path
+                    .iter()
+                    .map(|token| (token.text.as_str(), token.code.as_str()))
+                    .collect::<Vec<_>>(),
+                vec![("今天", "jintian"), ("天气", "tianqi"), ("真", "zhen")]
+            );
+            let first_partial_idx = plain
+                .candidates
+                .iter()
+                .position(|(candidate, _)| {
+                    usize::from(candidate.consumed_code_len) < 20
+                        && !yivacy_types::is_single_candidate_char(&candidate.text)
+                        && !candidate.is_correction()
+                })
+                .unwrap();
+            assert_eq!(prefix_idx, first_partial_idx);
+
+            let separated = run("jin'tian'tian'qi'zhen'hao");
+            assert_eq!(separated.candidates[0].0.text, "今天天气真好");
+            let sep_idx = separated
+                .candidates
+                .iter()
+                .position(|(candidate, _)| candidate.text == "今天天气真")
+                .expect("expected synthesized composed prefix candidate for apostrophe-separated code");
+            assert_eq!(separated.candidates[sep_idx].0.consumed_code_len, 22);
+            assert_eq!(
+                separated.candidates[sep_idx]
+                    .1
+                    .token_path
+                    .iter()
+                    .map(|token| token.text.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["今天", "天气", "真"]
+            );
+        }
     };
     (rerank) => {
         use super::*;
@@ -827,8 +907,8 @@ macro_rules! yivacy_tests {
         fn neural_reranker_gates_incomplete_spelling_and_promotes_beyond_cap() {
             let reranker = open_test_reranker();
             // Give 今天/天气 lower weight than homophones (distinct stems so sentence_stem_prefix
-            // keeps them) so beam places "今天天气真好" outside top 3 before ONNX reranking, while
-            // reranking promotes it into the final top-3 cap and excludes User-tagged candidates.
+            // keeps them) so beam places "今天天气真好" outside MAX_LONG_SENTENCE_CANDIDATES (6) before
+            // ONNX reranking, while reranking promotes it into the final cap and excludes User-tagged candidates.
             let dict = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("今田", ["jin", "tian"], 120_000),
                 DictionaryEntry::from_syllables("金田", ["jin", "tian"], 115_000),
@@ -873,7 +953,8 @@ macro_rules! yivacy_tests {
                 .collect();
             assert!(
                 composed_sentences.len() <= yivacy_rules::decoder_defaults::MAX_LONG_SENTENCE_CANDIDATES,
-                "expected at most 3 final composed sentences, got {composed_sentences:?}"
+                "expected at most {} final composed sentences, got {composed_sentences:?}",
+                yivacy_rules::decoder_defaults::MAX_LONG_SENTENCE_CANDIDATES
             );
 
             // User-attributed candidates must be skipped by ONNX reranking and retain their user slot.
@@ -965,7 +1046,203 @@ macro_rules! yivacy_tests {
                 .candidates
                 .iter()
                 .any(|c| c.0.has_attribute(CandidateAttribute::Onnx)));
+        }
 
+        #[cfg(feature = "neural-reranker")]
+        #[test]
+        fn non_cancelled_rerank_failure_falls_back_to_engine_order_while_cancellation_aborts() {
+            let root = repo_root();
+            let dir = root.join("assets/reranker");
+            let dylib = std::env::var_os("ORT_DYLIB_PATH")
+                .map(PathBuf::from)
+                .filter(|path| path.is_file())
+                .or_else(|| {
+                    let staged = root.join("build/onnxruntime/onnxruntime.dll");
+                    staged.is_file().then_some(staged)
+                });
+            let weights_text = std::fs::read_to_string(root.join("tests/fixtures/reranker-linear.json"))
+                .unwrap()
+                .replace(
+                    "\"weights\": [0,0,0,0,0, 0,-1,0,0,0, 0,0,0,0,0, 0,0,0,0,0, 0,0,0,0,0]",
+                    "\"weights\": [0,0,0,0,0, 0,1e38,0,0,0, 0,0,0,0,0, 0,0,0,0,0, 0,0,0,0,0]",
+                )
+                .replace(
+                    "\"std\": [1,1,1,1,1, 1,1,1,1,1, 1,1,1,1,1, 1,1,1,1,1, 1,1,1,1,1]",
+                    "\"std\": [1,1,1,1,1, 1,1e-5,1,1,1, 1,1,1,1,1, 1,1,1,1,1, 1,1,1,1,1]",
+                );
+            let failing_reranker = NeuralReranker::open_from_bytes(
+                &std::fs::read(dir.join("yivacyime_lm_v3.int8.onnx")).unwrap(),
+                &std::fs::read(dir.join("tokenizer.json")).unwrap(),
+                weights_text.as_bytes(),
+                dylib.as_deref(),
+            )
+            .expect("reranker with finite weights should open");
+
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("今田", ["jin", "tian"], 120_000),
+                DictionaryEntry::from_syllables("今天", ["jin", "tian"], 90_000),
+                DictionaryEntry::from_syllables("天起", ["tian", "qi"], 120_000),
+                DictionaryEntry::from_syllables("天气", ["tian", "qi"], 90_000),
+                DictionaryEntry::from_syllables("真好", ["zhen", "hao"], 100_000),
+            ]);
+            let params = Arc::new(EngineParameters::default());
+
+            let baseline = crate::refresh::refresh(
+                &dict,
+                None,
+                None,
+                None,
+                &crate::refresh::CandidateInput {
+                    code: "jintiantianqizhenhao",
+                    context: &[],
+                    octagram_context: "",
+                    user_context_word: None,
+                    reranker_context: "",
+                    prior_utf16_len: 0,
+                    parameters: &params,
+                    previous_cache: None,
+                    cancellation: None,
+                },
+                None,
+            )
+            .unwrap()
+            .unwrap();
+
+            // Non-cancelled rerank_order failure preserves engine-ordered candidates
+            // without marking them as Onnx-reranked.
+            let fallback = crate::refresh::refresh(
+                &dict,
+                None,
+                Some(&failing_reranker),
+                None,
+                &crate::refresh::CandidateInput {
+                    code: "jintiantianqizhenhao",
+                    context: &[],
+                    octagram_context: "",
+                    user_context_word: None,
+                    reranker_context: "",
+                    prior_utf16_len: 0,
+                    parameters: &params,
+                    previous_cache: None,
+                    cancellation: None,
+                },
+                None,
+            )
+            .unwrap()
+            .expect("non-cancelled rerank failure must fall back instead of aborting refresh");
+            assert_eq!(fallback.candidates[0].0.text, baseline.candidates[0].0.text);
+            assert!(!fallback
+                .candidates
+                .iter()
+                .any(|c| c.0.has_attribute(CandidateAttribute::Onnx)));
+
+            // Cancelled refresh still aborts and returns None.
+            let cancelled = std::sync::atomic::AtomicBool::new(true);
+            let aborted = crate::refresh::refresh(
+                &dict,
+                None,
+                Some(&failing_reranker),
+                None,
+                &crate::refresh::CandidateInput {
+                    code: "jintiantianqizhenhao",
+                    context: &[],
+                    octagram_context: "",
+                    user_context_word: None,
+                    reranker_context: "",
+                    prior_utf16_len: 0,
+                    parameters: &params,
+                    previous_cache: None,
+                    cancellation: Some(&cancelled),
+                },
+                None,
+            )
+            .unwrap();
+            assert!(aborted.is_none());
+        }
+
+        #[cfg(feature = "neural-reranker")]
+        #[test]
+        fn contextual_to_long_boundary_transitions_channels_at_code_len_twelve() {
+            assert_eq!(yivacy_rules::RerankerParameters::DEFAULT.min_chars, 4);
+            assert_eq!(yivacy_rules::RerankerParameters::DEFAULT.max_candidates, 20);
+
+            let reranker = open_test_reranker();
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("中国", ["zhong", "guo"], 100_000),
+                DictionaryEntry::from_syllables("钟国", ["zhong", "guo"], 99_500),
+                DictionaryEntry::from_syllables("人", ["ren"], 100_000),
+                DictionaryEntry::from_syllables("仁", ["ren"], 99_500),
+                DictionaryEntry::from_syllables("人民", ["ren", "min"], 100_000),
+                DictionaryEntry::from_syllables("人名", ["ren", "min"], 99_500),
+            ]);
+            let params = Arc::new(EngineParameters::default());
+
+            // Length 11 (Contextual): 3-char composed sentences are reranked.
+            let len11 = crate::refresh::refresh(
+                &dict,
+                None,
+                Some(&reranker),
+                None,
+                &crate::refresh::CandidateInput {
+                    code: "zhongguoren",
+                    context: &[],
+                    octagram_context: "",
+                    user_context_word: None,
+                    reranker_context: "我们都是",
+                    prior_utf16_len: 0,
+                    parameters: &params,
+                    previous_cache: None,
+                    cancellation: None,
+                },
+                None,
+            )
+            .unwrap()
+            .unwrap();
+            assert!(
+                len11
+                    .candidates
+                    .iter()
+                    .any(|c| c.0.text.chars().count() == 3 && c.0.has_attribute(CandidateAttribute::Onnx)),
+                "expected 3-char sentence to be reranked at length 11"
+            );
+
+            // Length 14 (Long, >= min_code_len 12): 4-char composed sentences are reranked under Long.
+            let len14 = crate::refresh::refresh(
+                &dict,
+                None,
+                Some(&reranker),
+                None,
+                &crate::refresh::CandidateInput {
+                    code: "zhongguorenmin",
+                    context: &[],
+                    octagram_context: "",
+                    user_context_word: None,
+                    reranker_context: "我们都是",
+                    prior_utf16_len: 0,
+                    parameters: &params,
+                    previous_cache: None,
+                    cancellation: None,
+                },
+                None,
+            )
+            .unwrap()
+            .unwrap();
+            assert!(
+                len14
+                    .candidates
+                    .iter()
+                    .any(|c| c.0.text.chars().count() == 4 && c.0.has_attribute(CandidateAttribute::Onnx)),
+                "expected 4-char sentence to be reranked at length >= 12"
+            );
+            let onnx_count = len14
+                .candidates
+                .iter()
+                .filter(|c| c.0.has_attribute(CandidateAttribute::Onnx))
+                .count();
+            assert!(
+                onnx_count <= usize::from(yivacy_rules::RerankerParameters::DEFAULT.max_candidates),
+                "expected at most 20 Onnx-reranked candidates, got {onnx_count}"
+            );
         }
     };
 }

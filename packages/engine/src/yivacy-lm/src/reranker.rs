@@ -39,6 +39,20 @@ pub struct RerankCandidate<'a> {
 pub const RERANKER_CONTEXT_CHARS: usize = 24;
 
 #[cfg(feature = "neural-reranker")]
+const TOP1_HYSTERESIS_MARGIN: f32 = 0.015;
+
+#[cfg(feature = "neural-reranker")]
+fn apply_top1_hysteresis(order: &mut [usize], scores: &[f32], margin: f32) {
+    if let Some(&winner) = order.first() {
+        if winner != 0 && (scores[winner] - scores[0]) < margin {
+            if let Some(pos) = order.iter().position(|&idx| idx == 0) {
+                order[..=pos].rotate_right(1);
+            }
+        }
+    }
+}
+
+#[cfg(feature = "neural-reranker")]
 fn character_score(score_q16: i32, logit: f32) -> f32 {
     const ALPHA: f32 = 0.35;
     ALPHA * (score_q16 as f32 / Q16_SCORE_UNIT as f32 * std::f32::consts::LN_2) + logit
@@ -128,7 +142,9 @@ impl NeuralReranker {
             .iter()
             .map(|row| self.inner.weights.score(row))
             .collect::<Option<Vec<_>>>()?;
-        features::stable_rank_indices(&linear_scores)
+        let mut order = features::stable_rank_indices(&linear_scores)?;
+        apply_top1_hysteresis(&mut order, &linear_scores, TOP1_HYSTERESIS_MARGIN);
+        Some(order)
     }
 
     /// Reranks ambiguous/variant candidates (abbreviations, corrections, and exact matches).
@@ -224,6 +240,11 @@ impl NeuralReranker {
         features::stable_rank_indices(&scores)
     }
 
+    /// Signals any in-flight cancellable ONNX Runtime inference to terminate early.
+    pub fn terminate_cancellable_run(&self) {
+        self.inner.scorer.terminate_cancellable_run();
+    }
+
     /// Predicts the `top_k` most likely next characters after `left_context`.
     ///
     /// Returns `None` if inference fails or the prediction is cancelled.
@@ -289,6 +310,9 @@ impl NeuralReranker {
     ) -> Option<Vec<usize>> {
         Some((0..candidates.len()).collect())
     }
+
+    /// No-op when compiled without `neural-reranker`.
+    pub fn terminate_cancellable_run(&self) {}
 
     /// Returns `None` when compiled without `neural-reranker`.
     pub fn predict_next(

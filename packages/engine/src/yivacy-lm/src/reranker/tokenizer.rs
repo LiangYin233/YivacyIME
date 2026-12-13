@@ -147,11 +147,25 @@ impl BpeTokenizer {
         if max_seq_len == 0 {
             return None;
         }
+        let context_ids = (!left_context.is_empty()).then(|| self.encode_raw(left_context));
+        self.encode_with_context_ids(context_ids.as_deref(), candidate, max_seq_len)
+    }
+
+    /// Encodes `[BOS, ...context_tail, ...candidate, EOS]` using pre-encoded
+    /// `context_ids` (`None` when `left_context` is empty).
+    pub(crate) fn encode_with_context_ids(
+        &self,
+        context_ids: Option<&[i64]>,
+        candidate: &str,
+        max_seq_len: usize,
+    ) -> Option<(Vec<i64>, usize)> {
+        if max_seq_len == 0 {
+            return None;
+        }
         let candidate_ids = self.encode_raw(candidate);
-        let (context_ids, candidate_budget) = if left_context.is_empty() {
-            (Vec::new(), max_seq_len.saturating_sub(1))
-        } else {
-            (self.encode_raw(left_context), max_seq_len.saturating_sub(2))
+        let (context_ids, candidate_budget) = match context_ids {
+            None => (&[][..], max_seq_len.saturating_sub(1)),
+            Some(ids) => (ids, max_seq_len.saturating_sub(2)),
         };
         if candidate_ids.len() > candidate_budget {
             return None;

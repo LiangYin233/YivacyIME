@@ -25,8 +25,24 @@ use yivacy_rules::FuzzyPinyinConfig;
 use yivacy_types::ErrorCode;
 use yivacy_types::{Candidate, YivacyError};
 
+/// Candidate metadata passed to [`NeuralReranker`] for feature extraction and ranking.
+#[derive(Clone, Copy, Debug)]
+pub struct RerankCandidate<'a> {
+    pub candidate: &'a Candidate,
+    pub segment_count: usize,
+    pub single_char_tokens: usize,
+    pub is_exact_word: bool,
+    pub reading: Option<&'a [&'a str]>,
+}
+
 /// Trailing committed characters conditioned on by the neural reranker.
 pub const RERANKER_CONTEXT_CHARS: usize = 24;
+
+#[cfg(feature = "neural-reranker")]
+fn character_score(score_q16: i32, logit: f32) -> f32 {
+    const ALPHA: f32 = 0.35;
+    ALPHA * (score_q16 as f32 / Q16_SCORE_UNIT as f32 * std::f32::consts::LN_2) + logit
+}
 
 /// One predicted next character. `logit` is the unnormalized model score at the
 /// context's last position: descending order, may be negative, not a probability.
@@ -69,7 +85,7 @@ impl fmt::Debug for NeuralReranker {
 
 #[cfg(feature = "neural-reranker")]
 impl NeuralReranker {
-    /// Loads tokenizer, 33-dim linear weights, and ONNX Runtime session from in-memory bytes.
+    /// Loads tokenizer, linear weights, and ONNX Runtime session from in-memory bytes.
     pub fn open_from_bytes(
         onnx_bytes: &[u8],
         tokenizer_bytes: &[u8],
@@ -92,14 +108,17 @@ impl NeuralReranker {
         &self,
         code: &str,
         left_context: &str,
-        candidates: &[&Candidate],
+        candidates: &[RerankCandidate<'_>],
         fuzzy: FuzzyPinyinConfig,
         cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<usize>> {
         if candidates.len() < 2 {
             return Some((0..candidates.len()).collect());
         }
-        let texts: Vec<&str> = candidates.iter().map(|c| c.text.as_str()).collect();
+        let texts: Vec<&str> = candidates
+            .iter()
+            .map(|input| input.candidate.text.as_str())
+            .collect();
         let lm_scores = self
             .inner
             .scorer
@@ -110,6 +129,69 @@ impl NeuralReranker {
             .map(|row| self.inner.weights.score(row))
             .collect::<Option<Vec<_>>>()?;
         features::stable_rank_indices(&linear_scores)
+    }
+
+    /// Reranks ambiguous/variant candidates (abbreviations, corrections, and exact matches).
+    ///
+    /// When `exact_spelling` is `Some((code, fuzzy))` and at least two exact non-variant
+    /// candidates are present, their relative order is refined with the linear model.
+    pub fn rerank_variants(
+        &self,
+        exact_spelling: Option<(&str, FuzzyPinyinConfig)>,
+        context: &str,
+        candidates: &[RerankCandidate<'_>],
+        cancellation: Option<&AtomicBool>,
+    ) -> Option<Vec<usize>> {
+        if candidates.len() < 2 {
+            return Some((0..candidates.len()).collect());
+        }
+        let texts: Vec<_> = candidates
+            .iter()
+            .map(|input| input.candidate.text.as_str())
+            .collect();
+        let scores = self
+            .inner
+            .scorer
+            .score_texts(context, &texts, cancellation)?;
+        let is_exact = |index: usize| {
+            let candidate = candidates[index].candidate;
+            !candidate.is_abbreviation() && !candidate.is_correction()
+        };
+        let protect_exact = (0..candidates.len()).any(is_exact);
+        let combined: Vec<_> = candidates
+            .iter()
+            .zip(scores.iter().copied())
+            .enumerate()
+            .map(|(rank, (input, (mean_nll, _)))| {
+                let candidate = input.candidate;
+                -mean_nll + 1.2 * candidate.score_q16 as f32 / Q16_SCORE_UNIT as f32
+                    - 1.6 * (rank as f32 + 1.0).ln()
+                    - if protect_exact && candidate.is_correction() {
+                        0.45
+                    } else {
+                        0.0
+                    }
+            })
+            .collect();
+        let mut order = features::stable_rank_indices(&combined)?;
+        if let Some((code, fuzzy)) = exact_spelling {
+            let indices: Vec<_> = (0..candidates.len())
+                .filter(|&index| is_exact(index))
+                .collect();
+            if indices.len() >= 2 {
+                let exact: Vec<_> = indices.iter().map(|&index| candidates[index]).collect();
+                let lm: Vec<_> = indices.iter().map(|&index| scores[index]).collect();
+                let linear = build_feature_rows(code, &exact, &lm, fuzzy)
+                    .iter()
+                    .map(|row| self.inner.weights.score(row))
+                    .collect::<Option<Vec<_>>>()?;
+                let ranked = features::stable_rank_indices(&linear)?;
+                for (slot, index) in order.iter_mut().filter(|slot| is_exact(**slot)).zip(ranked) {
+                    *slot = indices[index];
+                }
+            }
+        }
+        Some(order)
     }
 
     /// Whether every character is Han text covered by the bundled vocabulary.
@@ -137,7 +219,7 @@ impl NeuralReranker {
         let scores: Vec<f32> = candidates
             .iter()
             .zip(logits)
-            .map(|(candidate, logit)| candidate.score_q16 as f32 / Q16_SCORE_UNIT as f32 + logit)
+            .map(|(candidate, logit)| character_score(candidate.score_q16, logit))
             .collect();
         features::stable_rank_indices(&scores)
     }
@@ -174,8 +256,19 @@ impl NeuralReranker {
         &self,
         _code: &str,
         _left_context: &str,
-        candidates: &[&Candidate],
+        candidates: &[RerankCandidate<'_>],
         _fuzzy: FuzzyPinyinConfig,
+        _cancellation: Option<&AtomicBool>,
+    ) -> Option<Vec<usize>> {
+        Some((0..candidates.len()).collect())
+    }
+
+    /// Returns identity ordering when compiled without `neural-reranker`.
+    pub fn rerank_variants(
+        &self,
+        _exact_spelling: Option<(&str, FuzzyPinyinConfig)>,
+        _context: &str,
+        candidates: &[RerankCandidate<'_>],
         _cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<usize>> {
         Some((0..candidates.len()).collect())

@@ -109,6 +109,38 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn full_spelling_precedes_a_higher_scored_abbreviation() {
+            let dict = make_dict(&[
+                ("huichao", "回潮", 100, &["hui", "chao"]),
+                ("huichihao", "会吃好", 90_000, &["hui", "chi", "hao"]),
+            ]);
+            let ranked = crate::refresh::refresh(
+                &dict,
+                None,
+                None,
+                None,
+                &crate::refresh::CandidateInput {
+                    code: "huichao",
+                    context: &[],
+                    octagram_context: "",
+                    user_context_word: None,
+                    reranker_context: "",
+                    prior_utf16_len: 0,
+                    parameters: &Default::default(),
+                    previous_cache: None,
+                    cancellation: None,
+                },
+                None,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(ranked.candidates[0].0.text, "回潮");
+            assert!(ranked.candidates.iter().any(|entry| {
+                entry.0.text == "会吃好" && entry.0.is_abbreviation()
+            }));
+        }
+
+        #[test]
         fn rank_final_candidates_caps_corrections_below_best_full_spelling_candidate_only_when_present() {
             let with_exact = vec![
                 Candidate {
@@ -341,6 +373,35 @@ macro_rules! yivacy_tests {
         #[cfg(feature = "neural-reranker")]
         use yivacy_types::{Candidate, CandidateAttribute, CandidateSource};
 
+        #[test]
+        fn correction_reservation_preserves_first_and_batch_size() {
+            assert_eq!(
+                variant_slots(0..20, 8, |&index| index == 17),
+                [0, 1, 2, 3, 4, 5, 6, 17]
+            );
+            assert_eq!(
+                variant_slots(0..20, 6, |&index| index == 2),
+                [0, 1, 2, 3, 4, 5]
+            );
+        }
+
+        #[test]
+        fn lexical_scoring_limits_and_roles() {
+            let (limit, character) = lexical_scoring(1, 20).unwrap();
+            assert_eq!(limit, 32);
+            assert!(character.accepts_lexical_role(CandidateRole::SingleChar));
+            assert!(!character.accepts_lexical_role(CandidateRole::ExactWord));
+            for count in 2..=4 {
+                let (limit, linear) = lexical_scoring(count, 20).unwrap();
+                assert_eq!(limit, 8);
+                assert_eq!(lexical_scoring(count, 3), Some((3, linear)));
+                assert!(linear.accepts_lexical_role(CandidateRole::ExactWord));
+                assert!(linear.accepts_lexical_role(CandidateRole::ComposedSentence));
+                assert!(!linear.accepts_lexical_role(CandidateRole::PartialWord));
+            }
+            assert_eq!(lexical_scoring(5, 20), None);
+        }
+
         #[cfg(feature = "neural-reranker")]
         fn repo_root() -> PathBuf {
             Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -363,7 +424,7 @@ macro_rules! yivacy_tests {
             NeuralReranker::open_from_bytes(
                 &std::fs::read(dir.join("yivacyime_lm_v3.int8.onnx")).unwrap(),
                 &std::fs::read(dir.join("tokenizer.json")).unwrap(),
-                &std::fs::read(dir.join("reranker.json")).unwrap(),
+                &std::fs::read(root.join("tests/fixtures/reranker-linear.json")).unwrap(),
                 dylib.as_deref(),
             )
             .expect("bundled reranker should open")
@@ -384,16 +445,14 @@ macro_rules! yivacy_tests {
 
         #[cfg(feature = "neural-reranker")]
         #[test]
-        fn reranker_reranks_stem_variants_before_deduplicating() {
+        fn reranker_keeps_two_best_stem_variants() {
             let reranker = open_test_reranker();
-            // "真豪" outweighs "真好" in the dictionary, so the engine prefers the
-            // wrong tail character. Only ONNX can flip the pair, and only if the
-            // stem-prefix dedup waits until after reranking.
             let dict = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("今天", ["jin", "tian"], 90_000),
                 DictionaryEntry::from_syllables("天气", ["tian", "qi"], 90_000),
                 DictionaryEntry::from_syllables("真豪", ["zhen", "hao"], 120_000),
                 DictionaryEntry::from_syllables("真好", ["zhen", "hao"], 90_000),
+                DictionaryEntry::from_syllables("真浩", ["zhen", "hao"], 60_000),
             ]);
             let run = |reranker: Option<&NeuralReranker>, params: &Arc<EngineParameters>| {
                 crate::refresh::refresh(
@@ -421,6 +480,11 @@ macro_rules! yivacy_tests {
             let default_params = Arc::new(EngineParameters::default());
             let baseline = run(None, &default_params);
             assert_eq!(baseline.candidates[0].0.text, "今天天气真豪");
+            let tails: Vec<_> = baseline.candidates.iter()
+                .map(|entry| entry.0.text.as_str())
+                .filter(|text| text.starts_with("今天天气真"))
+                .collect();
+            assert_eq!(tails, ["今天天气真豪", "今天天气真好"]);
 
             // Check both the default cap and a tight cap (max_candidates <= sentence_limit)
             // so post-rerank stem deduplication runs regardless of max_candidates.
@@ -445,26 +509,19 @@ macro_rules! yivacy_tests {
                 assert!(
                     sentences.len()
                         <= yivacy_rules::decoder_defaults::MAX_LONG_SENTENCE_CANDIDATES,
-                    "expected at most 3 composed sentences, got {sentences:?}"
+                    "sentence limit exceeded: {sentences:?}"
                 );
-                let stems: Vec<String> = sentences
-                    .iter()
-                    .map(|text| text.chars().take(5).collect())
-                    .collect();
-                let mut unique = stems.clone();
-                unique.sort();
-                unique.dedup();
                 assert_eq!(
-                    unique.len(),
-                    stems.len(),
-                    "stems not deduplicated: {stems:?}"
+                    sentences.iter().filter(|text| text.starts_with("今天天气真")).count(),
+                    2,
+                    "{sentences:?}"
                 );
             }
         }
 
         #[cfg(feature = "neural-reranker")]
         #[test]
-        fn short_channel_requires_left_context() {
+        fn four_character_compositions_require_left_context() {
             let reranker = open_test_reranker();
             let dict = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("今田", ["jin", "tian"], 100_000),
@@ -523,10 +580,11 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_syllables("天起", ["tian", "qi"], 400_000),
                 DictionaryEntry::from_syllables("今天", ["jin", "tian"], 1_000),
                 DictionaryEntry::from_syllables("天气", ["tian", "qi"], 1_000),
+                DictionaryEntry::from_syllables("好", ["hao"], 400_000),
             ]);
             let mut parameters = EngineParameters::default();
             parameters.reranker.context_enabled = true;
-            parameters.reranker.min_code_len = 16;
+            parameters.reranker.min_code_len = 20;
             let params = Arc::new(parameters);
             let out = crate::refresh::refresh(
                 &dict,
@@ -534,7 +592,7 @@ macro_rules! yivacy_tests {
                 Some(&reranker),
                 None,
                 &crate::refresh::CandidateInput {
-                    code: "jintiantianqi",
+                    code: "jintiantianqihao",
                     context: &[],
                     octagram_context: "",
                     user_context_word: None,
@@ -548,7 +606,7 @@ macro_rules! yivacy_tests {
             )
             .unwrap()
             .unwrap();
-            assert_eq!(out.candidates[0].0.text, "今田天起");
+            assert_eq!(out.candidates[0].0.text, "今田天起好");
             assert!(!out
                 .candidates
                 .iter()
@@ -580,11 +638,20 @@ macro_rules! yivacy_tests {
                 attributes: Vec::new(),
                 annotation: None,
             };
+            fn input(candidate: &Candidate) -> RerankCandidate<'_> {
+                RerankCandidate {
+                    candidate,
+                    segment_count: 1,
+                    single_char_tokens: 0,
+                    is_exact_word: true,
+                    reading: None,
+                }
+            }
             let order = reranker
                 .rerank_order(
                     "jintiantianqizhenhao",
                     "",
-                    &[&cand_bad, &cand_good],
+                    &[input(&cand_bad), input(&cand_good)],
                     yivacy_rules::FuzzyPinyinConfig::default(),
                     None,
                 )
@@ -615,7 +682,7 @@ macro_rules! yivacy_tests {
                 .rerank_order(
                     "rengongzhinengdefazhanfeichangxunsu",
                     "",
-                    &[&ai_bad, &ai_good],
+                    &[input(&ai_bad), input(&ai_good)],
                     yivacy_rules::FuzzyPinyinConfig::default(),
                     None,
                 )
@@ -628,7 +695,7 @@ macro_rules! yivacy_tests {
                 .rerank_order(
                     "jintiantianqizhenhao",
                     "",
-                    &[&cand_bad, &cand_good],
+                    &[input(&cand_bad), input(&cand_good)],
                     yivacy_rules::FuzzyPinyinConfig::default(),
                     Some(&cancelled),
                 )

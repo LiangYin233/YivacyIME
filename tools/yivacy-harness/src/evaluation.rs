@@ -475,16 +475,48 @@ pub(crate) fn evaluate_engine(
 struct RefreshTrace<'a> {
     case_id: &'a str,
     refresh_index: usize,
-    candidates: &'a [Candidate],
+    candidates: Vec<TraceCandidate<'a>>,
+}
+
+#[derive(Serialize)]
+struct TraceCandidate<'a> {
+    #[serde(flatten)]
+    candidate: &'a Candidate,
+    token_lens: Vec<usize>,
+    reading: Vec<&'a str>,
 }
 
 fn write_refresh_trace(
     trace: &mut Option<&mut dyn Write>,
     case_id: &str,
     refresh_index: usize,
-    candidates: &[Candidate],
+    session: &Session,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(writer) = trace.as_mut() {
+        let candidates = session
+            .snapshot()
+            .candidates
+            .iter()
+            .map(|candidate| {
+                let path = session
+                    .candidate_token_path(candidate.id)
+                    .unwrap_or_default();
+                TraceCandidate {
+                    candidate,
+                    token_lens: path
+                        .iter()
+                        .map(|token| token.text.chars().count())
+                        .collect(),
+                    reading: if path.iter().all(|token| !token.reading.is_empty()) {
+                        path.iter()
+                            .flat_map(|token| token.reading.iter().map(String::as_str))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    },
+                }
+            })
+            .collect();
         serde_json::to_writer(
             &mut **writer,
             &RefreshTrace {
@@ -772,12 +804,7 @@ fn evaluate_engine_inner(
                 step_count += 1;
                 #[cfg(feature = "benchmark-timings")]
                 stage_samples.record(session.take_candidate_stage_timings(), elapsed.as_nanos());
-                write_refresh_trace(
-                    &mut trace,
-                    &case.id,
-                    step_index,
-                    &session.snapshot().candidates,
-                )?;
+                write_refresh_trace(&mut trace, &case.id, step_index, &session)?;
                 Ok(())
             };
         let (expected_rank, expected_marked_onnx, committed, final_idle) = if ready {

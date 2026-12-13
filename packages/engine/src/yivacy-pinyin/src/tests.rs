@@ -8,6 +8,15 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use yivacy_rules::{ranking_defaults, AbbreviationConfig, EngineParameters};
 
+#[test]
+fn leading_omissions_require_more_input() {
+    for (code, first) in [("ima", "mi"), ("ama", "ma")] {
+        let matches = match_single_reading(&PinyinGraph::new(code, 1), &[first, "ma"], 1, 1, 256);
+        assert!(matches.iter().any(|item| item.start == 0 && item.end == 3));
+    }
+    assert!(match_single_reading(&PinyinGraph::new("i", 1), &["mi"], 1, 1, 256).is_empty());
+}
+
 fn match_single_reading(
     graph: &PinyinGraph,
     reading: &[&str],

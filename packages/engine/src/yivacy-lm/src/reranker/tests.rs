@@ -31,7 +31,7 @@ macro_rules! yivacy_tests {
             RerankerTestAssets {
                 onnx_bytes: std::fs::read(dir.join("yivacyime_lm_v3.int8.onnx")).unwrap(),
                 tokenizer_bytes: std::fs::read(dir.join("tokenizer.json")).unwrap(),
-                weights_bytes: std::fs::read(dir.join("reranker.json")).unwrap(),
+                weights_bytes: std::fs::read(root.join("tests/fixtures/reranker-linear.json")).unwrap(),
                 dylib_path,
             }
         }
@@ -45,6 +45,16 @@ macro_rules! yivacy_tests {
                 assets.dylib_path.as_deref(),
             )
             .expect("bundled reranker should open")
+        }
+
+        fn input(candidate: &Candidate) -> RerankCandidate<'_> {
+            RerankCandidate {
+                candidate,
+                segment_count: 1,
+                single_char_tokens: 0,
+                is_exact_word: true,
+                reading: None,
+            }
         }
 
         fn assert_close(actual: f32, expected: f32, tol: f32, label: &str) {
@@ -98,6 +108,11 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn character_prior_uses_natural_log_units() {
+            assert!((character_score(4096, -1.0) + 0.757_398_5).abs() < 1e-6);
+        }
+
+        #[test]
         fn neural_reranker_conditions_scores_on_left_context() {
             let reranker = open_test_reranker();
             let score = |context: &str| {
@@ -131,7 +146,7 @@ macro_rules! yivacy_tests {
                     annotation: None,
                 })
                 .collect();
-            let refs: Vec<&Candidate> = candidates.iter().collect();
+            let refs: Vec<_> = candidates.iter().map(input).collect();
             let top = |context: &str| {
                 let order = reranker
                     .rerank_order(
@@ -173,7 +188,98 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn features_and_linear_weights_match_python_golden_values() {
+        fn linear_schema_requires_order_and_accumulates_in_f32() {
+            let shipped = std::fs::read(repo_root().join("assets/reranker/reranker.json")).unwrap();
+            LinearRerankerWeights::from_bytes(&shipped)
+                .expect("shipped reranker weights should parse");
+
+            let bytes = std::fs::read(repo_root().join("tests/fixtures/reranker-linear.json")).unwrap();
+            let mut raw: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let load = |value: &serde_json::Value| {
+                LinearRerankerWeights::from_bytes(&serde_json::to_vec(value).unwrap())
+            };
+            raw["weights"][0] = serde_json::json!(16777216);
+            raw["weights"][1] = serde_json::json!(1);
+            raw["weights"][2] = serde_json::json!(-16777216);
+            assert_eq!(load(&raw).unwrap().score(&[1.0; features::FEATURE_COUNT]), Some(-1.0));
+            raw["feature_names"].as_array_mut().unwrap().swap(0, 1);
+            assert!(load(&raw).is_err());
+            raw["feature_names"].as_array_mut().unwrap().pop();
+            assert!(load(&raw).is_err());
+        }
+
+        #[test]
+        fn rerank_variants_prefers_lower_nll_and_short_circuits_small_batches() {
+            let reranker = open_test_reranker();
+            let make_cand = |id: u32, text: &str, code: &str, attrs: Vec<CandidateAttribute>| Candidate {
+                id,
+                text: text.to_owned(),
+                consumed_code_len: code.len() as u16,
+                code: code.to_owned(),
+                source: CandidateSource::Dictionary,
+                score_q16: 0,
+                attributes: attrs,
+                annotation: None,
+            };
+            let single = make_cand(1, "施工现场", "sgxc", vec![CandidateAttribute::Abbreviation]);
+            assert_eq!(reranker.rerank_variants(None, "", &[], None), Some(Vec::new()));
+            assert_eq!(
+                reranker.rerank_variants(None, "", &[input(&single)], None),
+                Some(vec![0])
+            );
+
+            let gibberish = make_cand(1, "森高夕次", "sgxc", vec![CandidateAttribute::Abbreviation]);
+            let natural = make_cand(2, "施工现场", "sgxc", vec![CandidateAttribute::Abbreviation]);
+            let order = reranker
+                .rerank_variants(None, "", &[input(&gibberish), input(&natural)], None)
+                .expect("variant rerank should succeed");
+            assert_eq!(order, vec![1, 0]);
+
+            let exact_bad = make_cand(1, "今田天起", "jintiantianqi", Vec::new());
+            let exact_good = make_cand(2, "今天天气", "jintiantianqi", Vec::new());
+            let abbr = make_cand(3, "斤添田契", "jintiantianqi", vec![CandidateAttribute::Abbreviation]);
+            let exact_order = reranker
+                .rerank_variants(
+                    Some(("jintiantianqi", yivacy_rules::FuzzyPinyinConfig::default())),
+                    "",
+                    &[input(&exact_bad), input(&exact_good), input(&abbr)],
+                    None,
+                )
+                .expect("variant rerank with exact spelling should succeed");
+            assert_eq!(exact_order.len(), 3);
+            let exact_pos_good = exact_order.iter().position(|&idx| idx == 1).unwrap();
+            let exact_pos_bad = exact_order.iter().position(|&idx| idx == 0).unwrap();
+            assert!(exact_pos_good < exact_pos_bad);
+        }
+
+        #[test]
+        fn engine_reading_controls_polyphonic_alignment() {
+            let candidate = Candidate {
+                id: 1,
+                text: "银行".to_owned(),
+                consumed_code_len: 7,
+                code: "yinhang".to_owned(),
+                source: CandidateSource::Dictionary,
+                score_q16: 0,
+                attributes: Vec::new(),
+                annotation: None,
+            };
+            let rows = features::build_feature_rows(
+                "yin'hang",
+                &[
+                    RerankCandidate { reading: Some(&["yin", "xing"]), ..input(&candidate) },
+                    RerankCandidate { reading: Some(&["yin", "hang"]), ..input(&candidate) },
+                ],
+                &[(0.0, 0.0); 2],
+                FuzzyPinyinConfig::default(),
+            );
+            assert_eq!(&rows[0][15..18], &[0.0; 3]);
+            assert_eq!(&rows[1][15..18], &[1.0; 3]);
+            assert_eq!(&rows[1][20..], &[1.0, 2.0, 0.0, 1.0, 0.0]);
+        }
+
+        #[test]
+        fn features_and_linear_weights_match_golden_values() {
             let assets = reranker_test_assets();
             let weights = LinearRerankerWeights::from_bytes(&assets.weights_bytes).unwrap();
 
@@ -244,39 +350,45 @@ macro_rules! yivacy_tests {
             };
             let rows = features::build_feature_rows(
                 "jintiantianqizhenhao",
-                &[&cand_bad, &cand_good],
+                &[
+                    RerankCandidate { segment_count: 4, single_char_tokens: 2, is_exact_word: false, ..input(&cand_bad) },
+                    RerankCandidate { segment_count: 3, is_exact_word: false, ..input(&cand_good) },
+                ],
                 &[(5.000956, 25.004782), (3.463903, 13.855612)],
                 default_fuzzy,
             );
-            let golden0: [f32; 33] = [
-                -1.0, 0.0, -1.0, 1.0, 0.0, 5.000956, 25.004782, 1.0, 1.0, 1.0, 1.0, 1.0, 6.0,
-                1.9459101, 6.0, 14.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0,
-                0.0, 1.0, 0.0, 1.0, 1.0,
+            let golden0: [f32; features::FEATURE_COUNT] = [
+                -1.0, 0.0, -1.0, 1.0, 0.0, 5.000956, 25.004782, 1.0, 1.0, 1.0,
+                6.0, 1.9459101, 6.0, 14.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+                4.0, 1.5, 0.5, 0.0, 0.0,
             ];
-            let golden1: [f32; 33] = [
-                -2.0, 0.5, -1.1, -1.0, -0.1, 3.463903, 13.855612, -1.0, -1.0, 0.5, 1.0, 1.0, 6.0,
-                1.9459101, 6.0, 14.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0,
-                0.0, 0.0, 0.0, 2.0, -1.0,
+            let golden1: [f32; features::FEATURE_COUNT] = [
+                -2.0, 0.5, -1.1, -1.0, -0.1, 3.463903, 13.855612, -1.0, -1.0, 0.5,
+                6.0, 1.9459101, 6.0, 14.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0,
+                3.0, 2.0, 0.0, 0.0, 1.0,
             ];
-            for i in 0..33 {
+            for i in 0..features::FEATURE_COUNT {
                 assert_close(rows[0][i], golden0[i], 1e-4, &format!("feat0[{i}]"));
                 assert_close(rows[1][i], golden1[i], 1e-4, &format!("feat1[{i}]"));
             }
             assert_close(
                 weights.score(&rows[0]).expect("finite features should score"),
-                8.853351,
+                -25.004782,
                 1e-3,
                 "score0",
             );
             assert_close(
                 weights.score(&rows[1]).expect("finite features should score"),
-                14.127453,
+                -13.855612,
                 1e-3,
                 "score1",
             );
 
             // Polyphonic characters (银行 hang, 长城 chang) must still resolve full_pinyin_match/seg_match = 1.0.
             for (code, text) in [
+                ("lue", "略"),
+                ("nue", "虐"),
+                ("ai2hao", "AI2好"),
                 ("zhongguorenminyinhang", "中国人民银行"),
                 ("zhoumoxiangqukanchangchengwenwuzhan", "周末想去看长城文物展"),
             ] {
@@ -291,10 +403,8 @@ macro_rules! yivacy_tests {
                     annotation: None,
                 };
                 let poly_rows =
-                    features::build_feature_rows(code, &[&cand], &[(4.0, 20.0)], default_fuzzy);
-                assert_close(poly_rows[0][17], 1.0, 1e-6, "poly full_pinyin_match");
-                assert_close(poly_rows[0][22], 1.0, 1e-6, "poly seg_match");
-                assert_close(poly_rows[0][23], 1.0, 1e-6, "poly seg_full_ratio");
+                    features::build_feature_rows(code, &[input(&cand)], &[(4.0, 20.0)], default_fuzzy);
+                assert_eq!(&poly_rows[0][15..18], &[1.0; 3]);
             }
 
             // Fuzzy pinyin alignment resolves typed fuzzy syllables when enabled.

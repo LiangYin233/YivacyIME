@@ -98,6 +98,14 @@ pub(super) fn sentence_stem_prefix(text: &str) -> Option<(usize, &str)> {
     Some((char_count, &text[..last_idx]))
 }
 
+pub(super) const MAX_SENTENCES_PER_STEM: usize = 2;
+
+pub(super) fn stem_count(seen: &[(usize, String)], stem: (usize, &str)) -> usize {
+    seen.iter()
+        .filter(|(count, prefix)| (*count, prefix.as_str()) == stem)
+        .count()
+}
+
 fn mixed_trailing_ascii_tail(text: &str) -> Option<String> {
     let trimmed = text.trim_end();
     let tail_len = trimmed
@@ -427,20 +435,18 @@ impl<'a> CandidateRanker<'a> {
                     }
                     if let Some((char_count, prefix)) = sentence_stem_prefix(&entry.candidate.text)
                     {
-                        duplicate_stem = seen_sentence_prefixes
-                            .iter()
-                            .any(|(c, p)| *c == char_count && p == prefix);
-                        if duplicate_stem {
-                            if !defer_stem_dedup {
-                                continue;
-                            }
-                        } else {
+                        let count = stem_count(&seen_sentence_prefixes, (char_count, prefix));
+                        duplicate_stem = defer_stem_dedup && count > 0;
+                        if !defer_stem_dedup && count >= MAX_SENTENCES_PER_STEM {
+                            continue;
+                        }
+                        if !duplicate_stem {
                             pending_stem = Some((char_count, prefix.to_owned()));
                         }
                     }
                 }
             }
-            let accepted = if defer_stem_dedup && duplicate_stem {
+            let accepted = if duplicate_stem {
                 true
             } else {
                 counts.accept(role, effective_sentence_limit, prefix_limit)
@@ -506,14 +512,19 @@ impl<'a> CandidateRanker<'a> {
     ) -> u8 {
         match role {
             CandidateRole::ExactWord | CandidateRole::ComposedSentence => {
-                if role == CandidateRole::ComposedSentence
-                    && entry.uses_penalized_embedded_literal
-                    && has_complete_exact_non_abbr
-                {
-                    1
-                } else {
-                    0
+                if !has_complete_exact_non_abbr {
+                    return 0;
                 }
+                let literal = role == CandidateRole::ComposedSentence
+                    && entry.uses_penalized_embedded_literal;
+                let abbreviation = self.analysis.full_spelling_coverage
+                    && entry.candidate.is_abbreviation()
+                    && !candidate_has_learning_preference(
+                        &entry.candidate,
+                        entry.token_path_opt(),
+                        self.scoring.user_context,
+                    );
+                u8::from(literal || abbreviation)
             }
             CandidateRole::PrefixCompletion => {
                 let learned = !self.single_syllable_query
@@ -529,7 +540,11 @@ impl<'a> CandidateRanker<'a> {
                 }
             }
             CandidateRole::Correction => {
-                if demote_corrections {
+                if self.analysis.weak_full_spelling
+                    && self.reranker.is_some_and(|binding| binding.params.enabled)
+                {
+                    1
+                } else if demote_corrections {
                     4
                 } else {
                     0

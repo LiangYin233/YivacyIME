@@ -222,14 +222,17 @@ fn add_omission_variants(
     bytes: &[u8],
     abbreviations: &BTreeMap<&'static str, Vec<&'static str>>,
 ) {
-    if bytes.len() < 3 {
+    if bytes.len() < 2 {
         return;
     }
-    for pos in 0..bytes.len() {
+    let positions = if bytes.len() == 2 { 1 } else { bytes.len() };
+    for pos in 0..positions {
         let mut candidate = bytes.to_vec();
         candidate.remove(pos);
         if let Ok(typed) = String::from_utf8(candidate) {
-            if !abbreviations.contains_key(typed.as_str()) {
+            if (bytes.len() == 2 && matches!(typed.as_str(), "a" | "i" | "o" | "e" | "u"))
+                || (bytes.len() > 2 && !abbreviations.contains_key(typed.as_str()))
+            {
                 insert_one_edit_variant(
                     table,
                     typed,

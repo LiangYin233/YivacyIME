@@ -420,6 +420,7 @@ impl<'a> CandidateRanker<'a> {
                 self.canonical_code,
                 self.analysis.correction_edit_penalty_q16(),
                 full_spelling_best,
+                matches!(rerank_channel, Some((_, RerankChannel::Variant))),
             );
             let Some(merged) = self.retain_unblocked(merged, cancellation) else {
                 return Ok(None);

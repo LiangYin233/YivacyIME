@@ -314,7 +314,7 @@ where
         && embedded_literal_penalty_q16 == 0
         && (request.edge.edge.has_reading()
             || request.env.settings.boundary_penalty_units
-                <= ranking_defaults::BOUNDARY_PENALTY_UNITS
+                <= ranking_defaults::ASCII_BOUNDARY_PENALTY_UNITS
             || (request.path.edge_count > 0 && request.path.last_word.is_ascii()))
         && request.prepared.row_count(request.edge) > max_entries;
     let mut user_scores = user_bucket_scores.map(|scores| scores.iter().copied());

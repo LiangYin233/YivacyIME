@@ -4,18 +4,20 @@
 //! post-rerank trim stay here so display policy never learns about the model
 //! and the model never learns about [`super::RankedEntry`].
 
-use super::policy::{is_full_ascii_sentence, sentence_stem_prefix, CandidateRole};
+use super::policy::{
+    is_full_ascii_sentence, sentence_stem_prefix, stem_count, CandidateRole, MAX_SENTENCES_PER_STEM,
+};
 use super::{append_attribute, CandidateRanker, RankedEntry, MAX_RESERVED_FRONT_ASCII_WORDS};
 use crate::analysis::CandidateMatchKind;
 use crate::timings::CandidateStageTimings;
 use std::sync::atomic::AtomicBool;
-use yivacy_lm::NeuralReranker;
-use yivacy_rules::{decoder_defaults, ranking_defaults, FuzzyPinyinConfig, RerankerParameters};
-use yivacy_types::{Candidate, CandidateAttribute, CandidateSource};
+use yivacy_lm::{NeuralReranker, RerankCandidate};
+use yivacy_rules::{decoder_defaults, ranking_defaults, RerankerParameters};
+use yivacy_types::{CandidateAttribute, CandidateSource};
 
 const MAX_RERANK_WORD_CHARS: usize = 4;
-const MAX_RERANK_CHARACTERS: usize = 8;
-const MAX_RERANK_WORDS: usize = 5;
+const MAX_RERANK_CHARACTERS: usize = 32;
+const MAX_RERANK_WORDS: usize = 8;
 const RERANKER_MAX_SEQUENCE_LENGTH: usize = 128;
 
 /// The reranker handle plus the parameters and left context for this refresh.
@@ -28,16 +30,56 @@ pub(crate) struct RerankerBinding<'a> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum RerankChannel {
+    Variant,
     /// Full-length sentences: every qualifying candidate is reranked.
     Long,
     /// Full-spelling characters and words, or ambiguous mid-length compositions.
     Contextual,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RerankScoring {
+    Variant,
     Linear,
     NextCharacter,
+}
+
+fn variant_slots(
+    mut eligible: impl Iterator<Item = usize>,
+    limit: usize,
+    is_correction: impl Fn(&usize) -> bool,
+) -> Vec<usize> {
+    let mut selected: Vec<_> = eligible.by_ref().take(limit).collect();
+    if selected.len() >= 2 && !selected.iter().any(&is_correction) {
+        if let Some(index) = eligible.find(is_correction) {
+            selected.pop();
+            selected.push(index);
+        }
+    }
+    selected
+}
+
+fn lexical_scoring(char_count: usize, max_candidates: usize) -> Option<(usize, RerankScoring)> {
+    match char_count {
+        1 => Some((MAX_RERANK_CHARACTERS, RerankScoring::NextCharacter)),
+        2..=MAX_RERANK_WORD_CHARS => {
+            Some((MAX_RERANK_WORDS.min(max_candidates), RerankScoring::Linear))
+        }
+        _ => None,
+    }
+}
+
+impl RerankScoring {
+    fn accepts_lexical_role(self, role: CandidateRole) -> bool {
+        matches!(
+            (self, role),
+            (Self::NextCharacter, CandidateRole::SingleChar)
+                | (
+                    Self::Linear,
+                    CandidateRole::ExactWord | CandidateRole::ComposedSentence
+                )
+        )
+    }
 }
 
 /// Applies `order` to the slots named by `indices`, following permutation cycles.
@@ -60,49 +102,95 @@ fn permute_selected_in_place<T>(entries: &mut [T], indices: &[usize], order: &[u
     }
 }
 
-/// Reranks `entries` at `indices`, permuting them in place; `false` when cancelled.
-fn apply_rerank_order(
-    binding: RerankerBinding<'_>,
-    scoring: RerankScoring,
-    code: &str,
-    fuzzy: FuzzyPinyinConfig,
-    entries: &mut [RankedEntry],
-    indices: &[usize],
-    cancellation: Option<&AtomicBool>,
-) -> bool {
-    let selected: Vec<&Candidate> = indices.iter().map(|&idx| &entries[idx].candidate).collect();
-    let context = if binding.params.context_enabled {
-        binding.context
-    } else {
-        ""
-    };
-    let order = match scoring {
-        RerankScoring::Linear => {
-            binding
-                .model
-                .rerank_order(code, context, &selected, fuzzy, cancellation)
-        }
-        RerankScoring::NextCharacter => {
-            binding
-                .model
-                .rerank_characters(context, &selected, cancellation)
-        }
-    };
-    let Some(order) = order else {
-        return false;
-    };
-    if order.iter().enumerate().any(|(pos, &orig)| pos != orig) {
-        permute_selected_in_place(entries, indices, &order);
-    }
-    true
-}
-
 impl<'a> CandidateRanker<'a> {
+    fn rerank_order(
+        &self,
+        binding: RerankerBinding<'_>,
+        scoring: RerankScoring,
+        entries: &mut [RankedEntry],
+        indices: &[usize],
+        cancellation: Option<&AtomicBool>,
+    ) -> Option<Vec<usize>> {
+        let context = if binding.params.context_enabled {
+            binding.context
+        } else {
+            ""
+        };
+        if scoring == RerankScoring::NextCharacter {
+            let characters: Vec<_> = indices
+                .iter()
+                .map(|&index| &entries[index].candidate)
+                .collect();
+            return binding
+                .model
+                .rerank_characters(context, &characters, cancellation);
+        }
+        for &index in indices {
+            let entry = &mut entries[index];
+            if entry.token_path.is_empty() {
+                entry.token_path =
+                    self.resolve_candidate_token_path(entry, &entry.candidate.text, cancellation)?;
+            }
+        }
+        let code = self.analysis.code();
+        let fuzzy = self.analysis.spelling_rules().fuzzy();
+        let readings: Vec<_> = indices
+            .iter()
+            .map(|&index| {
+                let path = &entries[index].token_path;
+                (!path.is_empty() && path.iter().all(|token| !token.reading.is_empty())).then(
+                    || {
+                        path.iter()
+                            .flat_map(|token| token.reading.iter().map(String::as_str))
+                            .collect::<Vec<_>>()
+                    },
+                )
+            })
+            .collect();
+        let selected: Vec<_> = indices
+            .iter()
+            .zip(&readings)
+            .map(|(&index, reading)| {
+                let entry = &entries[index];
+                RerankCandidate {
+                    candidate: &entry.candidate,
+                    segment_count: entry.token_path.len(),
+                    single_char_tokens: entry
+                        .token_path
+                        .iter()
+                        .filter(|token| token.text.chars().count() == 1)
+                        .count(),
+                    is_exact_word: entry.match_kind == CandidateMatchKind::FullSpelling
+                        && self.classify_candidate(entry) == CandidateRole::ExactWord,
+                    reading: reading.as_deref(),
+                }
+            })
+            .collect();
+        match scoring {
+            RerankScoring::Variant => binding.model.rerank_variants(
+                (self.flattened_code_len >= usize::from(binding.params.min_code_len))
+                    .then_some((code, fuzzy)),
+                context,
+                &selected,
+                cancellation,
+            ),
+            RerankScoring::Linear => {
+                binding
+                    .model
+                    .rerank_order(code, context, &selected, fuzzy, cancellation)
+            }
+            RerankScoring::NextCharacter => unreachable!(),
+        }
+    }
+
     pub(super) fn rerank_channel(&self) -> Option<(RerankerBinding<'a>, RerankChannel)> {
         let binding = self.reranker?;
         let params = binding.params;
-        if !params.enabled || !self.analysis.full_spelling_coverage {
+        if !params.enabled {
             return None;
+        }
+        if !self.analysis.full_spelling_coverage || self.analysis.weak_full_spelling {
+            return Some((binding, RerankChannel::Variant));
         }
         let min_code_len = usize::from(params.min_code_len);
         let channel = if self.flattened_code_len >= min_code_len {
@@ -118,8 +206,9 @@ impl<'a> CandidateRanker<'a> {
     fn is_rerank_eligible(&self, entry: &RankedEntry, max_candidate_chars: usize) -> bool {
         usize::from(entry.candidate.consumed_code_len) == self.input_code_len
             && entry.candidate.source == CandidateSource::Dictionary
-            && !entry.candidate.is_correction()
-            && !entry.candidate.is_abbreviation()
+            && (!self.analysis.full_spelling_coverage
+                || self.analysis.weak_full_spelling
+                || (!entry.candidate.is_correction() && !entry.candidate.is_abbreviation()))
             && !entry.is_prefix_completion
             && !entry.uses_penalized_embedded_literal
             && !entry.candidate.has_attribute(CandidateAttribute::User)
@@ -142,25 +231,14 @@ impl<'a> CandidateRanker<'a> {
     ) -> Option<(Vec<usize>, RerankScoring)> {
         let first = ranked.first()?;
         let char_count = first.candidate.text.chars().count();
-        let (role, limit, scoring) = match char_count {
-            1 => (
-                CandidateRole::SingleChar,
-                MAX_RERANK_CHARACTERS,
-                RerankScoring::NextCharacter,
-            ),
-            2..=MAX_RERANK_WORD_CHARS => (
-                CandidateRole::ExactWord,
-                MAX_RERANK_WORDS,
-                RerankScoring::Linear,
-            ),
-            _ => return None,
-        };
+        let (limit, scoring) =
+            lexical_scoring(char_count, usize::from(binding.params.max_candidates))?;
         let max_candidate_chars = Self::max_rerank_candidate_chars(binding);
         let matches = |entry: &RankedEntry| {
             self.is_rerank_eligible(entry, max_candidate_chars)
                 && entry.match_kind == CandidateMatchKind::FullSpelling
                 && entry.candidate.text.chars().count() == char_count
-                && self.classify_candidate(entry) == role
+                && scoring.accepts_lexical_role(self.classify_candidate(entry))
                 && binding.model.supports_lexical_text(&entry.candidate.text)
         };
         if !matches(first) {
@@ -171,7 +249,7 @@ impl<'a> CandidateRanker<'a> {
             .enumerate()
             .filter(|(_, entry)| matches(entry))
             .map(|(index, _)| index)
-            .take(limit.min(usize::from(binding.params.max_candidates)))
+            .take(limit)
             .collect();
         (indices.len() >= 2).then_some((indices, scoring))
     }
@@ -183,6 +261,10 @@ impl<'a> CandidateRanker<'a> {
         ranked: &[RankedEntry],
     ) -> Option<(Vec<usize>, RerankScoring)> {
         let (min_chars, limit) = match channel {
+            RerankChannel::Variant => (
+                2,
+                MAX_RERANK_WORDS.min(usize::from(binding.params.max_candidates)),
+            ),
             RerankChannel::Long => (
                 usize::from(binding.params.min_chars),
                 usize::from(binding.params.max_candidates),
@@ -202,19 +284,29 @@ impl<'a> CandidateRanker<'a> {
             }
         };
         let max_candidate_chars = Self::max_rerank_candidate_chars(binding);
-        let selected: Vec<_> = ranked
+        let eligible = ranked
             .iter()
             .enumerate()
             .filter(|(_, entry)| {
                 self.is_rerank_eligible(entry, max_candidate_chars)
                     && entry.candidate.text.chars().count() >= min_chars
+                    && (channel != RerankChannel::Variant
+                        || binding.model.supports_lexical_text(&entry.candidate.text))
             })
-            .map(|(index, _)| index)
-            .take(limit)
-            .collect();
+            .map(|(index, _)| index);
+        let selected = if channel == RerankChannel::Variant {
+            variant_slots(eligible, limit, |&index| {
+                ranked[index].candidate.is_correction()
+            })
+        } else {
+            eligible.take(limit).collect()
+        };
         let &[first, second, ..] = selected.as_slice() else {
             return None;
         };
+        if channel == RerankChannel::Variant {
+            return Some((selected, RerankScoring::Variant));
+        }
         if channel == RerankChannel::Contextual {
             let gap = ranked[first]
                 .candidate
@@ -247,10 +339,7 @@ impl<'a> CandidateRanker<'a> {
             let mut stem = None;
             if !ascii_reserved {
                 if let Some((char_count, prefix)) = sentence_stem_prefix(&entry.candidate.text) {
-                    if seen_stems
-                        .iter()
-                        .any(|(count, seen)| *count == char_count && seen == prefix)
-                    {
+                    if stem_count(&seen_stems, (char_count, prefix)) >= MAX_SENTENCES_PER_STEM {
                         return false;
                     }
                     stem = Some((char_count, prefix.to_owned()));
@@ -281,25 +370,18 @@ impl<'a> CandidateRanker<'a> {
         #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
         timings: &mut CandidateStageTimings,
     ) -> bool {
-        let code = self.analysis.code();
         let Some((binding, channel)) = rerank_channel else {
             return true;
         };
-        let fuzzy = self.analysis.spelling_rules().fuzzy();
         if let Some((selected, scoring)) = self.rerank_batch(binding, channel, ranked) {
-            let completed = yivacy_rules::measure_stage!(timings, rerank_ns, {
-                apply_rerank_order(
-                    binding,
-                    scoring,
-                    code,
-                    fuzzy,
-                    ranked,
-                    &selected,
-                    cancellation,
-                )
+            let order = yivacy_rules::measure_stage!(timings, rerank_ns, {
+                self.rerank_order(binding, scoring, ranked, &selected, cancellation)
             });
-            if !completed {
+            let Some(order) = order else {
                 return false;
+            };
+            if order.iter().enumerate().any(|(pos, &orig)| pos != orig) {
+                permute_selected_in_place(ranked, &selected, &order);
             }
             for &index in &selected {
                 append_attribute(

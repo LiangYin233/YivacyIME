@@ -17,6 +17,63 @@ macro_rules! yivacy_tests {
         use yivacy_rules::EngineParameters;
         use yivacy_types::{ContextScoreSnapshot, LearnedWord};
 
+        #[test]
+        fn weak_compounds_allow_one_edit_without_losing_coverage() {
+            let dictionary = make_dict(&[
+                ("huanjie", "缓解", 50746, &["huan", "jie"]),
+                ("xianlu", "线路", 15697, &["xian", "lu"]),
+            ]);
+            let analysis = SegmentationAnalysis::new(&dictionary, "huanjiexianlu", 1);
+            assert!(analysis.full_spelling_coverage && analysis.weak_full_spelling);
+            assert_eq!(analysis.max_sentence_correction_edits, 1);
+        }
+
+        #[test]
+        fn omission_survives_a_saturated_substitution_bucket() {
+            let dictionary = make_dict(&[
+                ("yi", "一", 50000, &["yi"]),
+                ("hui", "会", 50000, &["hui"]),
+            ]);
+            let mut analysis = SegmentationAnalysis::new(&dictionary, "ui", 1);
+            let substitution = analysis
+                .correction_edges
+                .iter()
+                .find(|edge| edge.code_str(&dictionary) == "yi")
+                .unwrap()
+                .clone();
+            analysis.correction_edges.extend(std::iter::repeat_n(
+                substitution,
+                decoder_defaults::MAX_SEGMENT_EDGES,
+            ));
+            let edges = build_beam_edges(
+                &dictionary,
+                &analysis,
+                2,
+                1,
+                &BeamScoringContext::default(),
+                None,
+            )
+            .unwrap();
+            assert!(edges[0]
+                .iter()
+                .any(|item| item.edge.code_str(&dictionary) == "hui"));
+        }
+
+        #[test]
+        fn compound_omission_does_not_emit_single_letter_edges() {
+            let dictionary = make_dict(&[
+                ("mi", "米", 50000, &["mi"]),
+                ("mima", "密码", 50000, &["mi", "ma"]),
+                ("zhongzhi", "重置", 50000, &["zhong", "zhi"]),
+            ]);
+            let analysis = SegmentationAnalysis::new(&dictionary, "imazhongzhi", 1);
+            assert!(analysis
+                .correction_edges
+                .iter()
+                .any(|edge| edge.start == 0 && edge.end == 3 && edge.code_str(&dictionary) == "mima"));
+            assert!(!analysis.correction_edges.iter().any(|edge| edge.end == 1));
+        }
+
         fn test_path(
             arena: &mut PathArena,
             tokens: &[&str],
@@ -78,6 +135,27 @@ macro_rules! yivacy_tests {
                 previous_word: arena.word(path.previous_word_id),
                 last_word: arena.word(path.last_word_id),
                 history,
+            }
+        }
+
+        #[test]
+        fn last_word_diversity_preserves_a_split_and_backfills_sparse_beams() {
+            let mut arena = PathArena::default();
+            let original = vec![
+                test_path(&mut arena, &["买", "才能"], "买", "才能", 300),
+                test_path(&mut arena, &["卖", "才能"], "卖", "才能", 200),
+                test_path(&mut arena, &["买菜", "能"], "买菜", "能", 100),
+            ];
+            let mut scratch = PruneScratch::default();
+            for (limit, width, expected) in [
+                (0, 2, vec![300, 200]),
+                (1, 2, vec![300, 100]),
+                (1, 3, vec![300, 200, 100]),
+            ] {
+                scratch.last_word_limit = limit;
+                let mut paths = original.clone();
+                prune_paths(&mut arena, &mut paths, width, 1, BeamPathReserve::None, true, &mut scratch);
+                assert_eq!(paths.iter().map(|path| path.score_q16).collect::<Vec<_>>(), expected);
             }
         }
 

@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "arch": "linear",
+  "feature_names": [
+    "neg_engine_rank", "engine_rank_norm", "engine_score_scaled", "engine_score_z", "engine_score_gap",
+    "lm_mean", "lm_sum", "lm_mean_z", "lm_sum_z", "lm_rank_recip",
+    "text_len", "log_text_len", "syllable_count", "code_len_minus_syllables", "code_syllable_ratio",
+    "full_pinyin_match", "seg_match", "seg_full_ratio", "cjk_only", "attr_gram",
+    "segment_count", "mean_token_len", "single_char_token_ratio", "is_exact_word", "is_multi_word_compound"
+  ],
+  "bias": 0,
+  "weights": [0,0,0,0,0, 0,-1,0,0,0, 0,0,0,0,0, 0,0,0,0,0, 0,0,0,0,0],
+  "mean": [0,0,0,0,0, 0,0,0,0,0, 0,0,0,0,0, 0,0,0,0,0, 0,0,0,0,0],
+  "std": [1,1,1,1,1, 1,1,1,1,1, 1,1,1,1,1, 1,1,1,1,1, 1,1,1,1,1]
+}

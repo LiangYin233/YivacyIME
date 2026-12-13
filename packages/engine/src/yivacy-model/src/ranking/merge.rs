@@ -240,6 +240,7 @@ pub(super) fn merge_regular_and_corrections(
     canonical_code: &str,
     correction_edit_penalty_q16: i32,
     full_spelling_best: Option<i32>,
+    rerank_variants: bool,
 ) -> Vec<RankedEntry> {
     let (corrections, regular): (Vec<_>, Vec<_>) = entries
         .into_iter()
@@ -256,7 +257,7 @@ pub(super) fn merge_regular_and_corrections(
         corrections,
         input_code,
         correction_edit_penalty_q16,
-        full_spelling_best,
+        full_spelling_best.filter(|_| !rerank_variants),
     )
 }
 
@@ -294,6 +295,7 @@ pub(super) fn rank_final_candidates(
         input_code,
         penalty_q16,
         full_spelling_best,
+        false,
     )
     .into_iter()
     .map(|entry| entry.candidate)

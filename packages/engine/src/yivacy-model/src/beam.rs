@@ -521,6 +521,9 @@ impl BeamLattice {
             initial_arena,
             root,
         );
+        if env.scoring.octagram.is_none() {
+            lattice.prune_scratch.last_word_limit = decoder_defaults::LAST_WORD_LIMIT;
+        }
         let (finalized_beams, arena_len_before_pos, word_pool_len_before_pos, octagram_contexts) =
             lattice.expand_positions(
                 env,
@@ -1209,25 +1212,43 @@ fn build_beam_edges<'user>(
         }
     }
     if max_correction_edits > 0 {
-        let mut by_start: Vec<Vec<&SegmentEdge>> = (0..code_len).map(|_| Vec::new()).collect();
+        let mut by_start = vec![[Vec::new(), Vec::new()]; code_len];
         for edge in analysis
             .correction_edges
             .iter()
             .filter(|edge| edge.is_search_edge(code_len))
         {
-            by_start[edge.start].push(edge);
+            let changed = edge.code_str(dictionary).len() != edge.end - edge.start;
+            by_start[edge.start][usize::from(changed)].push(edge);
         }
-        for edges in &mut by_start {
+        for edges in by_start.iter_mut().flatten() {
             edges.sort_by(|left, right| edge_order(dictionary, left, right));
+        }
+        if !full_spelling_coverage {
+            for (ordinary, [same_length, _]) in edges_by_start.iter_mut().zip(&by_start) {
+                if same_length.iter().any(|edge| {
+                    !edge.is_abbreviation
+                        && edge.end - edge.start >= 4
+                        && edge.penalty_q16 == analysis.correction_edit_penalty_q16()
+                }) {
+                    for item in ordinary {
+                        let edge = &mut item.edge;
+                        if edge.is_abbreviation && edge.end == edge.start + 1 {
+                            edge.penalty_q16 =
+                                edge.penalty_q16.max(analysis.correction_edit_penalty_q16());
+                        }
+                    }
+                }
+            }
         }
         let budget = decoder_defaults::MAX_SEGMENT_EDGES;
         let mut selected = 0usize;
         let mut round = 0usize;
         while selected < budget {
             let mut added_any = false;
-            for (start, edges) in by_start.iter().enumerate() {
+            for (slot, edges) in by_start.iter().flatten().enumerate() {
                 if let Some(&edge) = edges.get(round) {
-                    edges_by_start[start].push(plain_beam_edge(edge.clone()));
+                    edges_by_start[slot / 2].push(plain_beam_edge(edge.clone()));
                     selected += 1;
                     added_any = true;
                     if selected == budget {

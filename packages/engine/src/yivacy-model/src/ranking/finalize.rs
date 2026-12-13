@@ -106,7 +106,7 @@ impl<'a> CandidateRanker<'a> {
         Some(final_candidates)
     }
 
-    fn resolve_candidate_token_path(
+    pub(super) fn resolve_candidate_token_path(
         &self,
         entry: &RankedEntry,
         canonical_text: &str,

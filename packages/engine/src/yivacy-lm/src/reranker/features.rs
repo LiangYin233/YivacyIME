@@ -1,12 +1,12 @@
-//! 33-dimensional code-aware candidate feature extraction and linear scoring.
+//! Code-aware candidate feature extraction and linear scoring.
 
 use pinyin::{ToPinyin, ToPinyinMulti};
 use rustc_hash::FxHashMap as HashMap;
 use serde::Deserialize;
 use yivacy_rules::{fuzzy_syllable_equivalents, FuzzyPinyinConfig};
-use yivacy_types::{Candidate, CandidateAttribute, CandidateSource, ErrorCode, YivacyError};
+use yivacy_types::{CandidateAttribute, ErrorCode, YivacyError};
 
-pub(crate) const FEATURE_COUNT: usize = 33;
+pub(crate) const FEATURE_COUNT: usize = 25;
 
 pub(crate) const EXPECTED_FEATURE_NAMES: [&str; FEATURE_COUNT] = [
     "neg_engine_rank",
@@ -19,29 +19,21 @@ pub(crate) const EXPECTED_FEATURE_NAMES: [&str; FEATURE_COUNT] = [
     "lm_mean_z",
     "lm_sum_z",
     "lm_rank_recip",
-    "full_consumed",
-    "consumed_ratio",
     "text_len",
     "log_text_len",
     "syllable_count",
     "code_len_minus_syllables",
     "code_syllable_ratio",
     "full_pinyin_match",
-    "full_pinyin_prefix",
-    "code_is_full_prefix",
-    "initials_match",
-    "initials_prefix",
     "seg_match",
     "seg_full_ratio",
     "cjk_only",
-    "source_dictionary",
-    "source_generated",
-    "attr_abbreviation",
-    "attr_correction",
     "attr_gram",
-    "has_latin_digit",
-    "rank_full_consumed_interaction",
-    "lm_mean_full_consumed_interaction",
+    "segment_count",
+    "mean_token_len",
+    "single_char_token_ratio",
+    "is_exact_word",
+    "is_multi_word_compound",
 ];
 
 #[derive(Deserialize)]
@@ -55,7 +47,7 @@ struct RawLinearWeights {
     std: Vec<f32>,
 }
 
-/// Validated 33-dimensional linear reranker weights and feature scaler.
+/// Validated linear reranker weights and feature scaler.
 #[derive(Clone, Debug)]
 pub(crate) struct LinearRerankerWeights {
     weights: [f32; FEATURE_COUNT],
@@ -138,6 +130,9 @@ fn push_plain_reading(options: &mut Vec<String>, plain_raw: &str) {
 }
 
 fn char_pinyin_options(ch: char) -> Vec<String> {
+    if ch.is_ascii_alphanumeric() {
+        return vec![ch.to_ascii_lowercase().to_string()];
+    }
     let mut options = Vec::new();
     if let Some(multi) = ch.to_pinyin_multi() {
         for py in multi {
@@ -163,6 +158,14 @@ pub(crate) fn resolve_syllables_for_code(
         .map(char_pinyin_options)
         .filter(|options| !options.is_empty())
         .collect();
+    align_syllables(code, options_per_char, fuzzy)
+}
+
+fn align_syllables(
+    code: &str,
+    options_per_char: Vec<Vec<String>>,
+    fuzzy: FuzzyPinyinConfig,
+) -> (Vec<String>, f64, f64) {
     if options_per_char.is_empty() {
         return (Vec::new(), 0.0, 0.0);
     }
@@ -202,6 +205,22 @@ pub(crate) fn resolve_syllables_for_code(
                         pos,
                         opt_idx,
                         None,
+                    );
+                }
+                let alias = match syllable.as_str() {
+                    "lve" => Some("lue"),
+                    "nve" => Some("nue"),
+                    "lue" => Some("lve"),
+                    "nue" => Some("nve"),
+                    _ => None,
+                };
+                if let Some(variant) = alias.filter(|variant| rest.starts_with(*variant)) {
+                    relax(
+                        pos + variant.len(),
+                        (full_count + 1, exact_count),
+                        pos,
+                        opt_idx,
+                        Some(variant),
                     );
                 }
                 if fuzzy_enabled {
@@ -278,7 +297,7 @@ fn zscore(values: &[f64]) -> Vec<f64> {
 
 pub(crate) fn build_feature_rows(
     code: &str,
-    candidates: &[&Candidate],
+    candidates: &[super::RerankCandidate<'_>],
     lm_scores: &[(f32, f32)],
     fuzzy: FuzzyPinyinConfig,
 ) -> Vec<[f32; FEATURE_COUNT]> {
@@ -288,11 +307,12 @@ pub(crate) fn build_feature_rows(
     }
     debug_assert_eq!(candidates.len(), lm_scores.len());
     let code_norm = code.trim().to_ascii_lowercase();
-    let code_chars = code_norm.chars().count();
-    let code_len = code_chars.max(1) as f64;
     let code_stripped: String = code_norm.chars().filter(|&ch| ch != '\'').collect();
 
-    let engine_scores: Vec<f64> = candidates.iter().map(|c| f64::from(c.score_q16)).collect();
+    let engine_scores: Vec<f64> = candidates
+        .iter()
+        .map(|input| f64::from(input.candidate.score_q16))
+        .collect();
     let engine_z = zscore(&engine_scores);
     let top_score = engine_scores
         .iter()
@@ -312,24 +332,41 @@ pub(crate) fn build_feature_rows(
     }
 
     let mut rows = Vec::with_capacity(n);
-    for (index, cand) in candidates.iter().enumerate() {
-        let (syllables, seg, seg_ratio) =
-            resolve_syllables_for_code(&code_stripped, &cand.text, fuzzy);
-        let full: String = syllables.concat();
-        let initials: String = syllables.iter().filter_map(|s| s.chars().next()).collect();
-        let consumed_code_len = usize::from(cand.consumed_code_len);
-        let full_consumed = if consumed_code_len == code_chars.max(1) {
-            1.0
-        } else {
-            0.0
+    for (index, input) in candidates.iter().enumerate() {
+        let cand = input.candidate;
+        let (syllable_count, full_len, seg, seg_ratio) = match input.reading {
+            Some(reading)
+                if !reading.is_empty()
+                    && reading
+                        .iter()
+                        .flat_map(|part| part.bytes())
+                        .eq(code_stripped.bytes()) =>
+            {
+                (reading.len(), code_stripped.len(), 1.0, 1.0)
+            }
+            reading => {
+                let (syllables, matched, ratio) = match reading {
+                    Some(parts) => align_syllables(
+                        &code_stripped,
+                        parts
+                            .iter()
+                            .map(|part| vec![part.to_ascii_lowercase().replace('ü', "v")])
+                            .collect(),
+                        fuzzy,
+                    ),
+                    None => resolve_syllables_for_code(&code_stripped, &cand.text, fuzzy),
+                };
+                (
+                    syllables.len(),
+                    syllables.iter().map(String::len).sum(),
+                    matched,
+                    ratio,
+                )
+            }
         };
+        let divisor = input.segment_count.max(1) as f64;
         let text_len = cand.text.chars().count() as f64;
         let cjk_only = if !cand.text.is_empty() && cand.text.chars().all(super::is_unified_cjk) {
-            1.0
-        } else {
-            0.0
-        };
-        let has_latin_digit = if cand.text.chars().any(|ch| ch.is_ascii_alphanumeric()) {
             1.0
         } else {
             0.0
@@ -346,37 +383,21 @@ pub(crate) fn build_feature_rows(
             lm_mean_z[index],
             lm_sum_z[index],
             1.0 / lm_rank[index] as f64,
-            full_consumed,
-            consumed_code_len as f64 / code_len,
             text_len,
             (1.0 + text_len).ln(),
-            syllables.len() as f64,
-            (code_stripped.len() as isize - syllables.len() as isize) as f64,
-            code_stripped.len() as f64 / full.len().max(1) as f64,
-            f64::from(u8::from(full == code_stripped)),
-            f64::from(u8::from(full.starts_with(&code_stripped))),
-            if full.is_empty() {
-                0.0
-            } else {
-                f64::from(u8::from(code_stripped.starts_with(&full)))
-            },
-            f64::from(u8::from(initials == code_stripped)),
-            if initials.is_empty() {
-                0.0
-            } else {
-                f64::from(u8::from(initials.starts_with(&code_stripped)))
-            },
+            syllable_count as f64,
+            code_stripped.len() as f64 - syllable_count as f64,
+            code_stripped.len() as f64 / full_len.max(1) as f64,
+            f64::from(seg_ratio == 1.0),
             seg,
             seg_ratio,
             cjk_only,
-            f64::from(u8::from(cand.source == CandidateSource::Dictionary)),
-            f64::from(u8::from(cand.source == CandidateSource::Generated)),
-            f64::from(u8::from(cand.is_abbreviation())),
-            f64::from(u8::from(cand.is_correction())),
             f64::from(u8::from(cand.has_attribute(CandidateAttribute::Gram))),
-            has_latin_digit,
-            (index + 1) as f64 * full_consumed,
-            lm_mean_z[index] * full_consumed,
+            input.segment_count as f64,
+            text_len / divisor,
+            input.single_char_tokens as f64 / divisor,
+            f64::from(input.is_exact_word),
+            f64::from(input.segment_count >= 2 && input.single_char_tokens == 0),
         ];
         rows.push(row.map(|v| v as f32));
     }

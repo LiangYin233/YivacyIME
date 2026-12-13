@@ -305,6 +305,14 @@ impl Session {
         &self.snapshot
     }
 
+    /// Returns the resolved token path for `candidate_id`, if available.
+    #[must_use]
+    pub fn candidate_token_path(&self, candidate_id: u32) -> Option<&[LearningToken]> {
+        self.candidate_learning
+            .metadata(candidate_id)
+            .map(|metadata| metadata.token_path.as_slice())
+    }
+
     /// Returns whether the candidate list belongs to the current input.
     #[must_use]
     pub fn candidates_current(&self) -> bool {

@@ -594,7 +594,12 @@ fn build_graph_edges_for_start(
         } else {
             typed.as_str()
         };
-        let variants = build_syllable_variants_with_rules(query, max_correction_edits, rules);
+        let edits = if query.len() == 1 && (start != 0 || chars.len() < 3) {
+            0
+        } else {
+            max_correction_edits
+        };
+        let variants = build_syllable_variants_with_rules(query, edits, rules);
         for (variant, correction_edits, match_penalty) in variants {
             let canonical = match variant.as_ref() {
                 "lue" => "lve",

@@ -52,6 +52,34 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn refresh_trace_preserves_compound_path_and_reading() {
+            let cases = [EvaluationCase {
+                id: "compound".into(),
+                code: "beijingxian".into(),
+                expected: "北京西安".into(),
+                tag: "trace".into(),
+                learning_events: Vec::new(),
+                before: Vec::new(),
+                context: String::new(),
+                pair: None,
+            }];
+            let mut trace = Vec::new();
+            evaluate_engine_inner(&eval_engine(), &cases, false, Some(&mut trace)).unwrap();
+            let refresh: serde_json::Value = serde_json::from_slice(&trace).unwrap();
+            let candidate = refresh["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["text"] == "北京西安")
+                .unwrap();
+            assert_eq!(candidate["token_lens"], serde_json::json!([2, 2]));
+            assert_eq!(
+                candidate["reading"],
+                serde_json::json!(["bei", "jing", "xi", "an"])
+            );
+        }
+
+        #[test]
         fn per_case_learning_events_affect_only_their_owning_case() {
             let engine = eval_engine();
             let cases = vec![

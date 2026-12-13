@@ -262,6 +262,7 @@ pub struct SegmentationAnalysis {
     pub(super) edges: Vec<SegmentEdge>,
     pub(super) correction_edges: Vec<SegmentEdge>,
     pub(super) full_spelling_coverage: bool,
+    pub(super) weak_full_spelling: bool,
     pub(super) max_sentence_correction_edits: u8,
     pub(super) pinyin_graph: PinyinGraph,
     pub(super) correction_graph: Option<PinyinGraph>,
@@ -374,9 +375,11 @@ impl SegmentationAnalysis {
             previous.map(|analysis| &analysis.pinyin_match_cache),
         )?;
         let input_char_len = graph.input_len();
+        let weak_full_spelling =
+            full_spelling_coverage && !has_confident_path(dictionary, input_char_len, &edges);
+        let confident = full_spelling_coverage && !weak_full_spelling;
         let effective_sentence_edits = if max_correction_edits == 0
-            || (full_spelling_coverage
-                && input_char_len > decoder_defaults::FULL_SPELLING_CORRECTION_MAX_LEN)
+            || (confident && input_char_len > decoder_defaults::FULL_SPELLING_CORRECTION_MAX_LEN)
         {
             0
         } else if full_spelling_coverage {
@@ -394,9 +397,8 @@ impl SegmentationAnalysis {
         let (correction_graph, correction_edges) = if effective_sentence_edits == 0 {
             (None, Vec::new())
         } else {
-            let cache_slot = usize::from(full_spelling_coverage);
-            let correction_edit_penalty_q16 =
-                effective_correction_edit_penalty_q16(full_spelling_coverage);
+            let cache_slot = usize::from(confident);
+            let correction_edit_penalty_q16 = effective_correction_edit_penalty_q16(confident);
             let correction_graph = PinyinGraph::new_incremental_with_rules(
                 code,
                 max_correction_edits,
@@ -429,6 +431,7 @@ impl SegmentationAnalysis {
             edges,
             correction_edges,
             full_spelling_coverage,
+            weak_full_spelling,
             max_sentence_correction_edits: effective_sentence_edits,
             pinyin_graph: graph,
             correction_graph,
@@ -446,7 +449,9 @@ impl SegmentationAnalysis {
     }
 
     pub(super) fn correction_edit_penalty_q16(&self) -> i32 {
-        effective_correction_edit_penalty_q16(self.full_spelling_coverage)
+        effective_correction_edit_penalty_q16(
+            self.full_spelling_coverage && !self.weak_full_spelling,
+        )
     }
 
     pub(crate) fn spelling_rules(&self) -> &Arc<SpellingRules> {
@@ -476,6 +481,68 @@ pub(super) fn is_exact_fuzzy_edge(edge: &SegmentEdge) -> bool {
 fn edge_reading_is_pure_pinyin(dictionary: &MemoryDictionary, edge: &SegmentEdge) -> bool {
     edge.reading_iter(dictionary)
         .is_some_and(|mut syllables| syllables.all(yivacy_pinyin::is_pinyin_syllable))
+}
+
+fn has_confident_path(
+    dictionary: &MemoryDictionary,
+    input_len: usize,
+    edges: &[SegmentEdge],
+) -> bool {
+    let mut paths = vec![Vec::new(); input_len];
+    let mut weak_prefix = vec![false; input_len + 1];
+    let mut weak_suffix = vec![false; input_len + 1];
+    for edge in edges
+        .iter()
+        .filter(|edge| is_zero_penalty_full_spelling_edge(edge))
+    {
+        let Some(mut reading) = edge.reading_iter(dictionary) else {
+            continue;
+        };
+        let syllables = reading.len();
+        let single = syllables == 1;
+        if !reading.all(|part| {
+            yivacy_pinyin::is_pinyin_syllable(part)
+                && !(single
+                    && (part == "fiao"
+                        || (edge.start > 0 && matches!(part, "a" | "o" | "e" | "ang"))))
+        }) {
+            continue;
+        }
+        if edge.start == 0 && edge.end == input_len {
+            return true;
+        }
+        let weight = lookup_edge_entries(dictionary, edge, 1)
+            .next()
+            .map_or(0, |entry| entry.weight());
+        if syllables == 2
+            && weight < 60_000
+            && input_len >= decoder_defaults::FULL_SPELLING_CORRECTION_MAX_LEN
+        {
+            if edge.start == 0 {
+                weak_prefix[edge.end] = true;
+            }
+            if edge.end == input_len {
+                weak_suffix[edge.start] = true;
+            }
+        }
+        let fragile = single && weight < 40_000;
+        paths[edge.start].push((edge.end, usize::from(fragile)));
+    }
+    if weak_prefix
+        .iter()
+        .zip(weak_suffix)
+        .any(|(&prefix, suffix)| prefix && suffix)
+    {
+        return false;
+    }
+    let mut best = vec![2; input_len + 1];
+    best[0] = 0;
+    for (start, outgoing) in paths.iter().enumerate() {
+        for &(end, cost) in outgoing {
+            best[end] = best[end].min(best[start] + cost);
+        }
+    }
+    best[input_len] < 2
 }
 
 fn has_zero_penalty_full_spelling_path(
@@ -1022,6 +1089,7 @@ fn pinyin_code_edges_with_graph(
     Some((
         matches
             .into_iter()
+            .filter(|matched| matched.correction_edits == 0 || matched.end - matched.start > 1)
             .map(|matched| SegmentEdge {
                 start: matched.start,
                 end: matched.end,

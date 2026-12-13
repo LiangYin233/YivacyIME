@@ -324,6 +324,20 @@ macro_rules! yivacy_tests {
         use crate::tests::{make_dict, TestUserContext};
 
         #[test]
+        fn structural_bonus_requires_the_particle_reading() {
+            for (word, code) in [
+                ("的", "de"), ("地", "de"), ("得", "de"),
+                ("了", "le"), ("着", "zhe"), ("过", "guo"),
+            ] {
+                assert_eq!(function_word_bonus_q16(word, code, false), 12_288);
+                assert_eq!(function_word_bonus_q16(word, code, true), 8_192);
+            }
+            for (word, code) in [("地", "di"), ("得", "dei"), ("德国", "deguo"), ("能", "neng")] {
+                assert_eq!(function_word_bonus_q16(word, code, false), 0);
+            }
+        }
+
+        #[test]
         fn corpus_scale_invariance_and_zero_frequency_priors_hold() {
             let base_dict = make_dict(&[
                 ("yi", "一", 1_000, &["yi"]),
@@ -2038,7 +2052,14 @@ macro_rules! yivacy_tests {
             );
 
             let bengtai = run("bengtai", None);
-            assert_eq!(bengtai.candidates[0].0.text, "本港台");
+            assert_eq!(bengtai.candidates[0].0.text, "崩台");
+            assert!(bengtai.candidates.iter().any(|entry| entry.0.text == "本港台"));
+            let preferred = TestLearningSink(Arc::new(TestUserContext {
+                active: true,
+                word_prefs: [("本港台".into(), 1)].into(),
+                ..Default::default()
+            }));
+            assert_eq!(run("bengtai", Some(&preferred)).candidates[0].0.text, "本港台");
         }
 
         #[test]
@@ -2274,7 +2295,6 @@ macro_rules! yivacy_tests {
             ]);
             let params = Arc::new(EngineParameters::default());
 
-            // 1. Tail-only duplicates on >=4-char sentences are filtered out so distinct stems survive.
             let sent = refresh(
                 &dict,
                 None,
@@ -2302,7 +2322,8 @@ macro_rules! yivacy_tests {
                 .map(|c| c.0.text.as_str())
                 .collect();
             assert!(full_texts.contains(&"你好吗我们"));
-            assert!(!full_texts.contains(&"你好吗我门"));
+            assert!(full_texts.contains(&"你好吗我门"));
+            assert_eq!(full_texts.iter().filter(|text| text.starts_with("你好吗我")).count(), 2);
             assert!(full_texts.contains(&"你好吗握们"));
 
             // 2. Full-spelling sentences/words rank ahead of correction hits even if correction scores higher,

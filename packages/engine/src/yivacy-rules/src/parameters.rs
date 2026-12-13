@@ -241,8 +241,8 @@ pub mod decoder_defaults {
     pub const MAX_PREFIX_CODES: usize = 64;
     pub const MAX_BEAM_CANDIDATES: usize = 32;
     pub const LONG_SENTENCE_MIN_SYLLABLES: usize = 6;
-    pub const MAX_LONG_SENTENCE_CANDIDATES: usize = 3;
-    pub const MAX_SHORT_SENTENCE_CANDIDATES: usize = 4;
+    pub const MAX_LONG_SENTENCE_CANDIDATES: usize = 6;
+    pub const MAX_SHORT_SENTENCE_CANDIDATES: usize = 6;
     pub const MAX_PARTIAL_WORD_CANDIDATES: usize = 10;
     pub const MAX_PREFIX_CANDIDATES: usize = 8;
     pub const MAX_CORRECTION_CANDIDATES: usize = 4;
@@ -254,6 +254,7 @@ pub mod decoder_defaults {
     pub const MAX_LEARNED_WORDS_PER_SEARCH: usize = 256;
     pub const PATHS_PER_CONTEXT: usize = 2;
     pub const BEAM_WIDTH: usize = 24;
+    pub const LAST_WORD_LIMIT: usize = 8;
     pub const OCTAGRAM_START_BEAM_WIDTH: usize = 40;
     pub const PRUNE_BATCH_MULTIPLIER: usize = 2;
     pub const PRUNE_BATCH_MINIMUM: usize = 32;
@@ -271,7 +272,8 @@ pub mod decoder_defaults {
 /// Internal Q16 scoring weights and penalties.
 pub mod ranking_defaults {
     pub const USER_CONTEXT_WEIGHT_PERCENT: u8 = 20;
-    pub const BOUNDARY_PENALTY_UNITS: u8 = 32;
+    pub const BOUNDARY_PENALTY_UNITS: u8 = 20;
+    pub const ASCII_BOUNDARY_PENALTY_UNITS: u8 = 32;
     pub const OCTAGRAM_BOUNDARY_PENALTY_UNITS: u8 = 56;
     pub const CORRECTION_EDIT_PENALTY_Q16: i32 = 34_087;
     pub const FULL_SPELLING_CORRECTION_EDIT_PENALTY_Q16: i32 = 81_920;
@@ -292,7 +294,8 @@ pub mod ranking_defaults {
     /// Top-2 engine score gap at or below which the mid/short channel reranks.
     pub const SHORT_RERANK_MARGIN_Q16: i32 = 8_192;
     pub const AMBIGUOUS_SEAM_PENALTY_Q16: i32 = 2_048;
-    pub const FUNCTION_WORD_BONUS_Q16: i32 = 8_192;
+    pub const FUNCTION_WORD_BONUS_Q16: i32 = 12_288;
+    pub const OCTAGRAM_FUNCTION_WORD_BONUS_Q16: i32 = 8_192;
 }
 
 /// Internal Octagram collocation scaling constants.

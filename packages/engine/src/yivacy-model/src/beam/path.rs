@@ -238,6 +238,8 @@ struct PruneContextKey {
 
 #[derive(Default)]
 pub(super) struct PruneScratch {
+    pub(super) last_word_limit: usize,
+    last_word_counts: HashMap<u32, usize>,
     context_counts: HashMap<PruneContextKey, PruneContext>,
     text_indices: Vec<(usize, Option<usize>)>,
     selected: Vec<usize>,
@@ -756,6 +758,7 @@ pub(super) fn prune_paths(
         paths_per_context.max(1)
     };
     scratch.context_counts.clear();
+    scratch.last_word_counts.clear();
     scratch.text_indices.clear();
     scratch.selected.clear();
     scratch.deferred.clear();
@@ -796,7 +799,16 @@ pub(super) fn prune_paths(
         let exceeds_regular_cap = !takes_embedded_slot
             && (regular_selected >= effective_beam
                 || (!is_protected && selected_unprotected >= unprotected_cap));
-        if exceeds_regular_cap {
+        let repeated = scratch.last_word_limit > 0
+            && !takes_embedded_slot
+            && !is_protected
+            && scratch
+                .last_word_counts
+                .get(&path.last_word_id)
+                .copied()
+                .unwrap_or(0)
+                >= scratch.last_word_limit;
+        if exceeds_regular_cap || repeated {
             if !(recombine && try_recombine_into_existing(arena, index, path, paths, scratch)) {
                 scratch.deferred.push(index);
             }
@@ -812,6 +824,12 @@ pub(super) fn prune_paths(
             scratch,
         ) {
             min_selected_score = min_selected_score.min(path.score_q16);
+            if scratch.last_word_limit > 0 {
+                *scratch
+                    .last_word_counts
+                    .entry(path.last_word_id)
+                    .or_default() += 1;
+            }
             if takes_embedded_slot {
                 selected_embedded += 1;
             } else if !is_protected {

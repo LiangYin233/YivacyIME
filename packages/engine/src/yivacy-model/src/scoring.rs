@@ -204,10 +204,14 @@ pub(super) struct BeamScoringContext<'a> {
     pub(super) user_context_word: Option<&'a str>,
 }
 
-pub(super) fn function_word_bonus_q16(text: &str, code: &str) -> i32 {
+pub(super) fn function_word_bonus_q16(text: &str, code: &str, has_octagram: bool) -> i32 {
     match (text, code) {
         ("的" | "地" | "得", "de") | ("了", "le") | ("着", "zhe") | ("过", "guo") => {
-            ranking_defaults::FUNCTION_WORD_BONUS_Q16
+            if has_octagram {
+                ranking_defaults::OCTAGRAM_FUNCTION_WORD_BONUS_Q16
+            } else {
+                ranking_defaults::FUNCTION_WORD_BONUS_Q16
+            }
         }
         _ => 0,
     }
@@ -785,15 +789,25 @@ impl<'model> BeamScoringContext<'model> {
             } else {
                 0
             };
-        let raw_boundary = segment_boundary_penalty_q16(path.edge_count, settings);
+        let ascii_boundary = path.last_word.is_ascii() || input.entry.text().is_ascii();
+        let raw_boundary =
+            if self.octagram.is_none() && path.edge_count == 1 && path.last_word.is_ascii() {
+                i32::from(ranking_defaults::ASCII_BOUNDARY_PENALTY_UNITS)
+                    * ranking_defaults::SEGMENT_BOUNDARY_Q16_PER_UNIT
+            } else {
+                segment_boundary_penalty_q16(path.edge_count, settings)
+            };
         let boundary_relief = if input.has_prior_edge {
-            let function_word_bonus =
-                function_word_bonus_q16(input.entry.text(), input.entry.code());
+            let function_word_bonus = function_word_bonus_q16(
+                input.entry.text(),
+                input.entry.code(),
+                self.octagram.is_some(),
+            );
             let ascii_boundary_relief = if octagram_score == 0
-                && settings.boundary_penalty_units > ranking_defaults::BOUNDARY_PENALTY_UNITS
-                && (path.last_word.is_ascii() || input.entry.text().is_ascii())
+                && settings.boundary_penalty_units > ranking_defaults::ASCII_BOUNDARY_PENALTY_UNITS
+                && ascii_boundary
             {
-                let base_boundary = i32::from(ranking_defaults::BOUNDARY_PENALTY_UNITS)
+                let base_boundary = i32::from(ranking_defaults::ASCII_BOUNDARY_PENALTY_UNITS)
                     .saturating_mul(ranking_defaults::SEGMENT_BOUNDARY_Q16_PER_UNIT);
                 raw_boundary.saturating_sub(base_boundary)
             } else {

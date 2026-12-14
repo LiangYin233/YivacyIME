@@ -9,6 +9,28 @@ macro_rules! yivacy_tests {
         use yivacy_lm::{encode_unicode, OctagramModel};
 
         #[test]
+        fn prefix_preference_uses_the_decoded_reading() {
+            let mut model = crate::tests::TestUserContext::default();
+            model.phrase_bonuses.insert(("de".into(), "得".into()), 100);
+            let candidate = Candidate {
+                id: 0,
+                text: "得".into(),
+                consumed_code_len: 2,
+                code: "de".into(),
+                source: CandidateSource::Dictionary,
+                score_q16: 0,
+                attributes: vec![],
+                annotation: None,
+            };
+            let preferred = |reading| {
+                let tokens = [crate::tests::tok("de", "得", &[reading])];
+                candidate_has_learning_preference(&candidate, Some(&tokens), Some(&model))
+            };
+            assert!(!preferred("dei"));
+            assert!(preferred("de"));
+        }
+
+        #[test]
         fn rank_final_candidates_deduplicates_sorts_and_limits_corrections() {
             let candidates = vec![
                 Candidate {
@@ -978,9 +1000,6 @@ macro_rules! yivacy_tests {
                 }
                 fn has_ranking_data(&self) -> bool {
                     true
-                }
-                fn word_preference_q16(&self, _word: &str) -> i32 {
-                    0
                 }
                 fn phrase_bonus_q16(&self, code: &str, text: &str) -> i32 {
                     if code == "jintiantianqizhenhao" && text == "今田天起真好" {

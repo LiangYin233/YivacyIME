@@ -309,9 +309,7 @@ pub(super) fn apply_incomplete_code_penalty(candidate: &mut Candidate, input_cod
 }
 
 fn has_entry_learning_preference(model: &dyn ContextScoreSnapshot, code: &str, text: &str) -> bool {
-    model.phrase_bonus_q16(code, text) > 0
-        || model.word_preference_q16(text) > 0
-        || model.is_permanent_phrase(code, text)
+    model.phrase_bonus_q16(code, text) > 0 || model.is_permanent_phrase(code, text)
 }
 
 pub(super) fn candidate_has_learning_preference(
@@ -322,12 +320,14 @@ pub(super) fn candidate_has_learning_preference(
     let Some(model) = user_context else {
         return false;
     };
-    has_entry_learning_preference(model, &candidate.code, &candidate.text)
-        || token_path.is_some_and(|tokens| {
-            tokens
-                .iter()
-                .any(|token| has_entry_learning_preference(model, &token.code, &token.text))
+    let tokens = token_path.unwrap_or_default();
+    yivacy_types::with_candidate_code(&candidate.code, tokens, |code| {
+        has_entry_learning_preference(model, code, &candidate.text)
+    }) || tokens.iter().any(|token| {
+        yivacy_types::with_candidate_code(&token.code, std::slice::from_ref(token), |code| {
+            has_entry_learning_preference(model, code, &token.text)
         })
+    })
 }
 
 /// Applies prefix penalties to a dictionary prefix candidate.

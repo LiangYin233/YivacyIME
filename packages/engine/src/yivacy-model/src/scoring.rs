@@ -295,7 +295,7 @@ pub(super) struct BeamModelSettings {
 pub(super) struct PreparedEntryMetadata {
     score_q16: i32,
     octagram_word: Option<PreparedOctagramWord>,
-    user_static_scores: OnceLock<(i32, i32)>,
+    phrase_bonus_q16: OnceLock<i32>,
 }
 
 impl PreparedEntryMetadata {
@@ -311,7 +311,7 @@ impl PreparedEntryMetadata {
         Self {
             score_q16,
             octagram_word: octagram.map(|model| model.prepare_word(entry.text())),
-            user_static_scores: OnceLock::new(),
+            phrase_bonus_q16: OnceLock::new(),
         }
     }
 
@@ -328,24 +328,20 @@ impl PreparedEntryMetadata {
     ) -> i32 {
         let text = entry.text();
         let context_score = model.score_context_q16(&history.tokens, text);
-        let &(word_preference, phrase_bonus) = self.user_static_scores.get_or_init(|| {
-            (
-                model.word_preference_q16(text),
-                model.phrase_bonus_q16(entry.code(), text),
-            )
-        });
-        weighted_user_score_q16(context_score, word_preference, phrase_bonus, weight_percent)
+        let phrase_bonus = *self
+            .phrase_bonus_q16
+            .get_or_init(|| model.phrase_bonus_q16(entry.code(), text));
+        weighted_user_score_q16(context_score, phrase_bonus, weight_percent)
     }
 }
 
 fn weighted_user_score_q16(
     context_score_q16: i32,
-    word_preference_q16: i32,
     phrase_bonus_q16: i32,
     weight_percent: u8,
 ) -> i32 {
     let weighted_context = context_score_q16.saturating_mul(i32::from(weight_percent)) / 100;
-    weighted_context.saturating_add(word_preference_q16.max(phrase_bonus_q16))
+    weighted_context.saturating_add(phrase_bonus_q16)
 }
 
 #[derive(Default)]
@@ -580,8 +576,8 @@ fn prepare_bucket_entries(
             selected.extend(
                 all_rows
                     .filter(|entry| {
-                        snapshot.word_preference_q16(entry.text()) > 0
-                            || snapshot.phrase_bonus_q16(entry.code(), entry.text()) > 0
+                        snapshot.phrase_bonus_q16(entry.code(), entry.text()) > 0
+                            || snapshot.is_permanent_phrase(entry.code(), entry.text())
                     })
                     .map(&build_entry),
             );
@@ -898,7 +894,6 @@ pub(super) fn score_dictionary_text_with_context(
     let user_score = scoring.user_context.map_or(0, |model| {
         weighted_user_score_q16(
             model.score_context_q16(&history.tokens, text),
-            model.word_preference_q16(text),
             model.phrase_bonus_q16(code, text),
             settings.user_context_weight_percent(),
         )

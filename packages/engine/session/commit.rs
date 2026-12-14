@@ -74,27 +74,6 @@ fn is_direct_selection_auto_learnable(
             .contains(&canonical_text.chars().count())
 }
 
-fn matches_phrase_code(
-    phrase_code: &str,
-    raw_code: &str,
-    mut predicate: impl FnMut(&str) -> bool,
-) -> bool {
-    predicate(phrase_code) || (phrase_code != raw_code && predicate(raw_code))
-}
-
-fn canonical_phrase_code(raw_code: &str, token_path: &[LearningToken]) -> String {
-    if !token_path.is_empty() && token_path.iter().all(|token| !token.reading.is_empty()) {
-        let reading_code: String = token_path
-            .iter()
-            .flat_map(|token| token.reading.iter().map(String::as_str))
-            .collect();
-        if !reading_code.is_empty() {
-            return reading_code;
-        }
-    }
-    raw_code.to_owned()
-}
-
 impl Session {
     pub(super) fn commit_default_candidate(
         &mut self,
@@ -324,21 +303,16 @@ impl Session {
                 let mut code = collect_selected_code(selection_history);
                 code.push_str(&input.as_string());
                 code.make_ascii_lowercase();
-                let phrase_code = canonical_phrase_code(&code, &token_path);
-                let in_dictionary = matches_phrase_code(&phrase_code, &code, |lookup_code| {
-                    self.engine
-                        .has_dictionary_entry(lookup_code, &canonical_text)
-                });
+                let phrase_code = candidate_override_code(&code, &token_path);
+                let in_dictionary = self
+                    .engine
+                    .has_dictionary_entry(&phrase_code, &canonical_text);
                 let snapshot = sink.context_score_snapshot();
                 let already_permanent = snapshot.as_ref().is_some_and(|snapshot| {
-                    matches_phrase_code(&phrase_code, &code, |lookup_code| {
-                        snapshot.is_permanent_phrase(lookup_code, &canonical_text)
-                    })
+                    snapshot.is_permanent_phrase(&phrase_code, &canonical_text)
                 });
                 let already_learned = snapshot.as_ref().is_some_and(|snapshot| {
-                    matches_phrase_code(&phrase_code, &code, |lookup_code| {
-                        snapshot.has_learned_phrase(lookup_code, &canonical_text)
-                    })
+                    snapshot.has_learned_phrase(&phrase_code, &canonical_text)
                 });
                 let phrase_mode = if in_dictionary || already_permanent {
                     Some(PhraseLearningMode::FrequencyOnly)
@@ -493,7 +467,9 @@ impl Session {
                 }
             }
             CandidateAction::DeleteUserEntry => {
-                deleted_entries = sink.delete_user_entry(&code, &text)?
+                if candidate.has_attribute(CandidateAttribute::User) {
+                    deleted_entries = sink.delete_user_entry(&code, &text)?;
+                }
             }
             CandidateAction::AdjustCount { delta } => {
                 // A user dictionary word counts in the permanent layer; every

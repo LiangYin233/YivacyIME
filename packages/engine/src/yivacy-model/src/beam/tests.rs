@@ -18,6 +18,19 @@ macro_rules! yivacy_tests {
         use yivacy_types::{ContextScoreSnapshot, LearnedWord};
 
         #[test]
+        fn permanent_attribute_uses_the_decoded_reading_for_partial_input() {
+            let mut model = TestUserContext::default();
+            model.permanent.insert(("de".into(), "得".into()), true);
+            let is_user = |reading| {
+                candidate_has_permanent_user_entry(
+                    Some(&model), "de", "得", &[tok("de", "得", &[reading])],
+                )
+            };
+            assert!(!is_user("dei"));
+            assert!(is_user("de"));
+        }
+
+        #[test]
         fn weak_compounds_allow_one_edit_without_losing_coverage() {
             let dictionary = make_dict(&[
                 ("huanjie", "缓解", 50746, &["huan", "jie"]),
@@ -493,7 +506,7 @@ macro_rules! yivacy_tests {
                 active: true,
                 ..Default::default()
             };
-            tail_pref_ctx.word_prefs.insert("易".into(), 24_576);
+            tail_pref_ctx.permanent.insert(("yi".into(), "易".into()), true);
             tail_pref_ctx
                 .phrase_bonuses
                 .insert(("yishi".into(), "遗失".into()), 24_576);
@@ -510,7 +523,7 @@ macro_rules! yivacy_tests {
                     .entries
                     .iter()
                     .any(|r| dict.entry_view(r.key_id, r.row_id).text() == "易"),
-                "tail entry 易 with word_preference_q16 > 0 must be retained in octagram bucket"
+                "permanent tail entry 易 must be retained even without a bonus"
             );
             let yishi_with_pref = tail_cache.get_or_prepare_bucket(
                 &dict,
@@ -1372,7 +1385,7 @@ macro_rules! yivacy_tests {
                 history_window: Some(1),
                 ..Default::default()
             };
-            bounded_ctx.word_prefs.insert("在".into(), 1_000);
+            bounded_ctx.phrase_bonuses.insert(("zai".into(), "在".into()), 1_000);
             let decoded_bounded = beam_candidates_with_analysis(
                 &dict,
                 &analysis,

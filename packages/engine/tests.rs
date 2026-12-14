@@ -535,8 +535,7 @@ macro_rules! yivacy_tests {
                 0
             );
 
-            // (a) Non-default 4-char composed phrase stages in Frequency on 1st commit and promotes
-            // to Permanent on reaching SHORT_PHRASE_PROMOTION_THRESHOLD (2).
+            // The permanent row starts on probation and becomes active on the second commit.
             let db_short = TempDb::new("direct-non-default-short");
             let store_short = Arc::new(LearningStore::open(db_short.path()).unwrap());
             let engine_short = make_engine(Arc::clone(&store_short), ExtensionConfig::default());
@@ -572,17 +571,35 @@ macro_rules! yivacy_tests {
             assert_eq!(probation.entries[0].text, "泥嚎汉语");
             assert_eq!(probation.entries[0].frequency, Some(1));
             assert!(probation.entries[0].probation);
+            let in_learned_layer = || {
+                let snapshot = store_short.context_score_snapshot().unwrap();
+                let Some(layer) = snapshot.learned_word_layer() else {
+                    return false;
+                };
+                let trie = layer.reading_trie();
+                ["ni", "hao", "han", "yu"].into_iter()
+                    .try_fold(trie.root(), |node, syllable| trie.child(node, syllable))
+                    .and_then(|node| trie.group_index(node))
+                    .and_then(|index| layer.group(index))
+                    .is_some_and(|group| group.words.iter().any(|word| word.text == "泥嚎汉语"))
+            };
+            assert!(!in_learned_layer());
+            let pending = store_short.context_score_snapshot().unwrap();
+            assert!(pending.has_learned_phrase("nihaohanyu", "泥嚎汉语"));
+            assert!(!pending.is_permanent_phrase("nihaohanyu", "泥嚎汉语"));
+            assert_eq!(pending.phrase_bonus_q16("nihaohanyu", "泥嚎汉语"), 0);
 
-            let snap2 = session_short
+            session_short
                 .handle(Action::InsertText("nihaohanyu".into()))
                 .unwrap();
-            let promoted_id = snap2
+            let snap2 = session_short.refresh_candidates().unwrap();
+            let composed = snap2
                 .candidates
                 .iter()
                 .find(|c| c.text == "泥嚎汉语")
-                .unwrap()
-                .id;
-            session_short.commit_candidate(promoted_id).unwrap();
+                .expect("the decoder can still compose the two dictionary words");
+            assert!(!composed.has_attribute(yivacy_types::CandidateAttribute::User));
+            session_short.commit_candidate(composed.id).unwrap();
             store_short.flush().unwrap();
             let perm = store_short
                 .dictionary_page(
@@ -599,6 +616,16 @@ macro_rules! yivacy_tests {
                 perm.entries[0].frequency,
                 Some(yivacy_rules::learning_defaults::SHORT_PHRASE_PROMOTION_THRESHOLD as u64)
             );
+            assert!(!perm.entries[0].probation);
+            assert!(in_learned_layer());
+            let active = store_short.context_score_snapshot().unwrap();
+            assert!(active.is_permanent_phrase("nihaohanyu", "泥嚎汉语"));
+            assert!(active.phrase_bonus_q16("nihaohanyu", "泥嚎汉语") > 0);
+            session_short.handle(Action::InsertText("nihaohanyu".into())).unwrap();
+            let recalled = session_short.refresh_candidates().unwrap();
+            assert!(recalled.candidates.iter().any(|candidate| {
+                candidate.text == "泥嚎汉语" && candidate.has_attribute(yivacy_types::CandidateAttribute::User)
+            }));
         }
 
         #[test]
@@ -2413,6 +2440,33 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn adjust_count_is_scoped_to_the_canonical_reading() {
+            let db = TempDb::new("reading-count");
+            let store = Arc::new(LearningStore::open(db.path()).unwrap());
+            let dict = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("行", ["hang"], 100),
+                DictionaryEntry::from_syllables("行", ["xing"], 100),
+            ]);
+            let engine = Engine::from_parameters(dict, EngineParameters::default())
+                .unwrap()
+                .with_learning_sink(store.clone());
+            let score = |code: &str| {
+                engine.new_session().handle(Action::InsertText(code.into())).unwrap()
+                    .candidates.iter().find(|c| c.text == "行").unwrap().score_q16
+            };
+            let before = score("xing");
+            let mut session = engine.new_session();
+            let typed = session.handle(Action::InsertText("hang".into())).unwrap();
+            let hang = typed.candidates.iter().find(|c| c.text == "行").unwrap();
+            session.apply_candidate_action(hang.id, CandidateAction::AdjustCount { delta: 5 }).unwrap();
+            let snapshot = store.context_score_snapshot().unwrap();
+            assert!(snapshot.phrase_bonus_q16("hang", "行") > 0);
+            assert_eq!(snapshot.phrase_bonus_q16("xing", "行"), 0);
+            assert!(score("hang") > hang.score_q16);
+            assert_eq!(score("xing"), before);
+        }
+
+        #[test]
         fn adjust_count_action_targets_the_layer_of_the_candidate() {
             let db = TempDb::new("candidate-action-count");
             let store = Arc::new(LearningStore::open(db.path()).unwrap());
@@ -2467,6 +2521,8 @@ macro_rules! yivacy_tests {
             let probation = session.refresh_candidates().unwrap();
             let candidate = probation.candidates.iter().find(|c| c.text == "你好").unwrap();
             assert!(!candidate.has_attribute(yivacy_types::CandidateAttribute::User));
+            let deleted = session.apply_candidate_action(candidate.id, CandidateAction::DeleteUserEntry).unwrap();
+            assert_eq!(deleted.deleted_entries, 0);
             session.apply_candidate_action(candidate.id, CandidateAction::AdjustCount { delta: 1 }).unwrap();
             let frequency = store.dictionary_page(
                 yivacy_user::UserDictionaryLayer::Frequency, 0, 8,

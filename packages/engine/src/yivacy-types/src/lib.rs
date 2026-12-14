@@ -458,11 +458,6 @@ pub trait ContextScoreSnapshot: Send + Sync {
             .map_or(0, |previous_word| self.score_q16(previous_word, next_word))
     }
 
-    /// Returns the weighted user preference for a word used as one decode edge.
-    fn word_preference_q16(&self, _word: &str) -> i32 {
-        0
-    }
-
     /// Returns the weighted preference for a complete learned phrase.
     fn phrase_bonus_q16(&self, _code: &str, _text: &str) -> i32 {
         0
@@ -473,8 +468,7 @@ pub trait ContextScoreSnapshot: Send + Sync {
     ///
     /// The combined score scales the context score with a saturating multiply
     /// by `weight_percent` followed by division by 100, then saturating-adds
-    /// the greater of the word and phrase preferences. Return `None` when no
-    /// bound is available.
+    /// `phrase_bonus_q16`. Return `None` when no bound is available.
     fn prefix_user_score_upper_bound_q16(
         &self,
         _history: &[String],
@@ -530,14 +524,29 @@ fn override_reading<'a>(
         .filter(|code| valid_entry_code(code))
 }
 
+/// Queries the learning key of a decoded candidate without allocating a joined reading.
+pub fn with_candidate_code<T>(
+    raw_code: &str,
+    token_path: &[LearningToken],
+    query: impl FnOnce(&str) -> T,
+) -> T {
+    let mut buffer = [0; MAX_ENTRY_CODE_BYTES];
+    if let Some(code) = override_reading(token_path, &mut buffer) {
+        return query(code);
+    }
+    if raw_code.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        return query(&raw_code.to_ascii_lowercase());
+    }
+    query(raw_code)
+}
+
 /// Returns the phrase code that keys one candidate's override.
 ///
 /// Mirrors the learning writer's key, so a stored override and a freshly
 /// derived key agree for the same decoded token path.
 #[must_use]
 pub fn candidate_override_code(raw_code: &str, token_path: &[LearningToken]) -> String {
-    override_reading(token_path, &mut [0; MAX_ENTRY_CODE_BYTES])
-        .map_or_else(|| raw_code.to_ascii_lowercase(), str::to_owned)
+    with_candidate_code(raw_code, token_path, str::to_owned)
 }
 
 /// Looks a candidate's override up under its canonical reading, then its raw code.

@@ -121,7 +121,9 @@ macro_rules! yivacy_tests {
             overlay.increment(&context_only);
             assert!(!overlay.has_learned_phrase("zhuijiaci", "追加词"));
             assert!(!overlay.has_learned_phrase("zjb", "追加词"));
-            assert_eq!(overlay.word_preference_q16("追"), 0);
+            assert_eq!(overlay.phrase_bonus_q16("zhuijiaci", "追加词"), 0);
+            assert_eq!(overlay.phrase_bonus_q16("zhui", "追"), preference_q16(1.0));
+            assert_eq!(overlay.phrase_bonus_q16("z", "追"), 0);
             assert!(overlay.score_q16("甲", "追") > 0);
             assert!(overlay.score_q16("追", "加词") > 0);
 
@@ -343,9 +345,7 @@ macro_rules! yivacy_tests {
                                     .score_context_q16(&history, text)
                                     .saturating_mul(i32::from(weight))
                                     / 100;
-                                let pref = phrase_overlay
-                                    .word_preference_q16(text)
-                                    .max(phrase_overlay.phrase_bonus_q16(code, text));
+                                let pref = phrase_overlay.phrase_bonus_q16(code, text);
                                 assert!(ctx.saturating_add(pref) <= bound);
                             }
                         }
@@ -1663,7 +1663,7 @@ macro_rules! yivacy_tests {
                 let overlay = store.overlay();
                 assert!((overlay.ranked_frequency("laoci", "老词") - 0.0).abs() < 1e-12);
                 assert!((overlay.ranked_frequency("xinyu", "新词") - expected_new_eff).abs() < 1e-12);
-                assert_eq!(overlay.context_score_snapshot().word_preference_q16("老"), 0);
+                assert_eq!(overlay.context_score_snapshot().phrase_bonus_q16("lao", "老"), 0);
                 assert!((overlay.outgoing["老"].count - 0.0).abs() < 1e-12);
                 assert!(
                     (overlay.outgoing["老"].transitions["词"].effective_frequency - 0.0).abs()

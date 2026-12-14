@@ -72,7 +72,6 @@ pub(crate) struct TestUserContext {
     pub(crate) bigrams: BTreeMap<(String, String), i32>,
     pub(crate) history_scores: BTreeMap<(Vec<String>, String), i32>,
     pub(crate) history_window: Option<usize>,
-    pub(crate) word_prefs: BTreeMap<String, i32>,
     pub(crate) phrase_bonuses: BTreeMap<(String, String), i32>,
     pub(crate) permanent: BTreeMap<(String, String), bool>,
     pub(crate) overrides: BTreeMap<(String, String), CandidateOverride>,
@@ -120,10 +119,6 @@ impl ContextScoreSnapshot for TestUserContext {
             .map_or(0, |prev| self.score_q16(prev, next_word))
     }
 
-    fn word_preference_q16(&self, word: &str) -> i32 {
-        self.word_prefs.get(word).copied().unwrap_or(0)
-    }
-
     fn phrase_bonus_q16(&self, code: &str, text: &str) -> i32 {
         self.phrase_bonuses
             .get(&(code.to_owned(), text.to_owned()))
@@ -154,7 +149,6 @@ impl ContextScoreSnapshot for TestUserContext {
         let scaled_ctx =
             i32::try_from(i64::from(max_ctx).saturating_mul(i64::from(weight_percent)) / 100)
                 .unwrap_or(i32::MAX);
-        let max_word = self.word_prefs.values().copied().max().unwrap_or(0).max(0);
         let max_phrase = self
             .phrase_bonuses
             .iter()
@@ -163,7 +157,7 @@ impl ContextScoreSnapshot for TestUserContext {
             .max()
             .unwrap_or(0)
             .max(0);
-        Some(scaled_ctx.saturating_add(max_word.max(max_phrase)))
+        Some(scaled_ctx.saturating_add(max_phrase))
     }
 
     fn learned_word_layer(&self) -> Option<&dyn LearnedWordLayer> {
@@ -1976,7 +1970,6 @@ macro_rules! yivacy_tests {
             // Single-vowel `wo` with learned `woshuo -> 我说` still keeps `我` at #1.
             let learned = TestLearningSink(Arc::new(TestUserContext {
                 active: true,
-                word_prefs: BTreeMap::from([("我说".into(), 24_000)]),
                 phrase_bonuses: BTreeMap::from([(("woshuo".into(), "我说".into()), 24_000)]),
                 learned_words: Some(TestLearnedLayer::new(vec![LearnedWord {
                     code: "woshuo".into(),
@@ -2056,7 +2049,7 @@ macro_rules! yivacy_tests {
             assert!(bengtai.candidates.iter().any(|entry| entry.0.text == "本港台"));
             let preferred = TestLearningSink(Arc::new(TestUserContext {
                 active: true,
-                word_prefs: [("本港台".into(), 1)].into(),
+                phrase_bonuses: [(("bengangtai".into(), "本港台".into()), 1)].into(),
                 ..Default::default()
             }));
             assert_eq!(run("bengtai", Some(&preferred)).candidates[0].0.text, "本港台");
@@ -2382,7 +2375,7 @@ macro_rules! yivacy_tests {
                 history_window: Some(2),
                 ..Default::default()
             };
-            user_ctx.word_prefs.insert("明天".into(), 200_000);
+            user_ctx.phrase_bonuses.insert(("mingtian".into(), "明天".into()), 200_000);
             user_ctx
                 .permanent
                 .insert(("mingtian".into(), "明天".into()), true);

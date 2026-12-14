@@ -541,18 +541,9 @@ pub(super) fn candidate_has_permanent_user_entry(
     token_path: &[LearningToken],
 ) -> bool {
     model.is_some_and(|model| {
-        let canonical_reading_code: String =
-            if !token_path.is_empty() && token_path.iter().all(|token| !token.reading.is_empty()) {
-                token_path
-                    .iter()
-                    .flat_map(|token| token.reading.iter().map(String::as_str))
-                    .collect()
-            } else {
-                String::new()
-            };
-        model.is_permanent_phrase(candidate_code, candidate_text)
-            || (!canonical_reading_code.is_empty()
-                && model.is_permanent_phrase(&canonical_reading_code, candidate_text))
+        yivacy_types::with_candidate_code(candidate_code, token_path, |code| {
+            model.is_permanent_phrase(code, candidate_text)
+        })
     })
 }
 
